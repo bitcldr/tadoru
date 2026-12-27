@@ -52,6 +52,9 @@ export const keys = {
   revisions: ["revisions", "list"],
   difference: (revision: string) => ["revisions", "difference", revision],
   madeChange: (revision: string) => ["revisions", "changes", revision],
+  auditPages: ["audit", "page"],
+  auditPage: (filters: Readonly<Record<string, unknown>>) => ["audit", "page", filters],
+  auditEntry: (ledger: string, row: string) => ["audit", "entry", ledger, row],
   accounts: ["accounts", "list"],
   accountHistory: ["accounts", "history"],
   tokens: ["tokens"],
@@ -84,11 +87,13 @@ export const families: readonly { key: QueryKey; kind: "plain" | "pages" | "rest
   { key: ["settings"], kind: "plain" },
   { key: ["forwarders"], kind: "plain" },
   { key: ["secrets"], kind: "plain" },
-  // The History page and the history of the accounts keep their rows while they read again.
+  // The revisions of the Audit page and the history of the accounts keep their rows while they read again.
   { key: keys.revisions, kind: "restart" },
   // The preview of a rollback reads its files page by page, with the `next` of the page before.
   { key: ["revisions", "difference"], kind: "pages" },
   { key: ["revisions", "changes"], kind: "pages" },
+  // A page of the audit reads with a cursor. The page reads on open, so no other change marks it.
+  { key: ["audit"], kind: "pages" },
   { key: keys.accounts, kind: "plain" },
   { key: keys.accountHistory, kind: "restart" },
   { key: keys.tokens, kind: "plain" },
@@ -142,7 +147,7 @@ const invalidate = (key: QueryKey, exact = true): Action => ({ do: "invalidate",
 const reset = (key: QueryKey, exact = true): Action => ({ do: "reset", key, exact })
 const restart = (key: QueryKey, exact = true): Action => ({ do: "restart", key, exact })
 
-// A change that writes a revision: the History page reads its first page again.
+// A change that writes a revision: the list of the revisions reads its first page again.
 const newRevision = (): Action[] => [restart(keys.revisions)]
 
 // The actions of each change on the cache.

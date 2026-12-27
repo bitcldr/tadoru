@@ -11,13 +11,13 @@ Japanese for following a path to its end. Click it to open the overview.
 
 The pages are in five groups:
 
-| Group    | Pages                                       |
-| -------- | ------------------------------------------- |
-| Monitor  | Overview, Query log, Cache, Server log      |
-| Filter   | Blocklists, Rules, Devices                  |
-| Serve    | Zones                                       |
-| Tools    | Search lists, DNS client                    |
-| Settings | DNS, This node, Blocking, Accounts, History |
+| Group    | Pages                                     |
+| -------- | ----------------------------------------- |
+| Monitor  | Overview, Query log, Cache, Server log    |
+| Filter   | Blocklists, Rules, Devices                |
+| Serve    | Zones                                     |
+| Tools    | Search lists, DNS client                  |
+| Settings | DNS, This node, Blocking, Accounts, Audit |
 
 The sidebar marks the page that is open. Only an administrator sees Accounts. Only an operator and
 an administrator see Server log and DNS client.
@@ -116,7 +116,7 @@ on, put the pointer on the countdown, or move to it with the Tab key.
 #### When the setting turns blocking off
 
 The setting Blocking of the Blocking settings page turns blocking off for every device. It is a
-saved change, so History lists it and a restart keeps it. The switch of the top bar cannot turn it
+saved change, so the Audit page lists it and a restart keeps it. The switch of the top bar cannot turn it
 on. While the setting is off, the switch shows "Blocking off" and "Set in blocking.toml", with no
 countdown and no menu.
 

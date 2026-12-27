@@ -10,7 +10,7 @@ import { Devices } from "@/features/devices/page"
 import { devicesSearch } from "@/features/devices/tabs"
 import { NotFoundPage } from "@/components/feedback/not-found"
 import { QueryLog } from "@/features/query-log/page"
-import { History } from "@/features/history/page"
+import { AuditPage } from "@/features/audit/page"
 import { Rules } from "@/features/rules/page"
 import { LoginPage } from "@/features/session/login-page"
 import { SetupPage } from "@/features/session/setup-page"
@@ -25,6 +25,7 @@ import { DashboardFrame } from "@/components/shell/dashboard-frame"
 import { zonesSearch } from "@/features/zones/list-find"
 import { Zones } from "@/features/zones/page"
 import { ZonePage } from "@/features/zones/zone-page"
+import { auditSearch, oldHistoryRedirect } from "@/lib/audit-filters"
 import { parseSearch, stringifySearch, textKeys } from "@/lib/nav-target"
 import { zoneRedirect } from "@/lib/navigation"
 import { overviewSearch } from "@/lib/polling/overview-range"
@@ -146,11 +147,15 @@ const blocking = createRoute({
 })
 const sharedKeys = createRoute({ ...inFrame, path: "settings/keys", component: SharedKeysPage })
 const accounts = createRoute({ ...inFrame, path: "settings/accounts", component: AccountsPage })
+const audit = createRoute({ ...inFrame, path: "settings/audit", validateSearch: auditSearch, component: AuditPage })
+// The old address of the list of revisions, with its marked revision. It opens the tab "Revisions".
 const history = createRoute({
   ...inFrame,
   path: "settings/history",
   validateSearch: (search: Record<string, unknown>) => textKeys(search, ["revision"]),
-  component: History,
+  beforeLoad: ({ search }) => {
+    throw redirect(oldHistoryRedirect(search))
+  },
 })
 const account = createRoute({ ...inFrame, path: "account", validateSearch: tabSearch, component: YourAccount })
 
@@ -173,6 +178,7 @@ const routeTree = rootRoute.addChildren({
     node,
     blocking,
     accounts,
+    audit,
     history,
     account,
   }),

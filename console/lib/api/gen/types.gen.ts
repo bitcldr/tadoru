@@ -356,6 +356,123 @@ export type Attempts = {
 };
 
 /**
+ * One row of the audit with its values.
+ */
+export type AuditEntry = AuditRow & {
+    /**
+     * The files that the revision changed, and the names of their settings, where the account can view
+     * them. Absent for each other row.
+     */
+    changed?: Changes;
+    /**
+     * What the revision changed, with the values before and after. Absent for each other row, for a
+     * change that did not apply, and for a row of an older version. A secret, a note and a path are
+     * never in it: `hidden` says that such a setting changed.
+     */
+    values?: KeptChanges;
+};
+
+/**
+ * A ledger of the audit.
+ */
+export type AuditLedger = 'configuration' | 'accounts' | 'sessions' | 'acts';
+
+/**
+ * One page of the audit.
+ */
+export type AuditList = {
+    /**
+     * What the next page sends as `before`. Absent at the end of the audit.
+     */
+    next?: string;
+    /**
+     * The rows, newest first. A page can hold fewer rows than `limit`, or none, and still have a `next`.
+     */
+    rows: Array<AuditRow>;
+};
+
+/**
+ * How something ended.
+ */
+export type AuditOutcome = 'started' | 'done' | 'failed';
+
+/**
+ * One row of the audit: who did what, when, from where, and how it ended.
+ */
+export type AuditRow = {
+    /**
+     * What was done. In the ledger `configuration`: `change` for a revision, `records` for a change
+     * of the records of a zone, and `keys` for a change of the keys of a signed zone.
+     */
+    action: string;
+    /**
+     * Who did it, by identifier. An admin alone gets it.
+     */
+    actor?: string | null;
+    /**
+     * The name of who did it, at that time.
+     */
+    actor_name?: string | null;
+    /**
+     * When it was written, in seconds since the Unix epoch.
+     */
+    at: number;
+    /**
+     * The address that they came from. An admin alone gets it.
+     */
+    client?: string | null;
+    /**
+     * The id of the command, in the ledger `configuration`. Absent where the history says `hidden` in
+     * its place.
+     */
+    command?: string | null;
+    /**
+     * The public identifier of their session or token, which is no secret. An admin alone gets it.
+     */
+    credential?: string | null;
+    /**
+     * More about it, in a few words.
+     */
+    detail?: string | null;
+    /**
+     * `true` where the revision changed something that the account cannot view.
+     */
+    hidden?: boolean;
+    /**
+     * How they came to the server: `session`, `token`, `socket`, `cli` or `server`. Absent in a row of
+     * an older version.
+     */
+    how?: string | null;
+    ledger: AuditLedger;
+    /**
+     * The name that an account or a group had at the time.
+     */
+    name?: string | null;
+    /**
+     * What it was done to: an account, a group, a list, a zone, the name of a secret or of a key.
+     */
+    object?: string | null;
+    outcome: AuditOutcome;
+    /**
+     * Why it failed.
+     */
+    problem?: string | null;
+    /**
+     * The revision that the change became.
+     */
+    revision?: number | null;
+    /**
+     * The name of the row in its ledger, for `GET /api/audit/{ledger}/{row}`.
+     */
+    row: string;
+    /**
+     * What `detail` was before, for a new role and for a new display name, where an empty text is no
+     * display name.
+     */
+    was?: string | null;
+};
+
+/**
  * One label below the name, and how many names at or below it hold something.
  */
 export type BelowEntry = {
@@ -1371,6 +1488,12 @@ export type CheckedChange = {
      * Absent where no revision runs.
      */
     revision?: number | null;
+    /**
+     * Each zone that the save signs again, by its id. The check made sure that the key file of the
+     * zone is there and that the signed zones fit. It made no signature and asked no clock, so the
+     * save can still be refused for the clock. Absent where the save signs no zone.
+     */
+    signs?: Array<string>;
     /**
      * Whether the save would make no new revision. Without an `Idempotency-Key`, that is a change
      * that writes what already runs. With a key, that is a key that names a change already
@@ -2782,6 +2905,27 @@ export type DnssecHealth = {
 };
 
 /**
+ * One DS record for the parent zone.
+ */
+export type DsRow = {
+    /**
+     * The data of the DS record in its text form.
+     */
+    record: string;
+    state: DsStateCode;
+    /**
+     * The tag of the key that it names.
+     */
+    tag: number;
+};
+
+/**
+ * Whether a DS record can go to the parent zone. A later server can add a value. A client that does
+ * not know a value treats it as `wait`.
+ */
+export type DsStateCode = 'wait';
+
+/**
  * Where the store runs.
  */
 export type EffectivePlace = {
@@ -3841,6 +3985,113 @@ export type Info = {
  * other N reads `one_in` with that N.
  */
 export type Kept = 'all' | 'one_in' | 'mixed' | 'counts_alone';
+
+/**
+ * How a setting differs.
+ */
+export type KeptChange = {
+    hidden: boolean & {
+        [key: string]: unknown;
+    };
+} | {
+    /**
+     * A value, where an absent side is `null`: the default applied there.
+     */
+    value: {
+        after?: unknown;
+        before?: unknown;
+    };
+} | {
+    /**
+     * The entries that came and went of a list that both sides have. Both are empty where only the
+     * order differs.
+     */
+    list: {
+        added: Array<unknown>;
+        removed: Array<unknown>;
+    };
+};
+
+/**
+ * What the audit keeps of one change.
+ */
+export type KeptChanges = {
+    /**
+     * Each file that differs, in the order of the paths.
+     */
+    files?: Array<KeptPath>;
+    /**
+     * How many more files differ, which did not fit.
+     */
+    more?: number;
+    /**
+     * The record of the revision before did not read, so nothing is known of what changed.
+     */
+    unread?: boolean;
+};
+
+/**
+ * What the audit keeps of one file of settings.
+ */
+export type KeptFile = {
+    /**
+     * Each setting that differs, in the order of the names.
+     */
+    settings: Array<KeptSetting>;
+    /**
+     * How many settings differ that this build does not know. Their names can be any text.
+     */
+    unknown?: number;
+};
+
+/**
+ * What the audit keeps of one file.
+ */
+export type KeptPart = {
+    /**
+     * The values of a file of settings.
+     */
+    values: KeptFile;
+} | {
+    /**
+     * How many lines of a file of records or of a list came and went. A line that moved is neither.
+     */
+    lines: {
+        added: number;
+        removed: number;
+    };
+} | {
+    unread: boolean & {
+        [key: string]: unknown;
+    };
+} | {
+    too_large: boolean & {
+        [key: string]: unknown;
+    };
+};
+
+/**
+ * One file that differs.
+ */
+export type KeptPath = KeptPart & {
+    file: string;
+};
+
+/**
+ * One setting that differs.
+ */
+export type KeptSetting = KeptChange & {
+    /**
+     * The dotted name, up to the setting that hides what is below it.
+     */
+    setting: string;
+};
+
+/**
+ * Why the key file of a zone gave no key. A later server can add a value, so a client accepts one
+ * that it does not know.
+ */
+export type KeyFaultCode = 'unreadable' | 'refused' | 'damaged' | 'later_form' | 'other_zone';
 
 /**
  * The order in which a browse lists the labels below a name.
@@ -8891,6 +9142,58 @@ export type SetupState = {
 };
 
 /**
+ * The hold of the name of a zone.
+ */
+export type SigningHoldRow = {
+    /**
+     * What made the hold: `start` or `restore`. A client accepts a value that it does not know.
+     */
+    by: string;
+    /**
+     * The key file that the held zone has: `node`, the one of this server, `archive`, one of a
+     * backup, or `none`. A client accepts a value that it does not know.
+     */
+    key_file: string;
+    /**
+     * When it began, in seconds since 1970.
+     */
+    since: number;
+};
+
+/**
+ * Where the signing of a zone stands. A later server can add a value, so a client accepts one that it
+ * does not know.
+ */
+export type SigningState = 'not_signed' | 'key_ready' | 'waits' | 'stopped' | 'signed' | 'held';
+
+/**
+ * Why a zone gives no signed answer. A later server can add a value, so a client accepts one that it
+ * does not know.
+ */
+export type SigningStopCode = 'signing_held' | 'signed_before' | 'signing_lost' | 'signing_owed' | 'signing_files' | 'waits_for_signature' | 'not_served' | 'other';
+
+/**
+ * What a warning is about. A later server can add a value, so a client accepts one that it does not
+ * know.
+ */
+export type SigningWarningCode = 'facts_unknown' | 'no_proof_of_time' | 'expire_too_long' | 'retired_keys';
+
+/**
+ * One warning about the signing of a zone.
+ */
+export type SigningWarningRow = {
+    /**
+     * The longest EXPIRE that is safe, in seconds. Present with `expire_too_long` alone.
+     */
+    at_most?: number;
+    code: SigningWarningCode;
+    /**
+     * The EXPIRE of the SOA record in seconds. Present with `expire_too_long` alone.
+     */
+    expire?: number;
+};
+
+/**
  * A count of sockets by protocol, 0 where the listener has none of it. The list of the listener
  * names the transport on top: the UDP socket of `quic_listen` carries DNS over QUIC.
  */
@@ -10494,7 +10797,8 @@ export type ZoneHealth = {
      */
     note?: string | null;
     /**
-     * Why, in plain words.
+     * Why, in plain words. An account that cannot view every zone reads fixed words where the
+     * reason can name another zone.
      */
     reason: string;
     /**
@@ -10520,6 +10824,34 @@ export type ZoneHealth = {
  * says `frozen`: a zone row says that in its `state`.
  */
 export type ZoneHealthState = 'off' | 'stopped' | 'at_files' | 'unsettled' | 'unloaded' | 'expired' | 'frozen' | 'zonemd_off' | 'signatures_end_soon' | 'signatures_ended';
+
+/**
+ * The public part of a key of a zone. A client accepts a value of `algorithm`, `role` and `state` that
+ * it does not know.
+ */
+export type ZoneKeyRow = {
+    /**
+     * `rsasha256`, `ecdsap256sha256` or `ed25519`.
+     */
+    algorithm: string;
+    /**
+     * The data of the DNSKEY record in its text form, for a registrar that asks for the key.
+     */
+    dnskey: string;
+    /**
+     * `csk`, one key for everything, `ksk`, which signs the key set alone, or `zsk`, which signs the
+     * rest.
+     */
+    role: string;
+    /**
+     * `active`, or `incoming` and `outgoing` while a new key takes the place of an old one.
+     */
+    state: string;
+    /**
+     * The key tag.
+     */
+    tag: number;
+};
 
 /**
  * What kind of zone it is.
@@ -10662,7 +10994,8 @@ export type ZoneRow = {
      */
     query_from?: Array<string>;
     /**
-     * Why the zone is not served as usual, in plain words. Present with `serving` alone.
+     * Why the zone is not served as usual, in plain words. Present with `serving` alone. An account
+     * that cannot view every zone reads fixed words where the reason can name another zone.
      */
     reason?: string | null;
     /**
@@ -10753,6 +11086,58 @@ export type ZoneRow = {
      * in place of the words of `reason`. Absent for every other state and for every other stop.
      */
     witness_stop?: WitnessStopCode;
+};
+
+/**
+ * The signing of one zone.
+ */
+export type ZoneSigning = {
+    /**
+     * The DS records for the parent zone.
+     */
+    ds: Array<DsRow>;
+    /**
+     * The hold of the name. Where `warnings` has `facts_unknown`, an absent hold does not say that
+     * none is there.
+     */
+    hold?: SigningHoldRow;
+    /**
+     * Why the key file gave no key. Absent where the file read, and where none is there.
+     */
+    key_fault?: KeyFaultCode;
+    /**
+     * The public part of each key, in the order of the key file.
+     */
+    keys: Array<ZoneKeyRow>;
+    /**
+     * The apex of the zone, with its final dot.
+     */
+    name: string;
+    /**
+     * How many old key files stay on the disk of the server. Absent where the list of them failed.
+     */
+    retired_keys?: number;
+    /**
+     * The serial that the server serves. Absent where no signed version serves.
+     */
+    serial?: number;
+    /**
+     * The serial of the records before they were signed. Absent where `serial` is.
+     */
+    source_serial?: number;
+    state: SigningState;
+    /**
+     * Why the zone gives no signed answer. Present with `waits` and `stopped` alone.
+     */
+    stop?: SigningStopCode;
+    /**
+     * What needs a look and stops nothing.
+     */
+    warnings: Array<SigningWarningRow>;
+    /**
+     * The id of the zone.
+     */
+    zone: string;
 };
 
 /**
@@ -12114,6 +12499,147 @@ export type SetAccountRightsResponses = {
 
 export type SetAccountRightsResponse = SetAccountRightsResponses[keyof SetAccountRightsResponses];
 
+export type AuditData = {
+    body?: never;
+    path?: never;
+    query?: {
+        /**
+         * The `next` of the page before, with the same filters. Absent, the page starts at the newest row.
+         */
+        before?: string;
+        /**
+         * The most rows of the page, from 1 to 1000, and 200 by default.
+         */
+        limit?: number;
+        /**
+         * The rows of this time and later, in seconds since the Unix epoch.
+         */
+        from?: number;
+        /**
+         * The rows of this time and earlier, in seconds since the Unix epoch.
+         */
+        to?: number;
+        /**
+         * The rows of this actor, by the whole name or the whole identifier.
+         */
+        actor?: string;
+        /**
+         * The rows of this action.
+         */
+        action?: string;
+        /**
+         * The rows whose `object` is this one.
+         */
+        object?: string;
+        /**
+         * The rows of this ledger alone.
+         */
+        ledger?: AuditLedger;
+        /**
+         * `true` shows the changes of the records and of the keys of a zone too that the server made for a
+         * machine or for itself, such as a dynamic update.
+         */
+        machines?: boolean;
+    };
+    url: '/api/audit';
+};
+
+export type AuditErrors = {
+    /**
+     * A parameter does not read. Or `before` is of an earlier run of the server (`cursor-old`), or of other filters or other rights (`cursor-other`): start at the first page. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.
+     */
+    400: Problem;
+    /**
+     * No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    401: Problem;
+    /**
+     * An account that is not allowed to read this, or a ledger that is for an admin. An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     */
+    403: Problem;
+    /**
+     * Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    429: Problem;
+    /**
+     * Reading the audit failed (`storage`)
+     */
+    500: Problem;
+    /**
+     * The read did not end within 3 seconds (`accounts-busy`), or two such pages are made already for accounts that cannot view each part of the configuration (`busy-comparing`). Try again. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
+     */
+    503: Problem;
+};
+
+export type AuditError = AuditErrors[keyof AuditErrors];
+
+export type AuditResponses = {
+    /**
+     * One page of the audit. Inside one ledger the rows stand in the order of the writes. Between the ledgers the newest goes first, so a clock that jumped can put two rows of two ledgers in the wrong order
+     */
+    200: AuditList;
+};
+
+export type AuditResponse = AuditResponses[keyof AuditResponses];
+
+export type EntryData = {
+    body?: never;
+    path: {
+        /**
+         * The `ledger` of the row
+         */
+        ledger: AuditLedger;
+        /**
+         * The `row` of the row
+         */
+        row: string;
+    };
+    query?: never;
+    url: '/api/audit/{ledger}/{row}';
+};
+
+export type EntryErrors = {
+    /**
+     * There is no such ledger. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.
+     */
+    400: Problem;
+    /**
+     * No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    401: Problem;
+    /**
+     * An account that is not allowed to read this, or a ledger that is for an admin. An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     */
+    403: Problem;
+    /**
+     * There is no such row, or the account cannot view it
+     */
+    404: Problem;
+    /**
+     * Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    429: Problem;
+    /**
+     * Reading the audit failed (`storage`)
+     */
+    500: Problem;
+    /**
+     * The read did not end within 3 seconds (`accounts-busy`), or too many comparisons run at once (`busy-comparing`). Try again. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
+     */
+    503: Problem;
+};
+
+export type EntryError = EntryErrors[keyof EntryErrors];
+
+export type EntryResponses = {
+    /**
+     * The row
+     */
+    200: AuditEntry;
+};
+
+export type EntryResponse = EntryResponses[keyof EntryResponses];
+
 export type ReadBlockingData = {
     body?: never;
     headers?: {
@@ -12628,7 +13154,7 @@ export type RefreshAllErrors = {
      */
     500: Problem;
     /**
-     * Nothing keeps the lists current, so there is nothing to refresh (`blocking-not-running`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
+     * Nothing keeps the lists current, so there is nothing to refresh (`blocking-not-running`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). Or: The audit could not take the row of this act, so nothing ran and nothing changed (`audit-unavailable`).
      */
     503: Problem;
 };
@@ -12810,7 +13336,7 @@ export type AcceptBlocklistSourceErrors = {
      */
     500: Problem;
     /**
-     * Nothing keeps the lists current, so there is nothing to accept. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
+     * Nothing keeps the lists current, so there is nothing to accept. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). Or: The audit could not take the row of this act, so nothing ran and nothing changed (`audit-unavailable`).
      */
     503: Problem;
 };
@@ -13125,7 +13651,7 @@ export type RefreshBlocklistSourceErrors = {
      */
     500: Problem;
     /**
-     * Nothing keeps the lists current, so there is nothing to refresh. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
+     * Nothing keeps the lists current, so there is nothing to refresh. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). Or: The audit could not take the row of this act, so nothing ran and nothing changed (`audit-unavailable`).
      */
     503: Problem;
 };
@@ -13355,7 +13881,7 @@ export type FlushErrors = {
      */
     500: Problem;
     /**
-     * Nothing answers cache requests, or the flush outlasted the wait and its outcome is unknown. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
+     * Nothing answers cache requests, or the flush outlasted the wait and its outcome is unknown. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). Or: The audit could not take the row of this act, so nothing ran and nothing changed (`audit-unavailable`).
      */
     503: Problem;
 };
@@ -14505,7 +15031,7 @@ export type ClearNodeSecretErrors = {
      */
     429: Problem;
     /**
-     * `secret-unwritten`: the value of before stands. `secret-uncertain`: the clear is in place and a crash can still lose it, or whether it took is not known. `unavailable`: nothing answers the routes of the secrets. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
+     * `secret-unwritten`: the value of before stands. `secret-uncertain`: the clear is in place and a crash can still lose it, or whether it took is not known. `unavailable`: nothing answers the routes of the secrets. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). Or: The audit could not take the row of this act, so nothing ran and nothing changed (`audit-unavailable`).
      */
     503: Problem;
 };
@@ -14574,7 +15100,7 @@ export type WriteNodeSecretErrors = {
      */
     429: Problem;
     /**
-     * `secret-unwritten`: the value of before stands. `secret-uncertain`: the change is in place and a crash can still lose it, or whether it took is not known. `unavailable`: nothing answers the routes of the secrets. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
+     * `secret-unwritten`: the value of before stands. `secret-uncertain`: the change is in place and a crash can still lose it, or whether it took is not known. `unavailable`: nothing answers the routes of the secrets. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). Or: The audit could not take the row of this act, so nothing ran and nothing changed (`audit-unavailable`).
      */
     503: Problem;
 };
@@ -14683,7 +15209,7 @@ export type MakeTransferIdentityErrors = {
      */
     429: Problem;
     /**
-     * `transfer-identity-busy`: a backup or another change held the store until the deadline of this request, or the server could not start the make before then, so no change of the identity started, with `Retry-After: 5`. `transfer-identity-unopened`: the store did not open. `transfer-identity-unwritten`: the change did not take, and the identity of before stands. `transfer-identity-uncertain`: whether the change took is not known, or the make did not answer within 20 seconds, or within the 35 seconds of the request: read `GET` and compare the pin before a replace. `unavailable`: nothing answers the route. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
+     * `transfer-identity-busy`: a backup or another change held the store until the deadline of this request, or the server could not start the make before then, so no change of the identity started, with `Retry-After: 5`. `transfer-identity-unopened`: the store did not open. `transfer-identity-unwritten`: the change did not take, and the identity of before stands. `transfer-identity-uncertain`: whether the change took is not known, or the make did not answer within 20 seconds, or within the 35 seconds of the request: read `GET` and compare the pin before a replace. `unavailable`: nothing answers the route. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). Or: The audit could not take the row of this act, so nothing ran and nothing changed (`audit-unavailable`).
      */
     503: Problem;
 };
@@ -14916,7 +15442,7 @@ export type RedactErrors = {
      */
     500: Problem;
     /**
-     * The query log is not running, or its writes stopped before it took the request (`unavailable`): nothing was cleared. Or it is still starting (`query-log-starting`), it has not read the privacy settings yet, which a redaction of `client` needs (`privacy-not-read`), or the request has an answer that is not known yet (`still-clearing`). `privacy-not-read` cleared nothing and recorded nothing. A running server reads the settings before it serves the API, so it does not send this answer: it is a guard. `still-clearing` comes where 64 requests already wait, with `Retry-After: 1`, and where the job of the request did not end within 20 seconds, or the writer was still writing the request into its job, or the writes stopped while it did: the detail names the job, and a read of `/api/queries` says whether the column is clear. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
+     * The query log is not running, or its writes stopped before it took the request (`unavailable`): nothing was cleared. Or it is still starting (`query-log-starting`), it has not read the privacy settings yet, which a redaction of `client` needs (`privacy-not-read`), or the request has an answer that is not known yet (`still-clearing`). `privacy-not-read` cleared nothing and recorded nothing. A running server reads the settings before it serves the API, so it does not send this answer: it is a guard. `still-clearing` comes where 64 requests already wait, with `Retry-After: 1`, and where the job of the request did not end within 20 seconds, or the writer was still writing the request into its job, or the writes stopped while it did: the detail names the job, and a read of `/api/queries` says whether the column is clear. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). Or: The audit could not take the row of this act, so nothing ran and nothing changed (`audit-unavailable`).
      */
     503: Problem;
     /**
@@ -16321,7 +16847,7 @@ export type AddTsigKeyErrors = {
      */
     429: Problem;
     /**
-     * `tsig-keys-unreadable`: the key file does not read. `tsig-keys-unwritten`: the keys of before stand. `tsig-keys-uncertain`: whether the key is in place is not known. `unavailable`: nothing answers the routes of the keys. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
+     * `tsig-keys-unreadable`: the key file does not read. `tsig-keys-unwritten`: the keys of before stand. `tsig-keys-uncertain`: whether the key is in place is not known. `unavailable`: nothing answers the routes of the keys. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). Or: The audit could not take the row of this act, so nothing ran and nothing changed (`audit-unavailable`).
      */
     503: Problem;
 };
@@ -16383,7 +16909,7 @@ export type RemoveTsigKeyErrors = {
      */
     429: Problem;
     /**
-     * `tsig-keys-unreadable`: the key file does not read. `tsig-keys-unwritten`: the keys of before stand. `tsig-keys-uncertain`: the key is gone and a crash can still bring it back, or whether it is gone is not known. `unavailable`: nothing answers the routes of the keys. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
+     * `tsig-keys-unreadable`: the key file does not read. `tsig-keys-unwritten`: the keys of before stand. `tsig-keys-uncertain`: the key is gone and a crash can still bring it back, or whether it is gone is not known. `unavailable`: nothing answers the routes of the keys. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). Or: The audit could not take the row of this act, so nothing ran and nothing changed (`audit-unavailable`).
      */
     503: Problem;
 };
@@ -16446,7 +16972,7 @@ export type ResumeErrors = {
      */
     500: Problem;
     /**
-     * The clocks of the host gave no coherent reading (`clock-unsampled`), with `Retry-After: 1`, or the zone clock does not run (`clock-off`), such as while the server stops. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
+     * The clocks of the host gave no coherent reading (`clock-unsampled`), with `Retry-After: 1`, or the zone clock does not run (`clock-off`), such as while the server stops. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). Or: The audit could not take the row of this act, so nothing ran and nothing changed (`audit-unavailable`).
      */
     503: Problem;
 };
@@ -17816,7 +18342,7 @@ export type RefreshErrors = {
      */
     429: Problem;
     /**
-     * The zones are not published yet. Or no refresh task runs (`refresh-not-running`). Or the queue of asks is full, or the task did not answer within 2 seconds (`refresh-busy`): nothing started, so ask again. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
+     * The zones are not published yet. Or no refresh task runs (`refresh-not-running`). Or the queue of asks is full, or the task did not answer within 2 seconds (`refresh-busy`): nothing started, so ask again. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). Or: The audit could not take the row of this act, so nothing ran and nothing changed (`audit-unavailable`).
      */
     503: Problem;
 };
@@ -17831,6 +18357,60 @@ export type RefreshResponses = {
 };
 
 export type RefreshResponse = RefreshResponses[keyof RefreshResponses];
+
+export type ShowData = {
+    body?: never;
+    path: {
+        /**
+         * The id of the zone, the name of its directory under `zones/`
+         */
+        id: string;
+    };
+    query?: never;
+    url: '/api/zones/{id}/signing';
+};
+
+export type ShowErrors = {
+    /**
+     * The id is not the id of a zone: lower-case letters, digits and hyphens, 40 at most. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.
+     */
+    400: Problem;
+    /**
+     * No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    401: Problem;
+    /**
+     * The account has no right to view this (`forbidden`). An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     */
+    403: Problem;
+    /**
+     * The running revision holds no zone of an operator with this id, or the id is that of a stub zone or of the local root, which this route does not serve. A zone that the account cannot view answers the same
+     */
+    404: Problem;
+    /**
+     * Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    429: Problem;
+    /**
+     * A key gave no DS record, or the read broke (`signing-unread`). The log has the reason
+     */
+    500: Problem;
+    /**
+     * The zones are not published yet, or the server is stopping. Or a change holds the zones for longer than 2 seconds, or other reads of this kind keep every place for as long (`signing-busy`), with `Retry-After: 1`. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
+     */
+    503: Problem;
+};
+
+export type ShowError = ShowErrors[keyof ShowErrors];
+
+export type ShowResponses = {
+    /**
+     * The signing of the zone. A key that does not apply is absent, never null. A secondary and a catalog zone read as `not_signed`, because this server does not sign them, unless the name is held or the signing stops the zone
+     */
+    200: ZoneSigning;
+};
+
+export type ShowResponse = ShowResponses[keyof ShowResponses];
 
 export type ThawData = {
     /**

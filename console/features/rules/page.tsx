@@ -50,7 +50,7 @@ import {
 import { emptyPhrase, RULE_LISTS, RULE_TABS, ruleTab, totalsOf } from "@/features/rules/view"
 import { BLOCKING_LISTS } from "@/lib/drafts/lists-save"
 import { canWrite } from "@/lib/session/store"
-import { historyHref } from "@/lib/drafts/form"
+import { revisionHref } from "@/lib/drafts/form"
 import type { Entry } from "@/lib/drafts/list-changes"
 import { draftOf, type ListsState, refusalAbove, type Row, rowsOf, waitingLists } from "@/lib/drafts/lists-draft"
 
@@ -249,8 +249,8 @@ export function Rules() {
               }}
               onSave={() =>
                 edit.save((revision) => ({
-                  label: t("settings.showInHistory"),
-                  onClick: () => void navigate(historyHref(revision)),
+                  label: t("settings.showInAudit"),
+                  onClick: () => void navigate(revisionHref(revision)),
                 }))
               }
             />

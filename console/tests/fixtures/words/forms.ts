@@ -97,7 +97,7 @@ export const FORMS_WORDS: readonly (readonly [string, string])[] = [
   ["settings.check.warnings", "Warnings of the server"],
   ["settings.check.warningsCut", "The server has more warnings than it lists, so some about this page can be missing."],
   ["settings.savedAs", "Changes saved as revision {{revision}}"],
-  ["settings.showInHistory", "Show in History"],
+  ["settings.showInAudit", "Show in Audit"],
   ["settings.stillStored.name_one", "The query log still holds the names of {{count, number}} row"],
   ["settings.stillStored.name", "The query log still holds the names of {{count, number}} rows"],
   ["settings.stillStored.nameSome", "The query log still holds the names of some rows"],

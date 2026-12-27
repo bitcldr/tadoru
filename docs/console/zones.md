@@ -271,7 +271,7 @@ name is always "."." A server holds one local root. If the server forwards its q
 not check DNSSEC, the new local root is idle, and its page says so.
 
 Click "Add zone" in the panel. The page then shows the toast "Zone home.arpa added" with "Show in
-History", closes the panel and reads the list again. For a local root, the toast says "Local root
+Audit", closes the panel and reads the list again. For a local root, the toast says "Local root
 added".
 
 If the server warns of something in the new zone, the toast has the yellow-brown mark of a warning,
@@ -353,7 +353,7 @@ A secondary catalog goes with each member that it made, in one change. The quest
 count, such as "The server stops answering for catalog.partner.example and for the 12 zones that it
 made." To keep the members, turn the catalog off instead ([Change a zone](#change-a-zone)).
 
-After the removal, the page shows the toast "Zone home.arpa removed" with "Show in History", and
+After the removal, the page shows the toast "Zone home.arpa removed" with "Show in Audit", and
 reads the list again.
 
 - If somebody else removed the zone first, the page shows "home.arpa is gone. Another change
@@ -790,7 +790,7 @@ catalog.invalid", with the zone, the catalog and the groups, and the line "Each 
 reads this catalog copies example.org. That secondary also needs the right to transfer
 example.org." Click "Add member". The console sends the change to the zone of the member, with
 the revision of the read of the catalog. The toast says "example.org added to catalog.invalid."
-with "Show in History", and the catalog reads again.
+with "Show in Audit", and the catalog reads again.
 
 - If the server refuses the groups, its words show under "Groups", with the focus there.
 - If the server refuses something else, its words show above the fields.
@@ -817,7 +817,7 @@ reads the catalog deletes its copy of example.com. The zone stays on this server
 from catalog" to go on, or "Cancel".
 
 The console takes each catalog key out of the `zone.toml` of the member. After the removal, the
-toast says "example.com taken out of catalog.invalid." with "Show in History". The catalog reads
+toast says "example.com taken out of catalog.invalid." with "Show in Audit". The catalog reads
 again, and the focus goes to the title of the panel.
 
 - If another change came first, the question stays and says "Another change came first. Read the
@@ -959,7 +959,7 @@ member with a new label counts as removed and as added: it answers again when it
 
 Click "Release change" to go on. The server applies the change at once. The toast says what it did,
 such as "Change of catalog.partner.example released: 0 added, 12 removed, 1 changed", with "Show in
-History".
+Audit".
 
 - If another change waits by then, the server releases nothing. The question stays, says so and shows
   the new counts. Click "Release change" again only if you want that change.
@@ -1170,7 +1170,7 @@ words of [The check before the save](settings.md#the-check-before-the-save) of t
 No answer of the check stops "Save changes". Click "Save changes":
 
 - The save works. The panel closes with the toast "Transfers of home.arpa saved as [revision](../server/glossary.md#revision)
-  45", with "Show in History".
+  45", with "Show in Audit".
 - Another change came first. The form stays and says "Another change came first. The review now
   compares your values with revision 46." A setting that you did not change takes the value of
   the other change. A setting that you changed keeps your value, and the review shows the value
@@ -1840,7 +1840,7 @@ off while a change or a read is in progress, so you cannot send two changes at o
 
 - "Turn off" asks "Turn off home.arpa?" The server stops answering for the zone and keeps its
   records. The names go to the next zone or to the upstream. Click "Turn off" to go on. The page
-  shows the toast "Zone home.arpa turned off" with "Show in History".
+  shows the toast "Zone home.arpa turned off" with "Show in Audit".
 
   For a secondary zone, the server also stops copying the zone. It keeps the copy that it has,
   with its deadline. If that time passes while the zone is off, the zone answers each name with a server
@@ -1852,7 +1852,7 @@ off while a change or a read is in progress, so you cannot send two changes at o
 
 - "Turn on" turns the zone on at once, with no question. The server checks the zone against the
   other zones first. If it refuses, a toast shows its words. On success, the toast says "Zone
-  home.arpa turned on" with "Show in History". A secondary zone answers from the copy that it
+  home.arpa turned on" with "Show in Audit". A secondary zone answers from the copy that it
   kept, and the server asks the primaries for a newer one. The members of a secondary catalog follow the
   list again. If you turned a member off, its catalog does not turn it on again.
 - "Freeze" asks "Freeze home.arpa?" The server writes the updates of the zone into its files, and
@@ -1865,7 +1865,7 @@ off while a change or a read is in progress, so you cannot send two changes at o
   the serial of the SOA record, turn it on. A secondary server copies the zone again only when the
   serial is higher. The server then moves the serial by the scheme of the zone. It keeps the rest
   of the file as you wrote it. Click "Thaw". The toast says "Zone home.arpa thawed as revision
-  44" with "Show in History". If the server refuses the files, the dialog stays open and the focus
+  44" with "Show in Audit". If the server refuses the files, the dialog stays open and the focus
   moves to the words. It shows the words of the server, which name the file and the line. The zone
   stays frozen. Fix the file and click "Thaw" again.
 - "Import records from a file" adds the records of a zone file to the zone, as one change of its
@@ -1914,7 +1914,7 @@ off while a change or a read is in progress, so you cannot send two changes at o
   zone, also the records that are off, and serves the records of your file in their place. The serial comes from the file. The panel offers "Download zone
   file" first, so you can keep a copy. Click "Choose a file", pick a zone file, and click "Replace
   records". The file must be UTF-8 text, up to 16 MiB. The toast says "Records of home.arpa
-  replaced" with "Show in History", and the page reads the zone and its records again. If the
+  replaced" with "Show in Audit", and the page reads the zone and its records again. If the
   server refuses the file, the panel stays open with your file, and the focus moves to the words
   of the server. They name the file and the line. Fix the file, choose it again, and click
   "Replace records". A file over the limit (413), a slow link (408) or a busy server (503) shows a
@@ -2041,7 +2041,7 @@ words. Click "Back", and the words show under the field that they name, such as 
 
 Click "Change kind". The button is red where the zone loses its records. The toast says, for example,
 "home.arpa is now a stub that learns its servers from its primaries, as revision 413", with "Show in
-History" and the settings that were dropped. The page reads the zone again and shows the new kind.
+Audit" and the settings that were dropped. The page reads the zone again and shows the new kind.
 
 If the server refuses the change, the panel goes back to the form, with the words of the server under
 the field, or above the fields. Fix it, and click "Review and save" again. Other answers:

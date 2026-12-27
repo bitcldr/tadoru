@@ -29,15 +29,15 @@ test("saved with no action shows the message alone as a success", () => {
   assert.deepEqual(success.mock.calls[0]?.arguments, ["Changes saved"])
 })
 
-// The action is a button in the toast, such as "Show in History". The page
+// The action is a button in the toast, such as "Show in Audit". The page
 // gives the callback, because lib/ cannot use the router.
 test("saved with an action passes its label and its callback to Sonner", () => {
   const success = mock.method(toast, "success", () => 1)
   const onClick = () => undefined
-  saved("Changes saved as revision 42", { label: "Show in History", onClick })
+  saved("Changes saved as revision 42", { label: "Show in Audit", onClick })
   assert.deepEqual(success.mock.calls[0]?.arguments, [
     "Changes saved as revision 42",
-    { action: { label: "Show in History", onClick } },
+    { action: { label: "Show in Audit", onClick } },
   ])
 })
 
@@ -174,7 +174,7 @@ test("notify shows a done notice as a success with no action, and a warning with
       },
     ],
     t,
-    () => ({ label: "Show in History", onClick: () => undefined }),
+    () => ({ label: "Show in Audit", onClick: () => undefined }),
   )
   assert.deepEqual(success.mock.calls[0]?.arguments, ["settings.secret.saved.served"])
   assert.deepEqual(warning.mock.calls[0]?.arguments, [

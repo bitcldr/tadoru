@@ -40,5 +40,5 @@ export const PAGE_ICONS: Record<PagePath, RemixiconComponentType> = {
   "/settings/node/": RiServerLine,
   "/settings/blocking/": RiShieldLine,
   "/settings/accounts/": RiTeamLine,
-  "/settings/history/": RiHistoryLine,
+  "/settings/audit/": RiHistoryLine,
 }

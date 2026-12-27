@@ -1,5 +1,5 @@
 // The words of the zone transfers and of NOTIFY, in the settings, on the zones pages and on the
-// History page. Several tests read this table. Each row is a key of common.json and its English
+// Audit page. Several tests read this table. Each row is a key of common.json and its English
 // text. A change of a word changes this table and common.json together.
 export const ZONE_TRANSFERS_WORDS: readonly (readonly [string, string])[] = [
   ["settingsSections.server.transfers", "Transfers and NOTIFY"],

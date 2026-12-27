@@ -52,7 +52,7 @@ import { stopped } from "@/lib/feedback/toast"
 import { formatBytes } from "@/lib/format"
 import { takesDone } from "@/lib/form-close"
 import { canWrite } from "@/lib/session/store"
-import { historyHref } from "@/lib/drafts/form"
+import { revisionHref } from "@/lib/drafts/form"
 import type { Entry } from "@/lib/drafts/list-changes"
 import { draftOf, entryChanges, refusalAbove, rowsOf } from "@/lib/drafts/lists-draft"
 import { BLOCKING_LISTS } from "@/lib/drafts/lists-save"
@@ -393,8 +393,8 @@ export function Blocklists() {
                 }}
                 onSave={() =>
                   edit.save((revision) => ({
-                    label: t("settings.showInHistory"),
-                    onClick: () => void navigate(historyHref(revision)),
+                    label: t("settings.showInAudit"),
+                    onClick: () => void navigate(revisionHref(revision)),
                   }))
                 }
               />

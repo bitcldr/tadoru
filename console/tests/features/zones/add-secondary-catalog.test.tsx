@@ -76,7 +76,7 @@ test("the toast of the add shows what the server warns of in the new zone, and n
   assert.equal(toast?.getAttribute("data-type"), "warning")
   assert.equal(toast?.textContent?.includes(words("zones.addWarnings.catalogUnsigned")), true)
   assert.equal(toast?.textContent?.includes("about another zone"), false)
-  assert.equal(toast?.textContent?.includes(words("settings.showInHistory")), true)
+  assert.equal(toast?.textContent?.includes(words("settings.showInAudit")), true)
 })
 
 test("the toast of a catalog over TLS does not say that a forged copy can change its members", async () => {

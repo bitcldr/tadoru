@@ -96,10 +96,10 @@ export function savedPhrase(revision: number): Phrase {
   return { key: "settings.savedAs", values: { revision } }
 }
 
-// The link target of the row of a revision on the History page, for "Show
-// in History". The search is plain text, as in the address.
-export function historyHref(revision: number) {
-  return { to: "/settings/history/", search: { revision: String(revision) } } as const
+// The link target of the row of a revision on the Audit page, for "Show in
+// Audit". The search is plain text, as in the address.
+export function revisionHref(revision: number) {
+  return { to: "/settings/audit/", search: { tab: "revisions", revision: String(revision) } } as const
 }
 
 // The info toast of one entry of still_stored: the query log still holds

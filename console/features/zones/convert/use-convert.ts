@@ -7,7 +7,7 @@ import { useUnmountSignal } from "@/hooks/use-unmount-signal"
 import { keys as cacheKeys, startChange } from "@/lib/api/keys"
 import { checkConvert, type Converted, type ConvertZone } from "@/lib/api/zones"
 import { checkSignal } from "@/lib/drafts/check"
-import { historyHref } from "@/lib/drafts/form"
+import { revisionHref } from "@/lib/drafts/form"
 import { failedPhrase, info, saved } from "@/lib/feedback/toast"
 import { convertChange } from "@/features/zones/reads"
 import {
@@ -67,7 +67,7 @@ export function useConvert({ id, name, onLanded }: Options) {
     setMoveTo(pendingMove(next))
   }
 
-  // The convert landed: the toast with "Show in History", the move to the
+  // The convert landed: the toast with "Show in Audit", the move to the
   // page of the new id, and the reads of that id.
   function landed(answer: Converted, body: ConvertZone) {
     setKeys(NO_KEYS)
@@ -80,7 +80,7 @@ export function useConvert({ id, name, onLanded }: Options) {
     const phrase = savedPhrase(targetOfBody(body), name, answer.revision)
     saved(
       t(phrase.key, phrase.values),
-      { label: t("settings.showInHistory"), onClick: () => void navigate(historyHref(answer.revision)) },
+      { label: t("settings.showInAudit"), onClick: () => void navigate(revisionHref(answer.revision)) },
       lines.length > 0 ? lines.join(" ") : undefined,
     )
     if (answer.zone !== id) {

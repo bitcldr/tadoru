@@ -43,7 +43,7 @@ const SIDEBAR_ROWS: readonly Row[] = [
   { group: "Settings", page: "This node", path: "/settings/node/" },
   { group: "Settings", page: "Blocking", path: "/settings/blocking/" },
   { group: "Settings", page: "Accounts", path: "/settings/accounts/" },
-  { group: "Settings", page: "History", path: "/settings/history/" },
+  { group: "Settings", page: "Audit", path: "/settings/audit/" },
 ]
 
 function messages(): Record<string, Record<string, string>> {

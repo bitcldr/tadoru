@@ -651,7 +651,7 @@ export const OVERVIEW_WORDS: readonly (readonly [string, string])[] = [
   ],
   [
     "overview.health.help.refused",
-    "A change of the configuration failed its checks, so the server kept the last good configuration. History shows the change with the state Refused.",
+    "A change of the configuration failed its checks, so the server kept the last good configuration. The Audit page shows the change with the state Refused.",
   ],
   [
     "overview.health.help.restart",

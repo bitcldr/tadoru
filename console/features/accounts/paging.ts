@@ -1,6 +1,6 @@
 // The pages of the history of the Accounts page. The first page holds the
 // newest changes, and "Load older changes" adds the page below the smallest
-// `seq` loaded. The rules are those of the History page, in
+// `seq` loaded. The rules are those of the list of the revisions, in
 // lib/older-pages.ts.
 import type { AccountChangeRow, AccountHistoryPage } from "../../lib/api/accounts.ts"
 

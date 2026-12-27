@@ -2,7 +2,7 @@
 
 import { client } from './client.gen.ts';
 import type { Client, ClientMeta, Options as Options2, RequestResult, TDataShape } from './client/index.ts';
-import type { AcceptBlocklistSourceData, AcceptBlocklistSourceErrors, AcceptBlocklistSourceResponses, AccountHistoryData, AccountHistoryErrors, AccountHistoryResponses, AddGroupMemberData, AddGroupMemberErrors, AddGroupMemberResponses, AddTsigKeyData, AddTsigKeyErrors, AddTsigKeyResponses, AskServerData, AskServerErrors, AskServerResponses, BlockingSourcesData, BlockingSourcesErrors, BlockingSourcesResponses, BlockingStateData, BlockingStateErrors, BlockingStateResponses, BrowseData, BrowseErrors, BrowseResponses, ChangeData, ChangeErrors, ChangeNodePkcs12Data, ChangeNodePkcs12Errors, ChangeNodePkcs12Responses, ChangeResponses, ChangesData, ChangesErrors, ChangesResponses, CheckBlockingData, CheckBlockingErrors, CheckBlockingResponses, CheckClientsData, CheckClientsErrors, CheckClientsResponses, CheckData, CheckErrors, CheckNodeData, CheckNodeErrors, CheckNodeResponses, CheckpointData, CheckpointErrors, CheckpointResponses, CheckResponses, CheckServerData, CheckServerErrors, CheckServerResponses, CheckZoneData, CheckZoneErrors, CheckZoneResponses, ClearNodeSecretData, ClearNodeSecretErrors, ClearNodeSecretResponses, ClientsData, ClientsErrors, ClientsResponses, ConvertData, ConvertErrors, ConvertResponses, CreateAccountData, CreateAccountErrors, CreateAccountGroupData, CreateAccountGroupErrors, CreateAccountGroupResponses, CreateAccountResponses, CreateData, CreateErrors, CreateResponses, CreateTokenData, CreateTokenErrors, CreateTokenResponses, DebugReportData, DebugReportErrors, DebugReportResponses, DeleteAccountData, DeleteAccountErrors, DeleteAccountGroupData, DeleteAccountGroupErrors, DeleteAccountGroupResponses, DeleteAccountResponses, DeleteData, DeleteErrors, DeleteListFileData, DeleteListFileErrors, DeleteListFileResponses, DeleteResponses, DifferenceData, DifferenceErrors, DifferenceResponses, ExportData, ExportEntriesData, ExportEntriesErrors, ExportEntriesResponses, ExportErrors, ExportResponses, FindData, FindErrors, FindResponses, FlushData, FlushErrors, FlushResponses, FreezeData, FreezeErrors, FreezeResponses, HealthData, HealthErrors, HealthResponses, HourlyData, HourlyErrors, HourlyResponses, ImportData, ImportEntriesData, ImportEntriesErrors, ImportEntriesResponses, ImportErrors, ImportResponses, LatencyData, LatencyErrors, LatencyResponses, ListData, ListErrors, ListResponses, ListTokensData, ListTokensErrors, ListTokensResponses, LogInData, LogInErrors, LogInResponses, LogOutData, LogOutErrors, LogOutResponses, LogsData, LogsErrors, LogsResponses, MakeTransferIdentityData, MakeTransferIdentityErrors, MakeTransferIdentityResponses, MergeData, MergeErrors, MergeResponses, OneData, OneErrors, OneResponses, OpenapiData, OpenapiErrors, OpenapiResponses, PatchAccountData, PatchAccountErrors, PatchAccountGroupData, PatchAccountGroupErrors, PatchAccountGroupResponses, PatchAccountResponses, PatchBlockingData, PatchBlockingErrors, PatchBlockingResponses, PatchClientsData, PatchClientsErrors, PatchClientsResponses, PatchData, PatchErrors, PatchNodeData, PatchNodeErrors, PatchNodeResponses, PatchResponses, PatchServerData, PatchServerErrors, PatchServerResponses, QueriesData, QueriesErrors, QueriesResponses, ReadAccountGroupsData, ReadAccountGroupsErrors, ReadAccountGroupsResponses, ReadAccountRightsData, ReadAccountRightsErrors, ReadAccountRightsResponses, ReadAccountsData, ReadAccountsErrors, ReadAccountsResponses, ReadBlockingData, ReadBlockingErrors, ReadBlockingResponses, ReadCatalogData, ReadCatalogErrors, ReadCatalogResponses, ReadData, ReadErrors, ReadForwarderCatalogData, ReadForwarderCatalogErrors, ReadForwarderCatalogResponses, ReadListFileData, ReadListFileErrors, ReadListFileResponses, ReadNodeData, ReadNodeErrors, ReadNodeResponses, ReadNodeSecretsData, ReadNodeSecretsErrors, ReadNodeSecretsResponses, ReadResponses, ReadServerData, ReadServerErrors, ReadServerResponses, ReadSessionData, ReadSessionErrors, ReadSessionResponses, ReadTransferIdentityData, ReadTransferIdentityErrors, ReadTransferIdentityResponses, ReadTsigKeysData, ReadTsigKeysErrors, ReadTsigKeysResponses, RecordsData, RecordsErrors, RecordsResponses, RedactData, RedactErrors, RedactResponses, RefreshAllData, RefreshAllErrors, RefreshAllResponses, RefreshBlocklistSourceData, RefreshBlocklistSourceErrors, RefreshBlocklistSourceResponses, RefreshData, RefreshErrors, RefreshResponses, ReleaseData, ReleaseErrors, ReleaseResponses, RemoveGroupMemberData, RemoveGroupMemberErrors, RemoveGroupMemberResponses, RemoveTsigKeyData, RemoveTsigKeyErrors, RemoveTsigKeyResponses, ReplaceBlockingData, ReplaceBlockingErrors, ReplaceBlockingResponses, ReplaceClientsData, ReplaceClientsErrors, ReplaceClientsResponses, ReplaceNodeData, ReplaceNodeErrors, ReplaceNodeResponses, ReplaceServerData, ReplaceServerErrors, ReplaceServerResponses, ResumeData, ResumeErrors, ResumeResponses, RevisionsData, RevisionsErrors, RevisionsResponses, RevokeTokenData, RevokeTokenErrors, RevokeTokenResponses, RollbackData, RollbackErrors, RollbackResponses, SearchData, SearchErrors, SearchResponses, SetAccountRightsData, SetAccountRightsErrors, SetAccountRightsResponses, SetBlockingStateData, SetBlockingStateErrors, SetBlockingStateResponses, SetGroupRightsData, SetGroupRightsErrors, SetGroupRightsResponses, SetPasswordData, SetPasswordErrors, SetPasswordResponses, SetupData, SetupErrors, SetupResponses, SetupStateData, SetupStateErrors, SetupStateResponses, ThawData, ThawErrors, ThawResponses, TopBlockedData, TopBlockedErrors, TopBlockedResponses, TopData, TopErrors, TopResponses, UploadData, UploadErrors, UploadResponses, UpstreamsData, UpstreamsErrors, UpstreamsResponses, WriteNodeSecretData, WriteNodeSecretErrors, WriteNodeSecretResponses } from './types.gen.ts';
+import type { AcceptBlocklistSourceData, AcceptBlocklistSourceErrors, AcceptBlocklistSourceResponses, AccountHistoryData, AccountHistoryErrors, AccountHistoryResponses, AddGroupMemberData, AddGroupMemberErrors, AddGroupMemberResponses, AddTsigKeyData, AddTsigKeyErrors, AddTsigKeyResponses, AskServerData, AskServerErrors, AskServerResponses, AuditData, AuditErrors, AuditResponses, BlockingSourcesData, BlockingSourcesErrors, BlockingSourcesResponses, BlockingStateData, BlockingStateErrors, BlockingStateResponses, BrowseData, BrowseErrors, BrowseResponses, ChangeData, ChangeErrors, ChangeNodePkcs12Data, ChangeNodePkcs12Errors, ChangeNodePkcs12Responses, ChangeResponses, ChangesData, ChangesErrors, ChangesResponses, CheckBlockingData, CheckBlockingErrors, CheckBlockingResponses, CheckClientsData, CheckClientsErrors, CheckClientsResponses, CheckData, CheckErrors, CheckNodeData, CheckNodeErrors, CheckNodeResponses, CheckpointData, CheckpointErrors, CheckpointResponses, CheckResponses, CheckServerData, CheckServerErrors, CheckServerResponses, CheckZoneData, CheckZoneErrors, CheckZoneResponses, ClearNodeSecretData, ClearNodeSecretErrors, ClearNodeSecretResponses, ClientsData, ClientsErrors, ClientsResponses, ConvertData, ConvertErrors, ConvertResponses, CreateAccountData, CreateAccountErrors, CreateAccountGroupData, CreateAccountGroupErrors, CreateAccountGroupResponses, CreateAccountResponses, CreateData, CreateErrors, CreateResponses, CreateTokenData, CreateTokenErrors, CreateTokenResponses, DebugReportData, DebugReportErrors, DebugReportResponses, DeleteAccountData, DeleteAccountErrors, DeleteAccountGroupData, DeleteAccountGroupErrors, DeleteAccountGroupResponses, DeleteAccountResponses, DeleteData, DeleteErrors, DeleteListFileData, DeleteListFileErrors, DeleteListFileResponses, DeleteResponses, DifferenceData, DifferenceErrors, DifferenceResponses, EntryData, EntryErrors, EntryResponses, ExportData, ExportEntriesData, ExportEntriesErrors, ExportEntriesResponses, ExportErrors, ExportResponses, FindData, FindErrors, FindResponses, FlushData, FlushErrors, FlushResponses, FreezeData, FreezeErrors, FreezeResponses, HealthData, HealthErrors, HealthResponses, HourlyData, HourlyErrors, HourlyResponses, ImportData, ImportEntriesData, ImportEntriesErrors, ImportEntriesResponses, ImportErrors, ImportResponses, LatencyData, LatencyErrors, LatencyResponses, ListData, ListErrors, ListResponses, ListTokensData, ListTokensErrors, ListTokensResponses, LogInData, LogInErrors, LogInResponses, LogOutData, LogOutErrors, LogOutResponses, LogsData, LogsErrors, LogsResponses, MakeTransferIdentityData, MakeTransferIdentityErrors, MakeTransferIdentityResponses, MergeData, MergeErrors, MergeResponses, OneData, OneErrors, OneResponses, OpenapiData, OpenapiErrors, OpenapiResponses, PatchAccountData, PatchAccountErrors, PatchAccountGroupData, PatchAccountGroupErrors, PatchAccountGroupResponses, PatchAccountResponses, PatchBlockingData, PatchBlockingErrors, PatchBlockingResponses, PatchClientsData, PatchClientsErrors, PatchClientsResponses, PatchData, PatchErrors, PatchNodeData, PatchNodeErrors, PatchNodeResponses, PatchResponses, PatchServerData, PatchServerErrors, PatchServerResponses, QueriesData, QueriesErrors, QueriesResponses, ReadAccountGroupsData, ReadAccountGroupsErrors, ReadAccountGroupsResponses, ReadAccountRightsData, ReadAccountRightsErrors, ReadAccountRightsResponses, ReadAccountsData, ReadAccountsErrors, ReadAccountsResponses, ReadBlockingData, ReadBlockingErrors, ReadBlockingResponses, ReadCatalogData, ReadCatalogErrors, ReadCatalogResponses, ReadData, ReadErrors, ReadForwarderCatalogData, ReadForwarderCatalogErrors, ReadForwarderCatalogResponses, ReadListFileData, ReadListFileErrors, ReadListFileResponses, ReadNodeData, ReadNodeErrors, ReadNodeResponses, ReadNodeSecretsData, ReadNodeSecretsErrors, ReadNodeSecretsResponses, ReadResponses, ReadServerData, ReadServerErrors, ReadServerResponses, ReadSessionData, ReadSessionErrors, ReadSessionResponses, ReadTransferIdentityData, ReadTransferIdentityErrors, ReadTransferIdentityResponses, ReadTsigKeysData, ReadTsigKeysErrors, ReadTsigKeysResponses, RecordsData, RecordsErrors, RecordsResponses, RedactData, RedactErrors, RedactResponses, RefreshAllData, RefreshAllErrors, RefreshAllResponses, RefreshBlocklistSourceData, RefreshBlocklistSourceErrors, RefreshBlocklistSourceResponses, RefreshData, RefreshErrors, RefreshResponses, ReleaseData, ReleaseErrors, ReleaseResponses, RemoveGroupMemberData, RemoveGroupMemberErrors, RemoveGroupMemberResponses, RemoveTsigKeyData, RemoveTsigKeyErrors, RemoveTsigKeyResponses, ReplaceBlockingData, ReplaceBlockingErrors, ReplaceBlockingResponses, ReplaceClientsData, ReplaceClientsErrors, ReplaceClientsResponses, ReplaceNodeData, ReplaceNodeErrors, ReplaceNodeResponses, ReplaceServerData, ReplaceServerErrors, ReplaceServerResponses, ResumeData, ResumeErrors, ResumeResponses, RevisionsData, RevisionsErrors, RevisionsResponses, RevokeTokenData, RevokeTokenErrors, RevokeTokenResponses, RollbackData, RollbackErrors, RollbackResponses, SearchData, SearchErrors, SearchResponses, SetAccountRightsData, SetAccountRightsErrors, SetAccountRightsResponses, SetBlockingStateData, SetBlockingStateErrors, SetBlockingStateResponses, SetGroupRightsData, SetGroupRightsErrors, SetGroupRightsResponses, SetPasswordData, SetPasswordErrors, SetPasswordResponses, SetupData, SetupErrors, SetupResponses, SetupStateData, SetupStateErrors, SetupStateResponses, ShowData, ShowErrors, ShowResponses, ThawData, ThawErrors, ThawResponses, TopBlockedData, TopBlockedErrors, TopBlockedResponses, TopData, TopErrors, TopResponses, UploadData, UploadErrors, UploadResponses, UpstreamsData, UpstreamsErrors, UpstreamsResponses, WriteNodeSecretData, WriteNodeSecretErrors, WriteNodeSecretResponses } from './types.gen.ts';
 
 export type Options<TData extends TDataShape = TDataShape, ThrowOnError extends boolean = boolean, TResponse = unknown> = Options2<TData, ThrowOnError, TResponse> & {
     /**
@@ -279,6 +279,41 @@ export const setAccountRights = <ThrowOnError extends boolean = false>(options: 
         'Content-Type': 'application/json',
         ...options.headers
     }
+});
+
+/**
+ * The audit, newest first: who did what, from where, and how it ended.
+ *
+ * Each revision is in it, whoever made it, also the server itself. A change of the records or of the keys
+ * of a zone that the server made for a machine or for itself is in it with `machines=true` alone.
+ *
+ * Role: `admin`, `operator` or `viewer`, or the right `view` on `history`. The rows of the ledgers
+ * `accounts` and `sessions`, and the fields `actor`, `credential` and `client`, are for an admin and for
+ * the socket. Each other row needs the right that a read of the same thing needs.
+ */
+export const audit = <ThrowOnError extends boolean = false>(options?: Options<AuditData, ThrowOnError>): RequestResult<AuditResponses, AuditErrors, ThrowOnError> => (options?.client ?? client).get<AuditResponses, AuditErrors, ThrowOnError>({
+    security: [{ scheme: 'bearer', type: 'http' }, {
+            in: 'cookie',
+            name: '__Host-tadoru_session',
+            type: 'apiKey'
+        }],
+    url: '/api/audit',
+    ...options
+});
+
+/**
+ * One row of the audit, with the values before and after of a change of the configuration.
+ *
+ * Role: as for `GET /api/audit`. The values are those of the files that the account can view.
+ */
+export const entry = <ThrowOnError extends boolean = false>(options: Options<EntryData, ThrowOnError>): RequestResult<EntryResponses, EntryErrors, ThrowOnError> => (options.client ?? client).get<EntryResponses, EntryErrors, ThrowOnError>({
+    security: [{ scheme: 'bearer', type: 'http' }, {
+            in: 'cookie',
+            name: '__Host-tadoru_session',
+            type: 'apiKey'
+        }],
+    url: '/api/audit/{ledger}/{row}',
+    ...options
 });
 
 /**
@@ -672,7 +707,8 @@ export const browse = <ThrowOnError extends boolean = false>(options?: Options<B
  * second flush of one name leaves what the first left. So it takes no `If-Match` and no
  * `Idempotency-Key`. Each name above the one flushed also loses what answers it from above: a
  * denial of a whole name, a DNAME, and the closest zone cut unless that is the root's. The answer
- * counts what went. The record of a flush is a log line with the caller and the counts.
+ * counts what went. The audit has a row for each flush, which never holds the
+ * name, and the log has a line with the counts.
  */
 export const flush = <ThrowOnError extends boolean = false>(options: Options<FlushData, ThrowOnError>): RequestResult<FlushResponses, FlushErrors, ThrowOnError> => (options.client ?? client).post<FlushResponses, FlushErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }, {
@@ -2065,6 +2101,25 @@ export const refresh = <ThrowOnError extends boolean = false>(options: Options<R
         'Content-Type': 'application/json',
         ...options.headers
     }
+});
+
+/**
+ * The signing of one zone: its state, its public keys and the DS records for the parent zone.
+ *
+ * It changes nothing. The answer has no private key and no name of a key file. A client accepts a
+ * value that it does not know in each field that is a code, and it treats an unknown state of a DS
+ * record as `wait`.
+ *
+ * Role: `admin`, `operator` or `viewer`, or the right `view` on `zones` or on this zone, or the server's own uid or root on the socket.
+ */
+export const show = <ThrowOnError extends boolean = false>(options: Options<ShowData, ThrowOnError>): RequestResult<ShowResponses, ShowErrors, ThrowOnError> => (options.client ?? client).get<ShowResponses, ShowErrors, ThrowOnError>({
+    security: [{ scheme: 'bearer', type: 'http' }, {
+            in: 'cookie',
+            name: '__Host-tadoru_session',
+            type: 'apiKey'
+        }],
+    url: '/api/zones/{id}/signing',
+    ...options
 });
 
 /**

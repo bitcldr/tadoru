@@ -2235,6 +2235,349 @@
         }
       }
     },
+    "/api/audit": {
+      "get": {
+        "tags": ["audit"],
+        "summary": "The audit, newest first: who did what, from where, and how it ended.",
+        "description": "Each revision is in it, whoever made it, also the server itself. A change of the records or of the keys\nof a zone that the server made for a machine or for itself is in it with `machines=true` alone.\n\nRole: `admin`, `operator` or `viewer`, or the right `view` on `history`. The rows of the ledgers\n`accounts` and `sessions`, and the fields `actor`, `credential` and `client`, are for an admin and for\nthe socket. Each other row needs the right that a read of the same thing needs.",
+        "operationId": "audit",
+        "parameters": [
+          {
+            "name": "before",
+            "in": "query",
+            "description": "The `next` of the page before, with the same filters. Absent, the page starts at the newest row.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "The most rows of the page, from 1 to 1000, and 200 by default.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            },
+            "example": 200
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "description": "The rows of this time and later, in seconds since the Unix epoch.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "example": 1789137416
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "description": "The rows of this time and earlier, in seconds since the Unix epoch.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "example": 1789223816
+          },
+          {
+            "name": "actor",
+            "in": "query",
+            "description": "The rows of this actor, by the whole name or the whole identifier.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "example": "alice"
+          },
+          {
+            "name": "action",
+            "in": "query",
+            "description": "The rows of this action.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "example": "cache-flush"
+          },
+          {
+            "name": "object",
+            "in": "query",
+            "description": "The rows whose `object` is this one.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "ledger",
+            "in": "query",
+            "description": "The rows of this ledger alone.",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/AuditLedger"
+            }
+          },
+          {
+            "name": "machines",
+            "in": "query",
+            "description": "`true` shows the changes of the records and of the keys of a zone too that the server made for a\nmachine or for itself, such as a dynamic update.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One page of the audit. Inside one ledger the rows stand in the order of the writes. Between the ledgers the newest goes first, so a clock that jumped can put two rows of two ledgers in the wrong order",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuditList"
+                },
+                "example": {
+                  "rows": [
+                    {
+                      "action": "cache-flush",
+                      "actor": "b470dfe3a6d01b92",
+                      "actor_name": "alice",
+                      "at": 1789137420,
+                      "client": "192.0.2.7",
+                      "credential": "5f0c",
+                      "how": "session",
+                      "ledger": "acts",
+                      "object": "all",
+                      "outcome": "done",
+                      "row": "12"
+                    },
+                    {
+                      "action": "change",
+                      "actor": "b470dfe3a6d01b92",
+                      "actor_name": "alice",
+                      "at": 1789137416,
+                      "client": "192.0.2.7",
+                      "credential": "91ab",
+                      "detail": "set max_retries to 4 in server.toml",
+                      "how": "token",
+                      "ledger": "configuration",
+                      "outcome": "done",
+                      "revision": 43,
+                      "row": "r43"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A parameter does not read. Or `before` is of an earlier run of the server (`cursor-old`), or of other filters or other rights (`cursor-other`): start at the first page. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "An account that is not allowed to read this, or a ledger that is for an admin. An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Reading the audit failed (`storage`)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The read did not end within 3 seconds (`accounts-busy`), or two such pages are made already for accounts that cannot view each part of the configuration (`busy-comparing`). Try again. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/audit/{ledger}/{row}": {
+      "get": {
+        "tags": ["audit"],
+        "summary": "One row of the audit, with the values before and after of a change of the configuration.",
+        "description": "Role: as for `GET /api/audit`. The values are those of the files that the account can view.",
+        "operationId": "entry",
+        "parameters": [
+          {
+            "name": "ledger",
+            "in": "path",
+            "description": "The `ledger` of the row",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/AuditLedger"
+            }
+          },
+          {
+            "name": "row",
+            "in": "path",
+            "description": "The `row` of the row",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "r43"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The row",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuditEntry"
+                },
+                "example": {
+                  "action": "change",
+                  "actor_name": "alice",
+                  "at": 1789137416,
+                  "detail": "set max_retries to 4 in server.toml",
+                  "how": "token",
+                  "ledger": "configuration",
+                  "outcome": "done",
+                  "revision": 43,
+                  "row": "r43",
+                  "values": {
+                    "files": [
+                      {
+                        "file": "server.toml",
+                        "values": {
+                          "settings": [
+                            {
+                              "setting": "max_retries",
+                              "value": {
+                                "after": 4,
+                                "before": 3
+                              }
+                            }
+                          ]
+                        }
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "There is no such ledger. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "An account that is not allowed to read this, or a ledger that is for an admin. An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "There is no such row, or the account cannot view it",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Reading the audit failed (`storage`)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The read did not end within 3 seconds (`accounts-busy`), or too many comparisons run at once (`busy-comparing`). Try again. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/blocking": {
       "get": {
         "tags": ["configuration"],
@@ -3456,7 +3799,7 @@
             }
           },
           "503": {
-            "description": "Nothing keeps the lists current, so there is nothing to refresh (`blocking-not-running`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
+            "description": "Nothing keeps the lists current, so there is nothing to refresh (`blocking-not-running`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). Or: The audit could not take the row of this act, so nothing ran and nothing changed (`audit-unavailable`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -3832,7 +4175,7 @@
             }
           },
           "503": {
-            "description": "Nothing keeps the lists current, so there is nothing to accept. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
+            "description": "Nothing keeps the lists current, so there is nothing to accept. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). Or: The audit could not take the row of this act, so nothing ran and nothing changed (`audit-unavailable`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4515,7 +4858,7 @@
             }
           },
           "503": {
-            "description": "Nothing keeps the lists current, so there is nothing to refresh. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
+            "description": "Nothing keeps the lists current, so there is nothing to refresh. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). Or: The audit could not take the row of this act, so nothing ran and nothing changed (`audit-unavailable`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4857,7 +5200,7 @@
       "post": {
         "tags": ["cache"],
         "summary": "Remove entries from the cache: at one name, at a name and every name below it, or everything.",
-        "description": "Runtime state rather than configuration: nothing replays it and nothing replicates it, and a\nsecond flush of one name leaves what the first left. So it takes no `If-Match` and no\n`Idempotency-Key`. Each name above the one flushed also loses what answers it from above: a\ndenial of a whole name, a DNAME, and the closest zone cut unless that is the root's. The answer\ncounts what went. The record of a flush is a log line with the caller and the counts.",
+        "description": "Runtime state rather than configuration: nothing replays it and nothing replicates it, and a\nsecond flush of one name leaves what the first left. So it takes no `If-Match` and no\n`Idempotency-Key`. Each name above the one flushed also loses what answers it from above: a\ndenial of a whole name, a DNAME, and the closest zone cut unless that is the root's. The answer\ncounts what went. The audit has a row for each flush, which never holds the\nname, and the log has a line with the counts.",
         "operationId": "flush",
         "requestBody": {
           "description": "What to flush",
@@ -4985,7 +5328,7 @@
             }
           },
           "503": {
-            "description": "Nothing answers cache requests, or the flush outlasted the wait and its outcome is unknown. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
+            "description": "Nothing answers cache requests, or the flush outlasted the wait and its outcome is unknown. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). Or: The audit could not take the row of this act, so nothing ran and nothing changed (`audit-unavailable`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -7672,7 +8015,7 @@
             }
           },
           "503": {
-            "description": "`secret-unwritten`: the value of before stands. `secret-uncertain`: the change is in place and a crash can still lose it, or whether it took is not known. `unavailable`: nothing answers the routes of the secrets. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
+            "description": "`secret-unwritten`: the value of before stands. `secret-uncertain`: the change is in place and a crash can still lose it, or whether it took is not known. `unavailable`: nothing answers the routes of the secrets. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). Or: The audit could not take the row of this act, so nothing ran and nothing changed (`audit-unavailable`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -7793,7 +8136,7 @@
             }
           },
           "503": {
-            "description": "`secret-unwritten`: the value of before stands. `secret-uncertain`: the clear is in place and a crash can still lose it, or whether it took is not known. `unavailable`: nothing answers the routes of the secrets. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
+            "description": "`secret-unwritten`: the value of before stands. `secret-uncertain`: the clear is in place and a crash can still lose it, or whether it took is not known. `unavailable`: nothing answers the routes of the secrets. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). Or: The audit could not take the row of this act, so nothing ran and nothing changed (`audit-unavailable`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -8021,7 +8364,7 @@
             }
           },
           "503": {
-            "description": "`transfer-identity-busy`: a backup or another change held the store until the deadline of this request, or the server could not start the make before then, so no change of the identity started, with `Retry-After: 5`. `transfer-identity-unopened`: the store did not open. `transfer-identity-unwritten`: the change did not take, and the identity of before stands. `transfer-identity-uncertain`: whether the change took is not known, or the make did not answer within 20 seconds, or within the 35 seconds of the request: read `GET` and compare the pin before a replace. `unavailable`: nothing answers the route. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
+            "description": "`transfer-identity-busy`: a backup or another change held the store until the deadline of this request, or the server could not start the make before then, so no change of the identity started, with `Retry-After: 5`. `transfer-identity-unopened`: the store did not open. `transfer-identity-unwritten`: the change did not take, and the identity of before stands. `transfer-identity-uncertain`: whether the change took is not known, or the make did not answer within 20 seconds, or within the 35 seconds of the request: read `GET` and compare the pin before a replace. `unavailable`: nothing answers the route. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). Or: The audit could not take the row of this act, so nothing ran and nothing changed (`audit-unavailable`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -8489,7 +8832,7 @@
             }
           },
           "503": {
-            "description": "The query log is not running, or its writes stopped before it took the request (`unavailable`): nothing was cleared. Or it is still starting (`query-log-starting`), it has not read the privacy settings yet, which a redaction of `client` needs (`privacy-not-read`), or the request has an answer that is not known yet (`still-clearing`). `privacy-not-read` cleared nothing and recorded nothing. A running server reads the settings before it serves the API, so it does not send this answer: it is a guard. `still-clearing` comes where 64 requests already wait, with `Retry-After: 1`, and where the job of the request did not end within 20 seconds, or the writer was still writing the request into its job, or the writes stopped while it did: the detail names the job, and a read of `/api/queries` says whether the column is clear. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
+            "description": "The query log is not running, or its writes stopped before it took the request (`unavailable`): nothing was cleared. Or it is still starting (`query-log-starting`), it has not read the privacy settings yet, which a redaction of `client` needs (`privacy-not-read`), or the request has an answer that is not known yet (`still-clearing`). `privacy-not-read` cleared nothing and recorded nothing. A running server reads the settings before it serves the API, so it does not send this answer: it is a guard. `still-clearing` comes where 64 requests already wait, with `Retry-After: 1`, and where the job of the request did not end within 20 seconds, or the writer was still writing the request into its job, or the writes stopped while it did: the detail names the job, and a read of `/api/queries` says whether the column is clear. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). Or: The audit could not take the row of this act, so nothing ran and nothing changed (`audit-unavailable`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -11664,7 +12007,7 @@
             }
           },
           "503": {
-            "description": "`tsig-keys-unreadable`: the key file does not read. `tsig-keys-unwritten`: the keys of before stand. `tsig-keys-uncertain`: whether the key is in place is not known. `unavailable`: nothing answers the routes of the keys. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
+            "description": "`tsig-keys-unreadable`: the key file does not read. `tsig-keys-unwritten`: the keys of before stand. `tsig-keys-uncertain`: whether the key is in place is not known. `unavailable`: nothing answers the routes of the keys. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). Or: The audit could not take the row of this act, so nothing ran and nothing changed (`audit-unavailable`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -11788,7 +12131,7 @@
             }
           },
           "503": {
-            "description": "`tsig-keys-unreadable`: the key file does not read. `tsig-keys-unwritten`: the keys of before stand. `tsig-keys-uncertain`: the key is gone and a crash can still bring it back, or whether it is gone is not known. `unavailable`: nothing answers the routes of the keys. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
+            "description": "`tsig-keys-unreadable`: the key file does not read. `tsig-keys-unwritten`: the keys of before stand. `tsig-keys-uncertain`: the key is gone and a crash can still bring it back, or whether it is gone is not known. `unavailable`: nothing answers the routes of the keys. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). Or: The audit could not take the row of this act, so nothing ran and nothing changed (`audit-unavailable`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -11913,7 +12256,7 @@
             }
           },
           "503": {
-            "description": "The clocks of the host gave no coherent reading (`clock-unsampled`), with `Retry-After: 1`, or the zone clock does not run (`clock-off`), such as while the server stops. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
+            "description": "The clocks of the host gave no coherent reading (`clock-unsampled`), with `Retry-After: 1`, or the zone clock does not run (`clock-off`), such as while the server stops. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). Or: The audit could not take the row of this act, so nothing ran and nothing changed (`audit-unavailable`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -14967,7 +15310,141 @@
             }
           },
           "503": {
-            "description": "The zones are not published yet. Or no refresh task runs (`refresh-not-running`). Or the queue of asks is full, or the task did not answer within 2 seconds (`refresh-busy`): nothing started, so ask again. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
+            "description": "The zones are not published yet. Or no refresh task runs (`refresh-not-running`). Or the queue of asks is full, or the task did not answer within 2 seconds (`refresh-busy`): nothing started, so ask again. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). Or: The audit could not take the row of this act, so nothing ran and nothing changed (`audit-unavailable`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/zones/{id}/signing": {
+      "get": {
+        "tags": ["zones"],
+        "summary": "The signing of one zone: its state, its public keys and the DS records for the parent zone.",
+        "description": "It changes nothing. The answer has no private key and no name of a key file. A client accepts a\nvalue that it does not know in each field that is a code, and it treats an unknown state of a DS\nrecord as `wait`.\n\nRole: `admin`, `operator` or `viewer`, or the right `view` on `zones` or on this zone, or the server's own uid or root on the socket.",
+        "operationId": "show",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The id of the zone, the name of its directory under `zones/`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The signing of the zone. A key that does not apply is absent, never null. A secondary and a catalog zone read as `not_signed`, because this server does not sign them, unless the name is held or the signing stops the zone",
+            "headers": {
+              "cache-control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "`no-store`, because the state moves with no new revision"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ZoneSigning"
+                },
+                "example": {
+                  "ds": [
+                    {
+                      "record": "60485 13 2 D4B7D520E7BB5F0F67674A0CCEB1E3E0614B93C4F9E99B8383F6A1E4469DA50A",
+                      "state": "wait",
+                      "tag": 60485
+                    }
+                  ],
+                  "keys": [
+                    {
+                      "algorithm": "ecdsap256sha256",
+                      "dnskey": "257 3 13 oJMRESz5E4gYzS/q6XDrvU1qMPYIjCWz",
+                      "role": "csk",
+                      "state": "active",
+                      "tag": 60485
+                    }
+                  ],
+                  "name": "example.org.",
+                  "retired_keys": 0,
+                  "serial": 2026122501,
+                  "source_serial": 2026122500,
+                  "state": "signed",
+                  "warnings": [],
+                  "zone": "example-org"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The id is not the id of a zone: lower-case letters, digits and hyphens, 40 at most. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The account has no right to view this (`forbidden`). An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The running revision holds no zone of an operator with this id, or the id is that of a stub zone or of the local root, which this route does not serve. A zone that the account cannot view answers the same",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "A key gave no DS record, or the read broke (`signing-unread`). The log has the reason",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The zones are not published yet, or the server is stopping. Or a change holds the zones for longer than 2 seconds, or other reads of this kind keep every place for as long (`signing-busy`), with `Retry-After: 1`. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -15584,6 +16061,135 @@
             "format": "int64",
             "description": "The start of what the counts cover, in milliseconds since the Unix epoch. It is less than\nan hour ago after a start of the server, because a start empties the counts. A reload keeps the\ncounts of an upstream that stays in its route with nothing about it changed. A new address,\nprotocol, server name, path or proxy starts its counts again.",
             "example": 1789134000000
+          }
+        }
+      },
+      "AuditEntry": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/AuditRow"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "changed": {
+                "$ref": "#/components/schemas/Changes",
+                "description": "The files that the revision changed, and the names of their settings, where the account can view\nthem. Absent for each other row."
+              },
+              "values": {
+                "$ref": "#/components/schemas/KeptChanges",
+                "description": "What the revision changed, with the values before and after. Absent for each other row, for a\nchange that did not apply, and for a row of an older version. A secret, a note and a path are\nnever in it: `hidden` says that such a setting changed."
+              }
+            }
+          }
+        ],
+        "description": "One row of the audit with its values."
+      },
+      "AuditLedger": {
+        "type": "string",
+        "description": "A ledger of the audit.",
+        "enum": ["configuration", "accounts", "sessions", "acts"]
+      },
+      "AuditList": {
+        "type": "object",
+        "description": "One page of the audit.",
+        "required": ["rows"],
+        "properties": {
+          "next": {
+            "type": "string",
+            "description": "What the next page sends as `before`. Absent at the end of the audit."
+          },
+          "rows": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AuditRow"
+            },
+            "description": "The rows, newest first. A page can hold fewer rows than `limit`, or none, and still have a `next`."
+          }
+        }
+      },
+      "AuditOutcome": {
+        "type": "string",
+        "description": "How something ended.",
+        "enum": ["started", "done", "failed"]
+      },
+      "AuditRow": {
+        "type": "object",
+        "description": "One row of the audit: who did what, when, from where, and how it ended.",
+        "required": ["ledger", "row", "at", "action", "outcome"],
+        "properties": {
+          "action": {
+            "type": "string",
+            "description": "What was done. In the ledger `configuration`: `change` for a revision, `records` for a change\nof the records of a zone, and `keys` for a change of the keys of a signed zone."
+          },
+          "actor": {
+            "type": ["string", "null"],
+            "description": "Who did it, by identifier. An admin alone gets it."
+          },
+          "actor_name": {
+            "type": ["string", "null"],
+            "description": "The name of who did it, at that time."
+          },
+          "at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When it was written, in seconds since the Unix epoch."
+          },
+          "client": {
+            "type": ["string", "null"],
+            "description": "The address that they came from. An admin alone gets it."
+          },
+          "command": {
+            "type": ["string", "null"],
+            "description": "The id of the command, in the ledger `configuration`. Absent where the history says `hidden` in\nits place."
+          },
+          "credential": {
+            "type": ["string", "null"],
+            "description": "The public identifier of their session or token, which is no secret. An admin alone gets it."
+          },
+          "detail": {
+            "type": ["string", "null"],
+            "description": "More about it, in a few words."
+          },
+          "hidden": {
+            "type": "boolean",
+            "description": "`true` where the revision changed something that the account cannot view."
+          },
+          "how": {
+            "type": ["string", "null"],
+            "description": "How they came to the server: `session`, `token`, `socket`, `cli` or `server`. Absent in a row of\nan older version."
+          },
+          "ledger": {
+            "$ref": "#/components/schemas/AuditLedger"
+          },
+          "name": {
+            "type": ["string", "null"],
+            "description": "The name that an account or a group had at the time."
+          },
+          "object": {
+            "type": ["string", "null"],
+            "description": "What it was done to: an account, a group, a list, a zone, the name of a secret or of a key."
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/AuditOutcome"
+          },
+          "problem": {
+            "type": ["string", "null"],
+            "description": "Why it failed."
+          },
+          "revision": {
+            "type": ["integer", "null"],
+            "format": "int64",
+            "description": "The revision that the change became.",
+            "minimum": 0
+          },
+          "row": {
+            "type": "string",
+            "description": "The name of the row in its ledger, for `GET /api/audit/{ledger}/{row}`."
+          },
+          "was": {
+            "type": ["string", "null"],
+            "description": "What `detail` was before, for a new role and for a new display name, where an empty text is no\ndisplay name."
           }
         }
       },
@@ -16837,6 +17443,13 @@
             "format": "int64",
             "description": "The revision that ran where the change was checked. For an `unchanged` change, the revision\nthat holds what it writes. Where `command` is present, the revision that command became.\nAbsent where no revision runs.",
             "minimum": 0
+          },
+          "signs": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Each zone that the save signs again, by its id. The check made sure that the key file of the\nzone is there and that the signed zones fit. It made no signature and asked no clock, so the\nsave can still be refused for the clock. Absent where the save signs no zone."
           },
           "unchanged": {
             "type": "boolean",
@@ -18566,6 +19179,31 @@
           }
         }
       },
+      "DsRow": {
+        "type": "object",
+        "description": "One DS record for the parent zone.",
+        "required": ["tag", "record", "state"],
+        "properties": {
+          "record": {
+            "type": "string",
+            "description": "The data of the DS record in its text form."
+          },
+          "state": {
+            "$ref": "#/components/schemas/DsStateCode"
+          },
+          "tag": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The tag of the key that it names.",
+            "minimum": 0
+          }
+        }
+      },
+      "DsStateCode": {
+        "type": "string",
+        "description": "Whether a DS record can go to the parent zone. A later server can add a value. A client that does\nnot know a value treats it as `wait`.",
+        "enum": ["wait"]
+      },
       "EffectivePlace": {
         "type": "object",
         "description": "Where the store runs.",
@@ -19747,6 +20385,225 @@
         "type": "string",
         "description": "What the rows behind a figure were kept as, under `keep_one_row_in` of `server.toml`.\n\nA log that keeps one question in N as a row counts every other question, so the counts stay\nexact. A list, a count of devices and the percentiles of an hour rest on the rows, and a row\nkept one in N stands for N questions, so those figures are estimates.\n\n- `all`: every question is a row, so nothing is estimated.\n- `one_in`: each row was kept as one question in `one_in`, and weighs that many.\n- `mixed`: the rows were kept under more than one N, or beside questions skipped under an N that\n  no row shows, or in an hour that an older build counted while it kept one question in N.\n- `counts_alone`: no row holds an N, so the questions are counted and no list names them. They\n  are in `other` alone. Such an hour has no devices, and its percentiles come from the counts.\n\nA change between two N above 1 does not start the count of the questions again. So at each such\nchange, at most (old N - 1) + (new N - 1) questions, on both sides of the change, can be counted\nin an hour whose rows show the other N, or in an hour of counts alone. The first hour reads\n`one_in` with the N of its rows. A range that holds the hour of counts alone and hours of the\nother N reads `one_in` with that N.",
         "enum": ["all", "one_in", "mixed", "counts_alone"]
+      },
+      "KeptChange": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "It changed, and its value is not kept.",
+            "required": ["hidden"],
+            "properties": {
+              "hidden": {
+                "allOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "object",
+                    "description": "It changed, and its value is not kept."
+                  }
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "A value, where an absent side is `null`: the default applied there.",
+            "required": ["value"],
+            "properties": {
+              "value": {
+                "type": "object",
+                "description": "A value, where an absent side is `null`: the default applied there.",
+                "properties": {
+                  "after": {},
+                  "before": {}
+                }
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "The entries that came and went of a list that both sides have. Both are empty where only the\norder differs.",
+            "required": ["list"],
+            "properties": {
+              "list": {
+                "type": "object",
+                "description": "The entries that came and went of a list that both sides have. Both are empty where only the\norder differs.",
+                "required": ["removed", "added"],
+                "properties": {
+                  "added": {
+                    "type": "array",
+                    "items": {}
+                  },
+                  "removed": {
+                    "type": "array",
+                    "items": {}
+                  }
+                }
+              }
+            }
+          }
+        ],
+        "description": "How a setting differs."
+      },
+      "KeptChanges": {
+        "type": "object",
+        "description": "What the audit keeps of one change.",
+        "properties": {
+          "files": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/KeptPath"
+            },
+            "description": "Each file that differs, in the order of the paths."
+          },
+          "more": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How many more files differ, which did not fit.",
+            "minimum": 0
+          },
+          "unread": {
+            "type": "boolean",
+            "description": "The record of the revision before did not read, so nothing is known of what changed."
+          }
+        }
+      },
+      "KeptFile": {
+        "type": "object",
+        "description": "What the audit keeps of one file of settings.",
+        "required": ["settings"],
+        "properties": {
+          "settings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/KeptSetting"
+            },
+            "description": "Each setting that differs, in the order of the names."
+          },
+          "unknown": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How many settings differ that this build does not know. Their names can be any text.",
+            "minimum": 0
+          }
+        }
+      },
+      "KeptPart": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "The values of a file of settings.",
+            "required": ["values"],
+            "properties": {
+              "values": {
+                "$ref": "#/components/schemas/KeptFile",
+                "description": "The values of a file of settings."
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "How many lines of a file of records or of a list came and went. A line that moved is neither.",
+            "required": ["lines"],
+            "properties": {
+              "lines": {
+                "type": "object",
+                "description": "How many lines of a file of records or of a list came and went. A line that moved is neither.",
+                "required": ["added", "removed"],
+                "properties": {
+                  "added": {
+                    "type": "integer",
+                    "format": "int64",
+                    "minimum": 0
+                  },
+                  "removed": {
+                    "type": "integer",
+                    "format": "int64",
+                    "minimum": 0
+                  }
+                }
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "One side did not read, or did not match its record.",
+            "required": ["unread"],
+            "properties": {
+              "unread": {
+                "allOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "object",
+                    "description": "One side did not read, or did not match its record."
+                  }
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "The values pass the bound, or the file is too large to count its lines.",
+            "required": ["too_large"],
+            "properties": {
+              "too_large": {
+                "allOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "object",
+                    "description": "The values pass the bound, or the file is too large to count its lines."
+                  }
+                ]
+              }
+            }
+          }
+        ],
+        "description": "What the audit keeps of one file."
+      },
+      "KeptPath": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/KeptPart"
+          },
+          {
+            "type": "object",
+            "required": ["file"],
+            "properties": {
+              "file": {
+                "type": "string"
+              }
+            }
+          }
+        ],
+        "description": "One file that differs."
+      },
+      "KeptSetting": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/KeptChange"
+          },
+          {
+            "type": "object",
+            "required": ["setting"],
+            "properties": {
+              "setting": {
+                "type": "string",
+                "description": "The dotted name, up to the setting that hides what is below it."
+              }
+            }
+          }
+        ],
+        "description": "One setting that differs."
+      },
+      "KeyFaultCode": {
+        "type": "string",
+        "description": "Why the key file of a zone gave no key. A later server can add a value, so a client accepts one\nthat it does not know.",
+        "enum": ["unreadable", "refused", "damaged", "later_form", "other_zone"]
       },
       "LabelOrder": {
         "type": "string",
@@ -25115,6 +25972,75 @@
           }
         }
       },
+      "SigningHoldRow": {
+        "type": "object",
+        "description": "The hold of the name of a zone.",
+        "required": ["since", "key_file", "by"],
+        "properties": {
+          "by": {
+            "type": "string",
+            "description": "What made the hold: `start` or `restore`. A client accepts a value that it does not know.",
+            "example": "restore"
+          },
+          "key_file": {
+            "type": "string",
+            "description": "The key file that the held zone has: `node`, the one of this server, `archive`, one of a\nbackup, or `none`. A client accepts a value that it does not know.",
+            "example": "node"
+          },
+          "since": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When it began, in seconds since 1970.",
+            "minimum": 0
+          }
+        }
+      },
+      "SigningState": {
+        "type": "string",
+        "description": "Where the signing of a zone stands. A later server can add a value, so a client accepts one that it\ndoes not know.",
+        "enum": ["not_signed", "key_ready", "waits", "stopped", "signed", "held"]
+      },
+      "SigningStopCode": {
+        "type": "string",
+        "description": "Why a zone gives no signed answer. A later server can add a value, so a client accepts one that it\ndoes not know.",
+        "enum": [
+          "signing_held",
+          "signed_before",
+          "signing_lost",
+          "signing_owed",
+          "signing_files",
+          "waits_for_signature",
+          "not_served",
+          "other"
+        ]
+      },
+      "SigningWarningCode": {
+        "type": "string",
+        "description": "What a warning is about. A later server can add a value, so a client accepts one that it does not\nknow.",
+        "enum": ["facts_unknown", "no_proof_of_time", "expire_too_long", "retired_keys"]
+      },
+      "SigningWarningRow": {
+        "type": "object",
+        "description": "One warning about the signing of a zone.",
+        "required": ["code"],
+        "properties": {
+          "at_most": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The longest EXPIRE that is safe, in seconds. Present with `expire_too_long` alone.",
+            "minimum": 0
+          },
+          "code": {
+            "$ref": "#/components/schemas/SigningWarningCode"
+          },
+          "expire": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The EXPIRE of the SOA record in seconds. Present with `expire_too_long` alone.",
+            "minimum": 0
+          }
+        }
+      },
       "SocketCountsHealth": {
         "type": "object",
         "description": "A count of sockets by protocol, 0 where the listener has none of it. The list of the listener\nnames the transport on top: the UDP socket of `quic_listen` carries DNS over QUIC.",
@@ -26936,7 +27862,7 @@
           },
           "reason": {
             "type": "string",
-            "description": "Why, in plain words."
+            "description": "Why, in plain words. An account that cannot view every zone reads fixed words where the\nreason can name another zone."
           },
           "state": {
             "$ref": "#/components/schemas/ZoneHealthState",
@@ -26967,6 +27893,38 @@
           "signatures_end_soon",
           "signatures_ended"
         ]
+      },
+      "ZoneKeyRow": {
+        "type": "object",
+        "description": "The public part of a key of a zone. A client accepts a value of `algorithm`, `role` and `state` that\nit does not know.",
+        "required": ["tag", "algorithm", "role", "state", "dnskey"],
+        "properties": {
+          "algorithm": {
+            "type": "string",
+            "description": "`rsasha256`, `ecdsap256sha256` or `ed25519`.",
+            "example": "ecdsap256sha256"
+          },
+          "dnskey": {
+            "type": "string",
+            "description": "The data of the DNSKEY record in its text form, for a registrar that asks for the key."
+          },
+          "role": {
+            "type": "string",
+            "description": "`csk`, one key for everything, `ksk`, which signs the key set alone, or `zsk`, which signs the\nrest.",
+            "example": "csk"
+          },
+          "state": {
+            "type": "string",
+            "description": "`active`, or `incoming` and `outgoing` while a new key takes the place of an old one.",
+            "example": "active"
+          },
+          "tag": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The key tag.",
+            "minimum": 0
+          }
+        }
       },
       "ZoneKind": {
         "type": "string",
@@ -27091,7 +28049,7 @@
           },
           "reason": {
             "type": ["string", "null"],
-            "description": "Why the zone is not served as usual, in plain words. Present with `serving` alone."
+            "description": "Why the zone is not served as usual, in plain words. Present with `serving` alone. An account\nthat cannot view every zone reads fixed words where the reason can name another zone."
           },
           "record_expiry": {
             "type": "boolean",
@@ -27150,6 +28108,74 @@
           "witness_stop": {
             "$ref": "#/components/schemas/WitnessStopCode",
             "description": "The cause of the stop, where the serial witness stops the zone: a code that a client reads\nin place of the words of `reason`. Absent for every other state and for every other stop."
+          }
+        }
+      },
+      "ZoneSigning": {
+        "type": "object",
+        "description": "The signing of one zone.",
+        "required": ["zone", "name", "state", "keys", "ds", "warnings"],
+        "properties": {
+          "ds": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DsRow"
+            },
+            "description": "The DS records for the parent zone."
+          },
+          "hold": {
+            "$ref": "#/components/schemas/SigningHoldRow",
+            "description": "The hold of the name. Where `warnings` has `facts_unknown`, an absent hold does not say that\nnone is there."
+          },
+          "key_fault": {
+            "$ref": "#/components/schemas/KeyFaultCode",
+            "description": "Why the key file gave no key. Absent where the file read, and where none is there."
+          },
+          "keys": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ZoneKeyRow"
+            },
+            "description": "The public part of each key, in the order of the key file."
+          },
+          "name": {
+            "type": "string",
+            "description": "The apex of the zone, with its final dot."
+          },
+          "retired_keys": {
+            "type": "integer",
+            "description": "How many old key files stay on the disk of the server. Absent where the list of them failed.",
+            "minimum": 0
+          },
+          "serial": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The serial that the server serves. Absent where no signed version serves.",
+            "minimum": 0
+          },
+          "source_serial": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The serial of the records before they were signed. Absent where `serial` is.",
+            "minimum": 0
+          },
+          "state": {
+            "$ref": "#/components/schemas/SigningState"
+          },
+          "stop": {
+            "$ref": "#/components/schemas/SigningStopCode",
+            "description": "Why the zone gives no signed answer. Present with `waits` and `stopped` alone."
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SigningWarningRow"
+            },
+            "description": "What needs a look and stops nothing."
+          },
+          "zone": {
+            "type": "string",
+            "description": "The id of the zone."
           }
         }
       },

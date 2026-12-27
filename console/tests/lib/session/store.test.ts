@@ -6,11 +6,13 @@ import { afterEach, test } from "node:test"
 import {
   beginLogout,
   beginRead,
+  canRollBackSettings,
   canWrite,
   cancelLogout,
   clear,
   generation,
   get,
+  isAdmin,
   type Session,
   set,
   state,
@@ -225,4 +227,27 @@ test("canWrite is true for an operator and an admin, and false for a viewer", ()
   assert.equal(canWrite("operator"), true)
   assert.equal(canWrite("viewer"), false)
   assert.equal(canWrite("limited"), false)
+})
+
+test("the rights of the session say who is an admin, and the role says it where there are none", () => {
+  const of = (role: Session["identity"]["role"], rights?: Session["rights"]): Session => ({
+    identity: { id: "1", user: "ada", role },
+    ...(rights === undefined ? {} : { rights }),
+  })
+  assert.equal(isAdmin(of("limited", { admin: true, sections: [] })), true)
+  assert.equal(isAdmin(of("operator", { admin: false, sections: [] })), false)
+  assert.equal(isAdmin(of("admin")), true)
+  assert.equal(isAdmin(of("operator")), false)
+  assert.equal(isAdmin(null), false)
+  const history = (level: string) => ({ admin: false, sections: [{ section: "history", level }] })
+  assert.equal(canRollBackSettings(of("limited", history("modify"))), true)
+  assert.equal(canRollBackSettings(of("limited", history("view"))), false)
+  assert.equal(
+    canRollBackSettings(of("limited", { admin: false, sections: [{ section: "zones", level: "modify" }] })),
+    false,
+  )
+  assert.equal(canRollBackSettings(of("limited", { admin: true, sections: [] })), true)
+  assert.equal(canRollBackSettings(of("operator")), true)
+  assert.equal(canRollBackSettings(of("viewer")), false)
+  assert.equal(canRollBackSettings(null), false)
 })

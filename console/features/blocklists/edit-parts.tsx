@@ -10,7 +10,7 @@ import { NavLink } from "@/components/nav/link"
 import { useKept } from "@/hooks/use-kept"
 import { devicesQuery } from "@/lib/api/devices"
 import type { Problem } from "@/lib/api/problem"
-import { historyHref } from "@/lib/drafts/form"
+import { revisionHref } from "@/lib/drafts/form"
 import type { Entry } from "@/lib/drafts/list-changes"
 import type { Translate } from "@/lib/feedback/problem-message"
 import { info, saved } from "@/lib/feedback/toast"
@@ -164,8 +164,8 @@ export function DeleteReview({ entry, deletes, waits, onReadAgain, onClose, onGo
 
   function deleted(answer: ReturnType<typeof deletedAnswer>) {
     saved(t(answer.phrase.key, answer.phrase.values), {
-      label: t("settings.showInHistory"),
-      onClick: () => void navigate(historyHref(answer.revision)),
+      label: t("settings.showInAudit"),
+      onClick: () => void navigate(revisionHref(answer.revision)),
     })
   }
 

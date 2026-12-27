@@ -153,15 +153,22 @@ export async function logIn(login: Gen.Login, send?: typeof fetch): Promise<Resu
   return identity
 }
 
-// The session of an identity that the server answered. The forgery token
+// The session of an identity that the server answered. The rights, the forgery token
 // and the end are optional, and a value of another type counts as absent.
 function toSession(identity: Identity, answer: unknown): session.Session {
-  const { csrf, expires_at: expiresAt } = answer as { csrf?: unknown; expires_at?: unknown }
+  const { csrf, expires_at: expiresAt, rights } = answer as { csrf?: unknown; expires_at?: unknown; rights?: unknown }
   return {
     identity,
+    ...(isRights(rights) ? { rights: { admin: rights.admin, sections: rights.sections } } : {}),
     csrf: typeof csrf === "string" ? csrf : undefined,
     ...(typeof expiresAt === "number" ? { expiresAt } : {}),
   }
+}
+
+function isRights(rights: unknown): rights is session.Rights {
+  if (typeof rights !== "object" || rights === null) return false
+  const { admin, sections } = rights as Record<string, unknown>
+  return typeof admin === "boolean" && Array.isArray(sections)
 }
 
 // POST /api/setup. The server answers the identity of the new administrator,

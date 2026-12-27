@@ -4,7 +4,7 @@ The pages under "Settings" in the sidebar show the settings files of the server.
 a TOML file on the server that tells it how to work. The DNS page shows `server.toml`, which every
 node shares. A node is one Tadoru server. The This node page shows `node.toml`, which holds the
 settings of one node. The Blocking page shows the single settings of `blocking.toml`, which every
-node shares. [The History](history.md) page shows each change of the files.
+node shares. [The Audit](audit.md) page shows each change of the files.
 
 ## How a settings form works
 
@@ -25,7 +25,7 @@ again". Click it to read the file again, for example after somebody changed it o
 A [revision](../server/glossary.md#revision) is one saved version of all the settings files of the server. The number goes up by one
 at each change. The running revision is the one that the server uses now. A change of any settings
 file makes a new revision. The header does not show the revision. To see who made each revision and
-what it changed, open the History page ([The History](history.md)).
+what it changed, open the Audit page ([The Audit](audit.md)).
 
 ### The tabs
 
@@ -243,8 +243,8 @@ read does not come, click "Read again".
 
 ### After the save
 
-When the save works, a message says "Changes saved as revision 42". Click "Show in History" in the
-message to open the row of that revision on the History page ([The History](history.md)). If you
+When the save works, a message says "Changes saved as revision 42". Click "Show in Audit" in the
+message to open the row of that revision on the Audit page ([The Audit](audit.md)). If you
 made a new change after the save, the console asks first, as it does for a link in the sidebar. The
 form shows your saved values at once, then reads the file again. The values of the server then
 replace them. A new save waits for that read.
@@ -1118,7 +1118,7 @@ file that holds the certificate chain and its key. Write its full path in "PKCS 
 server account, with no permission for other users and no group write.
 
 The password of the file is in the row "Password of the PKCS #12 file", right under it. The
-password is not a setting: it lives in a file of this node, so no revision of History holds it,
+password is not a setting: it lives in a file of this node, so no revision holds it,
 a rollback does not change it, and other nodes keep their own. The console never shows it. With
 no password set, the server tries the empty one.
 
@@ -1172,7 +1172,7 @@ that is no regular file, is refused, and nothing changes: the panel stays with b
 it." comes first, and the words of the server follow it. When both are in place, the panel closes,
 the page reads the settings and the password again, and "PKCS #12 file" shows the new path. A
 message says "File and password changed. The certificate of the file serves now.", with "Show in
-History". Where settings wait for a restart of the server, a second message counts them, as after a
+Audit". Where settings wait for a restart of the server, a second message counts them, as after a
 save. The change takes out "Certificate file", "Private key file" and "Make a certificate".
 
 - The path of the file that serves now, with a new password, is refused: "This is the file in
@@ -1190,8 +1190,8 @@ The row "Transfer identity" comes right after the password of the PKCS #12 file.
 identity of zone transfers: the key and the certificate that this node shows to a primary that asks
 for a client certificate before it sends a zone. A secondary zone shows it where its `zone.toml`
 sets `primary_client_certificate = true`. A primary takes this node by the pin of the key, which
-goes in `client_certificate` of its transfer rule. The identity is not a setting, so no revision of
-History holds it, and a rollback does not change it. The console never shows the key.
+goes in `client_certificate` of its transfer rule. The identity is not a setting, so no revision
+holds it, and a rollback does not change it. The console never shows the key.
 
 The row shows the identity:
 
@@ -1666,7 +1666,7 @@ The review list marks these eleven settings with "Applies after a restart". When
 server answers, the marks follow its list, so a change that applies at once loses its mark. The server saves the new
 value at once, but it uses the value only after the next restart.
 
-A save on this page makes a new revision of all the settings files, and the History page shows
+A save on this page makes a new revision of all the settings files, and the Audit page shows
 it. If the DNS page was open before the save, its next save meets the new revision. It then says
 "Another change came first" and keeps your changes on top of the new revision.
 
@@ -1712,7 +1712,7 @@ file.
 
 Turn off "Blocking" and save to stop blocking for every device. The server then tests no rule.
 The answer to the name that tells Firefox that the network filters, and the block of Apple Private
-Relay, stop too. The save is a change of `blocking.toml`, so History lists it and can roll it
+Relay, stop too. The save is a change of `blocking.toml`, so the Audit page lists it and can roll it
 back. A restart keeps blocking off, and every node takes the change. The server still reads the
 lists while blocking is off, so blocking starts again at once with current lists when you turn it
 on.

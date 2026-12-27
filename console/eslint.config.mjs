@@ -23,7 +23,7 @@ export const FEATURES = [
   "cache",
   "devices",
   "dns-client",
-  "history",
+  "audit",
   "overview",
   "query-log",
   "rules",

@@ -110,7 +110,7 @@ const REPLACE_LANDED = [
 ]
 
 // The rows of the table of zone replication that the page of a zone uses.
-// The other rows are the words of the DNS page and of History.
+// The other rows are the words of the DNS page and of the revisions.
 function replicationRows(): (readonly [string, string])[] {
   return ZONE_TRANSFERS_WORDS.filter(([key]) => key.startsWith("zones."))
 }

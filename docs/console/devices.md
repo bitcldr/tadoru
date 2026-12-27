@@ -255,7 +255,7 @@ At the bottom of the page, a bar counts your changes, with "Discard" and "Review
    file. After a removal, a comment can sit above another entry. The comment lines inside an entry
    are lost.
 4. Click "Save changes". The panel stays open until the server answers. A message says "Changes
-   saved as revision 42", with "Show in History". The page then reads the devices again.
+   saved as revision 42", with "Show in Audit". The page then reads the devices again.
 
 If the server gives no answer, the review says so. Click "Save changes" again: the same changes
 cannot apply twice. [Errors](#errors) says what the page shows when the server refuses the change,

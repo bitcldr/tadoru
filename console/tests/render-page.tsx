@@ -88,9 +88,17 @@ const ADMIN: session.Session = { identity: { id: "1", user: "ada", role: "admin"
 
 // Renders the page at the address. route is the path of its route in app/router.tsx, such as
 // "zones/$id", and at is the address, such as "/zones/home.arpa./". The session is in the store
-// before the render, so the provider reads no session.
-export function renderPage(page: FunctionComponent, { route, at }: { route: string; at: string }) {
-  session.set(ADMIN)
+// before the render, so the provider reads no session. role is an admin where the test gives none.
+export function renderPage(
+  page: FunctionComponent,
+  {
+    route,
+    at,
+    role = "admin",
+    rights,
+  }: { route: string; at: string; role?: session.Session["identity"]["role"]; rights?: session.Rights },
+) {
+  session.set({ ...ADMIN, identity: { ...ADMIN.identity, role }, ...(rights === undefined ? {} : { rights }) })
   const queryClient = makeQueryClient()
   const root = createRootRoute({
     component: () => (

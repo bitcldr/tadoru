@@ -6,7 +6,7 @@ import {
   afterRead,
   canSave,
   changeCount,
-  historyHref,
+  revisionHref,
   otherSettings,
   savedPhrase,
   stillStoredPhrase,
@@ -143,9 +143,9 @@ test("the rules of who can transfer a zone are no other setting", () => {
   assert.deepEqual(otherSettings(flat, "server"), [])
 })
 
-test("the toast after a save names the revision and links to its row in History", () => {
+test("the toast after a save names the revision and links to its row in the revisions of the audit", () => {
   assert.deepEqual(savedPhrase(42), { key: "settings.savedAs", values: { revision: 42 } })
-  assert.deepEqual(historyHref(42), { to: "/settings/history/", search: { revision: "42" } })
+  assert.deepEqual(revisionHref(42), { to: "/settings/audit/", search: { tab: "revisions", revision: "42" } })
 })
 
 test("each entry of still_stored gives the words of its column, with a count or with none", () => {

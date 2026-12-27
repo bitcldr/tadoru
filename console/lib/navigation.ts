@@ -74,7 +74,7 @@ export const navigation = [
       { label: "nav.node", path: "/settings/node/" },
       { label: "nav.blocking", path: "/settings/blocking/" },
       { label: "nav.accounts", path: ACCOUNTS_PATH, roles: ["admin"] },
-      { label: "nav.history", path: "/settings/history/" },
+      { label: "nav.audit", path: "/settings/audit/" },
     ],
   },
 ] as const satisfies readonly NavigationGroup[]

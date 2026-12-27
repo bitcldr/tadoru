@@ -147,6 +147,7 @@ test("a rollback resets each family of pages and marks every other family but th
     restart(["revisions", "list"], false),
     reset(["revisions", "difference"], false),
     reset(["revisions", "changes"], false),
+    reset(["audit"], false),
     invalidate(["accounts", "list"], false),
     restart(["accounts", "history"], false),
     invalidate(["tokens"], false),
@@ -192,6 +193,8 @@ test("each key of the table belongs to one family", () => {
     keys.forwarderCatalog,
     keys.nodeSecrets,
     keys.difference("7"),
+    keys.auditPage({ who: "ada" }),
+    keys.auditEntry("acts", "7"),
     keys.zone("z1"),
     keys.records("z1"),
   ]

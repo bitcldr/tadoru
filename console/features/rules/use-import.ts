@@ -6,7 +6,7 @@ import { useTranslation } from "react-i18next"
 import { startChange } from "@/lib/api/keys"
 import { FIRST_PAGE, readRevisions } from "@/lib/api/revisions"
 import type { ListImported } from "@/lib/api/rules"
-import { historyHref } from "@/lib/drafts/form"
+import { revisionHref } from "@/lib/drafts/form"
 import type { SentOutcome } from "@/lib/drafts/save"
 import { type CommandCheck, checkCommand, nextPending, nextSend, settled } from "@/lib/drafts/write"
 import { info, saved } from "@/lib/feedback/toast"
@@ -28,7 +28,7 @@ export type Imports = {
 // page keeps the pending key, not the drawer, so a close of the drawer
 // keeps it, and the resend of the same request sends the key and the tag of
 // its first try (nextSend), so it gets the first answer. A saved import
-// gives its toast with "Show in History", also where the drawer has closed.
+// gives its toast with "Show in Audit", also where the drawer has closed.
 // A file that adds nothing gives the info toast.
 export function useImport(etag: string | undefined): Imports {
   const { t } = useTranslation()
@@ -52,7 +52,7 @@ export function useImport(etag: string | undefined): Imports {
     const more = words.description ? t(words.description.key, words.description.values) : undefined
     if (words.toast === "info") info(t(words.key, words.values))
     else {
-      const action = { label: t("settings.showInHistory"), onClick: () => void navigate(historyHref(answer.revision)) }
+      const action = { label: t("settings.showInAudit"), onClick: () => void navigate(revisionHref(answer.revision)) }
       saved(t(words.key, words.values), action, more)
     }
   }

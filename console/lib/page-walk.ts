@@ -5,18 +5,18 @@
 
 // The cursors of the older pages of the walk, from the page under the newest
 // one to the page that shows. The newest page has no cursor, so on the newest
-// page the walk is empty.
-export type Walk = readonly string[]
+// page the walk is empty. A list whose page needs more than the text of the server gives its own cursor.
+export type Walk<Cursor = string> = readonly Cursor[]
 
-export const NEWEST: Walk = []
+export const NEWEST: Walk<never> = []
 
 // "Older": the walk goes on with the `before` of the page that shows. It is
 // null on the last page, which has no `before`.
-export function olderWalk(walk: Walk, before: string | null): Walk | null {
+export function olderWalk<Cursor>(walk: Walk<Cursor>, before: Cursor | null): Walk<Cursor> | null {
   return before === null ? null : [...walk, before]
 }
 
 // "Newer": the walk takes its last page off. It is null on the newest page.
-export function newerWalk(walk: Walk): Walk | null {
+export function newerWalk<Cursor>(walk: Walk<Cursor>): Walk<Cursor> | null {
   return walk.length > 0 ? walk.slice(0, -1) : null
 }

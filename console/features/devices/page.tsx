@@ -75,7 +75,7 @@ import {
   undoAllowed,
 } from "@/features/devices/view"
 import type { Shown } from "@/lib/form-close"
-import { historyHref } from "@/lib/drafts/form"
+import { revisionHref } from "@/lib/drafts/form"
 import type { Entry } from "@/lib/drafts/list-changes"
 import { draftOf, entryChanges, type ListsState, refusalAbove, waitingLists } from "@/lib/drafts/lists-draft"
 import { CLIENTS_LISTS } from "@/lib/drafts/lists-save"
@@ -643,8 +643,8 @@ export function Devices() {
               }}
               onSave={() =>
                 edit.save((revision) => ({
-                  label: t("settings.showInHistory"),
-                  onClick: () => void navigate(historyHref(revision)),
+                  label: t("settings.showInAudit"),
+                  onClick: () => void navigate(revisionHref(revision)),
                 }))
               }
             />

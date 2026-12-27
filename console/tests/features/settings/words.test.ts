@@ -32,7 +32,7 @@ const TRANSFERS = rowsOf(ZONE_TRANSFERS_WORDS)
 
 // The rows of the table of zone replication that the settings forms use: the
 // transfers of the DNS page. The other rows are the words of the page of a
-// zone and of History.
+// zone and of the revisions.
 function transferRows(): [string, string][] {
   return TRANSFERS.filter(([key]) => /^settings(Sections|Fields|TableMembers)?\./.test(key))
 }
@@ -164,7 +164,7 @@ test("each member of an entry of a list of tables has a label and a help that ar
 })
 
 // The header names the page and its file, with "Read again", and no line of the running revision.
-// The maintainer asked for that line to go on 2026-11-06. The History page shows each
+// The maintainer asked for that line to go on 2026-11-06. The Audit page shows each
 // revision, so no query reads the newest revisions for a form.
 test("the header of a form shows no line of the running revision", () => {
   assert.equal(english("settings.header"), undefined)
@@ -779,7 +779,7 @@ const BLOCKING_SETTING_ROWS: readonly (readonly [string, string])[] = [
   ],
   [
     "settingsFields.blocking.enabled.help",
-    "Off turns blocking off for every device, as a saved change that History lists and a restart keeps. The switch of the top bar turns blocking off for a while, and a restart turns it on again. For example, turn this off on a server that only answers names.",
+    "Off turns blocking off for every device, as a saved change that the Audit page lists and a restart keeps. The switch of the top bar turns blocking off for a while, and a restart turns it on again. For example, turn this off on a server that only answers names.",
   ],
 ]
 

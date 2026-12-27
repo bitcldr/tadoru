@@ -28,7 +28,7 @@ import { canWrite, type Role } from "@/lib/session/store"
 import type { Choice, Conflict } from "@/lib/drafts/conflicts"
 import type { Changes, Draft } from "@/lib/drafts/draft"
 import { type Field as SettingField, SECRETS, type SettingsFile } from "@/lib/drafts/fields"
-import { changedKeys, historyHref, type OtherSetting, otherSettings } from "@/lib/drafts/form"
+import { changedKeys, revisionHref, type OtherSetting, otherSettings } from "@/lib/drafts/form"
 import type { Refusal } from "@/lib/drafts/outcome"
 import { OTHER_TAB, parseTab, tabMarks, tabOf, tabsOf } from "@/lib/drafts/tabs"
 import { inheritedPhrase, type Input, inputOf } from "@/lib/drafts/values"
@@ -70,10 +70,10 @@ export function SettingsForm({ file, scope }: { file: SettingsFile; scope?: read
 
   const onSave = () =>
     save((saved) => ({
-      label: t("settings.showInHistory"),
+      label: t("settings.showInAudit"),
       // An edit made after the save is not saved, so the blocker of the leave
       // guard asks.
-      onClick: () => void navigate(historyHref(saved)),
+      onClick: () => void navigate(revisionHref(saved)),
     }))
 
   let body: React.ReactNode

@@ -10,7 +10,7 @@ import type { Problem } from "@/lib/api/problem"
 import type { Guard } from "@/lib/api/settings"
 import { changeZone, freezeZone, removeZone, replaceRecords, thawZone } from "@/lib/api/zones"
 import { failed, notify, saved } from "@/lib/feedback/toast"
-import { historyHref } from "@/lib/drafts/form"
+import { revisionHref } from "@/lib/drafts/form"
 import { sendKeyed, type SentOutcome } from "@/lib/drafts/save"
 import { dropPending, pendingAfterSend, sentFor, startPending, type ZonePending } from "@/features/zones/add"
 import type { ZoneAction } from "@/features/zones/outcome"
@@ -151,8 +151,8 @@ export function useZoneChange({ id, name, tag, pendingRef, onRecordsReset, onTur
     if (outcome.kind === "saved") {
       const { revision } = outcome.answer
       saved(t("zones.removed", { name }), {
-        label: t("settings.showInHistory"),
-        onClick: () => void navigate(historyHref(revision)),
+        label: t("settings.showInAudit"),
+        onClick: () => void navigate(revisionHref(revision)),
       })
       // The zone is gone, so the page goes back to the list and reads nothing.
       void navigate({ to: "/zones/", ignoreBlocker: true })

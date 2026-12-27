@@ -110,12 +110,12 @@ export const PARITY_BLOCKLISTS_WORDS: readonly (readonly [string, string, string
   ["blocklists.delete", "Delete", "delete"],
   [
     "blocklists.askDeleteDetail",
-    "The server stops blocking the names of this list at once. History can roll the delete back.",
+    "The server stops blocking the names of this list at once. The Audit page can roll the delete back.",
     "delete",
   ],
   [
     "blocklists.askDeleteDetailAllow",
-    "The server stops allowing the names of this list at once, so other lists can block them. History can roll the delete back.",
+    "The server stops allowing the names of this list at once, so other lists can block them. The Audit page can roll the delete back.",
     "delete",
   ],
   [
@@ -264,7 +264,7 @@ export const PARITY_BLOCKLISTS_WORDS: readonly (readonly [string, string, string
   ],
   [
     "blocklists.dialog.help.upload",
-    "A list file of up to 16 MiB, one name or rule on each line. The server keeps it in its config root as blocklists/ and the name, so a backup and History hold it. For example, a list that you keep yourself.",
+    "A list file of up to 16 MiB, one name or rule on each line. The server keeps it in its config root as blocklists/ and the name, so a backup and the revisions hold it. For example, a list that you keep yourself.",
     "upload",
   ],
   [
@@ -350,5 +350,5 @@ export const PARITY_BLOCKLISTS_WORDS: readonly (readonly [string, string, string
     "private",
   ],
   ["blocklists.dialog.gateFromFile", "Default: {{value}}, from the Blocking settings.", "gates"],
-  ["problem.commandRefused", "The History page shows that the server refused this change.", "command-check"],
+  ["problem.commandRefused", "The Audit page shows that the server refused this change.", "command-check"],
 ]

@@ -182,6 +182,12 @@ function EmptyLists({ lists, role }: { lists: NonNullable<HealthProblem["lists"]
   )
 }
 
+// The query string of the link: the setting or the tab that the page opens.
+function linkSearch({ setting, tab }: HealthProblem) {
+  if (setting !== undefined) return { setting }
+  return tab === undefined ? undefined : { tab }
+}
+
 // The words of a problem, as the link to the page that fixes it where the role can open one.
 function ProblemText({ problem, role }: { problem: HealthProblem; role: Role | null }) {
   const { t } = useTranslation()
@@ -197,11 +203,7 @@ function ProblemText({ problem, role }: { problem: HealthProblem; role: Role | n
   }
   if (href === undefined) return text
   return (
-    <NavLink
-      to={href}
-      search={problem.setting === undefined ? undefined : { setting: problem.setting }}
-      className={look}
-    >
+    <NavLink to={href} search={linkSearch(problem)} className={look}>
       {text}
     </NavLink>
   )

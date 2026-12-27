@@ -297,7 +297,7 @@ lists, it says "The known lists did not load.", with the words of the server and
 
 "A file from this computer" puts a list file of your computer on the server. The server keeps the
 file as `blocklists/` and the name, such as `blocklists/ours.txt`, in its config root. The upload
-saves at once as a new [revision](../server/glossary.md#revision), which History lists. It does not wait for "Save changes".
+saves at once as a new [revision](../server/glossary.md#revision), which the Audit page lists. It does not wait for "Save changes".
 
 1. Click "Add a list", and pick "A file from this computer" under "Where the list is".
 2. Type a "Name": lower case letters, digits and hyphens, 40 at most. The name of a list that the
@@ -310,7 +310,7 @@ saves at once as a new [revision](../server/glossary.md#revision), which History
    and where the server keeps it.
 5. Click "Upload and save". While the file goes to the server, the button says "Saving", and the
    panel stays open. When the server takes the file, the panel closes, and a message says "ours is
-   saved as revision 12. The server reads it in a moment.", with "Show in History".
+   saved as revision 12. The server reads it in a moment.", with "Show in Audit".
 
 The other settings of the list, such as its checks, take their defaults. Change them after the
 upload with "Edit" of its row and "Save changes".
@@ -345,7 +345,7 @@ saved yet.
 
 - To serve the new list, click "Upload it anyway". The panel sends the same file again. When the
   server serves it, the panel closes. A message then says "ours is saved as revision 12, and the
-  server serves the new list.", with "Show in History".
+  server serves the new list.", with "Show in Audit".
 - If the server saves the file but does not serve it yet, the message says "ours is saved as
   revision 12, but the server does not serve the new list yet. The row of the list says why.". If
   the row says "Refused" or "Serves its old copy", click "Accept this copy" in the menu of the row, as
@@ -367,11 +367,11 @@ It goes against the revision that the first try read, so if another change came 
 says so, and the upload never replaces a list that the other change added.
 
 If the server named its change in that answer, "Read again" also looks for the change in the
-newest page of the History page:
+newest page of the revisions:
 
 - If the change runs, or ran, the upload landed. The panel closes, and the message says "ours is
-  saved as revision 12. The server reads it in a moment.", with "Show in History".
-- If the server refused the change, the review says "The History page shows that the server refused
+  saved as revision 12. The server reads it in a moment.", with "Show in Audit".
+- If the server refused the change, the review says "The Audit page shows that the server refused
   this change.", with the reason of the server under it. Fix the cause, then click "Upload and
   save". The next click is a new upload.
 - Else the review keeps its line, and "Upload and save" sends the same upload again. The change
@@ -405,18 +405,18 @@ save, and then says "Save or discard the changes of the list first.". If another
 list, the panel says "ours is gone already.", and "Upload and save" is off.
 
 An uploaded list has "Delete", for an `operator` and an `admin`. It removes the list and its file at
-once, as a new revision, which History lists and can roll back. It does not wait for "Save
+once, as a new revision, which the Audit page lists and can roll back. It does not wait for "Save
 changes".
 
 1. Click "Delete" in the menu of the row. A panel opens with the review "Delete ours and its file",
    with the list, what it does and where its file is.
-2. Read the line under them: "The server stops blocking the names of this list at once. History can
-   roll the delete back.". For a list that allows names, it says that other lists can block them. If
+2. Read the line under them: "The server stops blocking the names of this list at once. The
+   Audit page can roll the delete back.". For a list that allows names, it says that other lists can block them. If
    a group of devices names the list, the review says so: "The group kids names this list. The
    server refuses the delete until it stops naming it.".
 3. Click "Delete list and file". While the server deletes, the button says "Saving". When it is
    done, the panel closes, the row goes, and a message says "ours is deleted.", with "Show in
-   History".
+   Audit".
 
 "Back", Escape, a click outside, the close button and a swipe close the panel at once. The delete
 waits for the same causes as the upload, and then the review says why, such as "Save or discard the
@@ -430,9 +430,9 @@ list already, the panel closes, and a message says "ours is gone already.". If t
 answer, or says that the delete did not end in time, the review says "The server did not say
 whether the delete landed. Read the list again before you delete again.", with "Read again". Click
 "Delete list and file" again: the same delete cannot apply twice. If the server named its change in
-that answer, "Read again" also looks for the change in the newest page of the History page. If the
+that answer, "Read again" also looks for the change in the newest page of the revisions. If the
 delete landed, the panel closes with the message of a delete. If the server refused it, the review
-says "The History page shows that the server refused this change.", with the reason under it, and
+says "The Audit page shows that the server refused this change.", with the reason under it, and
 the next click is a new delete. Else the line stays. If the server answers with a fault that names
 no change, the delete did not land, and the review shows the words of the server.
 
@@ -454,7 +454,7 @@ At the bottom of the page, a bar counts your changes, with "Discard" and "Review
    file. After a removal or a move, a comment can sit above another list. The comment lines inside a
    list are lost.
 3. Click "Save changes". The panel stays open until the server answers. A message says "Changes
-   saved as revision 42", with "Show in History".
+   saved as revision 42", with "Show in Audit".
 
 The server reads a new list at once, so the table soon shows its state. If the server refuses the
 change, the review stays open and shows the words of the server. When the words name one list, they

@@ -20,13 +20,38 @@ export type Identity = {
   role: Role
 }
 
+// What the account can do, whole: its role, its own rights, and those of each group that it is in. The
+// role alone does not say it, because a group can make a viewer an admin.
+export type Rights = {
+  admin: boolean
+  // The highest level of each section that has one, such as { section: "history", level: "modify" }.
+  sections: readonly { section: string; level: string }[]
+}
+
 // The forgery token is optional, because the server sends none for a bearer
 // token. expiresAt is when the server ends the session, in seconds since the
 // Unix epoch.
 export type Session = {
   identity: Identity
+  // An older server sends none.
+  rights?: Rights
   csrf?: string
   expiresAt?: number
+}
+
+// Whether the account is an admin, by its own role or by a group. Without rights, the role says it.
+export function isAdmin(session: Session | null): boolean {
+  if (session === null) return false
+  return session.rights?.admin ?? session.identity.role === "admin"
+}
+
+// Whether the account can send a rollback. The server also asks for the right on each part that the
+// rollback changes, and refuses without it.
+export function canRollBackSettings(session: Session | null): boolean {
+  if (session === null) return false
+  if (session.rights === undefined) return canWrite(session.identity.role)
+  const { admin, sections } = session.rights
+  return admin || sections.some(({ section, level }) => section === "history" && level === "modify")
 }
 
 // Why the store holds no session. "start": nobody has logged in since the

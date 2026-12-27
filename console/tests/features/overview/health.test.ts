@@ -566,10 +566,10 @@ test("a zone gives its name and reason as a degraded problem that links to it, a
   ])
 })
 
-test("a last failure above the running revision is degraded and links to the history", () => {
+test("a last failure above the running revision is degraded and links to the revisions of the audit", () => {
   const problems = healthProblems({ ...BASE, last_failure: { at: 0, problem: "Bad rule.", revision: 8 } }, NOW, null)
   assert.deepEqual(problems, [
-    { key: "overview.health.refused", level: "degraded", values: {}, href: "/settings/history/" },
+    { key: "overview.health.refused", level: "degraded", values: {}, href: "/settings/audit/", tab: "revisions" },
   ])
 })
 

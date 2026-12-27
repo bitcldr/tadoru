@@ -29,6 +29,8 @@ export type HealthProblem = Phrase & {
   lists?: readonly EmptyList[]
   href?: HealthPage
   setting?: string
+  // The tab of the page that the link opens.
+  tab?: "revisions"
   // The id of the zone of the problem, whose page it links to.
   zone?: string
   help?: Phrase
@@ -38,12 +40,7 @@ export type HealthProblem = Phrase & {
 
 // The pages that a problem of the status icon links to.
 export type HealthPage =
-  | "/blocklists/"
-  | "/settings/blocking/"
-  | "/settings/dns/"
-  | "/settings/node/"
-  | "/settings/history/"
-  | "/settings/keys/"
+  "/blocklists/" | "/settings/blocking/" | "/settings/dns/" | "/settings/node/" | "/settings/audit/" | "/settings/keys/"
 
 type Certificate = NonNullable<Health["certificates"]>[number]
 
@@ -321,7 +318,13 @@ export function healthProblems(health: Health, now: number, current: Switch | nu
   // A later change that works clears a refusal, so only a refusal above the
   // running revision is a problem.
   if (lastFailure && lastFailure.revision > health.revision) {
-    problems.push({ key: "overview.health.refused", level: "degraded", values: {}, href: "/settings/history/" })
+    problems.push({
+      key: "overview.health.refused",
+      level: "degraded",
+      values: {},
+      href: "/settings/audit/",
+      tab: "revisions",
+    })
   }
   return problems
 }

@@ -52,7 +52,7 @@ export type SettingsForm = {
   // True while "Save changes" runs.
   saving: boolean
   // Sends the changes. The page gives the action of the toast after a save,
-  // "Show in History", because lib/ cannot use the router.
+  // "Show in Audit", because lib/ cannot use the router.
   save: (show: (revision: number) => ToastAction) => Promise<void>
   refusal: Refusal | null
   // The last save gave no outcome, and its key waits on the draft.

@@ -8,7 +8,7 @@ import { keys } from "@/lib/api/keys"
 import { removeZone, type ZoneRow, type ZonesRead } from "@/lib/api/zones"
 import { failed, notify, saved, warned } from "@/lib/feedback/toast"
 import { type Phrase, textOf } from "@/lib/phrase"
-import { historyHref } from "@/lib/drafts/form"
+import { revisionHref } from "@/lib/drafts/form"
 import { sendKeyed } from "@/lib/drafts/save"
 import { keepPending, sentFor, startPending, type ZonePending } from "@/features/zones/add"
 import { zoneNames } from "@/features/zones/catalog/catalog"
@@ -43,7 +43,7 @@ export function useSavedToast() {
     warnings: readonly Phrase[] = [],
   ) => {
     const text = t(key, { name, ...values })
-    const action = { label: t("settings.showInHistory"), onClick: () => void navigate(historyHref(revision)) }
+    const action = { label: t("settings.showInAudit"), onClick: () => void navigate(revisionHref(revision)) }
     if (warnings.length === 0) return saved(text, action)
     warned(text, warnings.map((warning) => textOf(warning, t)).join(" "), action, WARNINGS_MS)
   }

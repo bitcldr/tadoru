@@ -7,7 +7,7 @@ import { useUnmountSignal } from "@/hooks/use-unmount-signal"
 import { type Change, startChange } from "@/lib/api/keys"
 import type { Applied } from "@/lib/api/settings"
 import { changeZone, type ZoneChange } from "@/lib/api/zones"
-import { historyHref } from "@/lib/drafts/form"
+import { revisionHref } from "@/lib/drafts/form"
 import { newKey } from "@/lib/drafts/key"
 import { type SentOutcome, sendKeyed } from "@/lib/drafts/save"
 import { sameValue } from "@/lib/drafts/values"
@@ -148,8 +148,8 @@ export function useZoneSettingsSave<Body extends ZoneChange, S extends Step>({
       const shown: Step = next
       if (shown.kind === "close") {
         notify([shown.notice], t, (revision) => ({
-          label: t("settings.showInHistory"),
-          onClick: () => void navigate(historyHref(revision)),
+          label: t("settings.showInAudit"),
+          onClick: () => void navigate(revisionHref(revision)),
         }))
         if (shown.leave && !closed) void navigate({ to: "/zones/", ignoreBlocker: true })
         // The page stays, so it does not read the list by going there (readsAfter).

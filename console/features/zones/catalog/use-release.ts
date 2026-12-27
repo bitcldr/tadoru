@@ -8,7 +8,7 @@ import type { LeaveStep } from "@/features/zones/catalog/catalog"
 import { useUnmountSignal } from "@/hooks/use-unmount-signal"
 import { startChange } from "@/lib/api/keys"
 import { type HeldRow, releasePlan } from "@/lib/api/zones"
-import { historyHref } from "@/lib/drafts/form"
+import { revisionHref } from "@/lib/drafts/form"
 import { TRY_DEADLINE_MS } from "@/lib/drafts/save"
 import { notify } from "@/lib/feedback/toast"
 
@@ -45,8 +45,8 @@ export function useRelease({ id, name }: { id: string; name: string }) {
       }
       if (step.kind === "close") {
         notify([step.notice], t, (revision) => ({
-          label: t("settings.showInHistory"),
-          onClick: () => void navigate(historyHref(revision)),
+          label: t("settings.showInAudit"),
+          onClick: () => void navigate(revisionHref(revision)),
         }))
       }
       return step

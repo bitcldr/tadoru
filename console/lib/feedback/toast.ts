@@ -7,7 +7,7 @@ import type { Problem } from "../api/problem.ts"
 import type { Phrase } from "../phrase.ts"
 import { grantPhrases, problemMessage, problemText, type Translate } from "./problem-message.ts"
 
-// A button in a toast, such as "Show in History". The page gives onClick,
+// A button in a toast, such as "Show in Audit". The page gives onClick,
 // because lib/ cannot use the router.
 export type ToastAction = {
   label: string
@@ -70,7 +70,7 @@ export function info(message: string, description?: ReactNode, duration?: number
 
 // One toast that a rule of lib/ asks for, as keys and not words, so a test
 // can hold it. A saved toast keeps its revision, so the page can give it an
-// action, such as "Show in History". A done toast is a success that wrote no
+// action, such as "Show in Audit". A done toast is a success that wrote no
 // revision. An info toast and a warning can have a second line.
 export type Notice =
   | { kind: "saved"; phrase: Phrase; revision: number }

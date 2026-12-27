@@ -62,3 +62,18 @@ test("the route of a zone keeps id, panel, tab, q and type of the search as text
   assert.deepEqual(run({ id: "a", panel: "transfers", tab: "x", n: 1 }), { id: "a", panel: "transfers", tab: "x" })
   assert.deepEqual(run({ panel: 2 }), {})
 })
+
+test("the old address of the revisions opens their tab on the Audit page, with the marked revision", async () => {
+  for (const [at, search] of [
+    ["/settings/history/", "?tab=revisions"],
+    ["/settings/history/?revision=42", "?tab=revisions&revision=42"],
+  ] as const) {
+    const history = createMemoryHistory({ initialEntries: ["/queries/", at] })
+    const router = makeRouter(makeQueryClient())
+    router.update({ ...router.options, history })
+    await router.load()
+    assert.equal(`${router.state.location.pathname}${router.state.location.searchStr}`, `/settings/audit/${search}`)
+    // The old address leaves no entry, so Back goes to the page before it.
+    assert.equal(history.length, 2)
+  }
+})

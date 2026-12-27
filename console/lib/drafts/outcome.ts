@@ -1,8 +1,8 @@
 // The state of a settings form before and after a save, as pure functions,
 // so a test holds the rules that the hook follows. A save keeps its key on
-// the draft until the outcome is known or the body changes. The History
+// the draft until the outcome is known or the body changes. The Audit
 // page uses the same key rule and the same toasts for a rollback, in
-// features/history/view.ts.
+// features/audit/revision-view.ts.
 
 import type { Problem } from "../api/problem.ts"
 import type { SettingsBody } from "../api/settings.ts"

@@ -13,7 +13,7 @@ import { pkcs12Change } from "@/features/settings/reads"
 import { missingValue } from "@/features/settings/secret-row"
 import { useUnmountSignal } from "@/hooks/use-unmount-signal"
 import { runSecret } from "@/lib/api/secret-change"
-import { historyHref } from "@/lib/drafts/form"
+import { revisionHref } from "@/lib/drafts/form"
 import { problemText } from "@/lib/feedback/problem-message"
 import { notify } from "@/lib/feedback/toast"
 import { takesDone } from "@/lib/form-close"
@@ -74,8 +74,8 @@ function PairForm({ open, etag, busy, setBusy, onClose }: FormProps) {
     setBusy(false)
     const outcome = pairOutcome(answer)
     notify(outcome.notices, t, (revision) => ({
-      label: t("settings.showInHistory"),
-      onClick: () => void navigate(historyHref(revision)),
+      label: t("settings.showInAudit"),
+      onClick: () => void navigate(revisionHref(revision)),
     }))
     if (outcome.close) {
       if (!alive().aborted) onClose()

@@ -82,7 +82,7 @@
     "noHealth": "Your account cannot read the state of the server. Ask an administrator for the role \"viewer\".",
     "badBody": "The server sent an answer that the console cannot read.",
     "superseded": "A newer request replaced this one.",
-    "commandRefused": "The History page shows that the server refused this change."
+    "commandRefused": "The Audit page shows that the server refused this change."
   },
   "nav": {
     "monitor": "Monitor",
@@ -105,7 +105,7 @@
     "node": "This node",
     "blocking": "Blocking",
     "accounts": "Accounts",
-    "history": "History"
+    "audit": "Audit"
   },
   "shell": {
     "toggleSidebar": "Sidebar",
@@ -273,7 +273,7 @@
       "named": "{{label}}: {{detail}}"
     },
     "savedAs": "Changes saved as revision {{revision}}",
-    "showInHistory": "Show in History",
+    "showInAudit": "Show in Audit",
     "stillStored": {
       "name_one": "The query log still holds the names of {{count, number}} row",
       "name": "The query log still holds the names of {{count, number}} rows",
@@ -1471,7 +1471,7 @@
       "enabled": {
         "label": "Blocking",
         "short": "Off stops every rule for every device, and a restart keeps it off.",
-        "help": "Off turns blocking off for every device, as a saved change that History lists and a restart keeps. The switch of the top bar turns blocking off for a while, and a restart turns it on again. For example, turn this off on a server that only answers names."
+        "help": "Off turns blocking off for every device, as a saved change that the Audit page lists and a restart keeps. The switch of the top bar turns blocking off for a while, and a restart turns it on again. For example, turn this off on a server that only answers names."
       },
       "mode": {
         "label": "Answer to a blocked name",
@@ -1684,9 +1684,239 @@
     "closeUncopied": "Close without copying",
     "closeAgain": "The server shows this token only once. Click again to close. The token works until you revoke it."
   },
+  "audit": {
+    "title": "Audit",
+    "intro": "Who did what, when, and how it ended. The newest is first.",
+    "about": "About Audit",
+    "help": "The list holds each change of the settings, of a zone and of an account, each login, and each action such as a flush of the cache. A failed login, a refused request and a read have no row, but many failed logins at one account in an hour have one. Logins, changes of accounts, and the address of a person show to an administrator only.",
+    "tabs": "Parts of the audit",
+    "tab": {
+      "everything": "Everything",
+      "revisions": "Revisions"
+    },
+    "readAgain": "Read again",
+    "rows": "Rows of the audit",
+    "restarted": "The server could not go on from the page before, so the list starts at the newest row again.",
+    "open": "Show {{what}}, {{time}}",
+    "empty": "Nothing yet. The first change, login or action shows here.",
+    "emptyRange": "Nothing in this time.",
+    "noMatch": "Nothing matches the filters.",
+    "noMatchWho": "The name must be the whole name, such as dana. Capital letters count.",
+    "notYet": "Nothing found yet.",
+    "notYetDetail": "The server has older rows that it did not look through yet.",
+    "goOn": "Keep looking",
+    "end": "No older rows.",
+    "closed": "Only an administrator can see this part.",
+    "closedDetail": "Logins and changes of accounts show to an administrator only.",
+    "pages": {
+      "label": "Pages of the audit",
+      "size": "Rows per page"
+    },
+    "range": {
+      "label": "Time range",
+      "24h": "Last 24 hours",
+      "7d": "Last 7 days",
+      "30d": "Last 30 days",
+      "all": "All time"
+    },
+    "column": {
+      "when": "When",
+      "who": "Who",
+      "what": "What",
+      "on": "On",
+      "result": "Result"
+    },
+    "filter": {
+      "ledger": "Kind",
+      "everyLedger": "Every kind",
+      "action": "Action",
+      "everyAction": "Every action",
+      "machines": "Include changes by machines",
+      "active": "Filters that are on",
+      "on": "{{name}}: {{value}}",
+      "remove": "Take this filter off",
+      "clear": "Clear filters"
+    },
+    "ledger": {
+      "configuration": "Settings and zones",
+      "accounts": "Accounts",
+      "sessions": "Logins",
+      "acts": "Actions"
+    },
+    "who": {
+      "label": "Who did it",
+      "hint": "Whole name, such as dana",
+      "clear": "Clear the name",
+      "server": "The server",
+      "setup": "First setup",
+      "cli": "Command line",
+      "unnamed": "Not named"
+    },
+    "way": {
+      "session": "Session",
+      "token": "API token",
+      "socket": "Local socket",
+      "cli": "Command line",
+      "server": "The server itself"
+    },
+    "result": {
+      "done": "Done",
+      "failed": "Failed",
+      "started": "Began, and the end is not known"
+    },
+    "action": {
+      "change": "Changed the settings",
+      "records": "Changed records",
+      "keys": "Changed the signing keys",
+      "create": "Made an account",
+      "rename": "Renamed an account",
+      "role": "Changed a role",
+      "display": "Changed a shown name",
+      "password": "Set a password",
+      "delete": "Removed an account",
+      "token": "Made an API token",
+      "revoke-token": "Revoked an API token",
+      "group-create": "Made a group of accounts",
+      "group-rename": "Renamed a group of accounts",
+      "group-role": "Changed the role of a group",
+      "group-delete": "Removed a group of accounts",
+      "member-add": "Added an account to a group",
+      "member-remove": "Took an account out of a group",
+      "right": "Changed a right of an account",
+      "group-right": "Changed a right of a group",
+      "unknown": "Unknown change of an account",
+      "login": "Logged in",
+      "logout": "Logged out",
+      "end-session": "Ended a session",
+      "login-guessed": "Many failed logins",
+      "blocking-off": "Turned blocking off",
+      "blocking-on": "Turned blocking on",
+      "list-refresh": "Refreshed a blocklist",
+      "list-accept": "Accepted a refused copy of a blocklist",
+      "cache-flush": "Flushed the cache",
+      "secret-set": "Set a password of this node",
+      "secret-clear": "Cleared a password of this node",
+      "tsig-add": "Added a shared key",
+      "tsig-remove": "Removed a shared key",
+      "transfer-identity": "Made the client identity of zone transfers",
+      "log-redact": "Cleared the query log",
+      "clock-resume": "Resumed the zone clock",
+      "zone-refresh": "Refreshed a zone",
+      "audit-pruned": "Removed old rows of the audit",
+      "other": "{{action}}"
+    },
+    "on": {
+      "revision": "Revision {{revision}}",
+      "allLists": "All blocklists",
+      "flush": {
+        "all": "All names",
+        "name": "One name",
+        "below": "One name and the names below it"
+      },
+      "log": {
+        "name": "Names",
+        "client": "Devices"
+      }
+    },
+    "more": {
+      "as": "as {{role}}",
+      "to": "to {{to}}",
+      "fromTo": "from {{from}} to {{to}}",
+      "noName": "no shown name",
+      "group": "the group {{group}}",
+      "guessed": "{{count, number}} logins in an hour",
+      "guessed_one": "{{count, number}} login in an hour",
+      "offFor": "for {{time}}",
+      "untilOn": "until somebody turns it on, or a restart",
+      "purge": "with the top lists of the overview"
+    },
+    "level": {
+      "none": "no access",
+      "view": "view",
+      "modify": "modify",
+      "delete": "delete"
+    },
+    "section": {
+      "zones": "Zones",
+      "blocking": "Blocking",
+      "clients": "Devices",
+      "resolver": "DNS",
+      "node": "This node",
+      "cache": "Cache",
+      "queries": "Query log",
+      "logs": "Server log",
+      "dns_client": "DNS client",
+      "history": "Audit"
+    },
+    "problem": {
+      "another-body": "The list had another copy by then.",
+      "bad-key": "The key was not valid.",
+      "bad-value": "The value was not valid.",
+      "busy": "The server was busy.",
+      "lock-missing": "The server could not lock its files.",
+      "not-published": "The server read the list, and does not serve it.",
+      "not-resumed": "The zone clock did not resume.",
+      "not-started": "It did not start.",
+      "not-taken": "The server did not take the request.",
+      "nothing-refused": "The list had no refused copy.",
+      "pass-running": "A read of the blocklists ran already.",
+      "pkcs12-pending": "A change of the PKCS #12 file waited.",
+      "refresh-busy": "The server was busy with other refreshes.",
+      "refresh-not-running": "The refresh of zones did not run.",
+      "refresh-running": "A refresh of the zone ran already.",
+      "refreshed-lately": "The zone was refreshed a moment before.",
+      "revision-moved": "Another change of the settings came first.",
+      "secret-refused": "The server refused the password.",
+      "stopping": "The server was stopping.",
+      "transfer-identity-exists": "There was a client identity already.",
+      "transfer-identity-moved": "Another change of the client identity came first.",
+      "transfer-identity-unreadable": "The client identity did not read.",
+      "tsig-algorithm": "The server no longer takes the algorithm of the key.",
+      "tsig-key-exists": "A key had this name already.",
+      "tsig-key-unknown": "There was no key with this name.",
+      "tsig-keys-full": "The server held the most keys that it takes.",
+      "tsig-keys-unreadable": "The file of the keys did not read.",
+      "tsig-keys-unwritten": "The server could not write the file of the keys.",
+      "unknown-source": "There was no such list.",
+      "unopened": "The store did not open.",
+      "unwritten": "The server could not write the file.",
+      "zone-pending": "The server did not follow the zone yet."
+    },
+    "kept": {
+      "hidden": "It changed. The audit does not keep this value, because it can hold a secret or a private text.",
+      "order": "Only the order of its entries changed.",
+      "lines": "Lines added: {{added, number}}. Lines removed: {{removed, number}}.",
+      "unread": "The server could not compare this with the version before, so what changed is not known.",
+      "tooLarge": "The change is too large, so the audit keeps no values of it.",
+      "unknown": "{{count, number}} more settings changed that this server does not know.",
+      "unknown_one": "{{count, number}} more setting changed that this server does not know.",
+      "more": "{{count, number}} more files changed. The audit had no room for their values.",
+      "more_one": "{{count, number}} more file changed. The audit had no room for its values.",
+      "nothing": "The audit kept no value that your account can view."
+    },
+    "panel": {
+      "about": "One row of the audit in full.",
+      "way": "Came in with",
+      "noWay": "The server does not say.",
+      "account": "Account id",
+      "session": "Session",
+      "token": "API token",
+      "address": "Address",
+      "ended": "Ended session",
+      "more": "Details",
+      "hidden": "This change also touched something that your account cannot view.",
+      "ofAdmins": "The address, and the session or token, show to an administrator only.",
+      "gone": "The audit no longer has this row.",
+      "refused": "The server did not make this change, so no value changed.",
+      "actions": "Filter by this row",
+      "byWho": "Show only rows with the recorded name {{who}}",
+      "byAction": "Show only this action: {{action}}",
+      "byObject": "Show only what was done to: {{on}}"
+    }
+  },
   "revisions": {
-    "title": "History",
-    "intro": "Every change of the settings files, newest first.",
+    "title": "Revisions",
+    "intro": "Each saved version of the settings files, newest first. An older one can come back with a rollback.",
     "readAgain": "Read again",
     "empty": "No revisions yet.",
     "revision": "Revision",
@@ -1726,7 +1956,7 @@
       "changed": "Changed",
       "same": "{{count, number}} entries stay the same.",
       "same_one": "{{count, number}} entry stays the same.",
-      "namesOnly": "The server has the values of the newest changes only. This one shows its names.",
+      "namesOnly": "The server has no values for this change, so this shows its names.",
       "nothing": "The server did not record what this change was.",
       "serverWords": "In the words of the server"
     },
@@ -2083,7 +2313,7 @@
           "unopened": "On the host of the server, give pki/transfer-client/ of the state root the mode 0700 and the account that runs the server. The server opens it again by itself within 60 seconds. Each secondary zone that shows the client certificate fails its transfers until then.",
           "other": "Look at the log of the server. Each secondary zone that shows the client certificate fails its transfers until then."
         },
-        "refused": "A change of the configuration failed its checks, so the server kept the last good configuration. History shows the change with the state Refused.",
+        "refused": "A change of the configuration failed its checks, so the server kept the last good configuration. The Audit page shows the change with the state Refused.",
         "restart": "Restart the server on its machine to apply the saved settings. Until then, the server runs with their old values.",
         "telemetry": {
           "off": {
@@ -3215,8 +3445,8 @@
     "downloadFailed": "The file of {{id}} did not download.",
     "uploadNew": "Upload a new version",
     "delete": "Delete",
-    "askDeleteDetail": "The server stops blocking the names of this list at once. History can roll the delete back.",
-    "askDeleteDetailAllow": "The server stops allowing the names of this list at once, so other lists can block them. History can roll the delete back.",
+    "askDeleteDetail": "The server stops blocking the names of this list at once. The Audit page can roll the delete back.",
+    "askDeleteDetailAllow": "The server stops allowing the names of this list at once, so other lists can block them. The Audit page can roll the delete back.",
     "askDeleteGroups_one": "The group {{groups}} names this list. The server refuses the delete until it stops naming it.",
     "askDeleteGroups": "The groups {{groups}} name this list. The server refuses the delete until they stop naming it.",
     "askDeleteButton": "Delete list and file",
@@ -3350,7 +3580,7 @@
         "max_compiled_bytes": "The most memory that the rules of this list can take, after the server builds them from the copy. Empty takes \"Largest compiled set\" of the Blocking settings, 256 MiB by default, which is also the highest value. For example, a list of 2.4 million names takes about 50 MiB.",
         "max_count_drift_percent": "How far a copy can fall short of the count of rules that its own header gives. Empty takes \"Most rules short of the count\" of the Blocking settings, 5 percent by default, and 100 turns the check off. For example, a download that stopped half way falls short, so the server refuses it.",
         "min_rules_path": "The fewest rules of its action that a copy must hold. Empty takes \"Fewest rules\" of the Blocking settings, or 1 where they name no number.",
-        "upload": "A list file of up to 16 MiB, one name or rule on each line. The server keeps it in its config root as blocklists/ and the name, so a backup and History hold it. For example, a list that you keep yourself."
+        "upload": "A list file of up to 16 MiB, one name or rule on each line. The server keeps it in its config root as blocklists/ and the name, so a backup and the revisions hold it. For example, a list that you keep yourself."
       }
     }
   },

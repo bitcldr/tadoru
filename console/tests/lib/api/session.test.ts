@@ -588,3 +588,18 @@ test("a log out runs as a mutation, and clears the store", async () => {
   assert.equal(calls[0]?.init.method, "DELETE")
   assert.equal(session.get(), null)
 })
+
+test("the login and the read of the session keep the rights, and drop those of another shape", async () => {
+  const rights = { admin: false, sections: [{ section: "history", level: "modify" }], zones: [] }
+  const kept = { admin: false, sections: rights.sections }
+  await logIn({ user: "bob", password: "x" }, stubFetch(() => json({ ...BOB, csrf: "t", rights })).send)
+  assert.deepEqual(session.get()?.rights, kept)
+  session.clear()
+  await readSession(cache, stubFetch(() => json({ ...BOB, csrf: "t", rights })).send)
+  assert.deepEqual(session.get()?.rights, kept)
+  for (const other of [null, "all", { admin: "yes", sections: [] }, { admin: true }]) {
+    session.clear()
+    await logIn({ user: "bob", password: "x" }, stubFetch(() => json({ ...BOB, csrf: "t", rights: other })).send)
+    assert.equal(session.get()?.rights, undefined)
+  }
+})

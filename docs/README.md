@@ -122,7 +122,7 @@ The pages of the console are in `console/`.
 | [Search Lists](console/search-lists.md)                                 | Which list or rule blocks a name for a device                            |
 | [The DNS Client](console/dns-client.md)                                 | Ask a DNS server one question, and read its answer                       |
 | [The Settings](console/settings.md)                                     | The settings forms of `server.toml` and `node.toml`, and a save          |
-| [The History](console/history.md)                                       | Every revision of the settings, and a rollback                           |
+| [The Audit](console/audit.md)                                           | Who did what and when, the revisions of the settings, and a rollback     |
 | [The Accounts](console/accounts.md)                                     | Make, change and remove accounts, and their tokens                       |
 | [Your Account](console/your-account.md)                                 | Your own password and your own tokens                                    |
 | [Running the Console from Its Source](console/local-development.md)     | Run the console with `pnpm dev` against a local server                   |

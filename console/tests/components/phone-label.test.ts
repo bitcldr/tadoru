@@ -99,7 +99,14 @@ const LABELS: Readonly<Record<string, readonly string[]>> = {
     "devices.groups.rules",
     "devices.groups.answer",
   ],
-  "features/history/table.tsx": ["revisions.revision", "revisions.when", "revisions.who"],
+  "features/audit/table.tsx": [
+    "audit.column.result",
+    "audit.column.when",
+    "audit.column.who",
+    "audit.column.what",
+    "audit.column.on",
+  ],
+  "features/audit/revision-table.tsx": ["revisions.revision", "revisions.when", "revisions.who"],
   "features/server-log/table.tsx": [
     "serverLog.column.time",
     "serverLog.column.level",
