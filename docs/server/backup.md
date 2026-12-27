@@ -1671,6 +1671,15 @@ file. Their way back is the same:
    state root and a new, empty config root.
 4. Start the older server on the new roots.
 
+After step 3, a zone with a row of the serial witness is stopped, because the new state root does not
+know which serials its secondaries have. A secondary took later serials from this build, so it ignores a
+zone that comes back behind them. With the older server stopped, do this before step 4:
+
+- For each zone with a secondary, ask each secondary for its serial, such as with `dig soa @secondary
+  home.arpa`. Raise the zone to the highest one with the older binary: `tadoru zone witness raise
+  home.arpa 2026122701`. After step 4 the zone serves one serial past it, and each secondary takes it.
+- Then run `tadoru zone witness accept` for the zones with no secondary.
+
 The restore loses each change after that archive. Step 3 needs the new roots, so that the older
 build finds none of the files of this build. The journals
 of the state root of this build stay in it, apart, and no build reads them. Each zone that took

@@ -11,7 +11,7 @@
 //!
 //! Build one with `git worktree add <dir> <commit>` and `cargo build -p tadoru` there. Each test
 //! runs one server at a time on a port that no other test holds, and kills it at its end, a failure
-//! included.
+//! included. The way back of a signed zone runs a second one, its secondary.
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 #![cfg(target_os = "linux")]
@@ -677,6 +677,102 @@ fn a_build_before_the_signing_refuses_a_node_that_signs() {
         page.contains(words),
         "the page of the backup says something else"
     );
+}
+
+/// What the node of `dir`, a secondary of `home.arpa`, says of a try that a person asks for, once
+/// `wanted` holds for its answers. The try ended before.
+#[cfg(debug_assertions)]
+fn secondary_after_a_try(
+    dir: &Path,
+    clock: &str,
+    wanted: impl Fn((Option<u32>, usize, usize)) -> bool,
+) -> (u32, String) {
+    let port = common::port();
+    let server = Server::start_on(Path::new(NEW), dir, port, clock);
+    let socket = dir.join("run/api.sock");
+    let json = [("Content-Type", "application/json")];
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let outcome = loop {
+        lists::request(&socket, "POST", "/api/zones/home/refresh", &json, b"{}");
+        let (_, _, row) = lists::request(&socket, "GET", "/api/zones/home", &json, b"");
+        if let Some(outcome) = lists::json(&row)["secondary"]["last_try"]["outcome"].as_str() {
+            break outcome.to_owned();
+        }
+        assert!(Instant::now() < deadline, "{row}");
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    let serial = comes(port, wanted);
+    server.stop();
+    (serial, outcome)
+}
+
+/// The way back from a build that signs, for a zone with a secondary: the older build, new roots, its own
+/// archive from before the signing, and a raise to the serial that the secondary has. The secondary then
+/// takes the zone with no key and no signature. Control: with `accept` in place of the raise, the zone
+/// comes back behind the signed copy, and the secondary keeps that copy.
+/// This test does not turn the signing off first, so it says nothing of a DS record at the parent.
+/// Break: the secondary refuses an unsigned copy after a signed one.
+#[cfg(debug_assertions)]
+#[test]
+#[ignore = "needs an older build, named by TADORU_OLD_BINARY_BEFORE_SIGNING"]
+fn a_secondary_of_a_signed_zone_follows_the_way_back() {
+    let old = old_binary("TADORU_OLD_BINARY_BEFORE_SIGNING");
+    let dir = tempfile::tempdir().unwrap();
+    let (older, port) = (dir.path().join("older"), common::port());
+    node_with_a_zone(&old, &older);
+    edit_home(&older, "[[transfer.allow]]\nfrom = [\"127.0.0.1\"]\n");
+    Server::start_on(&old, &older, port, "").stop();
+    let archive = dir.path().join("older.tar.gz");
+    let archive = archive.to_str().unwrap();
+    runs(&old, &older, &["backup", "--output", archive]);
+
+    let clock = tempfile::NamedTempFile::new().unwrap();
+    let clock = format!("clock_synchronized_file = {:?}\n", clock.path());
+    let copy = dir.path().join("copy");
+    std::fs::create_dir_all(copy.join("config/zones/home")).unwrap();
+    std::fs::write(
+        copy.join("config/zones/home/zone.toml"),
+        format!(
+            "name = \"home.arpa\"\nkind = \"secondary\"\nprimaries = [\"127.0.0.1:{port}\"]\n\
+             zonemd = \"off\"\n"
+        ),
+    )
+    .unwrap();
+    let upgraded = dir.path().join("upgraded");
+    copied(&older, &upgraded);
+    signs_home(&upgraded);
+    let server = Server::start_on(Path::new(NEW), &upgraded, port, &clock);
+    let signed = |(_, keys, signatures): (Option<u32>, usize, usize)| keys == 1 && signatures > 0;
+    let last = comes(port, signed);
+    let (serial, _) = secondary_after_a_try(&copy, &clock, signed);
+    assert_eq!(serial, last);
+    server.stop();
+
+    for (command, follows) in [
+        (vec!["zone", "witness", "accept"], false),
+        (
+            vec!["zone", "witness", "raise", "home.arpa", &last.to_string()],
+            true,
+        ),
+    ] {
+        let fresh = tempfile::tempdir().unwrap();
+        runs(&old, fresh.path(), &["restore", "--yes", archive]);
+        runs(&old, fresh.path(), &command);
+        let server = Server::start_on(&old, fresh.path(), port, "");
+        let served = comes(port, |(serial, ..)| serial.is_some());
+        assert_eq!(served > last, follows, "{command:?}: {served} {last}");
+        let (serial, outcome) = match follows {
+            true => secondary_after_a_try(&copy, &clock, |found| found == (Some(served), 0, 0)),
+            false => secondary_after_a_try(&copy, &clock, signed),
+        };
+        let wanted = if follows {
+            (served, "loaded")
+        } else {
+            (last, "failed")
+        };
+        assert_eq!((serial, outcome.as_str()), wanted, "{command:?}");
+        server.stop();
+    }
 }
 
 /// The uid of this process, as the socket of a server tells it to the server.
