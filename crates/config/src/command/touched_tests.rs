@@ -12,6 +12,11 @@ use super::{Side, ask, differing, everything, fits};
 use crate::command::{Command, CommandError, ConfigManager, Payload};
 use crate::generation::{FileSet, Scope};
 
+// They damage a store and act as an older build, which only a debug build can.
+#[cfg(debug_assertions)]
+#[path = "touched_sign_in_tests.rs"]
+mod sign_in;
+
 const NOW: UnixSeconds = UnixSeconds::new(1_792_000_000);
 
 fn apex(text: &str) -> Name<'static> {
@@ -435,8 +440,7 @@ fn an_admin_alone_changes_three_settings() {
         [admin(true)]
     );
 
-    // Through the applier. No build reads the setting of the console yet, so the word of the kernel comes
-    // past the check and meets the refusal of an unknown key.
+    // Through the applier.
     let (_dir, manager) = two_zones();
     let first = manager.generations.current().unwrap().unwrap();
     for (file, text, proof) in [
@@ -448,15 +452,15 @@ fn an_admin_alone_changes_three_settings() {
             missing(&manager, on(&operator, "setting-1", replace(file, text))),
             admin(proof)
         );
-        for (name, word) in [("socket", Authority::Socket), ("admin", role(Role::Admin))] {
+        // The admin first, because the change is in place after the socket.
+        for (name, word) in [("admin", role(Role::Admin)), ("socket", Authority::Socket)] {
             let name = format!("{name}-{file}");
             let sent = manager.submit(on(&word, &name, replace(file, text)), NOW);
             match (name.starts_with("admin") && proof, sent) {
                 (true, Err(CommandError::NotAllowed { missing })) => {
                     assert_eq!(missing, admin(true));
                 }
-                (false, Err(CommandError::Invalid(_))) if file == "node.toml" => {}
-                (false, Ok(_)) if file == "server.toml" => {}
+                (false, Ok(_)) => {}
                 (_, other) => panic!("{name}: {other:?}"),
             }
         }
@@ -1073,13 +1077,21 @@ fn a_restart_finishes_no_refused_command() {
     assert!(manager.command_of(&id("refused")).unwrap().is_none());
 }
 
-/// Where no record says what runs, a change takes the highest level of each part, and an admin where
-/// the one file of an admin lies beside it. An operator keeps the way out. Break: compare with nothing.
+/// Where no record says what runs, a change takes the highest level of each part. What the process
+/// published says what runs then, so an operator keeps the way out. Break: compare with nothing.
 #[test]
 fn a_change_from_an_unknown_state_takes_every_right() {
-    let (_dir, manager) = two_zones();
+    let (_dir, manager) = manager();
+    let manager = manager.with_live(std::sync::Arc::new(settings::live::Live::starting()));
+    let days = replace("server.toml", "[audit]\nkeep_days = 400\n");
+    // Without the file that the first start wrote, as the set below.
+    submit(
+        &manager,
+        "days",
+        Payload::Batch(vec![days, delete("sign-in.toml")]),
+    );
     let current = manager.generations.current().unwrap();
-    let files = set(&[("server.toml", "")]);
+    let files = set(&[("server.toml", "[audit]\nkeep_days = 400 # the same\n")]);
     let touched = || manager.touched_from_unknown(current, &Side::of_set(&files));
     assert!(ask(&role(Role::Operator), &touched()).is_ok());
     for section in Section::ALL {
@@ -1090,21 +1102,39 @@ fn a_change_from_an_unknown_state_takes_every_right() {
         let few = account(&all_but.collect::<Vec<_>>(), &[]);
         assert!(ask(&few, &touched()).is_err(), "{section:?}");
     }
-    let audit = set(&[("server.toml", "[audit]\nkeep_days = 30\n")]);
-    let asked = |files| manager.touched_from_unknown(current, &Side::of_set(files));
-    assert!(ask(&role(Role::Operator), &asked(&audit)).is_err());
-    // The default is a change where the revision ran with other days, or where its file does not read.
+    for text in ["", "[audit]\nkeep_days = 30\n"] {
+        let files = set(&[("server.toml", text)]);
+        let asked = manager.touched_from_unknown(current, &Side::of_set(&files));
+        assert!(
+            asked.contains(&Touched::AdminOnly { proof: false }),
+            "{text}"
+        );
+        assert!(ask(&role(Role::Operator), &asked).is_err());
+        assert!(ask(&Authority::Socket, &asked).is_ok());
+    }
+}
+
+/// Where the process published nothing of the revision that runs, the directory of the revision says the
+/// days of the audit. It says nothing of the settings that take a fresh proof. Break: the default where
+/// the file does not read.
+#[test]
+fn the_directory_says_the_days_where_nothing_is_published() {
+    let (_dir, manager) = two_zones();
+    let current = manager.generations.current().unwrap();
+    let files = set(&[("server.toml", "")]);
+    let asks = |proof| {
+        let touched = manager.touched_from_unknown(current, &Side::of_set(&files));
+        touched.contains(&Touched::AdminOnly { proof })
+    };
+    assert!(!asks(false) && asks(true));
     let running = manager.generations.directory(current.unwrap());
     let own = std::fs::read(running.join("server.toml")).unwrap();
     for text in ["[audit]\nkeep_days = 3650\n", "[audit\n"] {
         std::fs::write(running.join("server.toml"), text).unwrap();
-        assert!(ask(&role(Role::Operator), &touched()).is_err(), "{text}");
+        assert!(asks(false), "{text}");
     }
     std::fs::write(running.join("server.toml"), own).unwrap();
-    assert!(ask(&role(Role::Operator), &touched()).is_ok());
-    std::fs::write(running.join("sign-in.toml"), "").unwrap();
-    assert!(ask(&role(Role::Operator), &touched()).is_err());
-    assert!(ask(&Authority::Socket, &touched()).is_ok());
+    assert!(!asks(false) && asks(true));
 }
 
 /// A generator of numbers with a seed, so a failure comes again.

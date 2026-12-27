@@ -2735,6 +2735,7 @@ const CHANGES: &[&str] = &[
     "metrics_listen = \"\"",
     "console_listen = [\"127.0.0.1:9443\"]",
     "console_http3 = true",
+    "console_url = \"https://dns1.lan:5343\"",
     "api_listen = [\"127.0.0.1:8053\"]",
     "api_trust = [\"10.0.0.1\"]",
     "api_client_header = \"X-Real-IP\"",

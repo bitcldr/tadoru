@@ -123,6 +123,7 @@ pub fn decodes(path: &Path, setting: &str, value: &str) -> bool {
         Some(crate::server::FILE) => |text| toml::from_str::<crate::raw::Server>(text).err(),
         Some(crate::blocking::FILE) => |text| toml::from_str::<crate::raw::Blocking>(text).err(),
         Some(crate::clients::FILE) => |text| toml::from_str::<crate::raw::Clients>(text).err(),
+        Some(crate::sign_in::FILE) => |text| toml::from_str::<crate::raw::SignIn>(text).err(),
         Some(crate::zones::META) => |text| toml::from_str::<crate::raw::Zone>(text).err(),
         _ => return true,
     };

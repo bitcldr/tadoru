@@ -2,8 +2,9 @@
 //! report to. The target and `tests/regressions.rs` share this file, so a replay under `cargo test`
 //! checks what the fuzzer checks.
 //!
-//! An input is a first byte that picks the file, modulo 5: `node.toml`, `server.toml`,
-//! `blocking.toml`, `clients.toml` or the `zone.toml` of one zone. The rest is the text of the file.
+//! An input is a first byte that picks the file, modulo 6: `node.toml`, `server.toml`,
+//! `blocking.toml`, `clients.toml`, the `zone.toml` of one zone or `sign-in.toml`. The rest is the text
+//! of the file.
 //! Bytes that are not UTF-8 are no input. The seeds come from
 //! `TADORU_WRITE_FUZZ_SEEDS=1 cargo test -p settings seeds`.
 //!
@@ -30,12 +31,13 @@ use settings::shareable::{Judged, StandIns, shared_check, shared_settings};
 const ROOT: &str = "/tadoru-fuzz-no-such-root";
 
 /// The files, by the first byte of an input. The folder of the zone is a word that no answer holds.
-pub const FILES: [&str; 5] = [
+pub const FILES: [&str; 6] = [
     "node.toml",
     "server.toml",
     "blocking.toml",
     "clients.toml",
     "zones/sentinel-id/zone.toml",
+    "sign-in.toml",
 ];
 
 /// Every word that an answer can hold.
@@ -111,7 +113,18 @@ const WORDS: &[&str] = &[
     "clients.toml",
     "node.toml",
     "server.toml",
+    "sign-in.toml",
     "zone.toml",
+    "basic",
+    "email",
+    "groups",
+    "mapped",
+    "offline_access",
+    "openid",
+    "phone",
+    "post",
+    "profile",
+    "roles",
     "",
 ];
 
@@ -158,35 +171,36 @@ const KNOWN: [&str; 16] = [
 const KEYS: &str = "\
     acme_challenge acme_contact acme_directory acme_dns01_skip acme_http_listen acme_names \
     acme_terms_agreed action addresses advertise_encrypted aggressive_nsec aging algorithm allow \
-    allow_recursion answer_ttl_seconds api_client_header api_listen api_trust arrived_on audit block \
-    block_report block_v4 block_v6 blocking bypass cache_bytes cache_snapshot_minutes canary \
-    case_randomization catalog catalog_epoch catalog_groups catalog_leaving client \
-    client_certificate clock_grace_minutes clock_grace_names clock_synchronized_file \
-    cname_blocking console_http3 console_listen default_ttl delegation_bytes denial \
+    allow_recursion answer_ttl_seconds api_client_header api_listen api_trust arrived_on audit \
+    block block_report block_v4 block_v6 blocking bypass cache_bytes cache_snapshot_minutes canary \
+    case_randomization catalog catalog_epoch catalog_groups catalog_leaving client client_auth \
+    client_certificate client_id clock_grace_minutes clock_grace_names clock_synchronized_file \
+    cname_blocking console_http3 console_listen console_url default_ttl delegation_bytes denial \
     denial_without_soa_ttl dnssec dnssec_sha1 dnssec_validation ecs_accept ecs_exclude ecs_network \
     ecs_send ecs_trust edns_answer_payload edns_upstream_payload enabled encrypted \
     encrypted_allow_recursion exceptions exclude_ports expire failure_ttl file format forward \
     forwarder_concurrency forwarder_retries forwarder_timeout_ms forwarders from group groups \
-    hedge http3_listen http_client_header http_help_page http_listen http_path http_socket \
-    http_trust https_listen id invert ipv6 keep_days keep_one_row_in key kind lame_interval_minutes \
-    latency_alpha left_out line listen local_zones log_file_days log_file_mib log_format log_level \
-    log_local_time log_resolution_errors max_compiled_bytes max_concurrent_resolutions \
-    max_count_drift_percent max_invalid_percent max_members max_refresh max_retries max_retry \
-    max_source_bytes maximum_ttl member member_groups member_label member_names member_of \
-    metrics_listen min_refresh min_refresh_minutes min_retry min_rules min_share_percent minimum \
-    minimum_ttl mode name name_server names negative_trust_anchor no_refresh_interval note notify \
-    notify_from notify_key ns_ttl outbound_addresses outbound_proxy outbound_proxy_bypass \
-    outbound_proxy_for outbound_proxy_user path pattern prefetch_minimum_ttl \
-    prefetch_trigger_percent primaries primary_client_certificate primary_key primary_pins private \
-    private_relay probe proxy_protocol_from qname_minimization qtype query_from quic_backlog \
-    quic_idle_timeout_seconds quic_listen quic_max_streams rate_bypass rate_connections \
-    rate_prefix rate_queries_per_minute rate_resolutions_in_flight rate_resolutions_per_minute \
-    rate_stranger_answers_per_minute rate_stranger_answers_per_second rate_udp_queries_per_minute \
-    rate_window_minutes rebind_allow rebind_inside rebind_nat64 rebind_protection record_expiry \
-    recursion_parallel recursion_private_on_global refresh refresh_hours refresh_interval refused \
-    regex resolution resolution_deadline_ms responsible retention_days retention_mib retry \
-    root_hints rule serial setting settings signature_days signing soa_ttl source sources \
-    split_keys stale_answer_ttl stale_max_wait_ms stale_reset_ttl stale_ttl stats_retention_days \
+    groups_claim hedge http3_listen http_client_header http_help_page http_listen http_path \
+    http_socket http_trust https_listen id invert ipv6 issuer keep_days keep_one_row_in key kind \
+    lame_interval_minutes latency_alpha left_out line listen local_zones log_file_days \
+    log_file_mib log_format log_level log_local_time log_resolution_errors max_compiled_bytes \
+    max_concurrent_resolutions max_count_drift_percent max_invalid_percent max_members max_refresh \
+    max_retries max_retry max_source_bytes maximum_ttl member member_groups member_label \
+    member_names member_of metadata_url metrics_listen min_refresh min_refresh_minutes min_retry \
+    min_rules min_share_percent minimum minimum_ttl mode name name_server names \
+    negative_trust_anchor no_refresh_interval note notify notify_from notify_key ns_ttl oidc \
+    outbound_addresses outbound_proxy outbound_proxy_bypass outbound_proxy_for outbound_proxy_user \
+    outside_login_days path pattern prefetch_minimum_ttl prefetch_trigger_percent primaries \
+    primary_client_certificate primary_key primary_pins private private_relay probe \
+    proxy_protocol_from qname_minimization qtype query_from quic_backlog quic_idle_timeout_seconds \
+    quic_listen quic_max_streams rate_bypass rate_connections rate_prefix rate_queries_per_minute \
+    rate_resolutions_in_flight rate_resolutions_per_minute rate_stranger_answers_per_minute \
+    rate_stranger_answers_per_second rate_udp_queries_per_minute rate_window_minutes rebind_allow \
+    rebind_inside rebind_nat64 rebind_protection record_expiry recursion_parallel \
+    recursion_private_on_global refresh refresh_hours refresh_interval refused regex resolution \
+    resolution_deadline_ms responsible retention_days retention_mib retry root_hints rule scopes \
+    serial setting settings sign_up signature_days signing soa_ttl source sources split_keys \
+    stale_answer_ttl stale_max_wait_ms stale_reset_ttl stale_ttl stats_retention_days \
     store_clients store_names subnets subtree suffix take tcp_backlog tcp_idle_timeout_seconds \
     tcp_read_timeout_seconds tcp_write_timeout_seconds telemetry_memory_mib telemetry_storage \
     tls_certificate_file tls_listen tls_pkcs12_file tls_private_key_file tls_self_signed \

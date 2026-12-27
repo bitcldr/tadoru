@@ -19,7 +19,10 @@ pub(super) enum Class {
     Table(&'static [(&'static str, Class)]),
 }
 
+use tadoru_core::login_provider::HttpsUrl;
+
 use crate::raw;
+use crate::sign_in::KNOWN_SCOPES;
 use Class::{Hidden, Plain, Shown, Table};
 
 impl Class {
@@ -33,6 +36,7 @@ impl Class {
             "server.toml" => Some(SERVER),
             "blocking.toml" => Some(BLOCKING),
             "clients.toml" => Some(CLIENTS),
+            "sign-in.toml" => Some(SIGN_IN),
             "zone.toml" => Some(ZONE),
             _ => None,
         }
@@ -51,6 +55,7 @@ impl Class {
             "server.toml" => as_type::<raw::Server>(text),
             "blocking.toml" => as_type::<raw::Blocking>(text),
             "clients.toml" => as_type::<raw::Clients>(text),
+            "sign-in.toml" => as_type::<raw::SignIn>(text),
             "zone.toml" => as_type::<raw::Zone>(text),
             _ => false,
         }
@@ -126,6 +131,21 @@ fn page(text: &str) -> Option<String> {
     origin(text, &["https"])
 }
 
+/// The address of a provider where it is a host and a port alone, or none. A path and a query can hold a
+/// key, so an address with one says that it changed.
+fn host_alone(text: &str) -> Option<String> {
+    if text.is_empty() {
+        return Some(String::new());
+    }
+    let url = HttpsUrl::parse(text).ok()?;
+    (url.target() == "/").then(|| text.to_owned())
+}
+
+/// A scope that a provider of OpenID Connect knows. Another one can be any text.
+fn scope(text: &str) -> Option<String> {
+    KNOWN_SCOPES.contains(&text).then(|| text.to_owned())
+}
+
 const NODE: &[(&str, Class)] = &[
     ("name", Plain),
     ("listen", Plain),
@@ -170,6 +190,7 @@ const NODE: &[(&str, Class)] = &[
     ("metrics_listen", Plain),
     ("console_listen", Plain),
     ("console_http3", Plain),
+    ("console_url", Shown(page)),
     ("api_listen", Plain),
     ("api_trust", Plain),
     ("api_client_header", Hidden),
@@ -299,6 +320,21 @@ const ZONE_DEFAULTS: &[(&str, Class)] = &[
     ("max_retry", Plain),
     ("zonemd", Plain),
     ("transfer", Hidden),
+];
+
+const SIGN_IN: &[(&str, Class)] = &[("outside_login_days", Plain), ("oidc", Table(OIDC))];
+
+/// The id of a client and the claim of the groups are texts where somebody can paste a secret.
+const OIDC: &[(&str, Class)] = &[
+    ("enabled", Plain),
+    ("name", Hidden),
+    ("issuer", Shown(host_alone)),
+    ("metadata_url", Shown(host_alone)),
+    ("client_id", Hidden),
+    ("client_auth", Plain),
+    ("scopes", Shown(scope)),
+    ("groups_claim", Hidden),
+    ("sign_up", Plain),
 ];
 
 const BLOCKING: &[(&str, Class)] = &[

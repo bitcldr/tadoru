@@ -886,6 +886,17 @@ your network can stop doing so.
 Read [Secondary zones over TLS or QUIC start to transfer](#secondary-zones-over-tls-or-quic-start-to-transfer)
 below before an upgrade from a build that took `tls://` and `quic://` primaries and sent nothing.
 
+Look for a file `sign-in.toml` in the config root before an upgrade from a build that did not read one:
+
+```bash
+ls config | grep -i '^sign-in.toml$'
+```
+
+An older build kept a file of that name as a note. This build reads it as
+[the settings of the logins](configuration.md#sign-intoml-how-people-sign-in), and does not start where the file is
+not valid. Where the command prints a name, move that file or directory away with the old build still
+running, and wait until the log names a new revision. Then upgrade.
+
 **A container.** The directory `data/` keeps your files. Take the backup inside the container,
 into `data/`. Then pull the new version, stop and remove the container, and start a new one on
 the same directory. The passphrase file is a file that you wrote, with one line of text in it ([The

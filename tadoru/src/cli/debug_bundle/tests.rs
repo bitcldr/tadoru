@@ -342,7 +342,7 @@ fn a_file_past_the_cut_shows_no_defaults() {
         let files = a_set(&[], cut);
         let judged = settings::shareable::Judged::Running;
         let shown = configuration::settings_of(&roots, &files, judged, &mut StandIns::default());
-        assert_eq!(shown.len(), 4, "{shown:?}");
+        assert_eq!(shown.len(), 5, "{shown:?}");
         for file in shown {
             assert_eq!(file["read"], json!(word), "{file}");
             assert_eq!(file["settings"].is_null(), cut, "{file}");

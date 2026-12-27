@@ -212,3 +212,57 @@ fn summarize_leaves_out_a_value_that_does_not_decode() {
         assert_eq!(summarize(&payload), said);
     }
 }
+
+/// The summary of a change of `sign-in.toml` holds no value and no text that a request made up, in a
+/// batch too, and under each spelling that a volume takes for the file. A change of another file keeps its
+/// value. Breaks: the exact name; a value left out for one setting alone; the setting as it was sent.
+#[test]
+fn a_summary_of_the_sign_in_file_holds_no_value() {
+    let path = |name: &str| PathBuf::from(name);
+    let set = |name: &str, setting: &str| Payload::Set {
+        path: path(name),
+        setting: setting.to_owned(),
+        value: format!("\"{S}\""),
+    };
+    let unset = |setting: &str| Payload::Unset {
+        path: path("sign-in.toml"),
+        setting: setting.to_owned(),
+    };
+    let cases = [
+        (
+            set("sign-in.toml", "oidc.client_id"),
+            "set oidc.client_id in sign-in.toml, with its value left out",
+        ),
+        (
+            set("Sign-In.toml", "outside_login_days"),
+            "set outside_login_days in Sign-In.toml, with its value left out",
+        ),
+        (
+            set("sign-in.toml", S),
+            "set a setting that is not known in sign-in.toml, with its value left out",
+        ),
+        (
+            unset("oidc.issuer"),
+            "put oidc.issuer back to its default in sign-in.toml",
+        ),
+        (
+            unset(&format!("oidc.{S}")),
+            "put a setting that is not known back to its default in sign-in.toml",
+        ),
+        (
+            Payload::ReplaceFile {
+                path: path("sign-in.toml"),
+                content: S.to_owned(),
+            },
+            "replace sign-in.toml",
+        ),
+    ];
+    for (payload, said) in &cases {
+        assert_eq!(summarize(payload), *said);
+    }
+    let batch = summarize(&Payload::Batch(
+        cases.iter().map(|(payload, _)| payload.clone()).collect(),
+    ));
+    assert!(!batch.contains(S), "{batch}");
+    assert!(summarize(&set("node.toml", "name")).contains(S));
+}

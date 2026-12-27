@@ -1854,6 +1854,9 @@ fn path_of(
                 placed.problem
             ));
         }
+        if crate::sign_in::is_its_name(&plain) {
+            return refuse("is the name of the file that says how people sign in");
+        }
         // A name that the walk of the config root skips, such as an editor's file. No revision can
         // hold such a file, so the pass would find none to read.
         if let Some(refused) = skipped_path_refusal(file, id, &named) {

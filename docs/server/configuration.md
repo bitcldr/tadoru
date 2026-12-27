@@ -45,6 +45,7 @@ because every setting in it is about this machine's own network.
 | `metrics_listen`     | `"127.0.0.1:9153"`   | One address        | Where Prometheus reads, or an empty string for off. A change waits for a restart             |
 | `console_listen`     | `[]`                 | Addresses          | Where to serve the web console and the API, over TLS. Needs a build with the console |
 | `console_http3`      | `false`              | `true`, `false`    | Serve each address of `console_listen` over HTTP/3 too, on its UDP port |
+| `console_url`        | none                 | An `https` address | Where people open the console, such as `https://dns1.lan:5343` ([The address of the console](#the-address-of-the-console)) |
 | `api_listen`         | `[]`                 | Addresses          | Where to serve the API alone, over TLS                         |
 | `api_trust`          | `[]`                 | Up to 16 entries   | Reverse proxies whose client header the two lists believe      |
 | `api_client_header`  | `"X-Forwarded-For"`  | A header name      | Where a proxy of `api_trust` names the client                  |
@@ -240,6 +241,26 @@ machine in the list, so such a machine chooses the address that its failed login
 can count them under the address of a user, and so lock that user out, or spread them over many
 addresses, and so keep clear of the limit. A list that holds a whole network trusts every machine
 of it. Name each proxy by its own address.
+
+### The address of the console
+
+`console_url` says where people open the console:
+
+```toml
+console_url = "https://dns1.lan:5343"
+```
+
+A login at a provider of [`sign-in.toml`](#sign-intoml-how-people-sign-in) goes through the browser. The
+provider sends the browser back to this address, and only to an address that it knows. So write the address
+that you register there. This version offers no login at a provider yet, so the setting changes nothing
+else.
+
+The value is the scheme, the host and the port alone. The server takes one spelling of it: the host in lower
+case, no `/` at the end, and no `:443`. A refusal gives the spelling that it takes.
+
+It has no default. Only an administrator who confirmed it a short time ago can change it, also through a rollback. A hand
+edit of the file and a caller of the socket need no such proof, because they own the machine. An older
+release does not know the setting and refuses the file, so delete the line before you go back to one.
 
 ### The waits of a TCP connection
 
@@ -3241,6 +3262,56 @@ A link-local IPv6 address, such as `fe80::1`, names a different machine on every
 rule is about one. A wider subnet that holds the whole range is the same mistake spelled
 differently. An IPv4 link-local address, such as `169.254.1.5`, names one machine the way any
 other IPv4 address does, so this server takes it.
+
+## `sign-in.toml`: how people sign in
+
+This file says how people sign in who have no password on this server. It names one provider of
+OpenID Connect, such as Authentik, Keycloak or Google.
+
+This version checks these settings and keeps them. It offers no login at a provider yet, so `enabled = true`
+changes nothing on the login page.
+
+```toml
+outside_login_days = 30
+
+[oidc]
+enabled = true
+name = "Company login"
+issuer = "https://id.example.net/application/o/tadoru/"
+client_id = "tadoru"
+```
+
+| Setting              | Default                 | Range               | What it does                                                   |
+| -------------------- | ----------------------- | ------------------- | -------------------------------------------------------------- |
+| `outside_login_days` | `30`                    | 1 to 365 days       | How long an account from outside of this server can go without a login there |
+| `oidc`               |                         | A table             | The provider                                                   |
+| `enabled`            | `false`                 | `true`, `false`     | Whether people can sign in at the provider. `true` needs `name`, `issuer` and `client_id` |
+| `name`               | `""`                    | Up to 64 characters | The name of the provider on the login page. No control character, and no space at an end |
+| `issuer`             | `""`                    | An `https` address  | The issuer, as the provider writes it. A `/` at the end counts, and a query is refused |
+| `metadata_url`       | `""`                    | An `https` address  | Where the metadata of the provider are. Empty for the usual place below the issuer |
+| `client_id`          | `""`                    | Up to 1,024 characters of ASCII | The id of this server at the provider              |
+| `client_auth`        | `"basic"`               | `basic`, `post`     | How this server proves itself: in the header of the request, or in its body |
+| `scopes`             | `["openid", "profile"]` | 1 to 32 scopes      | What a login asks for. `openid` must be there, and no scope twice |
+| `groups_claim`       | `"groups"`              | 1 to 256 characters | The claim that holds the groups of a person                    |
+| `sign_up`            | `"mapped"`              | `mapped`, `off`, `all` | Who gets an account at the first login: a person in a mapped group, nobody, or everybody |
+
+Each value is checked, also while `enabled` is `false`. An address has at most 2,048 characters, with no
+user, no `#`, and no character that a URL cannot hold.
+
+The secret of the client does not go in this file. A key such as `client_secret` is refused, and so is each
+other key that is not in the table. No refusal, no log line and no history entry repeats a text that you
+wrote there. The history gives an address of a provider only where it is a host and a port alone, and says
+of the other texts that they changed. The preview of a rollback shows the same, also to an administrator.
+
+Only an administrator who confirmed it a short time ago can change this file, also through a rollback.
+The whole name is reserved: a directory called `sign-in.toml` and another spelling, such as
+`Sign-In.toml`, need the same, and neither can stand beside the file. A block list cannot
+have its `path` there. No route of the API changes this file in this version. To change it, edit it by hand:
+the watcher takes your save, as it does for each file. A caller of the socket can go back to a revision
+with another `sign-in.toml` or another `console_url`, because the socket belongs to the owner of the machine.
+
+Did you have a file of this name before this version read it? It was a note then, and from the first start
+with this version it counts. Read [Upgrade](install.md#upgrade) first.
 
 ## `zones/<zone-id>/zone.toml`: a name this server holds records for
 

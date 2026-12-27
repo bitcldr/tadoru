@@ -284,6 +284,41 @@ fn an_archive_whose_generation_breaks_a_set_rule_is_refused() {
     assert!(refused.contains("nothing was replaced"), "{refused}");
 }
 
+/// An archive keeps its use where an old generation holds a `sign-in.toml` from before the file had a
+/// meaning, whatever its bytes are, and is refused where the generation that it makes active holds one that
+/// does not read. Breaks: hold the history to the rules of the file; leave the active one out.
+#[test]
+fn an_archive_with_an_old_file_of_the_sign_in_name_is_refused_for_the_active_one_alone() {
+    let (dir, roots) = adopted();
+    let archive = dir.path().join("backup.tar.gz");
+    let what = state::backup::What {
+        carry: state::backup::Carry::Everything,
+        state_root: roots.state.path.clone(),
+        telemetry: false,
+        passphrase: None,
+        revision: Revision::new(1),
+        version: String::from("0.1.0"),
+        witness: false,
+    };
+    state::backup::write(&what, &archive).unwrap();
+    for bytes in [&b"a note, and no TOML\n"[..], &[0x80, 0x00, 0xff]] {
+        let staged = state::backup::stage(&archive, "0.1.0", None).unwrap();
+        let generations = staged.directory.path().join("state").join("generations");
+        let old = generations.join("0");
+        std::fs::create_dir_all(&old).unwrap();
+        for name in ["node.toml", "server.toml"] {
+            std::fs::copy(generations.join("1").join(name), old.join(name)).unwrap();
+        }
+        std::fs::write(old.join("sign-in.toml"), bytes).unwrap();
+        usable_staged(&staged).expect("an old generation keeps the file");
+
+        std::fs::write(generations.join("1").join("sign-in.toml"), bytes).unwrap();
+        let refused = usable_staged(&staged).expect_err("the active generation");
+        assert!(refused.contains("sign-in.toml"), "{refused}");
+        assert!(refused.contains("nothing was replaced"), "{refused}");
+    }
+}
+
 /// A restore takes a generation with a list file of 16 MiB under `blocklists/`, and refuses the
 /// same archive where the list holds one byte more, before it replaces anything. The
 /// bound is the one of the walk and of a command, so a restored config root is one that the

@@ -2,7 +2,7 @@
 //! to. The target and `tests/regressions.rs` share this file, so a replay under `cargo test`
 //! checks what the fuzzer checks.
 //!
-//! An input is one byte that chooses a file of [`FILES`], then UTF-8: the text of the file, a NUL,
+//! An input is one byte that chooses a file of [`FILES`] or [`LAST`], then UTF-8: the text of the file, a NUL,
 //! the setting, and where a second NUL follows, the value as TOML text. With no value the change
 //! is an `Unset`. The seeds come from `TADORU_WRITE_FUZZ_SEEDS=1 cargo test -p settings seeds`.
 //!
@@ -29,9 +29,7 @@ use std::path::PathBuf;
 use settings::ConfigError;
 use settings::edit::Edit;
 
-/// The files that take settings, by the first byte of an input modulo [`SLOTS`]. A slot past the
-/// list reads as the last file, so a file added in the next slot takes over spare slots alone and
-/// leaves the meaning of every seed as it is.
+/// The files that take settings, by the first byte of an input modulo [`SLOTS`].
 pub const FILES: [&str; 5] = [
     "server.toml",
     "node.toml",
@@ -39,6 +37,10 @@ pub const FILES: [&str; 5] = [
     "zones/home/zone.toml",
     "clients.toml",
 ];
+
+/// The file of the last slot. A slot between it and those of [`FILES`] is `clients.toml`, so an input of
+/// before keeps its file.
+pub const LAST: &str = "sign-in.toml";
 
 /// The slots of the first byte.
 pub const SLOTS: usize = 8;
@@ -86,7 +88,11 @@ impl Change {
 pub fn decode(data: &[u8]) -> Option<Input> {
     let (choice, rest) = data.split_first()?;
     let slot = usize::from(*choice) % SLOTS;
-    let path = PathBuf::from(FILES.get(slot).unwrap_or(&FILES[FILES.len() - 1]));
+    let path = PathBuf::from(match FILES.get(slot) {
+        Some(file) => file,
+        None if slot == SLOTS - 1 => LAST,
+        None => FILES[FILES.len() - 1],
+    });
     let mut parts = std::str::from_utf8(rest).ok()?.splitn(3, '\0');
     let text = parts.next()?.to_string();
     let setting = parts.next()?.to_string();

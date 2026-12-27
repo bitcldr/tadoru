@@ -235,6 +235,7 @@ pub fn load(roots: &Roots) -> Result<Config, ConfigError> {
         server,
         blocking: Blocking::read(&roots.config.path.join(blocking::FILE))?,
         clients: clients::read(&roots.config.path.join(clients::FILE))?,
+        sign_in: settings::sign_in::read(&roots.config.path.join(settings::sign_in::FILE))?,
         patterns: std::collections::BTreeMap::new(),
         zones: std::sync::Arc::new(zones),
         stubs: std::sync::Arc::new(stubs),
@@ -273,6 +274,7 @@ pub struct Config {
     pub server: Server,
     pub blocking: Blocking,
     pub clients: clients::Checked,
+    pub sign_in: settings::sign_in::SignInFile,
     /// The pattern rules of `blocking.toml`: one program for the revision, and the two rule lists
     /// of each group under the group's name.
     ///

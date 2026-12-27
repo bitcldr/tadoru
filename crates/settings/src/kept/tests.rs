@@ -11,11 +11,12 @@ use super::{
 };
 use crate::raw;
 
-const FILES: [&str; 5] = [
+const FILES: [&str; 6] = [
     "node.toml",
     "server.toml",
     "blocking.toml",
     "clients.toml",
+    "sign-in.toml",
     "zones/lab/zone.toml",
 ];
 
@@ -56,7 +57,7 @@ fn classes_at(path: &str, place: &str) -> &'static [(&'static str, Class)] {
 /// Break: a new setting with no class, or a class of a setting that went.
 #[test]
 fn each_setting_has_a_class() {
-    let [node, server, blocking, clients, zone] = FILES;
+    let [node, server, blocking, clients, sign_in, zone] = FILES;
     let mut tables = 0;
     let mut holds = |path: &str, place: &str, keys: BTreeSet<String>| {
         let classes = classes_at(path, place);
@@ -83,6 +84,8 @@ fn each_setting_has_a_class() {
     holds(clients, "", keys_of::<raw::Clients>());
     holds(clients, "client", keys_of::<raw::Client>());
     holds(clients, "group", keys_of::<raw::Group>());
+    holds(sign_in, "", keys_of::<raw::SignIn>());
+    holds(sign_in, "oidc", keys_of::<raw::Oidc>());
     holds(zone, "", keys_of::<raw::Zone>());
     holds(zone, "member", keys_of::<raw::MemberSettings>());
     holds(zone, "group", keys_of::<raw::MemberSettings>());
@@ -146,6 +149,13 @@ fn no_private_text_is_kept() {
             &["https://lists.example\"", "bad.example", "own"][..],
         ),
         (
+            "sign-in.toml",
+            "[oidc]\nenabled = true\nname = \"m5rk\"\nissuer = \"https://id.example/m5rk/\"\n\
+             metadata_url = \"https://meta.example/?m5rk\"\nclient_id = \"m5rk\"\n\
+             scopes = [\"openid\", \"m5rk\"]\ngroups_claim = \"m5rk\"\nsign_up = \"all\"\n",
+            &["\"openid\"", "\"all\""][..],
+        ),
+        (
             "zones/lab/zone.toml",
             "name = \"lab.example\"\nprimaries = [\"192.0.2.9:53\", \"tls://m5rk (192.0.2.1)\"]\n\
              primary_key = \"m5rk\"\nprimary_pins = [\"m5rk\"]\ncatalog_groups = [\"m5rk\"]\n\
@@ -167,6 +177,19 @@ fn no_private_text_is_kept() {
                 assert!(shown.contains(part), "{path}: no {part} in {shown}");
             }
         }
+    }
+    // The address of a provider is kept where it is a host and a port alone.
+    let shown = |address: &str| {
+        let text = format!("[oidc]\nissuer = \"{address}\"\n");
+        json_of(&kept("sign-in.toml", "[oidc]\nissuer = \"\"\n", &text))["settings"][0]["value"]
+            .clone()
+    };
+    for address in ["https://id.example", "https://id.example:8443/"] {
+        assert_eq!(shown(address), json!({"before": "", "after": address}));
+    }
+    for address in ["https://id.example/a", "https://id.example?a", "a"] {
+        let hidden = json!({"hidden": true});
+        assert_eq!(shown(address), json!({"before": "", "after": hidden}));
     }
     let node = kept("node.toml", "", "m5rk = 1\n'cache_bytes.x' = 2\n");
     assert_eq!(json_of(&node), json!({"settings": [], "unknown": 2}));

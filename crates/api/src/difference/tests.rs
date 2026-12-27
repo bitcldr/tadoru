@@ -227,6 +227,41 @@ async fn the_difference_is_what_the_rollback_does() {
     assert!(!files.contains(Path::new("zones/b/zone.toml")), "{files:?}");
 }
 
+/// The preview of a rollback shows of `sign-in.toml` what the audit keeps, to an admin too, and nothing of a
+/// file that its check refuses. Break: the values of the two texts, as for each other file.
+#[tokio::test]
+async fn the_difference_shows_no_secret_of_the_sign_in_file() {
+    let (_dir, _state, router, manager) = served();
+    let file = |name: &str, host: &str| {
+        format!(
+            "[oidc]\nname = \"hunter2-{name}\"\nissuer = \"https://{host}\"\n\
+             client_id = \"hunter2-{name}\"\n"
+        )
+    };
+    let first = file("one", "login.example.com/hunter2");
+    let old = submit(&manager, "first", replace("sign-in.toml", &first));
+    submit(
+        &manager,
+        "second",
+        replace("sign-in.toml", &file("two", "login.example.net")),
+    );
+    let answer = difference_of(&router, old, "").await;
+    assert!(!answer.to_string().contains("hunter2"), "{answer}");
+    let words = "a value that is not shown";
+    assert_eq!(
+        answer["files"],
+        json!([{"file": "sign-in.toml", "change": "replaced", "settings": [
+            {"setting": "oidc.client_id", "running": words, "restored": words},
+            {
+                "setting": "oidc.issuer",
+                "running": "https://login.example.net",
+                "restored": words,
+            },
+            {"setting": "oidc.name", "running": words, "restored": words},
+        ]}])
+    );
+}
+
 /// Each row that a rollback refuses, the difference refuses too: a revision whose row says
 /// `failed` with the same 422, one with no row and one whose directory is gone with 404. The
 /// running revision gives no files, and a path that is not a number is a 400.

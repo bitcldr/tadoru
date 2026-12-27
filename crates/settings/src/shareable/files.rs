@@ -4,11 +4,11 @@
 use std::path::Path;
 
 use super::entry_rows::{BLOCKING, CLIENTS, ZONE};
-use super::rows::{NODE, Row, Rule, SERVER};
+use super::rows::{NODE, Row, Rule, SERVER, SIGN_IN};
 use super::stand_ins::{Kind, StandIn, StandIns};
 use super::{SharedTable, checked_node, checked_server, shared_table};
 use crate::zones::{Part, Placement};
-use crate::{Blocking, ConfigError, blocking, clients, node, raw, server, zones};
+use crate::{Blocking, ConfigError, blocking, clients, node, raw, server, sign_in, zones};
 
 /// What a file of a configuration is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -17,6 +17,7 @@ pub enum FileKind {
     Server,
     Blocking,
     Clients,
+    SignIn,
     /// The `zone.toml` of a zone.
     Zone,
     /// The records of a zone.
@@ -38,6 +39,7 @@ impl FileKind {
             Self::Server => server::FILE,
             Self::Blocking => blocking::FILE,
             Self::Clients => clients::FILE,
+            Self::SignIn => sign_in::FILE,
             Self::Zone => zones::META,
             Self::Records => zones::RECORDS,
             Self::Included => "included records",
@@ -52,6 +54,7 @@ impl FileKind {
             Self::Server => SERVER,
             Self::Blocking => BLOCKING,
             Self::Clients => CLIENTS,
+            Self::SignIn => SIGN_IN,
             Self::Zone => ZONE,
             Self::Records | Self::Included | Self::Stray | Self::Other => &[],
         }
@@ -107,12 +110,12 @@ pub struct SharedRefusal {
 pub struct SharedSetting(Vec<(&'static str, Option<usize>)>);
 
 /// The settings of the files of one configuration, each by its path in the config root `root` and
-/// its text: `node.toml`, `server.toml`, `blocking.toml` and `clients.toml` first, each with its
-/// defaults where the configuration does not hold it, and then each `zone.toml` in the order of
+/// its text: `node.toml`, `server.toml`, `blocking.toml`, `clients.toml` and `sign-in.toml` first, each
+/// with its defaults where the configuration does not hold it, and then each `zone.toml` in the order of
 /// `files`. The other files hold no setting and are left out. A list shows its first 256 entries and
 /// says how many it left out.
 ///
-/// The defaults of the first four files are filled in, and those that each list, client, group and
+/// The defaults of the first five files are filled in, and those that each list, client, group and
 /// zone has of its own: `action` and `private` of a list, `blocking` of a group, `group` of a client,
 /// `kind` and `enabled` of a zone. Another key that the file leaves out shows as not set.
 ///
@@ -130,6 +133,7 @@ pub fn shared_settings(
         FileKind::Server,
         FileKind::Blocking,
         FileKind::Clients,
+        FileKind::SignIn,
     ]
     .map(|kind| {
         let held = files.iter().find(|(path, _)| *path == kind.word());
@@ -215,6 +219,7 @@ pub(super) fn placed(path: &str) -> (FileKind, Option<zone::ZoneId>) {
                 server::FILE => FileKind::Server,
                 blocking::FILE => FileKind::Blocking,
                 clients::FILE => FileKind::Clients,
+                sign_in::FILE => FileKind::SignIn,
                 _ => FileKind::Other,
             };
             (kind, None)
@@ -246,6 +251,7 @@ fn check(root: &Path, path: &str, text: &str, judged: Judged) -> Result<(), Conf
         | FileKind::Server
         | FileKind::Blocking
         | FileKind::Clients
+        | FileKind::SignIn
         | FileKind::Zone => check_file(&root.join(path), text),
     }
 }
@@ -279,6 +285,15 @@ fn checked(
                 group.blocking.get_or_insert(true);
             }
             crate::as_table(file, &raw)
+        }
+        FileKind::SignIn => {
+            let checked = sign_in::from_text(text, file)?;
+            let mut table = crate::as_table(file, &raw::SignIn::from(&checked))?;
+            // An empty text is the same as none, so it does not go out as one that is set.
+            if let Some(oidc) = table.get_mut("oidc").and_then(toml::Value::as_table_mut) {
+                oidc.retain(|_, value| value.as_str() != Some(""));
+            }
+            Ok(table)
         }
         FileKind::Zone => {
             let mut raw: raw::Zone = read(file, text)?;

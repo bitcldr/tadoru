@@ -38,6 +38,7 @@ pub mod rules;
 pub mod serial_number;
 pub mod server;
 pub mod shareable;
+pub mod sign_in;
 pub mod skipped;
 pub mod telemetry;
 pub mod toml_text;
@@ -150,17 +151,18 @@ pub fn checks_file(path: &Path) -> bool {
         .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
     matches!(
         name.as_str(),
-        node::FILE | server::FILE | blocking::FILE | clients::FILE | zones::META
+        node::FILE | server::FILE | blocking::FILE | clients::FILE | sign_in::FILE | zones::META
     )
 }
 
 /// The files this build checks, for a message that names them.
-pub fn checked_files() -> [&'static str; 5] {
+pub fn checked_files() -> [&'static str; 6] {
     [
         node::FILE,
         server::FILE,
         blocking::FILE,
         clients::FILE,
+        sign_in::FILE,
         zones::META,
     ]
 }
@@ -246,7 +248,8 @@ pub fn check_file_of_running(path: &Path, text: &str) -> Result<(), ConfigError>
 /// again. A list of proxies whose allow entries hold a whole family, every public address of it,
 /// is not refused, in `api_trust`, `http_trust` or `proxy_protocol_from`: an older build
 /// took such a list, and a rollback to that generation refuses it. A forwarder of `server.toml`
-/// under `onion` with addresses is not refused either, for the same reason.
+/// under `onion` with addresses is not refused either, for the same reason, and neither is any
+/// `sign-in.toml`.
 /// Every other check of the file runs, and the routes of the forwarders are left to
 /// [`check_set_of_history`], which holds them to the `node.toml` of the same generation.
 pub fn check_file_of_history(path: &Path, text: &str) -> Result<(), ConfigError> {
@@ -309,6 +312,11 @@ fn check_file_as(
             let raw: raw::Clients = toml::from_str(text)
                 .map_err(|error| ConfigError::unparsable(path, &error, text))?;
             clients::validate(raw, path)?;
+        }
+        // A build from before this file had a meaning kept any file of this name.
+        sign_in::FILE if held == Held::History => {}
+        sign_in::FILE => {
+            sign_in::from_text(text, path)?;
         }
         // What a zone is called, what kind it is, and who can update it. The records beside it are
         // not read here, because a zone is the pair and this call has one file. `zone_root::check_one`
@@ -515,7 +523,8 @@ pub fn setting_of(name: &str, text: &str, key: &str) -> Result<String, ConfigErr
 
 /// The comment that `setting_of` prints for a setting that [`setting_value_of`] gives as `None`:
 /// what the server does in place of a value. `zones.ns_ttl` has no one value of its own, because a
-/// zone can set `default_ttl` of its own. `outbound_proxy_user` not set asks the proxy for no user.
+/// zone can set `default_ttl` of its own. `outbound_proxy_user` not set asks the proxy for no user, and
+/// `console_url` not set lets no login come back from a provider.
 /// Every other such setting is `root_hints`.
 fn unset_text(key: &str) -> &'static str {
     let keys: Vec<String> = toml_edit::Key::parse(key)
@@ -526,6 +535,7 @@ fn unset_text(key: &str) -> &'static str {
             "# not set: an NS set takes default_ttl"
         }
         [key] if key == "outbound_proxy_user" => "# not set: the proxy is asked for no user",
+        [key] if key == "console_url" => "# not set: no login comes back from a provider",
         _ => "# not set: the list built into the server",
     }
 }
@@ -536,7 +546,8 @@ fn unset_text(key: &str) -> &'static str {
 /// `root_hints` where the file sets none: its default is the list built into the server, which has
 /// no spelling in the file. `None` for `zones.ns_ttl` too, where the file sets none: an NS set then
 /// takes the `default_ttl` of its zone, which is no one value. `None` for `outbound_proxy_user`
-/// of `node.toml` where the file sets none: the proxy is asked for no user. `forwarder_timeout_ms` and
+/// and `console_url` of `node.toml` where the file sets none: the proxy is asked for no user, and no
+/// login comes back from a provider. `forwarder_timeout_ms` and
 /// `forwarder_retries` where the file sets none give the value that a forwarder takes:
 /// `upstream_timeout_ms` and `max_retries`. `rate_udp_queries_per_minute` where the file sets
 /// none gives the bar that UDP takes, `rate_queries_per_minute`.
@@ -599,11 +610,11 @@ pub fn setting_value_of(
     {
         return Ok(None);
     }
-    // The user of the proxy has no default either, and left out, the proxy is asked for no user.
+    // The user of the proxy and the address of the console have no default either.
     if name == node::FILE
         && let [only] = keys.as_slice()
-        && only.get() == "outbound_proxy_user"
-        && !table.contains_key("outbound_proxy_user")
+        && matches!(only.get(), "outbound_proxy_user" | "console_url")
+        && !table.contains_key(only.get())
     {
         return Ok(None);
     }

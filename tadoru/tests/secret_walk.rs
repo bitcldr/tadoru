@@ -62,7 +62,7 @@ const ASKED_WIRE: &[u8] = b"\x0fwalk-9d41-asked\x03lab\x04test\x00";
 /// Every entry of the state root after the work, each with its mode, a directory with a `/` at its
 /// end. `<serial>` stands for a number of a certificate, and a zero for each digit of a date. A file
 /// of a key has mode 0600, below directories of mode 0700.
-const ENTRIES: [(&str, u32); 53] = [
+const ENTRIES: [(&str, u32); 54] = [
     ("aging.clock", 0o644),
     ("auth.gate", 0o644),
     ("auth.lock", 0o644),
@@ -74,6 +74,7 @@ const ENTRIES: [(&str, u32); 53] = [
     ("generations/1/clients.toml", 0o640),
     ("generations/1/node.toml", 0o640),
     ("generations/1/server.toml", 0o640),
+    ("generations/1/sign-in.toml", 0o640),
     ("generations/1/zones/", 0o750),
     ("generations/1/zones/lab-test/", 0o750),
     ("generations/1/zones/lab-test/records.zone", 0o640),

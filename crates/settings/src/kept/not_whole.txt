@@ -6,6 +6,7 @@ acme_directory (a part)
 acme_contact
 http_path
 http_client_header
+console_url (a part)
 api_client_header
 outbound_proxy (a part)
 outbound_proxy_user
@@ -27,6 +28,13 @@ regex.pattern
 regex.note
 # clients.toml
 
+# sign-in.toml
+oidc.name
+oidc.issuer (a part)
+oidc.metadata_url (a part)
+oidc.client_id
+oidc.scopes (a part)
+oidc.groups_claim
 # zones/lab/zone.toml
 primaries (a part)
 update.allow.key

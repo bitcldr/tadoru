@@ -377,6 +377,15 @@
 
 # console_http3 = false
 
+#: The address that people open the console at, such as https://dns1.lan:5343. A
+#: login at a provider of sign-in.toml sends the browser back there. Write the
+#: scheme, the host in lower case and the port alone, with no / at the end and
+#: no :443. It has no default, so this file has no line for it. An admin who
+#: confirmed it a short time ago alone changes it, or somebody who writes this
+#: file. To set it, add a line like this one:
+#:
+#:     console_url = "https://dns1.lan:5343"
+
 #: Where to serve the management API alone, over TLS, for a script on another
 #: host. An address with a port after it, or without one to use 8453. The rules
 #: of console_listen apply. Empty by default.

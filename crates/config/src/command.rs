@@ -506,6 +506,7 @@ mod escapes;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod file_limit;
+mod files;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod grants_tests;
@@ -577,6 +578,8 @@ pub use crate::command::journal::updates::{
 pub use crate::command::journal::{acme, record_answer, record_change, record_submit};
 pub(in crate::command) use applying::Locked;
 pub use builders::with_key_files;
+pub(crate) use files::read_as_text;
+use files::{check_sign_in_alone, reads_empty_when_absent, scope_of};
 pub use handles::{ActsHandle, SigningHandle, StoppedHandle, WitnessHandle, ZonesHandle};
 pub use withheld::{WithheldRows, withheld_summary};
 // The hooks that the tests of this crate name at the path of the applier.
@@ -4216,33 +4219,6 @@ fn unrooted_counting(words: &str, root: &std::path::Path, name: &str) -> (String
     (out, work.get())
 }
 
-/// Which side of the cluster boundary a file is on.
-///
-/// By name, because the boundary is a file rather than a per-setting flag: a setting is replicated
-/// because of which file it is in, which is a question anybody can answer by looking.
-fn scope_of(relative: &std::path::Path) -> Scope {
-    match relative.to_str() {
-        Some("node.toml" | "bootstrap.toml") => Scope::Local,
-        _ => Scope::Shared,
-    }
-}
-
-/// Whether a file that the set does not hold reads as the empty file for a [`Payload::Set`] and a
-/// [`Payload::ReplaceFile`], and is already at every default for a [`Payload::Unset`]:
-/// `blocking.toml` and `clients.toml`, whose absence means every default.
-/// Every other path that the set does not hold is refused, so
-/// a zone file still needs [`Payload::CreateFile`] and a mistake in a path is still refused.
-///
-/// The exact spelling, and not `Path` equality, which compares components: `blocking.toml/` equals
-/// `blocking.toml` there, and the set would then hold the file under the spelling it was sent with.
-/// `node.toml` and `server.toml` are not here, because `validate` refuses a set without them.
-fn reads_empty_when_absent(relative: &std::path::Path) -> bool {
-    matches!(
-        relative.to_str(),
-        Some(settings::blocking::FILE | settings::clients::FILE)
-    )
-}
-
 /// Why [`ConfigManager::zone_unchanged`] cannot answer: the `zone.toml` of the parent does not
 /// read, or does not match its manifest. Where the marks follow the parent, it refuses the
 /// generation. A rollback, a restore and the recovery count the zone as changed instead.
@@ -4420,6 +4396,11 @@ fn validate(
     )
     .map_err(CommandError::Invalid)?;
 
+    // A pair that the running revision holds stays, so a start with it goes on.
+    if judged == settings::cross_file::Judged::New {
+        check_sign_in_alone(&roots.config.path, files)?;
+    }
+
     // Both are in the set: the loop above refuses a set without them. They are
     // options here only until the loop below fills them, and the check after it
     // turns "the loop did not" into an error rather than a default nobody asked
@@ -4432,6 +4413,7 @@ fn validate(
     // The same for `clients.toml`, and also for a generation that never had one: naming no
     // client means every query is the default client.
     let mut clients = settings::clients::Checked::default();
+    let mut sign_in = settings::sign_in::SignInFile::default();
     // The files of each zone, gathered as the loop meets them and built after it. A zone is
     // the pair, so neither half can be checked where it is found.
     let mut zone_parts = std::collections::BTreeMap::new();
@@ -4443,19 +4425,12 @@ fn validate(
         // parse. This came before the line under it because a path that is not text used to skip
         // the whole rule, which review found.
         let placed = settings::zones::placement_of(path)?;
-        let is_zone_file = matches!(placed, settings::zones::Placement::Part(..));
         let Some(name) = path.to_str() else { continue };
         let text = match std::str::from_utf8(contents) {
             Ok(text) => text,
             // Not text, so not a file anybody reads. Only the files that must be read are
             // refused for it; anything else is not this crate's to judge.
-            Err(_)
-                if name == settings::node::FILE
-                    || name == settings::server::FILE
-                    || name == settings::blocking::FILE
-                    || name == settings::clients::FILE
-                    || is_zone_file =>
-            {
+            Err(_) if read_as_text(path) => {
                 let refused = ConfigError::invalid(
                     &roots.config.path.join(path),
                     "content",
@@ -4490,6 +4465,9 @@ fn validate(
                 .map_err(|error| ConfigError::unparsable(&full, &error, text).from_its_file())?;
             clients =
                 settings::clients::validate(raw, &full).map_err(ConfigError::from_its_file)?;
+        } else if name == settings::sign_in::FILE {
+            sign_in = settings::sign_in::SignInFile::from_text(text, &full)
+                .map_err(ConfigError::from_its_file)?;
         } else {
             settings::zones::put(&placed, text, &mut zone_parts);
         }
@@ -4566,6 +4544,7 @@ fn validate(
         secondary_catalogs,
         salted,
         local_root,
+        sign_in,
     };
 
     // The files against each other, last, because each one has to be a file before it can disagree
@@ -4773,19 +4752,6 @@ pub(crate) fn skipped_name_refusal(
              write this path. Choose another name"
         ),
     )
-}
-
-/// Whether this server reads the file at `path`, inside the config root, as text: a settings file
-/// of the config root, a file of a zone, or a path that the zones directory does not permit. Such a
-/// file takes no bytes that need not be text, whether a source names it or not.
-pub(crate) fn read_as_text(path: &Path) -> bool {
-    settings::ConfigFile::ALL
-        .iter()
-        .any(|file| Path::new(file.name()) == path)
-        || matches!(
-            settings::zones::placement_of(path),
-            Ok(settings::zones::Placement::Part(..)) | Err(_)
-        )
 }
 
 /// Refuse bytes for a file that this server reads as text ([`read_as_text`]). Only a list file, or

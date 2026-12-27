@@ -103,6 +103,7 @@ pub(super) const NODE: &[Row] = &[
     row("metrics_listen", Rule::Address),
     row("console_listen", Rule::Address),
     row("console_http3", Rule::Value),
+    row("console_url", Rule::Place),
     row("api_listen", Rule::Address),
     row("api_trust", Rule::Address),
     row("api_client_header", Rule::Word(&["X-Forwarded-For"])),
@@ -136,6 +137,26 @@ pub(super) const NODE: &[Row] = &[
     row("log_resolution_errors", Rule::Value),
     row("telemetry_storage", Rule::Word(&["disk", "memory"])),
     row("telemetry_memory_mib", Rule::Value),
+];
+
+/// `sign-in.toml`. The host of an address goes out by a stand-in, and the texts say only whether they
+/// are set.
+pub(super) const SIGN_IN: &[Row] = &[
+    row("outside_login_days", Rule::Value),
+    row("oidc", Rule::Table(OIDC)),
+];
+
+/// `[oidc]`.
+const OIDC: &[Row] = &[
+    row("enabled", Rule::Value),
+    row("name", Rule::Set),
+    row("issuer", Rule::Place),
+    row("metadata_url", Rule::Place),
+    row("client_id", Rule::Set),
+    row("client_auth", Rule::Word(&["basic", "post"])),
+    row("scopes", Rule::Word(crate::sign_in::KNOWN_SCOPES)),
+    row("groups_claim", Rule::Word(&["groups", "roles"])),
+    row("sign_up", Rule::Word(&["mapped", "off", "all"])),
 ];
 
 /// `server.toml`.

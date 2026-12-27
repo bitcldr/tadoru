@@ -436,6 +436,18 @@ pub(crate) const SYNC_SUMMARY: &str = "sync the members of the secondary catalog
 /// What the audit log shows for a payload.
 pub(crate) fn summarize(payload: &Payload) -> String {
     match payload {
+        // Somebody can paste a secret into any key of the file that says how people sign in, so its
+        // row holds no value, and no name of a setting that is not known.
+        Payload::Set { path, setting, .. } if settings::sign_in::is_its_name(path) => format!(
+            "set {} in {}, with its value left out",
+            settings::sign_in::shown_setting(setting),
+            path.display()
+        ),
+        Payload::Unset { path, setting } if settings::sign_in::is_its_name(path) => format!(
+            "put {} back to its default in {}",
+            settings::sign_in::shown_setting(setting),
+            path.display()
+        ),
         // A value of a setting of transfers over TLS is left out, by its setting or by a key
         // inside it, before anything shows it: it can be a key pasted into the wrong field. The
         // generation holds the file whole either way.

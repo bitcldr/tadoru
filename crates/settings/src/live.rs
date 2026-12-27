@@ -21,6 +21,7 @@ use crate::clients::Checked;
 use crate::local_root_state::LocalRootState;
 use crate::node::Node;
 use crate::server::Server;
+use crate::sign_in::SignInFile;
 
 /// The secondary catalog zones of a revision, by their ids.
 pub type SecondaryCatalogs = BTreeMap<zone::ZoneId, crate::zones::SecondaryCatalog>;
@@ -105,6 +106,10 @@ pub struct Snapshot {
     /// timers. Its copy is in no set of zones: [`Live::local_root`] gives it. `None` unless
     /// [`Snapshot::with_local_root`] gives one.
     pub local_root: Option<crate::zones::LocalRootZone>,
+    /// The `sign-in.toml` of the revision, with its digest, so a change is compared with what this process
+    /// serves where no record says what runs. The defaults and no digest unless
+    /// [`Snapshot::with_sign_in`] gives one.
+    pub sign_in: SignInFile,
 }
 
 /// For each operator zone of a snapshot, whether it serves, and the publish of [`Live`] at which
@@ -192,6 +197,7 @@ impl Snapshot {
             secondary_catalogs: Arc::default(),
             serving: Serving::default(),
             local_root: None,
+            sign_in: SignInFile::default(),
         }
     }
 
@@ -236,6 +242,12 @@ impl Snapshot {
     #[must_use]
     pub fn with_local_root(self, local_root: Option<crate::zones::LocalRootZone>) -> Self {
         Self { local_root, ..self }
+    }
+
+    /// The same snapshot with `sign_in`, the `sign-in.toml` of the revision.
+    #[must_use]
+    pub fn with_sign_in(self, sign_in: SignInFile) -> Self {
+        Self { sign_in, ..self }
     }
 
     /// The same snapshot with `catalog_members`, each catalog zone with its members.
@@ -306,6 +318,8 @@ pub struct Unserved {
     pub salted: Vec<crate::zones::SaltedMember>,
     /// The local root of the revision, by the `kind` of its `zone.toml`.
     pub local_root: Option<crate::zones::LocalRootZone>,
+    /// The `sign-in.toml` of the revision.
+    pub sign_in: SignInFile,
 }
 
 /// `unserved` with its fresh set attached to the cell of the records that `live` leaves free for
@@ -352,6 +366,7 @@ impl Unserved {
         .with_catalog_members(Arc::new(catalog_members))
         .with_secondary_catalogs(Arc::new(self.secondary_catalogs))
         .with_local_root(self.local_root)
+        .with_sign_in(self.sign_in)
     }
 }
 

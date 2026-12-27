@@ -16,6 +16,7 @@ use toml::{Table, Value};
 use crate::defaults::ConfigFile;
 use crate::error::ConfigError;
 use crate::file_set::{FileSet, digest_of};
+use crate::kept::{KeptChange, KeptPart};
 use crate::zones::{self, Part, Placement};
 
 /// One side of a comparison: each file by its digest, and its text where the caller read it.
@@ -248,7 +249,9 @@ fn change_of(
         (Some(_), Some(_)) => Change::Replaced,
         (Some(_), None) => Change::Removed,
     };
-    let settings = if reads_settings(path) {
+    let unread = path == Path::new(crate::sign_in::FILE)
+        && !(sign_in_reads(before.flatten()) && sign_in_reads(after.flatten()));
+    let settings = if reads_settings(path) && !unread {
         settings_between(before, after)
     } else {
         None
@@ -299,6 +302,9 @@ pub fn setting_values(
     if !reads_settings(path) {
         return None;
     }
+    if path == Path::new(crate::sign_in::FILE) {
+        return sign_in_values(before, after);
+    }
     differing(before.map(Some), after.map(Some), |found| {
         found
             .into_iter()
@@ -309,6 +315,65 @@ pub fn setting_values(
             })
             .collect()
     })
+}
+
+/// The words in the place of a value that the audit keeps for nobody.
+const NOT_SHOWN: &str = "a value that is not shown";
+
+/// Whether a side of `sign-in.toml` is absent or passes the check of the file. A file of that name from a
+/// build that did not read it can hold any text, so not even the names of its keys show.
+fn sign_in_reads(side: Option<&[u8]>) -> bool {
+    side.is_none_or(|text| {
+        std::str::from_utf8(text).is_ok_and(|text| {
+            crate::sign_in::from_text(text, Path::new(crate::sign_in::FILE)).is_ok()
+        })
+    })
+}
+
+/// [`setting_values`] of `sign-in.toml`, by the classes of the audit: somebody can paste a secret into any
+/// of its keys, and a rollback shows its difference before anybody asks for the right to do it.
+fn sign_in_values(before: Option<&[u8]>, after: Option<&[u8]>) -> Option<Vec<SettingValues>> {
+    if !(sign_in_reads(before) && sign_in_reads(after)) {
+        return None;
+    }
+    let path = Path::new(crate::sign_in::FILE);
+    let kept = |before, after| {
+        // The two texts bound what the values take.
+        let mut room = usize::MAX;
+        match crate::kept::kept_values(path, before, after, &mut room) {
+            Ok(KeptPart::Values(file)) => Some(file.settings),
+            _ => None,
+        }
+    };
+    // Each side against no file, so a list shows whole and not what came and went.
+    let side = |text| -> Option<BTreeMap<String, serde_json::Value>> {
+        let settings = kept(None, text)?.into_iter();
+        let shown = settings.filter_map(|one| {
+            let value = match one.change {
+                KeptChange::Value { after, .. } => words_for_hidden(after?),
+                KeptChange::Hidden(_) | KeptChange::List { .. } => NOT_SHOWN.into(),
+            };
+            Some((one.setting, value))
+        });
+        Some(shown.collect())
+    };
+    let (mut old, mut new) = (side(before)?, side(after)?);
+    let differ = kept(before, after)?.into_iter();
+    let values = differ.map(|one| SettingValues {
+        before: old.remove(&one.setting),
+        after: new.remove(&one.setting),
+        setting: one.setting,
+    });
+    Some(values.collect())
+}
+
+/// `value` with [`NOT_SHOWN`] in the place of each part that the audit marks as hidden.
+fn words_for_hidden(value: serde_json::Value) -> serde_json::Value {
+    match value {
+        serde_json::Value::Array(items) => items.into_iter().map(words_for_hidden).collect(),
+        serde_json::Value::Object(_) => NOT_SHOWN.into(),
+        other => other,
+    }
 }
 
 /// The settings that differ between two texts, where a present side holds a text that reads as a
@@ -1094,5 +1159,80 @@ mod tests {
             setting_values(Path::new("server.toml"), Some(b"x = ["), Some(b"x = 1")),
             None
         );
+    }
+
+    /// The preview of a rollback shows of `sign-in.toml` what the audit keeps, on both sides. A file
+    /// that its check refuses shows no name either, in the preview or in the history. Breaks: the values
+    /// as they are; the names of a file from before the file had rules; what came and went of a list in
+    /// place of the list.
+    #[test]
+    fn the_values_of_the_sign_in_file_are_those_of_the_audit() {
+        use serde_json::json;
+        let path = Path::new(crate::sign_in::FILE);
+        let file = |host: &str, scopes: &str| {
+            format!(
+                "outside_login_days = 7\n[oidc]\nname = \"hunter2-name\"\n\
+                 issuer = \"https://{host}\"\nclient_id = \"hunter2-id-{host}\"\n\
+                 client_auth = \"basic\"\nscopes = {scopes}\n"
+            )
+        };
+        let old = file("login.example.com/hunter2-path", "[\"openid\", \"email\"]");
+        let new = file("login.example.net", "[\"openid\", \"hunter2-scope\"]");
+        let hidden = || Some(json!(NOT_SHOWN));
+        let differ = setting_values(path, Some(old.as_bytes()), Some(new.as_bytes())).unwrap();
+        let differ: Vec<_> = differ
+            .into_iter()
+            .map(|one| (one.setting, one.before, one.after))
+            .collect();
+        assert_eq!(
+            differ,
+            [
+                ("oidc.client_id".into(), hidden(), hidden()),
+                (
+                    "oidc.issuer".into(),
+                    hidden(),
+                    Some(json!("https://login.example.net"))
+                ),
+                (
+                    "oidc.scopes".into(),
+                    Some(json!(["openid", "email"])),
+                    Some(json!(["openid", NOT_SHOWN]))
+                ),
+            ]
+        );
+        // A side without the file gives no value, and the names are those of the history.
+        for (before, after) in [
+            (Some(&old), None),
+            (None, Some(&new)),
+            (Some(&old), Some(&new)),
+        ] {
+            let (before, after) = (
+                before.map(|text| text.as_bytes()),
+                after.map(|text| text.as_bytes()),
+            );
+            let values = setting_values(path, before, after).unwrap();
+            assert!(!format!("{values:?}").contains("hunter2"), "{values:?}");
+            for one in &values {
+                assert_eq!(one.before.is_some(), before.is_some(), "{one:?}");
+                assert_eq!(one.after.is_some(), after.is_some(), "{one:?}");
+            }
+            let mut named: Vec<String> = values.into_iter().map(|one| one.setting).collect();
+            let mut listed = file_change(path, before, after).unwrap().settings.unwrap();
+            named.sort();
+            listed.sort();
+            assert_eq!(named, listed);
+        }
+        for legacy in [
+            &b"hunter2 = \"hunter2\"\n"[..],
+            b"[oidc]\nhunter2 = 1\n",
+            b"outside_login_days = 4000\n",
+            b"\xff",
+        ] {
+            for (before, after) in [(legacy, new.as_bytes()), (new.as_bytes(), legacy)] {
+                assert_eq!(setting_values(path, Some(before), Some(after)), None);
+                let change = file_change(path, Some(before), Some(after)).unwrap();
+                assert_eq!(change.settings, None);
+            }
+        }
     }
 }

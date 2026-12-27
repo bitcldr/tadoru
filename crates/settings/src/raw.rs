@@ -248,6 +248,11 @@ pub struct Node {
     /// address and port. `false` by default. No 0-RTT, and the same rules as over TCP. The UDP
     /// port of a door is its own whatever this says, so no DNS listener can take it.
     pub console_http3: Option<bool>,
+    /// The address that people open the console at, such as `https://dns1.lan:5343`, where a login at
+    /// a provider sends the browser back to. The scheme, the host in lower case and the port alone,
+    /// with no `/` at the end and no `:443`. None by default. An admin who confirmed it a short time
+    /// ago alone changes it.
+    pub console_url: Option<String>,
     /// Where to serve the management API alone, over TLS, for a script on another host. An address
     /// with a port after it, or without one to default to 8453. The rules of `console_listen`
     /// apply: a non-empty list needs a certificate source, and a wildcard address is refused. Each
@@ -710,6 +715,51 @@ pub struct Server {
     /// How long the server keeps who did what. An admin alone changes it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub audit: Option<Audit>,
+}
+
+/// `sign-in.toml`: how people sign in, beside the accounts of this server. An admin who confirmed it
+/// a short time ago alone changes it.
+#[derive(Debug, Default, Deserialize, Serialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SignIn {
+    /// After how many days an account from outside of this server has to sign in there again. 1 to
+    /// 365, and 30 by default.
+    pub outside_login_days: Option<u32>,
+    /// The one provider of OpenID Connect, such as Authentik or Keycloak.
+    pub oidc: Option<Oidc>,
+}
+
+/// `[oidc]` of `sign-in.toml`: the one provider of OpenID Connect. This version checks these settings
+/// and keeps them, and offers no login at a provider yet.
+#[derive(Debug, Default, Deserialize, Serialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Oidc {
+    /// Whether people can sign in at the provider. `false` by default. `true` needs `name`, `issuer`
+    /// and `client_id`.
+    pub enabled: Option<bool>,
+    /// The name of the provider on the login page. Up to 64 characters, with no control character and
+    /// no space at an end. Empty by default.
+    pub name: Option<String>,
+    /// The issuer, as the provider writes it in its tokens, a `/` at the end included. An `https`
+    /// address with no query, up to 2,048 characters. Empty by default.
+    pub issuer: Option<String>,
+    /// Where the metadata are, for a provider that has them at another place than below its issuer.
+    /// An `https` address, up to 2,048 characters. Empty by default.
+    pub metadata_url: Option<String>,
+    /// The id of this server at the provider. Up to 1,024 characters of printable ASCII. Empty by
+    /// default. The secret of the client is not in this file.
+    pub client_id: Option<String>,
+    /// How this server proves itself at the provider: `"basic"`, in the header of the request, or
+    /// `"post"`, in its body. The default is `"basic"`.
+    pub client_auth: Option<String>,
+    /// What a login asks for. 1 to 32 scopes with `openid` among them, each once and of 1 to 256
+    /// characters. The default is `["openid", "profile"]`.
+    pub scopes: Option<Vec<String>>,
+    /// The claim that holds the groups of a person. 1 to 256 characters. The default is `"groups"`.
+    pub groups_claim: Option<String>,
+    /// Who gets an account at the first login: `"mapped"`, a person in a group that a group of this
+    /// server is mapped to, `"off"`, nobody, or `"all"`. The default is `"mapped"`.
+    pub sign_up: Option<String>,
 }
 
 /// `[audit]` of `server.toml`: how long the server keeps who did what.
@@ -1908,6 +1958,13 @@ mod tests {
         out
     }
 
+    /// The keys of `sign-in.toml` and of its one table.
+    fn sign_in_keys() -> Vec<String> {
+        let mut out = settings(&SignIn::default());
+        out.extend(settings(&Oidc::default()));
+        out
+    }
+
     /// The one default a `[[negative_trust_anchor]]` has, which is its probe.
     ///
     /// The other three keys have none. An entry with no suffix or no end is refused, and a note is
@@ -2118,7 +2175,24 @@ mod tests {
             String::from("keep_days"),
             crate::audit::Audit::default().keep_days().to_string(),
         ));
-        forward.chain(zones).chain(source).chain(audit).collect()
+        // Each key of `sign-in.toml`, because `name` and `enabled` are keys of other files too.
+        let sign_in = toml::Value::try_from(SignIn::from(&crate::sign_in::SignIn::default()))
+            .unwrap()
+            .as_table()
+            .expect("a file is a table")
+            .clone();
+        let oidc = sign_in["oidc"].as_table().expect("a table").clone();
+        let sign_in = sign_in
+            .into_iter()
+            .chain(oidc)
+            .filter(|(key, _)| key != "oidc")
+            .map(|(key, value)| ("## `sign-in.toml`", key, value.to_string()));
+        forward
+            .chain(zones)
+            .chain(source)
+            .chain(audit)
+            .chain(sign_in)
+            .collect()
     }
 
     /// The action of a source that leaves `action` out, as TOML text.
@@ -2283,6 +2357,7 @@ mod tests {
             .chain(zones_keys())
             .chain(zone_defaults_keys())
             .chain(audit_keys())
+            .chain(sign_in_keys())
             .chain(forward_keys())
             .chain(negative_anchor_keys())
         {
@@ -2336,6 +2411,7 @@ mod tests {
             .chain(zones_keys())
             .chain(zone_defaults_keys())
             .chain(audit_keys())
+            .chain(sign_in_keys())
             .chain(forward_keys())
             .chain(negative_anchor_keys())
             .collect();

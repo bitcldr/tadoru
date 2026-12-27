@@ -543,7 +543,12 @@ pub(super) const SERVED_FILES: &str = "node.toml, server.toml, blocking.toml and
 
 /// Whether a generation can lack the file of this name, which then means every default.
 fn may_be_absent(name: &str) -> bool {
-    name == settings::blocking::FILE || name == settings::clients::FILE
+    [
+        settings::blocking::FILE,
+        settings::clients::FILE,
+        settings::sign_in::FILE,
+    ]
+    .contains(&name)
 }
 
 /// The name a submission carries, from `--as-file` or the name of the path, without reading it.

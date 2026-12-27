@@ -1,0 +1,3 @@
+[oidc]
+issuer = "http://login.example"
+client_id = "a"

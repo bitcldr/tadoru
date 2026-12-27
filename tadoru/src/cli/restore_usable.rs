@@ -158,6 +158,9 @@ pub(super) fn usable(staged: &state::backup::Staged) -> Result<Vec<settings::Kep
             // found the second one.
             let text = match std::str::from_utf8(bytes) {
                 Ok(text) => text,
+                // A rollback to a generation of the history refuses such a file. A build from before
+                // the file had a meaning kept any bytes under its name.
+                Err(_) if history && key == settings::sign_in::FILE => continue,
                 Err(_) if parsed_here(inside) => {
                     return Err(refuse(format!(
                         "{}/{key} is not text, and this server reads that file",

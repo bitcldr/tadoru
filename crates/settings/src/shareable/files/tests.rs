@@ -180,7 +180,7 @@ primary_key = "xfr.marker.example"
 zonemd = "verify"
 "#;
     let files = shown(&[(ID, primary), ("zones/marker-2/zone.toml", secondary)]);
-    let (first, second) = (&files[4], &files[5]);
+    let (first, second) = (&files[5], &files[6]);
     assert_eq!(first["zone"], json!("zone-1"));
     let settings = &first["settings"];
     assert_eq!(settings["name"], json!("zone-1"));
@@ -233,16 +233,16 @@ fn a_zone_has_one_stand_in_for_its_id_and_its_name() {
         json!("zone-1")
     );
     assert_eq!(files[1]["settings"]["ecs_exclude"], json!(["zone-4"]));
-    assert_eq!(files[4]["zone"], json!("zone-1"));
-    assert_eq!(files[4]["settings"]["name"], json!("zone-1"));
-    assert_eq!(files[4]["settings"]["catalog"], json!("zone-2"));
+    assert_eq!(files[5]["zone"], json!("zone-1"));
+    assert_eq!(files[5]["settings"]["name"], json!("zone-1"));
+    assert_eq!(files[5]["settings"]["catalog"], json!("zone-2"));
     assert_eq!(
-        files[4]["settings"]["catalog_groups"],
+        files[5]["settings"]["catalog_groups"],
         json!(["member-group-1"])
     );
-    assert_eq!(files[5]["zone"], json!("zone-2"));
-    assert_eq!(files[5]["settings"]["name"], json!("zone-2"));
-    let consumer = &files[6]["settings"];
+    assert_eq!(files[6]["zone"], json!("zone-2"));
+    assert_eq!(files[6]["settings"]["name"], json!("zone-2"));
+    let consumer = &files[7]["settings"];
     assert_eq!(consumer["member_names"], json!([".", "zone-1"]));
     assert_eq!(consumer["group"][0]["name"], json!("member-group-1"));
     assert_eq!(consumer["group"][0]["take"], json!(false));
@@ -257,7 +257,7 @@ fn a_member_of_a_catalog_shows_no_label() {
     let member = "name = \"tv.marker.lan\"\nkind = \"secondary\"\nprimaries = [\"192.168.7.1\"]\n\
         member_of = \"marker-c\"\nmember_label = \"marker\"\nmember_groups = [\"marker\"]\n";
     let files = shown(&[(ID, member)]);
-    let settings = &files[4]["settings"];
+    let settings = &files[5]["settings"];
     assert_eq!(settings["member_of"], json!("zone-2"));
     assert_eq!(settings["member_groups"], json!(["member-group-1"]));
     assert_eq!(settings.get("member_label"), None);
@@ -283,8 +283,8 @@ fn a_zone_takes_the_stand_in_that_its_name_has() {
         &mut stand_ins,
     );
     let files = serde_json::to_value(files).unwrap();
-    assert_eq!(files[4]["zone"], json!("zone-2"));
-    assert_eq!(files[4]["settings"]["name"], json!("zone-2"));
+    assert_eq!(files[5]["zone"], json!("zone-2"));
+    assert_eq!(files[5]["settings"]["name"], json!("zone-2"));
 }
 
 /// The stand-ins of the folder and of the name of each zone, from the last of `configurations`, which
@@ -297,7 +297,7 @@ fn zones_of(configurations: &[&[(&str, &str)]]) -> Vec<[String; 2]> {
     }
     let last = serde_json::to_value(last).unwrap();
     let text = |value: &serde_json::Value| value.as_str().unwrap_or("none").to_owned();
-    last.as_array().unwrap()[4..]
+    last.as_array().unwrap()[5..]
         .iter()
         .map(|file| [text(&file["zone"]), text(&file["settings"]["name"])])
         .collect()
@@ -440,14 +440,14 @@ fn two_spellings_of_a_member_group_are_two_groups() {
     let member = "name = \"tv.lan\"\nkind = \"secondary\"\nprimaries = [\"192.168.7.1\"]\n\
         member_of = \"a\"\nmember_label = \"m\"\nmember_groups = [\"lab\"]\n";
     let files = shown(&[(A, consumer), (B, member)]);
-    let groups = files[4]["settings"]["group"].as_array().unwrap();
+    let groups = files[5]["settings"]["group"].as_array().unwrap();
     let names: Vec<_> = groups.iter().map(|group| &group["name"]).collect();
     assert_eq!(
         names,
         ["member-group-1", "member-group-2", "member-group-3"]
     );
     assert_eq!(
-        files[5]["settings"]["member_groups"],
+        files[6]["settings"]["member_groups"],
         json!(["member-group-2"])
     );
 }
@@ -506,7 +506,7 @@ fn a_long_list_says_how_many_entries_it_left_out() {
     };
     let list = |count: usize| {
         let files = shown(&[(A, &zone(count))]);
-        let settings = &files[4]["settings"];
+        let settings = &files[5]["settings"];
         let list = settings["update"]["allow"][0]["from"]
             .as_array()
             .unwrap()
@@ -605,7 +605,7 @@ fn the_settings_and_the_check_refuse_the_same_file() {
     }
 }
 
-/// The four files with one place each go out with their defaults where the configuration lacks
+/// The five files with one place each go out with their defaults where the configuration lacks
 /// them. A file that its check refuses says so and stops no other. The records of a zone and a file
 /// that the server does not read hold no setting.
 #[test]
@@ -629,6 +629,7 @@ fn the_files_of_a_configuration_go_out_in_order() {
             "server.toml",
             "blocking.toml",
             "clients.toml",
+            "sign-in.toml",
             "zone.toml"
         ]
     );
@@ -637,7 +638,7 @@ fn the_files_of_a_configuration_go_out_in_order() {
     assert_eq!(files[2]["settings"]["mode"], json!("zero"));
     assert_eq!(files[3]["settings"]["client"], json!(null));
     assert_eq!(
-        files[4],
+        files[5],
         json!({"file": "zone.toml", "zone": "zone-1", "settings": null})
     );
     assert_no_marker(&files);
@@ -800,4 +801,60 @@ fn a_named_rule_goes_out() {
         serde_json::to_value(refused).unwrap(),
         json!({"setting": null, "line": null, "rule": "apex-ns-expiry"})
     );
+}
+
+/// A provider goes out with a stand-in for each host, and with no other text of the file. Breaks: a
+/// host as it is; the path of the issuer; an id of a client; an empty name shown as one that is set.
+#[test]
+fn a_sign_in_file_goes_out_with_stand_ins() {
+    let text = "outside_login_days = 7\n[oidc]\nenabled = true\nname = \"marker\"\n\
+        issuer = \"https://id.marker.example:8443/marker/\"\n\
+        metadata_url = \"https://192.168.7.3/?marker\"\nclient_id = \"marker\"\n\
+        client_auth = \"post\"\nscopes = [\"openid\", \"marker\", \"groups\"]\n\
+        groups_claim = \"marker\"\nsign_up = \"off\"\n";
+    let node = "console_url = \"https://marker.example:5343\"\n";
+    let files = shown(&[("sign-in.toml", text), ("node.toml", node)]);
+    assert_eq!(
+        files[0]["settings"]["console_url"],
+        json!("https://host-1:5343")
+    );
+    assert_eq!(
+        files[4],
+        json!({"file": "sign-in.toml", "settings": {
+            "outside_login_days": 7,
+            "oidc": {
+                "enabled": true,
+                "name": "set",
+                "issuer": "https://host-2:8443",
+                "metadata_url": "https://private4-1",
+                "client_id": "set",
+                "client_auth": "post",
+                "scopes": ["openid", "other", "groups"],
+                "groups_claim": "other",
+                "sign_up": "off",
+            },
+        }})
+    );
+    assert_no_marker(&files);
+
+    let off = &shown(&[])[4]["settings"]["oidc"];
+    assert_eq!(
+        *off,
+        json!({
+            "enabled": false,
+            "name": "not set",
+            "issuer": null,
+            "metadata_url": null,
+            "client_id": "not set",
+            "client_auth": "basic",
+            "scopes": ["openid", "profile"],
+            "groups_claim": "groups",
+            "sign_up": "mapped",
+        })
+    );
+    // A key that is no setting takes the whole file out, and its name with it.
+    let legacy = "[oidc]\nclient_secret = \"marker\"\n";
+    let refused = shown(&[("sign-in.toml", legacy)]);
+    assert_eq!(refused[4]["settings"], json!(null));
+    assert_no_marker(&refusal("sign-in.toml", legacy));
 }

@@ -1176,6 +1176,7 @@ fn names_a_table(path: &Path, setting: &str) -> bool {
         Some(crate::node::FILE) => &[crate::node::Node::RULES],
         Some(crate::blocking::FILE) => &[crate::blocking::Blocking::RULES],
         Some(crate::clients::FILE) => &[crate::clients::RULES],
+        Some(crate::sign_in::FILE) => &[crate::sign_in::RULES, crate::sign_in::OIDC_RULES],
         // The `[update]` table of `raw::Zone`, with its `[update.aging]`.
         Some(crate::zones::META) => {
             return name == "update"
@@ -1222,6 +1223,7 @@ fn check_known(file: &Path, path: &Path, setting: &str) -> Result<(), ConfigErro
         Some(crate::server::FILE) => toml::from_str::<crate::raw::Server>(&text).err(),
         Some(crate::blocking::FILE) => toml::from_str::<crate::raw::Blocking>(&text).err(),
         Some(crate::clients::FILE) => toml::from_str::<crate::raw::Clients>(&text).err(),
+        Some(crate::sign_in::FILE) => toml::from_str::<crate::raw::SignIn>(&text).err(),
         Some(crate::zones::META) => toml::from_str::<crate::raw::Zone>(&text).err(),
         _ => None,
     };

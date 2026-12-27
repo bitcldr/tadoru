@@ -4,7 +4,7 @@
 use serde_json::json;
 
 use super::entry_rows::{BLOCKING, CLIENTS, ZONE};
-use super::rows::{NODE, SERVER, row};
+use super::rows::{NODE, SERVER, SIGN_IN, row};
 use super::*;
 use crate::rules::Limit;
 
@@ -190,7 +190,11 @@ fn every_setting_has_one_row() {
     let zones = table_rows(SERVER, "zones");
     let transfer = table_rows(zones, "transfer");
     let faults = faults_in(
-        &[("node.toml", NODE), ("server.toml", SERVER)],
+        &[
+            ("node.toml", NODE),
+            ("server.toml", SERVER),
+            ("sign-in.toml", SIGN_IN),
+        ],
         &[
             checked::<raw::Node>("node.toml", NODE),
             checked::<raw::Server>("server.toml", SERVER),
@@ -200,6 +204,8 @@ fn every_setting_has_one_row() {
                 table_rows(SERVER, "negative_trust_anchor"),
             ),
             checked::<raw::ZoneDefaults>("server.toml.zones", zones),
+            checked::<raw::SignIn>("sign-in.toml", SIGN_IN),
+            checked::<raw::Oidc>("sign-in.toml.oidc", table_rows(SIGN_IN, "oidc")),
             checked::<raw::Audit>("server.toml.audit", table_rows(SERVER, "audit")),
             checked::<raw::ZoneTransfer>("server.toml.zones.transfer", transfer),
             checked::<raw::TransferAllow>(
@@ -383,6 +389,10 @@ fn the_words_of_a_row_are_those_of_its_setting() {
             let key = rule.setting.strip_prefix("zones.").expect("a key of zones");
             (zones, key, rule)
         }))
+        .chain(crate::sign_in::OIDC_RULES.iter().map(|rule| {
+            let key = rule.setting.strip_prefix("oidc.").expect("a key of oidc");
+            (table_rows(SIGN_IN, "oidc"), key, rule)
+        }))
         .chain(raw_rules(BLOCKING, crate::Blocking::RULES))
         .chain(raw_rules(
             table_rows(BLOCKING, "source"),
@@ -402,7 +412,7 @@ fn the_words_of_a_row_are_those_of_its_setting() {
         assert_eq!(shown, words, "{key}");
         compared += 1;
     }
-    assert!(compared >= 19, "{compared} settings with closed words");
+    assert!(compared >= 21, "{compared} settings with closed words");
 }
 
 fn raw_rules(

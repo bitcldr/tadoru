@@ -6,6 +6,7 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
 use tadoru_core::ListenEntry;
+use tadoru_core::login_provider::HttpsUrl;
 
 use crate::check;
 use crate::error::ConfigError;
@@ -919,3 +920,26 @@ pub(super) fn log_file_mib(
 
 #[cfg(test)]
 mod tests;
+
+/// `console_url`, checked. A provider compares the address that a login comes back to by its text, so
+/// this server takes one spelling of it alone, and the refusal gives that one.
+pub(super) fn console_url(raw: Option<&str>, file: &Path) -> Result<Option<HttpsUrl>, ConfigError> {
+    let Some(text) = raw else {
+        return Ok(None);
+    };
+    let refuse = |why: String| ConfigError::invalid(file, "console_url", why);
+    let url = HttpsUrl::parse(text).map_err(|problem| {
+        refuse(format!(
+            "is not the address of a console: {problem}. Write the scheme, the host and the port, such \
+             as \"https://dns1.lan:5343\""
+        ))
+    })?;
+    let written = format!("https://{}", url.authority());
+    if written != text {
+        return Err(refuse(format!(
+            "is not in its short form: the scheme, the host in lower case and the port alone, with no \
+             / at the end and no :443. Write \"{written}\""
+        )));
+    }
+    Ok(Some(url))
+}

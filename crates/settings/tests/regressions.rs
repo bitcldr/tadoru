@@ -83,6 +83,11 @@ const TWO_SOURCES: &str = "# lists\n[[source]]\nid = \"a\"\nurl = \"https://list
 const CLIENTS: &str = "# the tv\n[[client]]\nname = \"tv\"\naddresses = [\"192.168.1.20\"]\n\
     group = \"kids\"\n\n# the kids\n[[group]]\nname = \"kids\"\nsources = \"all\"\n";
 
+/// The provider that the seeds of `sign-in.toml` start from, under a comment.
+const SIGN_IN: &str = "# who signs in\noutside_login_days = 7\n\n[oidc]\nname = \"Example\"\n\
+    issuer = \"https://login.example/realms/home\"\nclient_id = \"tadoru\"\nclient_auth = \"post\"\n\
+    scopes = [\"openid\", \"email\", \"team\"]\ngroups_claim = \"groups\"\n";
+
 const ZONE: &str = "name = \"home.arpa\"\nkind = \"primary\"\n";
 
 /// A secondary catalog zone with two profiles, each with a rule, and `[member]` with a rule.
@@ -341,6 +346,22 @@ fn seeds() -> Vec<Seed> {
             "outbound_proxy_user",
             None,
         ),
+        gives(
+            "node-set-console-url",
+            1,
+            node,
+            "console_url",
+            Some("\"https://dns.example:8443\""),
+        ),
+        gives("sign-in-set", 7, "", "outside_login_days", Some("7")),
+        gives(
+            "sign-in-set-table-key",
+            7,
+            SIGN_IN,
+            "oidc.scopes",
+            Some("[\"openid\", \"groups\"]"),
+        ),
+        gives("sign-in-unset", 7, SIGN_IN, "oidc.groups_claim", None),
         gives("blocking-set", 2, blocking, "refresh_hours", Some("12")),
         gives(
             "blocking-set-enabled",
@@ -968,6 +989,20 @@ fn bundle_seeds() -> Vec<(&'static str, u8, String, bool)> {
         ("zone-primary", 4, text(zone), true),
         ("zone-consumer", 4, consumer, true),
         ("zone-empty", 4, String::new(), false),
+        (
+            "node-console-url",
+            0,
+            text("console_url = \"https://dns.example:8443\"\n"),
+            true,
+        ),
+        ("sign-in-empty", 5, String::new(), true),
+        ("sign-in-every", 5, text(SIGN_IN), true),
+        (
+            "sign-in-refused",
+            5,
+            text("[oidc]\nissuer = \"http://login.example\"\nclient_id = \"a\"\n"),
+            false,
+        ),
     ]
 }
 

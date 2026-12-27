@@ -100,11 +100,12 @@ fn read_up_to(root: &Path, names: usize) -> Result<KnownFiles, ConfigError> {
 }
 
 /// The files that stand at the top of a root.
-const TOP: [&str; 4] = [
+const TOP: [&str; 5] = [
     settings::node::FILE,
     settings::server::FILE,
     settings::blocking::FILE,
     settings::clients::FILE,
+    settings::sign_in::FILE,
 ];
 
 struct Walk {

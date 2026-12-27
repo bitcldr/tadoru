@@ -767,6 +767,7 @@ fn the_archive_says_what_runs_and_names_nothing() {
                 "server.toml",
                 "blocking.toml",
                 "clients.toml",
+                "sign-in.toml",
                 "zone.toml",
                 "zone.toml"
             ]
@@ -814,6 +815,7 @@ fn the_command_changes_no_root_and_opens_no_secret() {
             "server.toml",
             "blocking.toml",
             "clients.toml",
+            "sign-in.toml",
             "zone.toml",
         ]
         .contains(&&*name)

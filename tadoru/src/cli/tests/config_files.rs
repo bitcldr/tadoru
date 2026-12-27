@@ -71,7 +71,12 @@ fn each_file_goes_to_its_route() {
     assert_eq!(route_of("node.toml"), Ok("/api/node"));
     assert_eq!(route_of("blocking.toml"), Ok("/api/blocking"));
     assert_eq!(route_of("clients.toml"), Ok("/api/clients"));
-    for other in ["zones/lab/zone.toml", "mine.toml", "blocking.toml.new"] {
+    for other in [
+        "sign-in.toml",
+        "zones/lab/zone.toml",
+        "mine.toml",
+        "blocking.toml.new",
+    ] {
         let refused = route_of(other).expect_err(other);
         assert!(
             refused.contains(SERVED_FILES) && refused.contains(other),
@@ -80,7 +85,8 @@ fn each_file_goes_to_its_route() {
     }
     for file in settings::checked_files()
         .into_iter()
-        .filter(|file| *file != settings::zones::META)
+        // No route carries `sign-in.toml`, so a running server takes it from the disk alone.
+        .filter(|file| ![settings::zones::META, settings::sign_in::FILE].contains(file))
     {
         assert!(SERVED_FILES.contains(file), "{file}");
     }

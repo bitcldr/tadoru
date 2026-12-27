@@ -36,18 +36,46 @@ use super::downgrade::Built;
 use super::{Command, CommandError, ConfigManager, Locked, Payload, ZonesHandle};
 use crate::generation::{ConfigGeneration, FileSet, digest_of};
 
-/// The file that will name who signs in. No build reads it yet, and its name is kept for that.
-const SIGN_IN: &str = "sign-in.toml";
-
 /// The settings of a file that an admin alone changes, whatever right on the section a caller has,
 /// and whether each asks for a fresh proof of the person too.
 const ADMIN_KEYS: [(&str, &str, bool); 2] = [
     (settings::server::FILE, AUDIT, false),
-    (settings::node::FILE, "console_url", true),
+    (settings::node::FILE, CONSOLE_URL, true),
 ];
 
 /// The table that says how long the audit keeps who did what.
 const AUDIT: &str = "audit";
+
+/// The setting that says where a login at a provider comes back to.
+const CONSOLE_URL: &str = "console_url";
+
+/// What an admin alone changes, as the process published it for the running revision. No record and no
+/// file on the disk vouches for it, so it says what runs where neither can.
+struct InForce {
+    audit: toml::Value,
+    console_url: Option<toml::Value>,
+    /// The digest of `sign-in.toml`, or `None` where the revision holds none.
+    sign_in: Option<[u8; 32]>,
+}
+
+impl InForce {
+    /// Whether the setting `key` of [`ADMIN_KEYS`] is the one that a file with `written` gives.
+    fn keeps(&self, key: &str, written: Option<toml::Value>) -> bool {
+        let written = effective(key, written);
+        match key == AUDIT {
+            true => written.as_ref() == Some(&self.audit),
+            false => written == self.console_url,
+        }
+    }
+
+    /// Whether `after` holds the same `sign-in.toml`, and nothing else under its name.
+    fn keeps_sign_in(&self, after: &Side<'_>) -> bool {
+        let own = Path::new(settings::sign_in::FILE);
+        let ours = |path: &&PathBuf| settings::sign_in::is_its_name(path);
+        after.digest(own) == self.sign_in.as_ref()
+            && after.digests.keys().filter(ours).all(|path| path == own)
+    }
+}
 
 /// What the setting `key` of [`ADMIN_KEYS`] says where a file holds `written`. The audit has a default,
 /// so a file that leaves its days out says the same as one that writes the default.
@@ -393,11 +421,13 @@ fn touch_zone(out: &mut Vec<Touched>, side: &Side<'_>, lists: &Lists, id: &ZoneI
 fn touch_file(out: &mut Vec<Touched>, lists: &Lists, path: &Path) {
     let part = |section| Touched::Section(section, Level::Modify);
     let own = match path.to_str() {
+        // The whole name, because a volume can take another spelling for the file, and a directory there
+        // keeps the file away.
+        _ if settings::sign_in::is_its_name(path) => Some(Touched::AdminOnly { proof: true }),
         Some(settings::server::FILE) => Some(part(Section::Resolver)),
         Some(settings::node::FILE) => Some(part(Section::Node)),
         Some(settings::blocking::FILE) => Some(part(Section::Blocking)),
         Some(settings::clients::FILE) => Some(part(Section::Clients)),
-        Some(SIGN_IN) => Some(Touched::AdminOnly { proof: true }),
         _ => None,
     };
     let list = lists.hold(path) || settings::is_list_file(path);
@@ -512,13 +542,8 @@ fn differing(before: &Side<'_>, after: &Side<'_>) -> Vec<Touched> {
     differing_from(before, after, None)
 }
 
-/// [`differing`], with what the audit says in the configuration in force, for a `before` whose
-/// `server.toml` does not read.
-fn differing_from(
-    before: &Side<'_>,
-    after: &Side<'_>,
-    in_force: Option<toml::Value>,
-) -> Vec<Touched> {
+/// [`differing`], with what is in force, for a `before` with a file that does not read.
+fn differing_from(before: &Side<'_>, after: &Side<'_>, in_force: Option<&InForce>) -> Vec<Touched> {
     let lists = Lists::of(&[before, after]);
     let paths: BTreeSet<&PathBuf> = before.digests.keys().chain(after.digests.keys()).collect();
     let mut out = Vec::new();
@@ -591,14 +616,12 @@ fn differing_from(
             // A file that does not parse makes no revision: the check of the set refuses it with the
             // same parser, and its words say why.
             (Ok(_), Err(Unread)) => true,
-            // The configuration in force says what it was. Where none does, a change to the default can
-            // be a change too.
-            (Err(Unread), Ok(is)) if key == AUDIT && fresh_set(after) => {
-                in_force.is_some() && in_force == effective(key, is)
+            // What is in force says what it was, so an operator keeps the way out of a damaged revision.
+            // Where nothing does, each change can be one of this setting.
+            (Err(Unread), Ok(is)) if fresh_set(after) => {
+                in_force.is_some_and(|in_force| in_force.keeps(key, is))
             }
-            // An answer of before was asked for it at its first try. And every build refuses the other
-            // key, so no revision that ran held it, and an operator keeps the way out of a damaged
-            // revision. The build that takes that setting asks for an admin here.
+            // An answer of before was asked for it at its first try.
             (Err(Unread), Ok(is)) => is.is_none(),
             (Err(Unread), Err(Unread)) => true,
         };
@@ -820,61 +843,59 @@ impl ConfigManager {
         let Some(before) = current.and_then(|revision| self.recorded_side(revision)) else {
             return self.touched_from_unknown(current, &after);
         };
-        let in_force = current.and_then(|revision| self.audit_in_force(revision));
-        let mut out = differing_from(&before, &after, in_force);
+        let in_force = current.and_then(|revision| self.in_force(revision));
+        let mut out = differing_from(&before, &after, in_force.as_ref());
         if rollback {
             self.touched_journals(&mut out, &before, &after);
         }
         out
     }
 
-    /// What the audit says in the configuration in force, where that is the one of `current`.
-    fn audit_in_force(&self, current: Revision) -> Option<toml::Value> {
+    /// What this process published, where that is the revision `current`.
+    fn in_force(&self, current: Revision) -> Option<InForce> {
         let live = self.live.as_ref()?.snapshot();
-        let days = i64::from(live.server.audit().keep_days());
-        (live.revision == current).then(|| days.into())
+        let url = live.node.console_url();
+        (live.revision == current).then(|| InForce {
+            audit: i64::from(live.server.audit().keep_days()).into(),
+            console_url: url.map(|url| url.as_str().into()),
+            sign_in: live.sign_in.digest().copied(),
+        })
     }
 
     /// What a change to `after` touches where no record says what runs. Each file can differ, so it
-    /// takes the highest level of each section. The configuration in force says the days of the audit, or
-    /// else the directory of the revision, with no record that vouches for them: where they stay, an operator keeps the
-    /// way out of a ledger that is damaged. No revision that runs can hold the other setting that an
-    /// admin alone changes, because every build refuses its key. The build that takes it asks for an
-    /// admin here. The one file of that kind can lie in the directory, as a file that nothing reads.
+    /// takes the highest level of each section.
+    ///
+    /// What the process published says the rest, so where that stays, an operator keeps the way out of a
+    /// ledger that is damaged. Nothing else can say it of `sign-in.toml` and of `console_url`: the
+    /// directory of the revision has no record that vouches for it, so a file that is gone there is not
+    /// known to be absent. Where nothing was published, each of them takes a proved admin. For the days of the
+    /// audit alone, the directory still stands in.
     fn touched_from_unknown(&self, current: Option<Revision>, after: &Side<'_>) -> Vec<Touched> {
         let mut out: Vec<Touched> = everything().collect();
-        let sign_in = Path::new(SIGN_IN);
-        let ran = match current {
-            Some(revision) => {
-                std::fs::symlink_metadata(self.generations.directory(revision).join(sign_in))
-                    .map_or_else(
-                        |error| error.kind() != std::io::ErrorKind::NotFound,
-                        |_| true,
-                    )
-            }
-            None => false,
-        };
-        if ran || after.holds(sign_in) {
+        let in_force = current.and_then(|revision| self.in_force(revision));
+        if !in_force
+            .as_ref()
+            .is_some_and(|in_force| in_force.keeps_sign_in(after))
+        {
             out.push(Touched::AdminOnly { proof: true });
         }
         for (file, key, proof) in ADMIN_KEYS {
-            let is = after.setting(Path::new(file), key);
-            let asked = match (key == AUDIT, is) {
-                // The check of the set refuses a file that does not parse.
-                (_, Err(Unread)) => false,
-                (false, Ok(is)) => is.is_some(),
-                (true, Ok(is)) => {
-                    let read = |revision| {
-                        let file = self.generations.directory(revision).join(file);
-                        let ran = setting_in(&std::fs::read(file).ok()?, key).ok()?;
-                        effective(key, ran)
-                    };
-                    let ran =
-                        current.and_then(|now| self.audit_in_force(now).or_else(|| read(now)));
-                    ran.is_none() || ran != effective(key, is)
-                }
+            // The check of the set refuses a file that does not parse.
+            let Ok(is) = after.setting(Path::new(file), key) else {
+                continue;
             };
-            if asked {
+            let same = match &in_force {
+                Some(in_force) => in_force.keeps(key, is),
+                None if key == AUDIT => {
+                    let ran = current.and_then(|revision| {
+                        let file = self.generations.directory(revision).join(file);
+                        effective(key, setting_in(&std::fs::read(file).ok()?, key).ok()?)
+                    });
+                    ran.is_some() && ran == effective(key, is)
+                }
+                None => false,
+            };
+            if !same {
                 out.push(Touched::AdminOnly { proof });
             }
         }

@@ -33,11 +33,18 @@ pub enum ConfigFile {
     Server,
     Blocking,
     Clients,
+    SignIn,
 }
 
 impl ConfigFile {
     /// Every file a first boot writes, in the order they are written.
-    pub const ALL: &'static [Self] = &[Self::Node, Self::Server, Self::Blocking, Self::Clients];
+    pub const ALL: &'static [Self] = &[
+        Self::Node,
+        Self::Server,
+        Self::Blocking,
+        Self::Clients,
+        Self::SignIn,
+    ];
 
     /// The name inside the config root.
     pub fn name(self) -> &'static str {
@@ -46,12 +53,13 @@ impl ConfigFile {
             Self::Server => "server.toml",
             Self::Blocking => "blocking.toml",
             Self::Clients => "clients.toml",
+            Self::SignIn => "sign-in.toml",
         }
     }
 
     /// Whether this file's contents are settings whose names this build knows.
     ///
-    /// All three are, though `blocking.toml` holds mostly entries an operator names. It gained
+    /// Each one but `clients.toml` is, though `blocking.toml` holds mostly entries an operator names. It gained
     /// two settings with the expiry rule (`refresh_hours` and `min_refresh_minutes`), so a
     /// version of this that answered `false` for it left both undocumented in the shipped file.
     /// Found by review. `clients.toml` holds entries only, and the zone files will as well:
@@ -60,7 +68,7 @@ impl ConfigFile {
     /// default for a setting that does not exist.
     pub const fn names_its_settings(self) -> bool {
         match self {
-            Self::Node | Self::Server | Self::Blocking => true,
+            Self::Node | Self::Server | Self::Blocking | Self::SignIn => true,
             Self::Clients => false,
         }
     }
@@ -72,6 +80,7 @@ impl ConfigFile {
             Self::Server => SERVER,
             Self::Blocking => BLOCKING,
             Self::Clients => CLIENTS,
+            Self::SignIn => SIGN_IN,
         }
     }
 }
@@ -454,6 +463,15 @@ const NODE: &str = r#"#: node.toml - what this machine does.
 #: port of a door is its own either way: no DNS listener can take it.
 
 # console_http3 = false
+
+#: The address that people open the console at, such as https://dns1.lan:5343. A
+#: login at a provider of sign-in.toml sends the browser back there. Write the
+#: scheme, the host in lower case and the port alone, with no / at the end and
+#: no :443. It has no default, so this file has no line for it. An admin who
+#: confirmed it a short time ago alone changes it, or somebody who writes this
+#: file. To set it, add a line like this one:
+#:
+#:     console_url = "https://dns1.lan:5343"
 
 #: Where to serve the management API alone, over TLS, for a script on another
 #: host. An address with a port after it, or without one to use 8453. The rules
@@ -1937,10 +1955,83 @@ const CLIENTS: &str = r#"#: clients.toml - who is asking, by name.
 #: }}}
 "#;
 
+const SIGN_IN: &str = r#"#: sign-in.toml - how people sign in, beside the accounts of this server.
+#:
+#: An admin who confirmed it a short time ago alone changes this file through the
+#: API. Each value is checked also while a provider is off.
+#:
+#: This version checks these settings and keeps them. It offers no login at a
+#: provider yet.
+
+#: Accounts from outside {{{
+
+#: After how many days an account from outside of this server has to sign in there
+#: again. Between 1 and 365.
+
+# outside_login_days = 30
+
+#: }}}
+
+#: A provider of OpenID Connect {{{
+
+#: One provider, such as Authentik, Keycloak or Google. The secret of the client
+#: does not go in this file: a key for it is refused.
+
+# [oidc]
+
+#: Whether people can sign in at the provider. It needs name, issuer and
+#: client_id below, and console_url of node.toml says where the provider sends
+#: the browser back to.
+
+# enabled = false
+
+#: The name of the provider on the login page, such as "Company login". Up to 64
+#: characters, with no space at an end.
+
+# name = ""
+
+#: The issuer, as the provider writes it, such as
+#: "https://id.example.net/application/o/tadoru/". The / at the end counts. An
+#: https address with no query.
+
+# issuer = ""
+
+#: Where the metadata of the provider are, for a provider that has them at
+#: another place than below its issuer. Empty for the usual place.
+
+# metadata_url = ""
+
+#: The id of this server at the provider.
+
+# client_id = ""
+
+#: How this server proves itself there: "basic", in the header of the request, or
+#: "post", in its body.
+
+# client_auth = "basic"
+
+#: What a login asks for. Up to 32 scopes, each once, with openid among them.
+
+# scopes = ["openid", "profile"]
+
+#: The claim that holds the groups of a person. 1 to 256 characters.
+
+# groups_claim = "groups"
+
+#: Who gets an account at the first login. "mapped" is a person in a group that a
+#: group of this server is mapped to, "off" is nobody, and "all" is each person
+#: that the provider lets in.
+
+# sign_up = "mapped"
+
+#: }}}
+"#;
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+    use std::collections::BTreeSet;
     use std::path::Path;
 
     /// Strip the leading `# ` from every setting line, so the file can be
@@ -2113,11 +2204,32 @@ mod tests {
             "blocking.toml names a setting this test does not know about"
         );
 
+        // sign-in.toml, with the keys of its one table.
+        let text = uncomment(ConfigFile::SignIn.default_text());
+        assert_eq!(
+            crate::sign_in::from_text(&text, Path::new(crate::sign_in::FILE)).expect("valid"),
+            crate::sign_in::SignIn::default(),
+            "a default written in sign-in.toml is not the default the code uses"
+        );
+        let typed = to_text(&raw::SignIn::from(&crate::sign_in::SignIn::default()));
+        assert_eq!(keys(&text), keys(&typed));
+        let table = |text: &str| {
+            let table: toml::Table = toml::from_str(text).expect("valid TOML");
+            table["oidc"]
+                .as_table()
+                .expect("a table")
+                .keys()
+                .cloned()
+                .collect::<BTreeSet<_>>()
+        };
+        assert_eq!(table(&text), table(&typed));
+        assert_eq!(table(&text).len(), 9);
+
         // A tripwire, because the comparison above has one blind spot: a field
         // added to a raw type and left `None` in `From` never reaches the text,
         // so it matches a file that never documents it. Counting the settings
         // makes adding one a deliberate act. Update the numbers when you do.
-        // `tls_certificate_file`, `tls_private_key_file`, `tls_pkcs12_file`, `tls_server_name`, `outbound_proxy_user` and the two UDP
+        // `tls_certificate_file`, `tls_private_key_file`, `tls_pkcs12_file`, `tls_server_name`, `console_url`, `outbound_proxy_user` and the two UDP
         // buffers are not among the 59, for the reason `root_hints` gives below: they have no default, so the file names them
         // in prose.
         assert_eq!(keys(&uncomment(ConfigFile::Node.default_text())).len(), 59);
@@ -2254,6 +2366,7 @@ mod tests {
                 let setting = rule.setting;
                 let setting = setting.strip_prefix("zones.").unwrap_or(setting);
                 let setting = setting.strip_prefix("audit.").unwrap_or(setting);
+                let setting = setting.strip_prefix("oidc.").unwrap_or(setting);
                 for limit in rule.limits {
                     if let Limit::Range { least, most } = *limit {
                         ranges.push((setting, least, most));
@@ -2298,6 +2411,7 @@ mod tests {
             (ConfigFile::Node, ranges(Node::RULES)),
             (ConfigFile::Server, server),
             (ConfigFile::Blocking, ranges(crate::Blocking::RULES)),
+            (ConfigFile::SignIn, ranges(crate::sign_in::RULES)),
         ];
 
         // A setting with no default of its own has no line, so its prose names it with an example

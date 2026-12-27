@@ -8,6 +8,7 @@ use std::num::NonZeroUsize;
 use std::path::Path;
 
 use tadoru_core::address::holds_every_public_address;
+use tadoru_core::login_provider::HttpsUrl;
 use tadoru_core::{ListenEntry, ListenList};
 
 use crate::check;
@@ -169,6 +170,7 @@ pub struct Node {
     metrics_listen: Option<SocketAddr>,
     console_listen: Vec<SocketAddr>,
     console_http3: bool,
+    console_url: Option<HttpsUrl>,
     api_listen: Vec<SocketAddr>,
     api_trust: tadoru_core::AccessList,
     api_client_header: String,
@@ -612,6 +614,12 @@ impl Node {
         self.console_http3
     }
 
+    /// The address that people open the console at, where the file names one: the scheme, the host and
+    /// the port, in their one spelling.
+    pub fn console_url(&self) -> Option<&HttpsUrl> {
+        self.console_url.as_ref()
+    }
+
     /// Where to serve the API alone over TLS, for a script on another host. Empty for none.
     ///
     /// The socket in the runtime directory is always served. These are the addresses of a door on
@@ -856,6 +864,7 @@ impl Node {
         Rule::of("metrics_listen", &[]).with_applies(Applies::SometimesAfterRestart),
         Rule::of("console_listen", &[]),
         Rule::of("console_http3", &[]),
+        Rule::of("console_url", &[]),
         Rule::of("api_listen", &[]),
         Rule::of("api_trust", &[Limit::MostItems(MAX_API_TRUST)]),
         Rule::of("api_client_header", &[]),
@@ -1207,6 +1216,7 @@ impl Node {
             metrics_listen,
             console_listen,
             console_http3: raw.console_http3.unwrap_or(defaults.console_http3),
+            console_url: held::console_url(raw.console_url.as_deref(), file)?,
             api_listen,
             api_trust,
             api_client_header,
@@ -1365,6 +1375,8 @@ impl Default for Node {
             // a certificate.
             console_listen: Vec::new(),
             console_http3: false,
+            // No login goes to a provider until the operator says where it comes back to.
+            console_url: None,
             api_listen: Vec::new(),
             api_trust: tadoru_core::AccessList::default(),
             api_client_header: String::from(HTTP_CLIENT_HEADER),
@@ -2391,6 +2403,7 @@ impl From<&Node> for raw::Node {
                     .collect(),
             ),
             console_http3: Some(node.console_http3),
+            console_url: node.console_url.as_ref().map(|url| url.as_str().to_owned()),
             api_listen: Some(raw::AddressList(
                 node.api_listen.iter().map(ToString::to_string).collect(),
             )),

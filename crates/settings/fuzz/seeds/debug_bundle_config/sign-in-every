@@ -1,0 +1,10 @@
+# who signs in
+outside_login_days = 7
+
+[oidc]
+name = "Example"
+issuer = "https://login.example/realms/home"
+client_id = "tadoru"
+client_auth = "post"
+scopes = ["openid", "email", "team"]
+groups_claim = "groups"
