@@ -85,7 +85,7 @@ pub use signing::{
     RestoredSigning, RestsOn, RunningWait, ServedKey, ServedSigned, Settled, SignedFact,
     SignedServe, SigningBasis, SigningDecision, SigningHold, SigningParent, SigningRelease,
     SigningRows, SigningServer, SigningTarget, SigningWait, StoredTarget, TargetLine, TargetRow,
-    TargetState, WaitKind,
+    TargetState, WaitKind, settle_restored_overrides,
 };
 pub(crate) use start::schema_stands;
 pub use start::{WitnessFound, WitnessLook, WitnessStart};

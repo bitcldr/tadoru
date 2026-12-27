@@ -640,6 +640,11 @@ impl WitnessRestore<'_> {
             state::settle_restored_witness_commands(self.ledger, self.now)
                 .map_err(WitnessRestoreError::Settle)?,
         );
+        // The ledger of this node keeps its overrides, whose receipts stay beside it.
+        if !self.signing.keeps_ledger {
+            state::settle_restored_overrides(self.ledger, self.copy, self.now)
+                .map_err(WitnessRestoreError::Settle)?;
+        }
         let Some(store) = SerialWitness::open_at_restore(self.state_root).map_err(store_error)?
         else {
             return Ok(WitnessRestored {

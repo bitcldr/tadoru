@@ -10,7 +10,7 @@ use crate::command::witness::{WitnessHereKind, WitnessRestore, WitnessRestoreErr
 
 /// The copy of the witness of `dir` that a backup carries, opened as a restore opens it, with the
 /// directory that holds it.
-pub(super) fn copy_of(dir: &tempfile::TempDir) -> (tempfile::TempDir, SerialWitness) {
+pub(in crate::command) fn copy_of(dir: &tempfile::TempDir) -> (tempfile::TempDir, SerialWitness) {
     let copy = tempfile::tempdir().unwrap();
     let opened = state::testing::witness_copy(&state_root(dir), copy.path()).unwrap();
     (copy, opened)
@@ -478,6 +478,19 @@ pub(in crate::command) fn built(
     now: i64,
     witness: state::state_file::RestoreWitness,
 ) -> crate::command::WitnessRestored {
+    let signing = crate::command::witness::tests::RESTORE;
+    built_with(signing, dir, ledger_root, copy, now, witness)
+}
+
+/// As [`built`], where the restore does to the signing what `signing` says.
+pub(in crate::command) fn built_with(
+    signing: state::RestoreSigning<'_>,
+    dir: &tempfile::TempDir,
+    ledger_root: &std::path::Path,
+    copy: Option<&SerialWitness>,
+    now: i64,
+    witness: state::state_file::RestoreWitness,
+) -> crate::command::WitnessRestored {
     let root = state_root(dir);
     let held = state::auth_lock::AuthLock::take_waiting(&root, || {}).unwrap();
     let pinned = state::backup::PinnedRoot::open(&root).unwrap();
@@ -491,7 +504,7 @@ pub(in crate::command) fn built(
         let ledger = ControlStore::open(ledger_root).unwrap();
         let node = ControlStore::open(&root).unwrap();
         let restored = WitnessRestore {
-            signing: crate::command::witness::tests::RESTORE,
+            signing,
             state_root: build.folder(),
             ledger: &ledger,
             copy,
@@ -518,7 +531,10 @@ pub(in crate::command) fn built(
 
 /// The ledger of the node `dir` in a state file of its own under `staged`, as the first snapshot
 /// of a backup copies it and the stage of a restore opens it.
-pub(super) fn staged_ledger(dir: &tempfile::TempDir, staged: &std::path::Path) -> ControlStore {
+pub(in crate::command) fn staged_ledger(
+    dir: &tempfile::TempDir,
+    staged: &std::path::Path,
+) -> ControlStore {
     let parts = tempfile::tempdir().unwrap();
     let ledger = state::state_file::first_snapshot(&state_root(dir), parts.path())
         .unwrap()

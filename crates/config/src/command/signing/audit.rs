@@ -10,8 +10,8 @@
 use std::collections::BTreeSet;
 
 use state::{
-    DecisionHead, DecisionKind, DecisionResult, OverrideEnd, OverrideRow, OverrideWay, Permission,
-    SerialWitness, SigningBasis, SigningDecision, StoreError, StoredTarget, TargetRow, TargetState,
+    DecisionHead, DecisionKind, DecisionResult, OverrideEnd, OverrideRow, OverrideWay,
+    SerialWitness, SigningBasis, SigningDecision, StoreError, TargetRow, TargetState,
 };
 use tadoru_core::{CommandId, UnixSeconds};
 
@@ -46,27 +46,10 @@ fn is_receipt(kind: DecisionKind) -> bool {
     matches!(kind, DecisionKind::Release | DecisionKind::Leave)
 }
 
-/// The target of `receipt` that carried out `row`: the command, the apex, the way and the id of the
-/// row are the same. A receipt of another override of the same name says nothing.
-fn carried_out<'a>(row: &OverrideRow, receipt: &'a SigningDecision) -> Option<&'a StoredTarget> {
-    let is_way = matches!(
-        (receipt.head.kind, row.asked),
-        (DecisionKind::Release, OverrideWay::Serve) | (DecisionKind::Leave, OverrideWay::Leave)
-    );
-    let mut targets = receipt.targets.iter();
-    let fits = |stored: &&StoredTarget| {
-        let permission = stored.target.permission.as_ref();
-        stored.target.apex == row.apex && permission.and_then(Permission::audit) == Some(row.audit)
-    };
-    (is_way && receipt.head.command == row.command)
-        .then(|| targets.find(fits))
-        .flatten()
-}
-
 /// How `row` ends by `receipt`, the decision of its command. No receipt that fits means that nothing
 /// was carried out, because the write that carries it out leaves one.
 fn judge(row: &OverrideRow, receipt: Option<&SigningDecision>) -> Verdict {
-    let fits = receipt.and_then(|receipt| Some((receipt, carried_out(row, receipt)?)));
+    let fits = receipt.and_then(|receipt| Some((receipt, receipt.carried_out(row)?)));
     let Some((receipt, stored)) = fits else {
         return Verdict::Failed(not_carried_out(row));
     };
@@ -236,7 +219,7 @@ impl Locked<'_> {
         let receipt = self.decision_of(command)?;
         let receipt = receipt.filter(|receipt| is_receipt(receipt.head.kind));
         let fits = row.as_ref().zip(receipt.as_ref());
-        let fits = fits.is_some_and(|(row, receipt)| carried_out(row, receipt).is_some());
+        let fits = fits.is_some_and(|(row, receipt)| receipt.carried_out(row).is_some());
         if receipt.is_some() && !fits {
             // No write of this server leaves a receipt without its audit row.
             tracing::error!(

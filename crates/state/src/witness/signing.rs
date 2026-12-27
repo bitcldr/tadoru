@@ -46,6 +46,7 @@ pub use looks::{ApexSeen, LookWrite, ParentLook, RunningWait, SigningParent, Sig
 pub(super) use read::{check, read};
 pub use release::{ServedKey, SigningRelease};
 pub(super) use restore::restored;
+pub use restore::settle_restored_overrides;
 pub use restore::{
     DecisionSide, EndedDecision, RanBefore, RanPointer, RestoreSigning, RestoredSigning,
 };

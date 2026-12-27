@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::witness::{FreezeHead, WitnessMerge, WitnessState};
-use crate::{ControlStore, NewOverride, OverrideWay};
+use crate::{AuditState, ControlStore, NewOverride, OverrideWay};
 
 const LATER: UnixSeconds = UnixSeconds::new(NOW + 100);
 
@@ -494,6 +494,69 @@ fn a_receipt_comes_in_only_with_its_row_in_the_ledger() {
                         .decides(&decision("c", GENERATION, vec![new]), LATER)
                         .unwrap();
                 }
+            }
+        }
+    }
+}
+
+/// A restore ends each override of the ledger that comes in as unknown, where the witness of the archive
+/// has no receipt that fits it. One with a receipt stays for the next start, also where the restore ends
+/// that receipt. A receipt of this node counts for nothing, and a row with an end keeps it.
+/// Breaks: leave one of the four parts of the row out. Ask the witness of this node. End each row.
+#[test]
+fn an_override_of_an_archive_that_nothing_proves_ends_unknown() {
+    let of_archive = |ends: bool| {
+        let (dir, copy) = store();
+        let target = leaves("b.test", None, None);
+        let at = target.apex.clone();
+        copy.decides(&decision("c", DecisionKind::Leave, vec![target]), AT)
+            .unwrap();
+        if ends {
+            copy.cleans(&command("c"), &at, None).unwrap();
+        }
+        (dir, copy)
+    };
+    for (name, at, asked, audit, fits) in [
+        ("c", "b.test", OverrideWay::Leave, [b'b'; 16], true),
+        ("d", "b.test", OverrideWay::Leave, [b'b'; 16], false),
+        ("c", "c.test", OverrideWay::Leave, [b'b'; 16], false),
+        ("c", "b.test", OverrideWay::Serve, [b'b'; 16], false),
+        ("c", "b.test", OverrideWay::Delete, [b'b'; 16], false),
+        ("c", "b.test", OverrideWay::Leave, [7; 16], false),
+    ] {
+        for ends in [Some(true), Some(false), None] {
+            let case = format!("{name} {at} {asked:?} {audit:?} {ends:?}");
+            // This node has the receipt in each case.
+            let (_dir, local) = of_archive(true);
+            let copy = ends.map(of_archive);
+            let copy = copy.as_ref().map(|(_dir, copy)| copy);
+            let (_ledger_dir, ledger) = ledger();
+            asks(&ledger, "done", &apex("z.test"), asked, [1; 16]);
+            let row = ledger.signing_override(&command("done")).unwrap().unwrap();
+            let end = crate::OverrideEnd::Failed("as it was said");
+            let done = ledger.settle_override(&row, end, AT).unwrap();
+            asks(&ledger, name, &apex(at), asked, audit);
+
+            let comes = fits && ends.is_some();
+            let expected = (usize::from(!comes), 0);
+            let settles = || settle_restored_overrides(&ledger, copy, LATER).unwrap();
+            assert_eq!((settles(), settles()), expected, "{case}");
+            let row = ledger.signing_override(&command(name)).unwrap().unwrap();
+            let state = match comes {
+                true => (AuditState::Received, None),
+                false => (AuditState::Unknown, Some(LATER)),
+            };
+            assert_eq!((row.state, row.settled_at), state, "{case}");
+            let kept = ledger.signing_override(&command("done")).unwrap();
+            assert_eq!(kept, Some(done), "{case}");
+            if let Some(copy) = copy {
+                let restore = restore_of(ID, false, &|_, _| HoldWord::None);
+                merged_with(&local, copy, &ledger, &restore, LATER);
+                let receipt = local.decision(&command("c")).unwrap().unwrap();
+                // The one of the archive took the place of the one here, or that one is void.
+                let result = receipt.head.end.unwrap().result;
+                let is_applied = result == DecisionResult::Applied;
+                assert_eq!(is_applied, comes && ends == Some(true), "{case}");
             }
         }
     }

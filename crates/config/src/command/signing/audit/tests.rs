@@ -3,7 +3,8 @@
 
 use state::{
     AuditState, Cleanup, ControlStore, DecisionEnd, DecisionHead, DecisionResult, NewOverride,
-    SerialWitness, ServedKey, SignedFact, SigningBasis, SigningRelease, SigningTarget,
+    Permission, SerialWitness, ServedKey, SignedFact, SigningBasis, SigningRelease, SigningTarget,
+    StoredTarget,
 };
 use tadoru_core::{Acting, Revision};
 use zone::signed_file::Change;
@@ -14,6 +15,7 @@ use crate::command::signing::guard::tests::{at as answers, hold, id, word};
 use crate::command::signing::start::serve_of;
 use crate::command::signing::start::tests::Fixture;
 use crate::command::tests::roots_of;
+use crate::command::witness::tests::restores::{built_with, copy_of, staged_ledger};
 use crate::command::witness::tests::{NOW, RESTORE, started, wire};
 
 const APEX: &str = "example.test";
@@ -75,20 +77,26 @@ impl Cut {
     /// A cut right after the write that ended the hold, whose receipt names `audit`.
     fn after_the_release(audit: [u8; 16]) -> Self {
         let cut = Self::after_the_row();
-        let header = cut.fixture.prepare(3, Change::Release { audit });
-        let row = cut.fixture.row();
-        let active = cut.running().value();
+        cut.releases(audit);
+        cut
+    }
+
+    /// The write that ends the hold, whose receipt names `audit`.
+    fn releases(&self, audit: [u8; 16]) {
+        let header = self.fixture.prepare(3, Change::Release { audit });
+        let row = self.fixture.row();
+        let active = self.running().value();
         let serve = serve_of(
             (&id(), &wire(APEX)),
             Some(&row),
-            &cut.fixture.zone,
+            &self.fixture.zone,
             &header,
             active,
         );
-        let store = cut.store();
+        let store = self.store();
         let release = SigningRelease {
             serve,
-            source: cut.fixture.zone.source_digest().octets(),
+            source: self.fixture.zone.source_digest().octets(),
             hold: store.read_all().unwrap().signing.holds.first().cloned(),
             served_key: ServedKey::NotServed,
             command: &command(),
@@ -99,7 +107,6 @@ impl Cut {
             ..SigningBasis::default()
         };
         store.release(&release, &basis, at(4)).unwrap();
-        cut
     }
 
     fn running(&self) -> Revision {
@@ -231,6 +238,51 @@ fn no_receipt_from_before_a_restore_stays() {
             assert_eq!(cut.row().state, expected, "{keeps_ledger}");
             assert!(!cut.has_receipt(), "{keeps_ledger}");
             assert!(cut.is_held());
+        }
+    }
+}
+
+/// The ledger of an archive has an override with no end. Where the witness of the archive has its
+/// receipt, the start after the restore says that it was carried out. Where this node carried it out
+/// after the backup, nothing of the archive says so, and it ends unknown. Where the archive has no
+/// ledger, the one of this node stays, and its receipt counts. The zone is held again in each case, and
+/// no receipt stays.
+/// Breaks: the restore leaves the row to the start, which says that nothing was carried out. The receipt
+/// of this node counts beside the ledger of an archive. The ledger of this node counts as one of an
+/// archive.
+#[test]
+fn an_override_that_came_with_a_restore_ends_by_its_archive() {
+    for (carried_out, keeps_ledger, expected) in [
+        ("before the backup", false, AuditState::Applied),
+        ("after the backup", false, AuditState::Unknown),
+        ("after the backup", true, AuditState::Applied),
+    ] {
+        let case = format!("{carried_out}, {keeps_ledger}");
+        let is_in_archive = carried_out == "before the backup";
+        let cut = Cut::after_the_row();
+        if is_in_archive {
+            cut.releases(AUDIT);
+        }
+        let (_copy_dir, copy) = copy_of(&cut.fixture.dir);
+        let staged = tempfile::tempdir().unwrap();
+        staged_ledger(&cut.fixture.dir, staged.path())
+            .close()
+            .unwrap();
+        if !is_in_archive {
+            cut.releases(AUDIT);
+        }
+        let kept = state::state_file::RestoreWitness::Kept;
+        let restore = state::RestoreSigning {
+            keeps_ledger,
+            ..RESTORE
+        };
+        let dir = &cut.fixture.dir;
+        built_with(restore, dir, staged.path(), Some(&copy), NOW + 5, kept);
+        for _ in 0..2 {
+            cut.start();
+            assert_eq!(cut.row().state, expected, "{case}");
+            assert!(!cut.has_receipt(), "{case}");
+            assert!(cut.is_held(), "{case}");
         }
     }
 }

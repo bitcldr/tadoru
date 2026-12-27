@@ -865,6 +865,11 @@ print the steps that end each hold, in order. They depend on the key file at its
 | It is damaged or foreign | Move it to another name with the server stopped, then go on as with no key file                    |
 | There is none            | Run the restore again with the passphrase, where the archive has the key. Where a later version wrote that key, run it with that version. Else import or make a key, start the server, and serve the zone signed |
 
+The ledger of an archive can have an override of a hold that did not end before the backup. Where the
+archive has the proof of its end, the next start writes that end. Else the restore ends it as
+unknown, because the other node can have carried it out after the copy of the ledger. The zone is
+held in both cases.
+
 The serial witness can stop the zone too. The steps then name its command first, with the server
 stopped: `tadoru zone witness raise` where the zone is fenced or has no row after a loss, and
 `tadoru zone witness reset` where its history has no serial left for a raise. For a fenced zone, the

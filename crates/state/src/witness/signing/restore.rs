@@ -13,12 +13,12 @@ use tadoru_core::{CommandId, UnixSeconds};
 use super::decide::{self, drop_what_is_left, end, insert_head, insert_target};
 use super::{
     DecisionEnd, DecisionHead, DecisionKind, DecisionResult, HoldWord, MAX_DECISIONS,
-    MAX_SIGNED_ROWS, MAX_TARGETS, Permission, RestoreId, SigningBasis, SigningHold, SigningRows,
-    StoredTarget, holds, in_use, looks, read,
+    MAX_SIGNED_ROWS, MAX_TARGETS, Permission, RestoreId, SigningBasis, SigningDecision,
+    SigningHold, SigningRows, StoredTarget, holds, in_use, looks, read,
 };
 use crate::error::StoreError;
 use crate::witness::{Length, SerialWitness, rolled_back};
-use crate::{ControlStore, OverrideWay};
+use crate::{ControlStore, OverrideEnd, OverrideRow, OverrideWay};
 
 /// Why a decision that a restore ended did not go on.
 const ENDED: &str = "a restore ended it";
@@ -290,22 +290,75 @@ fn waits_for(
     let whole = |waits| if waits { Waits::ForAll } else { Waits::No };
     let revision =
         || -> Result<_, StoreError> { Ok(ledger.get(&head.command)?.map(|row| row.revision)) };
-    let way = match head.kind {
-        DecisionKind::Generation { revision: own, .. } => {
-            let found = revision()?.flatten();
-            return Ok(whole(found.is_some_and(|found| found.value() == own)));
-        }
-        DecisionKind::Release => Some(OverrideWay::Serve),
-        DecisionKind::Leave => Some(OverrideWay::Leave),
-        DecisionKind::Keys => None,
-    };
+    if let DecisionKind::Generation { revision: own, .. } = head.kind {
+        let found = revision()?.flatten();
+        return Ok(whole(found.is_some_and(|found| found.value() == own)));
+    }
     let Some(overrides) = overrides else {
         return Ok(whole(revision()? == Some(None)));
     };
     let row = ledger.signing_override(&head.command)?.filter(|row| {
-        Some(row.asked) == way && overrides.contains(&(row.apex.as_slice(), row.audit))
+        Some(row.asked) == way_of(head.kind)
+            && overrides.contains(&(row.apex.as_slice(), row.audit))
     });
     Ok(row.map_or(Waits::No, |row| Waits::For(row.apex)))
+}
+
+/// The way of the override that a decision of `kind` carries out.
+fn way_of(kind: DecisionKind) -> Option<OverrideWay> {
+    match kind {
+        DecisionKind::Release => Some(OverrideWay::Serve),
+        DecisionKind::Leave => Some(OverrideWay::Leave),
+        DecisionKind::Generation { .. } | DecisionKind::Keys => None,
+    }
+}
+
+impl SigningDecision {
+    /// The target of this receipt that carried out `row`: the command, the apex, the way and the id of
+    /// the row are the same. A receipt of another override of the same name says nothing.
+    #[must_use]
+    pub fn carried_out(&self, row: &OverrideRow) -> Option<&StoredTarget> {
+        let is_own = self.head.command == row.command && way_of(self.head.kind) == Some(row.asked);
+        let mut targets = self.targets.iter();
+        let fits = |stored: &&StoredTarget| {
+            let permission = stored.target.permission.as_ref();
+            stored.target.apex == row.apex
+                && permission.and_then(Permission::audit) == Some(row.audit)
+        };
+        is_own.then(|| targets.find(fits)).flatten()
+    }
+}
+
+/// End each override at `received` in `ledger`, the ledger of an archive that a restore puts in place,
+/// as unknown at `now`, where no receipt of `copy` fits it. `copy` is the witness of the same archive.
+/// It says how many got that end.
+///
+/// The other node, or this one after the backup, can have carried such an override out, and a backup
+/// copies the ledger before the witness. So nothing here proves what it did. One with a receipt stays:
+/// the restore brings the receipt in, and the next start ends the row by it. A receipt of this node
+/// counts for nothing, because its ledger goes.
+///
+/// # Errors
+///
+/// A read or a write that failed. A second run goes on with the rows that are left.
+pub fn settle_restored_overrides(
+    ledger: &ControlStore,
+    copy: Option<&SerialWitness>,
+    now: UnixSeconds,
+) -> Result<usize, StoreError> {
+    let mut count = 0;
+    for row in ledger.received_overrides()? {
+        let receipt = copy.map(|copy| copy.decision(&row.command)).transpose()?;
+        if receipt
+            .flatten()
+            .is_some_and(|receipt| receipt.carried_out(&row).is_some())
+        {
+            continue;
+        }
+        ledger.settle_override(&row, OverrideEnd::Unknown, now)?;
+        count += 1;
+    }
+    Ok(count)
 }
 
 /// Whether the change of the open decision `head` was made, where its side ran `pointer`. The caller

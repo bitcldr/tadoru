@@ -108,8 +108,8 @@ pub use witness::{
     PastBoundRow, QuarantineContent, QuarantineRow, SerialWitness, SettledCommand, UNKNOWN_EXPIRE,
     WitnessAudit, WitnessCommandKind, WitnessContent, WitnessFile, WitnessFound, WitnessHere,
     WitnessIntent, WitnessLook, WitnessMerge, WitnessRow, WitnessRows, WitnessStart, WitnessState,
-    WitnessWrite, new_command_id, settle_of, settle_restored_witness_commands,
-    settle_witness_commands, settle_witness_commands_into,
+    WitnessWrite, new_command_id, settle_of, settle_restored_overrides,
+    settle_restored_witness_commands, settle_witness_commands, settle_witness_commands_into,
 };
 pub use witness::{
     ActiveZsk, ApexSeen, BaseRow, Cleanup, DECISIONS_SINCE, DebtEnd, DecisionEnd, DecisionHead,
