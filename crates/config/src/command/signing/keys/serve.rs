@@ -176,7 +176,7 @@ impl Locked<'_> {
             .filter(|made| Arc::ptr_eq(&made.source, zone) && Arc::ptr_eq(&made.version, &next))
             .and_then(|made| made.compared.as_ref())
         {
-            Some(own) => self.listed(set, PublishedAs::Versions(std::slice::from_ref(own))),
+            Some(own) => self.listed(set, PublishedAs::Versions(std::slice::from_ref(own), &[])),
             None => {
                 // It reads both versions whole, as the digest of a source does.
                 hooks::digested();

@@ -15,6 +15,7 @@ use tadoru_core::Revision;
 use zone::{Origin, Zone, ZoneId, Zones};
 
 use super::guard::{Before, Kind, Protected, hooks, meta_of};
+use super::leave::Leaving;
 use crate::command::{CommandError, Locked};
 use crate::generation::{ConfigGeneration, FileSet, digest_of};
 
@@ -70,11 +71,14 @@ impl Locked<'_> {
     /// The first such pair, at the `zone.toml` of the zone above.
     pub(in crate::command) fn refuse_below_signed(
         &self,
-        (zones, protected): (&Zones, &Protected),
+        (zones, protected, leaves): (&Zones, &Protected, &[Leaving<'_>]),
         (current, parent, files): (Option<Revision>, Option<&ConfigGeneration>, &FileSet),
     ) -> Result<(), CommandError> {
-        let is_signed =
-            |zone: &Zone| below_signed::has_policy(zone) || protected.protects(zone.apex());
+        // A name that leaves is no signed one after the change.
+        let leaves = |zone: &Zone| leaves.iter().any(|one| one.apex() == zone.apex());
+        let is_signed = |zone: &Zone| {
+            below_signed::has_policy(zone) || (protected.protects(zone.apex()) && !leaves(zone))
+        };
         // Its primary can sign a copy, which changes with no save, so that one gets a warning.
         let pairs = |zones: &Zones| {
             let mut pairs = below_signed::below_signed(zones, is_signed);

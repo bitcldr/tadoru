@@ -25,7 +25,7 @@ use crate::command::{Freeze, Thaw, ThawSerial};
 
 /// What the thaw finds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Is {
+pub(super) enum Is {
     /// Other records, at a serial ahead of the freeze.
     Edited,
     /// The records of the freeze.
@@ -37,8 +37,8 @@ enum Is {
 const EACH: [Is; 3] = [Is::Edited, Is::Same, Is::Held];
 
 /// A signed zone in its freeze.
-struct Frozen {
-    disk: Disk,
+pub(super) struct Frozen {
+    pub(super) disk: Disk,
     is: Is,
     /// The serial that it serves, or served before its hold.
     serial: u32,
@@ -57,11 +57,11 @@ fn freeze_as(server: &Server, name: &str) -> Freeze {
     made.unwrap()
 }
 
-fn freeze(server: &Server) {
+pub(super) fn freeze(server: &Server) {
     assert!(matches!(freeze_as(server, "freeze"), Freeze::Made(_)));
 }
 
-fn thaw(server: &Server, name: &str, serial: ThawSerial) -> Result<Thaw, CommandError> {
+pub(super) fn thaw(server: &Server, name: &str, serial: ThawSerial) -> Result<Thaw, CommandError> {
     let by = (
         crate::command::tests::by_hand(),
         Authority::Socket,
@@ -87,7 +87,7 @@ impl Frozen {
         Self::with_keys(is, is == Is::Edited)
     }
 
-    fn with_keys(is: Is, has_keys: bool) -> Self {
+    pub(super) fn with_keys(is: Is, has_keys: bool) -> Self {
         let (disk, serial) = Disk::signed();
         let server = disk.start(T0);
         freeze(&server);
@@ -115,16 +115,16 @@ impl Frozen {
         self.disk.start(T0)
     }
 
-    fn journal(&self) -> std::path::PathBuf {
+    pub(super) fn journal(&self) -> std::path::PathBuf {
         let zone = state_root(&self.disk.dir).join("zones/example-test");
         zone.join(zone_store::journal::FILE)
     }
 
-    fn outline(&self) -> zone::journal::Outline {
+    pub(super) fn outline(&self) -> zone::journal::Outline {
         zone::journal::outline(&std::fs::read(self.journal()).unwrap()).unwrap()
     }
 
-    fn frames(&self) -> Vec<Kind> {
+    pub(super) fn frames(&self) -> Vec<Kind> {
         let reading = self.outline();
         reading.frames.iter().map(|frame| frame.kind).collect()
     }

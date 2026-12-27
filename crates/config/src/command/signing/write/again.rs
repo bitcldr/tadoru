@@ -135,7 +135,7 @@ impl Locked<'_> {
                 self.leave_room_but(Some(id));
                 let set = self.set_of(&published, &work.version);
                 self.leave_room_but(None);
-                self.listed(set.map_err(End::Waits)?, PublishedAs::Versions(&[]))
+                self.listed(set.map_err(End::Waits)?, PublishedAs::Versions(&[], &[]))
             }
         };
         self.move_row(id, work, is_first)?;

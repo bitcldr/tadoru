@@ -23,6 +23,7 @@ mod debts;
 mod doubts;
 mod firsts;
 mod keeps;
+pub(super) mod leaves;
 mod on;
 mod rolls;
 mod turns;
@@ -50,11 +51,11 @@ struct Slot {
 /// The key files of `example.test`, and those of the other zones, which no test changes. A clone is
 /// the same directory, so it outlives a server.
 #[derive(Clone)]
-struct Store(Arc<Mutex<Slot>>, Files);
+pub(super) struct Store(Arc<Mutex<Slot>>, Files);
 
 impl Store {
     /// The files of `disk`, as its first signing used them.
-    fn of(disk: &Disk) -> Self {
+    pub(super) fn of(disk: &Disk) -> Self {
         let store = Self(Arc::default(), disk.keys.clone());
         store.put(CURRENT, disk.keys.octets(&id()).unwrap());
         store

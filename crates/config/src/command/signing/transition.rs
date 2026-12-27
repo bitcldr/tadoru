@@ -123,6 +123,8 @@ pub(super) enum Transition {
 pub(super) enum Refusal {
     /// The name leaves the signed state, and nothing permits it.
     Leaves(Way),
+    /// The change signs the zone of the name that leaves, or another zone at that name.
+    SignsAgain,
     /// The zone is frozen and ends its signing. With no signature it stops at once.
     Frozen,
     /// The zone ends its signing while nothing says whether it was served signed.
@@ -161,6 +163,11 @@ impl Refusal {
                 "was served signed or is held. The change {}, and this build cannot end the signing \
                  of a zone yet. Leave the zone and its [signing] table as they are",
                 way.says()
+            ),
+            Self::SignsAgain => String::from(
+                "ends its signing in this change, and the same change signs the zone under another \
+                 name, or another zone at this name. First end the signing alone. Then sign the zone in \
+                 a second change",
             ),
             Self::Frozen => format!(
                 "is frozen, so it has no answer once its signing ends. First run tadoru zone thaw {id}"

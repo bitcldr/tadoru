@@ -26,6 +26,35 @@ pub(in crate::command) fn with_later_build<T>(make: impl FnOnce() -> T) -> T {
     made
 }
 
+thread_local! {
+    /// What permits each name to leave the signed state on this thread, for a test of the end of
+    /// signing.
+    static PERMITTED: std::cell::RefCell<Vec<(dns_proto::Name<'static>, state::Permission)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Permit `name` to leave the signed state on this thread by `permission`, or by nothing.
+#[cfg(debug_assertions)]
+pub(in crate::command::signing) fn permit(
+    name: &dns_proto::Name<'static>,
+    permission: Option<state::Permission>,
+) {
+    PERMITTED.with_borrow_mut(|all| {
+        all.retain(|(other, _)| other != name);
+        all.extend(permission.map(|permission| (name.clone(), permission)));
+    });
+}
+
+/// What permits `name` to leave the signed state.
+pub(in crate::command::signing) fn permitted(
+    name: &dns_proto::Name<'_>,
+) -> Option<state::Permission> {
+    PERMITTED.with_borrow(|all| {
+        let own = all.iter().find(|(other, _)| other == name);
+        own.map(|(_, permission)| permission.clone())
+    })
+}
+
 /// Whether the guard passes this generation.
 pub(in crate::command::signing) fn passes() -> bool {
     PASSES.with(Cell::get)

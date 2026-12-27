@@ -229,7 +229,7 @@ impl Locked<'_> {
         let compared: Vec<_> = (compared.into_iter())
             .map(|compared| (id.clone(), compared))
             .collect();
-        let (zones, emptied) = self.listed(zones, PublishedAs::Versions(&compared));
+        let (zones, emptied) = self.listed(zones, PublishedAs::Versions(&compared, &[]));
         let serve = version.serve(read.row.as_ref(), read.active.map(|active| active.value()));
         let now = UnixSeconds::new(self.wall_now());
         let refusal = self.refusal_of(std::slice::from_ref(&serve), read.active, now)?;

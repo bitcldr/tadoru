@@ -218,7 +218,7 @@ impl Locked<'_> {
     /// That refusal.
     pub(in crate::command) fn refuse_unused_keys(
         &self,
-        changing: &Changing,
+        changing: &Changing<'_>,
         turn: &Turn<'_>,
     ) -> Result<(), CommandError> {
         match turn.brings().map(Brings::zone) {

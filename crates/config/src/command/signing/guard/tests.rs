@@ -1280,7 +1280,7 @@ const APPENDS: [(&str, usize, &str); 9] = [
     ),
     (
         "command/signing/source.rs",
-        1,
+        2,
         "`target_source`, which only the walk of a decided change calls. While that change is open, \
          no other change is taken",
     ),

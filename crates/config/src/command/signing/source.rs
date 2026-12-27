@@ -8,7 +8,7 @@
 
 use std::sync::Arc;
 
-use state::{Frames, FramesOf, JournalPlace, SigningTarget};
+use state::{Frames, FramesOf, JournalEnd, JournalPlace, SigningTarget};
 use tadoru_core::Revision;
 use zone::ZoneId;
 use zone::journal::{End, Outline};
@@ -134,14 +134,44 @@ struct Bound<'a> {
     journal: [u8; 16],
     /// The sequence and the checksum of the last frame.
     end: (u64, [u8; 32]),
-    /// The frame that the change adds, with its octets.
-    thaw: Option<(&'a ThawRecord, Vec<u8>)>,
+    adds: Adds<'a>,
+}
+
+/// The frames that a change adds to a journal, with their octets.
+enum Adds<'a> {
+    None,
+    Thaw(&'a ThawRecord, Vec<u8>),
+    /// Those that move the serial of a zone whose signing ends, from the sequence of the first one.
+    Serials(u64, &'a [u8]),
+}
+
+impl Adds<'_> {
+    fn octets(&self) -> &[u8] {
+        match self {
+            Self::None => &[],
+            Self::Thaw(_, octets) => octets,
+            Self::Serials(_, octets) => octets,
+        }
+    }
+
+    /// The sequence of the first frame.
+    fn first(&self) -> Option<u64> {
+        match self {
+            Self::None => None,
+            Self::Thaw(thaw, _) => Some(thaw.sequence),
+            Self::Serials(first, _) => Some(*first),
+        }
+    }
 }
 
 impl<'a> Bound<'a> {
     /// The journal of a target with the frames `frames`, from what its revision records. `None`
     /// where the revision marks no journal of the zone.
-    fn of(frames: Option<&Frames>, recorded: ZoneRecord<'a>) -> Result<Option<Self>, NoSource> {
+    fn of(
+        frames: Option<&'a Frames>,
+        end: Option<&JournalEnd>,
+        recorded: ZoneRecord<'a>,
+    ) -> Result<Option<Self>, NoSource> {
         let Some(frames) = frames else {
             if recorded.thaw.is_some() {
                 return wrong("the revision thaws the zone, and the change does not say so");
@@ -149,11 +179,22 @@ impl<'a> Bound<'a> {
             return Ok(recorded.marks.map(|marks| Self {
                 journal: marks.head.journal,
                 end: (marks.head.sequence, marks.head.checksum),
-                thaw: None,
+                adds: Adds::None,
             }));
         };
-        let FramesOf::Checksum(checksum) = &frames.what else {
-            return wrong("this build does not write the frames of the change");
+        let checksum = match &frames.what {
+            FramesOf::Checksum(checksum) => checksum,
+            FramesOf::Octets(octets) => {
+                let end = end.filter(|end| end.journal == frames.journal);
+                let (Some(end), None) = (end, recorded.thaw) else {
+                    return wrong("the change does not say where its transactions end");
+                };
+                return Ok(Some(Self {
+                    journal: frames.journal,
+                    end: (end.sequence, end.checksum),
+                    adds: Adds::Serials(frames.first_sequence, octets),
+                }));
+            }
         };
         let Some(thaw) = recorded.thaw else {
             return wrong("the revision does not thaw the zone, and the change does");
@@ -166,7 +207,7 @@ impl<'a> Bound<'a> {
         Ok(Some(Self {
             journal: frames.journal,
             end: (thaw.sequence, *checksum),
-            thaw: Some((thaw, octets)),
+            adds: Adds::Thaw(thaw, octets),
         }))
     }
 
@@ -190,8 +231,8 @@ impl<'a> Bound<'a> {
                 return another(format!("its journal is damaged at octet {offset}"));
             }
         };
-        let last = match self.thaw {
-            Some((thaw, _)) => thaw.sequence.checked_sub(1),
+        let last = match self.adds.first() {
+            Some(first) => first.checked_sub(1),
             None => Some(self.end.0),
         };
         let Some(before) = last.and_then(|last| Before::at(&reading, last)) else {
@@ -203,29 +244,52 @@ impl<'a> Bound<'a> {
         let (Some(held), Some(after)) = (octets.get(..from), octets.get(from..to)) else {
             return another("its journal ends before the transactions of the change");
         };
-        let group = self.thaw.as_ref().map_or(&[][..], |(_, frame)| frame);
-        if !after.is_empty() && after != group {
+        let group = self.adds.octets();
+        // A cut can leave the first ones of several, each of them whole.
+        let is_part = match self.adds {
+            Adds::Serials(..) => group.starts_with(after),
+            Adds::None | Adds::Thaw(..) => after.is_empty() || after == group,
+        };
+        if !is_part {
             return another("its journal holds another transaction in the place of the change");
         }
         if how == How::OnDisk && after != group {
             return another("its journal does not hold the transaction of the change");
         }
-        if let (Some((thaw, _)), Some(marks)) = (&self.thaw, recorded.marks) {
+        let mut history = None;
+        if let (Adds::Thaw(thaw, _), Some(marks)) = (&self.adds, recorded.marks) {
             reading
                 .frames
                 .retain(|frame| frame.sequence < thaw.sequence);
             if !thaw_pending(&reading, marks, thaw) {
                 return another("its journal does not end in the freeze that the thaw follows");
             }
-        } else if self.thaw.is_some() {
+        } else if let Adds::Thaw(..) = self.adds {
             return wrong("the revision marks no journal of the zone that it thaws");
+        } else if let Adds::Serials(..) = self.adds {
+            // Its octets are the ones of the file with those of the record, so its reading is the one
+            // of a start.
+            let whole = [held, group].concat();
+            let read = zone::journal::outline(&whole).ok();
+            let read = read.filter(|read| {
+                read.end == End::Whole
+                    && read.sequence() == self.end.0
+                    && checksum_at(read, self.end.0) == Some(self.end.1)
+            });
+            let Some(read) = read else {
+                return wrong("the transactions of the change do not follow its journal");
+            };
+            history = Some(history_of(&read));
         } else if checksum_at(&reading, self.end.0) != Some(self.end.1) {
             return another("its journal holds another transaction at the end of the change");
         }
-        let mut history = history_of(&reading);
-        if self.thaw.is_some() {
-            history = history_step(history, self.end.0, &self.end.1);
-        }
+        let history = history.unwrap_or_else(|| {
+            let history = history_of(&reading);
+            match self.adds {
+                Adds::Thaw(..) => history_step(history, self.end.0, &self.end.1),
+                Adds::None | Adds::Serials(..) => history,
+            }
+        });
         Ok(Whole {
             before,
             octets: [held, group].concat(),
@@ -256,7 +320,7 @@ impl ConfigManager {
         target: &SigningTarget,
         generation: &ConfigGeneration,
     ) -> bool {
-        let Some(id) = (target.zone_id.as_deref()).and_then(|id| ZoneId::new(id).ok()) else {
+        let Some(Ok(id)) = target.zone_id.as_deref().map(ZoneId::new) else {
             return false;
         };
         let zones = self.roots.state.path.join(crate::ZONES_DIR);
@@ -281,7 +345,7 @@ impl ConfigManager {
             Records::Read(files) => self.gives(target, files, (recorded, revision), octets),
             Records::Judged(_) => Ok(()),
         };
-        let Some(bound) = Bound::of(target.frames.as_ref(), recorded)? else {
+        let Some(bound) = Bound::of(target.frames.as_ref(), target.end.as_ref(), recorded)? else {
             return gives(None);
         };
         let zones = self.roots.state.path.join(crate::ZONES_DIR);
@@ -313,19 +377,32 @@ impl ConfigManager {
             journal: bound.journal,
             sequence,
         };
-        if let Some((thaw, _)) = &bound.thaw {
-            self.head_waits(id, place(thaw.sequence.saturating_sub(1)));
+        if let Some(first) = bound.adds.first() {
+            self.head_waits(id, place(first.saturating_sub(1)));
         }
         journal.retract(&whole.before)?;
-        if let Some((thaw, _)) = &bound.thaw {
-            journal.append(&thaw.transaction())?;
+        match &bound.adds {
+            Adds::None => {}
+            Adds::Thaw(thaw, _) => {
+                journal.append(&thaw.transaction())?;
+            }
+            Adds::Serials(first, _) => {
+                let decoded = zone::journal::decode(&whole.octets);
+                let decoded = decoded.map_err(|error| NoSource::Unknown(error.to_string()))?;
+                let ours = decoded
+                    .frames()
+                    .filter(|(frame, _)| frame.sequence >= *first);
+                let ours: Vec<_> = ours.map(|(_, transaction)| transaction.clone()).collect();
+                let group = journal.encode(&ours)?;
+                journal.append_encoded(group)?;
+            }
         }
         if journal.octets_again(&zones, id)? != whole.octets {
             let changed = "its journal changed while the transaction of the change was written";
             return Err(NoSource::Unknown(String::from(changed)));
         }
         let end = place(bound.end.0);
-        if bound.thaw.is_some() {
+        if bound.adds.first().is_some() {
             let head = Head::At {
                 place: end,
                 history: whole.history,
@@ -415,3 +492,7 @@ impl ConfigManager {
         self.replay_octets(&zones, files, recorded, revision.value(), reader)
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests;

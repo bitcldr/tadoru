@@ -40,6 +40,7 @@ mod starts;
 mod tables;
 mod thaws;
 mod turns;
+mod unsigned;
 
 const APEX: &str = "example.test";
 const RECORDS: &str = "zones/example-test/records.zone";

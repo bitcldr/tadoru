@@ -295,7 +295,8 @@ impl SigningHandle<'_> {
         // A change of keys that a start could not read is in the store alone. It is asked for here and
         // not at the end of a hold of the applier, because that end must not wait for the witness.
         let is_open = self.manager.renewal_marks.is_open.load(Ordering::Acquire)
-            || (self.manager.witness_lock().as_ref()).is_some_and(|held| held.is_behind());
+            || (self.manager.witness_lock().as_ref())
+                .is_some_and(|held| held.is_behind() || held.protected().owed().is_open());
         is_open || !self.manager.keys_open().is_empty()
     }
 

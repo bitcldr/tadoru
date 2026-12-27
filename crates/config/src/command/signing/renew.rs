@@ -747,7 +747,7 @@ impl Locked<'_> {
         let compared: Vec<_> = (compared.into_iter())
             .map(|compared| (id.clone(), compared))
             .collect();
-        let (zones, emptied) = self.listed(set, PublishedAs::Versions(&compared));
+        let (zones, emptied) = self.listed(set, PublishedAs::Versions(&compared, &[]));
         live.publish_zones(Arc::new(zones), |zones| {
             if let Some(commit) = &self.zones_commit {
                 commit.commit_zones(zones);

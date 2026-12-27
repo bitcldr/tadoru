@@ -61,6 +61,12 @@ impl GenerationReplay {
             .map(|(_, head)| *head)
     }
 
+    /// Set the head of zone `id`, whose journal grew after the replay.
+    pub(in crate::command) fn ends_at(&mut self, id: &ZoneId, head: Head) {
+        self.heads.retain(|(zone, _)| zone != id);
+        self.heads.push((id.clone(), head));
+    }
+
     /// The place in its journal up to which zone `id` was replayed, with the digest of the journal
     /// up to there. `Some(None)` is a zone at its files, and `None` one of which nothing says it.
     pub(in crate::command) fn replayed_to(

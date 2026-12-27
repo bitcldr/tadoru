@@ -62,8 +62,9 @@ pub(in crate::command) enum PublishedAs<'a> {
     /// checkpoint. Every zone takes the difference over every owner. The first publish of a
     /// process, which the reconcile of the start makes, is the start.
     Generation,
-    /// [`Self::Generation`], or a renewal, with what each run compared before the commit.
-    Versions(&'a [(ZoneId, Compared)]),
+    /// [`Self::Generation`], or a renewal, with what each run compared before the commit, and the
+    /// zones whose signing ended.
+    Versions(&'a [(ZoneId, Compared)], &'a [ZoneId]),
     /// The start: every zone starts its list empty, because the lists are memory alone.
     Start,
     /// One fresh zone `id`, whose list starts empty for `fresh`: a `SerialMove` that lands
@@ -106,7 +107,8 @@ impl PublishedAs<'_> {
                 }
             }
             Self::Fresh { id, fresh } if zone.id() == id => Publish::Fresh(fresh),
-            Self::Versions(compared) => {
+            Self::Versions(_, fresh) if fresh.contains(zone.id()) => Publish::Fresh(Fresh::Move),
+            Self::Versions(compared, _) => {
                 let own = compared.iter().find(|(id, _)| id == zone.id());
                 own.map_or(Publish::Generation, |(_, own)| Publish::Compared(own))
             }
@@ -129,7 +131,7 @@ impl PublishedAs<'_> {
                 hooks::owners_built();
                 owners.to_vec()
             }
-            Self::Generation | Self::Versions(_) | Self::Start | Self::Fresh { .. } => Vec::new(),
+            Self::Generation | Self::Versions(..) | Self::Start | Self::Fresh { .. } => Vec::new(),
         }
     }
 }
@@ -284,7 +286,7 @@ impl crate::command::Locked<'_> {
         let before = self.live.as_ref()?.snapshot();
         // Nothing serves before the first publish of a process, which is part of its start.
         let how = match how {
-            PublishedAs::Generation | PublishedAs::Versions(_)
+            PublishedAs::Generation | PublishedAs::Versions(..)
                 if before.revision == settings::live::Live::NOTHING_PUBLISHED =>
             {
                 PublishedAs::Start

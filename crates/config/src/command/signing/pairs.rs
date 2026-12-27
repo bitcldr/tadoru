@@ -9,12 +9,14 @@ use std::sync::Arc;
 
 use dns_proto::Name;
 use settings::error::ConfigError;
+use tadoru_core::{CommandId, Revision};
 use zone::{Origin, SigningPolicy, Zone, ZoneId};
 
 use super::guard::{
     Before, Cause, Changed, GuardRefused, Named, Parent, Policied, Protected, UNKNOWN, hooks,
     kind_of, meta_of, metas, same_meta,
 };
+use super::leave::Leaving;
 use super::transition::{self, Pair, Place, Refusal, Side};
 use crate::command::witness::apex_key;
 use crate::command::zone_files::freeze;
@@ -84,10 +86,13 @@ impl Locked<'_> {
     /// that stay as they are, and those that change. The first generation of a server changes
     /// nothing, and a zone with a policy then waits for its signature.
     ///
-    /// It refuses each change with which a name leaves the signed state, and one of a name that has a
+    /// It refuses each change with which a name leaves the signed state and nothing permits it, and one of a name that has a
     /// step of its signing that did not end. What a zone that stays signed may change is judged after
     /// the replay ([`Locked::transitions`]). A zone of `thaws` is one that changes, also with the same
     /// files, because the frame of a thaw needs a decision.
+    ///
+    /// Only the command `asks` can have a permission, for each name that leaves. With `None` no name
+    /// leaves.
     ///
     /// # Errors
     ///
@@ -98,8 +103,8 @@ impl Locked<'_> {
         parent: Parent<'_>,
         zones: &zone::UncheckedZones,
         files: &FileSet,
-        thaws: &[ThawRecord],
-    ) -> Result<Policied, GuardRefused> {
+        (thaws, asks): (&[ThawRecord], Option<&CommandId>),
+    ) -> Result<Policied<'_>, GuardRefused> {
         let mut found = Policied::default();
         if hooks::passes() {
             return Ok(found);
@@ -156,7 +161,8 @@ impl Locked<'_> {
             }
         }
         for (name, at) in names.into_values() {
-            self.place_name(name, &at, protected, &mut found)?;
+            let asks = asks.map(|command| (command, parent.revision));
+            self.place_name(name, &at, (protected, asks), &mut found)?;
         }
         Ok(found)
     }
@@ -168,7 +174,7 @@ impl Locked<'_> {
         parent: &crate::generation::ConfigGeneration,
         (zones, files): (&zone::UncheckedZones, &FileSet),
         thaws: &[ThawRecord],
-        (protected, found): (&Protected, &mut Policied),
+        (protected, found): (&Protected, &mut Policied<'_>),
     ) -> Result<Vec<Touched>, GuardRefused> {
         let mut touched = Vec::new();
         for (meta, id) in metas(files.keys()) {
@@ -252,12 +258,12 @@ impl Locked<'_> {
 
     /// Judge the name `name` with the zones `at` it by the first table, and note in `found` what the
     /// generation does there.
-    fn place_name(
-        &self,
+    fn place_name<'s>(
+        &'s self,
         name: &Name<'static>,
         at: &AtName<'_>,
-        protected: &Protected,
-        found: &mut Policied,
+        (protected, asks): (&Protected, Option<(&CommandId, Revision)>),
+        found: &mut Policied<'s>,
     ) -> Result<(), GuardRefused> {
         let cause = protected.cause(name);
         let pair = at.pair(cause);
@@ -268,7 +274,7 @@ impl Locked<'_> {
                 .is_some_and(|one| matches!(self.files_held(&one.id), freeze::Held::Frozen(_)))
         };
         // No step says yet what the parent shows, and no person can ask.
-        let permitted = || None;
+        let permitted = || asks.and_then(|_| hooks::permitted(name));
         let known = protected.knows_each_name();
         let placed = transition::place(&pair, known, renamed, is_frozen, permitted);
         let refused = |refusal: &Refusal| {
@@ -291,8 +297,25 @@ impl Locked<'_> {
         match placed {
             None => Ok(()),
             Some(Err(refusal)) => refused(&refusal),
-            // The decision of this build has no target that ends a signing.
-            Some(Ok(Place::Leaves(way, _))) => refused(&Refusal::Leaves(way)),
+            Some(Ok(Place::Leaves(way, permission))) => {
+                let (Some(before), Some(asks)) = (pair.before, asks) else {
+                    return refused(&Refusal::Leaves(way));
+                };
+                // Its key file is not retired before the change is made, and the name has one target.
+                let signs = |one: Option<&Touched>| {
+                    let after = one.and_then(|one| one.after.as_ref());
+                    after.is_some_and(|named| named.policy.is_some())
+                };
+                if signs(at.before) || signs(at.after) {
+                    return refused(&Refusal::SignsAgain);
+                }
+                let hold = protected.hold(name);
+                let granted = self.grant(name, asks, hold, permission);
+                found
+                    .leaves
+                    .push(Leaving::new(granted, before.id.clone(), name.clone(), &way));
+                Ok(())
+            }
             // The store protects no such name, so a start can activate its change with no decision.
             Some(Ok(Place::Free)) => Ok(()),
             Some(Ok(Place::Signed | Place::InHold)) => {

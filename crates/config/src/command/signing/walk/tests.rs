@@ -18,7 +18,7 @@ use super::*;
 use crate::command::applying::owner::State;
 use crate::command::signing::end::tests::prepare_version;
 use crate::command::signing::key_look::tests::{
-    Answers, DISCARD, IS_FREE_THERE, another, answers, disk_fault,
+    Answers, DISCARD, IS_FREE_THERE, RETIRE, another, answers, disk_fault,
 };
 use crate::command::tests::roots_of;
 use crate::command::witness::tests::generation::{crashed_at, records_at, replaced, running};
@@ -388,7 +388,8 @@ fn a_start_ends_the_change_from_each_step() {
 
 /// A change with only a cleanup left is told in the ledger and holds no other writer, and its record
 /// stays. A start takes it so again after a later generation moved the pointer. The row of the zone
-/// whose signing ends moves after the pointer. Breaks: the walk waits for the cleanup; the record
+/// whose signing ends moves after the pointer. The ledger says that the key file is not retired yet.
+/// Breaks: the walk waits for the cleanup; the record
 /// goes with the ledger; the start asks for the pointer of the change.
 #[test]
 fn a_cleanup_that_is_left_holds_no_writer() {
@@ -400,8 +401,11 @@ fn a_cleanup_that_is_left_holds_no_writer() {
         target.retired_name = Some(String::from("keys.retired-3.toml"));
     };
     left.decide_targets(FROM, TO, ends, |_| {});
+    RETIRE.set(Some(disk_fault()));
+    let said = "zone lab-test ended its signing. Its key file is not retired yet";
     let is_left = |manager: &ConfigManager, case: &str| {
-        assert_eq!(ledger(manager), (CommandState::Activated, None), "{case}");
+        let told = (CommandState::Activated, Some(String::from(said)));
+        assert_eq!(ledger(manager), told, "{case}");
         assert_eq!(held(manager), [], "{case}");
         let decision = left.store().decision(&command()).unwrap().unwrap();
         assert_eq!(decision.head.end, None, "{case}");

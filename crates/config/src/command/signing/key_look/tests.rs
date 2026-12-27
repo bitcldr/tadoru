@@ -27,6 +27,9 @@ thread_local! {
     /// Whether a prepared file of `free.test`, a name that nobody served, stands beside no
     /// `keys.toml` in the directory [`FREE`].
     pub(in crate::command::signing) static IS_FREE_THERE: Cell<bool> = const { Cell::new(false) };
+    /// Why a retirement of a key file does not end. With `None`, no test expects one.
+    pub(in crate::command::signing) static RETIRE: Cell<Option<KeyFileFault>> =
+        const { Cell::new(None) };
 }
 
 pub(in crate::command::signing) const FREE: &str = "free-test";
@@ -171,7 +174,10 @@ impl KeyFiles for Answers {
         panic!("a look retires nothing")
     }
     fn retire(&self, _: &ZoneId, _: KeyFileId, _: &RetiredName) -> KeyRetirement {
-        panic!("a look retires nothing")
+        match RETIRE.get() {
+            Some(fault) => KeyRetirement::Unknown(fault),
+            None => panic!("a look retires nothing"),
+        }
     }
     fn discard(&self, zone: &ZoneId) -> Result<bool, KeyFileFault> {
         if zone.as_str() == FREE {

@@ -1,0 +1,287 @@
+//! What an end of signing leaves: the old files of a zone, and the last sentence for the ledger.
+//!
+//! The rows of the store say all of it, so nothing is kept in memory, and a stop of the server loses
+//! nothing. The zone serves with no signature while its old files are still there. Only a new signature
+//! at the name, and a change of its keys, wait for them.
+
+use std::collections::BTreeMap;
+
+use signer::KeyFileId;
+use state::{
+    Cleanup, DebtEnd, DecisionKind, DecisionResult, SignedFact, SigningDecision, SigningRows,
+    SigningTarget, StoredTarget, TargetState,
+};
+use tadoru_core::{CommandId, UnixSeconds};
+use zone::ZoneId;
+use zone_store::signed_zones::PlaceError;
+
+use super::lost::KEYS_DIR;
+use super::owed::{BETWEEN, RESTORED};
+use super::walk::Waits;
+use crate::command::{KeyFileFault, KeyRetirement, Locked, RetiredName};
+
+/// Whether each cleanup of a change that was made is over.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Files {
+    Open,
+    Over,
+}
+
+/// What the ends of signing still have to do, by the rows of the store.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(in crate::command) struct Owed {
+    /// Each name whose old files are still there, with the change that ended its signing.
+    files: BTreeMap<Vec<u8>, CommandId>,
+    /// Each change of a generation that has no zone to bring to its end any more. Two can name one
+    /// apex, so they are beside the files and not in them.
+    results: BTreeMap<CommandId, Files>,
+}
+
+impl Owed {
+    /// Whether the old files of the name `apex` are still there.
+    pub(super) fn has_files(&self, apex: &[u8]) -> bool {
+        self.files.contains_key(apex)
+    }
+
+    /// Whether a later try has something to do.
+    pub(super) fn is_open(&self) -> bool {
+        !self.files.is_empty() || !self.results.is_empty()
+    }
+}
+
+/// What `rows` say of the ends of signing, at a start and after each write.
+pub(super) fn entries(rows: &SigningRows) -> Owed {
+    let mut owed = Owed::default();
+    for line in &rows.targets {
+        if line.state == TargetState::Done && line.cleanup == Cleanup::Left {
+            owed.files.insert(line.apex.clone(), line.command.clone());
+        }
+    }
+    for head in &rows.decisions {
+        let is_open = (rows.targets.iter())
+            .any(|line| line.command == head.command && line.state == TargetState::Owed);
+        if !matches!(head.kind, DecisionKind::Generation { .. }) || is_open {
+            continue;
+        }
+        let files = match head.end {
+            Some(_) => Files::Over,
+            None => Files::Open,
+        };
+        owed.results.insert(head.command.clone(), files);
+    }
+    owed
+}
+
+/// The path of the key file of the zone `id`, below the state directory.
+fn key_path(id: &str) -> String {
+    format!("{KEYS_DIR}/{id}/keys.toml")
+}
+
+/// What the ledger says of a zone of a change that was made, or `None` for one with nothing to say.
+fn said_of(
+    StoredTarget {
+        target,
+        state,
+        cleanup,
+        problem,
+    }: &StoredTarget,
+    is_void: bool,
+) -> Option<String> {
+    let zone = target.zone_or_empty();
+    if *state == TargetState::Failed && !is_void {
+        let problem = problem.as_deref().unwrap_or("no reason is recorded");
+        return Some(format!("zone {zone}: {problem}"));
+    }
+    if *state != TargetState::Done || target.fact != SignedFact::End {
+        return None;
+    }
+    let path = key_path(zone);
+    let retired = target.retired_name.as_deref();
+    let of_key = match (cleanup, retired) {
+        (Cleanup::Left, _) => String::from("Its key file is not retired yet"),
+        (Cleanup::Done, Some(name)) => {
+            format!("Its key file has the name {KEYS_DIR}/{zone}/{name}")
+        }
+        (Cleanup::Done, None) => String::from("It had no key file"),
+        (Cleanup::Missing, _) => format!("Key file missing: {path} was not there"),
+        (Cleanup::Stays, _) => format!(
+            "Its key file stays at {path}: {}",
+            target
+                .key_note
+                .as_deref()
+                .unwrap_or("no reason is recorded")
+        ),
+        // A cut after the rename leaves the file with its retired name, and the restore can have put
+        // another file at the first one. So this says where it can be.
+        (Cleanup::None, Some(name)) if is_void => format!(
+            "A restore cancelled the cleanup of the zone. Its key file can be at {path} or have the \
+             name {name}"
+        ),
+        (Cleanup::None, _) => return Some(format!("zone {zone} ended its signing")),
+    };
+    Some(format!("zone {zone} ended its signing. {of_key}"))
+}
+
+/// The last sentence of `decision`, which was made, for the row of its command.
+pub(super) fn sentence_of(decision: &SigningDecision) -> Option<String> {
+    let end = decision.head.end.as_ref();
+    let is_void = end.is_some_and(|end| end.result == DecisionResult::Void);
+    let first = is_void.then(|| String::from(RESTORED));
+    let said = (decision.targets.iter()).filter_map(|stored| said_of(stored, is_void));
+    let said: Vec<String> = first.into_iter().chain(said).collect();
+    (!said.is_empty()).then(|| said.join(BETWEEN))
+}
+
+impl Locked<'_> {
+    /// Take away the old files of each name whose signing ended, and give the ledger each result that
+    /// it does not have yet. A change that an owner still brings to its end is left to that owner.
+    /// What fails is tried again later, and no other zone waits for it.
+    pub(super) fn pay_debts(&self, now: UnixSeconds) {
+        let owed = || Some(self.protected_names()?.owed().clone());
+        let Some(Owed { files, .. }) = owed().filter(Owed::is_open) else {
+            return;
+        };
+        let held = self.owner().held();
+        let is_free = |command: &CommandId| !held.iter().any(|(own, _)| own == command);
+        for (apex, command) in files.iter().filter(|(_, command)| is_free(command)) {
+            if let Err(Waits(problem)) = self.pay(apex, command, now) {
+                tracing::warn!(
+                    command = command.as_str(),
+                    problem,
+                    "the old files of a zone whose signing ended are still there. The zone serves, \
+                     and the server tries again by itself"
+                );
+            }
+        }
+        let results = owed().unwrap_or_default().results.into_iter();
+        for (command, files) in results.filter(|(command, _)| is_free(command)) {
+            if files == Files::Over
+                && let Err(Waits(problem)) = self.tell(&command, now)
+            {
+                tracing::warn!(
+                    command = command.as_str(),
+                    problem,
+                    "the ledger does not have the last sentence of an end of signing. The server tries \
+                     again by itself"
+                );
+            }
+        }
+    }
+
+    /// Take away the old files of the zone of `command` at `apex`: its signed versions first, and then
+    /// its key file, which gets its retired name.
+    ///
+    /// The store is asked before any file, because a restore can have ended the cleanup and brought
+    /// other files to the same place.
+    fn pay(&self, apex: &[u8], command: &CommandId, now: UnixSeconds) -> Result<(), Waits> {
+        let restore = self.protected_names().and_then(|facts| facts.stands().0);
+        let Some(decision) = self.decision_of(command)? else {
+            return Ok(());
+        };
+        let own = |stored: &&StoredTarget| {
+            stored.target.apex == apex
+                && stored.state == TargetState::Done
+                && stored.cleanup == Cleanup::Left
+        };
+        let Some(StoredTarget { target, .. }) = decision.targets.iter().find(own) else {
+            return Ok(());
+        };
+        if decision.head.restore != restore || decision.head.end.is_some() {
+            return Ok(());
+        }
+        let id = target.zone_id.as_deref().map(ZoneId::new);
+        let Some(Ok(id)) = id else {
+            return Err(Waits(String::from(
+                "the record of the change names no zone",
+            )));
+        };
+        match zone_store::signed_zones::remove(&self.roots.state.path, &id) {
+            Ok(_) => {}
+            // Nothing that this server wrote, so it stays, and it keeps nothing else.
+            Err(
+                error @ (PlaceError::Link(_)
+                | PlaceError::NotRegular(_)
+                | PlaceError::Directory(_)
+                | PlaceError::DirectoryLink(_)
+                | PlaceError::NotDirectory(_)),
+            ) => tracing::warn!(
+                zone = id.as_str(),
+                %error,
+                "a signed version of a zone whose signing ended stays, because it is no file of this \
+                 server"
+            ),
+            Err(error) => return Err(Waits(format!("zone {id}: {error}"))),
+        }
+        let end = self.key_debt(&id, target)?;
+        let active = self.generations.current()?;
+        self.on_store(active, |store, basis| {
+            store.clean(command, apex, &end, basis, now)
+        })?;
+        tracing::info!(
+            zone = id.as_str(),
+            command = command.as_str(),
+            "took away the old files of a zone whose signing ended"
+        );
+        Ok(())
+    }
+
+    /// Give the key file of `target` its retired name, and say what became of it.
+    fn key_debt(&self, id: &ZoneId, target: &SigningTarget) -> Result<DebtEnd, Waits> {
+        if let Some(why) = &target.key_note {
+            return Ok(DebtEnd::Stays(why.clone()));
+        }
+        let (Some(identity), Some(name)) = (target.key_before, &target.retired_name) else {
+            return Ok(DebtEnd::NoFile);
+        };
+        let stays = |why: String| Ok(DebtEnd::Stays(why));
+        let Some(name) = RetiredName::new(name) else {
+            return stays(String::from("the record names no retired key file"));
+        };
+        let Some(open) = &self.key_files else {
+            return Err(Waits(String::from(
+                "nothing opens the key files in this process",
+            )));
+        };
+        let files = open()?;
+        match files.retire(id, KeyFileId::from_octets(identity), &name) {
+            KeyRetirement::Done => Ok(DebtEnd::Retired(identity)),
+            KeyRetirement::Missing => Ok(DebtEnd::Missing),
+            KeyRetirement::Unknown(fault)
+            | KeyRetirement::NotRetired(fault @ KeyFileFault::Step { .. }) => {
+                Err(Waits(format!("zone {id}: {fault}")))
+            }
+            KeyRetirement::NotRetired(fault) => stays(fault.to_string()),
+        }
+    }
+
+    /// Whether the record of `decision` stays although each of its results is told: it alone says that
+    /// the key file at its place is the one of an ended signing, and a later signature must not take
+    /// that key again.
+    pub(super) fn is_kept(&self, decision: &SigningDecision) -> bool {
+        decision
+            .targets
+            .iter()
+            .filter(|stored| stored.cleanup == Cleanup::Stays)
+            .any(|stored| !self.lets_go(&stored.target).unwrap_or(false))
+    }
+
+    /// Whether nothing asks any more for the word that the key file of `target` stays: a new key of
+    /// this server is in its place, or it is proven to be gone or another file. A record with no
+    /// identity cannot tell another file. A read that fails proves nothing.
+    fn lets_go(&self, target: &SigningTarget) -> Result<bool, KeyFileFault> {
+        let (Some(Ok(id)), Some(open)) =
+            (target.zone_id.as_deref().map(ZoneId::new), &self.key_files)
+        else {
+            return Ok(false);
+        };
+        let Some(there) = open()?.current(&id)? else {
+            return Ok(true);
+        };
+        if (target.key_before).is_some_and(|before| before != *there.octets()) {
+            return Ok(true);
+        }
+        let named = self.said_name(&id).ok();
+        let served = named.zip(self.protected_names());
+        Ok(served.is_some_and(|(named, facts)| facts.served_key(&named.apex) == Some(there)))
+    }
+}

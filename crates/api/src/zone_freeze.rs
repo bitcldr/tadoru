@@ -278,7 +278,13 @@ async fn thawed(
             .into_response();
         }
         Ok(Ok(config::Thaw::Unfinished { applied, why })) => {
-            return thaw_unfinished(id, applied.revision.value(), &why).into_response();
+            let config = std::sync::Arc::clone(&state.config);
+            let read = tokio::task::spawn_blocking(move || config.zones().thaw_waits());
+            let waits = read.await.ok().and_then(Result::ok).flatten();
+            let left = waits.filter(|waits| waits.zone == *id);
+            let left = left.and_then(|waits| waits.left);
+            return thaw_unfinished(caller, id, applied.revision.value(), (&why, left))
+                .into_response();
         }
         Ok(Ok(config::Thaw::NotFrozen)) => not_frozen(id).into_response(),
         // Refused before anything else was asked, so no other try of the key is looked for.
@@ -302,16 +308,36 @@ async fn thawed(
 }
 
 /// The answer of a thaw of zone `id` whose revision `revision` runs and whose journal did not
-/// take it, for the reason `why`.
-fn thaw_unfinished(id: &zone::ZoneId, revision: u64, why: &str) -> Problem {
+/// take it, for the reason `why`. `left` says why the next start leaves the thaw too. Its words can name
+/// a file of any zone, so only a caller who can view every zone gets them.
+fn thaw_unfinished(
+    caller: &auth::Caller,
+    id: &zone::ZoneId,
+    revision: u64,
+    (why, left): (&str, Option<String>),
+) -> Problem {
+    let way = match left {
+        None => String::from(
+            "no other change of the configuration comes before the next start, which writes the thaw. \
+             Restart the server",
+        ),
+        Some(left) if caller.views_every_zone() => format!(
+            "no other change of the configuration comes before a start writes the thaw. The next start \
+             leaves it too: {left}"
+        ),
+        Some(_) => String::from(
+            "no other change of the configuration comes before a start writes the thaw. The next start \
+             leaves it too, because this server lost what it knew of the signing of its zones. An \
+             account that can view every zone gets the way on in this answer",
+        ),
+    };
     Problem::new(
         StatusCode::INTERNAL_SERVER_ERROR,
         "thaw-unfinished",
         "The thaw did not reach the journal",
         format!(
             "revision {revision} thaws zone {id}, and the thaw could not be written to its journal \
-             ({why}). The zone does not serve, and no other change of the configuration comes \
-             before the next start, which writes the thaw. Restart the server"
+             ({why}). The zone does not serve, and {way}"
         ),
     )
 }
@@ -564,7 +590,7 @@ async fn replayed(
         let row = config.zones().command_of(&asked, &zone, &by)?;
         let waiting = match &row {
             Some(row) if row.state == tadoru_core::CommandState::Activated => {
-                config.zones().waiting_thaw()?
+                config.zones().thaw_waits()?
             }
             _ => None,
         };
@@ -592,7 +618,9 @@ async fn replayed(
     let row_state = row.state;
     Some((
         Some(row_state),
-        replay_of(row, waiting, verb, id, |error| caller.told(state, error)),
+        replay_of(row, waiting, (verb, id), caller, |error| {
+            caller.told(state, error)
+        }),
     ))
 }
 
@@ -600,9 +628,9 @@ async fn replayed(
 /// the thaw that waits for the start, `waiting`, where one does.
 fn replay_of(
     row: state::Recorded,
-    waiting: Option<(zone::ZoneId, String)>,
-    verb: Verb,
-    id: &zone::ZoneId,
+    waiting: Option<config::ThawWaits>,
+    (verb, id): (Verb, &zone::ZoneId),
+    caller: &auth::Caller,
     tell: impl Fn(&config::CommandError) -> Problem,
 ) -> axum::response::Response {
     let repeat = |error: config::CommandError| tell(&error).into_response();
@@ -637,8 +665,8 @@ fn replay_of(
             }
         }
         (tadoru_core::CommandState::Activated, Verb::Thaw, Some(revision)) => match waiting {
-            Some((zone, why)) if zone == *id => {
-                thaw_unfinished(id, revision.value(), &why).into_response()
+            Some(config::ThawWaits { zone, why, left }) if zone == *id => {
+                thaw_unfinished(caller, id, revision.value(), (&why, left)).into_response()
             }
             _ => Json(Thawed {
                 zone: id.to_string(),
@@ -834,8 +862,13 @@ mod tests {
             changes: None,
         };
         let id = zone::ZoneId::new("home-arpa").unwrap();
-        let response =
-            super::replay_of(row, None, super::Verb::Freeze, &id, crate::Problem::in_full);
+        let response = super::replay_of(
+            row,
+            None,
+            (super::Verb::Freeze, &id),
+            &kernel(),
+            crate::Problem::in_full,
+        );
         assert_eq!(response.status(), StatusCode::OK);
         let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
             .await
@@ -1399,6 +1432,72 @@ mod tests {
             .unwrap();
         let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(body["revision"], applied.revision.value(), "{body}");
+    }
+
+    /// While the facts of the signing are lost, the answer of an unfinished thaw does not send anyone to
+    /// a restart, which leaves the thaw. A caller who can view every zone gets the words of what keeps
+    /// it, with the place to correct. A caller with a right on this zone alone gets no path of a key
+    /// file and no name of another zone. The control: with the facts known, both are sent to a restart.
+    /// Breaks: the restart stays in the text. Each caller gets the words.
+    #[cfg(debug_assertions)]
+    #[tokio::test]
+    async fn an_unfinished_thaw_that_a_start_leaves_names_no_restart() {
+        use tadoru_core::rights::{Level, Rights};
+        let (_dir, _state, manager) = crate::zones::tests::four_zones_state(Role::Operator);
+        let zone = zone::ZoneId::new("frozen-zone").unwrap();
+        let command = config::CommandId::new("k-left").unwrap();
+        config::fail_next_thaw_append_for_tests();
+        let by = config::ChangeOrigin::Api {
+            user: "tester".into(),
+        };
+        let first = manager.zones().thaw_keyed(
+            &zone,
+            command.clone(),
+            (
+                by,
+                tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server(),
+            ),
+            UnixSeconds::new(400),
+            config::ThawSerial::AsWritten,
+        );
+        assert!(matches!(first, Ok(config::Thaw::Unfinished { .. })));
+        let apex = dns_proto::Name::from_text("frozen.test").unwrap();
+        let of_the_zone = crate::auth::Caller {
+            rights: Rights::on_zone(apex, Level::Modify),
+            how: crate::auth::How::Token,
+            role: Role::Limited,
+            ..kernel()
+        };
+        let row = manager.zones().command_of(&command, &zone, &kernel().by());
+        let row = row.unwrap().expect("the row of the key");
+        let why = manager.zones().thaw_waits().unwrap().unwrap();
+        assert_eq!(why.left, None);
+        let said = async |caller: &crate::auth::Caller, left: Option<&str>| {
+            let waits = config::ThawWaits {
+                left: left.map(String::from),
+                ..why.clone()
+            };
+            let verb = (super::Verb::Thaw, &zone);
+            let tell = crate::Problem::in_full;
+            let answer = super::replay_of(row.clone(), Some(waits), verb, caller, tell);
+            assert_eq!(answer.status(), StatusCode::INTERNAL_SERVER_ERROR);
+            let body = axum::body::to_bytes(answer.into_body(), usize::MAX).await;
+            String::from_utf8(body.unwrap().to_vec()).unwrap()
+        };
+        for caller in [&kernel(), &of_the_zone] {
+            let body = said(caller, None).await;
+            assert!(body.contains("Restart the server"), "{body}");
+        }
+        let left = "no start appends it: secrets/dnssec/static-zone/keys.toml is damaged";
+        let body = said(&kernel(), Some(left)).await;
+        assert!(!body.contains("Restart the server"), "{body}");
+        assert!(body.contains(left), "{body}");
+        let body = said(&of_the_zone, Some(left)).await;
+        assert!(!body.contains("Restart the server"), "{body}");
+        assert!(body.contains("The next start leaves it too"), "{body}");
+        assert!(!body.contains("secrets"), "{body}");
+        assert!(!body.contains("static"), "{body}");
     }
 
     /// A thaw whose revision runs and whose journal did not take it answers a 500

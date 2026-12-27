@@ -1171,15 +1171,26 @@ impl ZonesHandle<'_> {
             .waiting_thaw_record()?
             .map(|(zone, _, why)| (zone, why)))
     }
+
+    /// [`ZonesHandle::waiting_thaw`], with what the next start does with it.
+    ///
+    /// # Errors
+    ///
+    /// The running generation or its journal did not read.
+    pub fn thaw_waits(self) -> Result<Option<ThawWaits>, CommandError> {
+        self.manager.thaw_waits()
+    }
 }
 
 /// A thaw that waits, for the refusal of what cannot come before it.
-pub(in crate::command) struct ThawWaits {
-    pub(in crate::command) zone: zone::ZoneId,
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThawWaits {
+    pub zone: zone::ZoneId,
     /// Why it waits.
-    pub(in crate::command) why: String,
+    pub why: String,
     /// The words for a thaw that the next start leaves too, and `None` where that start appends it.
-    pub(in crate::command) left: Option<String>,
+    /// They can name a file of any zone.
+    pub left: Option<String>,
 }
 
 /// What a person does after the correction that [`ThawWaits::left`] names, with the server stopped.

@@ -51,7 +51,7 @@ impl crate::command::Locked<'_> {
         current: Option<Revision>,
         next: &mut NextSet,
         now: i64,
-    ) -> Result<Judged, CommandError> {
+    ) -> Result<Judged<'_>, CommandError> {
         let mut hands = signing::turn::Hands::whole();
         let turn = signing::turn::Turn::new(&mut hands);
         self.judge(command, revision, current, next, now, (Run::Dry, &turn))
@@ -76,7 +76,7 @@ impl crate::command::Locked<'_> {
         next: &mut NextSet,
         now: i64,
         (run, turn): (Run, &signing::turn::Turn<'_>),
-    ) -> Result<Judged, CommandError> {
+    ) -> Result<Judged<'_>, CommandError> {
         let NextSet {
             files,
             deletions,
@@ -202,7 +202,7 @@ impl crate::command::Locked<'_> {
                     Payload::Thaw { thaw, .. } => std::slice::from_ref(thaw),
                     _ => &[],
                 };
-                self.guard_signing(before, &checked.zones, files, thaws)?
+                self.guard_signing(before, &checked.zones, files, (thaws, Some(&command.id)))?
             }
         };
         // A hand edit of a dynamic zone is refused.
@@ -375,7 +375,8 @@ impl crate::command::Locked<'_> {
         let is_sync = matches!(command.origin, ChangeOrigin::Catalog { .. });
         if !is_sync && !matches!(command.payload, Payload::Adopt) {
             let from = (current, parent.as_ref(), &*files);
-            self.refuse_below_signed((&snapshot.zones, &signed.protected), from)?;
+            let signed = (&*snapshot.zones, &*signed.protected, &*signed.leaves);
+            self.refuse_below_signed(signed, from)?;
         }
         let changing = self.transitions(&mut snapshot, signed, (files, &replay), turn)?;
         // The verdict of the clock gate, for a turn on that judges a time against `now`, as the
@@ -412,7 +413,7 @@ impl crate::command::Locked<'_> {
             &command.payload,
             (&mut snapshot, &replay),
             (files, &unchanged),
-            put_back_stops,
+            (put_back_stops, (&command.id, &changing.unsigned_zones())),
             &listed_anew,
             now,
         )?;

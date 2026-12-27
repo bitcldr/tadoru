@@ -432,7 +432,10 @@ const WRITES: &[Write] = &[
     (
         "signed_zones",
         "remove",
-        &[], // no crate outside the owners until the signing engine calls it
+        &[(
+            "crates/config/src/command/signing/debt.rs",
+            "the end of the signing of a zone deletes its signed files, once the zone serves unsigned",
+        )],
     ),
     (
         "signed_zones",

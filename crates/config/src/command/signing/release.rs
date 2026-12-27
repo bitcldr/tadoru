@@ -878,7 +878,7 @@ impl Locked<'_> {
         let set = set.map_err(End::Waits)?.with_withheld(&withheld);
         let own = compared.map(|compared| [(id.clone(), compared)]);
         let (zones, emptied) = match &own {
-            Some(own) if filed != Filed::Lost => self.listed(set, PublishedAs::Versions(own)),
+            Some(own) if filed != Filed::Lost => self.listed(set, PublishedAs::Versions(own, &[])),
             _ => {
                 hooks::digested();
                 self.listed(set, PublishedAs::Generation)

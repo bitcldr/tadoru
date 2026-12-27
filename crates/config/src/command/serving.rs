@@ -44,6 +44,7 @@ impl Locked<'_> {
             replay,
             gate,
             compared,
+            fresh,
             ..
         } = flipped;
         // The view before this generation, for the versions that say which zones it kept.
@@ -86,7 +87,7 @@ impl Locked<'_> {
         // stops of the process took the zones that they hold (`command/witness/lists.rs`).
         let mut emptied = witness::lists::EmptiedLists::default();
         let listed = compared.and_then(|compared| {
-            let how = witness::lists::PublishedAs::Versions(&compared);
+            let how = witness::lists::PublishedAs::Versions(&compared, &fresh);
             self.with_lists(&snapshot.zones, how)
         });
         if let Some(listed) = listed {

@@ -671,7 +671,7 @@ pub(crate) use zone_files::freeze::{Held, Waiting, zone_of_path};
 pub(crate) use zone_files::hooks::JOURNAL_READS;
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 pub use zone_files::hooks::fail_next_thaw_append_for_tests;
-pub use zone_files::thaw::{Thaw, ThawSerial, UnheldThaw};
+pub use zone_files::thaw::{Thaw, ThawSerial, ThawWaits, UnheldThaw};
 
 /// The one writer of every config file.
 pub struct ConfigManager {
@@ -2077,22 +2077,15 @@ impl ConfigManager {
         // The number that the save of this change gets, which a refusal before it moved past the
         // number after the running revision.
         let revision = self.control.next_revision()?;
-        let judged = applying.locked().judge(
-            command,
-            revision,
-            current,
-            &mut next,
-            now,
-            (Run::Dry, turn),
-        )?;
+        let locked = applying.locked();
+        let judged = locked.judge(command, revision, current, &mut next, now, (Run::Dry, turn))?;
         self.check_judged(&judged)?;
         let changing = (&judged.changing, &*judged.snapshot.zones, &judged.gate);
-        applying.locked().refuse_kind(&command.payload, changing)?;
-        let signs =
-            applying
-                .locked()
-                .would_sign(&judged.changing, &judged.snapshot, current, turn)?;
-        let grants = self.grants_between(current, &judged.snapshot.blocking, &judged.snapshot.node);
+        locked.refuse_kind(&command.payload, changing)?;
+        let signs = locked.would_sign(&judged.changing, &judged.snapshot, current, turn)?;
+        // Nothing that ends with the lock is kept past it.
+        let Judged { snapshot, .. } = judged;
+        let grants = self.grants_between(current, &snapshot.blocking, &snapshot.node);
         // The revision that the change was judged against, taken under the lock. The list is
         // built after the lock drops, so the check holds it no longer for the walk of the records.
         let before = self
@@ -2102,15 +2095,12 @@ impl ConfigManager {
             .filter(|running| Some(running.revision) == current);
         drop(applying);
         let keys = self.live.as_ref().and_then(|live| live.tsig_keys());
-        let warnings = settings::revision_warnings::answer_of(
-            before.as_deref(),
-            &judged.snapshot,
-            keys.as_deref(),
-        );
+        let warnings =
+            settings::revision_warnings::answer_of(before.as_deref(), &snapshot, keys.as_deref());
         Ok(CheckedChange::Passed {
             revision: current,
-            node: Box::new(judged.snapshot.node),
-            server: Box::new(judged.snapshot.server),
+            node: Box::new(snapshot.node),
+            server: Box::new(snapshot.server),
             grants,
             convert: next.converted,
             warnings,
@@ -2431,7 +2421,8 @@ impl ConfigManager {
         // A renewal can still owe the row of a zone that this change signs again.
         tried.locked().settle_before(&command.payload)?;
         // Each signed version is there before the command has a row.
-        let looked = tried.locked().look(&command, again, now, built, turn)?;
+        let locked = tried.locked();
+        let looked = locked.look(&command, again, now, built, turn)?;
         signing::turn::hooks::looked(self, turn);
         hooks::crash_before_in_tests(hooks::CrashBefore::Record);
         // 1. Record it and allocate its revision, in one transaction. A
@@ -2582,7 +2573,7 @@ impl crate::command::Locked<'_> {
         &self,
         command: &Command,
         current: Option<Revision>,
-        judged: &Judged,
+        judged: &Judged<'_>,
     ) -> Result<(), CommandError> {
         let admin = Touched::AdminOnly { proof: false };
         if command.authority.allows(&admin) || !may_grant(&command.payload) {
@@ -2610,7 +2601,7 @@ impl crate::command::Locked<'_> {
         command: &Command,
         revision: Revision,
         now: i64,
-        looked: Looked,
+        looked: Looked<'_>,
         turn: &signing::turn::Turn<'_>,
     ) -> Result<Flip, CommandError> {
         let Looked { built, judged } = looked;
@@ -2661,7 +2652,7 @@ impl crate::command::Locked<'_> {
             expiring,
             gate,
             salted,
-            changing,
+            mut changing,
             says_less: _,
         } = match judged {
             Ok(judged) => judged,
@@ -2708,7 +2699,7 @@ impl crate::command::Locked<'_> {
                 return Ok((None, None));
             }
             let set = (&mut snapshot, &gate);
-            let plan = self.plan_versions(&command.id, &changing, set, current, turn)?;
+            let plan = self.plan_versions(&command.id, &mut changing, set, current, turn)?;
             let keys = self.keys_row(&plan, turn)?;
             Ok::<_, CommandError>((Some(plan.with_thaws(&marks)), keys))
         };
@@ -2761,6 +2752,7 @@ impl crate::command::Locked<'_> {
                 moved_serials,
                 gate,
                 compared: Some(Vec::new()),
+                fresh: Vec::new(),
             };
             let now = UnixSeconds::new(now);
             let ended = self.decide_change(&command.id, plan, (flipped, lines), now);
@@ -2809,6 +2801,7 @@ impl crate::command::Locked<'_> {
             moved_serials,
             gate,
             compared: Some(Vec::new()),
+            fresh: Vec::new(),
         })))
     }
 
@@ -2831,7 +2824,7 @@ impl crate::command::Locked<'_> {
         now: i64,
         built: downgrade::Built,
         turn: &signing::turn::Turn<'_>,
-    ) -> Result<Looked, CommandError> {
+    ) -> Result<Looked<'_>, CommandError> {
         let alone = |built| Looked {
             built,
             judged: None,
@@ -4270,6 +4263,9 @@ struct Flipped {
     /// The difference of each new signed version from the zone that it replaces, or `None` where
     /// `snapshot` has the lists of its zones already.
     compared: Option<Vec<(zone::ZoneId, zone::Compared)>>,
+    /// Each zone whose list of differences starts empty, because its signing ended. A secondary then
+    /// takes the whole zone once.
+    fresh: Vec<zone::ZoneId>,
 }
 
 /// How the steps of a save up to its flip ended.
@@ -4343,14 +4339,14 @@ enum Run {
 }
 
 /// What the look before the row of a save leaves for that save, which goes on under the same lock.
-struct Looked {
+struct Looked<'a> {
     built: downgrade::Built,
     /// The set as it was judged and its judgment, where they are the ones of the save too.
-    judged: Option<Box<(NextSet, Judged)>>,
+    judged: Option<Box<(NextSet, Judged<'a>)>>,
 }
 
 /// A set that [`ConfigManager::judge`] passed, and what the server would run on it.
-struct Judged {
+struct Judged<'a> {
     /// Built while validating, so publishing it cannot fail.
     snapshot: Snapshot,
     /// What the check replayed, settled once the snapshot is published.
@@ -4368,7 +4364,7 @@ struct Judged {
     /// Each member that the build of a catalog zone gave a salt, logged once the generation is active.
     salted: Vec<settings::zones::SaltedMember>,
     /// The signed zones that only a decision changes.
-    changing: signing::generation::Changing,
+    changing: signing::generation::Changing<'a>,
     /// Whether the judgment of a save says or notes something that this one does not.
     says_less: bool,
 }
@@ -6542,7 +6538,7 @@ impl crate::command::Locked<'_> {
         // Before the flip, because a pointer that moved cannot be refused any more.
         let named = generation.parent_revision.is_some();
         let before = signing::guard::Parent::of(named, parent.as_ref());
-        match self.guard_signing(before, &checked.zones, &files, &generation.thaws) {
+        match self.guard_signing(before, &checked.zones, &files, (&generation.thaws, None)) {
             Ok(found) if found.is_untouched() => {}
             Ok(_) => {
                 tracing::warn!(

@@ -9,15 +9,16 @@ use std::sync::Arc;
 
 use signer::KeyFileId;
 use state::{
-    DecisionHead, DecisionKind, DecisionResult, KeysRow, SigningDecision, StoreError, StoredTarget,
-    TargetRow, TargetState,
+    DecisionHead, DecisionKind, DecisionResult, KeysRow, SignedFact, SigningDecision, StoreError,
+    StoredTarget, TargetRow, TargetState,
 };
 use tadoru_core::{CommandId, CommandState, Revision, UnixSeconds};
 use zone::ZoneId;
 use zone::signed_file::{Change, Header};
 
+use super::debt::sentence_of;
 use super::end::{self, Prepared};
-use super::guard::{Protected, meta_of};
+use super::guard::{Protected, STOP_OWED, STOP_UNSIGNED, meta_of};
 use super::keys::{KeyWork, Stage};
 use super::next_keys::{self, Ended, NextFile};
 use super::retired_keys;
@@ -80,6 +81,10 @@ impl Locked<'_> {
                 continue;
             }
             let command = &head.command;
+            if head.end.is_some() && self.is_told_and_kept(command) {
+                // It says which key file is the one of an ended signing, and it holds no other change.
+                continue;
+            }
             if !matches!(head.kind, DecisionKind::Generation { .. }) {
                 self.owner().put(command, Some(State::OtherKind));
                 tracing::error!(
@@ -117,6 +122,7 @@ impl Locked<'_> {
             );
         }
         self.prove_overrides(now)?;
+        self.pay_debts(now);
         self.reads_what_it_wrote()?;
         if let (Some(facts), Some(open)) = (self.protected_names(), &self.key_files) {
             // First, because a key file that has its place again lets a prepared one go.
@@ -541,6 +547,7 @@ impl Locked<'_> {
         for (command, state) in self.owner().held() {
             self.retry_one(&command, state, now);
         }
+        self.pay_debts(now);
     }
 
     /// Try again the step that `command` left in `state`. A change that this process decided goes on
@@ -586,6 +593,7 @@ impl Locked<'_> {
         match served {
             Ok(()) => {
                 self.owner().put(command, None);
+                self.pay_debts(now);
                 tracing::info!(
                     command = command.as_str(),
                     "a change of signed zones that the start could not end is at its end, and each \
@@ -621,9 +629,10 @@ impl Locked<'_> {
         let Some(revision) = self.verified_current()? else {
             return Ok(());
         };
-        // The second one is of a thaw whose frame came with the end of the change.
-        let is_of_files =
-            |reason: &str| reason.starts_with(STOP_FILES) || reason.starts_with(THAW_NOT_APPENDED);
+        // The second one is of a thaw whose frame came with the end of the change. The last two are of
+        // a zone whose signing the change ended.
+        let of_files = [STOP_FILES, THAW_NOT_APPENDED, STOP_OWED, STOP_UNSIGNED];
+        let is_of_files = |reason: &str| of_files.iter().any(|stop| reason.starts_with(stop));
         let served = live.snapshot();
         let is_behind = served.revision != revision
             || (served.zones.iter()).any(|zone| zone.explicit_stop().is_some_and(is_of_files));
@@ -649,6 +658,7 @@ impl Locked<'_> {
                 moved_serials: Vec::new(),
                 // The replay gave the set its lists.
                 compared: None,
+                fresh: Vec::new(),
             };
             locked.serve_generation(flipped, None, now.value());
             Ok::<(), CommandError>(())
@@ -659,7 +669,13 @@ impl Locked<'_> {
     /// Finish the ended change `command`, and let the owner go once the last step is durable.
     pub(super) fn signing_ended(&self, command: &CommandId, now: UnixSeconds) {
         match self.finish_ended(command, now) {
-            Ok(()) => self.owner().put(command, None),
+            Ok(()) => {
+                self.owner().put(command, None);
+                // A start has the last sweep of its own, once each change was tried.
+                if self.serves_a_set() {
+                    self.pay_debts(now);
+                }
+            }
             Err(Waits(problem)) => tracing::warn!(
                 %command,
                 problem,
@@ -684,8 +700,54 @@ impl Locked<'_> {
             _ => return Err(Waits(String::from("its end is not proven"))),
         };
         self.owner().put(command, Some(State::Result));
+        self.end_it(&decision, current, now)
+    }
 
-        let failed = self.say_result(&decision, current, now)?;
+    /// Give the ledger the last sentence of the change `command`, whose cleanup is over, and then let
+    /// its record go. Nobody waits for it.
+    pub(super) fn tell(&self, command: &CommandId, now: UnixSeconds) -> Result<(), Waits> {
+        let Some(decision) = self.decision_of(command)? else {
+            return Ok(());
+        };
+        if self.is_told_now(&decision)? && self.is_kept(&decision) {
+            return Ok(());
+        }
+        self.end_it(&decision, self.generations.current()?, now)
+    }
+
+    /// Whether the record of the ended change `command` has nothing left to say, and stays for its key
+    /// file alone. A read that failed says no.
+    fn is_told_and_kept(&self, command: &CommandId) -> bool {
+        let Ok(Some(decision)) = self.decision_of(command) else {
+            return false;
+        };
+        self.is_kept(&decision) && matches!(self.is_told_now(&decision), Ok(true))
+    }
+
+    /// Whether the ledger has the last sentence of `decision`, or no row that could take it: a restore
+    /// can bring a ledger that does not know the command.
+    fn is_told_now(&self, decision: &SigningDecision) -> Result<bool, Waits> {
+        let DecisionKind::Generation { revision, .. } = decision.head.kind else {
+            return Ok(false);
+        };
+        let row = self.control.get(&decision.head.command)?;
+        let row = row.filter(|row| row.revision == Some(Revision::new(revision)));
+        Ok(row.is_none_or(|row| match row.state {
+            CommandState::Received | CommandState::Staged => false,
+            CommandState::Activated => row.problem == sentence_of(decision),
+            _ => true,
+        }))
+    }
+
+    /// The steps of the end of `decision`, whose end is proven.
+    fn end_it(
+        &self,
+        decision: &SigningDecision,
+        current: Option<Revision>,
+        now: UnixSeconds,
+    ) -> Result<(), Waits> {
+        let command = &decision.head.command;
+        let failed = self.say_result(decision, current, now)?;
         if let Some(revision) = failed {
             self.generations.discard(revision)?;
         }
@@ -700,8 +762,14 @@ impl Locked<'_> {
                 tracing::warn!(zone = %id, why, "a prepared signed version stays");
             }
         }
-        self.drop_next_keys(&decision)?;
-        if decision.head.end.is_some() {
+        self.drop_next_keys(decision)?;
+        if decision.head.end.is_some() && self.is_kept(decision) {
+            tracing::info!(
+                command = command.as_str(),
+                "a key file of an ended signing stays at its place, so the record of that change stays \
+                 too, and no later signature takes that key"
+            );
+        } else if decision.head.end.is_some() {
             self.on_store(current, |store, basis| {
                 store.forget_decision(command, basis)
             })?;
@@ -730,25 +798,34 @@ impl Locked<'_> {
             return Ok(None);
         };
         let revision = Revision::new(revision);
-        let runs = match head.end.as_ref().map(|end| end.result) {
-            // With no end a cleanup is left, and that is only so after the pointer moved.
-            None | Some(DecisionResult::Applied) => true,
-            Some(DecisionResult::Failed) => false,
-            // A restore ended it, and the pointer says on which side.
-            Some(DecisionResult::Void) => current == Some(revision),
-        };
+        let runs = was_made(decision, current);
         let row = self.control.get(&head.command)?;
         let row = row.filter(|row| row.revision == Some(revision));
         let is_own = match &row {
             Some(row) => row.state != CommandState::Activated,
             None => self.control.by_revision(revision)?.is_none(),
         };
+        let last = sentence_of(decision);
         match row {
+            // The files of an end of signing go after its first sentence.
+            Some(row)
+                if row.state == CommandState::Activated
+                    && runs
+                    && ends_a_signing(decision)
+                    && row.problem != last =>
+            {
+                self.control.set_state(
+                    &head.command,
+                    CommandState::Activated,
+                    last.as_deref(),
+                    now,
+                )?;
+            }
             Some(row) if !matches!(row.state, CommandState::Received | CommandState::Staged) => {}
             Some(_) => {
                 let problem = head.end.as_ref().and_then(|end| end.problem.clone());
                 let (state, problem) = match runs {
-                    true => (CommandState::Activated, left_out(decision)),
+                    true => (CommandState::Activated, last),
                     false => (
                         CommandState::Failed,
                         Some(problem.unwrap_or_else(|| {
@@ -896,14 +973,14 @@ fn made_by(header: &Header) -> Option<CommandId> {
 }
 
 /// The words of a change that runs, and that a restore ended before each zone was done.
-const RESTORED: &str = "a restore ended the rest of the change";
+pub(super) const RESTORED: &str = "a restore ended the rest of the change";
 
-/// Whether the words `problem` of a change that runs, as [`left_out`] made them, say that the zone
+/// Whether the words `problem` of a change that runs, as [`sentence_of`] made them, say that the zone
 /// `id` has what the change gave it.
 pub(super) fn is_done_for(problem: Option<&str>, id: &ZoneId) -> bool {
     let own = format!("zone {id}: ");
     problem.is_none_or(|problem| {
-        problem != RESTORED
+        !problem.starts_with(RESTORED)
             && !problem.starts_with(&own)
             && !problem.contains(&format!("{BETWEEN}{own}"))
     })
@@ -933,28 +1010,39 @@ pub(super) fn has_key_of(problem: Option<&str>, id: &ZoneId) -> Option<bool> {
 }
 
 /// What stands between the words of two zones.
-const BETWEEN: &str = "; ";
+pub(super) const BETWEEN: &str = "; ";
 
-/// The zones of `decision` whose signed version failed, for the row of a change that runs.
-/// [`is_done_for`] reads this form.
-fn left_out(decision: &SigningDecision) -> Option<String> {
-    let failed: Vec<String> = decision
-        .targets
-        .iter()
-        .filter(|stored| stored.state == TargetState::Failed)
-        .map(|stored| {
-            let problem = stored.problem.as_deref().unwrap_or("no reason is recorded");
-            format!("zone {}: {problem}", stored.target.zone_or_empty())
-        })
-        .collect();
-    let void = decision
-        .head
-        .end
-        .as_ref()
-        .is_some_and(|end| end.result == DecisionResult::Void);
-    match (void, failed.is_empty()) {
-        (true, _) => Some(String::from(RESTORED)),
-        (false, true) => None,
-        (false, false) => Some(failed.join(BETWEEN)),
+/// Whether `decision` ends the signing of a zone.
+fn ends_a_signing(decision: &SigningDecision) -> bool {
+    let ends = |stored: &StoredTarget| stored.target.fact == SignedFact::End;
+    decision.targets.iter().any(ends)
+}
+
+/// Whether the change of `decision`, which has no zone to bring to its end any more, was made.
+///
+/// A restore writes that into the record of a change that it ends. An older one did not, or did not
+/// know it. A zone that settles only after the pointer moved then says it, and else `current`, the
+/// revision that the pointer names.
+pub(super) fn was_made(decision: &SigningDecision, current: Option<Revision>) -> bool {
+    let Some(end) = &decision.head.end else {
+        // A cleanup is left, and that is only so after the pointer moved.
+        return true;
+    };
+    let is_after = |stored: &StoredTarget| {
+        let is_early = matches!(stored.target.row, TargetRow::Unsigned(_))
+            && stored.target.fact == SignedFact::Keep;
+        stored.state == TargetState::Done && !is_early
+    };
+    let is_current = match decision.head.kind {
+        DecisionKind::Generation { revision, .. } => current == Some(Revision::new(revision)),
+        _ => false,
+    };
+    match end.result {
+        DecisionResult::Applied => true,
+        DecisionResult::Failed => false,
+        DecisionResult::Void => {
+            let known = end.made;
+            known.unwrap_or_else(|| is_current || decision.targets.iter().any(is_after))
+        }
     }
 }

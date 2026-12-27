@@ -2,13 +2,13 @@
 //!
 //! A validating resolver that holds the DS record of a parent takes no unsigned answer of the
 //! zone. So a name that was served signed never answers from an unsigned zone, whatever a
-//! generation, an old command or a repair does. This build has no step that ends the signing of a
-//! zone, so the guard refuses or stops each path that would. It has three parts:
+//! generation, an old command or a repair does. Only a generation with a permission for the name ends
+//! its signing, and this build gives none, so the guard refuses or stops each path. It has three parts:
 //!
 //! 1. The stop. The store of the serial witness says which names it protects ([`Protected`]). A
 //!    zone there with no signing policy is stopped, and so is a name with no zone.
-//! 2. A generation gives a signed zone a new version or a thaw only by a decision, and no generation
-//!    ends its signing ([`Locked::guard_signing`]).
+//! 2. A generation gives a signed zone a new version or a thaw, or ends its signing, only by a
+//!    decision ([`Locked::guard_signing`]).
 //! 3. No other writer of a journal and no end of an old command runs for a signed zone
 //!    ([`ConfigManager::signing_bar`]). A start asks once for each zone ([`StartBars`]), and each
 //!    of its steps that writes for a zone takes that answer.
@@ -25,10 +25,12 @@ use settings::Snapshot;
 use settings::error::ConfigError;
 pub(super) use settings::zones::SigningKind as Kind;
 use signer::KeyFileId;
-use state::{DecisionHead, DecisionKind, WitnessRow};
+use state::{DecisionHead, DecisionKind, TargetState, WitnessRow};
 use tadoru_core::{Revision, UnixSeconds};
 use zone::{Origin, Zone, ZoneId, Zones};
 
+use super::debt::{self, Owed};
+use super::leave::Leaving;
 use super::pairs::{Prior, Quiet, named};
 use crate::command::witness::{Held, apex_key, each_meta};
 use crate::command::{CommandError, ConfigManager, Locked};
@@ -58,6 +60,13 @@ pub(super) mod hooks {
     pub(in crate::command::signing) fn passes() -> bool {
         false
     }
+
+    #[inline(always)]
+    pub(in crate::command::signing) fn permitted(
+        _: &dns_proto::Name<'_>,
+    ) -> Option<state::Permission> {
+        None
+    }
 }
 
 /// The first word of the reason of a name with a hold.
@@ -73,7 +82,7 @@ pub const STOP_OWED: &str = "signing-owed";
 /// Why the store protects a name. Of two that hold, the later one here counts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Cause {
-    /// A decision of its signing, or the cleanup of an old key file, did not end.
+    /// A decision of its signing did not end.
     Owed,
     /// It was served signed.
     Served,
@@ -161,8 +170,8 @@ impl Said {
     }
 }
 
-/// The names that the store of the serial witness protects: each that is served signed, is held,
-/// is owed by a decision, or whose old key file still waits for its cleanup.
+/// The names that the store of the serial witness protects: each that is served signed, is held
+/// or is owed by a decision.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(in crate::command) struct Protected {
     /// Each name by its apex in lowercased wire form.
@@ -181,6 +190,8 @@ pub(in crate::command) struct Protected {
     keys: BTreeMap<Vec<u8>, Option<KeyFileId>>,
     /// Each hold, by the name.
     holds: BTreeMap<Vec<u8>, state::SigningHold>,
+    /// What each end of signing still has to do.
+    owed: Owed,
 }
 
 /// What stands at a name that the guard judges.
@@ -218,7 +229,12 @@ impl Candidate<'_> {
 impl Protected {
     /// The names that `rows` protect.
     pub(in crate::command) fn of(rows: &state::SigningRows) -> Self {
-        let owed = rows.open().map(|apex| (apex, Cause::Owed));
+        // A zone whose signing ended serves as each other one, also while its old files are there.
+        let owed = rows.targets.iter();
+        let owed = owed.filter(|line| line.state == TargetState::Owed);
+        let owed: Vec<&Vec<u8>> = owed.map(|line| &line.apex).collect();
+        let changing = owed.iter().map(|apex| (*apex).clone()).collect();
+        let owed = owed.into_iter().map(|apex| (apex, Cause::Owed));
         let served = rows
             .served_signed
             .iter()
@@ -231,7 +247,7 @@ impl Protected {
             open: None,
             decisions: rows.decisions.clone(),
             stands: (rows.last_restore, rows.lost),
-            changing: rows.open().cloned().collect(),
+            changing,
             keys: rows
                 .served_signed
                 .iter()
@@ -242,6 +258,7 @@ impl Protected {
                 .iter()
                 .map(|hold| (hold.apex.clone(), hold.clone()))
                 .collect(),
+            owed: debt::entries(rows),
         }
     }
 
@@ -268,6 +285,11 @@ impl Protected {
     /// Each decision that the store holds, open or ended, in the order of its command.
     pub(super) fn decisions(&self) -> &[DecisionHead] {
         &self.decisions
+    }
+
+    /// What each end of signing still has to do.
+    pub(super) fn owed(&self) -> &Owed {
+        &self.owed
     }
 
     /// The last restore and the loss of the facts, as the store gave them.
@@ -1118,7 +1140,7 @@ impl StartBars<'_> {
 
 /// What a new generation does with the names that this server signs, signed or holds.
 #[derive(Debug, Default)]
-pub(in crate::command) struct Policied {
+pub(in crate::command) struct Policied<'a> {
     /// The zones with a policy and with the same id, name, files and policy as before. The new set
     /// takes each over from the set served now ([`Locked::carry_signed`]).
     pub(in crate::command) carried: Vec<ZoneId>,
@@ -1126,14 +1148,16 @@ pub(in crate::command) struct Policied {
     pub(in crate::command) changed: Vec<Changed>,
     /// Each such name that it changes in another way, which gives no version.
     pub(super) quiet: Vec<Quiet>,
+    /// Each such name that leaves the signed state, with its permission.
+    pub(in crate::command) leaves: Vec<Leaving<'a>>,
     /// The names that the store protects, as the guard read them.
     pub(in crate::command) protected: Arc<Protected>,
 }
 
-impl Policied {
+impl Policied<'_> {
     /// Whether the generation changes no such name, so a start can activate it with no decision.
     pub(in crate::command) fn is_untouched(&self) -> bool {
-        self.changed.is_empty() && self.quiet.is_empty()
+        self.changed.is_empty() && self.quiet.is_empty() && self.leaves.is_empty()
     }
 }
 

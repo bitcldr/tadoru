@@ -22,7 +22,8 @@ use super::gate::{
     system_time, witnessed_of,
 };
 use super::{FreezeDoubt, Known, Stop, apex_of, hooks, witnessed};
-use crate::command::journal::updates::GenerationReplay;
+use crate::command::journal::updates::{Append, Bound, GenerationReplay, Head, command_digest};
+use crate::command::signing::leave::Unsigned;
 
 /// What a generation does where the serial of a zone cannot serve or move, by its payload.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -133,6 +134,9 @@ pub(in crate::command) struct GenerationGate {
     /// of the freeze state of each in doubt, which the process keeps once it flips.
     pub(in crate::command) read: Vec<zone::ZoneId>,
     pub(in crate::command) doubts: Vec<(zone::ZoneId, FreezeDoubt)>,
+    /// What each zone serves whose signing the generation ends. Its row moves with that end, and in
+    /// no batch of the others.
+    pub(in crate::command) unsigned: Vec<Unsigned>,
 }
 
 /// The warning that a generation moved the serial of a zone past the serial that it served.
@@ -226,7 +230,7 @@ impl GenerationGate {
     }
 
     /// The stop of each zone that the gate holds, for the snapshot of the generation.
-    fn held(&self) -> Vec<(zone::ZoneId, Arc<str>)> {
+    pub(in crate::command) fn held(&self) -> Vec<(zone::ZoneId, Arc<str>)> {
         self.waits
             .iter()
             .map(|(id, wait)| (id.clone(), Arc::clone(&wait.reason)))
@@ -268,6 +272,8 @@ struct Judging<'a> {
     held_back: Vec<zone::ZoneId>,
     fresh: Vec<(zone::ZoneId, FreezeDoubt)>,
     doubted: Vec<zone::ZoneId>,
+    /// The zones whose signing the generation of this command ends and that stay at their names.
+    unsigned: (&'a tadoru_core::CommandId, &'a [zone::ZoneId]),
     live: Option<Arc<settings::live::Snapshot>>,
 }
 
@@ -293,7 +299,7 @@ impl crate::command::Locked<'_> {
         payload: &Payload,
         (snapshot, replay): (&mut settings::live::Snapshot, &GenerationReplay),
         (files, unchanged): (&mut FileSet, &dyn Fn(&zone::ZoneId) -> bool),
-        put_back: &[(zone::ZoneId, String)],
+        (put_back, unsigned): PutBackAndUnsigned<'_>,
         listed_anew: &dyn Fn(&zone::ZoneId) -> bool,
         now: i64,
     ) -> Result<GenerationGate, CommandError> {
@@ -335,6 +341,7 @@ impl crate::command::Locked<'_> {
             held_back,
             fresh,
             doubted,
+            unsigned,
             live,
         };
         let mut gate = GenerationGate {
@@ -406,6 +413,7 @@ impl crate::command::Locked<'_> {
             files,
             unchanged,
             put_back,
+            unsigned: _,
             now,
             ref held_back,
             ref fresh,
@@ -425,6 +433,11 @@ impl crate::command::Locked<'_> {
         for zone in built.iter().filter(|zone| witnessed(zone)) {
             let id = zone.id();
             if !asked(id) {
+                continue;
+            }
+            if judging.unsigned.1.contains(id) {
+                let moved = (&mut *texts, &mut *moved_zones);
+                self.judge_unsigned((held, judging), zone, (gate, &mut grown), moved)?;
                 continue;
             }
             // A copy of a secondary that the generation keeps was judged at its load or at the
@@ -735,6 +748,205 @@ impl crate::command::Locked<'_> {
             }
         }
         Ok(())
+    }
+}
+
+/// Each zone that a rollback stops, with the reason, and then the zones whose signing the command ends.
+pub(in crate::command) type PutBackAndUnsigned<'a> = (
+    &'a [(zone::ZoneId, String)],
+    (&'a tadoru_core::CommandId, &'a [zone::ZoneId]),
+);
+
+impl crate::command::Locked<'_> {
+    /// Judge what `zone` serves once its signing ended, against the row of its apex, which has the
+    /// serial of its signed version. The serial moves in its text, or with transactions that go into
+    /// its journal once the change is decided and made.
+    ///
+    /// # Errors
+    ///
+    /// The refusal of a zone with no records, or with no serial to move to.
+    fn judge_unsigned(
+        &self,
+        (held, judging): (&Known, &Judging<'_>),
+        zone: &zone::Zone,
+        (gate, grown): (&mut GenerationGate, &mut Grown),
+        (texts, moved_zones): (&mut Vec<(std::path::PathBuf, String)>, &mut Vec<zone::Zone>),
+    ) -> Result<(), CommandError> {
+        let id = zone.id();
+        let stays = |problem: String| {
+            let problem = format!("zone {id} keeps its signature, because {problem}");
+            refused(self, id, problem)
+        };
+        if let Some(reason) = zone.explicit_stop() {
+            return Err(stays(format!("its records are not known: {reason}")));
+        }
+        let in_doubt = judging.held_back.contains(id) || judging.doubted.contains(id);
+        if in_doubt || matches!(self.head(id), Some(Head::Unsettled { .. })) {
+            let problem = "this server stopped it, and its records or its freeze are not certain. \
+                           Start the server again";
+            return Err(stays(String::from(problem)));
+        }
+        let row = held.rows.get(&apex_of(zone));
+        let defaults = judging.snapshot.server.zone_defaults().serial();
+        let scheme = zone.overrides().serial().unwrap_or(defaults);
+        let judged = Witnessed::judge(
+            row.and_then(witnessed_of).as_ref(),
+            held.lost,
+            (zone.soa().serial, zone.digest()),
+            scheme,
+            system_time(judging.now),
+        );
+        let mut added = None;
+        let moved = match judged {
+            Judgment::Same | Judgment::Ahead => None,
+            Judgment::Stop(WitnessStop::Bound) => {
+                return Err(refused(
+                    self,
+                    id,
+                    bound_problem(zone, row, scheme, judging.now),
+                ));
+            }
+            Judgment::Stop(stop) => return Err(stays(held.stop_text(zone, row, stop))),
+            Judgment::MovePast { to, reason } if judging.replay.serves_files_of(id) => {
+                let class = match class_of(judging.payload) {
+                    Class::PutBack => Class::PutBack,
+                    Class::Edit | Class::JournalBound | Class::Bystander => Class::Edit,
+                };
+                let text = self.moved_text(judging.files, zone, to, class, grown)?;
+                let moved = match text {
+                    Text::Moved(moved) => *moved,
+                    Text::Unmoved(why) => return Err(stays(why)),
+                };
+                gate.moves.push(MoveRecord {
+                    zone: id.as_str().to_owned(),
+                    serial_before: zone.soa().serial,
+                    serial_after: to,
+                    replaced: moved.replaced,
+                });
+                gate.lines.push(MovedLine {
+                    zone: id.clone(),
+                    apex: zone.apex().to_string(),
+                    from: zone.soa().serial,
+                    to,
+                    witness: row.map_or(zone.soa().serial, |row| row.serial),
+                    reason,
+                    whole: moved.whole,
+                });
+                texts.push((records_path(id), moved.text));
+                Some(moved.zone)
+            }
+            Judgment::MovePast { to, .. } => {
+                let (moved, frames) = self.moved_by_frames(judging, zone, to).map_err(stays)?;
+                added = Some(frames);
+                Some(moved)
+            }
+        };
+        let serves = moved.as_ref().unwrap_or(zone);
+        gate.judged.push(id.clone());
+        if held.waits.contains_key(id) {
+            gate.ended.push(id.clone());
+        }
+        gate.unsigned.push(Unsigned {
+            zone: id.clone(),
+            row: state::NewRow {
+                serial: serves.soa().serial,
+                digest: serves.digest().octets(),
+                digest_version: zone::ContentDigest::VERSION,
+                expire: serves.soa().expire,
+            },
+            source: serves.source_digest().octets(),
+            added,
+        });
+        moved_zones.extend(moved);
+        Ok(())
+    }
+
+    /// `zone` at the serial `to`, with the transactions that bring its journal there, and the end of
+    /// the journal after them. Nothing is written.
+    ///
+    /// # Errors
+    ///
+    /// Why its journal does not take them.
+    fn moved_by_frames(
+        &self,
+        judging: &Judging<'_>,
+        zone: &zone::Zone,
+        to: Serial,
+    ) -> Result<(zone::Zone, (state::Frames, state::JournalEnd)), String> {
+        let id = zone.id();
+        let Some(live) = &judging.live else {
+            return Err(String::from("no server runs on this configuration"));
+        };
+        let bound = self.bound(id, live.revision.value());
+        let Bound::Journal(journal) = bound.map_err(|failure| failure.to_string())? else {
+            return Err(String::from("its journal is not there"));
+        };
+        let none = || format!("no transaction brings its journal to serial {to}");
+        let plan = zone::MovePlan::new(zone.soa().serial, to).ok_or_else(none)?;
+        let digest = command_digest(judging.unsigned.0);
+        let steps = zone.serial_steps(&plan);
+        let (transactions, encoded) = journal.encode_steps(digest, &steps, judging.now).map_err(
+            |(Append::Refused(reason) | Append::Io { reason, .. })| {
+                format!("its journal does not take another serial: {reason}")
+            },
+        )?;
+        let mut moved = zone.clone();
+        for transaction in &transactions {
+            moved = moved
+                .replay(transaction)
+                .map_err(|error| error.to_string())?;
+        }
+        let (Some(first), Some((sequence, checksum))) = (transactions.first(), encoded.last())
+        else {
+            return Err(none());
+        };
+        let frames = state::Frames {
+            journal: journal.id(),
+            first_sequence: first.sequence,
+            what: state::FramesOf::Octets(encoded.octets().to_vec()),
+        };
+        let end = state::JournalEnd {
+            journal: journal.id(),
+            sequence,
+            checksum,
+        };
+        Ok((moved, (frames, end)))
+    }
+
+    /// The serve gate of the zones `taken` of `snapshot`, each at a name that another zone left with
+    /// this generation: right after the end of its signing, and before the set of the generation is
+    /// published. Such a zone waits or stops as at a start, because its generation runs already.
+    pub(in crate::command) fn judge_taken(
+        &self,
+        snapshot: &settings::live::Snapshot,
+        replay: &GenerationReplay,
+        (command, taken): (&tadoru_core::CommandId, &[zone::ZoneId]),
+        now: i64,
+    ) -> Result<GenerationGate, CommandError> {
+        let mut gate = GenerationGate::default();
+        let witness = self.witness_lock();
+        let Some(held) = witness.as_ref() else {
+            return Ok(gate);
+        };
+        let files = FileSet::new();
+        let judging = Judging {
+            payload: &Payload::Batch(Vec::new()),
+            snapshot,
+            replay,
+            files: &files,
+            unchanged: &|_| false,
+            put_back: &[],
+            now,
+            held_back: self.zone_book().stopped_ids(),
+            fresh: Vec::new(),
+            doubted: Vec::new(),
+            unsigned: (command, &[]),
+            live: None,
+        };
+        let asked = |id: &zone::ZoneId| taken.contains(id);
+        let moved = (&mut Vec::new(), &mut Vec::new());
+        self.judge_against(held, &judging, &asked, &mut gate, moved)?;
+        Ok(gate)
     }
 }
 

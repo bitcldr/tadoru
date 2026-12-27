@@ -4,6 +4,7 @@ mod admission;
 pub(in crate::command) mod ask;
 mod audit;
 mod below;
+mod debt;
 mod decided;
 mod end;
 mod evidence;
@@ -20,6 +21,7 @@ pub(in crate::command) mod looks;
 // Nothing asks for a change of keys yet: the commands that turn signing on and off do.
 #[allow(dead_code)]
 pub(in crate::command) mod keys;
+pub(in crate::command) mod leave;
 pub(super) mod lost;
 pub(in crate::command) mod next_keys;
 pub(super) mod on;

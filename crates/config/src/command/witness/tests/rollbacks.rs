@@ -349,13 +349,11 @@ fn dry_stop(manager: &ConfigManager, to: u64, now: i64) -> Option<String> {
     let mut next =
         manager.locked_for_tests(|locked| locked.next_set(&rollback, current, now, None).unwrap());
     let revision = manager.control.next_revision().unwrap();
-    let judged = manager.locked_for_tests(|locked| {
-        locked
-            .judge_dry(&rollback, revision, current, &mut next, now)
-            .unwrap()
+    let snapshot = manager.locked_for_tests(|locked| {
+        let judged = locked.judge_dry(&rollback, revision, current, &mut next, now);
+        judged.unwrap().snapshot
     });
-    judged
-        .snapshot
+    snapshot
         .zones
         .iter()
         .find(|zone| zone.id().as_str() == "lab-test")

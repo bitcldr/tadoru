@@ -188,6 +188,7 @@ crates/config/src/command/serving.rs	%zone	1
 crates/config/src/command/signing/audit.rs	%command	4
 crates/config/src/command/signing/audit.rs	.to_string()error	1
 crates/config/src/command/signing/audit.rs	?state	1
+crates/config/src/command/signing/debt.rs	%error	1
 crates/config/src/command/signing/generation.rs	.to_string()error	2
 crates/config/src/command/signing/keys.rs	%command	2
 crates/config/src/command/signing/keys.rs	%error	2

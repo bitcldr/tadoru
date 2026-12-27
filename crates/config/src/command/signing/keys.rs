@@ -602,6 +602,7 @@ impl Locked<'_> {
         let is_held = protected.is_held(apex);
         if !protected.knows_each_name()
             || protected.is_changing(apex)
+            || protected.owed().has_files(&apex_key(apex))
             || !(is_held || protected.is_settled(apex))
         {
             return refused(NotRenewed::NotSettled);

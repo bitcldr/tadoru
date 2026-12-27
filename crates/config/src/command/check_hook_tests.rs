@@ -53,18 +53,15 @@ fn a_check_hook_sees_the_judged_set_and_a_save_never_calls_it() {
     assert!(checked.lock().unwrap().is_empty(), "the save ran the check");
 
     let dry = command("c2", set("5"));
-    let judged = {
-        let held = manager.hold_applying().unwrap();
-        let locked = held.locked();
-        let current = manager.generations.current().unwrap();
-        assert_eq!(current, Some(Revision::new(1)));
-        let mut next = locked.next_set(&dry, current, 200, None).unwrap();
-        let judged = locked
-            .judge_dry(&dry, Revision::new(2), current, &mut next, 200)
-            .unwrap();
-        manager.check_judged(&judged).unwrap();
-        judged
-    };
+    let held = manager.hold_applying().unwrap();
+    let locked = held.locked();
+    let current = manager.generations.current().unwrap();
+    assert_eq!(current, Some(Revision::new(1)));
+    let mut next = locked.next_set(&dry, current, 200, None).unwrap();
+    let judged = locked
+        .judge_dry(&dry, Revision::new(2), current, &mut next, 200)
+        .unwrap();
+    manager.check_judged(&judged).unwrap();
     assert_eq!(*checked.lock().unwrap(), vec![(2, 5)]);
     assert_eq!(judged.snapshot.revision, 2);
     assert_eq!(judged.snapshot.server.max_retries(), 5);
@@ -87,6 +84,8 @@ fn a_check_hook_sees_the_judged_set_and_a_save_never_calls_it() {
     let error = manager
         .check_judged(&judged)
         .expect_err("the check refused");
+    drop(judged);
+    drop(held);
     match error {
         CommandError::Invalid(error) => {
             let text = error.to_string();

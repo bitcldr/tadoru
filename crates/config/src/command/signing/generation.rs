@@ -15,9 +15,8 @@ use settings::Snapshot;
 use settings::error::ConfigError;
 use signer::KeyFile;
 use state::{
-    BaseRow, DecisionKind, DecisionResult, Frames, FramesOf, KeysRow, NewDecision, NewRow,
-    SignedFact, SigningDecision, SigningTarget, StoreError, StoredTarget, TargetRow, TargetState,
-    WitnessRow,
+    BaseRow, DecisionKind, Frames, FramesOf, KeysRow, NewDecision, NewRow, SignedFact,
+    SigningDecision, SigningTarget, StoreError, StoredTarget, TargetRow, TargetState, WitnessRow,
 };
 use tadoru_core::{CommandId, CommandState, Revision, UnixSeconds};
 use zone::sign::{KeyShape, SignedForm};
@@ -32,6 +31,8 @@ use super::admission::{NoPass, Room};
 use super::guard::{Candidate, Cause, Changed, Kind, Policied, kind_of, meta_of};
 use super::key_read::KeyRead;
 use super::keys::Brought;
+use super::leave::{Leaving, Unsigned};
+use super::owed::was_made;
 use super::pairs::Quiet;
 use super::renew::{End, Filed, NotRenewed, Read, not_made, refused, shared, waits};
 use super::run::{MadeRun, RunInput, Same, SizeKey, Sizes, SourceKey};
@@ -39,7 +40,7 @@ use super::transition::{self, Pair, Side, Transition};
 use super::turn::{Turn, source_key};
 use super::unsettled::Open;
 use super::version::{NamedFile, NewVersion, NotMade, Sources};
-use super::walk::{OwnProof, Waits, is_settled};
+use super::walk::{OwnProof, Waits, is_settled, zone_of};
 use crate::command::applying::owner::State;
 use crate::command::copies::STOP_EXPIRED;
 use crate::command::journal::updates::GenerationReplay;
@@ -51,9 +52,10 @@ use crate::command::{
 use crate::generation::{ConfigGeneration, FileSet, Marks};
 
 /// The zones with a policy that a generation signs again, or whose policy it changes. Then each
-/// signed or protected name that it changes in another way.
+/// signed or protected name that it changes in another way. Then each name that leaves the signed
+/// state.
 #[derive(Debug, Default)]
-pub(in crate::command) struct Changing(Vec<ChangingZone>, Vec<Quiet>);
+pub(in crate::command) struct Changing<'a>(Vec<ChangingZone>, Vec<Quiet>, Vec<Leaving<'a>>);
 
 /// One of the first ones.
 #[derive(Debug)]
@@ -66,9 +68,18 @@ struct ChangingZone {
     digest: ContentDigest,
 }
 
-impl Changing {
+impl Changing<'_> {
     pub(in crate::command) fn has(&self, id: &ZoneId) -> bool {
         self.0.iter().any(|one| one.id == *id)
+    }
+
+    /// Each zone whose signing ends and that serves on with no signature.
+    pub(in crate::command) fn unsigned_zones(&self) -> Vec<ZoneId> {
+        self.2
+            .iter()
+            .filter_map(Leaving::goes_on)
+            .cloned()
+            .collect()
     }
 
     /// Whether the zone `id` gets a new signed version.
@@ -430,14 +441,19 @@ impl Locked<'_> {
     ///
     /// The first change of a signed zone that this build does not make, and each refusal of a set.
     /// [`CommandError::Busy`] where the turn asks for a look at a large source.
-    pub(in crate::command) fn transitions(
-        &self,
+    pub(in crate::command) fn transitions<'s>(
+        &'s self,
         snapshot: &mut Snapshot,
-        Policied { changed, quiet, .. }: Policied,
+        Policied {
+            changed,
+            quiet,
+            leaves,
+            ..
+        }: Policied<'s>,
         (files, replay): (&FileSet, &GenerationReplay),
         turn: &Turn<'_>,
-    ) -> Result<Changing, CommandError> {
-        let mut changing = Changing(Vec::new(), quiet);
+    ) -> Result<Changing<'s>, CommandError> {
+        let mut changing = Changing(Vec::new(), quiet, leaves);
         if changed.is_empty() {
             return Ok(changing);
         }
@@ -583,10 +599,16 @@ impl Locked<'_> {
     /// Whether a save of `changing` needs a decision. A start drops a staged change of a signed name
     /// that has none. So a save that also moves rows of zones with no signature needs one: rows that
     /// moved before the pointer would stop the zones that go back.
-    pub(in crate::command) fn decides(&self, changing: &Changing, gate: &GenerationGate) -> bool {
+    pub(in crate::command) fn decides(
+        &self,
+        changing: &Changing<'_>,
+        gate: &GenerationGate,
+    ) -> bool {
         // With no store of the witness here, nothing writes the rows of the gate.
         let writes_rows = || !gate.writes.is_empty() && self.witness_lock().is_some();
-        !changing.0.is_empty() || (!changing.1.is_empty() && writes_rows())
+        !changing.0.is_empty()
+            || !changing.2.is_empty()
+            || (!changing.1.is_empty() && writes_rows())
     }
 
     /// Refuse a decision of a sync, and a thaw that changes a signed zone beside its own.
@@ -598,7 +620,7 @@ impl Locked<'_> {
     pub(in crate::command) fn refuse_kind(
         &self,
         payload: &Payload,
-        (changing, zones, gate): (&Changing, &Zones, &GenerationGate),
+        (changing, zones, gate): (&Changing<'_>, &Zones, &GenerationGate),
     ) -> Result<(), CommandError> {
         let words = match payload {
             _ if !self.decides(changing, gate) => return Ok(()),
@@ -616,7 +638,12 @@ impl Locked<'_> {
     }
 
     /// The refusal of a sync that needs a decision.
-    fn no_sync(&self, changing: &Changing, zones: &Zones, gate: &GenerationGate) -> CommandError {
+    fn no_sync(
+        &self,
+        changing: &Changing<'_>,
+        zones: &Zones,
+        gate: &GenerationGate,
+    ) -> CommandError {
         let refused = |id: &ZoneId, words: String| {
             let file = self.roots.config.path.join(meta_of(id));
             CommandError::Invalid(ConfigError::invalid(&file, "signing", words))
@@ -630,6 +657,17 @@ impl Locked<'_> {
                 format!(
                     "belongs to zone {id}{name}, which a sync of a catalog zone changes, and no sync \
                      changes a signed zone"
+                ),
+            );
+        }
+        if let Some(leaving) = changing.2.first() {
+            return refused(
+                leaving.id(),
+                format!(
+                    "belongs to zone {} at {}, whose signing a sync of a catalog zone would end, and no \
+                     sync does that",
+                    leaving.id(),
+                    leaving.apex()
                 ),
             );
         }
@@ -678,13 +716,16 @@ impl Locked<'_> {
     /// turn asks for a size.
     pub(in crate::command) fn would_sign(
         &self,
-        changing: &Changing,
+        changing: &Changing<'_>,
         snapshot: &Snapshot,
         current: Option<Revision>,
         turn: &Turn<'_>,
     ) -> Result<Vec<ZoneId>, CommandError> {
         self.needs_a_server(changing)?;
         self.first_ones(changing, snapshot, |_, _| Ok(()))?;
+        for leaving in &changing.2 {
+            self.key_end(leaving.id(), leaving.apex())?;
+        }
         match self.sized(changing, snapshot, current, turn) {
             Ok(_) => Ok(changing.signed().map(|one| one.id.clone()).collect()),
             Err(Short::Ends(error) | Short::Refused(error)) => Err(error),
@@ -716,8 +757,9 @@ impl Locked<'_> {
     /// one with the server stopped. It can write no decision.
     fn needs_a_server(&self, changing: &Changing) -> Result<(), CommandError> {
         let can_decide = self.live.is_some() && self.witness_lock().is_some();
-        match changing.0.first() {
-            Some(ChangingZone { id, .. }) if !can_decide => {
+        let zones = changing.0.iter().map(|one| &one.id);
+        match zones.chain(changing.2.iter().map(Leaving::id)).next() {
+            Some(id) if !can_decide => {
                 let why =
                     String::from("no server runs on this configuration. Start the server first");
                 Err(self.unsigned(id, End::Waits(why)))
@@ -731,7 +773,7 @@ impl Locked<'_> {
     /// sign.
     fn sized(
         &self,
-        changing: &Changing,
+        changing: &Changing<'_>,
         snapshot: &Snapshot,
         current: Option<Revision>,
         turn: &Turn<'_>,
@@ -863,7 +905,7 @@ impl Locked<'_> {
     pub(in crate::command) fn look_for_versions(
         &self,
         command: &CommandId,
-        changing: &Changing,
+        changing: &Changing<'_>,
         snapshot: &Snapshot,
         current: Option<Revision>,
         turn: &Turn<'_>,
@@ -886,7 +928,7 @@ impl Locked<'_> {
     fn found(
         &self,
         command: &CommandId,
-        changing: &Changing,
+        changing: &Changing<'_>,
         snapshot: &Snapshot,
         current: Option<Revision>,
         turn: &Turn<'_>,
@@ -933,12 +975,24 @@ impl Locked<'_> {
     pub(in crate::command) fn plan_versions(
         &self,
         command: &CommandId,
-        changing: &Changing,
+        changing: &mut Changing<'_>,
         (snapshot, gate): (&mut Snapshot, &GenerationGate),
         current: Option<Revision>,
         turn: &Turn<'_>,
     ) -> Result<Plan, CommandError> {
         self.needs_a_server(changing)?;
+        self.has_no_debt(changing, (&*snapshot, gate))?;
+        // The key files first, because a version takes long to make.
+        let mut leaves = Vec::new();
+        for leaving in std::mem::take(&mut changing.2) {
+            let unsigned = leaving.goes_on().and_then(|id| {
+                let own = |one: &&Unsigned| one.zone == *id;
+                gate.unsigned.iter().find(own)
+            });
+            let base = self.row_of(leaving.apex());
+            leaves.push(self.leaving_target(leaving, (command, current), base, unsigned)?);
+        }
+        let changing = &*changing;
         let (found, time) = match self.found(command, changing, snapshot, current, turn) {
             Ok(found) => found,
             Err(Short::Ends(error) | Short::Refused(error)) => return Err(error),
@@ -963,12 +1017,78 @@ impl Locked<'_> {
             let set = self.checked(snapshot, &snapshot.zones, versions);
             snapshot.zones = Arc::new(set.map_err(|problem| self.no_set(problem))?);
         }
-        let targets = self.targets(changing, &made, (snapshot, gate))?;
+        let mut targets = self.targets(changing, &made, (snapshot, gate))?;
+        targets.extend(leaves);
         Ok(Plan {
             made,
             targets,
             time,
         })
+    }
+
+    /// The value of the row at `apex`.
+    fn row_of(&self, apex: &dns_proto::Name<'_>) -> Option<BaseRow> {
+        let held = self.witness_lock();
+        held.as_ref()?.row_at(&apex_key(apex)).map(base_of)
+    }
+
+    /// Refuse a change with a target at a name whose signing ended and whose old files are still there,
+    /// and one that ends the signing of a zone with a version that is not at its end. It first tries to
+    /// take these files away. A change of such a zone that needs no target goes on.
+    fn has_no_debt(
+        &self,
+        changing: &Changing<'_>,
+        (snapshot, gate): (&Snapshot, &GenerationGate),
+    ) -> Result<(), CommandError> {
+        for leaving in &changing.2 {
+            let open = self.unsettled().of(leaving.id());
+            if open.is_some_and(|open| !matches!(open, Open::Rename(_))) {
+                let why = "the last version of the zone is not at its end. Try again";
+                return Err(self.unsigned(leaving.id(), End::Waits(String::from(why))));
+            }
+        }
+        let owes = |apex: &[u8]| {
+            let facts = self.protected_names();
+            facts.is_some_and(|facts| facts.owed().has_files(apex))
+        };
+        let named = (changing.0.iter())
+            .filter_map(|one| {
+                Some((
+                    apex_key(&crate::apex_in(snapshot, &one.id)?),
+                    one.id.as_str(),
+                ))
+            })
+            .chain(
+                changing
+                    .1
+                    .iter()
+                    .map(|one| (apex_key(&one.apex), one.id.as_str())),
+            )
+            .chain(
+                changing
+                    .2
+                    .iter()
+                    .map(|one| (apex_key(one.apex()), one.id().as_str())),
+            );
+        let named = named.map(|(apex, id)| (apex, id.to_owned()));
+        let rows = gate.writes.iter();
+        let rows = rows.map(|row| (row.apex.clone(), row.zone_id.clone().unwrap_or_default()));
+        for (apex, id) in named.chain(rows) {
+            if owes(&apex) {
+                self.pay_debts(UnixSeconds::new(self.wall_now()));
+            }
+            if owes(&apex) {
+                return Err(CommandError::Storage(StoreError::Failed {
+                    operation: "changing a zone whose signing ended",
+                    problem: format!(
+                        "zone {id}: the old signed files and the key file of its name are not away \
+                         yet, and the log says why. The server tries it again each minute. Then send \
+                         the change again"
+                    ),
+                }));
+            }
+        }
+        Ok(())
     }
 
     /// What the row of the command says of the keys that the change brings, with the zone that gets
@@ -1062,7 +1182,7 @@ impl Locked<'_> {
     /// the same generation.
     fn targets(
         &self,
-        changing: &Changing,
+        changing: &Changing<'_>,
         made: &[Made],
         (snapshot, gate): (&Snapshot, &GenerationGate),
     ) -> Result<Vec<SigningTarget>, CommandError> {
@@ -1439,12 +1559,7 @@ impl Locked<'_> {
             return Err(Waits(String::from("the decision names no revision")));
         };
         let revision = Revision::new(revision);
-        let result = decision.head.end.as_ref().map(|end| end.result);
-        let runs = match result {
-            None | Some(DecisionResult::Applied) => true,
-            Some(DecisionResult::Failed) => false,
-            Some(DecisionResult::Void) => current == Some(revision),
-        };
+        let runs = was_made(&decision, current);
         Ok((decision, runs.then_some(revision)))
     }
 
@@ -1520,13 +1635,75 @@ impl Locked<'_> {
                 )),
             );
         }
-        self.keep_expired(snapshot);
+        self.serve_unsigned(&mut flipped, decision, now);
+        self.keep_expired(&mut flipped.snapshot);
         self.serve_generation(flipped, None, now.value());
         let before = filled.iter().filter_map(|one| one.before.clone());
         before.for_each(|before| self.retire(before));
         if let Some(live) = &self.live {
             self.unsettled().serves_from(&moved);
             self.end_what_serves(live);
+        }
+    }
+
+    /// Bring each name whose signing `decision` ended into the set of `flipped`: the end of the journal
+    /// that its zone serves, an empty list of differences, and the serve gate of another zone that has
+    /// the name now.
+    fn serve_unsigned(&self, flipped: &mut Flipped, decision: &SigningDecision, now: UnixSeconds) {
+        let ended = |stored: &&StoredTarget| {
+            stored.state == TargetState::Done && stored.target.fact == SignedFact::End
+        };
+        let mut taken = Vec::new();
+        for StoredTarget { target, .. } in decision.targets.iter().filter(ended) {
+            let Ok((id, apex)) = zone_of(target) else {
+                continue;
+            };
+            // The renewal of a version that nobody serves any more has nothing left to do.
+            self.owe(&id, None);
+            if target.source.is_some() {
+                if target.frames.is_some()
+                    && let Some(head) = self.head(&id)
+                {
+                    flipped.replay.ends_at(&id, head);
+                }
+                flipped.fresh.push(id);
+                continue;
+            }
+            let zones = flipped.snapshot.zones.iter();
+            let mut there = zones.filter(|zone| zone.origin() == Origin::Operator);
+            if let Some(zone) = there.find(|zone| *zone.apex() == apex) {
+                flipped.fresh.push(zone.id().clone());
+                taken.push(zone.id().clone());
+            }
+        }
+        if taken.is_empty() {
+            return;
+        }
+        let command = &decision.head.command;
+        let gate = self
+            .judge_taken(
+                &flipped.snapshot,
+                &flipped.replay,
+                (command, &taken),
+                now.value(),
+            )
+            .and_then(|gate| self.write_generation_rows(&gate).map(|()| gate));
+        match gate {
+            Ok(gate) => {
+                let zones = flipped.snapshot.zones.with_stopped(&gate.held());
+                flipped.snapshot.zones = Arc::new(zones);
+                self.hold_generation_gate(gate);
+            }
+            Err(error) => {
+                let reason = format!(
+                    "the serial witness did not take the serial of this zone, which has the name of a \
+                     zone whose signing ended. Restart the server: {}",
+                    error.logged()
+                );
+                for id in &taken {
+                    self.zone_book().stop_first(id, &Arc::from(reason.as_str()));
+                }
+            }
         }
     }
 
