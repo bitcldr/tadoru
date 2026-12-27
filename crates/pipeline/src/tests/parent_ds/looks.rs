@@ -173,3 +173,37 @@ async fn a_route_over_the_parent_comes_before_the_names_of_local_use() {
         assert_eq!(rule(forwards, apex), expected, "{forwards:?} {apex}");
     }
 }
+
+/// A private name whose parent does not exist, such as `corp.lan`, is not a name of local use. The
+/// look asks the root, whose signed denial of the name says that no DS is there, so the end of the
+/// signing of such a zone can have its wait.
+/// Breaks: a name that the root denies gives no answer about its DS.
+#[tokio::test]
+async fn the_root_that_denies_a_name_says_that_it_has_no_ds() {
+    let mut world = World::new();
+    let mut denial = world.root.sign(vec![soa(".")]);
+    for (owner, next) in [(".", "example"), ("example", "zz")] {
+        denial.extend(world.root.sign(vec![nsec(owner, next, 300, CUT)]));
+    }
+    for (owner, rtype) in [
+        ("lan.", RecordType::NS),
+        ("lan.", RecordType::A),
+        ("corp.lan.", RecordType::DS),
+    ] {
+        world.put(
+            owner,
+            rtype,
+            Says::denial(denial.clone()).with(Rcode::NXDOMAIN),
+        );
+    }
+    let (server, _) = world.serve().await;
+    let (forwarder, _) = world.serve().await;
+    let service = DnsService::new().built_with(forwarding(&world, forwarder, server));
+    let (looked, replies) = look(&service, "corp.lan.").await;
+    assert_eq!(looked.unwrap().servers.zone, Name::root());
+    let denied = |reply: &ParentReply| matches!(reply.ds, DsAnswer::Absent);
+    assert!(
+        !replies.is_empty() && replies.iter().all(denied),
+        "{replies:?}"
+    );
+}
