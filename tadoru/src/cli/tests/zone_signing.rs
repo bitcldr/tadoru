@@ -159,6 +159,55 @@ fn a_zone_that_is_not_there_is_refused() {
     assert!(taken.contains(WAY_OUT), "{taken}");
 }
 
+/// The text says what is missing for each reason, and says to add the record only where the server
+/// says so. A reason of a later server prints as it is.
+/// Breaks: each record waits. A record beside one that waits can go. The two times change places.
+#[test]
+fn the_text_says_what_a_record_waits_for() {
+    let text = |records: Value| {
+        let answer = serde_json::json!({"zone": "a-test", "name": "a.test.", "state": "signed",
+            "keys": [], "ds": records, "warnings": []});
+        let lines = lines(&answer).unwrap();
+        let at = lines.iter().position(|line| line.starts_with("DS record"));
+        lines[at.unwrap()..].join("\n")
+    };
+    let ready = serde_json::json!({"tag": 1, "record": "1 13 2 AB", "state": "add_now"});
+    let waits = |wait: Value| serde_json::json!({"tag": 2, "record": "2 13 2 CD", "state": "wait", "wait": wait});
+    let first = "DS record for the parent zone, state add now:\n  a.test. IN DS 1 13 2 AB";
+    let second = "DS record for the parent zone, state wait:\n  a.test. IN DS 2 13 2 CD";
+    assert_eq!(
+        text(serde_json::json!([ready])),
+        format!("{first}\n{ADD_NOW}")
+    );
+    let other = waits(serde_json::json!({"reason": "later_reason"}));
+    let missing = "  missing: later_reason";
+    assert_eq!(
+        text(serde_json::json!([ready, other])),
+        format!("{first}\n{second}\n{missing}\n{WAIT}")
+    );
+    let caches = serde_json::json!({"reason": "caches", "proved_seconds": 180_000,
+                                    "needed_seconds": 604_800});
+    let said = text(serde_json::json!([waits(caches)]));
+    let times = "2 days and 2 hours of 7 days and 0 hours are over";
+    assert!(said.contains(times), "{said}");
+    for code in [
+        "facts_unknown",
+        "not_served",
+        "other_key_file",
+        "key_change",
+        "parent_routed",
+        "servers",
+        "server_list",
+        "other_key",
+    ] {
+        let said = text(serde_json::json!([waits(
+            serde_json::json!({"reason": code})
+        )]));
+        let has_code = said.contains(&format!("({code})"));
+        assert!(has_code && said.ends_with(WAIT), "{said}");
+    }
+}
+
 /// A running server is asked over the socket. A code that this build does not know prints as it is, but
 /// for the state of a DS record, which is `wait` in the text and stays in the JSON. A refusal gives the
 /// words of the server. Breaks: an unknown code ends the command; the text gives the state as it is.

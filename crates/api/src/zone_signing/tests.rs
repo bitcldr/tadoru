@@ -279,6 +279,43 @@ fn each_code_has_its_word() {
     );
 }
 
+/// Each state of a DS record has its words, and only a wait for the caches has its two times.
+/// Breaks: two reasons share a word. A record that can go has a reason. The two times change places.
+#[test]
+fn each_state_of_a_ds_record_has_its_words() {
+    use dns_proto::{Algorithm, DigestType, Ds};
+    let id = zone::ZoneId::new("a-test").unwrap();
+    let json = |state| {
+        let ds = Ds::new(7, Algorithm::new(13), DigestType::SHA256, vec![1; 32]);
+        let mut shown = bare("a.test", ShownState::Signed);
+        shown.ds = vec![(ds, state)];
+        let answer = serde_json::to_value(ZoneSigning::of(&id, &shown)).unwrap();
+        let ds = &answer["ds"][0];
+        (ds["state"].clone(), ds.get("wait").cloned())
+    };
+    assert_eq!(json(DsState::AddNow), ("add_now".into(), None));
+    for (wait, word) in [
+        (DsWait::FactsUnknown, "facts_unknown"),
+        (DsWait::NotServed, "not_served"),
+        (DsWait::OtherKeyFile, "other_key_file"),
+        (DsWait::KeyChange, "key_change"),
+        (DsWait::ParentRouted, "parent_routed"),
+        (DsWait::Servers, "servers"),
+        (DsWait::ServerList, "server_list"),
+        (DsWait::OtherKey, "other_key"),
+    ] {
+        let expected = serde_json::json!({"reason": word});
+        assert_eq!(json(DsState::Wait(wait)), ("wait".into(), Some(expected)));
+    }
+    let caches = DsWait::Caches {
+        proved: 60,
+        needed: 604_800,
+    };
+    let expected =
+        serde_json::json!({"reason": "caches", "proved_seconds": 60, "needed_seconds": 604_800});
+    assert_eq!(json(DsState::Wait(caches)), ("wait".into(), Some(expected)));
+}
+
 /// What the signing route shows of a zone at `apex` that serves the signed version `serial`.
 pub(crate) fn signed_at(apex: &str, serial: u32) -> SigningShown {
     let mut shown = bare(apex, ShownState::Signed);

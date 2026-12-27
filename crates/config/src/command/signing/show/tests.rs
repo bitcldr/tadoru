@@ -72,7 +72,13 @@ fn a_zone_that_is_not_signed_shows_its_key() {
     let read = KeyFile::read_from(&name(APEX), &mut file.as_slice()).unwrap();
     let own = read.keys()[0].key();
     assert_eq!(ready.keys[0].dnskey, *own.dnskey());
-    assert_eq!(ready.ds, [(own.ds(&name(APEX)).unwrap(), DsState::Wait)]);
+    assert_eq!(
+        ready.ds,
+        [(
+            own.ds(&name(APEX)).unwrap(),
+            DsState::Wait(DsWait::NotServed)
+        )]
+    );
 
     files.put(&zone(), b"version = 1\nnot a key file\n");
     let damaged = shown(&manager);

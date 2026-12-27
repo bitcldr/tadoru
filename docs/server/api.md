@@ -3460,7 +3460,12 @@ curl -s --unix-socket $S -H "$A" \
     {
       "record": "60485 13 2 D4B7D520E7BB5F0F67674A0CCEB1E3E0614B93C4F9E99B8383F6A1E4469DA50A",
       "state": "wait",
-      "tag": 60485
+      "tag": 60485,
+      "wait": {
+        "needed_seconds": 604800,
+        "proved_seconds": 172800,
+        "reason": "caches"
+      }
     }
   ],
   "keys": [
@@ -7591,6 +7596,7 @@ One DS record for the parent zone.
 | `record` | string | yes | The data of the DS record in its text form. |
 | `state` | [`DsStateCode`](#schema-dsstatecode) | yes |  |
 | `tag` | integer | yes | The tag of the key that it names. |
+| `wait` | [`DsWaitRow`](#schema-dswaitrow) | no | What is missing before the record can go to the parent zone. Present with `wait` alone. |
 
 <a id="schema-dsstatecode"></a>
 
@@ -7599,7 +7605,28 @@ One DS record for the parent zone.
 Whether a DS record can go to the parent zone. A later server can add a value. A client that does
 not know a value treats it as `wait`.
 
-One of `wait`.
+One of `wait`, `add_now`.
+
+<a id="schema-dswaitcode"></a>
+
+### DsWaitCode
+
+Why a DS record must wait. A later server can add a value, so a client accepts one that it does
+not know.
+
+One of `facts_unknown`, `not_served`, `other_key_file`, `key_change`, `parent_routed`, `servers`, `server_list`, `other_key`, `caches`.
+
+<a id="schema-dswaitrow"></a>
+
+### DsWaitRow
+
+What is missing before a DS record can go to the parent zone.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `needed_seconds` | integer | no | How long the whole wait is, in seconds. Present with `caches` alone. |
+| `proved_seconds` | integer | no | How much of the wait is over, in seconds, as the last look at the servers of the zone wrote it. Present with `caches` alone. It stands still while a server does not answer. |
+| `reason` | [`DsWaitCode`](#schema-dswaitcode) | yes |  |
 
 <a id="schema-effectiveplace"></a>
 

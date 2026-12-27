@@ -15,8 +15,8 @@ pub enum ZoneSigningCommand {
     /// Print the signing of a zone: its state, its public keys and the DS records for the parent
     /// zone.
     ///
-    /// It prints no private key and changes nothing. Do not add a DS record while its state is
-    /// `wait`. While the server runs, it asks the server over the socket. With the server stopped,
+    /// It prints no private key and changes nothing. Do not add a DS record to the parent zone while
+    /// its state is `wait`. Add it when the state is `add now`. While the server runs, it asks the server over the socket. With the server stopped,
     /// the command takes the lock of the state root and reads the files.
     Show {
         /// The zone, by the name of its directory under `zones/`.
@@ -143,14 +143,20 @@ fn lines(answer: &Value) -> Option<Vec<String>> {
         lines.push(format!("  {apex} IN DNSKEY {}", text(key, "dnskey")?));
     }
     let records = answer.get("ds")?.as_array()?;
+    let mut can_go = true;
     for ds in records {
-        // This build knows no other state, and a later one gives no leave to add the record.
-        text(ds, "state")?;
-        lines.push(String::from("DS record for the parent zone, state wait:"));
+        // A state of a later server gives no leave to add the record.
+        let is_ready = text(ds, "state")? == "add_now";
+        can_go &= is_ready;
+        let state = if is_ready { "add now" } else { "wait" };
+        lines.push(format!("DS record for the parent zone, state {state}:"));
         lines.push(format!("  {apex} IN DS {}", text(ds, "record")?));
+        if let Some(wait) = ds.get("wait").filter(|_| !is_ready) {
+            lines.push(format!("  missing: {}", wait_words(wait)?));
+        }
     }
     if !records.is_empty() {
-        lines.push(String::from(WAIT));
+        lines.push(String::from(if can_go { ADD_NOW } else { WAIT }));
     }
     for warning in answer.get("warnings")?.as_array()? {
         let code = text(warning, "code")?;
@@ -167,6 +173,66 @@ const WAIT: &str = "Do not add a DS record to the parent zone yet. Each server o
                     the signed zone first, and old answers must leave each cache. If you add the \
                     record too early, resolvers that check signatures refuse the zone. If the parent \
                     zone has this DS record already, leave it there.";
+
+/// What stands below a DS record that can go to the parent zone.
+const ADD_NOW: &str = "Add the DS record to the parent zone now, for example at your registrar. If the \
+                       parent zone has it already, leave it there. The server does not know the TTLs \
+                       that the zone had before it was signed. If you lowered a TTL of more than 4 days \
+                       right before that, wait first until that TTL is over. A private name, such as \
+                       one below internal or home.arpa, has no public parent zone, so nobody has to \
+                       do anything at a parent. Give the record to the resolvers that check the zone, \
+                       as a trust anchor.";
+
+/// What is missing before a DS record can go to the parent zone, with what to do where a person can
+/// do something.
+fn wait_words(wait: &Value) -> Option<String> {
+    let reason = wait.get("reason")?.as_str()?;
+    let time = |key: &str| wait.get(key).and_then(Value::as_u64).map(span);
+    Some(String::from(match reason {
+        "facts_unknown" => {
+            "the server cannot read how far the record is (facts_unknown). Read the log of the server"
+        }
+        "not_served" => {
+            "the zone gives no signed answer now (not_served). First let the server sign and serve it"
+        }
+        "other_key_file" => {
+            "the key file is not the one that signed last (other_key_file). Put that key file back"
+        }
+        "key_change" => "a change of a key of the zone runs (key_change). Wait for its end",
+        "parent_routed" => {
+            "a forward or a stub zone covers the parent zone, so the server does not ask the parent \
+             zone and cannot say when the record can go (parent_routed). This is not a fault. For a \
+             private name, nobody has to do anything at a parent"
+        }
+        "servers" => {
+            "no look showed yet that each server of the zone has the signed zone (servers). Make sure \
+             that each name server of the zone answers this host and has the newest version. A name \
+             that no parent zone delegates stays in this state"
+        }
+        "server_list" => {
+            "the server does not know the address of each name server that the parent zone names \
+             (server_list). Make sure that each name there has an address. This can last 7 days more"
+        }
+        "other_key" => {
+            "what was proved is about another key (other_key). The wait for this key did not begin yet"
+        }
+        "caches" => {
+            return Some(format!(
+                "old answers must leave each cache (caches). {} of {} are over. The time stands still \
+                 while a server of the zone does not answer",
+                time("proved_seconds")?,
+                time("needed_seconds")?
+            ));
+        }
+        other => other,
+    }))
+}
+
+/// `seconds` as whole days and hours, rounded down.
+fn span(seconds: u64) -> String {
+    let hours = seconds / 3_600;
+    format!("{} days and {} hours", hours / 24, hours % 24)
+}
 
 fn state_words(code: &str) -> &str {
     match code {

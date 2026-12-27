@@ -17,6 +17,10 @@ use crate::command::handles::SigningHandle;
 use crate::command::stopped::export::opened_to_read;
 use crate::command::{ConfigManager, KeyFileFault, KeyFiles, RetiredFiles};
 
+mod first_ds;
+
+pub use first_ds::{DsState, DsWait};
+
 /// The signing of one zone. It has the public part of each key and nothing else of a key file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SigningShown {
@@ -26,7 +30,8 @@ pub struct SigningShown {
     /// where `key_fault` says why the file gives none.
     pub keys: Vec<PublicKey>,
     pub key_fault: Option<KeyFileFault>,
-    /// The DS record of each key that the parent can name.
+    /// The DS record of each key that the parent can name. More than one is there only while such a
+    /// key changes, and then each one waits.
     pub ds: Vec<(Ds<'static>, DsState)>,
     /// The hold of the name. With [`SignWarning::FactsUnknown`], `None` does not say that none is there.
     pub hold: Option<SigningHold>,
@@ -211,14 +216,6 @@ impl SigningStop {
     }
 }
 
-/// How far a DS record of the parent is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DsState {
-    /// Nothing proved yet that each server and each cache has the signed zone, so the record must
-    /// not go to the parent.
-    Wait,
-}
-
 /// What does not stop the signing and needs a look.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SignWarning {
@@ -331,11 +328,6 @@ impl SigningHandle<'_> {
             .is_some_and(|names| names.is_held(&facts.apex));
         let hold = protected.and_then(|names| names.hold(&facts.apex));
         let keys = file.as_ref().map(KeyFile::keys).unwrap_or_default();
-        let ds = keys
-            .iter()
-            .filter(|key| key.can_have_a_ds())
-            .map(|key| Ok((key.key().ds(&facts.apex)?, DsState::Wait)))
-            .collect::<Result<_, DsError>>()?;
         // Nothing of a file that does not read says that it is another one, and the fault has a field
         // of its own.
         let signed = protected_key.filter(|_| key_fault.is_none() && facts.policy.is_some());
@@ -346,6 +338,22 @@ impl SigningHandle<'_> {
         let differs = is_own == Some(true)
             && differs.is_some_and(|(file, policy)| !Reads::of(file).agrees(policy));
         let state = state_of(&facts, is_held, !keys.is_empty());
+        let ds_state = match (&file, &state) {
+            _ if !is_known => DsState::Wait(DsWait::FactsUnknown),
+            (Some(file), ShownState::Signed) => match self.manager.signing_rows() {
+                Some(rows) => {
+                    let is_routed = self.manager.routes_the_parent_of(&facts.apex);
+                    first_ds::stored(file, &facts.apex, &rows, is_routed)
+                }
+                None => DsState::Wait(DsWait::FactsUnknown),
+            },
+            _ => DsState::Wait(DsWait::NotServed),
+        };
+        let ds = keys
+            .iter()
+            .filter(|key| key.can_have_a_ds())
+            .map(|key| Ok((key.key().ds(&facts.apex)?, ds_state)))
+            .collect::<Result<_, DsError>>()?;
         let served = facts.served.as_ref();
         Ok(SigningShown {
             serials: served

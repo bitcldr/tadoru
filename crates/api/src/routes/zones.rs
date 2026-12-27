@@ -109,6 +109,8 @@ pub(super) fn mount(router: Router<ApiState>) -> Router<ApiState> {
         crate::zone_signing::ZoneKeyRow,
         crate::zone_signing::DsRow,
         crate::zone_signing::DsStateCode,
+        crate::zone_signing::DsWaitRow,
+        crate::zone_signing::DsWaitCode,
         crate::zone_signing::SigningWarningRow,
         crate::zone_signing::SigningWarningCode,
         crate::zone_signing::RenewalRow,

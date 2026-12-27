@@ -1279,9 +1279,38 @@ tadoru zone signing show home-arpa
 ```
 
 While a DS record has the state `wait`, do not add it to the parent zone. Each server of the zone
-must have the signed zone first, and old answers must leave each cache. If you add the record too
-early, resolvers that check signatures refuse the zone. This version gives each DS record that
-state.
+must have the signed zone first, and old answers must leave each cache. That second wait is always 7
+days. If you add the record too early, resolvers that check signatures refuse the zone.
+
+The line `missing` says what the record waits for:
+
+| Code             | What is missing | What to do |
+| ---------------- | --------------- | ---------- |
+| `servers`        | No look showed yet that each server of the zone has the signed zone | Make sure that each name server of the zone answers this host and has the newest version |
+| `caches`         | Old answers must leave each cache. The line gives the time that is over and the whole wait | Wait. The time stands still while a server of the zone does not answer |
+| `server_list`    | The server does not know the address of each name server that the parent zone names | Make sure that each name there has an address. This can last 7 days more |
+| `parent_routed`  | A `[[forward]]` or a stub zone covers the parent zone, so the server does not ask the parent zone. It cannot say when the record can go | This is not a fault. For a private name, nobody has to do anything at a parent |
+| `not_served`     | The zone gives no signed answer now, for example because the server is stopped | Read the state of the zone, and correct that first |
+| `other_key_file` | The key file is not the one that signed the zone last | Put that key file back |
+| `key_change`     | A change of a key of the zone runs | Wait for its end |
+| `other_key`      | What was proved is about another key of the zone | Wait. The wait for this key did not begin yet |
+| `facts_unknown`  | The server cannot read how far the record is | Read the log of the server |
+
+A name that no parent zone delegates, such as `corp.lan`, keeps the reason `servers`. The server cannot
+know all servers of such a zone.
+
+When the state is `add now`, add the record to the parent zone, for example at your registrar. The state
+stays after the parent zone has the record. If a server of the zone shows an older copy of the zone
+later, the state goes back to `wait`, and the whole wait begins again. Leave the record in the parent
+zone then, and correct that server.
+
+The server does not know the TTLs that the zone had before it was signed. If you lowered a TTL of more
+than 4 days right before that, wait until that TTL is over before you add the record.
+
+A private name has no public parent zone, so nobody has to do anything at a parent. Such names are those
+at or below `internal`, `home.arpa`, `test` and `local`, and the reverse zones of private and link-local
+addresses. The state still says when each server and each cache has the signed zone. When it is `add now`,
+give the record to the resolvers that check the zone, as a trust anchor.
 
 While the server runs and the zone serves its signed version, the command also prints when the first
 signature ends and when new signatures are due. If the last try gave none, it prints why.
@@ -1315,7 +1344,7 @@ A zone that gives no signed answer has a code that says why:
 A later version can add a code, a state or a warning. The command prints a code that it does not know
 as it is, but it prints an unknown state of a DS record as `wait`. `--json` keeps each word of the
 server. A script must accept such a value in each field that holds a code. It must treat an unknown
-state of a DS record as `wait`.
+state of a DS record as `wait`. In the JSON, the state `add now` is `add_now`.
 
 `zone signing override` ends the hold of a signed name. The server holds a name where nothing says
 which key the parent zone names, and the name then answers nothing. No program can know if the parent

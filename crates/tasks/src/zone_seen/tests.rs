@@ -3,8 +3,9 @@ use resolver::look::{DsAnswer, DsTtl, Missing};
 use signer::KeyRole::{Csk, Ksk, Zsk};
 use signer::RolloverState::{Active, Incoming};
 use signer::{
-    FirstDs, FirstDsFacts, KeyMode, KeyRole, NewKeyAlgorithm, ParentServerSeen, RolloverState,
-    SigningAlgorithm, Word, first_ds_key, judge_first_ds,
+    ClockSays, FIRST_DS_WAIT, FirstDs, FirstDsFacts, KeyMode, KeyRole, NewKeyAlgorithm,
+    ParentServerSeen, RolloverState, SigningAlgorithm, WaitKind, Waited, Word, first_ds_key,
+    judge_first_ds,
 };
 use zone::ZoneId;
 
@@ -745,4 +746,47 @@ fn with_no_key_set_the_other_sets_confirm_nothing() {
         let seen = list(false).seen(vec![with(19)], &file);
         assert_eq!(words(&seen, &file), (Word::OldAgain, Word::OldAgain));
     }
+}
+
+/// A name of local use has no parent to ask, so its own servers are the whole list, and the first wait
+/// ends where each of them shows the key. A name that the public tree does not delegate has a parent
+/// that names no server for it, so its list is never whole and its wait never ends.
+/// Breaks: a parent that nobody asks keeps the first DS of a private zone back for ever. A parent with
+/// no referral counts as none.
+#[test]
+fn the_first_wait_of_a_private_zone_ends_with_no_parent() {
+    let file = csk();
+    let own = keys(&file);
+    let version = version();
+    let undelegated = [says(100, Delegated::Unknown)];
+    let nobody = ServerSources {
+        parent: ParentSource::NoneByRule,
+        ..sources(&version, &[])
+    };
+    let ends = |sources: &ServerSources<'_>| {
+        let list = sources.listed(&names(1, 0), &found(&[&[1]]));
+        let seen = list.seen(vec![reply(&own, 20, &own)], &file);
+        let facts = FirstDsFacts {
+            file: &file,
+            ready: None,
+            running: None,
+            serving: Serial::new(20),
+        };
+        let parent = SeenServers {
+            whole: false,
+            servers: Vec::new(),
+        };
+        let FirstDs::Waits(wait) = judge_first_ds(&facts, &seen, &parent).unwrap() else {
+            panic!("a wait")
+        };
+        wait.ends(&Waited {
+            kind: WaitKind::Dnskey,
+            about: wait.about(),
+            length: FIRST_DS_WAIT,
+            proved: FIRST_DS_WAIT,
+            clock: ClockSays::MayEnd,
+        })
+    };
+    assert_eq!(ends(&nobody), Some(first_ds_key(&file).unwrap()));
+    assert_eq!(ends(&sources(&version, &undelegated)), None);
 }

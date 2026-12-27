@@ -14,7 +14,8 @@ use axum::extract::{Path, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::IntoResponse as _;
 use config::{
-    DsState, KeyFaultKind, PublicKey, ShowError, ShownState, SignWarning, SigningShown, SigningStop,
+    DsState, DsWait, KeyFaultKind, PublicKey, ShowError, ShownState, SignWarning, SigningShown,
+    SigningStop,
 };
 use serde::Serialize;
 use tadoru_core::rights::Level;
@@ -176,6 +177,52 @@ pub struct DsRow {
     /// The data of the DS record in its text form.
     pub record: String,
     pub state: DsStateCode,
+    /// What is missing before the record can go to the parent zone. Present with `wait` alone.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub wait: Option<DsWaitRow>,
+}
+
+/// What is missing before a DS record can go to the parent zone.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct DsWaitRow {
+    pub reason: DsWaitCode,
+    /// How much of the wait is over, in seconds, as the last look at the servers of the zone wrote
+    /// it. Present with `caches` alone. It stands still while a server does not answer.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub proved_seconds: Option<u64>,
+    /// How long the whole wait is, in seconds. Present with `caches` alone.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub needed_seconds: Option<u64>,
+}
+
+/// Why a DS record must wait. A later server can add a value, so a client accepts one that it does
+/// not know.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DsWaitCode {
+    /// The facts of the signing are lost or do not read.
+    FactsUnknown,
+    /// The zone gives no signed answer now.
+    NotServed,
+    /// The key file is not there or is not the one that signed last.
+    OtherKeyFile,
+    /// A change of a key of the zone runs.
+    KeyChange,
+    /// A `[[forward]]` or a stub zone covers the parent zone, so the server does not ask the parent
+    /// zone and cannot say when the record can go. No server of the zone has a fault.
+    ParentRouted,
+    /// No look showed yet that each server of the zone has the signed zone. A name that no parent
+    /// zone delegates, such as `corp.lan`, keeps this reason.
+    Servers,
+    /// The server does not know each name server that the parent zone names.
+    ServerList,
+    /// What was proved is about another key of the zone.
+    OtherKey,
+    /// Each server has the signed zone, and old answers must still leave each cache.
+    Caches,
 }
 
 /// Whether a DS record can go to the parent zone. A later server can add a value. A client that does
@@ -185,6 +232,9 @@ pub struct DsRow {
 pub enum DsStateCode {
     /// Do not add the record yet. Nothing proved that each server and each cache has the signed zone.
     Wait,
+    /// Add the record to the parent zone now. The state stays after the parent zone has the record,
+    /// and it goes back to `wait` if a server of the zone shows an older copy.
+    AddNow,
 }
 
 /// One warning about the signing of a zone.
@@ -352,7 +402,12 @@ impl ZoneSigning {
                     tag: ds.key_tag(),
                     record: ds.to_string(),
                     state: match state {
-                        DsState::Wait => DsStateCode::Wait,
+                        DsState::Wait(_) => DsStateCode::Wait,
+                        DsState::AddNow => DsStateCode::AddNow,
+                    },
+                    wait: match *state {
+                        DsState::Wait(wait) => Some(wait_row(wait)),
+                        DsState::AddNow => None,
                     },
                 })
                 .collect(),
@@ -363,6 +418,29 @@ impl ZoneSigning {
             retired_keys: shown.retired.as_ref().ok().map(|retired| retired.total),
             warnings: shown.warnings.iter().map(warning_row).collect(),
         }
+    }
+}
+
+fn wait_row(wait: DsWait) -> DsWaitRow {
+    let plain = |reason| DsWaitRow {
+        reason,
+        proved_seconds: None,
+        needed_seconds: None,
+    };
+    match wait {
+        DsWait::FactsUnknown => plain(DsWaitCode::FactsUnknown),
+        DsWait::NotServed => plain(DsWaitCode::NotServed),
+        DsWait::OtherKeyFile => plain(DsWaitCode::OtherKeyFile),
+        DsWait::KeyChange => plain(DsWaitCode::KeyChange),
+        DsWait::ParentRouted => plain(DsWaitCode::ParentRouted),
+        DsWait::Servers => plain(DsWaitCode::Servers),
+        DsWait::ServerList => plain(DsWaitCode::ServerList),
+        DsWait::OtherKey => plain(DsWaitCode::OtherKey),
+        DsWait::Caches { proved, needed } => DsWaitRow {
+            reason: DsWaitCode::Caches,
+            proved_seconds: Some(proved),
+            needed_seconds: Some(needed),
+        },
     }
 }
 
@@ -417,7 +495,7 @@ const LOOK: Duration = Duration::from_secs(2);
             body = ZoneSigning,
             description = "The signing of the zone. A key that does not apply is absent, never null. A secondary and a catalog zone read as `not_signed`, because this server does not sign them, unless the name is held or the signing stops the zone",
             headers(("cache-control" = String, description = "`no-store`, because the state moves with no new revision")),
-            example = json!({"zone": "example-org", "name": "example.org.", "state": "signed", "keys": [{"tag": 60485, "algorithm": "ecdsap256sha256", "role": "csk", "state": "active", "dnskey": "257 3 13 oJMRESz5E4gYzS/q6XDrvU1qMPYIjCWz"}], "ds": [{"tag": 60485, "record": "60485 13 2 D4B7D520E7BB5F0F67674A0CCEB1E3E0614B93C4F9E99B8383F6A1E4469DA50A", "state": "wait"}], "serial": 2026122501, "source_serial": 2026122500, "signatures_end": 1769644800, "renewal": {"due_at": 1768345200}, "retired_keys": 0, "warnings": []}),
+            example = json!({"zone": "example-org", "name": "example.org.", "state": "signed", "keys": [{"tag": 60485, "algorithm": "ecdsap256sha256", "role": "csk", "state": "active", "dnskey": "257 3 13 oJMRESz5E4gYzS/q6XDrvU1qMPYIjCWz"}], "ds": [{"tag": 60485, "record": "60485 13 2 D4B7D520E7BB5F0F67674A0CCEB1E3E0614B93C4F9E99B8383F6A1E4469DA50A", "state": "wait", "wait": {"reason": "caches", "proved_seconds": 172800, "needed_seconds": 604800}}], "serial": 2026122501, "source_serial": 2026122500, "signatures_end": 1769644800, "renewal": {"due_at": 1768345200}, "retired_keys": 0, "warnings": []}),
         ),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "The id is not the id of a zone: lower-case letters, digits and hyphens, 40 at most"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows, and not the server's own uid or root on the socket"),
