@@ -235,7 +235,7 @@ pub fn load(roots: &Roots) -> Result<Config, ConfigError> {
         server,
         blocking: Blocking::read(&roots.config.path.join(blocking::FILE))?,
         clients: clients::read(&roots.config.path.join(clients::FILE))?,
-        sign_in: settings::sign_in::read(&roots.config.path.join(settings::sign_in::FILE))?,
+        sign_in: sign_in_of(&roots.config.path)?,
         patterns: std::collections::BTreeMap::new(),
         zones: std::sync::Arc::new(zones),
         stubs: std::sync::Arc::new(stubs),
@@ -307,6 +307,25 @@ impl Prepared {
     pub fn was_first_boot(&self) -> bool {
         !self.written.is_empty()
     }
+}
+
+/// `sign-in.toml` in the config root `root`, and every default where it is not there.
+///
+/// The name is looked up in the list of the entries first, and not only opened by its path: a volume that
+/// folds case gives `Sign-In.toml` for it. A revision keeps the names as they are written, so a server that
+/// runs one reads no file under another spelling, and this reads none either.
+fn sign_in_of(root: &Path) -> Result<settings::sign_in::SignInFile, ConfigError> {
+    let unreadable = |error| ConfigError::unreadable(root, &error);
+    let entries = match std::fs::read_dir(root) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Default::default()),
+        entries => entries.map_err(unreadable)?,
+    };
+    for entry in entries {
+        if entry.map_err(unreadable)?.file_name() == settings::sign_in::FILE {
+            return settings::sign_in::read(&root.join(settings::sign_in::FILE));
+        }
+    }
+    Ok(Default::default())
 }
 
 /// Create a root that is missing, with mode 0750.
