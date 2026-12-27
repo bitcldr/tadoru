@@ -178,7 +178,11 @@ fn found(files: &[File]) -> Found {
                 if krate == "resolver" {
                     of_resolver.insert(shown.to_owned());
                 }
-                let of_another = first != krate && crates.contains(first);
+                // A module of the crate can have the name of another crate, as `identity` of `core`
+                // has, and the path then names the module.
+                let of_another = first != krate
+                    && crates.contains(first)
+                    && !modules.contains(&(krate.clone(), first));
                 if !of_another && definitions.iter().any(|(of, _)| *of == krate) {
                     let crates = exported.entry(shown.to_owned()).or_default();
                     crates.insert(krate.clone());
@@ -332,6 +336,21 @@ fn a_type_that_two_crates_export_at_their_roots_is_found() {
         let quiet = ("crates/b/src/lib.rs", quiet);
         assert_eq!(rows(&[first, inner, quiet]), [""; 0], "{quiet:?}");
     }
+}
+
+/// The crate `a` has a module `c`, and the workspace has a crate `c` too. The path in `a` names its
+/// module, so the shared name is still found. In a crate with no such module it names the crate.
+#[test]
+fn a_module_with_the_name_of_a_crate_hides_no_shared_name() {
+    let module = ("crates/a/src/c.rs", "pub struct Shared;\n");
+    let a = ("crates/a/src/lib.rs", "mod c;\npub use c::Shared;\n");
+    let b = ("crates/b/src/lib.rs", "pub struct Shared;\n");
+    let c = ("crates/c/src/lib.rs", "pub struct Other;\n");
+    assert_eq!(rows(&[module, a, b, c]), ["root\tShared\ta b"]);
+    let passed_on = ("crates/a/src/lib.rs", "pub use c::Shared;\n");
+    let own = ("crates/a/src/own.rs", "struct Shared;\n");
+    let c = ("crates/c/src/lib.rs", "pub struct Shared;\n");
+    assert_eq!(rows(&[passed_on, own, c]), [""; 0]);
 }
 
 #[test]

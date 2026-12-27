@@ -50,6 +50,7 @@ root	Removed	cache state
 root	Rewrite	dns_proto zone
 root	Search	blocklist pipeline
 root	Session	pipeline state
+root	Sha1	resolver settings
 root	Source	config query_log resolver
 root	Stop	http3_quic pipeline
 root	Switch	state tadoru_core
