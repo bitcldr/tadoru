@@ -425,7 +425,7 @@ fn listed(found: &ParentServers, server: &str) -> ListedServer {
 }
 
 fn lacking(found: &ParentServers) -> Vec<(String, Option<IpAddr>, Unasked)> {
-    let text = |missing: &Missing| {
+    let text = |missing: &ParentMissing| {
         let server = missing.server.to_string();
         let server = server.trim_end_matches('.').to_owned();
         (server, missing.address, missing.why)
@@ -463,11 +463,7 @@ async fn a_silent_address_keeps_the_list_incomplete() {
     .await;
     let found = namespace.look(CHILD).await.expect("a parent");
     assert!(!found.is_whole());
-    let lacks = (
-        "ns2.parent.test".to_owned(),
-        Some(v4(4)),
-        Unasked::NoApexSet,
-    );
+    let lacks = ("ns2.parent.test".to_owned(), Some(v4(4)), Unasked::NoReply);
     assert_eq!(lacking(&found), [lacks]);
 }
 
@@ -594,7 +590,7 @@ async fn a_server_that_only_the_apex_set_of_the_zone_above_names_is_asked() {
         let found = namespace.look(CHILD).await.expect("a parent");
         assert_eq!(found.zone, name("parent.test"));
         if silent {
-            let lacks = ("nu.test".to_owned(), Some(v4(7)), Unasked::NoApexSet);
+            let lacks = ("nu.test".to_owned(), Some(v4(7)), Unasked::NoReply);
             assert!(lacking(&found).contains(&lacks), "{found:?}");
         } else {
             assert!(listed(&found, "ns9.parent.test").delegated);
@@ -629,15 +625,83 @@ async fn the_names_of_a_holder_belong_to_the_apex_set() {
     assert_eq!(three.addresses, [v4(5)]);
 }
 
-/// Break: put the hint that the family setting leaves out nowhere.
+/// A hint that the family setting leaves out lacks, but not where each name of the root has its
+/// addresses and none of them is this one.
+/// Breaks: put the hint nowhere. Take it away where a name of the root has no known address.
 #[tokio::test]
-async fn a_hint_that_the_family_setting_leaves_out_lacks() {
-    let mut namespace = usual(parent()).await;
-    let walk = namespace.walk.clone().with_hints(vec![v4(1), v6(9)]);
-    namespace.walk = walk.with_family(Family::Disabled);
-    let found = namespace.look("test").await.expect("a parent");
+async fn an_old_hint_lacks_only_while_a_name_of_the_root_has_no_address() {
     let lacks = (String::new(), Some(v6(9)), Unasked::Family);
-    assert!(lacking(&found).contains(&lacks), "{found:?}");
+    let of_root = |names: &[&str]| {
+        let names = names.iter().map(|text| ns(".", text)).collect();
+        Server::default()
+            .holds(".", names)
+            .refers("test", &[("ns.test", &[v4(2)])])
+    };
+    for (names, is_there) in [(&["r.test"][..], false), (&["r.test", "none.test"], true)] {
+        let mut namespace = Namespace::serve(vec![
+            (vec![v4(1)], Some(of_root(names))),
+            (vec![v4(2)], Some(test_zone())),
+            (vec![v4(3), v4(4), v4(5), v6(3)], Some(parent())),
+        ])
+        .await;
+        let walk = namespace.walk.clone().with_hints(vec![v4(1), v6(9)]);
+        namespace.walk = walk.with_family(Family::Disabled);
+        // The root is the parent, and then the zone above it.
+        for apex in ["test", "parent.test"] {
+            let found = namespace.look(apex).await.expect("a parent");
+            assert_eq!(lacking(&found).contains(&lacks), is_there, "{found:?}");
+        }
+    }
+}
+
+/// A host with IPv4 alone looks for the servers of `test`, below the root. Each server has both
+/// families, so each one that this host cannot ask at IPv6 answers at IPv4. The list stays incomplete.
+/// One server of the root has IPv6 alone, and one says at IPv4 nothing of use.
+/// Breaks: each address of the zone above counts as answered. An answer that says nothing about the
+/// parent counts. A hint is no address of a name.
+#[tokio::test]
+async fn a_server_that_answers_at_another_address_is_known() {
+    let mut records = test_records();
+    records.extend([
+        address("ns.test", v6(2)),
+        address("r.test", v6(1)),
+        address("six.test", v6(6)),
+        address("bad.test", v4(8)),
+        address("bad.test", v6(8)),
+    ]);
+    let com = Server::default().holds("test", records);
+    let names = ["r.test", "six.test", "bad.test"];
+    let root = |names: &[&str]| {
+        let names = names.iter().map(|text| ns(".", text)).collect();
+        Server::default()
+            .holds(".", names)
+            .refers("test", &[("ns.test", &[v4(2), v6(2)])])
+    };
+    for count in [1, 3] {
+        let mut bad = root(&names[..count]);
+        bad.failing = vec![("test", RecordType::NS)];
+        let mut namespace = Namespace::serve(vec![
+            (vec![v4(1)], Some(root(&names[..count]))),
+            (vec![v4(8)], Some(bad)),
+            (vec![v4(2)], Some(com.clone())),
+        ])
+        .await;
+        let walk = namespace.walk.clone().with_hints(vec![v4(1), v6(1)]);
+        namespace.walk = walk.with_family(Family::Disabled);
+        let found = namespace.look("example.test").await.expect("a parent");
+        assert_eq!(found.zone, name("test"));
+        assert!(!found.is_whole());
+        let above: Vec<_> = (found.missing.iter())
+            .filter(|one| one.is_above && one.why == Unasked::Family)
+            .map(|one| (one.address.unwrap(), one.has_answered))
+            .collect();
+        let hint_and_name = [(v6(1), true), (v6(1), true)];
+        let others = [(v6(6), false), (v6(8), false)];
+        assert_eq!(above[..2], hint_and_name, "{found:?}");
+        assert_eq!(above[2..], others[..count - 1], "{found:?}");
+        assert_eq!(found.beside(v6(2)), [v4(2)].into());
+        assert!(found.beside(v6(6)).is_empty());
+    }
 }
 
 /// Hints have no name, so more of them than one name may have are still all listed. Break: hold
@@ -942,7 +1006,7 @@ async fn a_silent_hint_keeps_the_list_of_the_root_incomplete() {
     .await;
     namespace.walk = namespace.walk.clone().with_hints(vec![v4(1), v4(8)]);
     let found = namespace.look("test").await.expect("a parent");
-    let lacks = (String::new(), Some(v4(8)), Unasked::NoApexSet);
+    let lacks = (String::new(), Some(v4(8)), Unasked::NoReply);
     assert!(lacking(&found).contains(&lacks), "{found:?}");
 }
 
@@ -1163,9 +1227,9 @@ fn an_address_that_was_not_tried_in_full_lacks_for_the_end_of_the_look() {
         (NoReply::NoRoute, Unasked::NoRoute),
         (NoReply::Spent, Unasked::Spent),
         (NoReply::Untried, Unasked::Spent),
-        (NoReply::Closed, Unasked::NoApexSet),
+        (NoReply::Closed, Unasked::NoReply),
         (NoReply::Useless, Unasked::NoApexSet),
-        (NoReply::Silent, Unasked::NoApexSet),
+        (NoReply::Silent, Unasked::NoReply),
     ] {
         assert_eq!(failed.lacks(Unasked::NoApexSet), expected, "{failed:?}");
         let apex = apex_set(Err(failed), &name("test"));

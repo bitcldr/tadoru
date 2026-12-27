@@ -9,8 +9,8 @@ use config::SignedZone;
 use dns_proto::{Dnskey, Name, Serial};
 use pipeline::{NoLook, ParentAsked};
 use resolver::look::{
-    ApexDenial, Delegated, Delivery, Heard, LOOK_SENDS, LookBudget, Missing, ParentReply,
-    ServerQuestion, ServerReply, Unasked, ZoneAddresses,
+    ApexDenial, Delegated, Delivery, Heard, LOOK_SENDS, LookBudget, Missing, ParentMissing,
+    ParentReply, ServerQuestion, ServerReply, Unasked, ZoneAddresses,
 };
 use signer::{FirstDs, first_ds_key};
 use tadoru_core::{ServerOrigin, UnixSeconds, ZoneLook};
@@ -275,7 +275,7 @@ fn waited_serial(rows: &Rows, zone: &SignedZone) -> Serial {
 /// Whether the servers of the parent are all known, and whether the look at them came to its end. A
 /// person can speak for what the first one lacks, and never for what the second one lacks.
 fn halves(asked: &Result<ParentAsked, NoLook>) -> (bool, bool) {
-    let is_cut = |one: &Missing| matches!(one.why, Unasked::Spent | Unasked::OverBound);
+    let is_cut = |one: &ParentMissing| matches!(one.why, Unasked::Spent | Unasked::OverBound);
     match asked {
         Ok(asked) => (
             asked.servers.is_whole(),
@@ -444,10 +444,12 @@ mod tests {
     fn a_person_can_speak_only_for_a_look_that_ended() {
         let name = |text| Name::from_text(text).unwrap();
         let asked = |why: Option<Unasked>, delivery| {
-            let missing = why.map(|why| Missing {
+            let missing = why.map(|why| ParentMissing {
                 server: name("b.test"),
                 address: None,
                 why,
+                is_above: false,
+                has_answered: false,
             });
             let servers = ParentServers {
                 zone: name("test"),
