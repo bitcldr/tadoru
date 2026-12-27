@@ -504,7 +504,7 @@ async fn a_list_answers_while_a_write_is_held() {
     Arc::into_inner(rig).unwrap().stop().await;
 }
 
-/// A write held past the wait of its route: the route answers 503 `secret-uncertain`, a second
+/// A write held past the wait of its route, after its commit: the route answers 503 `secret-uncertain`, a second
 /// change is 429 while the first runs, and once it is let go, the value is on the disk and in the
 /// list, its one line names the actor, and the permit is free. Then the same with the request of
 /// the client dropped. The body stays charged while the write is held after the
@@ -517,7 +517,7 @@ fn a_write_past_the_wait_finishes_logs_and_frees_its_permit() {
     let text = traced(false, |_| async move {
         let rig = Arc::new(rig(SHORT).await);
         *kept = rig.actor.clone();
-        let (reached, release) = rig.running.files.faults.hold(Step::Write);
+        let (reached, release) = rig.running.files.faults.hold(Step::SyncNode);
         let writing = tokio::spawn({
             let rig = Arc::clone(&rig);
             async move { rig.put("first").await }

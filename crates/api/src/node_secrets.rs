@@ -750,8 +750,8 @@ fn answer_of(answered: ChangeAnswer) -> axum::response::Response {
         )
         .into_response(),
         Err(ChangeFailed::Expired) => unwritten(
-            "the writer of the secrets came to this change after its wait, so it did not start and \
-             the value of before stands. Send it again",
+            "the time of this change ended before the server made it, so nothing changed and the \
+             value of before stands. Send it again",
         )
         .into_response(),
         Err(ChangeFailed::Unknown) => uncertain(

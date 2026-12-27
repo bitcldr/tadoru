@@ -67,9 +67,10 @@ the time of the file. It does not open the file. No entry holds a value, a path 
 server stores it and does not try it. All three routes need an admin, the list too, and a session
 also sends its forgery token with a change. An operator or a viewer gets 403.
 
-A change of a secret starts only within 20 seconds of the check of its caller. At the end of that
-time, the request gets 503 `secret-uncertain`. A change that waits longer behind another one does
-not start: the log and the audit say `expired`, and the value of before stands.
+The server puts a change of a secret in place only within 20 seconds of the check of its caller. At
+the end of that time, the request gets 503 `secret-uncertain`. A change that waits longer, behind
+another one or for the disk, changes nothing: the log and the audit say `expired`, and the value of
+before stands.
 
 There are two secrets of the node: `tls_pkcs12_password`, the password of a PKCS #12 file, and
 `outbound_proxy_password`, the password of the user of the outbound proxy. A write of the password

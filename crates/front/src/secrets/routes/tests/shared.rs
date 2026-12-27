@@ -203,6 +203,70 @@ async fn a_look_that_hangs_delays_no_change() {
     drop(release);
 }
 
+/// A change that the disk holds right before its commit, past the end of its time, does not commit:
+/// `step` is that point, and `method` the change. The file, the book and the directory are as
+/// before, the act ends with `expired`, and the log says that the change was not made.
+fn held_at_its_commit(method: &'static str, body: Option<String>, step: Step) {
+    let mut actor = String::new();
+    let kept = &mut actor;
+    let text = traced(false, |_| async move {
+        let rig = rig(SHORT).await;
+        *kept = rig.actor.clone();
+        let secrets = rig.running.secrets.clone();
+        let client = tadoru_core::SharedSecret::OidcClientSecret;
+        secrets.write(client, Secret::new("before")).await.unwrap();
+        let before = secrets.book().load().entry(client).generation;
+        let (reached, release) = rig.running.files.faults.hold(step);
+        // The check of the caller and the wait of the route begin after this moment, and the change
+        // is held at its commit until both are past.
+        let (status, answer) = rig.send(method, CLIENT, body).await;
+        let mut reached = reached;
+        assert_eq!(reached.try_recv(), Ok(()), "the change came to its commit");
+        assert_eq!(
+            (status, kind(&answer)),
+            (503, String::from("/problems/secret-uncertain"))
+        );
+        release.send(()).unwrap();
+        let act = rig.ended_act().await;
+        assert!(
+            matches!(&act.outcome, ActOutcome::Failed { problem, .. } if problem == "expired"),
+            "{act:?}"
+        );
+        let shared = rig.root.path().join("secrets/shared");
+        let names: Vec<_> = std::fs::read_dir(&shared)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(names, ["oidc_client_secret"], "a temporary file stayed");
+        assert_eq!(
+            std::fs::read_to_string(rig.root.path().join(FILE)).unwrap(),
+            "before"
+        );
+        let book = secrets.book().load();
+        let entry = book.entry(client);
+        assert_eq!(entry.generation, before);
+        assert!(matches!(&entry.held, Held::Set { value, .. } if value.expose() == "before"));
+        rig.stop().await;
+    });
+    let lines = changes_of(&text, &actor);
+    assert_eq!(lines.len(), 1, "{text}");
+    assert!(lines[0].contains("result=\"expired\""), "{}", lines[0]);
+    assert!(lines[0].contains("a change of a shared secret was not made"));
+    assert!(!text.contains(MARKER));
+}
+
+/// Break: ask the time before the temporary file is written alone.
+#[test]
+fn a_write_past_its_end_does_not_rename() {
+    held_at_its_commit("PUT", body_of(MARKER), Step::Rename);
+}
+
+/// Break: ask the time before the removal is reached alone.
+#[test]
+fn a_clear_past_its_end_does_not_remove() {
+    held_at_its_commit("DELETE", None, Step::Remove);
+}
+
 /// An ask for the list that waits when the task stops is answered from the book, with no look.
 /// Break: drop it.
 #[tokio::test]

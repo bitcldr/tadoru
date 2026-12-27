@@ -239,6 +239,7 @@ impl Files {
             name,
             temporary,
             bytes,
+            None,
         ) {
             super::Outcome::Committed { synced, .. } => synced,
             super::Outcome::Uncommitted(failed) | super::Outcome::Unknown(failed) => Err(failed),

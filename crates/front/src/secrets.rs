@@ -228,7 +228,7 @@ pub(crate) enum Failure {
     Lost,
     /// The task stopped before it took the change.
     Stopping,
-    /// The task came to the change after its deadline. Nothing was written.
+    /// The deadline of the change came before its commit. Nothing changed.
     Expired,
     /// A stage of a change of the PKCS #12 file waits for its settle. The words say why, and
     /// what the server does about it. Nothing was written.
@@ -726,7 +726,7 @@ impl Inner {
                 }));
             }
             in_time(deadline)?;
-            match self.files.write(secret, &value) {
+            match self.files.write_until(secret, &value, deadline) {
                 Outcome::Committed { done, synced } => {
                     // The stage goes only where the path still names the file that the value
                     // opened; else the next settle decides it.
@@ -739,7 +739,7 @@ impl Inner {
                     };
                     Ok(answer(self.commit(secret, held, &readers), synced))
                 }
-                Outcome::Uncommitted(failed) => Err(Failure::Unwritten(failed)),
+                Outcome::Uncommitted(failed) => Err(not_made(failed)),
                 Outcome::Unknown(failed) => {
                     self.unsettle(secret);
                     Err(Failure::Unknown(failed))
@@ -769,7 +769,7 @@ impl Inner {
                 }));
             }
             in_time(deadline)?;
-            match self.files.clear(secret) {
+            match self.files.clear_until(secret, deadline) {
                 Outcome::Committed { done, synced } => {
                     let reload = match done || !unset {
                         true => self.commit(secret, Held::Unset, &readers),
@@ -777,7 +777,7 @@ impl Inner {
                     };
                     Ok(answer(reload, synced))
                 }
-                Outcome::Uncommitted(failed) => Err(Failure::Unwritten(failed)),
+                Outcome::Uncommitted(failed) => Err(not_made(failed)),
                 Outcome::Unknown(failed) => {
                     self.unsettle(secret);
                     Err(Failure::Unknown(failed))
@@ -805,12 +805,20 @@ fn not_run(error: &config::CommandError) -> Failure {
     }
 }
 
-/// Refuse a change whose caller was checked too long ago: their rights can be gone by now. Asked
-/// right before the change of the file.
+/// Refuse a change that came to the task too late, before it writes anything. The files ask again
+/// right before the commit.
 fn in_time(deadline: Option<std::time::Instant>) -> Result<(), Failure> {
-    match deadline {
-        Some(deadline) if std::time::Instant::now() >= deadline => Err(Failure::Expired),
-        _ => Ok(()),
+    match files::past(deadline) {
+        true => Err(Failure::Expired),
+        false => Ok(()),
+    }
+}
+
+/// Why a change ended before its commit.
+fn not_made(failed: Failed) -> Failure {
+    match failed.step {
+        Step::Expired => Failure::Expired,
+        _ => Failure::Unwritten(failed),
     }
 }
 

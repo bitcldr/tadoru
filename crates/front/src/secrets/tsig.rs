@@ -374,7 +374,7 @@ impl TsigFile {
     /// file.
     pub fn write(&self, keys: &KeyFile) -> Outcome<Option<SystemTime>> {
         let text = render(keys);
-        self.files.replace(Leaf::Tsig, NAME, TEMPORARY, &text)
+        self.files.replace(Leaf::Tsig, NAME, TEMPORARY, &text, None)
     }
 
     fn read_in(&self, walk: &Walk) -> Held {

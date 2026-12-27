@@ -16,7 +16,7 @@ use std::io::{Read as _, Write as _};
 use std::os::fd::OwnedFd;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::PathBuf;
-use std::time::SystemTime;
+use std::time::{Instant, SystemTime};
 
 use rustix::fs::{AtFlags, FileType, Mode, OFlags};
 use rustix::io::Errno;
@@ -78,6 +78,8 @@ pub enum Step {
     Pointer,
     /// The PKCS #12 file in force changed at its path after the try of the value.
     FileMoved,
+    /// The look at the end of the time of a change, right before its commit.
+    Expired,
     /// The path of the state root names another directory than the one that this process locked.
     RootMoved,
     /// The renames of the key file of a zone, the plain rename where the exclusive one is missing,
@@ -113,6 +115,7 @@ impl Step {
             Self::SyncRoot => "the state root did not sync",
             Self::SyncDnssec => "secrets/dnssec did not sync",
             Self::SyncZone => "the directory of the keys of the zone did not sync",
+            Self::Expired => "the time of the change ended before its commit",
             Self::RootMoved => config::command::KeyFileFault::ROOT_MOVED,
             Self::CommitKeys => "the next key file could not be renamed to keys.toml",
             Self::RetireKeys => "keys.toml could not be renamed to its retired name",
@@ -183,6 +186,18 @@ impl std::fmt::Display for Failed {
             Cause::Judged(fault) => write!(formatter, "{}: {fault}", self.step.words()),
         }
     }
+}
+
+/// A change whose time ended before its commit, so nothing changed.
+const EXPIRED: Failed = Failed {
+    step: Step::Expired,
+    cause: Cause::System(None),
+};
+
+/// Whether a change came to this point too late: its caller was checked too long ago, and their
+/// rights can be gone by now.
+pub(super) fn past(deadline: Option<Instant>) -> bool {
+    deadline.is_some_and(|deadline| Instant::now() >= deadline)
 }
 
 /// How a write or a clear ended. Only `Committed` and `Uncommitted` are known. `Unknown` is a step
@@ -395,23 +410,36 @@ impl Files {
         secret: impl Into<ServerSecret>,
         value: &Secret,
     ) -> Outcome<Option<SystemTime>> {
+        self.write_until(secret, value, None)
+    }
+
+    /// [`Files::write`], where the rename does not run once `deadline` is past: the temporary file
+    /// goes, and the step of the failure is [`Step::Expired`].
+    pub(super) fn write_until(
+        &self,
+        secret: impl Into<ServerSecret>,
+        value: &Secret,
+        deadline: Option<Instant>,
+    ) -> Outcome<Option<SystemTime>> {
         let secret = secret.into();
         self.replace(
             Leaf::of(secret),
             secret.name(),
             &secret.temporary_name(),
             value.expose().as_bytes(),
+            deadline,
         )
     }
 
-    /// Put `bytes` at `name` in `leaf`, through `temporary`, in the order of [`Files::write`]. A
-    /// missing directory is made with mode 0700.
+    /// Put `bytes` at `name` in `leaf`, through `temporary`, in the order of
+    /// [`Files::write_until`]. A missing directory is made with mode 0700.
     pub(super) fn replace(
         &self,
         leaf: Leaf,
         name: &str,
         temporary: &str,
         bytes: &[u8],
+        deadline: Option<Instant>,
     ) -> Outcome<Option<SystemTime>> {
         let walk = match self.walk(leaf, true) {
             Ok(Found::Walked(walk)) => walk,
@@ -430,7 +458,13 @@ impl Files {
                 return Outcome::Uncommitted(failed);
             }
         };
-        let renamed = self.before(Step::Rename).and_then(|()| {
+        let ready = self.before(Step::Rename);
+        // The write and the sync above can take long. Nothing is renamed, so no look is needed.
+        if ready.is_ok() && past(deadline) {
+            self.clean_up(&walk, temporary);
+            return Outcome::Uncommitted(EXPIRED);
+        }
+        let renamed = ready.and_then(|()| {
             rustix::fs::renameat(&walk.leaf, temporary, &walk.leaf, name)
                 .map_err(|errno| Failed::system(Step::Rename, errno))?;
             self.after(Step::Rename)
@@ -455,6 +489,16 @@ impl Files {
     /// nothing was there too, so a retry of a clear whose sync failed ends with an answer that a
     /// crash cannot undo. `done` says whether a file was removed.
     pub fn clear(&self, secret: impl Into<ServerSecret>) -> Outcome<bool> {
+        self.clear_until(secret, None)
+    }
+
+    /// [`Files::clear`], where the removal does not run once `deadline` is past: the step of the
+    /// failure is [`Step::Expired`].
+    pub(super) fn clear_until(
+        &self,
+        secret: impl Into<ServerSecret>,
+        deadline: Option<Instant>,
+    ) -> Outcome<bool> {
         let secret = secret.into();
         let walk = match self.walk(Leaf::of(secret), false) {
             Ok(Found::Walked(walk)) => walk,
@@ -466,7 +510,11 @@ impl Files {
             }
             Err(failed) => return Outcome::Uncommitted(failed),
         };
-        let removed = self.before(Step::Remove).and_then(|()| {
+        let ready = self.before(Step::Remove);
+        if ready.is_ok() && past(deadline) {
+            return Outcome::Uncommitted(EXPIRED);
+        }
+        let removed = ready.and_then(|()| {
             match rustix::fs::unlinkat(&walk.leaf, secret.name(), AtFlags::empty()) {
                 Ok(()) => self.after(Step::Remove).map(|()| true),
                 Err(Errno::NOENT) => Ok(false),

@@ -345,7 +345,7 @@ async fn each_change_has_a_row_that_says_how_it_ended() {
     let (status, _, answer) = running.await.unwrap();
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(kind(&answer), "/problems/secret-unwritten");
-    assert!(answer.contains("did not start"), "{answer}");
+    assert!(answer.contains("nothing changed"), "{answer}");
     assert!(crate::testing::within(DEADLINE, || last().outcome != ActOutcome::Started).await);
     let row = last();
     assert!(
