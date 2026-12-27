@@ -110,6 +110,11 @@ base64.workspace = true
 [lints]
 workspace = true
 
+# The cost of one update of a zone, signed and not, by a server that the bench starts.
+[[bench]]
+name = "update_cost"
+harness = false
+
 [dev-dependencies]
 # The OpenAPI document of the routes, for the test that holds `docs/server/configuration.md` to the
 # schema of `GET /api/node` and `GET /api/server`.
