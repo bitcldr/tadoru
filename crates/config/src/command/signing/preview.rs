@@ -17,7 +17,7 @@ use zone::{Zone, ZoneId};
 use super::ask::{Ask, AskId, Asks};
 use super::guard::Kind;
 use super::lost::KEYS_DIR;
-use super::renew::shared;
+use super::renew::{End, shared};
 use super::show::{KeyFaultKind, SigningStop};
 use super::source_at::{FileMark, Found, NamedZone, Records};
 use super::version::{NotMade, algorithm_of, keys_fit, reusable};
@@ -113,6 +113,8 @@ pub(super) struct Noted {
     pub(super) hold: Option<SigningHold>,
     pub(super) served: Option<ServedKey>,
     key: Option<Result<KeyFileId, KeyFileFault>>,
+    /// Why nothing signs with that key file again, where a signing ended with it.
+    ended_key: Option<String>,
     ends: Option<EndsMark>,
 }
 
@@ -314,6 +316,12 @@ impl Locked<'_> {
             }
             Some(Err(fault)) => (None, Some(Err(fault))),
         };
+        let ended_key = match (&keys_of, &key) {
+            (Some(id), Some(keys)) => {
+                self.ended_key((id, apex), keys.identity(), hold.is_some())?
+            }
+            _ => None,
+        };
         let stops = served_zone.and_then(|zone| zone.explicit_stop().map(str::to_owned));
         Ok(Stands {
             apex: apex.clone(),
@@ -327,6 +335,7 @@ impl Locked<'_> {
                 hold,
                 served: Some(served),
                 key: mark,
+                ended_key,
                 ends: ends.as_ref().map(|ends| ends.mark),
             },
             row_stop,
@@ -339,6 +348,26 @@ impl Locked<'_> {
             runs: self.live.is_some(),
             times: None,
         })
+    }
+
+    /// Why nothing signs with the key file `key` of the zone `id` again, with each way on for a name that
+    /// `is_held` or not, or `None` where it can sign.
+    fn ended_key(
+        &self,
+        (id, apex): (&ZoneId, &Name<'_>),
+        key: KeyFileId,
+        is_held: bool,
+    ) -> Result<Option<String>, OverrideError> {
+        match self.refuse_ended_key((id, apex), key) {
+            Ok(()) => Ok(None),
+            Err(End::Waits(why)) => Err(OverrideError::Unknown(why)),
+            // Only a held name takes a new key in the place of a key file that it did not sign with.
+            Err(End::Refused(why)) if !is_held => Ok(Some(why.to_string())),
+            Err(End::Refused(why)) => Ok(Some(format!(
+                "{why}. With the server running, `tadoru zone signing on {id} --new-key` does both: \
+                 it retires that file and gives the zone a new key in the hold"
+            ))),
+        }
     }
 
     /// The zone `id` of the published set, also where it is turned off.
@@ -498,6 +527,9 @@ impl Stands {
         };
         self.serves()?;
         let keys = self.keys()?;
+        if let Some(reason) = &self.noted.ended_key {
+            return Err(reason.clone());
+        }
         let Some(policy) = zone.overrides().signing() else {
             return Err(String::from("the zone asks for no signature"));
         };

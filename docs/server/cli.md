@@ -1338,6 +1338,9 @@ that reads them ended, the command stops and changes nothing. The audit keeps wh
 | `--leave`       | It is for the end of the signing of the name. This version shows the lines and does not take this way |
 | `--delete-zone` | It is for a signed zone whose records do not read. This version shows the lines and does not take this way |
 
+The key file of a signing that ended signs nothing again, so `--serve` refuses it and says how to
+give the zone a new key.
+
 While the server runs, the command asks it over the socket, so run it as the user of the server or as
 root. If something moved between the preview and the answer, nothing changes, and you run the command
 again. If the answer of the server is lost, the command asks for it again and does not act twice.

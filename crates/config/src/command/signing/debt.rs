@@ -5,17 +5,19 @@
 //! at the name, and a change of its keys, wait for them.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use dns_proto::Name;
 use signer::KeyFileId;
 use state::{
-    Cleanup, DebtEnd, DecisionHead, DecisionKind, DecisionResult, MAX_TEXT, SignedFact,
-    SigningDecision, SigningRows, SigningTarget, StoredTarget, TargetState,
+    Cleanup, DebtEnd, DecisionHead, DecisionKind, DecisionResult, MAX_TEXT, SerialWitness,
+    SignedFact, SigningDecision, SigningRows, SigningTarget, StoredTarget, TargetState,
 };
 use tadoru_core::{CommandId, UnixSeconds};
 use zone::ZoneId;
 use zone_store::signed_zones::PlaceError;
 
+use super::guard::Protected;
 use super::lost::KEYS_DIR;
 use super::next_keys::{self, Ended, NextFile};
 use super::owed::{BETWEEN, RESTORED};
@@ -411,9 +413,23 @@ impl Locked<'_> {
         Ok(())
     }
 
+    /// Whether the server is stopped and this process does not hold the serial witness, so its rows come
+    /// from a read of the file.
+    fn reads_the_file(&self) -> bool {
+        self.live.is_none() && self.protected_names().is_none()
+    }
+
+    /// The rows of the serial witness, with the server stopped too.
+    fn names_to_read(&self) -> Option<Arc<Protected>> {
+        match self.reads_the_file() {
+            true => self.protected_if_known(),
+            false => self.protected_names(),
+        }
+    }
+
     /// Each target of an ended signing whose key file stays at the place of the zone `id`.
     fn kept_at(&self, id: &ZoneId) -> Result<Vec<(CommandId, SigningTarget)>, Waits> {
-        let Some(facts) = self.protected_names() else {
+        let Some(facts) = self.names_to_read() else {
             return Err(Waits(String::from(
                 "the rows of the serial witness are not known",
             )));
@@ -421,7 +437,10 @@ impl Locked<'_> {
         let mut kept = Vec::new();
         let ends = |head: &&DecisionHead| head.kind != DecisionKind::Keys;
         for head in facts.decisions().iter().filter(ends) {
-            let decision = self.decision_of(&head.command)?;
+            let decision = match self.reads_the_file() {
+                true => SerialWitness::look_decision(&self.roots.state.path, &head.command)?,
+                false => self.decision_of(&head.command)?,
+            };
             let targets = decision.into_iter().flat_map(|decision| decision.targets);
             let own = targets.filter(|stored| {
                 stored.cleanup == Cleanup::Stays
@@ -447,7 +466,7 @@ impl Locked<'_> {
         (id, apex): (&ZoneId, &Name<'_>),
         key: KeyFileId,
     ) -> Result<(), End> {
-        let Some(facts) = self.protected_names() else {
+        let Some(facts) = self.names_to_read() else {
             return waits("the rows of the serial witness are not known");
         };
         if facts.served_key(apex) == Some(key) {

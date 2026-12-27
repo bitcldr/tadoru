@@ -1,5 +1,6 @@
 //! The end of a hold on a running server, from the answer of a person to what a start finds after it.
 
+use signer::KeyFileId;
 use tadoru_core::rights::Authority;
 use tadoru_core::{Acting, Clock, CommandState, WayIn};
 use zone_store::journal::{FAIL_NEXT_SYNC, RETRACT_FAILS_AT};
@@ -20,7 +21,7 @@ use crate::command::signing::turn::hooks;
 use crate::command::tests::{replace, roots_of};
 use crate::command::witness::restore_keys::tests::{Files, key};
 use crate::command::witness::tests::sweeps::clock_with;
-use crate::command::witness::tests::{NOW, offline};
+use crate::command::witness::tests::{NOW, offline, state_root};
 use crate::generation::pointer_sync::fail_pointer_sync_for_tests;
 
 const APEX: &str = "example.test";
@@ -662,6 +663,76 @@ fn the_end_of_a_hold_waits_for_a_freeze() {
     assert!(done.is_ok(), "{done:?}");
     assert_eq!(server.serves(), Ok(fixture.serial()));
     assert!(!server.is_frozen());
+}
+
+/// Write that a save ended the signing of the zone and that its key file `key` stayed in place.
+fn ended_with(fixture: &Fixture, key: KeyFileId) {
+    let file = state_root(&fixture.dir).join(state::STATE_FILE);
+    let store = rusqlite::Connection::open(file).unwrap();
+    let decision =
+        "INSERT INTO signing_decisions (command, kind, revision, decided_at, result, ended_at)
+         VALUES ('leave', 'generation', 1, 1, 'applied', 2)";
+    assert_eq!(store.execute(decision, []).unwrap(), 1);
+    let target = "INSERT INTO signing_targets (command, apex, name, zone_id, row, fact, ends_hold,
+             key_before, cleanup, key_note, state)
+         VALUES ('leave', ?1, ?2, ?3, 'stays', 'end', 0, ?4, 'stays', 'its name is taken', 'done')";
+    let own = (apex_key(&name(APEX)), APEX, id().to_string(), key.octets());
+    assert_eq!(store.execute(target, own).unwrap(), 1);
+}
+
+/// The key file of an ended signing signs nothing again, so it closes `--serve`, and the reason names
+/// the change of keys that retires the file. That is so with the server stopped too. An answer from
+/// before the end is not taken. `--leave` stays open, and another key file opens `--serve` again.
+/// Breaks: the key file in place is read with no question. The act takes an answer from before the end.
+/// A stopped server finds no record, or fails because it holds no witness.
+#[test]
+fn a_hold_does_not_end_with_the_key_of_an_ended_signing() {
+    let (fixture, files) = held();
+    let (octets, identity) = key(APEX);
+    files.put(&id(), &octets);
+    let server = Server::of(&fixture, &files, Clock::Synchronized);
+    let before = fixture.serial();
+    let ask = server.ask();
+    ended_with(&fixture, identity);
+    reload(&server.manager);
+    assert_eq!(server.release("r1", &ask), Err(OverrideError::Changed));
+    assert_eq!(server.state("r1"), None);
+    assert!(server.serves().is_err());
+
+    assert_eq!(fixture.serial(), before);
+    let is_closed = |manager: &ConfigManager, case: &str| {
+        let shown = manager.zones().signing().preview_override("a", &name(APEX));
+        for (way, offered) in &shown.unwrap().ways {
+            match (way, offered) {
+                (OverrideWay::Serve, OfferedWay::Closed { reason }) => {
+                    let ended = reason.contains("the one of a signing that ended");
+                    let new_key = "`tadoru zone signing on example-test --new-key`";
+                    assert!(ended && reason.contains(new_key), "{case}: {reason}");
+                }
+                (OverrideWay::Leave, OfferedWay::Closed { reason })
+                | (OverrideWay::Serve, OfferedWay::Open { words: reason, .. }) => {
+                    panic!("{case}, {way:?}: {reason}")
+                }
+                _ => {}
+            }
+        }
+    };
+    is_closed(&server.manager, "running");
+    drop(server);
+    let own = files.clone();
+    let stopped = ConfigManager::open(&roots_of(&fixture.dir)).unwrap();
+    let stopped = crate::command::with_key_files(stopped, move || Ok(Box::new(own.clone())));
+    stopped.set_wall_clock_for_tests(|| NOW + 120);
+    is_closed(&stopped, "stopped");
+    stopped.hold_witness_stopped().unwrap();
+    is_closed(&stopped, "stopped, with the witness held");
+    drop(stopped);
+
+    let server = Server::of(&fixture, &files, Clock::Synchronized);
+    is_closed(&server.manager, "after a start");
+    files.put(&id(), &key(APEX).0);
+    server.release("r2", &server.ask()).unwrap();
+    assert_eq!(server.serves(), Ok(fixture.serial()));
 }
 
 /// The version is lost after the hold ended. The zone then waits for its signature and is not held, the

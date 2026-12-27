@@ -1,8 +1,10 @@
 //! The decisions: one goes in, its targets settle or fail, and it goes once its receipt is durable.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 
 use rusqlite::{Connection, Transaction, params};
+use sqlite_base::part::{self, Part};
 use tadoru_core::{CommandId, UnixSeconds};
 
 use super::read::{self, frame_octets};
@@ -15,8 +17,8 @@ use super::{
 };
 use crate::error::StoreError;
 use crate::witness::{
-    Length, MAX_WITNESS_ROWS, SerialWitness, WitnessRow, WitnessState, WitnessWrite, apex_text,
-    apply, counted, hooks, inside_bound, read_file, serve_allows, set_rows, stored,
+    Length, MAX_WITNESS_ROWS, MIGRATIONS, SerialWitness, WitnessRow, WitnessState, WitnessWrite,
+    apex_text, apply, counted, hooks, inside_bound, read_file, serve_allows, set_rows, stored,
 };
 
 /// What is left of a decision after a write.
@@ -56,6 +58,23 @@ impl SerialWitness {
     /// A read that failed, and [`StoreError::Unreadable`] for a value that does not hold.
     pub fn decision(&self, command: &CommandId) -> Result<Option<SigningDecision>, StoreError> {
         let mut connection = self.lock();
+        let transaction = connection
+            .transaction()
+            .map_err(|error| StoreError::failed("beginning a transaction", &error))?;
+        read::decision(&transaction, command)
+    }
+
+    /// [`SerialWitness::decision`] of the state file under `state_root`, for a command with the server
+    /// stopped that must write no page. The caller found the witness with [`SerialWitness::look`].
+    ///
+    /// # Errors
+    ///
+    /// The errors of the open to read alone, and those of [`SerialWitness::decision`].
+    pub fn look_decision(
+        state_root: &Path,
+        command: &CommandId,
+    ) -> Result<Option<SigningDecision>, StoreError> {
+        let (mut connection, _) = part::open_part_read_only(state_root, Part::Serials, MIGRATIONS)?;
         let transaction = connection
             .transaction()
             .map_err(|error| StoreError::failed("beginning a transaction", &error))?;
