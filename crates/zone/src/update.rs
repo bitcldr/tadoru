@@ -584,6 +584,10 @@ impl Zone {
     /// An update that changes the zone and leaves its serial where it was moves the serial by
     /// `scheme` at `now` (RFC 2136 section 3.6), and the change carries the SOA before and after. An
     /// update that sets a serial of its own keeps it, and one that changes nothing keeps the serial.
+    /// In a signed zone the clients know the served serial alone, so an SOA has to be ahead of that
+    /// one. Its other fields go into the zone, whose serial moves by `scheme` as for each other
+    /// change, and [`Zone::asked_serial`] gives the serial that it asks for.
+    ///
     /// "Changes" reads [`Change`] rather than compares zones: a deletion of a set and its records
     /// added again in another order is no change. The zone after is the `Change` replayed onto the
     /// zone before, so an empty `Change` gives the zone before, order included.
@@ -667,6 +671,29 @@ impl Zone {
             self.age(&working, &mut change, client, &aging);
         }
         self.applied(working, change)
+    }
+
+    /// The serial that `update` asks a signed zone to serve next: that of its last SOA at the apex that
+    /// [`Zone::update`] takes. The source moves by its own scheme, so the zone after the update does not
+    /// say it. `None` where the update asks for none, or the zone is not signed.
+    pub fn asked_serial(&self, update: &Update<'_>) -> Option<Serial> {
+        self.signed()?;
+        let served = self.served_soa().serial;
+        update.updates().iter().fold(None, |asked, change| {
+            let UpdateRecord::Add(record) = change else {
+                return asked;
+            };
+            match &record.rdata {
+                RData::Soa(soa)
+                    if record.name == self.apex
+                        && soa.serial.is_ahead_of(served)
+                        && soa.serial.is_ahead_of(asked.unwrap_or(served)) =>
+                {
+                    Some(soa.serial)
+                }
+                _ => asked,
+            }
+        })
     }
 
     /// The keys of the adds of `update` that took effect, or that changed nothing because the zone
@@ -867,7 +894,8 @@ impl Zone {
             self.anames.keys().cloned().collect(),
             self.soa().serial,
         )
-        .with_timed_apex_ns(self.timed_apex_ns());
+        .with_timed_apex_ns(self.timed_apex_ns())
+        .with_served(self.signed().map(|_| self.served_soa().serial));
         self.check(update.prerequisites(), &working)?;
 
         // Every name and every add first, before any change (section 3.4.1).
@@ -908,6 +936,7 @@ impl Zone {
             }
         }
         working.move_serial(&self.apex, scheme, now, false);
+        debug_assert_eq!(working.asked, self.asked_serial(update));
         Ok(working)
     }
 
@@ -1302,6 +1331,12 @@ pub(crate) struct Working {
     /// an update keeps its time, and the set does not move while the update runs. Empty for the
     /// working sets of a record change, whose planner owns the rule.
     timed_apex_ns: HashSet<Vec<u8>>,
+    /// The serial that the clients of a signed zone get, which an SOA of theirs has to be ahead of.
+    /// `None` in a zone that is not signed, whose clients get [`Self::serial`].
+    served: Option<Serial>,
+    /// The serial of the last SOA that was taken, in a signed zone. It asks for the serial of the next
+    /// version alone: the source keeps its own count.
+    asked: Option<Serial>,
 }
 
 /// One set while an update changes it: its records in order, each found by its canonical data at
@@ -1442,7 +1477,15 @@ impl Working {
             before: BTreeMap::new(),
             trace: HashMap::new(),
             timed_apex_ns: HashSet::new(),
+            served: None,
+            asked: None,
         }
+    }
+
+    /// These working sets, with `served` as the serial that the clients of a signed zone get.
+    fn with_served(mut self, served: Option<Serial>) -> Self {
+        self.served = served;
+        self
     }
 
     /// These working sets, with `timed` as the canonical data of each NS record of the apex that
@@ -1634,7 +1677,8 @@ impl Working {
         now: SystemTime,
         moved: bool,
     ) {
-        if !moved && !self.changed() {
+        // An SOA that asks for a serial and changes no other field is a change too.
+        if !moved && self.asked.is_none() && !self.changed() {
             return;
         }
         let serial = self.serial;
@@ -1657,7 +1701,7 @@ impl Working {
 
     /// An add (section 3.4.2.2, and RFC 6672 section 5.2 for DNAME), and the rule that ignored it,
     /// where one did.
-    fn add(&mut self, record: Record<'static>, apex: &Name<'static>) -> Option<Ignored> {
+    fn add(&mut self, mut record: Record<'static>, apex: &Name<'static>) -> Option<Ignored> {
         let name = record.name.clone();
         let rtype = record.record_type();
         if rtype == RecordType::SOA {
@@ -1665,17 +1709,23 @@ impl Working {
             let held = self
                 .get(&name, RecordType::SOA)
                 .and_then(|set| set.records().next());
-            let larger = match (&record.rdata, held) {
-                (
-                    RData::Soa(new),
-                    Some(Record {
-                        rdata: RData::Soa(old),
-                        ..
-                    }),
-                ) => new.serial.is_ahead_of(old.serial) && new.serial.is_ahead_of(self.serial),
-                _ => false,
+            let old = match held.map(|held| &held.rdata) {
+                Some(RData::Soa(old)) if name == *apex => old.serial,
+                _ => return Some(Ignored::Soa),
             };
-            if name == *apex && larger {
+            let RData::Soa(new) = &mut record.rdata else {
+                return Some(Ignored::Soa);
+            };
+            let start = self.served.unwrap_or(self.serial);
+            let last = match self.served {
+                Some(served) => self.asked.unwrap_or(served),
+                None => old,
+            };
+            if new.serial.is_ahead_of(last) && new.serial.is_ahead_of(start) {
+                if self.served.is_some() {
+                    self.asked = Some(new.serial);
+                    new.serial = self.serial;
+                }
                 let set = self.set_mut(&name, RecordType::SOA);
                 set.clear();
                 set.insert(record);

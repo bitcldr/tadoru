@@ -78,7 +78,8 @@
 //!   signed form at the serial of its source. The first refusal comes from the same second reading,
 //!   over the records of the signed form, where a deletion of a type of the signer is refused. Past
 //!   it, the zone takes the update as the zone with no signed form takes the same changes with no
-//!   condition: the same change and the same source, or the same refusal.
+//!   condition: the same change and the same source, or the same refusal. The serial of an SOA
+//!   differs: the signed zone asks for it, and moves its own serial by the scheme.
 
 #![no_main]
 
@@ -1658,12 +1659,24 @@ fn signed_alike(zone: &Zone, expiry: bool, update: &Update<'_>) {
     };
     match (found, plain.update(&free, SerialScheme::Increment, NOW)) {
         (Ok(found), Ok(plain)) => {
-            assert_eq!(found.change, plain.change, "a signed zone changed another way");
-            assert_eq!(
-                (found.zone.source_digest(), found.zone.soa().serial),
-                (plain.zone.source_digest(), plain.zone.soa().serial),
-                "a signed zone has another source"
-            );
+            let start = signed.soa().serial;
+            let next = SerialScheme::Increment.next(start, NOW);
+            let moved = if plain.change.is_empty() { start } else { next };
+            assert_eq!(found.zone.soa().serial, moved, "the source took another serial");
+            let asked = signed.asked_serial(update);
+            let served = asked.unwrap_or(moved);
+            assert_eq!(plain.zone.soa().serial, served, "another serial was asked for");
+            let added = |change: &Change, serial| {
+                let mut added = change.added.clone();
+                for record in &mut added {
+                    if let RData::Soa(soa) = &mut record.rdata {
+                        soa.serial = serial;
+                    }
+                }
+                added
+            };
+            assert_eq!(added(&found.change, served), plain.change.added);
+            assert_eq!(found.change.removed, plain.change.removed);
         }
         (found, plain) => assert_eq!(found.err(), plain.err(), "a signed zone refused another way"),
     }

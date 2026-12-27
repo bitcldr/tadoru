@@ -29,6 +29,10 @@ fn source() -> Zone {
 
 /// `source` signed with `chain`, at the serial [`SERVED`].
 fn signed_with(source: Zone, chain: fn(&Zone, u16, u8) -> Vec<Record<'static>>) -> Zone {
+    signed_at(source, chain, SERVED)
+}
+
+fn signed_at(source: Zone, chain: fn(&Zone, u16, u8) -> Vec<Record<'static>>, served: u32) -> Zone {
     let apex = source.apex().clone();
     let ttl = Ttl::new(300).unwrap();
     let key = Dnskey::new(
@@ -54,7 +58,7 @@ fn signed_with(source: Zone, chain: fn(&Zone, u16, u8) -> Vec<Record<'static>>) 
     for rdata in [RData::Dnskey(key), signature(T::SOA), signature(T::DNSKEY)] {
         records.push(Record::new(apex.clone(), Class::IN, ttl, rdata));
     }
-    let soa = Record::new(apex, Class::IN, ttl, soa_of(SERVED));
+    let soa = Record::new(apex, Class::IN, ttl, soa_of(served));
     source.with_signed(soa, records).unwrap()
 }
 
@@ -271,6 +275,129 @@ fn no_update_deletes_a_record_of_the_signer() {
             assert_eq!(removed.count() > 0, owner == "nas", "{owner}");
         }
     }
+}
+
+/// The SOA of the tests with another MINIMUM where `minimum` says so.
+fn soa_with(serial: u32, minimum: u32) -> Vec<u8> {
+    let RData::Soa(mut soa) = soa_of(serial) else {
+        unreachable!("an SOA");
+    };
+    soa.minimum = minimum;
+    data("@", Class::IN, 300, RData::Soa(soa))
+}
+
+/// `source` at `serial`, served at `served`.
+fn far(serial: u32, served: u32) -> Zone {
+    let text =
+        format!("$TTL 300\n@ SOA ns admin {serial} 3600 600 604800 300\n@ NS ns\nns A 192.0.2.1\n");
+    let id = ZoneId::new("home-arpa").unwrap();
+    let source = Zone::read(id, name("home.arpa"), &text).unwrap();
+    signed_at(source, signed_chain, served)
+}
+
+/// An SOA of a client is judged by the serial that the client gets, and asks for the next one of those.
+/// The serial of the source moves by its scheme alone, and the frame of each change replays. The served
+/// serial is far from the one of the source, on both sides of it.
+/// Breaks: the SOA is compared with the source. The source takes the serial of the client.
+#[test]
+fn an_soa_of_a_client_asks_for_the_served_serial_alone() {
+    const HALF: u32 = 1 << 31;
+    // The last word: whether the serial of the source is one that a client can ask for.
+    let zones = [
+        (5, 900, false),
+        (5, HALF, false),
+        (5, HALF + 100, true),
+        (900, 5, true),
+        (7, 7, false),
+    ];
+    for (source, served, source_is_ahead) in zones {
+        let zone = far(source, served);
+        let ahead = |by: u32| served.wrapping_add(by);
+        let cases = [
+            (ahead(0), false),
+            (served.wrapping_sub(1), false),
+            (source, source_is_ahead),
+            (ahead(HALF), false),
+            (ahead(1), true),
+            (ahead(50), true),
+            (ahead(HALF - 1), true),
+        ];
+        for (asked, takes) in cases {
+            let bytes = message(&[], &[soa_with(asked, 60)]);
+            let update = Update::parse(&bytes).unwrap();
+            let wanted = takes.then_some(Serial::new(asked));
+            assert_eq!(
+                zone.asked_serial(&update),
+                wanted,
+                "{source} {served} {asked}"
+            );
+            let applied = zone
+                .update(&update, SerialScheme::Increment, now())
+                .unwrap();
+            assert_eq!(
+                applied.change.is_empty(),
+                !takes,
+                "{source} {served} {asked}"
+            );
+            let step = u32::from(takes);
+            assert_eq!(applied.zone.soa().serial, Serial::new(source + step));
+            assert_eq!(applied.zone.soa().minimum, if takes { 60 } else { 300 });
+            if takes {
+                let replayed = zone.replay(&transaction_of(&zone, &applied)).unwrap();
+                assert_eq!(replayed.source_digest(), applied.zone.source_digest());
+            }
+        }
+    }
+}
+
+/// An SOA that changes its serial alone is a change of the zone, and strict mode takes it too. The last
+/// of two SOAs that each move forward asks. One that moves back is ignored, also behind the first one.
+/// Breaks: an SOA with no other new field is no change. Each SOA is compared with the served one alone.
+#[test]
+fn the_last_soa_that_moves_forward_asks() {
+    let zone = far(5, 900);
+    let ask = |serials: &[u32]| {
+        let adds: Vec<_> = serials.iter().map(|one| soa_with(*one, 300)).collect();
+        let bytes = message(&[], &adds);
+        let update = Update::parse(&bytes).unwrap();
+        let applied = zone
+            .update(&update, SerialScheme::Increment, now())
+            .unwrap();
+        let asked = zone.asked_serial(&update).map(Serial::value);
+        (
+            asked,
+            applied.zone.soa().serial.value(),
+            applied.change.is_empty(),
+        )
+    };
+    assert_eq!(ask(&[901]), (Some(901), 6, false));
+    assert_eq!(ask(&[901, 950]), (Some(950), 6, false));
+    assert_eq!(ask(&[950, 901]), (Some(950), 6, false));
+    assert_eq!(ask(&[900]), (None, 5, true));
+    // Two steps of nearly half the space each would come round behind the start.
+    let far_on = 900 + ((1 << 31) - 2);
+    assert_eq!(ask(&[far_on, far_on + 10]), (Some(far_on), 6, false));
+
+    let bytes = message(&[], &[soa_with(901, 300)]);
+    let update = Update::parse(&bytes).unwrap();
+    assert!(
+        zone.update_strict(&update, SerialScheme::Increment, now())
+            .is_ok()
+    );
+    // The same update again, once the zone serves it.
+    let again = far(6, 901);
+    assert_eq!(again.asked_serial(&update), None);
+    let applied = again
+        .update(&update, SerialScheme::Increment, now())
+        .unwrap();
+    assert!(applied.change.is_empty());
+    // A zone that is not signed serves the serial of the client as its own.
+    let plain = source();
+    assert_eq!(plain.asked_serial(&update), None);
+    let applied = plain
+        .update(&update, SerialScheme::Increment, now())
+        .unwrap();
+    assert_eq!(applied.zone.soa().serial, Serial::new(901));
 }
 
 /// The deletion is ignored in a zone that was never signed, and again in one whose signing ended. A zone
