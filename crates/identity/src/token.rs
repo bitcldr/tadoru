@@ -26,6 +26,12 @@ pub enum Kid {
 /// Why a token is refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum TokenProblem {
+    #[error("the login began for another purpose")]
+    AnotherPurpose,
+    #[error("the keys were read for other settings of the provider")]
+    KeysOfOtherSettings,
+    #[error("the keys were read from another address than the metadata name")]
+    KeysOfAnotherAddress,
     #[error("the keys are those of another issuer")]
     KeysOfAnotherIssuer,
     #[error("the token has more than 256 KiB")]
@@ -110,9 +116,13 @@ impl std::fmt::Display for Kid {
 
 impl TokenProblem {
     /// Whether the provider can have a newer key that the token fits. A token that does not name its
-    /// key shows a change of the key only by a signature that does not hold.
+    /// key shows a change of the key only by a signature that does not hold. Keys from an address that
+    /// the metadata no longer name are old, too.
     pub fn newer_keys_help(self) -> bool {
-        matches!(self, Self::UnknownKey(_) | Self::Signature(Kid::Missing))
+        matches!(
+            self,
+            Self::UnknownKey(_) | Self::Signature(Kid::Missing) | Self::KeysOfAnotherAddress
+        )
     }
 }
 

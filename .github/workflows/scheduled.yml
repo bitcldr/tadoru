@@ -438,6 +438,7 @@ jobs:
           - crate: identity
             targets: >-
               oidc_metadata oidc_keys oidc_token oidc_claims
+              oidc_token_answer oidc_userinfo
           - crate: blocklist-sources
             targets: >-
               redirect_beside
@@ -647,6 +648,7 @@ jobs:
         crates/zone:signed_file crates/pipeline:signed_answer crates/zone:signed_copy
         crates/core:login_code_parse crates/identity:oidc_metadata crates/identity:oidc_keys
         crates/identity:oidc_token crates/identity:oidc_claims
+        crates/identity:oidc_token_answer crates/identity:oidc_userinfo
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

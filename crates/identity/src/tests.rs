@@ -10,5 +10,6 @@ mod flow;
 mod keys;
 mod metadata;
 mod reasons;
+mod redemption;
 mod seeds;
 mod token;

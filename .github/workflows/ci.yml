@@ -735,6 +735,7 @@ jobs:
           - crate: identity
             targets: >-
               oidc_metadata oidc_keys oidc_token oidc_claims
+              oidc_token_answer oidc_userinfo
           - crate: blocklist-sources
             targets: >-
               redirect_beside

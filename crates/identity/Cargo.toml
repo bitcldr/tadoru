@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "A login at an OpenID Connect provider: the request for its metadata, and the readers of what it sends. It checks the signature and the claims of the ID token, and gives nothing of a token that fails. It reads no file, and stores nothing."
+description = "A login at an OpenID Connect provider: the requests for its metadata, its keys, the tokens of a code and userinfo, and the readers of the answers. It checks the signature and the claims of the ID token, and gives nothing of a token that fails. It reads no file, and stores nothing."
 
 # Rule: only the files of `src/ask/` name `outbound`, `tokio`, `tokio-rustls`, `hyper`, `hyper-util`,
 # `http-body-util` and `tracing`. The readers open no connection.

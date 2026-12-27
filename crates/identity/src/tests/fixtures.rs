@@ -18,8 +18,8 @@ pub(super) use crate::fuzzing::{
     CLIENT, ISSUER, METADATA, NONCE, NOW, expected, expected_confirmation,
 };
 use crate::{
-    ClientAuth, Confirmation, FlowProblem, HttpsUrl, IdToken, Issuer, KeySet, LoginStart, Mark,
-    Metadata, Provider, Purpose, RedirectUri, Registration, RegistrationParts, TokenProblem,
+    ClientAuth, Confirmation, FlowProblem, Grant, HttpsUrl, IdToken, Issuer, KeySet, LoginStart,
+    Mark, Metadata, Provider, Purpose, RedirectUri, Registration, RegistrationParts, TokenProblem,
     Verifier,
 };
 
@@ -241,4 +241,11 @@ pub(super) fn start(provider: &Provider, purpose: Purpose) -> LoginStart {
         Verifier::new(octets.try_into().unwrap()),
         purpose,
     )
+}
+
+/// The grant of the code `code-1`, which a good callback brought.
+pub(super) fn grant(provider: &Arc<Provider>, purpose: Purpose) -> Grant {
+    let start = start(provider, purpose);
+    let answer = "code=code-1&state=state-1";
+    provider.check_callback(start, answer).unwrap()
 }

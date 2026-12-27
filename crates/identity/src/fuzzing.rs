@@ -1,4 +1,4 @@
-//! The four fuzz targets of this crate. The checks live here rather than in `fuzz/`, so that `cargo
+//! The six fuzz targets of this crate. The checks live here rather than in `fuzz/`, so that `cargo
 //! test` runs every seed and every regression through them.
 //!
 //! What a reader takes is read here a second time with `serde_json` alone, and has to hold the rules
@@ -9,9 +9,10 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde_json::Value;
 use tadoru_core::{Clock, UnixSeconds};
 
-use crate::claims::{Confirmation, Expected, ExpectedConfirmation, IdToken};
+use crate::claims::{Confirmation, Expected, ExpectedConfirmation, IdToken, PersonGroups};
 use crate::keys::KeySet;
 use crate::metadata::{Issuer, Metadata};
+use crate::redemption::{add_userinfo, tokens};
 use crate::signature::{Algorithm, PublicKey};
 use crate::token::{Verified, verify};
 
@@ -249,6 +250,80 @@ pub fn oidc_claims(data: &[u8]) -> Result<(), String> {
         )?;
     }
     Ok(())
+}
+
+/// The target `oidc_token_answer`: the octets are the answer of the token endpoint.
+pub fn oidc_token_answer(data: &[u8]) -> Result<(), String> {
+    let Ok((id_token, access_token)) = tokens(data) else {
+        return Ok(());
+    };
+    let again: Value = serde_json::from_slice(data).map_err(|error| error.to_string())?;
+    ensure(again["id_token"] == id_token.expose(), "the ID token")?;
+    ensure(!id_token.is_empty(), "an ID token of some length")?;
+    ensure(again["access_token"] == access_token.expose(), "the token")?;
+    let kind = again["token_type"].as_str().unwrap_or_default();
+    ensure(kind.to_lowercase() == "bearer", "the type")?;
+    // The grammar of RFC 6750 as a state: some characters, then `=` alone.
+    let mut padding = false;
+    for (at, character) in access_token.expose().chars().enumerate() {
+        padding |= character == '=';
+        let body =
+            matches!(character, 'a'..='z' | 'A'..='Z' | '0'..='9') || "-._~+/".contains(character);
+        ensure(
+            at < 16_384
+                && if padding {
+                    character == '=' && at > 0
+                } else {
+                    body
+                },
+            "a token that a header can hold",
+        )?;
+    }
+    ensure(!access_token.is_empty(), "a token of some length")
+}
+
+/// The target `oidc_userinfo`: the octets are the answer of the userinfo endpoint for the person of
+/// an ID token that has a name and no groups.
+pub fn oidc_userinfo(data: &[u8]) -> Result<(), String> {
+    let issuer = Issuer::parse(ISSUER).map_err(|error| error.to_string())?;
+    let claims = format!(
+        r#"{{"iss":"{ISSUER}","sub":"alice","aud":"{CLIENT}","nonce":"{NONCE}","exp":{},"iat":{NOW},
+"name":"Alice"}}"#,
+        NOW + 300
+    );
+    let login = IdToken::read(&Verified::unsigned(claims.as_bytes()), &expected(&issuer))
+        .map_err(|error| error.to_string())?;
+    let mut person = login.person().clone();
+    if add_userinfo(&mut person, data, "groups").is_err() {
+        return ensure(&person == login.person(), "a refusal adds nothing");
+    }
+    let again: Value = serde_json::from_slice(data).map_err(|error| error.to_string())?;
+    ensure(again["sub"] == "alice", "the same person")?;
+    ensure(person.subject() == "alice", "the subject stays")?;
+    ensure(person.name() == Some("Alice"), "a signed name stays")?;
+    if let Some(name) = person.preferred_username() {
+        ensure(again["preferred_username"] == name, "the user name")?;
+    }
+    match (person.groups(), again.get("groups")) {
+        (PersonGroups::NotSent, None) => Ok(()),
+        (PersonGroups::Unreadable, Some(groups)) => ensure(
+            !groups.is_string()
+                && !groups
+                    .as_array()
+                    .is_some_and(|all| all.iter().all(Value::is_string)),
+            "groups that do not read",
+        ),
+        (PersonGroups::Sent { names, .. }, Some(groups)) => ensure(
+            names.iter().all(|name| {
+                groups == name.as_str()
+                    || groups
+                        .as_array()
+                        .is_some_and(|all| all.iter().any(|one| one == name.as_str()))
+            }),
+            "each group was sent",
+        ),
+        _ => Err("groups from nowhere, or groups that were lost".to_owned()),
+    }
 }
 
 pub(crate) fn expected(issuer: &Issuer) -> Expected<'_> {

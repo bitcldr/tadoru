@@ -1,4 +1,4 @@
-//! The seeds of the four fuzz targets, written and replayed here, and the replay of their
+//! The seeds of the six fuzz targets, written and replayed here, and the replay of their
 //! regressions.
 
 use std::path::PathBuf;
@@ -7,18 +7,21 @@ use serde_json::json;
 
 use super::fixtures::{METADATA, NOW, Signer, claims, encode, metadata, with};
 use crate::fuzzing::{
-    keys_of_the_rfcs, oidc_claims, oidc_keys, oidc_metadata, oidc_token, vectors,
+    keys_of_the_rfcs, oidc_claims, oidc_keys, oidc_metadata, oidc_token, oidc_token_answer,
+    oidc_userinfo, vectors,
 };
 use crate::keys::KeySet;
 use crate::token::verify;
 
 type Check = fn(&[u8]) -> Result<(), String>;
 
-const TARGETS: [(&str, Check); 4] = [
+const TARGETS: [(&str, Check); 6] = [
     ("oidc_metadata", oidc_metadata),
     ("oidc_keys", oidc_keys),
     ("oidc_token", oidc_token),
     ("oidc_claims", oidc_claims),
+    ("oidc_token_answer", oidc_token_answer),
+    ("oidc_userinfo", oidc_userinfo),
 ];
 
 fn dir(kind: &str, target: &str) -> PathBuf {
@@ -91,6 +94,36 @@ fn seeds(target: &str) -> Vec<(&'static str, String)> {
             (
                 "none",
                 format!("{}.{}.", encode(r#"{"alg":"none"}"#), encode("{}")),
+            ),
+        ],
+        "oidc_token_answer" => {
+            let small = json!({
+                "id_token": vectors::EDDSA, "access_token": "aZ09-._~+/==", "token_type": "Bearer",
+            });
+            let more = json!({"token_type": "bearer", "expires_in": 300, "refresh_token": "r"});
+            let broken = json!({"access_token": "a\r\nb: c"});
+            vec![
+                ("small", small.to_string()),
+                ("full", with(small.clone(), more).to_string()),
+                ("a-token-with-a-line", with(small, broken).to_string()),
+                ("a-refusal", r#"{"error":"invalid_grant"}"#.to_owned()),
+            ]
+        }
+        "oidc_userinfo" => vec![
+            ("small", r#"{"sub":"alice"}"#.to_owned()),
+            (
+                "full",
+                r#"{"sub":"alice","groups":["home"],"name":"A","preferred_username":"alice"}"#
+                    .to_owned(),
+            ),
+            ("one-group", r#"{"sub":"alice","groups":"home"}"#.to_owned()),
+            (
+                "unreadable-groups",
+                r#"{"sub":"alice","groups":[1]}"#.to_owned(),
+            ),
+            (
+                "another-person",
+                r#"{"sub":"bob","groups":["admins"],"preferred_username":"bob"}"#.to_owned(),
             ),
         ],
         _ => {

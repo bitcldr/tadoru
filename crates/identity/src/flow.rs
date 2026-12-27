@@ -1,8 +1,9 @@
-//! The start of a login: the settings of a provider, its metadata, and the address that the browser is
-//! sent to.
+//! One login from its start to the code that the browser brings back.
 //!
-//! A [`Provider`] is the metadata together with the [`Registration`] that they were read for, so what
-//! the settings of one provider hold does not go to the endpoint of another one.
+//! The types hold the order. A [`Grant`], which is what a code is redeemed with, comes from
+//! [`Provider::check_callback`] alone, and that compares the answer of the browser with the
+//! [`LoginStart`] of the same browser first. A [`Provider`] is the metadata together with the
+//! [`Registration`] that they were read for, so no secret goes to the endpoint of another provider.
 
 use std::fmt;
 use std::sync::Arc;
@@ -25,6 +26,11 @@ const SCOPES_MAX: usize = 32;
 const SCOPE_MAX: usize = 256;
 /// The most octets of the address that the browser is sent to.
 const ADDRESS_MAX: usize = 8192;
+/// The most octets of the query of the callback.
+const QUERY_MAX: usize = 16 * 1024;
+/// The most characters of a code.
+const CODE_MAX: usize = 4096;
+
 /// What the authorization endpoint can hold in its own query. The first ones are written here, and a
 /// parameter must not be there twice (RFC 6749 section 3.1). The last three change how the answer
 /// comes back or what is asked: with `form_post`, the browser leaves the login cookie out.
@@ -68,6 +74,31 @@ pub enum FlowProblem {
     NoState,
     #[error("the address for the browser is longer than 8,192 characters")]
     TooLong,
+}
+
+/// Why the answer that the browser brought back is refused. Nothing was asked yet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum CallbackProblem {
+    #[error("the login began with other settings")]
+    OtherSettings,
+    #[error("the provider changed its endpoints since the login began, so start the login again")]
+    OtherEndpoints,
+    #[error("the query is longer than 16 KiB or does not read")]
+    Query,
+    #[error("the answer has one of its parameters twice")]
+    Repeated,
+    #[error("the state is not the one of this login")]
+    State,
+    #[error("the answer names another issuer")]
+    Issuer,
+    #[error("the answer names no issuer, and the provider says that it does")]
+    NoIssuer,
+    #[error("the provider refused the login: the person or the provider said no")]
+    AccessDenied,
+    #[error("the provider answered with an error")]
+    Refused,
+    #[error("the answer has no code, or one that is no code")]
+    Code,
 }
 
 /// The mark of the settings that a login and all that the provider sent belong to. A change of the
@@ -187,6 +218,10 @@ pub struct Verifier(Secret);
 impl Verifier {
     pub fn new(octets: [u8; 32]) -> Self {
         Self(Secret::new(URL_SAFE_NO_PAD.encode(octets)))
+    }
+
+    pub(crate) fn secret(&self) -> &Secret {
+        &self.0
     }
 
     /// What the first request sends in its place (section 4.2).
@@ -365,6 +400,60 @@ impl Provider {
             false => Ok(address),
         }
     }
+
+    /// The code of the answer that the browser brought back, where the answer belongs to `start`.
+    ///
+    /// `query` is the text after the `?`. No part of it is used before `state` fits, and an error of
+    /// the provider is held to the same checks (RFC 9207 section 2.4).
+    pub fn check_callback(
+        self: &Arc<Self>,
+        start: LoginStart,
+        query: &str,
+    ) -> Result<Grant, CallbackProblem> {
+        if !self.began(&start) {
+            return Err(CallbackProblem::OtherSettings);
+        }
+        if start.endpoints != EndpointsDigest::of(&self.metadata) {
+            return Err(CallbackProblem::OtherEndpoints);
+        }
+        if query.len() > QUERY_MAX {
+            return Err(CallbackProblem::Query);
+        }
+        let members = form::members(query).ok_or(CallbackProblem::Query)?;
+        let one = |name: &str| {
+            let mut found = members.iter().filter(|(sent, _)| sent.as_str() == name);
+            match (found.next(), found.next()) {
+                (_, Some(_)) => Err(CallbackProblem::Repeated),
+                (first, None) => Ok(first.map(|(_, value)| value.as_str())),
+            }
+        };
+        let (state, issuer, error, code) =
+            (one("state")?, one("iss")?, one("error")?, one("code")?);
+        if start.state.is_empty() || state.map(Secret::new).as_ref() != Some(&start.state) {
+            return Err(CallbackProblem::State);
+        }
+        match issuer {
+            Some(issuer) if issuer != start.issuer.as_str() => {
+                return Err(CallbackProblem::Issuer);
+            }
+            None if self.metadata.sends_iss() => return Err(CallbackProblem::NoIssuer),
+            _ => {}
+        }
+        match error {
+            Some("access_denied") => return Err(CallbackProblem::AccessDenied),
+            Some(_) => return Err(CallbackProblem::Refused),
+            None => {}
+        }
+        // RFC 6749 appendix A.11.
+        let code = code
+            .filter(|code| (1..=CODE_MAX).contains(&code.len()) && code.bytes().all(printable))
+            .ok_or(CallbackProblem::Code)?;
+        Ok(Grant {
+            provider: Arc::clone(self),
+            start,
+            code: Secret::new(code),
+        })
+    }
 }
 
 impl fmt::Debug for Mark {
@@ -379,6 +468,37 @@ impl fmt::Debug for Provider {
             .debug_struct("Provider")
             .field("metadata", &self.metadata)
             .finish_non_exhaustive()
+    }
+}
+
+/// A code that belongs to the login of this browser.
+///
+/// Only [`Provider::check_callback`] makes one, and the token request consumes it. So one check gives
+/// one request. Two callbacks with the same start still give two: only the caller, which takes the
+/// start out of its store, can stop the second.
+#[derive(Debug)]
+pub struct Grant {
+    provider: Arc<Provider>,
+    start: LoginStart,
+    code: Secret,
+}
+
+impl Grant {
+    pub(crate) fn provider(&self) -> &Arc<Provider> {
+        &self.provider
+    }
+
+    pub(crate) fn code(&self) -> &Secret {
+        &self.code
+    }
+
+    pub(crate) fn start(&self) -> &LoginStart {
+        &self.start
+    }
+
+    /// The provider and the start, once the code is spent.
+    pub(crate) fn spent(self) -> (Arc<Provider>, LoginStart) {
+        (self.provider, self.start)
     }
 }
 

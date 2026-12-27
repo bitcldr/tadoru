@@ -1,13 +1,13 @@
-//! The settings of a provider, and the address for the browser.
+//! The address for the browser, and the check of what the browser brings back.
 
 use serde_json::json;
 use tadoru_core::{Secret, UnixSeconds};
 
-use super::fixtures::{NOW, provider, registration_parts, start};
+use super::fixtures::{CLIENT, ISSUER, NOW, grant, provider, registration_parts, start};
 use crate::form::{body, encode, members};
 use crate::{
-    ClientAuth, FlowProblem, HttpsUrl, Listed, Purpose, RedirectUri, Registration,
-    RegistrationParts,
+    CallbackProblem, ClientAuth, EndpointsDigest, FlowProblem, HttpsUrl, Issuer, Listed, Mark,
+    Purpose, RedirectUri, Registration, RegistrationParts,
 };
 
 const CONFIRMATION: Purpose = Purpose::Confirmation {
@@ -234,5 +234,218 @@ fn the_callback_is_on_the_host_of_the_console() {
         "https://dns1.lan//",
     ] {
         assert_eq!(of(bad), Err(FlowProblem::ConsoleAddress), "{bad}");
+    }
+}
+
+/// A start of other settings makes no address and no grant. Break: leave one field out of the
+/// comparison.
+#[test]
+fn a_login_stays_with_the_settings_that_it_began_with() {
+    let good = provider(registration_parts(), json!({})).unwrap();
+    let other: [fn(&mut RegistrationParts); 3] = [
+        |parts| parts.mark = Mark::new([2; 16]),
+        |parts| parts.client_id = "other".to_owned(),
+        |parts| {
+            let console = HttpsUrl::parse("https://dns2.lan").unwrap();
+            parts.redirect_uri = RedirectUri::of(&console).unwrap();
+        },
+    ];
+    let mut starts: Vec<_> = other
+        .into_iter()
+        .map(|change| {
+            let mut parts = registration_parts();
+            change(&mut parts);
+            start(&provider(parts, json!({})).unwrap(), Purpose::Login)
+        })
+        .collect();
+    let mut moved = start(&good, Purpose::Login);
+    moved.issuer = Issuer::parse("https://other.example").unwrap();
+    starts.push(moved);
+    for start in starts {
+        assert_eq!(good.address(&start), Err(FlowProblem::OtherSettings));
+        let grant = good.check_callback(start, "code=code-1&state=state-1");
+        assert_eq!(grant.err(), Some(CallbackProblem::OtherSettings));
+    }
+    // The settings of one issuer with the metadata of another.
+    let mut parts = registration_parts();
+    parts.issuer = Issuer::parse("https://other.example").unwrap();
+    assert_eq!(
+        provider(parts, json!({})).err(),
+        Some(FlowProblem::AnotherIssuer)
+    );
+}
+
+/// The provider changes while the browser is away, and the settings stay. The start goes through the
+/// form that a caller stores. Breaks: leave one of the three out of the digest; make the digest again
+/// from the new metadata.
+#[test]
+fn a_login_does_not_go_on_at_a_provider_that_changed() {
+    let full = json!({
+        "authorization_endpoint": "https://id.example/authorize", "token_endpoint": "https://id.example/token",
+        "authorization_response_iss_parameter_supported": true,
+    });
+    let old = provider(registration_parts(), full.clone()).unwrap();
+    let mut begun = start(&old, Purpose::Login);
+    begun.endpoints = EndpointsDigest::new(begun.endpoints.octets());
+    let answer = format!("code=code-1&state=state-1&iss={}", *encode(ISSUER));
+    for change in [
+        json!({"authorization_endpoint": "https://id.example/authorize2"}),
+        json!({"token_endpoint": "https://other.example/token"}),
+        json!({"authorization_response_iss_parameter_supported": false}),
+    ] {
+        let new = provider(
+            registration_parts(),
+            super::fixtures::with(full.clone(), change),
+        )
+        .unwrap();
+        assert_eq!(new.address(&begun), Err(FlowProblem::OtherEndpoints));
+        let grant = new.check_callback(begun.clone(), &answer);
+        assert_eq!(grant.err(), Some(CallbackProblem::OtherEndpoints));
+    }
+    // What the login does not rely on can change.
+    let keys = json!({"jwks_uri": "https://id.example/keys2"});
+    let same = provider(registration_parts(), super::fixtures::with(full, keys)).unwrap();
+    assert!(same.check_callback(begun, &answer).is_ok());
+}
+
+fn callback(says_iss: bool, answer: &str) -> Option<CallbackProblem> {
+    let says = json!({"authorization_response_iss_parameter_supported": says_iss});
+    let provider = provider(registration_parts(), says).unwrap();
+    let start = start(&provider, Purpose::Login);
+    provider.check_callback(start, answer).err()
+}
+
+/// Breaks: take the first of two; look at the error before the state; let a missing `iss` pass.
+#[test]
+fn the_answer_of_the_browser_belongs_to_the_login() {
+    use CallbackProblem as Is;
+    let iss = encode(ISSUER);
+    let good = format!("code=code-1&state=state-1&iss={}&session_state=x", *iss);
+    assert_eq!(callback(true, &good), None);
+    assert_eq!(callback(false, &good), None);
+    assert_eq!(callback(false, "code=code-1&state=state-1"), None);
+    for (says, answer, problem) in [
+        (true, "code=code-1&state=state-1", Is::NoIssuer),
+        (true, "error=access_denied&state=state-1", Is::NoIssuer),
+        (
+            false,
+            "code=code-1&state=state-1&iss=https%3A%2F%2Fid.example%2Fo%2Ftadoru",
+            Is::Issuer,
+        ),
+        (false, "code=code-1&state=state-1&iss=", Is::Issuer),
+        (
+            false,
+            "error=x&state=state-1&iss=https%3A%2F%2Fother.example",
+            Is::Issuer,
+        ),
+        (false, "code=code-1", Is::State),
+        (false, "code=code-1&state=", Is::State),
+        (false, "code=code-1&state=state-2", Is::State),
+        (false, "code=code-1&state=State-1", Is::State),
+        (false, "error=access_denied&state=state-2", Is::State),
+        (
+            false,
+            "code=code-1&state=state-1&state=state-1",
+            Is::Repeated,
+        ),
+        (false, "code=code-1&code=code-1&state=state-1", Is::Repeated),
+        (
+            false,
+            "code=code-1&%63ode=code-2&state=state-1",
+            Is::Repeated,
+        ),
+        (false, "error=a&error=b&state=state-1", Is::Repeated),
+        (false, "code=code-1&state=state-1&iss=a&iss=b", Is::Repeated),
+        (false, "error=access_denied&state=state-1", Is::AccessDenied),
+        (
+            false,
+            "error=login_required&state=state-1&code=code-1",
+            Is::Refused,
+        ),
+        (false, "state=state-1", Is::Code),
+        (false, "code=&state=state-1", Is::Code),
+        (false, "code=a%0Ab&state=state-1", Is::Code),
+        (false, "code=%C3%A9&state=state-1", Is::Code),
+        (false, "code=%zz&state=state-1", Is::Query),
+        (false, "", Is::State),
+    ] {
+        assert_eq!(callback(says, answer), Some(problem), "{answer}");
+    }
+    let long = |length| format!("state=state-1&code={}", "c".repeat(length));
+    assert_eq!(callback(false, &long(4096)), None);
+    assert_eq!(callback(false, &long(4097)), Some(Is::Code));
+    assert_eq!(callback(false, &long(16 * 1024)), Some(Is::Query));
+}
+
+/// Break: compare the two texts where both are empty.
+#[test]
+fn a_login_with_no_state_fits_no_answer() {
+    let provider = provider(registration_parts(), json!({})).unwrap();
+    let mut empty = start(&provider, Purpose::Login);
+    empty.state = Secret::new("");
+    assert_eq!(provider.address(&empty), Err(FlowProblem::NoState));
+    let grant = provider.check_callback(empty, "code=code-1&state=");
+    assert_eq!(grant.err(), Some(CallbackProblem::State));
+    let mut empty = start(&provider, Purpose::Login);
+    empty.nonce = Secret::new("");
+    assert_eq!(provider.address(&empty), Err(FlowProblem::NoState));
+}
+
+/// Break: derive `Debug` for the settings.
+#[test]
+fn nothing_of_a_login_prints_its_secrets() {
+    let mut parts = registration_parts();
+    parts.client_id = "MARKED".to_owned();
+    parts.client_secret = Secret::new("MARKED");
+    parts.scopes.push("MARKED".to_owned());
+    let registration = Registration::new(parts).unwrap();
+    let mut parts = registration_parts();
+    parts.client_secret = Secret::new("MARKED");
+    let provider = provider(parts, json!({})).unwrap();
+    let mut start = start(&provider, Purpose::Login);
+    start.state = Secret::new("MARKED");
+    start.nonce = Secret::new("MARKED");
+    let verifier = format!("{:?}", start.verifier);
+    let shown = format!("{start:?}");
+    let grant = provider
+        .check_callback(start, "state=MARKED&code=MARKED")
+        .unwrap();
+    for text in [
+        format!("{registration:?}"),
+        format!("{provider:?}"),
+        format!("{grant:?}"),
+        verifier,
+        shown,
+    ] {
+        assert!(
+            !text.contains("MARKED") && !text.contains("dBjftJeZ"),
+            "{text}"
+        );
+    }
+}
+
+/// The address of the browser and the token request hold one text. Break: write the callback a
+/// second time in one of them.
+#[test]
+fn the_two_redirect_uris_are_the_same_octets() {
+    for console in [
+        "https://dns1.lan",
+        "https://dns1.lan:5343/",
+        "https://[fd00::1]:5343",
+        "https://DNS1.lan:443",
+    ] {
+        let mut parts = registration_parts();
+        parts.redirect_uri = RedirectUri::of(&HttpsUrl::parse(console).unwrap()).unwrap();
+        let provider = provider(parts, json!({})).unwrap();
+        let address = provider.address(&start(&provider, Purpose::Login)).unwrap();
+        let grant = grant(&provider, Purpose::Login);
+        let (sent, _) = crate::redemption::token_request(&grant);
+        let first = value(&address, "redirect_uri").unwrap();
+        assert_eq!(
+            value(&format!("?{}", *sent), "redirect_uri").unwrap(),
+            first
+        );
+        assert!(first.ends_with("/api/session/oidc/callback"));
+        assert_eq!(value(&address, "client_id").as_deref(), Some(CLIENT));
     }
 }

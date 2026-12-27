@@ -44,3 +44,17 @@ path = "fuzz_targets/oidc_claims.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "oidc_token_answer"
+path = "fuzz_targets/oidc_token_answer.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "oidc_userinfo"
+path = "fuzz_targets/oidc_userinfo.rs"
+test = false
+doc = false
+bench = false

@@ -6,18 +6,26 @@
 use tokio_rustls::rustls::{CertificateError, Error};
 
 use crate::flow::FlowProblem;
+use crate::keys::KeySetProblem;
 use crate::metadata::MetadataProblem;
+use crate::redemption::{OauthError, TokensProblem, UserinfoProblem};
 
 /// The request that failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AskStep {
     Metadata,
+    Keys,
+    Token,
+    Userinfo,
 }
 
 impl AskStep {
     fn name(self) -> &'static str {
         match self {
             Self::Metadata => "the metadata",
+            Self::Keys => "the keys",
+            Self::Token => "the token",
+            Self::Userinfo => "userinfo",
         }
     }
 }
@@ -51,6 +59,8 @@ pub enum AskReason {
     Redirect,
     #[error("the answer has the status {0}")]
     Status(u16),
+    #[error("the provider refused: {0}")]
+    Refused(OauthError),
     #[error("the head of the answer does not read, or has more than 64 KiB")]
     Head,
     #[error("the answer is compressed, and this server asked for a plain one")]
@@ -65,6 +75,14 @@ pub enum AskReason {
     Metadata(MetadataProblem),
     #[error("{0}")]
     Provider(FlowProblem),
+    #[error("{0}")]
+    Keys(KeySetProblem),
+    #[error("the answer: {0}")]
+    Tokens(TokensProblem),
+    #[error("the answer: {0}")]
+    Userinfo(UserinfoProblem),
+    #[error("the provider has no userinfo endpoint")]
+    NoUserinfo,
 }
 
 /// Why no TLS connection was made, or why the certificate of the host was refused.

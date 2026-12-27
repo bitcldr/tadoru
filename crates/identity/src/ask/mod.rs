@@ -1,4 +1,4 @@
-//! The requests to a provider.
+//! The four requests to a provider: its metadata, its keys, the tokens of a code, and userinfo.
 //!
 //! Only the files here open a connection. Each request is one connection of its own, which nothing
 //! keeps, and no task runs on beside it: a request that is dropped closes its socket. What the
@@ -24,8 +24,10 @@ use tokio_rustls::rustls::client::Resumption;
 use tokio_rustls::rustls::crypto::ring::default_provider;
 use tokio_rustls::rustls::{ClientConfig, RootCertStore};
 
-use crate::flow::{Provider, Registration};
+use crate::flow::{Grant, Provider, Registration};
+use crate::keys::KeySet;
 use crate::metadata::Metadata;
+use crate::redemption::{CheckedPerson, OauthError, ProviderKeys, Redemption, Who, token_request};
 use exchange::{Ask, Net};
 pub use problem::{AskProblem, AskReason, AskStep, HandshakeProblem};
 
@@ -122,5 +124,86 @@ impl ProviderClient {
             Provider::new(Arc::clone(registration), metadata).map_err(AskReason::Provider)
         });
         read.map_err(|reason| AskProblem { step, reason })
+    }
+
+    /// The keys of `provider`, for its settings alone.
+    pub async fn keys(
+        &self,
+        provider: &Provider,
+        way: AskWay<'_>,
+        end: AskDeadline,
+    ) -> Result<ProviderKeys, AskProblem> {
+        let step = AskStep::Keys;
+        let metadata = provider.metadata();
+        let answer = self.exchange(Ask::get(metadata.jwks_uri()), way, end).await;
+        let read = answer.and_then(|answer| {
+            let keys = KeySet::read(metadata, &answer.good()?).map_err(AskReason::Keys)?;
+            Ok(ProviderKeys {
+                mark: provider.registration().mark,
+                jwks_uri: metadata.jwks_uri().clone(),
+                keys,
+            })
+        });
+        read.map_err(|reason| AskProblem { step, reason })
+    }
+
+    /// Redeem the code of `grant`, in one request.
+    ///
+    /// A request that fails can have reached the provider, which then takes the code no more. So the
+    /// caller starts a new login, and never asks again.
+    pub async fn redeem(
+        &self,
+        grant: Grant,
+        way: AskWay<'_>,
+        end: AskDeadline,
+    ) -> Result<Redemption, AskProblem> {
+        let step = AskStep::Token;
+        let (form, authorization) = token_request(&grant);
+        let ask = Ask {
+            url: grant.provider().metadata().token_endpoint(),
+            authorization,
+            form: Some(form),
+        };
+        let answer = self.exchange(ask, way, end).await;
+        let read = answer.and_then(|answer| {
+            if let 400 | 401 = answer.status {
+                let refused = OauthError::read(&answer.body).map(AskReason::Refused);
+                return Err(refused.unwrap_or(AskReason::Status(answer.status)));
+            }
+            Redemption::read(grant, &answer.good()?).map_err(AskReason::Tokens)
+        });
+        read.map_err(|reason| AskProblem { step, reason })
+    }
+
+    /// The person of `checked`, with what the userinfo endpoint of the same provider adds.
+    ///
+    /// The access token of `checked` goes there and nowhere else. An answer that is not of the person
+    /// of the ID token gives no person at all. Where the ID token has the groups, nothing is asked, and
+    /// the access token stays here.
+    pub async fn userinfo<T: Who>(
+        &self,
+        checked: CheckedPerson<'_, T>,
+        way: AskWay<'_>,
+        end: AskDeadline,
+    ) -> Result<T, AskProblem> {
+        if checked.has_groups() {
+            return Ok(checked.finish());
+        }
+        let step = AskStep::Userinfo;
+        let read = match checked.provider().metadata().userinfo_endpoint() {
+            None => Err(AskReason::NoUserinfo),
+            Some(url) => {
+                let ask = Ask {
+                    url,
+                    authorization: Some(checked.bearer()),
+                    form: None,
+                };
+                self.exchange(ask, way, end)
+                    .await
+                    .and_then(exchange::Answer::good)
+            }
+        };
+        read.and_then(|body| checked.with_userinfo(&body).map_err(AskReason::Userinfo))
+            .map_err(|reason| AskProblem { step, reason })
     }
 }

@@ -44,6 +44,8 @@ pub(super) enum Act {
     NoHandshake,
     /// It reads the request, says this, and keeps the connection open.
     Say(Vec<u8>),
+    /// The same, once the test opens the gate.
+    SayBehind(Gate, Vec<u8>),
     /// It says this and ends TLS.
     SayAndEnd(Vec<u8>),
     /// It says this and closes the socket with no end of TLS.
@@ -182,6 +184,25 @@ impl Host {
             other => panic!("{other:?} came in place of a request"),
         }
     }
+
+    /// No event waits. A host whose client gave up says nothing later: it has no more to do.
+    pub(super) fn silent(&self) -> bool {
+        self.events.try_recv().is_err()
+    }
+
+    /// Every request until the client closed `connections` connections.
+    pub(super) fn requests(&self, connections: usize) -> Vec<String> {
+        let mut requests = Vec::new();
+        let mut closed = 0;
+        while closed < connections {
+            match self.event() {
+                Event::Request(text, _) => requests.push(text),
+                Event::Closed | Event::NoTls => closed += 1,
+                Event::Tunnel(_) | Event::Held => {}
+            }
+        }
+        requests
+    }
 }
 
 fn serve(
@@ -236,6 +257,10 @@ fn serve(
     match act {
         Act::NoHandshake => {}
         Act::Say(octets) => {
+            let _ = stream.write_all(octets);
+        }
+        Act::SayBehind(gate, octets) => {
+            gate.wait();
             let _ = stream.write_all(octets);
         }
         Act::SayAndEnd(octets) => {
@@ -309,6 +334,12 @@ impl Script {
         let address = IpAddr::from([192, 0, 2, u8::try_from(self.ports.len() + 1).unwrap()]);
         self.names.entry(name.to_owned()).or_default().push(address);
         self.ports.insert(address, port.unwrap_or_default());
+        self
+    }
+
+    /// Nobody listens at `address`.
+    pub(super) fn closed(mut self, address: [u8; 4]) -> Self {
+        self.ports.insert(address.into(), 0);
         self
     }
 

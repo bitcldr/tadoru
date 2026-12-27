@@ -8,11 +8,13 @@
 //! the signature first. The two take two types and give two types, so a login never counts as
 //! a fresh confirmation.
 //!
-//! A [`Provider`] is the metadata with the settings that they were read for, and its [`LoginStart`]
-//! gives the address for the browser.
+//! A login goes through types that hold its order. A [`Provider`] is the metadata with the settings
+//! that they were read for. Its [`LoginStart`] gives the address for the browser, and
+//! [`Provider::check_callback`] alone makes the [`Grant`] with the code. A [`Redemption`] holds the
+//! tokens of one code, and gives none of them out.
 //!
-//! The [`ProviderClient`] makes the requests. Its module is the one place that opens a connection or
-//! reads a clock, and the time of a check comes from the caller.
+//! The [`ProviderClient`] makes the four requests. Its module is the one place that opens a connection
+//! or reads a clock, and the time of a check comes from the caller.
 
 mod ask;
 mod claims;
@@ -23,6 +25,7 @@ pub mod fuzzing;
 mod json;
 mod keys;
 mod metadata;
+mod redemption;
 mod signature;
 #[cfg(test)]
 mod tests;
@@ -36,12 +39,15 @@ pub use claims::{
     Claim, Confirmation, Expected, ExpectedConfirmation, IdToken, Person, PersonGroups,
 };
 pub use flow::{
-    ClientAuth, EndpointsDigest, FlowProblem, LoginStart, Mark, Provider, Purpose, RedirectUri,
-    Registration, RegistrationParts, Verifier,
+    CallbackProblem, ClientAuth, EndpointsDigest, FlowProblem, Grant, LoginStart, Mark, Provider,
+    Purpose, RedirectUri, Registration, RegistrationParts, Verifier,
 };
 pub use json::JsonProblem;
 pub use keys::{KeyProblem, KeySet, KeySetProblem};
 pub use metadata::{Field, Issuer, Listed, Metadata, MetadataProblem};
+pub use redemption::{
+    CheckedPerson, OauthError, ProviderKeys, Redemption, TokensProblem, UserinfoProblem,
+};
 pub use token::{Kid, TokenProblem, check_confirmation, check_id_token};
 pub use url::{HttpsUrl, UrlProblem};
 

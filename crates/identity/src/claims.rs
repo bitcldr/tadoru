@@ -138,6 +138,22 @@ pub struct Person {
 }
 
 impl Person {
+    /// Add what the ID token does not say. What it says stays, because its signature holds, and the
+    /// caller compared the subject.
+    pub(crate) fn fill(&mut self, claims: &Members, groups_claim: &str) {
+        if self.groups == PersonGroups::NotSent {
+            self.groups = PersonGroups::read(claims.get(groups_claim));
+        }
+        for (own, name) in [
+            (&mut self.preferred_username, "preferred_username"),
+            (&mut self.name, "name"),
+        ] {
+            if own.is_none() {
+                *own = shown(claims, name);
+            }
+        }
+    }
+
     /// The issuer that the token names, and whose key signed it.
     pub fn issuer(&self) -> &Issuer {
         &self.issuer
@@ -170,18 +186,20 @@ impl Person {
         if !(1..=SUBJECT_MAX).contains(&subject.len()) || !subject.bytes().all(kept) {
             return Err(TokenProblem::WrongForm(Claim::Sub));
         }
-        let shown = |name: &str| {
-            let text = claims.get(name)?.text()?;
-            fits(text).then(|| text.to_owned())
-        };
         Ok(Self {
             issuer: expected.issuer.clone(),
             subject: subject.to_owned(),
-            preferred_username: shown("preferred_username"),
-            name: shown("name"),
+            preferred_username: shown(claims, "preferred_username"),
+            name: shown(claims, "name"),
             groups: PersonGroups::read(claims.get(expected.groups_claim)),
         })
     }
+}
+
+/// A name of a person, where the claim is a text that is kept.
+fn shown(claims: &Members, name: &str) -> Option<String> {
+    let text = claims.get(name)?.text()?;
+    fits(text).then(|| text.to_owned())
 }
 
 /// Whether a name of a person or a group has a length that is kept.
@@ -217,6 +235,10 @@ impl PersonGroups {
 pub struct IdToken(Person);
 
 impl IdToken {
+    pub(crate) fn person_mut(&mut self) -> &mut Person {
+        &mut self.0
+    }
+
     pub fn person(&self) -> &Person {
         &self.0
     }
@@ -231,6 +253,10 @@ impl IdToken {
 pub struct Confirmation(Person);
 
 impl Confirmation {
+    pub(crate) fn person_mut(&mut self) -> &mut Person {
+        &mut self.0
+    }
+
     pub fn person(&self) -> &Person {
         &self.0
     }
