@@ -510,6 +510,7 @@ matters to you.
 
 - A line comes a few seconds after the entry. An act, such as a flush of the cache, gets its line when it ends. If its
   end is not known after 10 minutes, its line says `outcome="started"`.
+- `outcome="unknown"` is for an override of the signing that ended, where nothing says how it ended.
 - `ledger` and `entry` name the entry, and `GET /api/audit/{ledger}/{row}` gives it whole.
 - A line holds the names of the accounts and their addresses. For a change of the configuration it names the files and
   the settings, and never a value. Where a change failed, the audit has the reason and the line does not.

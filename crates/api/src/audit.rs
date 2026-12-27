@@ -1,4 +1,4 @@
-//! The audit: one list of who did what, from four ledgers.
+//! The audit: one list of who did what, from five ledgers.
 
 use std::cell::Cell;
 use std::hash::{BuildHasher as _, Hash as _, Hasher as _};
@@ -120,6 +120,27 @@ pub struct AuditEntry {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub values: Option<KeptChanges>,
+    /// What stood at the name when the person of an override decided. Absent for each other row.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub shown: Option<String>,
+    /// The risk of the way that this person took, as they read it. Absent for each other row.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub said: Option<String>,
+}
+
+impl From<AuditRow> for AuditEntry {
+    /// The entry of a row with no values.
+    fn from(row: AuditRow) -> Self {
+        Self {
+            row,
+            changed: None,
+            values: None,
+            shown: None,
+            said: None,
+        }
+    }
 }
 
 /// The filters of a request, read.
@@ -193,7 +214,7 @@ fn ledger_of(text: &str) -> Result<AuditLedger, Problem> {
     let mut all = AuditLedger::ALL.into_iter();
     all.find(|ledger| ledger.label() == text).ok_or_else(|| {
         Problem::bad_request(format!(
-            "ledger: {text:?} is not configuration, accounts, sessions or acts"
+            "ledger: {text:?} is not configuration, accounts, sessions, acts or overrides"
         ))
     })
 }
@@ -452,6 +473,17 @@ fn read_ledger(
                 row: viewer.act(act),
             })
             .collect(),
+        // No work and no end of a page for a caller who sees none of them.
+        AuditLedger::Overrides if !viewer.sees_records() => Vec::new(),
+        AuditLedger::Overrides => acts
+            .overrides(below, most)?
+            .into_iter()
+            .map(|row| Read {
+                place: row.place,
+                at: row.at.value(),
+                row: viewer.overridden(row),
+            })
+            .collect(),
     })
 }
 
@@ -463,7 +495,8 @@ fn changed_of(config: &ConfigManager, id: &CommandId, bytes: &Cell<usize>) -> Op
     Changes::from_text(&text).ok()
 }
 
-/// One row of the audit, with the values before and after of a change of the configuration.
+/// One row of the audit, with the values before and after of a change of the configuration, or with what
+/// the person of an override saw.
 ///
 /// Role: as for `GET /api/audit`. The values are those of the files that the account can view.
 #[utoipa::path(
@@ -559,9 +592,20 @@ fn read_entry(
             }),
         };
         return Ok(Some(AuditEntry {
-            row,
             changed,
             values,
+            ..row.into()
+        }));
+    }
+    if ledger == AuditLedger::Overrides {
+        let found = CommandId::new(name).map(|id| config.acts().override_seen(&id));
+        let Some((row, seen)) = found.transpose()?.flatten() else {
+            return Ok(None);
+        };
+        return Ok(viewer.overridden(row).map(|row| AuditEntry {
+            shown: Some(seen.shown),
+            said: Some(seen.said),
+            ..row.into()
         }));
     }
     let Some(place) = name.parse::<i64>().ok().filter(|place| *place > 0) else {
@@ -582,11 +626,7 @@ fn read_entry(
         .into_iter()
         .find(|read| read.place == place)
         .and_then(|read| read.row)
-        .map(|row| AuditEntry {
-            row,
-            changed: None,
-            values: None,
-        }))
+        .map(AuditEntry::from))
 }
 
 /// Leave in `kept` the files that the caller can view, with no name of a zone that they cannot.

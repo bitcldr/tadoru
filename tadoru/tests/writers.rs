@@ -2330,6 +2330,10 @@ const PART_WRITES: &[PartWrite] = &[
                 "a test that makes the ledger refuse the row of an act",
             ),
             (
+                "crates/api/src/guard/audit_tests.rs",
+                "a test that writes the rows of the overrides that the audit lists",
+            ),
+            (
                 "crates/config/src/lib.rs",
                 "the crate re-exports the types of the one write path that carry the ledger",
             ),

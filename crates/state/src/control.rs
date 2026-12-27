@@ -29,6 +29,8 @@ mod values;
 pub use values::MAX_VALUES_BYTES;
 mod audit_rows;
 pub use audit_rows::CommandRow;
+mod override_rows;
+pub use override_rows::{OverrideListed, OverrideSeen};
 mod catalog_rows;
 pub use catalog_rows::CatalogMarks;
 pub(crate) mod check;

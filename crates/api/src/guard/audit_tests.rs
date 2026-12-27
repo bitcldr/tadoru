@@ -99,7 +99,7 @@ fn rows(answer: &Value) -> Vec<(&str, &str)> {
     .collect()
 }
 
-/// An admin reads the four ledgers as one list, with who did each thing and from where. An account that
+/// An admin reads the five ledgers as one list, with who did each thing and from where. An account that
 /// can view the history alone gets none of the accounts, of the sessions and of the acts, and no address.
 /// Break: leave a ledger out, or give a row with fewer fields where it must not be there.
 #[tokio::test]
@@ -451,4 +451,77 @@ async fn the_id_of_a_command_is_given_as_the_history_gives_it() {
         let path = format!("/api/audit/configuration/id-{}", 2 - count);
         assert_eq!(served.ask(&reader, &path).await.0, status, "{path}");
     }
+}
+
+/// Each override of the signing is a row for who can view the zones, with who asked and how it ended, and
+/// one with no known end says so. One row has what its person saw. For an account that views the history
+/// alone it is as if there was none, and an address stays for an admin.
+/// Breaks: give the rows to each account. Give an `unknown` one as failed, or as `started`. Leave out
+/// what the person saw.
+#[tokio::test]
+async fn the_overrides_of_the_signing_are_in_the_audit() {
+    use state::{NewOverride, OverrideEnd, OverrideWay};
+    let (served, without) = (served(), served());
+    let ledger = state::ControlStore::open(&served.manager.roots().state.path).unwrap();
+    let ends = [
+        ("ends", Some(OverrideEnd::Applied("the hold ended"))),
+        ("fails", Some(OverrideEnd::Failed("no disk"))),
+        ("lost", Some(OverrideEnd::Unknown)),
+        ("open", None),
+    ];
+    for (at, (name, end)) in (1_u8..).zip(ends) {
+        let new = NewOverride {
+            audit: [at; 16],
+            command: &config::CommandId::new(name).unwrap(),
+            apex: b"\x01a\x04test\0",
+            asked: OverrideWay::Serve,
+            actor: "olga-id",
+            by: &olga(),
+            shown: "a.test. is held",
+            said: "the risk",
+        };
+        let now = UnixSeconds::new(1_000 + i64::from(at));
+        ledger.record_override(&new, now).unwrap();
+        if let Some(end) = end {
+            ledger.end_override(&new, end, now).unwrap();
+        }
+    }
+    let (zones, _) = limited_with(&served.state, &view(&[Section::Zones]));
+    let list = "/api/audit?ledger=overrides&object=a.test.&action=serve";
+    for token in [&served.admin, &zones] {
+        let (answer, body) = served.read(token, list).await;
+        let rows = answer["rows"].as_array().unwrap().iter();
+        let ends: Vec<[&str; 4]> = rows
+            .map(|row| {
+                ["row", "outcome", "detail", "problem"].map(|key| row[key].as_str().unwrap_or(""))
+            })
+            .collect();
+        let expected = [
+            ["open", "started", "", ""],
+            ["lost", "unknown", "", ""],
+            ["fails", "failed", "", "no disk"],
+            ["ends", "done", "the hold ended", ""],
+        ];
+        assert_eq!(ends, expected, "{body}");
+        let is_admin = token == &served.admin;
+        assert_eq!(body.contains("2001:db8::7"), is_admin, "{body}");
+        let (row, body) = served.read(token, "/api/audit/overrides/ends").await;
+        assert_eq!(
+            (&row["shown"], &row["said"]),
+            (&"a.test. is held".into(), &"the risk".into())
+        );
+        assert_eq!(
+            (&row["actor_name"], &row["how"]),
+            (&"olga".into(), &"session".into())
+        );
+        assert_eq!(body.contains("olga-session"), is_admin, "{body}");
+    }
+    let (reader, _) = limited_with(&served.state, &view(&[]));
+    let (other, _) = limited_with(&without.state, &view(&[]));
+    for path in [list, "/api/audit?limit=1", "/api/audit/overrides/ends"] {
+        let seen = served.ask(&reader, path).await;
+        assert_eq!(seen, without.ask(&other, path).await, "{path}");
+    }
+    let (status, ..) = served.ask(&served.admin, "/api/audit/overrides/none").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
 }

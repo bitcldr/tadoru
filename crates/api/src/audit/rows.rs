@@ -5,7 +5,9 @@
 
 use serde::Serialize;
 use settings::changes::Changes;
-use state::{AccountChange, Act, ActAction, ActOutcome, CommandRow, SessionAct};
+use state::{
+    AccountChange, Act, ActAction, ActOutcome, AuditState, CommandRow, OverrideListed, SessionAct,
+};
 use tadoru_core::rights::{Level, Section, Touched};
 use tadoru_core::{ChangeOrigin, CommandState, Revision, UnixSeconds, WayIn};
 
@@ -25,6 +27,9 @@ pub enum AuditLedger {
     Sessions,
     /// What changed no file and no account, such as a flush of the cache.
     Acts,
+    /// What a person decided about the signing of a zone with no proof of the parent zone, such as the
+    /// end of a hold.
+    Overrides,
 }
 
 impl AuditLedger {
@@ -34,6 +39,7 @@ impl AuditLedger {
         Self::Accounts,
         Self::Sessions,
         Self::Acts,
+        Self::Overrides,
     ];
 
     pub(super) const fn label(self) -> &'static str {
@@ -42,6 +48,7 @@ impl AuditLedger {
             Self::Accounts => "accounts",
             Self::Sessions => "sessions",
             Self::Acts => "acts",
+            Self::Overrides => "overrides",
         }
     }
 
@@ -55,10 +62,12 @@ impl AuditLedger {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum AuditOutcome {
-    /// It began, and its end is not known.
+    /// It began, and it has no end yet.
     Started,
     Done,
     Failed,
+    /// It has an end, and nothing says which one. That is final.
+    Unknown,
 }
 
 impl AuditOutcome {
@@ -67,6 +76,7 @@ impl AuditOutcome {
             Self::Started => "started",
             Self::Done => "done",
             Self::Failed => "failed",
+            Self::Unknown => "unknown",
         }
     }
 }
@@ -81,7 +91,9 @@ pub struct AuditRow {
     #[schema(value_type = i64)]
     pub at: UnixSeconds,
     /// What was done. In the ledger `configuration`: `change` for a revision, `records` for a change
-    /// of the records of a zone, and `keys` for a change of the keys of a signed zone.
+    /// of the records of a zone, and `keys` for a change of the keys of a signed zone. In the ledger
+    /// `overrides`: `serve` for the end of a hold, `leave` for the end of the signing of a name,
+    /// `delete` for the same with its zone, and `resume` for a zone that is signed again.
     pub action: String,
     /// What it was done to: an account, a group, a list, a zone, the name of a secret or of a key.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -112,6 +124,8 @@ pub struct AuditRow {
     /// The address that they came from. An admin alone gets it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub client: Option<String>,
+    /// How it ended. `started` has no end yet. `unknown` is final: a restore ended the row, and nothing
+    /// says if the act was carried out.
     pub outcome: AuditOutcome,
     /// Why it failed.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -119,8 +133,8 @@ pub struct AuditRow {
     /// The revision that the change became.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub revision: Option<u64>,
-    /// The id of the command, in the ledger `configuration`. Absent where the history says `hidden` in
-    /// its place.
+    /// The id of the command, in the ledgers `configuration` and `overrides`. Absent where the history
+    /// says `hidden` in its place.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub command: Option<String>,
     /// `true` where the revision changed something that the account cannot view.
@@ -232,6 +246,34 @@ impl Viewer {
             problem: problem.filter(|problem| !problem.is_empty()),
             outcome,
             ..blank(AuditLedger::Acts, act.seq.to_string(), act.at, act.action)
+        }))
+    }
+
+    /// An override of the signing. It names a zone, and the zone of an old row can be another one now, so
+    /// a right on one zone is not enough.
+    pub(super) fn overridden(&self, row: OverrideListed) -> Option<AuditRow> {
+        if !self.sees_records() {
+            return None;
+        }
+        let (outcome, detail, problem) = match row.state {
+            Some(AuditState::Applied) => (AuditOutcome::Done, row.result, None),
+            Some(AuditState::Failed) => (AuditOutcome::Failed, None, row.result),
+            Some(AuditState::Received) => (AuditOutcome::Started, None, None),
+            // Nothing says that one with a state of a later build still runs.
+            Some(AuditState::Unknown) | None => (AuditOutcome::Unknown, None, None),
+        };
+        Some(self.narrowed(AuditRow {
+            object: row.apex,
+            detail,
+            actor: row.given.id,
+            actor_name: row.given.name,
+            how: word(row.given.how),
+            credential: row.given.credential,
+            client: row.given.client.map(|client| client.to_string()),
+            problem,
+            outcome,
+            command: Some(row.command.clone()),
+            ..blank(AuditLedger::Overrides, row.command, row.at, row.asked)
         }))
     }
 

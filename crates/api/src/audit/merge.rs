@@ -1,4 +1,4 @@
-//! The merge of the four ledgers into one list, and the place where a page ends.
+//! The merge of the five ledgers into one list, and the place where a page ends.
 //!
 //! Inside one ledger the order is that of the writes. Between them the newest head goes first, so a
 //! clock that jumped can put two rows of two ledgers in the wrong order, and never two rows of one.
@@ -10,7 +10,7 @@ use std::collections::VecDeque;
 mod tests;
 
 /// How many ledgers there are.
-pub(super) const LEDGERS: usize = 4;
+pub(super) const LEDGERS: usize = 5;
 
 /// A row as a ledger gives it. `row` is `None` where the caller cannot view it.
 #[derive(Debug, Clone)]
@@ -168,8 +168,8 @@ pub(super) enum BadCursor {
 
 /// The text of a cursor. It is opaque to a caller, which sends back what the server wrote.
 pub(super) fn cursor_text(scope: Scope, places: Places) -> String {
-    let [a, b, c, d] = places.0;
-    format!("v1.{:016x}.{:016x}.{a}.{b}.{c}.{d}", scope.run, scope.asked)
+    let places = places.0.map(|place| place.to_string()).join(".");
+    format!("v1.{:016x}.{:016x}.{places}", scope.run, scope.asked)
 }
 
 /// The places of the cursor `text`, where it belongs to `scope`.
@@ -180,6 +180,10 @@ pub(super) fn cursor_of(text: &str, scope: Scope) -> Result<Places, BadCursor> {
     };
     let number = |text: &str| u64::from_str_radix(text, 16).map_err(|_| BadCursor::Unread);
     let (run, asked) = (number(run)?, number(asked)?);
+    // The one of an earlier build can have another number of places.
+    if run != scope.run {
+        return Err(BadCursor::Old);
+    }
     let places: [&str; LEDGERS] = places.try_into().map_err(|_| BadCursor::Unread)?;
     let mut read = Places::TOP;
     for (place, text) in read.0.iter_mut().zip(places) {
@@ -188,9 +192,6 @@ pub(super) fn cursor_of(text: &str, scope: Scope) -> Result<Places, BadCursor> {
             .ok()
             .filter(|place| (1..i64::MAX).contains(place))
             .ok_or(BadCursor::Unread)?;
-    }
-    if run != scope.run {
-        return Err(BadCursor::Old);
     }
     if asked != scope.asked {
         return Err(BadCursor::Other);

@@ -5224,7 +5224,8 @@ curl -s --unix-socket $S -H "$A" \
 
 ### GET /api/audit/{ledger}/{row}
 
-One row of the audit, with the values before and after of a change of the configuration.
+One row of the audit, with the values before and after of a change of the configuration, or with what
+the person of an override saw.
 
 Role: as for `GET /api/audit`. The values are those of the files that the account can view.
 
@@ -6159,12 +6160,12 @@ One row of the audit with its values.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `action` | string | yes | What was done. In the ledger `configuration`: `change` for a revision, `records` for a change of the records of a zone, and `keys` for a change of the keys of a signed zone. |
+| `action` | string | yes | What was done. In the ledger `configuration`: `change` for a revision, `records` for a change of the records of a zone, and `keys` for a change of the keys of a signed zone. In the ledger `overrides`: `serve` for the end of a hold, `leave` for the end of the signing of a name, `delete` for the same with its zone, and `resume` for a zone that is signed again. |
 | `actor` | string | no | Who did it, by identifier. An admin alone gets it. |
 | `actor_name` | string | no | The name of who did it, at that time. |
 | `at` | integer | yes | When it was written, in seconds since the Unix epoch. |
 | `client` | string | no | The address that they came from. An admin alone gets it. |
-| `command` | string | no | The id of the command, in the ledger `configuration`. Absent where the history says `hidden` in its place. |
+| `command` | string | no | The id of the command, in the ledgers `configuration` and `overrides`. Absent where the history says `hidden` in its place. |
 | `credential` | string | no | The public identifier of their session or token, which is no secret. An admin alone gets it. |
 | `detail` | string | no | More about it, in a few words. |
 | `hidden` | boolean | no | `true` where the revision changed something that the account cannot view. |
@@ -6172,12 +6173,14 @@ One row of the audit with its values.
 | `ledger` | [`AuditLedger`](#schema-auditledger) | yes |  |
 | `name` | string | no | The name that an account or a group had at the time. |
 | `object` | string | no | What it was done to: an account, a group, a list, a zone, the name of a secret or of a key. |
-| `outcome` | [`AuditOutcome`](#schema-auditoutcome) | yes |  |
+| `outcome` | [`AuditOutcome`](#schema-auditoutcome) | yes | How it ended. `started` has no end yet. `unknown` is final: a restore ended the row, and nothing says if the act was carried out. |
 | `problem` | string | no | Why it failed. |
 | `revision` | integer | no | The revision that the change became. |
 | `row` | string | yes | The name of the row in its ledger, for `GET /api/audit/{ledger}/{row}`. |
 | `was` | string | no | What `detail` was before, for a new role and for a new display name, where an empty text is no display name. |
 | `changed` | [`Changes`](#schema-changes) | no | The files that the revision changed, and the names of their settings, where the account can view them. Absent for each other row. |
+| `said` | string | no | The risk of the way that this person took, as they read it. Absent for each other row. |
+| `shown` | string | no | What stood at the name when the person of an override decided. Absent for each other row. |
 | `values` | [`KeptChanges`](#schema-keptchanges) | no | What the revision changed, with the values before and after. Absent for each other row, for a change that did not apply, and for a row of an older version. A secret, a note and a path are never in it: `hidden` says that such a setting changed. |
 
 <a id="schema-auditledger"></a>
@@ -6186,7 +6189,7 @@ One row of the audit with its values.
 
 A ledger of the audit.
 
-One of `configuration`, `accounts`, `sessions`, `acts`.
+One of `configuration`, `accounts`, `sessions`, `acts`, `overrides`.
 
 <a id="schema-auditlist"></a>
 
@@ -6205,7 +6208,7 @@ One page of the audit.
 
 How something ended.
 
-One of `started`, `done`, `failed`.
+One of `started`, `done`, `failed`, `unknown`.
 
 <a id="schema-auditrow"></a>
 
@@ -6215,12 +6218,12 @@ One row of the audit: who did what, when, from where, and how it ended.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `action` | string | yes | What was done. In the ledger `configuration`: `change` for a revision, `records` for a change of the records of a zone, and `keys` for a change of the keys of a signed zone. |
+| `action` | string | yes | What was done. In the ledger `configuration`: `change` for a revision, `records` for a change of the records of a zone, and `keys` for a change of the keys of a signed zone. In the ledger `overrides`: `serve` for the end of a hold, `leave` for the end of the signing of a name, `delete` for the same with its zone, and `resume` for a zone that is signed again. |
 | `actor` | string | no | Who did it, by identifier. An admin alone gets it. |
 | `actor_name` | string | no | The name of who did it, at that time. |
 | `at` | integer | yes | When it was written, in seconds since the Unix epoch. |
 | `client` | string | no | The address that they came from. An admin alone gets it. |
-| `command` | string | no | The id of the command, in the ledger `configuration`. Absent where the history says `hidden` in its place. |
+| `command` | string | no | The id of the command, in the ledgers `configuration` and `overrides`. Absent where the history says `hidden` in its place. |
 | `credential` | string | no | The public identifier of their session or token, which is no secret. An admin alone gets it. |
 | `detail` | string | no | More about it, in a few words. |
 | `hidden` | boolean | no | `true` where the revision changed something that the account cannot view. |
@@ -6228,7 +6231,7 @@ One row of the audit: who did what, when, from where, and how it ended.
 | `ledger` | [`AuditLedger`](#schema-auditledger) | yes |  |
 | `name` | string | no | The name that an account or a group had at the time. |
 | `object` | string | no | What it was done to: an account, a group, a list, a zone, the name of a secret or of a key. |
-| `outcome` | [`AuditOutcome`](#schema-auditoutcome) | yes |  |
+| `outcome` | [`AuditOutcome`](#schema-auditoutcome) | yes | How it ended. `started` has no end yet. `unknown` is final: a restore ended the row, and nothing says if the act was carried out. |
 | `problem` | string | no | Why it failed. |
 | `revision` | integer | no | The revision that the change became. |
 | `row` | string | yes | The name of the row in its ledger, for `GET /api/audit/{ledger}/{row}`. |

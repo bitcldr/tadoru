@@ -526,7 +526,8 @@ A line gives the time in UTC, the account, its address, how it came in, the acti
 2026-12-27 09:14:03 UTC  alice from 192.0.2.7 (session)  cache-flush all
 ```
 
-An entry that failed ends with `[failed: ...]` and the reason.
+An entry that failed ends with `[failed: ...]` and the reason. An override of the signing can end with `[unknown]`.
+It ended, and nothing says how.
 
 The command also shows the entries of the accounts and the sessions, which an administrator alone reads in the console.
 It leaves out the changes of records and keys that the server made for a machine or for itself, such as a dynamic update. `GET /api/audit` gives those
@@ -1328,9 +1329,11 @@ The command prints what stands at the name: the hold, the zone, the last serial 
 the key file. Then it prints the risk of the way. Compare the DS records with the ones of the parent
 zone first. If none of them fits, resolvers that check signatures refuse the zone.
 
-To go on, type the name. Any other text changes nothing. Without a terminal, for example in a script,
-the command needs the name in `--confirm`. If the lines do not print, for example because the program
-that reads them ended, the command stops and changes nothing. The audit keeps what you saw.
+To go on, type the name. Any other text changes nothing. Without a terminal, for example in a
+script, the command needs the name in `--confirm`. If the lines do not print, for example because
+the program that reads them ended, the command stops and changes nothing. The audit keeps what you
+saw: `GET /api/audit?ledger=overrides` lists each answer, and `GET /api/audit/overrides/{row}` has
+the lines of one.
 
 | Option          | What it does |
 | --------------- | ------------ |

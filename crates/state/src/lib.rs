@@ -93,6 +93,7 @@ pub use control::{
 };
 pub use control::{ApexText, KeysKind, KeysRow};
 pub use control::{AuditClock, CLEAR_BATCH, Cleaned, REASON_GONE};
+pub use control::{OverrideListed, OverrideSeen};
 pub use error::StoreError;
 pub use open::DATABASE_MODE;
 pub use open::descriptors_of;

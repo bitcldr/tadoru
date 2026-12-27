@@ -53,7 +53,7 @@ fn all(ledgers: &Ledgers, work: Work) -> Vec<Row> {
     panic!("the pages do not end");
 }
 
-/// The rule in plain words: of the four last rows that can be seen, take the newest, and of two that
+/// The rule in plain words: of the five last rows that can be seen, take the newest, and of two that
 /// are as new, the one of the first ledger.
 fn plain(ledgers: &Ledgers) -> Vec<Row> {
     let mut left: Vec<Vec<Row>> = ledgers
@@ -91,7 +91,7 @@ impl Numbers {
         self.0 % below
     }
 
-    /// Four ledgers of up to 40 rows, with few times, so many are equal, and one hidden row in five.
+    /// Five ledgers of up to 40 rows, with few times, so many are equal, and one hidden row in five.
     fn ledgers(&mut self) -> Ledgers {
         std::array::from_fn(|_| {
             let rows = self.below(40);
@@ -154,6 +154,7 @@ fn a_hidden_row_moves_no_other_row() {
         vec![(50, true)],
         vec![],
         vec![(1, false)],
+        vec![(200, false)],
     ];
     let mut without = hidden.clone();
     for ledger in &mut without {
@@ -176,7 +177,7 @@ fn a_hidden_row_moves_no_other_row() {
 #[test]
 fn a_page_ends_at_the_bound_of_its_work() {
     for (count, whole) in [(999, true), (1_000, false), (1_001, false)] {
-        let ledgers: Ledgers = [vec![(5, true); count], vec![], vec![], vec![]];
+        let ledgers: Ledgers = [vec![(5, true); count], vec![], vec![], vec![], vec![]];
         let work = Work {
             rows: 10,
             reads: 1_000,
@@ -215,6 +216,7 @@ fn a_first_page_of_hidden_rows_gives_a_cursor_that_reads() {
         vec![(5, false); 40],
         vec![],
         vec![(5, true)],
+        vec![],
         vec![(4, true)],
     ];
     let scope = Scope { run: 7, asked: 9 };
@@ -230,17 +232,17 @@ fn a_first_page_of_hidden_rows_gives_a_cursor_that_reads() {
         let Some(next) = page.next else { break };
         from = cursor_of(&cursor_text(scope, next), scope).unwrap();
     }
-    assert_eq!(found, [(2, 1, 5), (3, 1, 4)]);
+    assert_eq!(found, [(2, 1, 5), (4, 1, 4)]);
 }
 
 /// With no time left, a page ends after the first read of each ledger, with a place to go on from.
 /// Break: look at the time only between two rows.
 #[test]
 fn a_page_ends_when_its_time_is_over() {
-    let ledgers: Ledgers = [vec![(5, true); 600], vec![], vec![], vec![]];
+    let ledgers: Ledgers = [vec![(5, true); 600], vec![], vec![], vec![], vec![]];
     let first = page(Places::TOP, MANY, read_of(&ledgers), |_| true, || false).unwrap();
     assert_eq!(first.rows.len(), 256);
-    assert_eq!(first.next, Some(Places([345, 1, 1, 1])));
+    assert_eq!(first.next, Some(Places([345, 1, 1, 1, 1])));
 }
 
 /// A cursor of another run and one of another request are told apart. Break: compare one of the two.
@@ -248,12 +250,14 @@ fn a_page_ends_when_its_time_is_over() {
 fn a_cursor_belongs_to_one_run_and_one_request() {
     let scope = Scope { run: 7, asked: 9 };
     let text = cursor_text(scope, Places([1; LEDGERS]));
-    let far = Places([1, 2, 3, i64::MAX - 1]);
+    let far = Places([1, 2, 3, 4, i64::MAX - 1]);
     assert_eq!(cursor_of(&cursor_text(scope, far), scope), Ok(far));
     assert_eq!(
         cursor_of(&text, Scope { run: 8, ..scope }),
         Err(BadCursor::Old)
     );
+    // The build before had four ledgers.
+    assert_eq!(cursor_of("v1.8.9.1.1.1.1", scope), Err(BadCursor::Old));
     assert_eq!(
         cursor_of(&text, Scope { asked: 8, ..scope }),
         Err(BadCursor::Other)
@@ -261,10 +265,10 @@ fn a_cursor_belongs_to_one_run_and_one_request() {
     for bad in [
         "",
         "v1",
-        "v2.7.9.1.1.1.1",
-        "v1.7.9.1.1.1",
-        "v1.7.9.1.1.1.0",
-        "v1.7.9.1.1.1.-1",
+        "v2.7.9.1.1.1.1.1",
+        "v1.7.9.1.1.1.1",
+        "v1.7.9.1.1.1.1.0",
+        "v1.7.9.1.1.1.1.-1",
     ] {
         assert_eq!(cursor_of(bad, scope), Err(BadCursor::Unread), "{bad}");
     }

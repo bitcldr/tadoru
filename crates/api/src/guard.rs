@@ -351,7 +351,7 @@ pub enum Ledger {
     /// The acts that are no command, with the action of the route. A switch that goes both ways
     /// names one of the two.
     Acts(ActAction),
-    /// The overrides of the signing, each before its act. The audit does not list them yet.
+    /// The overrides of the signing, each before its act.
     Overrides,
 }
 

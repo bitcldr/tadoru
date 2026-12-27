@@ -84,6 +84,24 @@ impl ActsHandle<'_> {
         self.manager.control.history(before, limit)
     }
 
+    /// The overrides of the signing below the place `below`, the newest write first, for the same
+    /// list.
+    pub fn overrides(
+        self,
+        below: i64,
+        limit: usize,
+    ) -> Result<Vec<state::OverrideListed>, StoreError> {
+        self.manager.control.overrides_page(below, limit)
+    }
+
+    /// [`ControlStore::override_seen`].
+    pub fn override_seen(
+        self,
+        id: &CommandId,
+    ) -> Result<Option<(state::OverrideListed, state::OverrideSeen)>, StoreError> {
+        self.manager.control.override_seen(id)
+    }
+
     /// The command `id`, as the list has it.
     pub fn command(self, id: &CommandId) -> Result<Option<state::CommandRow>, StoreError> {
         self.manager.control.command_row(id)
