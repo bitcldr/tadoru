@@ -1346,6 +1346,30 @@ impl ConfigManager {
             && !self.knows_past(reading.header.id.octets(), thaw.sequence.saturating_sub(1))
     }
 
+    /// Whether the next start has a thaw to append to the journal of `id` for `revision`, the running one.
+    /// One that no start appends says no, because the journal then has its own answer.
+    ///
+    /// # Errors
+    ///
+    /// A read of the ledger that fails.
+    pub(in crate::command) fn owes_thaw(
+        &self,
+        id: &zone::ZoneId,
+        revision: Revision,
+    ) -> Result<bool, CommandError> {
+        let Some(record) = self.recorded_generation(revision)? else {
+            return Ok(false);
+        };
+        let marks = record.journals.iter().find(|own| own.zone == id.as_str());
+        let mut unheld = self.unheld_thaws(revision, &record).into_iter();
+        Ok(unheld.any(|(zone, thaw, reading)| {
+            zone == *id
+                && marks.zip(reading).is_some_and(|(marks, reading)| {
+                    self.at_start(id, thaw, marks, &reading) != UnheldThaw::Never
+                })
+        }))
+    }
+
     /// Each thaw of `record`, the record of `revision`, that the journal of its zone here does not
     /// hold, by [`ConfigManager::thaw_resolved`], with that journal as it reads, where it does. A
     /// journal that is missing or does not read holds no thaw, and so does a place that cannot be

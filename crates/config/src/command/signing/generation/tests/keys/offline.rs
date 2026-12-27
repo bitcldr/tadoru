@@ -437,6 +437,55 @@ fn a_stopped_server_reads_the_journal_of_the_zone() {
     }
 }
 
+/// A thaw whose revision is committed and whose append failed waits for the start that appends it. The
+/// journal reads as the one of a thawed zone, and the key does not come before that start.
+/// Break: the thaw that waits is not asked.
+#[test]
+fn a_thaw_that_waits_for_a_start_refuses_the_import() {
+    for is_held in [false, true] {
+        let zone = Bare::new(false);
+        let server = zone.start();
+        assert!(matches!(try_freeze(&server, "f"), Ok(Freeze::Made(_))));
+        crate::command::fail_next_thaw_append_for_tests();
+        let made = thaw(&server, "t", ThawSerial::AsWritten);
+        assert!(matches!(made, Ok(Thaw::Unfinished { .. })), "{made:?}");
+        drop(server);
+        if is_held {
+            hold(&zone.disk.dir, APEX);
+        }
+        let apex = Name::from_text(APEX).unwrap();
+        let read = |stopped: &Stopped| {
+            stopped.0.hold_witness_stopped().unwrap();
+            let revision = stopped.0.generations.current().unwrap().unwrap();
+            let read = stopped.0.zone_of_a_start(&id(), &apex, revision);
+            read.map(drop)
+        };
+        let stopped = Stopped::on(&zone.disk, &zone.keys);
+        let refused = stopped.refuses(&zone.keys, &new_key(), "the thaw");
+        match is_held {
+            false => assert!(matches!(refused, SignOnError::StartFirst(_)), "{refused}"),
+            // A held name with no table is refused before the look at its journal.
+            true => assert!(matches!(refused, SignOnError::HeldImport(_)), "{refused}"),
+        }
+        let before = read(&stopped);
+        assert!(
+            matches!(before, Err(SignOnError::StartFirst(_))),
+            "{is_held}: {before:?}"
+        );
+        drop(stopped);
+
+        drop(zone.start());
+        let stopped = Stopped::on(&zone.disk, &zone.keys);
+        let after = read(&stopped);
+        assert!(after.is_ok(), "{is_held}: {after:?}");
+        if !is_held {
+            let key = new_key();
+            stopped.import("k", &key).unwrap();
+            assert!(has_key(&zone.keys, CURRENT, &key));
+        }
+    }
+}
+
 /// A restore can leave the row of a name fenced, and then a start stops the zone. The key does not come
 /// there, as with the running server. A held name stops anyway, and takes the key.
 /// Breaks: the row is not asked. It is asked for a held name.

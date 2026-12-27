@@ -98,8 +98,9 @@ impl ConfigManager {
     ///
     /// # Errors
     ///
-    /// Why that start does not serve it: a freeze, records that do not read, or a stop by its row of the
-    /// serial witness. The row does not count where the name is held, because the hold stops it anyway.
+    /// Why that start does not serve it as it is here: a thaw that it appends first, a freeze, records that
+    /// do not read, or a stop by its row of the serial witness. The row does not count where the name is
+    /// held, because the hold stops it anyway.
     pub(super) fn zone_of_a_start(
         &self,
         id: &ZoneId,
@@ -113,6 +114,10 @@ impl ConfigManager {
         let named = self.named_at(apex, revision).map_err(stopped)?;
         let named = named.filter(|(named, _)| named == id);
         let named = named.ok_or_else(|| stopped(format!("another zone has the name {apex}")))?;
+        // The read below gives such a zone as thawed, and only a start makes that true.
+        if self.owes_thaw(id, revision)? {
+            return Err(SignOnError::StartFirst(id.clone()));
+        }
         let (zone, key) = match self.records_of(&named, revision) {
             Records::Read { frozen: true, .. } => {
                 let why = format!("zone {id} is frozen. Thaw it first, with tadoru zone thaw {id}");
