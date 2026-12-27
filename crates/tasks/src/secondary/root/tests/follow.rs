@@ -608,12 +608,14 @@ async fn a_held_index_job_installs_nothing_after_an_off_and_a_delete() {
         .hooks
         .skip_root_sync
         .store(false, Ordering::SeqCst);
+    // On a slow host the try of the last revision can join before the index job. It withdraws the
+    // copy then, and the job must still install nothing.
     let writes = rooted.writes();
     assert!(
         writes.iter().any(|write| matches!(
             write,
             SlotWrite::Withdraw {
-                path: Path::Index,
+                path: Path::Index | Path::Try,
                 reason: Revised::Deleted,
                 ..
             }
