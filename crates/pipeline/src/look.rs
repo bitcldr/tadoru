@@ -12,6 +12,7 @@ use dns_proto::Name;
 use resolver::Family;
 use resolver::Iteration;
 use resolver::look::{Delivery, LookBudget, NoParent, ParentReply, ParentServers};
+use tadoru_core::local_use::is_local_use;
 use tokio::sync::mpsc;
 
 use crate::policy::Policy;
@@ -19,39 +20,6 @@ use crate::route::Route;
 use crate::{DnsService, Inner};
 
 mod server;
-
-/// The names of local use: no parent of the public tree delegates one with a DS set. They are the
-/// names for private use and tests, and the reverse zones of private and link-local addresses.
-const LOCAL_USE: [&str; 28] = [
-    "internal.",
-    "home.arpa.",
-    "test.",
-    "local.",
-    "10.in-addr.arpa.",
-    "16.172.in-addr.arpa.",
-    "17.172.in-addr.arpa.",
-    "18.172.in-addr.arpa.",
-    "19.172.in-addr.arpa.",
-    "20.172.in-addr.arpa.",
-    "21.172.in-addr.arpa.",
-    "22.172.in-addr.arpa.",
-    "23.172.in-addr.arpa.",
-    "24.172.in-addr.arpa.",
-    "25.172.in-addr.arpa.",
-    "26.172.in-addr.arpa.",
-    "27.172.in-addr.arpa.",
-    "28.172.in-addr.arpa.",
-    "29.172.in-addr.arpa.",
-    "30.172.in-addr.arpa.",
-    "31.172.in-addr.arpa.",
-    "168.192.in-addr.arpa.",
-    "254.169.in-addr.arpa.",
-    "d.f.ip6.arpa.",
-    "8.e.f.ip6.arpa.",
-    "9.e.f.ip6.arpa.",
-    "a.e.f.ip6.arpa.",
-    "b.e.f.ip6.arpa.",
-];
 
 /// Where a look can ask about a name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -72,8 +40,7 @@ pub(crate) fn name_rule(policy: &Policy, name: &Name<'_>) -> NameRule {
     if name.parent().is_some_and(|parent| routed(&parent)) {
         return NameRule::Routed;
     }
-    let local = |apex: &&str| Name::from_text(apex).is_some_and(|apex| name.is_subdomain_of(&apex));
-    match (LOCAL_USE.iter().any(local), routed(name)) {
+    match (is_local_use(name), routed(name)) {
         (true, _) => NameRule::LocalUse,
         (false, true) => NameRule::Routed,
         (false, false) => NameRule::Walk,

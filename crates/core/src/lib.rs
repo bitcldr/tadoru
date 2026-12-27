@@ -34,6 +34,7 @@ pub mod identity;
 pub mod key;
 pub mod listen_entry;
 pub mod listener_device;
+pub mod local_use;
 pub mod login_provider;
 pub mod negative;
 pub mod node_secret;
