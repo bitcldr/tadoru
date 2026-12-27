@@ -1,0 +1,397 @@
+//! The import of a key that a person brings: what it changes, what a repeat answers, and what each refusal
+//! leaves.
+
+use signer::{Import, SigningAlgorithm};
+use state::OverrideEnd;
+use tadoru_core::rights::{Authority, Level, Rights};
+
+use super::super::turns::outside;
+use super::brought::Bare;
+use super::firsts::First;
+use super::on::{account, ended, on_all_zones, other_file};
+use super::*;
+use crate::command::signing::import::{KeyImport, KeyImported};
+use crate::command::signing::on::{KeyOutcome, SignOnError};
+
+type Done = Result<KeyImported, SignOnError>;
+
+/// A key that a person brings, as the text of its file. It has no `Debug`.
+struct Pem(String);
+
+impl Pem {
+    /// The one key of the key file `octets`.
+    fn of(octets: &[u8]) -> Self {
+        let text = std::str::from_utf8(octets).unwrap();
+        let (_, rest) = text.split_once("private = \"").unwrap();
+        let (private, _) = rest.split_once('"').unwrap();
+        Self(format!(
+            "-----BEGIN PRIVATE KEY-----\n{private}\n-----END PRIVATE KEY-----\n"
+        ))
+    }
+
+    fn import(&self) -> Import {
+        Import::read_from(&mut self.0.as_bytes()).unwrap()
+    }
+
+    /// Whether `text` has the private part.
+    fn is_in(&self, text: &str) -> bool {
+        text.contains(self.0.lines().nth(1).unwrap())
+    }
+}
+
+/// How an import is asked for.
+#[derive(Clone)]
+struct How {
+    algorithm: Option<SigningAlgorithm>,
+    may_replace: bool,
+    authority: Authority,
+}
+
+fn asked() -> How {
+    How {
+        algorithm: None,
+        may_replace: true,
+        authority: Authority::Socket,
+    }
+}
+
+impl Server {
+    fn import(&self, name: &str, key: &Pem) -> Done {
+        self.import_as(name, key, &asked())
+    }
+
+    fn import_as(&self, name: &str, key: &Pem, how: &How) -> Done {
+        let by = (
+            ChangeOrigin::Api {
+                user: String::from("a"),
+            },
+            how.authority.clone(),
+            tadoru_core::Acting::server(),
+        );
+        let import = KeyImport {
+            zone: id(),
+            key: key.import(),
+            algorithm: how.algorithm,
+            may_replace: how.may_replace,
+        };
+        let done =
+            self.manager
+                .zones()
+                .signing()
+                .import_key(&CommandId::new(name).unwrap(), &by, import);
+        let row = self.manager.control.get(&CommandId::new(name).unwrap());
+        for text in [format!("{done:?}"), format!("{row:?}")] {
+            assert!(!key.is_in(&text), "{name}: a text has the private key");
+        }
+        if let Err(refused) = &done {
+            assert!(!key.is_in(&refused.to_string()), "{name}");
+        }
+        done
+    }
+
+    /// A refusal that leaves each key file and no row.
+    fn refuses_import(&self, keys: &Store, key: &Pem, how: &How, case: &str) -> SignOnError {
+        let files = || {
+            let names = keys.names().into_iter();
+            names
+                .map(|name| (keys.identity(&name), name))
+                .collect::<Vec<_>>()
+        };
+        let before = files();
+        let refused = self.import_as("refused", key, how).expect_err(case);
+        assert!(files() == before, "{case}: {refused}");
+        let id = CommandId::new("refused").unwrap();
+        assert!(self.manager.control.get(&id).unwrap().is_none(), "{case}");
+        refused
+    }
+}
+
+/// Whether the key file `name` of `keys` has the key `key` alone.
+fn has_key(keys: &Store, name: &str, key: &Pem) -> bool {
+    keys.octets(name)
+        .is_some_and(|octets| Pem::of(&octets).0 == key.0)
+}
+
+/// A zone that asks for signing gets the key that a person brings, and its first version by it. A key
+/// file in place leaves for a retired name with each octet, also one that is damaged. A repeat gets the
+/// same answer, and the same key again is no change.
+/// Breaks: the file in place goes. The repeat is judged again. The same key makes another file.
+#[test]
+fn a_zone_that_asks_for_signing_gets_the_key() {
+    for case in ["no file", "a file", "a damaged file"] {
+        let first = First::new((true, case == "a file"));
+        if case == "a damaged file" {
+            first.keys.put(CURRENT, b"nothing".to_vec());
+        }
+        let old = first.keys.octets(CURRENT);
+        let server = first.start();
+        let key = Pem::of(&octets_of(&new_file(APEX, 1)));
+        if old.is_some() {
+            let how = How {
+                may_replace: false,
+                ..asked()
+            };
+            let refused = server.refuses_import(&first.keys, &key, &how, case);
+            assert!(matches!(refused, SignOnError::NeedsAdmin(_)), "{refused}");
+        }
+        let done = server.import("k", &key).unwrap();
+        assert_eq!(done.problem, None, "{case}");
+        let KeyOutcome::Made {
+            tag,
+            algorithm,
+            retired,
+        } = &done.key
+        else {
+            panic!("{case}: {done:?}");
+        };
+        assert!(has_key(&first.keys, CURRENT, &key), "{case}");
+        let kept = retired
+            .as_ref()
+            .map(|name| first.keys.octets(name).unwrap());
+        assert!(kept == old, "{case}");
+        let apex = Name::from_text(APEX).unwrap();
+        let octets = first.keys.octets(CURRENT).unwrap();
+        let file = KeyFile::read_from(&apex, &mut octets.as_slice()).unwrap();
+        assert_eq!(file.keys()[0].key().dnskey().key_tag(), *tag, "{case}");
+        assert_eq!(*algorithm, SigningAlgorithm::EcdsaP256Sha256.algorithm());
+        assert!(server.zone().signed().is_some(), "{case}");
+        assert_eq!(served_key_of(&first.disk), Some(file.identity()), "{case}");
+
+        let names = first.keys.names();
+        let is_same = |server: &Server| {
+            assert_eq!(server.import("k", &key).unwrap(), done, "{case}");
+            let again = server.import("k2", &key).unwrap();
+            assert_eq!(again.key, KeyOutcome::InPlaceBefore, "{case}");
+            assert_eq!(first.keys.names(), names, "{case}");
+            assert_eq!(first.keys.identity(CURRENT), Some(file.identity()));
+            let other = Pem::of(&octets_of(&new_file(APEX, 1)));
+            let refused = server.import("k", &other).unwrap_err().to_string();
+            assert!(refused.contains("names another command"), "{refused}");
+            let refused = server.import("k3", &other).unwrap_err();
+            assert!(matches!(refused, SignOnError::IsSigned(_)), "{refused}");
+        };
+        is_same(&server);
+        drop(server);
+        is_same(&first.start());
+    }
+}
+
+/// A held name gets the key file alone, and the hold stays. The key file that signed it last is not
+/// replaced, and an import of that same key is no change.
+/// Breaks: the served key leaves. The zone answers after the import.
+#[test]
+fn a_held_name_gets_the_key_file_alone() {
+    let zone = Zoned::new();
+    drop(zone.start());
+    hold(&zone.disk.dir, APEX);
+    let server = zone.start();
+    let own = Pem::of(&zone.keys.octets(CURRENT).unwrap());
+    let key = Pem::of(&octets_of(&new_file(APEX, 1)));
+    let refused = server.refuses_import(&zone.keys, &key, &asked(), "its own key");
+    assert!(
+        matches!(refused, SignOnError::HeldOwnKey { .. }),
+        "{refused}"
+    );
+    let same = server.import("same", &own).unwrap();
+    assert_eq!(same.key, KeyOutcome::InPlaceBefore);
+
+    for (name, place) in [
+        ("k1", None),
+        ("k2", Some(octets_of(&new_file(APEX, 9)))),
+        ("k3", Some(Vec::new())),
+    ] {
+        zone.keys.take(CURRENT);
+        if let Some(octets) = place.clone() {
+            zone.keys.put(CURRENT, octets);
+        }
+        let key = Pem::of(&octets_of(&new_file(APEX, 1)));
+        let how = How {
+            may_replace: false,
+            ..asked()
+        };
+        let refused = server.refuses_import(&zone.keys, &key, &how, name);
+        assert!(matches!(refused, SignOnError::NeedsAdmin(_)), "{refused}");
+        let done = server.import(name, &key).unwrap();
+        let KeyOutcome::Made { retired, .. } = &done.key else {
+            panic!("{name}: {done:?}");
+        };
+        let kept = retired.as_ref().map(|name| zone.keys.octets(name).unwrap());
+        assert!(kept == place, "{name}");
+        assert!(has_key(&zone.keys, CURRENT, &key), "{name}");
+        assert!(
+            doubts::is_held(&server) && server.serves().is_err(),
+            "{name}"
+        );
+        assert_eq!(server.import(name, &key).unwrap(), done, "{name}");
+    }
+}
+
+/// What an import does not take: a zone that asks for no signing, a key of another algorithm than the
+/// one of the zone or than the one that is named, a file that can be a good one, a name whose signing
+/// ended, and a signed zone. Nothing changes.
+/// Breaks: each look left out.
+#[test]
+fn what_an_import_does_not_take() {
+    let key = Pem::of(&octets_of(&new_file(APEX, 1)));
+    let edwards = Pem::of(&other_file(NewKeyAlgorithm::Ed25519));
+    let as_edwards = How {
+        algorithm: Some(SigningAlgorithm::Ed25519),
+        ..asked()
+    };
+
+    let bare = Bare::new(false);
+    let server = bare.start();
+    let refused = server.refuses_import(&bare.keys, &key, &asked(), "no table");
+    assert!(matches!(refused, SignOnError::NotAsked(_)), "{refused}");
+
+    let first = First::new((true, false));
+    let server = first.start();
+    let refused = server.refuses_import(&first.keys, &edwards, &as_edwards, "the zone");
+    assert!(
+        matches!(refused, SignOnError::OtherImport { .. }),
+        "{refused}"
+    );
+    for (key, how) in [(&edwards, &asked()), (&key, &as_edwards)] {
+        let refused = server.refuses_import(&first.keys, key, how, "the name");
+        assert!(matches!(refused, SignOnError::NoImport { .. }), "{refused}");
+        assert!(refused.to_string().contains("--algorithm"), "{refused}");
+    }
+    first.keys.put(CURRENT, b"version = 9\n".to_vec());
+    let refused = server.refuses_import(&first.keys, &key, &asked(), "a later form");
+    assert!(
+        matches!(refused, SignOnError::KeyRefused { .. }),
+        "{refused}"
+    );
+    first.keys.take(CURRENT);
+    ended(&server, "applied", OverrideEnd::Applied("yes"));
+    let refused = server.refuses_import(&first.keys, &key, &asked(), "an old DS record");
+    assert!(matches!(refused, SignOnError::OldDs { .. }), "{refused}");
+
+    let zone = Zoned::new();
+    let server = zone.start();
+    let refused = server.refuses_import(&zone.keys, &key, &asked(), "a signed zone");
+    assert!(matches!(refused, SignOnError::IsSigned(_)), "{refused}");
+    let own = Pem::of(&zone.keys.octets(CURRENT).unwrap());
+    let same = server.import("same", &own).unwrap();
+    assert_eq!(same.key, KeyOutcome::InPlaceBefore);
+}
+
+/// An import needs the right to change each zone, also for the answer of a repeat, and rights that are
+/// not too old.
+/// Break: the algorithm of the zone goes out before the right is asked.
+#[test]
+fn an_import_needs_the_right_on_the_zones() {
+    let first = First::new((true, false));
+    let server = first.start();
+    let key = Pem::of(&octets_of(&new_file(APEX, 1)));
+    let one_zone = How {
+        authority: account(
+            Rights::on_zone(Name::from_text(APEX).unwrap(), Level::Modify),
+            0,
+        ),
+        ..asked()
+    };
+    let old = How {
+        authority: account(on_all_zones(), 21),
+        ..asked()
+    };
+    let named = How {
+        algorithm: Some(SigningAlgorithm::EcdsaP256Sha256),
+        ..one_zone.clone()
+    };
+    let refuses = || {
+        for how in [&one_zone, &named] {
+            let refused = server.import_as("k", &key, how).unwrap_err();
+            let is_right = matches!(
+                refused,
+                SignOnError::Command(CommandError::NotAllowed { .. })
+            );
+            assert!(is_right, "{refused:?}");
+        }
+    };
+    refuses();
+    // The refusal of a key that does not load names the algorithm of the zone.
+    let edwards = Pem::of(&other_file(NewKeyAlgorithm::Ed25519));
+    let refused = server.import_as("k", &edwards, &one_zone).unwrap_err();
+    assert!(
+        matches!(
+            refused,
+            SignOnError::Command(CommandError::NotAllowed { .. })
+        ),
+        "{refused:?}"
+    );
+    let refused = server.import_as("k", &key, &old).unwrap_err();
+    let is_late = matches!(refused, SignOnError::Command(CommandError::TooLate));
+    assert!(is_late, "{refused:?}");
+    assert!(first.keys.names().is_empty());
+    let done = server.import("k", &key).unwrap();
+    refuses();
+    assert_eq!(server.import_as("k", &key, &old).unwrap(), done);
+}
+
+/// Another key file that comes while the first version is signed ends the import, and what came stays.
+/// The same holds for a retired file that takes the number of the new one, because the key of an import is
+/// there once.
+/// Breaks: the way is chosen once. The second base gets a file with no key.
+#[test]
+fn a_file_of_another_writer_ends_the_import() {
+    for name in [CURRENT, "keys.retired-9.toml"] {
+        let first = First::new((true, false));
+        let server = first.start();
+        let keys = first.keys.clone();
+        let came = octets_of(&new_file(APEX, 9));
+        let other = came.clone();
+        let (_hooked, runs) = outside(move |_, run| {
+            if run == 1 {
+                keys.put(name, other.clone());
+            }
+        });
+        let key = Pem::of(&octets_of(&new_file(APEX, 1)));
+        let refused = server.import("k", &key).unwrap_err();
+        assert!(runs.get() > 0, "{name}");
+        assert!(
+            matches!(refused, SignOnError::Moved(_)),
+            "{name}: {refused:?}"
+        );
+        assert!(first.keys.octets(name) == Some(came), "{name}");
+        assert_eq!(first.keys.names(), [name]);
+        assert!(server.zone().signed().is_none(), "{name}");
+    }
+}
+
+/// The key file of an ended signing stays out of use, so an import of its key does not say that the key is
+/// in place. Another key retires that file. It signs the zone, and a held name gets the file alone.
+/// Break: the key in place is taken with no question.
+#[test]
+fn the_key_of_an_ended_signing_is_not_in_place() {
+    use crate::command::signing::guard::hooks::with_later_build;
+    for is_held in [false, true] {
+        let zoned = Zoned::new();
+        let own = Pem::of(&zoned.keys.octets(CURRENT).unwrap());
+        let server = zoned.start();
+        zoned.leave_with_its_key(&server);
+        drop(server);
+        crate::command::witness::tests::offline(&zoned.disk.dir, NOW + 40, |manager| {
+            let table = command("offline", replace(META, &signed_for(14)));
+            with_later_build(|| manager.submit(table, at(40))).unwrap();
+        });
+        if is_held {
+            hold(&zoned.disk.dir, APEX);
+        }
+        let server = zoned.start();
+        let refused = server.refuses_import(&zoned.keys, &own, &asked(), "the ended key");
+        let says = refused.to_string();
+        assert!(
+            says.contains("is the one of a signing that ended"),
+            "{is_held}: {says}"
+        );
+        let other = Pem::of(&octets_of(&new_file(APEX, 1)));
+        let done = server.import("k", &other).unwrap();
+        let KeyOutcome::Made { retired, .. } = done.key else {
+            panic!("{is_held}: {done:?}");
+        };
+        assert!(has_key(&zoned.keys, CURRENT, &other), "{is_held}");
+        assert_eq!(zoned.keys.identity(&retired.unwrap()), Some(zoned.from));
+        assert_eq!(server.serves().is_err(), is_held);
+    }
+}

@@ -307,7 +307,7 @@ impl ConfigManager {
     }
 
     /// The refusal of a change of the keys of `id`, for `end`.
-    fn keys_stay(&self, id: &ZoneId, end: End) -> CommandError {
+    pub(super) fn keys_stay(&self, id: &ZoneId, end: End) -> CommandError {
         match end {
             End::Refused(why) => self.keys_refused(id, &why.to_string()),
             End::Waits(why) => CommandError::Storage(StoreError::Failed {

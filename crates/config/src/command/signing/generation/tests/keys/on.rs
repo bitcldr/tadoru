@@ -88,7 +88,7 @@ impl Server {
 }
 
 /// A key file of `example.test` in the format of a rollover or of two keys, or with another algorithm.
-fn other_file(algorithm: NewKeyAlgorithm) -> Vec<u8> {
+pub(super) fn other_file(algorithm: NewKeyAlgorithm) -> Vec<u8> {
     let key = StoredKey::generate(algorithm, KeyRole::Csk, RolloverState::Active).unwrap();
     let apex = Name::from_text(APEX).unwrap();
     let file = KeyFile::new(4, &apex, algorithm.into(), KeyMode::Csk, vec![key]);
@@ -774,36 +774,35 @@ fn a_clock_that_allows_no_signature_gets_no_key() {
     assert!(bare.keys.names().is_empty() && first.keys.names().is_empty());
 }
 
+/// The row of an end of the signing of `example.test`, by the command `name`.
+pub(super) fn ended(server: &Server, name: &str, end: OverrideEnd<'_>) {
+    let command = CommandId::new(name).unwrap();
+    let apex = wire(APEX);
+    let new = NewOverride {
+        audit: [name.len() as u8; 16],
+        command: &command,
+        apex: &apex,
+        asked: OverrideWay::Leave,
+        actor: "a person",
+        by: &tadoru_core::Acting::socket("a person"),
+        shown: "the state",
+        said: "the words",
+    };
+    let control = &server.manager.control;
+    control.end_override(&new, end, at(20)).unwrap();
+}
+
 /// Each way to a first signature of a name whose signing ended asks whether the old DS record left:
 /// signing on, a save, a dry run, a change of keys and a renewal. No key is made, and nothing of the
 /// disk changes. An end that failed asks nothing.
 /// Breaks: the question at one of the ways left out. An end that failed counts.
 #[test]
 fn a_name_whose_signing_ended_gets_no_first_signature() {
-    let end = |server: &Server, name: &str, end: OverrideEnd<'_>| {
-        let command = CommandId::new(name).unwrap();
-        let apex = wire(APEX);
-        let new = NewOverride {
-            audit: [name.len() as u8; 16],
-            command: &command,
-            apex: &apex,
-            asked: OverrideWay::Leave,
-            actor: "a person",
-            by: &tadoru_core::Acting::socket("a person"),
-            shown: "the state",
-            said: "the words",
-        };
-        server
-            .manager
-            .control
-            .end_override(&new, end, at(20))
-            .unwrap();
-    };
     for has_key in [false, true] {
         let zone = Bare::new(has_key);
         let server = zone.start();
-        end(&server, "failed", OverrideEnd::Failed("no"));
-        end(&server, "applied", OverrideEnd::Applied("yes"));
+        ended(&server, "failed", OverrideEnd::Failed("no"));
+        ended(&server, "applied", OverrideEnd::Applied("yes"));
         let mut mark = String::new();
         for ask in [on(), with_new_key()] {
             let refused = server.refuses(&zone.keys, &ask, "on").to_string();
@@ -839,7 +838,7 @@ fn a_name_whose_signing_ended_gets_no_first_signature() {
 
         let first = First::new((true, has_key));
         let server = first.start();
-        end(&server, "applied", OverrideEnd::Unknown);
+        ended(&server, "applied", OverrideEnd::Unknown);
         let refused = server.change("k").unwrap_err().to_string();
         assert!(
             refused.contains("old DS record") && refused.contains("The mark of these ends is"),
@@ -851,7 +850,7 @@ fn a_name_whose_signing_ended_gets_no_first_signature() {
     }
     let zone = Bare::new(false);
     let server = zone.start();
-    end(&server, "failed", OverrideEnd::Failed("no"));
+    ended(&server, "failed", OverrideEnd::Failed("no"));
     assert!(server.on("k", &on()).is_ok());
 }
 
@@ -907,7 +906,7 @@ fn a_place_that_takes_no_version_gets_no_key() {
     assert!(server.on("k3", &on()).is_ok());
 }
 
-fn account(rights: Rights, age: u64) -> Authority {
+pub(super) fn account(rights: Rights, age: u64) -> Authority {
     let now = std::time::Instant::now();
     Authority::Account {
         rights,
@@ -918,7 +917,7 @@ fn account(rights: Rights, age: u64) -> Authority {
     }
 }
 
-fn on_all_zones() -> Rights {
+pub(super) fn on_all_zones() -> Rights {
     Rights::on_section(Section::Zones, Level::Modify).unwrap()
 }
 

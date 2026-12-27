@@ -10,9 +10,8 @@ use std::path::PathBuf;
 
 use dns_proto::{Algorithm, Name};
 use settings::error::ConfigError;
-use settings::zones::SigningKind;
 use signer::{
-    KeyFile, KeyFileId, KeyFileVerdict, KeyMode, KeyRole, NewKeyAlgorithm, RolloverState,
+    ImportError, KeyFile, KeyFileId, KeyMode, KeyRole, NewKeyAlgorithm, RolloverState,
     SigningAlgorithm, StoredKey,
 };
 use state::{KeysKind, KeysRow, OpenEnds, Recorded};
@@ -22,16 +21,15 @@ use zone::{PolicyAlgorithm, SigningPolicy, ZoneId};
 
 use super::first::says_old_ds;
 use super::guard::meta_of;
-use super::key_read::Reads;
+use super::import::says_no_import;
 use super::keys::brought::{BroughtKeys, is_answer_of, says_of};
 use super::keys::{KeyBase, NewKeys};
-use super::renew::shared;
 use super::show::word_of;
+use super::stands::{InPlace, Stands};
 use crate::command::applying::Purpose;
 use crate::command::handles::SigningHandle;
 use crate::command::touched::in_time;
-use crate::command::witness::apex_key;
-use crate::command::{By, Command, CommandError, ConfigManager, KeyFileFault, KeyFiles, Payload};
+use crate::command::{By, Command, CommandError, ConfigManager, KeyFileFault, Locked, Payload};
 
 /// What to do with one setting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -169,6 +167,35 @@ pub enum SignOnError {
          the values that you ask for. Then run tadoru zone signing on {0} --new-key"
     )]
     HeldTable(ZoneId),
+    /// An import, where a held name has no table.
+    #[error(
+        "the name of the zone {0} is held, and its zone.toml asks for no signing. Bring the table back \
+         first: tadoru config edit zones/{0}/zone.toml, with [signing], enabled = true and the \
+         algorithm of the key. Then import the key again"
+    )]
+    HeldImport(ZoneId),
+    /// An import into a zone that asks for no signing.
+    #[error(
+        "the zone.toml of the zone {0} asks for no signing, and this build takes a key only for a zone \
+         that does"
+    )]
+    NotAsked(ZoneId),
+    #[error(
+        "the zone {zone} asks for a key of {}, and this is a key of {}. Bring a key of the first one, or \
+         change algorithm in its zone.toml",
+        word_of(*.wants),
+        word_of(*.has)
+    )]
+    OtherImport {
+        zone: ZoneId,
+        has: SigningAlgorithm,
+        wants: SigningAlgorithm,
+    },
+    #[error("{}", says_no_import(*.algorithm, .fault))]
+    NoImport {
+        algorithm: SigningAlgorithm,
+        fault: ImportError,
+    },
     #[error(
         "this server signed the zone {zone} with the key file that is in place. Serve it: tadoru zone \
          signing override {apex} --serve"
@@ -214,6 +241,21 @@ const fn policy_word(algorithm: PolicyAlgorithm) -> &'static str {
     }
 }
 
+/// A change that brings a zone its key, as its caller asks for it.
+pub(super) struct Asked<'a> {
+    pub(super) command: &'a Command,
+    pub(super) zone: &'a ZoneId,
+    /// What a repeat has to ask for too, for a change with a key.
+    pub(super) question: (KeysKind, &'a str),
+}
+
+/// What the first look of a change says.
+pub(super) enum Start<W> {
+    /// The command is known, and this is its answer.
+    Answered(Result<TurnedOn, SignOnError>),
+    Goes(W),
+}
+
 /// The change that turns signing on, by what stands at the zone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Way {
@@ -233,38 +275,6 @@ struct NewKey {
     algorithm: NewKeyAlgorithm,
     /// The key file in place, which leaves.
     retires: Option<KeyFileId>,
-}
-
-/// What stands at the key file of a zone.
-enum InPlace {
-    Missing,
-    Reads(Reads),
-    /// Its octets are damaged for good, and they have this identity.
-    Damaged(KeyFileFault, KeyFileId),
-    Refused(KeyFileFault),
-}
-
-impl InPlace {
-    fn of(files: &dyn KeyFiles, id: &ZoneId, apex: &Name<'_>) -> Self {
-        match files.read(id, apex) {
-            Ok(None) => Self::Missing,
-            Ok(Some(file)) => Self::Reads(Reads::of(&file)),
-            Err(fault) if fault.verdict() == KeyFileVerdict::Damaged => match files.current(id) {
-                Ok(Some(identity)) => Self::Damaged(fault, identity),
-                // Such as a file that is too large to have an identity.
-                Ok(None) | Err(_) => Self::Refused(fault),
-            },
-            Err(fault) => Self::Refused(fault),
-        }
-    }
-
-    fn identity(&self) -> Option<KeyFileId> {
-        match self {
-            Self::Reads(reads) => Some(reads.identity),
-            Self::Damaged(_, identity) => Some(*identity),
-            Self::Missing | Self::Refused(_) => None,
-        }
-    }
 }
 
 impl SignOn {
@@ -390,45 +400,18 @@ impl ConfigManager {
         };
         let words = on.words();
         let zone = &on.zone;
-        let way = {
-            let applying = self
-                .hold_for(Purpose::Command)
-                .map_err(CommandError::from)?;
-            // A key alone changes no file, and it takes the same right as the settings.
-            self.ask_names(&command)?;
-            self.ask_zone_held(by, zone)?;
-            if let Some(answer) = self.turned_on(&command, zone, &words)? {
-                return answer;
-            }
-            let locked = applying.locked();
-            if let Some(command) = locked.owner().bar() {
-                return Err(CommandError::NotSettled { command }.into());
-            }
-            locked.settle_zone(zone)?;
-            if locked.unsettled().of(zone).is_some() {
-                return Err(SignOnError::NotSettled(zone.clone()));
-            }
-            self.way_on(on, &command.payload)?
+        let asked = Asked {
+            command: &command,
+            zone,
+            question: (KeysKind::NewKey, &words),
         };
-        // A turn that finds another state says why here, because the change itself has room for the words
-        // of a refusal alone.
+        let look = || self.way_on(on, &command.payload);
+        let way = match self.starts(&asked, by, |_| look())? {
+            Start::Answered(answer) => return answer,
+            Start::Goes(way) => way,
+        };
         let moved = RefCell::new(None);
-        let same = || match self.way_on(on, &command.payload) {
-            Ok(again) if again == way => Ok(()),
-            other => {
-                let why = other
-                    .err()
-                    .unwrap_or_else(|| SignOnError::Moved(zone.clone()));
-                let words = why.to_string();
-                *moved.borrow_mut() = Some(why);
-                Err(self.not_on(zone, words))
-            }
-        };
-        // A change of a key alone has no other look at the age of the rights.
-        let mut judge_of_key = |_: &KeyBase<'_>| {
-            in_time(&by.1)?;
-            same()
-        };
+        let same = || self.still(zone, &way, look(), &moved);
         let done = match way {
             Way::Nothing => {
                 return Ok(TurnedOn {
@@ -461,34 +444,111 @@ impl ConfigManager {
                 };
                 self.save_with_keys(&command, keys, now).map(drop)
             }
-            Way::KeyAlone(key) => self
-                .change_keys(NewKeys {
-                    command: command.id.clone(),
-                    origin: command.origin.clone(),
-                    acting: command.acting.clone(),
-                    zone: zone.clone(),
-                    kind: KeysKind::NewKey,
-                    what: &words,
-                    retires: key.retires,
-                    rests_on: None,
-                    judge: &mut judge_of_key,
-                    make: &mut |base| self.new_key(zone, key.algorithm, base),
-                })
-                .map(drop),
+            Way::KeyAlone(key) => {
+                let mut make = |base: &KeyBase<'_>| self.new_key(zone, key.algorithm, base);
+                self.key_alone(&asked, key.retires, &mut || same(), &mut make)
+            }
         };
+        self.ends(&asked, done, moved)
+    }
+
+    /// The first look of the change that `asked` names: the right of `by`, the answer to a repeat, what
+    /// the zone owes, and then `way`, which says what the change is by what stands at the zone.
+    pub(super) fn starts<W>(
+        &self,
+        asked: &Asked<'_>,
+        by: &By,
+        way: impl FnOnce(&Locked<'_>) -> Result<W, SignOnError>,
+    ) -> Result<Start<W>, SignOnError> {
+        let zone = asked.zone;
+        let applying = self
+            .hold_for(Purpose::Command)
+            .map_err(CommandError::from)?;
+        // A key alone changes no file, and it takes the same right as the settings.
+        self.ask_names(asked.command)?;
+        self.ask_zone_held(by, zone)?;
+        if let Some(answer) = self.turned_on(asked)? {
+            return Ok(Start::Answered(answer));
+        }
+        let locked = applying.locked();
+        if let Some(command) = locked.owner().bar() {
+            return Err(CommandError::NotSettled { command }.into());
+        }
+        locked.settle_zone(zone)?;
+        if locked.unsettled().of(zone).is_some() {
+            return Err(SignOnError::NotSettled(zone.clone()));
+        }
+        way(&locked).map(Start::Goes)
+    }
+
+    /// Refuses where `again` is not `way` any more. The change itself has room for the words of a refusal
+    /// alone, so `moved` keeps why.
+    pub(super) fn still<W: PartialEq>(
+        &self,
+        zone: &ZoneId,
+        way: &W,
+        again: Result<W, SignOnError>,
+        moved: &RefCell<Option<SignOnError>>,
+    ) -> Result<(), CommandError> {
+        let why = match again {
+            Ok(again) if again == *way => return Ok(()),
+            Ok(_) => SignOnError::Moved(zone.clone()),
+            Err(why) => why,
+        };
+        let words = why.to_string();
+        *moved.borrow_mut() = Some(why);
+        Err(self.not_on(zone, words))
+    }
+
+    /// The change of a key with no file of the configuration. `same` is asked in each turn.
+    pub(super) fn key_alone(
+        &self,
+        asked: &Asked<'_>,
+        retires: Option<KeyFileId>,
+        same: &mut dyn FnMut() -> Result<(), CommandError>,
+        make: &mut dyn FnMut(&KeyBase<'_>) -> Result<KeyFile, CommandError>,
+    ) -> Result<(), CommandError> {
+        let (kind, what) = asked.question;
+        self.change_keys(NewKeys {
+            command: asked.command.id.clone(),
+            origin: asked.command.origin.clone(),
+            acting: asked.command.acting.clone(),
+            zone: asked.zone.clone(),
+            kind,
+            what,
+            retires,
+            rests_on: None,
+            // Such a change has no other look at the age of the rights.
+            judge: &mut |_| {
+                in_time(&asked.command.authority)?;
+                same()
+            },
+            make,
+        })
+        .map(drop)
+    }
+
+    /// The answer to the change that `asked` names, after it ended with `done`.
+    pub(super) fn ends(
+        &self,
+        asked: &Asked<'_>,
+        done: Result<(), CommandError>,
+        moved: RefCell<Option<SignOnError>>,
+    ) -> Result<TurnedOn, SignOnError> {
+        let command = &asked.command.id;
         if let Err(error) = done
-            && !is_answer_of(&error, &command.id)
+            && !is_answer_of(&error, command)
         {
             return Err(moved.into_inner().unwrap_or(SignOnError::Command(error)));
         }
-        self.turned_on(&command, zone, &words)?.unwrap_or_else(|| {
+        self.turned_on(asked)?.unwrap_or_else(|| {
             Err(SignOnError::Command(CommandError::NotSettled {
-                command: command.id.clone(),
+                command: command.clone(),
             }))
         })
     }
 
-    fn not_on(&self, id: &ZoneId, why: String) -> CommandError {
+    pub(super) fn not_on(&self, id: &ZoneId, why: String) -> CommandError {
         CommandError::Invalid(ConfigError::invalid(
             &self.roots.config.path.join(meta_of(id)),
             "signing",
@@ -513,25 +573,25 @@ impl ConfigManager {
             .map_err(|error| failed(&error))
     }
 
-    /// The answer of the ledger to `command`, which asks for `words` at `zone`, or `None` for a new
-    /// one.
+    /// The answer of the ledger to `asked`, or `None` for a new command.
     fn turned_on(
         &self,
-        command: &Command,
-        zone: &ZoneId,
-        words: &str,
+        asked: &Asked<'_>,
     ) -> Result<Option<Result<TurnedOn, SignOnError>>, SignOnError> {
+        let (command, zone) = (asked.command, asked.zone);
         let Some(row) = self.control.answer_of(&command.id, Again::Never)? else {
             return Ok(None);
         };
         self.ask_stored(&command.authority, &row, false)?;
         let keys = KeysRow::of(&row);
         let is_own = match &keys {
-            Some(keys) => {
-                keys.zone == zone.as_str() && (keys.kind, &*keys.what) == (KeysKind::NewKey, words)
-            }
+            Some(keys) => keys.zone == zone.as_str() && (keys.kind, &*keys.what) == asked.question,
             // The settings alone, or a change that failed before it had its key.
-            None => row.revision.is_some() && row.summary == says_of(zone, words),
+            None => {
+                asked.question.0 == KeysKind::NewKey
+                    && row.revision.is_some()
+                    && row.summary == says_of(zone, asked.question.1)
+            }
         };
         if !is_own {
             let why = "is not changed: this command id names another command. Send the change with an \
@@ -545,69 +605,27 @@ impl ConfigManager {
     /// The caller holds the lock of the applier.
     fn way_on(&self, on: &SignOn, payload: &Payload) -> Result<Way, SignOnError> {
         let id = &on.zone;
-        let no_zone = |problem: &str| SignOnError::NoZone {
-            zone: id.clone(),
-            problem: String::from(problem),
-        };
-        let current = self.generations.current().map_err(CommandError::Invalid)?;
-        let current = current.ok_or_else(|| no_zone("no configuration was adopted yet"))?;
-        let live = self.live.as_ref().ok_or(SignOnError::NeedsServer)?;
-        let served = live.snapshot();
-        if served.revision != current {
-            return Err(SignOnError::NotSettled(id.clone()));
-        }
+        let now = self.declares(id)?;
+        let has = &now.declared;
         let meta = on.meta();
-        let text = self
-            .running_text(current, &meta)
-            .ok_or_else(|| no_zone("the running configuration has no such zone"))?;
-        let read = |text: &str| {
-            settings::zones::signing_in(text, &self.roots.config.path.join(&meta))
-                .map_err(CommandError::Invalid)
-        };
-        let now = read(&text)?;
-        if now.kind != SigningKind::Primary {
-            return Err(SignOnError::NeverSigned(id.clone()));
-        }
-        if !now.enabled {
-            return Err(SignOnError::Off(id.clone()));
-        }
-        let mut edited = text.clone();
+        let mut edited = now.text.clone();
         for edit in on.edits() {
             edited = crate::command::edit_text(&meta, &edited, &edit)?;
         }
-        let policy = read(&edited)?.policy.ok_or(SignOnError::NotOpen)?;
+        // A setting that says the default is not one that is not there, though the policy is the same.
+        let has_settings = edited == now.text;
+        let policy = self.declared_in(id, &edited)?.policy;
+        let policy = policy.ok_or(SignOnError::NotOpen)?;
         if policy.split_keys() {
             return Err(SignOnError::SplitKeys(id.clone()));
         }
-        self.check_frozen_touched(payload, Some(current))?;
-
-        let apex = &now.apex;
-        let protected = self.protected();
-        if !protected.knows_each_name() {
-            return Err(SignOnError::FactsLost(id.clone()));
-        }
-        let is_held = protected.is_held(apex);
-        if protected.is_changing(apex) || !(is_held || protected.is_settled(apex)) {
-            return Err(SignOnError::NotSettled(id.clone()));
-        }
-        let stop = shared(&served, id).and_then(|zone| zone.explicit_stop());
-        if let Some(reason) = stop.filter(|_| !is_held) {
-            return Err(SignOnError::Stopped {
-                zone: id.clone(),
-                reason: String::from(reason),
-            });
-        }
-        let not_open = KeyFileFault::Step {
-            step: "no key files are there for this process",
-            code: None,
-        };
-        let open = self.key_files.as_ref();
-        let open = open.ok_or(SignOnError::NoKeyFiles(not_open))?;
-        let files = open().map_err(SignOnError::NoKeyFiles)?;
-        let place = InPlace::of(&*files, id, apex);
-        // A setting that says the default is not one that is not there, though the policy is the same.
-        let has_settings = edited == text;
-        let served_key = protected.served_key(apex);
+        let Stands {
+            is_held,
+            served_key,
+            place,
+            files,
+        } = self.stands(id, &now, payload)?;
+        let apex = &has.apex;
 
         if is_held {
             if !on.new_key {
@@ -627,8 +645,8 @@ impl ConfigManager {
             }
             return on.makes(&policy, &place, true).map(Way::KeyAlone);
         }
-        if protected.was_served_signed(apex) {
-            let InPlace::Reads(reads) = place else {
+        if self.protected().was_served_signed(apex) {
+            let InPlace::Reads(reads, _) = place else {
                 return Err(SignOnError::OtherKeyFile(id.clone()));
             };
             if served_key != Some(reads.identity) {
@@ -642,20 +660,15 @@ impl ConfigManager {
                 false => Way::Settings(reads.identity),
             });
         }
-        if let Some(ends) = self.control.open_ends(&apex_key(apex))? {
-            return Err(SignOnError::OldDs {
-                apex: apex.clone(),
-                ends,
-            });
-        }
+        self.has_no_open_end(apex)?;
         match &place {
-            InPlace::Reads(reads) if !on.new_key && reads.agrees(&policy) => {
+            InPlace::Reads(reads, _) if !on.new_key && reads.agrees(&policy) => {
                 return Ok(match has_settings {
                     true => Way::Nothing,
                     false => Way::Settings(reads.identity),
                 });
             }
-            InPlace::Reads(reads) if !on.new_key => {
+            InPlace::Reads(reads, _) if !on.new_key => {
                 return Err(SignOnError::OtherKeys {
                     zone: id.clone(),
                     has: reads.algorithm,

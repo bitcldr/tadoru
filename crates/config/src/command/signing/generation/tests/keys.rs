@@ -22,6 +22,7 @@ mod brought;
 mod debts;
 mod doubts;
 mod firsts;
+mod imports;
 mod keeps;
 pub(super) mod leaves;
 mod on;
@@ -262,11 +263,16 @@ impl KeyFiles for Store {
         apex: &Name<'_>,
         leaves: Option<KeyFileId>,
     ) -> Result<u64, KeyFileFault> {
-        match self.read(id, apex) {
-            Ok(current) => Ok(current.map_or(1, |current| current.revision() + 1)),
-            Err(_) if leaves.is_some() => Ok(1),
-            Err(fault) => Err(fault),
-        }
+        let current = match self.read(id, apex) {
+            Ok(current) => current.map_or(0, |current| current.revision()),
+            Err(_) if leaves.is_some() => 0,
+            Err(fault) => return Err(fault),
+        };
+        let names = self.names();
+        let retired = names
+            .iter()
+            .filter_map(|name| RetiredName::new(name)?.revision());
+        Ok(retired.fold(current, u64::max) + 1)
     }
 
     fn retired_name(

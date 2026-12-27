@@ -36,7 +36,7 @@ fn stays() -> String {
 
 impl Zoned {
     /// End the signing with a key file that keeps its place, because another file has its new name.
-    fn leave_with_its_key(&self, server: &Server) {
+    pub(in super::super) fn leave_with_its_key(&self, server: &Server) {
         let _permitted = Permitted::new();
         self.keys
             .fail("retire", KeyFileFault::NameTaken, usize::MAX);
