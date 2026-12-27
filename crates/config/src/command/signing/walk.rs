@@ -42,7 +42,9 @@ use crate::generation::judge::Judged;
 use crate::generation::{ConfigGeneration, Marks};
 
 mod keys;
-mod other_frames;
+pub(super) mod other_frames;
+
+use other_frames::After;
 
 /// Why a walk stopped before the end of its decision. The decision stays open.
 pub(super) struct Waits(pub(super) String);
@@ -454,8 +456,8 @@ impl Locked<'_> {
                 ));
             }
         };
-        let (is_changed, not_taken) = self.goes_after_others((command, &decision), &side, now);
-        let decision = match is_changed {
+        let after = self.goes_after_others((command, &decision), &side, now);
+        let decision = match after.is_changed {
             true => self.decision(command)?,
             false => decision,
         };
@@ -465,6 +467,10 @@ impl Locked<'_> {
         let mut left = None;
         let mut by_hand = false;
         for target in owed(&decision) {
+            if let Some(problem) = After::why(&after.later, &target.apex) {
+                left.get_or_insert_with(|| problem.to_owned());
+                continue;
+            }
             // A frame that went in at this pass is on the disk, and no second write puts it at risk.
             let mut is_framed = target.frames.is_none();
             let mut conflict = match self.proof(command, target, &side, keys) {
@@ -542,7 +548,7 @@ impl Locked<'_> {
                     }
                 }
             }
-            if let Some((_, why)) = not_taken.iter().find(|(apex, _)| *apex == target.apex) {
+            if let Some(why) = After::why(&after.by_hand, &target.apex) {
                 conflict.problem = format!("{}, and {why}", conflict.problem);
             }
             // Only a change of a file by hand gives this, and only a person ends it.

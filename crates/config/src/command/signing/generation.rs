@@ -36,6 +36,7 @@ use super::owed::was_made;
 use super::pairs::Quiet;
 use super::renew::{End, Filed, NotRenewed, Read, not_made, refused, shared, waits};
 use super::run::{MadeRun, RunInput, Same, SizeKey, Sizes, SourceKey};
+use super::source::Again;
 use super::transition::{self, Pair, Side, Transition};
 use super::turn::{Turn, source_key};
 use super::unsettled::Open;
@@ -43,7 +44,7 @@ use super::version::{NamedFile, NewVersion, NotMade, Sources};
 use super::walk::{OwnProof, Waits, is_settled, zone_of};
 use crate::command::applying::owner::State;
 use crate::command::copies::STOP_EXPIRED;
-use crate::command::journal::updates::GenerationReplay;
+use crate::command::journal::updates::{GenerationReplay, Head};
 use crate::command::witness::{CatalogMove, GenerationGate, apex_key, system_time};
 use crate::command::{
     Carried, CommandError, ConfigManager, Flipped, Locked, MovedSerial, Overwrite, Payload,
@@ -1655,6 +1656,7 @@ impl Locked<'_> {
             stored.state == TargetState::Done && stored.target.fact == SignedFact::End
         };
         let mut taken = Vec::new();
+        let mut moved = Vec::new();
         for StoredTarget { target, .. } in decision.targets.iter().filter(ended) {
             let Ok((id, apex)) = zone_of(target) else {
                 continue;
@@ -1673,7 +1675,9 @@ impl Locked<'_> {
                 {
                     flipped.replay.ends_at(&id, head);
                 }
-                self.takes_the_source(flipped, target, &id);
+                if !self.is_of_the_save(target) {
+                    moved.push((id.clone(), target));
+                }
                 flipped.fresh.push(id);
                 continue;
             }
@@ -1684,6 +1688,7 @@ impl Locked<'_> {
                 taken.push(zone.id().clone());
             }
         }
+        self.takes_the_sources(flipped, moved);
         if taken.is_empty() {
             return;
         }
@@ -1715,28 +1720,75 @@ impl Locked<'_> {
         }
     }
 
-    /// Put the zone `id` of `target` into the set of `flipped` as its journal gives it now, where the
-    /// walk went on after the transactions of another writer. The set of the save does not have them.
-    fn takes_the_source(&self, flipped: &mut Flipped, target: &SigningTarget, id: &ZoneId) {
-        let of_save =
-            (self.change_book().pending().as_ref()).is_some_and(|own| own.targets.contains(target));
-        if of_save {
-            return;
-        }
-        let zones = &flipped.snapshot.zones;
-        let read = self.source_again(id).map_err(|why| Waits::from(why).0);
-        let taken = read.and_then(|again| {
-            let taken = zones.with_shared_zones(vec![again.zone]);
-            taken.map_err(|error| error.to_string())
-        });
-        flipped.snapshot.zones = Arc::new(taken.unwrap_or_else(|problem| {
+    /// Whether the save that this process holds made `target` as it is now. Its set then has the zone.
+    fn is_of_the_save(&self, target: &SigningTarget) -> bool {
+        let pending = self.change_book().pending();
+        pending
+            .as_ref()
+            .is_some_and(|own| own.targets.contains(target))
+    }
+
+    /// Put each zone of `moved` into the set of `flipped` as its journal gives it now, where the walk
+    /// went on after the transactions of another writer. The set of the save does not have them. The
+    /// records, the end of the journal and the freeze come from one read.
+    fn takes_the_sources(&self, flipped: &mut Flipped, moved: Vec<(ZoneId, &SigningTarget)>) {
+        let stops = |flipped: &mut Flipped, id: &ZoneId, problem: String| {
             let reason: Arc<str> = Arc::from(format!(
                 "its journal took the transactions of another writer, and its records do not read: \
                  {problem}. Restart the server"
             ));
             self.zone_book().stop_first(id, &reason);
-            zones.with_stopped(&[(id.clone(), reason)])
-        }));
+            let stop = [(id.clone(), reason)];
+            flipped.snapshot.zones = Arc::new(flipped.snapshot.zones.with_stopped(&stop));
+        };
+        let mut read = Vec::new();
+        for (id, target) in moved {
+            super::run::hooks::read("again");
+            match self.source_of(&id, target) {
+                Ok(again) => read.push(again),
+                Err(problem) => stops(flipped, &id, problem),
+            }
+        }
+        if read.is_empty() {
+            return;
+        }
+        // Together, because a record of one can need the new records of another one.
+        let all = read.iter().map(|again| Arc::clone(&again.zone)).collect();
+        let together = match flipped.snapshot.zones.with_shared_zones(all) {
+            Ok(zones) => {
+                flipped.snapshot.zones = Arc::new(zones);
+                true
+            }
+            Err(_) => false,
+        };
+        for Again { zone, head } in read {
+            let id = zone.id().clone();
+            let frozen = zone.frozen();
+            if !together {
+                match flipped.snapshot.zones.with_shared_zones(vec![zone]) {
+                    Ok(zones) => flipped.snapshot.zones = Arc::new(zones),
+                    Err(error) => {
+                        stops(flipped, &id, error.to_string());
+                        continue;
+                    }
+                }
+            }
+            flipped.replay.read_again(&id, head, frozen);
+        }
+    }
+
+    /// The zone `id` as its files and its journal give it now, where they are still the ones that
+    /// `target` was proven with.
+    fn source_of(&self, id: &ZoneId, target: &SigningTarget) -> Result<Again, String> {
+        let again = self.source_again(id).map_err(|why| Waits::from(why).0)?;
+        let is_at_end = target.end.is_none_or(|end| {
+            matches!(again.head, Some(Head::At { place, .. })
+                if (place.journal, place.sequence) == (end.journal, end.sequence))
+        });
+        if !is_at_end || target.source != Some(again.zone.source_digest().octets()) {
+            return Err(String::from("its journal changed after its proof"));
+        }
+        Ok(again)
     }
 
     /// Stop in `snapshot` each copy of a secondary that passed its deadline after `snapshot` was

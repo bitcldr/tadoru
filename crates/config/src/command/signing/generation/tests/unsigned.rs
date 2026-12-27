@@ -11,6 +11,8 @@ use super::keys::leaves::{Permitted, facts, plain_serial};
 use super::starts::pass;
 use super::thaws::{Frozen, freeze, thaw, try_freeze};
 use super::*;
+use crate::command::signing::run::hooks::at_each_read;
+use crate::command::signing::walk::other_frames::hooks::{Fails, at_each_end};
 use crate::command::{Thaw, ThawSerial};
 
 /// The `zone.toml` of the zone once its signing ends, with a policy for updates.
@@ -413,7 +415,9 @@ fn a_part_of_a_transaction_of_another_writer_goes() {
 
 /// The journal ends in a freeze of another writer. A zone whose serial is past the signed one goes on
 /// frozen. One whose serial has to move stays as it is, because no transaction follows a freeze.
-/// Breaks: the served zone is not frozen. A transaction goes in after the freeze.
+/// An edit of its files waits for the thaw, also before a restart.
+/// Breaks: the served zone is not frozen. A transaction goes in after the freeze. The freeze is in the
+/// zone alone, and not where a writer of the files asks.
 #[test]
 fn a_freeze_of_another_writer_stands() {
     for starts in [0, 1] {
@@ -436,6 +440,13 @@ fn a_freeze_of_another_writer_stands() {
                 assert_eq!(cut.marked.decision(), decision, "{case}");
             } else {
                 for start in ["now", "again"] {
+                    let held = server.manager.files_held(&id());
+                    let is_frozen =
+                        matches!(held, crate::command::zone_files::freeze::Held::Frozen(_));
+                    assert!(is_frozen, "{case} {start}: {held:?}");
+                    let edit = server.edit(&format!("edit-{start}"), serial + 9, 9);
+                    let says = edit.unwrap_err().to_string();
+                    assert!(says.contains("tadoru zone thaw"), "{case}: {says}");
                     let zones = server.live.snapshot().zones.clone();
                     let own = zones.iter().find(|zone| *zone.id() == id()).unwrap();
                     assert!(own.frozen().is_some(), "{case} {start}");
@@ -504,7 +515,8 @@ fn a_journal_that_no_mark_reaches_is_not_taken() {
 /// A stop at each step of the turn that goes on after other transactions: before the store takes the new
 /// end, after that, and in the middle of the append. Another writer can also add one more between two
 /// tries. The next start ends the change, and one more gives the same serial.
-/// Break: the append comes before the write of the store.
+/// Breaks: the append comes before the write of the store. A write that failed tells a person to put the
+/// journal back.
 #[test]
 fn each_cut_of_the_turn_after_others_ends_later() {
     for case in ["store", "append", "part", "more"] {
@@ -520,9 +532,15 @@ fn each_cut_of_the_turn_after_others_ends_later() {
             ),
             _ => FAIL_NEXT_APPEND.set(true),
         }
-        let server = cut.marked.start();
+        let mut server = None;
+        let log = crate::testing::logged(|| server = Some(cut.marked.start()));
+        let server = server.unwrap();
         cut.waits(&server, case);
         drop(server);
+        if case == "store" {
+            assert!(log.contains("the disk takes no write"), "{log}");
+            assert!(!log.contains("updates.jnl"), "{log}");
+        }
         assert_eq!(cut.marked.decision() == first, case == "store", "{case}");
         assert!(cut.marked.journal() == journal, "{case}");
         match case {
@@ -539,6 +557,174 @@ fn each_cut_of_the_turn_after_others_ends_later() {
         let server = cut.has_left_at(cut.marked.start(), cut.serves(serial), case);
         assert!(cut.marked.journal().starts_with(&journal), "{case}");
         server.update_own("u1", 21).unwrap();
+    }
+}
+
+/// The second try of the write of the new end stands in the store and its sync fails. Nothing goes into
+/// the journal then, because a power cut can take that end back. The next pass appends only after a write
+/// that worked.
+/// Breaks: the same pass appends by what the store shows. The next pass does not prove the rows first.
+#[test]
+fn an_end_that_is_not_known_to_stand_gets_no_transaction() {
+    let (cut, server) = Cut::new(Place::First);
+    let cut = std::rc::Rc::new(cut);
+    let serial = cut.adds(Other::Changes(1));
+    let (journal, first) = (cut.marked.journal(), cut.marked.decision());
+    let (own, mut is_second) = (std::rc::Rc::clone(&cut), false);
+    at_each_end(Some(Box::new(move || {
+        if !std::mem::replace(&mut is_second, true) {
+            return Fails::Whole;
+        }
+        // One pass can walk twice, so each later proof of a row fails from here on.
+        stop_proofs(&own.marked.disk, None);
+        Fails::AfterCommit
+    })));
+    pass(&server, 40);
+    at_each_end(None);
+    assert_ne!(cut.marked.decision(), first, "the store shows the new end");
+    for offset in [41, 42] {
+        assert!(cut.marked.journal() == journal, "{offset}");
+        cut.waits(&server, "no write is known to stand");
+        pass(&server, offset);
+    }
+    assert!(cut.marked.journal() == journal);
+    let_proofs(&cut.marked.disk);
+    pass(&server, 43);
+    let server = cut.has_left_at(server, cut.serves(serial), "a write worked");
+    assert_eq!(cut.marked.decision(), None);
+    server.update_own("u1", 21).unwrap();
+}
+
+/// One more transaction of another writer comes after the last proof and before the read for the
+/// clients. They get nothing that the row does not have: the zone stops, and the next start serves it.
+/// Break: the records of that read are published beside the row and the end of before.
+#[test]
+fn a_transaction_after_the_last_proof_is_not_served() {
+    let (cut, server) = Cut::new(Place::First);
+    let cut = std::rc::Rc::new(cut);
+    let serial = cut.serves(cut.adds(Other::Changes(1)));
+    let (own, last) = (
+        std::rc::Rc::clone(&cut),
+        std::rc::Rc::new(std::cell::Cell::new(0)),
+    );
+    let set = std::rc::Rc::clone(&last);
+    at_each_read(move |name| {
+        if name == "again" && set.get() == 0 {
+            set.set(own.adds(Other::Changes(1)));
+        }
+    });
+    pass(&server, 40);
+    at_each_read(|_| {});
+    let why = plain_serial(&server).unwrap_err();
+    assert!(why.contains("its journal changed after its proof"), "{why}");
+    assert_eq!(cut.marked.disk.row(APEX).serial.value(), serial);
+    assert!(last.get() > serial);
+    assert!(server.has_lab());
+    drop(server);
+    assert_eq!(plain_serial(&cut.marked.start()), Ok(last.get()));
+}
+
+/// Two zones whose journals took other transactions, where a mail host of the first is an alias until
+/// the second one changes it. They go into the set together.
+/// Break: each zone goes into the set alone, so the first one stops.
+#[test]
+fn zones_that_were_read_again_are_checked_as_one_set() {
+    let lab = records_at("lab.test", 1, 8) + "mail IN CNAME ns\n";
+    let disk = Disk::with(&[("zones/lab-test/records.zone", &lab)]);
+    let server = disk.start(T0);
+    server.save("open", replace(META, OPEN)).unwrap();
+    let before = settings::Snapshot::clone(&server.live.snapshot());
+    let send = |label: &str, count: u8, records: &[u8]| {
+        let mut octets = vec![0x12, 0x34, 0x28, 0x00, 0, 1, 0, 0, 0, count, 0, 0];
+        let zone = [
+            &[u8::try_from(label.len()).unwrap()],
+            label.as_bytes(),
+            b"\x04test\x00",
+        ];
+        octets.extend(zone.concat());
+        octets.extend_from_slice(&[0, 6, 0, 1]);
+        octets.extend_from_slice(records);
+        let update = dns_proto::Update::parse(&octets).unwrap().into_owned();
+        let update = command_in(label, &format!("u-{label}"), update);
+        server
+            .manager
+            .zones()
+            .submit_update(update, at(30))
+            .unwrap();
+    };
+    let mail = b"\x04mail\x03lab\x04test\x00";
+    // The alias goes, and an address comes.
+    let gone = [&mail[..], &[0, 5, 0, 255, 0, 0, 0, 0, 0, 0]].concat();
+    let host = [&mail[..], &[0, 1, 0, 1, 0, 0, 1, 0x2c, 0, 4, 192, 0, 2, 25]].concat();
+    send("lab", 2, &[gone, host].concat());
+    let exchange = [&[0, 15, 0, 1, 0, 0, 1, 0x2c, 0, 17, 0, 10][..], mail].concat();
+    send(
+        "example",
+        1,
+        &[b"\x07example\x04test\x00", &exchange[..]].concat(),
+    );
+
+    let now = server.live.snapshot();
+    let zone = |name: &str| {
+        now.zones
+            .iter()
+            .find(|zone| zone.id().as_str() == name)
+            .unwrap()
+    };
+    let target = |zone: &Zone| SigningTarget {
+        apex: apex_key(zone.apex()),
+        zone_id: Some(zone.id().as_str().to_owned()),
+        base: None,
+        row: TargetRow::Stays,
+        fact: SignedFact::End,
+        ends_hold: None,
+        source: Some(zone.source_digest().octets()),
+        key_before: None,
+        key_after: None,
+        frames: None,
+        end: None,
+        permission: None,
+        retired_name: None,
+        key_note: None,
+    };
+    let (own, lab) = (zone("example-test"), zone("lab-test"));
+    let targets = [target(own), target(lab)];
+    let running = server.manager.generations.current().unwrap().unwrap();
+    let mut flipped = Flipped {
+        generation: server
+            .manager
+            .recorded_generation(running)
+            .unwrap()
+            .unwrap(),
+        snapshot: before,
+        replay: GenerationReplay::default(),
+        gate: GenerationGate::default(),
+        moved_serials: Vec::new(),
+        compared: None,
+        fresh: Vec::new(),
+    };
+    server.manager.locked_for_tests(|locked| {
+        let moved = vec![
+            (own.id().clone(), &targets[0]),
+            (lab.id().clone(), &targets[1]),
+        ];
+        locked.takes_the_sources(&mut flipped, moved);
+    });
+    for zone in [own, lab] {
+        let taken = flipped
+            .snapshot
+            .zones
+            .iter()
+            .find(|one| one.id() == zone.id());
+        let taken = taken.unwrap();
+        assert_eq!(taken.stopped(), None, "{}", zone.id());
+        assert_eq!(taken.source_digest(), zone.source_digest(), "{}", zone.id());
+        assert_eq!(
+            server
+                .manager
+                .locked_for_tests(|locked| locked.head(zone.id())),
+            flipped.replay.head_of(zone.id())
+        );
     }
 }
 

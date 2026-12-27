@@ -67,6 +67,23 @@ impl GenerationReplay {
         self.heads.push((id.clone(), head));
     }
 
+    /// Take the end and the freeze of the journal of zone `id` from a later read, with no `head` for a
+    /// zone at its files.
+    pub(in crate::command) fn read_again(
+        &mut self,
+        id: &ZoneId,
+        head: Option<Head>,
+        frozen: Option<zone::journal::Frozen>,
+    ) {
+        if let Some(head) = head {
+            self.ends_at(id, head);
+            self.at_files.retain(|zone| zone != id);
+        }
+        self.frozen.retain(|(zone, _)| zone != id);
+        self.frozen
+            .extend(frozen.map(|frozen| (id.clone(), frozen)));
+    }
+
     /// The place in its journal up to which zone `id` was replayed, with the digest of the journal
     /// up to there. `Some(None)` is a zone at its files, and `None` one of which nothing says it.
     pub(in crate::command) fn replayed_to(

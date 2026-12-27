@@ -12,7 +12,7 @@ use tadoru_core::{CommandId, UnixSeconds};
 
 use super::decide::{self, drop_what_is_left, end, insert_head, insert_target};
 use super::{
-    DecisionEnd, DecisionHead, DecisionKind, DecisionResult, HoldWord, MAX_DECISIONS,
+    Cleanup, DecisionEnd, DecisionHead, DecisionKind, DecisionResult, HoldWord, MAX_DECISIONS,
     MAX_SIGNED_ROWS, MAX_TARGETS, Permission, RestoreId, SigningBasis, SigningDecision,
     SigningHold, SigningRows, StoredTarget, holds, in_use, looks, read,
 };
@@ -566,7 +566,9 @@ fn void(now: UnixSeconds, made: Option<bool>) -> DecisionEnd {
 
 /// Write each decision of `archive` that the ledger of the archive has as its receipt, and give the
 /// open ones, which end void at `now`. A receipt of this node with the same command goes: it can be
-/// about another revision or another audit row.
+/// about another revision or another audit row. Only a target of it that says that the key file of an
+/// ended signing stays goes on, where the archive does not say that: the backup can be from before
+/// that end.
 fn put_receipts(
     transaction: &Transaction<'_>,
     archive: &ArchivedSigning,
@@ -574,9 +576,13 @@ fn put_receipts(
 ) -> Result<Vec<EndedDecision>, StoreError> {
     let mut open = Vec::new();
     let has_row = |command: &str| archive.in_ledger.contains(command);
+    let mut kept = BTreeMap::new();
     for head in &archive.rows.decisions {
         if !has_row(head.command.as_str()) {
             continue;
+        }
+        for stored in read::kept(transaction, &head.command)? {
+            kept.insert((head.command.as_str(), stored.target.apex.clone()), stored);
         }
         transaction
             .execute(
@@ -600,7 +606,12 @@ fn put_receipts(
         if !has_row(command) {
             continue;
         }
-        insert_target(transaction, command, target)?;
+        let own = kept.remove(&(command.as_str(), target.target.apex.clone()));
+        let own = own.filter(|_| target.cleanup != Cleanup::Stays);
+        insert_target(transaction, command, own.as_ref().unwrap_or(target))?;
+    }
+    for ((command, _), own) in &kept {
+        insert_target(transaction, command, own)?;
     }
     Ok(open)
 }

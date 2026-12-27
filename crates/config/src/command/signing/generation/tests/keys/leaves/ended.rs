@@ -130,6 +130,51 @@ fn a_key_of_an_ended_signing_does_not_sign_again() {
     assert!(is_moved, "{renewed:?}");
 }
 
+/// A restore cancels the cleanup of a signing that ended, and its record keeps the key file out of use. A
+/// change that brings a new key retires that file, and the record goes, also in the hold that a restore
+/// leaves. A zone that is not held signs with the new key.
+/// Break: no change of the key file takes the record of a restore away.
+#[test]
+fn a_change_of_keys_frees_a_zone_after_a_restore() {
+    for is_held in [false, true] {
+        let zoned = Zoned::new();
+        let server = zoned.start();
+        let permitted = Permitted::new();
+        zoned.cut(Cut::Key);
+        server.save("leave", replace(META, PLAIN)).unwrap();
+        drop(permitted);
+        drop(server);
+        zoned.repair(Cut::Key);
+        restored(&zoned.disk, "1");
+        if is_held {
+            hold(&zoned.disk.dir, APEX);
+        }
+        let server = zoned.start();
+        zoned.is_kept(&server, "restored");
+        let table = replace(META, &signed_for(14));
+        let mut makes = |base: &KeyBase<'_>| Ok(new_file(APEX, base.revision));
+        let asked = ("k", Some(zoned.from));
+        // A save signs no zone in a hold, so the table comes first there.
+        let fresh = match is_held {
+            true => {
+                server.save("table", table).unwrap();
+                let made = server.change_as_asked("fresh", asked, &mut |_| Ok(()), &mut makes);
+                assert!(server.serves().is_err());
+                made.unwrap().key
+            }
+            false => {
+                let saved = server.save_keys_as_asked("fresh", table, asked, &mut makes);
+                let fresh = saved.unwrap().keys.unwrap();
+                assert_eq!(server.serves().ok(), fresh.serial);
+                fresh.key
+            }
+        };
+        assert_eq!(zoned.keys.identity(CURRENT), Some(fresh), "{is_held}");
+        server.manager.settle_signing(at(95));
+        assert!(!zoned.disk.is_open(), "{is_held}: the new key is in place");
+    }
+}
+
 /// A policy that came with the server stopped waits for its first signature with the key file of the ended
 /// signing in place. No renewal signs with that key, and no change of the keys goes on with it. A change
 /// that retires it signs the zone.

@@ -1187,8 +1187,6 @@ fn records_path(id: &zone::ZoneId) -> std::path::PathBuf {
         .join(settings::zones::RECORDS)
 }
 
-/// The problem of a change whose zone `zone` the bound stops against `row`: the serial to write
-/// where one is inside the bound, and else the reset.
 /// The row of `zone`, which serves with no signature.
 fn unsigned_row(zone: &zone::Zone) -> state::NewRow {
     state::NewRow {
@@ -1254,6 +1252,8 @@ fn moved_by(
     Ok((moved, (frames, end)))
 }
 
+/// The problem of a change whose zone `zone` the bound stops against `row`: the serial to write
+/// where one is inside the bound, and else the reset.
 fn bound_problem(
     zone: &zone::Zone,
     row: Option<&WitnessRow>,

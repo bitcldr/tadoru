@@ -720,6 +720,25 @@ pub(super) fn receipts(connection: &Connection) -> Result<Vec<(String, StoredTar
     )
 }
 
+/// Each target of the decision `command` whose key file stays at its place, as a receipt.
+pub(super) fn kept(
+    connection: &Connection,
+    command: &CommandId,
+) -> Result<Vec<StoredTarget>, StoreError> {
+    let found = every_of(
+        connection,
+        ("signing_targets", MAX_TARGETS),
+        (
+            &format!(
+                "SELECT {RECEIPTS} FROM signing_targets WHERE command = ?1 AND cleanup = 'stays'"
+            ),
+            [command.as_str()],
+        ),
+        target_of,
+    )?;
+    Ok(found.into_iter().map(|(_, stored)| stored).collect())
+}
+
 /// The target that is owed at `apex`, with the id of its decision, or `None`.
 pub(super) fn owed(
     connection: &Connection,

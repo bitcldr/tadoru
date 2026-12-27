@@ -1059,3 +1059,55 @@ fn a_restore_keeps_the_key_file_of_an_ended_signing_out_of_use() {
         assert_eq!(kept("owed"), (Cleanup::None, key, None), "{is_archive}");
     }
 }
+
+/// A backup from the middle of an end of signing has the target as owed, and the node carried it out
+/// after that. The restore takes the receipt of the archive for the same command, and the key file stays
+/// out of use all the same, with the cleanup left or with a key file that stays. The other target of the
+/// command is the one of the archive.
+/// Break: the receipt of the archive takes the place of each target of the node.
+#[test]
+fn a_receipt_of_an_archive_does_not_free_the_key_file_of_this_node() {
+    let g = command("g");
+    let (gone, other) = (apex("gone.test"), apex("other.test"));
+    for note in [None, Some("its name is taken")] {
+        let (_dir, node) = store();
+        let (_copy_dir, copy) = store();
+        let mut target = unsigned("gone.test", None, 3, SignedFact::End);
+        target.permission = Some(Permission::asked([6; 16]));
+        target.key_before = Some([5; 32]);
+        target.retired_name = Some(String::from("keys.retired-3.toml"));
+        let more = unsigned("other.test", None, 3, SignedFact::Keep);
+        let new = decision("g", GENERATION, vec![target, more]);
+        for store in [&node, &copy] {
+            store.decides(&new, AT).unwrap();
+        }
+        node.settles(&g, &[gone.clone(), other.clone()], AT)
+            .unwrap();
+        if let Some(note) = note {
+            let why = DebtEnd::Stays(note.to_owned());
+            node.clean(&g, &gone, &why, &basis(&node, AFTER), AT)
+                .unwrap();
+        }
+        let (_ledger_dir, ledger) = ledger_with([("g", AFTER)]);
+        let restore = restore_of(ID, false, &|_, _| HoldWord::None);
+        merged_with(&node, &copy, &ledger, &restore, LATER);
+
+        let found = node.decision(&g).unwrap().unwrap();
+        let end = found.head.end.unwrap();
+        assert_eq!(end.result, DecisionResult::Void);
+        let at = |apex: &Vec<u8>| {
+            let own = found.targets.iter().find(|own| own.target.apex == *apex);
+            own.unwrap().clone()
+        };
+        let kept = at(&gone);
+        assert_eq!(
+            (kept.state, kept.cleanup),
+            (TargetState::Done, Cleanup::Stays)
+        );
+        assert_eq!(kept.target.key_before, Some([5; 32]));
+        let note = note.unwrap_or(crate::witness::CLEANUP_CANCELLED);
+        assert_eq!(kept.target.key_note.as_deref(), Some(note));
+        assert_eq!(at(&other).state, TargetState::Failed);
+        assert_eq!(found.targets.len(), 2);
+    }
+}
