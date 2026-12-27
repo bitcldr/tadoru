@@ -24,7 +24,9 @@ use crate::command::applying::{Applying, Purpose};
 use crate::command::secondaries::Journalless;
 use crate::command::signing::guard::Bar;
 use crate::command::signing::published::Published;
-use crate::command::signing::turn::{Asker, FirstTime, NoPass, NotRun, Turn, Until, Waiter};
+use crate::command::signing::turn::{
+    Asker, FirstTime, InRuns, NoPass, NotRun, Turn, Until, Waiter,
+};
 use crate::command::signing::unsettled::CommandEnd;
 use crate::command::signing::write::{Client, Ends, NotWritten, SignedWrite, no_version};
 use crate::command::zone_files::{checkpoint, room};
@@ -1075,7 +1077,8 @@ impl ConfigManager {
         };
         // From its commit on, the answer of the update says what became of the update itself. One that
         // needs a run commits before it, so it lands although its client left. The share in the doubt
-        // stays here until the write takes it.
+        // stays here until the write takes it, and it ends before the place in `runs` does.
+        let runs = InRuns::default();
         let committed = Cell::new(false);
         let early = Cell::new(None);
         let commit = || (client.commits)().inspect(|_| committed.set(true));
@@ -1109,7 +1112,7 @@ impl ConfigManager {
         };
         // A refusal of the lock comes with no lock, so the doubt can end before the answer to it.
         let was_in_doubt = zone.as_ref().is_some_and(|zone| self.is_in_doubt(zone));
-        let done = self.write_in_turns(waiter, |held, turn| {
+        let done = self.write_in_turns(waiter, &runs, |held, turn| {
             let applying = match self.hold_by(held, Purpose::Write) {
                 Ok(applying) => applying,
                 Err(shut) => return Err(answer(CommandError::from(shut).into(), was_in_doubt)),

@@ -191,7 +191,10 @@ impl Locked<'_> {
                 command: None,
             }),
             NotWritten::Later(reason) => Ok(RecordChangeAnswer::again(no_version(id, &reason))),
-            NotWritten::NotBegun | NotWritten::Unknown(_) | NotWritten::Failed(_) => Ok(not_begun
+            NotWritten::NotBegun
+            | NotWritten::Declined
+            | NotWritten::Unknown(_)
+            | NotWritten::Failed(_) => Ok(not_begun
                 .take()
                 .unwrap_or_else(|| internal("the change has no row and no answer"))),
         }

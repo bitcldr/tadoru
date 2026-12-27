@@ -39,7 +39,9 @@ const LANES: usize = 8;
 /// returns once each lane is empty.
 ///
 /// The updates of a zone reach the applier in the order of the channel. An update of a zone that is not
-/// signed waits for each one of these before it. A request that nobody waits for any more is dropped
+/// signed waits for each one of these before it. Where a zone turns signed between the look at it here
+/// and the lock of the applier, its update goes this way too, and the updates of the others wait for one
+/// run. That can happen once for each time that the signing of a zone begins. A request that nobody waits for any more is dropped
 /// before it writes anything: its deadline passed and the query path answered SERVFAIL, or its query is
 /// gone. The applier decides it once it holds its lock, again just before the row, and before a run of
 /// the signer ([`config::ZonesHandle::submit_update_while`]). Past them it is answered even where its
@@ -77,10 +79,11 @@ async fn answer_by(
         match lanes.send(request, || has_lane(&zone)) {
             Sent::Queued => {}
             Sent::NoLane(request) => run(&apply, *request).await,
-            Sent::Starts => {
+            Sent::Starts(first) => {
                 let (lanes, apply) = (Arc::clone(&lanes), Arc::clone(&apply));
                 running.spawn(async move {
                     let mut lane = zone;
+                    run(&apply, *first).await;
                     while let Some(request) = lanes.next(&mut lane) {
                         run(&apply, request).await;
                     }
@@ -118,7 +121,7 @@ enum Sent {
     /// Behind the other requests of its zone, or of a zone that waits for a lane.
     Queued,
     /// It is the first one of its zone, and a lane starts with it.
-    Starts,
+    Starts(Box<UpdateRequest>),
     /// Its zone has no lane and takes none.
     NoLane(Box<UpdateRequest>),
 }
@@ -136,30 +139,36 @@ impl Lanes {
             return Sent::NoLane(Box::new(request));
         }
         let zone = request.zone.clone();
-        queues.zones.insert(zone.clone(), VecDeque::from([request]));
         if queues.running == LANES {
+            queues.zones.insert(zone.clone(), VecDeque::from([request]));
             queues.waits.push_back(zone);
             return Sent::Queued;
         }
+        queues.zones.insert(zone, VecDeque::new());
         queues.running += 1;
-        Sent::Starts
+        Sent::Starts(Box::new(request))
     }
 
-    /// The next request of the lane of `zone`. An empty lane goes to the zone that waited longest, and
-    /// `None` ends it.
+    /// The next request for the task that runs those of `zone`. After each request the task goes to the
+    /// zone that waited longest, and a zone that has more of them waits behind the others. So a busy zone
+    /// keeps no other one out. `None` ends the task.
     fn next(&self, zone: &mut ZoneId) -> Option<UpdateRequest> {
         let mut queues = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        loop {
-            if let Some(request) = queues.zones.get_mut(zone).and_then(VecDeque::pop_front) {
-                return Some(request);
-            }
+        let has_more = queues.zones.get(zone).is_some_and(|own| !own.is_empty());
+        if !has_more {
             queues.zones.remove(zone);
-            let Some(waits) = queues.waits.pop_front() else {
-                queues.running -= 1;
-                return None;
-            };
-            *zone = waits;
         }
+        if let Some(waits) = queues.waits.pop_front() {
+            let own = std::mem::replace(zone, waits);
+            if has_more {
+                queues.waits.push_back(own);
+            }
+        }
+        let next = queues.zones.get_mut(zone).and_then(VecDeque::pop_front);
+        if next.is_none() {
+            queues.running -= 1;
+        }
+        next
     }
 }
 

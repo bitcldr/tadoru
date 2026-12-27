@@ -99,7 +99,7 @@ use super::updates::{Head, Writing};
 use crate::command::ZonesHandle;
 use crate::command::applying::{Applying, Purpose};
 use crate::command::secondaries::Journalless;
-use crate::command::signing::turn::{FirstTime, NoPass, NotRun, Turn, Waiter};
+use crate::command::signing::turn::{FirstTime, InRuns, NoPass, NotRun, Turn, Waiter};
 use crate::command::{ConfigManager, Shut};
 
 /// `count` as a quota, where it is at least 1.
@@ -772,7 +772,7 @@ impl ConfigManager {
         }
         let time = FirstTime::default();
         let serial_now = || time.or(serial_now);
-        let done = self.write_in_turns(Waiter::COMMAND, |held, turn| {
+        let done = self.write_in_turns(Waiter::COMMAND, &InRuns::default(), |held, turn| {
             let applying = match self.hold_by(held, Purpose::Write) {
                 Ok(applying) => applying,
                 Err(shut @ Shut::NotSettled { .. }) => {

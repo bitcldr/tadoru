@@ -16,7 +16,7 @@ use super::write;
 use super::{ClockBlock, ExpiryOutcome, PassedOver, SweepCheck, SweepRecorded};
 use crate::command::ZonesHandle;
 use crate::command::applying::Purpose;
-use crate::command::signing::turn::{FirstTime, Held, NoPass, NotRun, Turn, Waiter};
+use crate::command::signing::turn::{FirstTime, Held, InRuns, NoPass, NotRun, Turn, Waiter};
 use crate::command::{Command, CommandError, ConfigManager, Payload, Shut};
 use zone_store::zone_clock::{Blocked, Limit, SharedClock};
 
@@ -71,9 +71,10 @@ impl ZonesHandle<'_> {
         now: UnixSeconds,
     ) -> ExpiryOutcome {
         let first = First::default();
-        let swept = (self.manager).write_in_turns(Waiter::COMMAND, |held, turn| {
-            (self.manager).sweep_held((held, turn), id, clock, (now, &first))
-        });
+        let swept =
+            (self.manager).write_in_turns(Waiter::COMMAND, &InRuns::default(), |held, turn| {
+                (self.manager).sweep_held((held, turn), id, clock, (now, &first))
+            });
         swept.unwrap_or_else(|error| match error {
             NotRun::NoPass(NoPass::Stopping) => failed(CommandError::Stopping.to_string()),
             error => ExpiryOutcome::Deferred {

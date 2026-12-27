@@ -3,6 +3,7 @@
 //! The disk is the truth. A stop of the server loses only what is here, and the next start judges
 //! the same files and rows again.
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -189,6 +190,18 @@ pub(in crate::command) struct Unsettled {
 pub(super) struct Listed {
     runs: Arc<Mutex<Vec<ZoneId>>>,
     zone: ZoneId,
+}
+
+/// The place of a write in the list of the runs, which its caller owns: it is empty until a turn asks
+/// for a run. A share in the doubt of the zone has to end before it, because a freeze takes a doubt with
+/// no run for an end that the ledger did not take.
+#[derive(Debug, Default)]
+pub(in crate::command) struct InRuns(RefCell<Option<Listed>>);
+
+impl InRuns {
+    pub(super) fn enters(&self, zone: impl FnOnce() -> Listed) {
+        self.0.borrow_mut().get_or_insert_with(zone);
+    }
 }
 
 impl Drop for Listed {

@@ -167,7 +167,7 @@ impl crate::command::Locked<'_> {
                 reason,
                 recorded: SweepRecorded::Nothing,
             },
-            NotWritten::NotBegun => ExpiryOutcome::Failed {
+            NotWritten::NotBegun | NotWritten::Declined => ExpiryOutcome::Failed {
                 reason: String::from("the sweep has no row"),
                 recorded: SweepRecorded::Nothing,
             },

@@ -153,8 +153,10 @@ pub(in crate::command) enum NotWritten {
     CrossFile(String),
     /// The zone gets no new version now. A later write can work.
     Later(String),
-    /// [`SignedWrite::begin`] or [`Client::commits`] said no.
+    /// [`SignedWrite::ends`] or [`SignedWrite::begin`] said no.
     NotBegun,
+    /// [`Client::commits`] said no: the client heard already that the change failed.
+    Declined,
     /// Whether the zone has the write is not known, and a later turn ends it.
     Unknown(String),
     /// The zone serves the write, and the ledger holds its command as failed: another command has the
@@ -184,7 +186,8 @@ impl From<NotWritten> for UpdateFailed {
             | NotWritten::Full(reason)
             | NotWritten::CrossFile(reason) => Self::refused(Rcode::REFUSED, reason),
             NotWritten::Large(why) | NotWritten::Later(why) => Self::failed(no_version(&why)),
-            NotWritten::NotBegun => Self::failed("its client heard already that it failed"),
+            NotWritten::NotBegun => Self::failed("the ledger took no row of it"),
+            NotWritten::Declined => Self::Abandoned,
             NotWritten::Unknown(reason) | NotWritten::Failed(reason) => Self::NotKnown { reason },
         }
     }
@@ -276,8 +279,10 @@ impl Locked<'_> {
         }
     }
 
-    /// Write `write` and give the clients its zone. Where `turn` asks for work with no lock, nothing is
-    /// written, and what this gives goes nowhere.
+    /// Write `write` and give the clients its zone. Where `turn` asks for work with no lock, what this
+    /// gives goes nowhere and nothing is written, but for the first journal of the zone. That one is
+    /// empty, and the next write of the zone takes it. A journal made anew in each turn would have
+    /// another name each time, and no run would fit.
     pub(in crate::command) fn write_signed(
         &self,
         live: &Live,
@@ -330,7 +335,9 @@ impl Locked<'_> {
         };
         // A freeze that comes between this turn and the next one sees the zone in the list.
         let asks = || {
-            turn.lists(|| self.unsettled().lists(id));
+            if let Some(runs) = turn.runs {
+                runs.enters(|| self.unsettled().lists(id));
+            }
             End::Waits(String::from("its signatures are made with no lock"))
         };
         let sizes = turn.sizes(size, &source).ok_or_else(asks)?;
@@ -415,11 +422,13 @@ impl Locked<'_> {
             serial: version.id.serial,
             before: journal.before(write.published.revision.value()),
         };
-        let begun = (write.ends)(prepared).and_then(|ends| Some((ends, (client.commits)()?)));
-        let Some((ends, doubt)) = begun else {
-            self.discard_prepared(id, (version.id, &version.made));
-            return Err(NotWritten::NotBegun);
-        };
+        let begun = (write.ends)(prepared).ok_or(NotWritten::NotBegun);
+        let begun = begun.and_then(|ends| match (client.commits)() {
+            Some(doubt) => Ok((ends, doubt)),
+            None => Err(NotWritten::Declined),
+        });
+        let (ends, doubt) =
+            begun.inspect_err(|_| self.discard_prepared(id, (version.id, &version.made)))?;
         let work = Arc::new(JournalWork {
             version: Arc::clone(&version.zone),
             source: Arc::clone(&read.zone),

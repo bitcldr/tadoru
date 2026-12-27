@@ -17,7 +17,7 @@ use super::run::{
     SourceKey, TurnBudget, Turned, Work,
 };
 pub(in crate::command) use super::run::{Hands, NotRun};
-use super::unsettled::Listed;
+pub(in crate::command) use super::unsettled::InRuns;
 use crate::command::applying::Books;
 use crate::command::journal::updates::GenerationReplay;
 use crate::command::witness::system_time;
@@ -31,6 +31,8 @@ pub(crate) struct Turn<'h> {
     brings: Option<&'h dyn Brings>,
     says: RefCell<Option<String>>,
     hands: RefCell<&'h mut Hands>,
+    /// Of a write to one journal.
+    pub(super) runs: Option<&'h InRuns>,
     sizes: RefCell<Vec<SizeInput>>,
     works: RefCell<Vec<Work>>,
     ended: Cell<bool>,
@@ -42,6 +44,7 @@ impl<'h> Turn<'h> {
             brings: None,
             says: RefCell::default(),
             hands: RefCell::new(hands),
+            runs: None,
             sizes: RefCell::default(),
             works: RefCell::default(),
             ended: Cell::default(),
@@ -137,11 +140,6 @@ impl<'h> Turn<'h> {
             return Ok(None);
         }
         Ok(Some(*run))
-    }
-
-    /// Keep the zone of this write in the list of the runs until its last turn ended.
-    pub(super) fn lists(&self, zone: impl FnOnce() -> Listed) {
-        self.hands.borrow_mut().listed.get_or_insert_with(zone);
     }
 
     /// Whether an earlier turn proved that the directory of the zone `id` takes a signed version.
@@ -274,6 +272,7 @@ struct Commands<'m, 'k, F> {
     manager: &'m ConfigManager,
     waiter: Waiter<'k>,
     brings: Option<&'k dyn Brings>,
+    runs: Option<&'k InRuns>,
     apply: F,
     turns: usize,
 }
@@ -299,6 +298,7 @@ where
         self.turns += 1;
         let turn = Turn {
             brings: self.brings,
+            runs: self.runs,
             ..Turn::new(hands)
         };
         match ((self.apply)(guard, &turn), turn.into_asked()) {
@@ -398,7 +398,8 @@ impl ConfigManager {
     }
 
     /// Write to the journal of one zone in turns, where `write` is one turn with the lock that it gets.
-    /// What a turn gives that asks for work goes nowhere.
+    /// What a turn gives that asks for work goes nowhere. The zone is in `runs` from the first turn that
+    /// asks, for as long as the caller has it.
     ///
     /// # Errors
     ///
@@ -406,9 +407,10 @@ impl ConfigManager {
     pub(in crate::command) fn write_in_turns<'m, T>(
         &'m self,
         waiter: Waiter<'_>,
+        runs: &InRuns,
         mut write: impl FnMut(Held<'m>, &Turn<'_>) -> T,
     ) -> Result<T, NotRun> {
-        let ended = self.take_turns(waiter, None, |held, turn| {
+        let ended = self.take_turns(waiter, (None, Some(runs)), |held, turn| {
             let given = write(held, turn);
             match turn.asks() {
                 true => Err(CommandError::Busy),
@@ -426,7 +428,7 @@ impl ConfigManager {
         brings: Option<&dyn Brings>,
         apply: impl FnMut(Held<'m>, &Turn<'_>) -> Result<Took<T>, CommandError>,
     ) -> Result<T, CommandError> {
-        match self.take_turns(Waiter::COMMAND, brings, apply) {
+        match self.take_turns(Waiter::COMMAND, (brings, None), apply) {
             Ok(done) => Ok(done),
             Err(Ended::Own(error)) => Err(error),
             Err(Ended::NotRun(error)) => Err(self.not_run(error)),
@@ -436,19 +438,21 @@ impl ConfigManager {
     fn take_turns<'m, T>(
         &'m self,
         waiter: Waiter<'_>,
-        brings: Option<&dyn Brings>,
+        (brings, runs): (Option<&dyn Brings>, Option<&InRuns>),
         apply: impl FnMut(Held<'m>, &Turn<'_>) -> Result<Took<T>, CommandError>,
     ) -> Result<T, Ended<CommandError>> {
         let mut attempt = Commands {
             manager: self,
             waiter,
             brings,
+            runs,
             apply,
             turns: 0,
         };
         let runner = self.runner(TurnBudget::full());
         let ended = runner.with_runs(waiter.asker, &mut attempt);
         self.free_versions();
+        hooks::turns_ended(self);
         ended
     }
 
@@ -545,6 +549,7 @@ pub(in crate::command) mod hooks {
         static BUDGET: Cell<Option<TurnBudget>> = const { Cell::new(None) };
         static RUN: RefCell<Option<Run>> = const { RefCell::new(None) };
         static LOOK: RefCell<Option<Look>> = const { RefCell::new(None) };
+        static TURNS_ENDED: RefCell<Option<Run>> = const { RefCell::new(None) };
         static ENDED: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
         static DIGESTS: Cell<usize> = const { Cell::new(0) };
     }
@@ -576,6 +581,12 @@ pub(in crate::command) mod hooks {
         RUN.set(Some(Box::new(f)));
     }
 
+    /// Call `f` right after each change in turns, before its caller hears what became of it.
+    #[cfg(debug_assertions)]
+    pub(in crate::command::signing) fn after_the_turns(f: impl FnMut(&ConfigManager) + 'static) {
+        TURNS_ENDED.set(Some(Box::new(f)));
+    }
+
     /// Call `f` right before a command gets its row, once its look is done, with the lock held.
     #[cfg(debug_assertions)]
     pub(in crate::command::signing) fn after_each_look(
@@ -596,6 +607,7 @@ pub(in crate::command) mod hooks {
         BUDGET.set(None);
         RUN.take();
         LOOK.take();
+        TURNS_ENDED.take();
         ENDED.take();
     }
 
@@ -613,6 +625,14 @@ pub(in crate::command) mod hooks {
             f(manager);
             BUDGET.set(budget);
             RUN.set(Some(f));
+        }
+    }
+
+    pub(in crate::command::signing) fn turns_ended(manager: &ConfigManager) {
+        // A change that the hook makes calls nothing.
+        if let Some(mut f) = TURNS_ENDED.take() {
+            f(manager);
+            TURNS_ENDED.set(Some(f));
         }
     }
 
@@ -647,6 +667,9 @@ pub(in crate::command) mod hooks {
 
     #[inline(always)]
     pub(in crate::command::signing) fn run_begins(_manager: &ConfigManager) {}
+
+    #[inline(always)]
+    pub(in crate::command::signing) fn turns_ended(_manager: &ConfigManager) {}
 
     #[inline(always)]
     pub(in crate::command::signing) fn hold_ended() {}

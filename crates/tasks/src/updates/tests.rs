@@ -1133,7 +1133,7 @@ impl Applier {
 /// end beside it. The later ones of its own zone wait, also once the zone is not signed any more, and
 /// end in their order, one after a panic too. The loop returns after the last one.
 /// Breaks: a request of a zone with a lane asks whether the zone is signed. A lane ends with a panic.
-/// The loop does not wait for the lanes.
+/// The loop does not wait for each lane.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_held_update_of_a_signed_zone_holds_no_other_zone() {
     let applier = Applier::new(["a-test", "b-test"]);
@@ -1159,6 +1159,41 @@ async fn a_held_update_of_a_signed_zone_holds_no_other_zone() {
     let says = says.lock().unwrap();
     let own = says.ended.iter().filter(|name| name.starts_with("a-test"));
     assert!(own.eq(["a-test 1", "a-test 2", "a-test 3", "a-test 4"]));
+}
+
+/// Eight signed zones have two updates each, and a ninth has one. One of the eight goes on. The update of
+/// the ninth begins before its second one, which still comes.
+/// Break: a lane stays with its zone while it has more.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_busy_zone_gives_its_lane_to_the_one_that_waits() {
+    let zones: [String; LANES + 1] = std::array::from_fn(|zone| format!("z{zone}-test"));
+    let applier = Applier::new(std::array::from_fn::<_, { LANES + 1 }, _>(|zone| {
+        &*zones[zone]
+    }));
+    let (busy, ninth) = (&zones[0], &zones[LANES]);
+    for zone in &zones[..LANES] {
+        applier.send(zone, 1);
+        applier.send(zone, 2);
+    }
+    applier.send(ninth, 1);
+    // The loop has each request before it once this one ended.
+    applier.frees("plain-test");
+    applier.send("plain-test", 1);
+    applier.waits(|says| &says.ended, "plain-test 1").await;
+    applier.frees(busy);
+    let second = format!("{busy} 2");
+    applier
+        .waits(|says| &says.began, &format!("{ninth} 1"))
+        .await;
+    assert!(!applier.says.lock().unwrap().began.contains(&second));
+    applier.frees(ninth);
+    applier.waits(|says| &says.ended, &second).await;
+    assert_eq!(applier.ended(busy), [1, 2]);
+    for zone in &zones[1..LANES] {
+        applier.frees(zone);
+    }
+    let says = applier.stops().await;
+    assert_eq!(says.lock().unwrap().ended.len(), 2 * LANES + 2);
 }
 
 /// Each lane has an update that is held. The updates of a ninth signed zone wait, and one of a zone that

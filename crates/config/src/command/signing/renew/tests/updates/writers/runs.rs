@@ -217,6 +217,87 @@ fn a_freeze_beside_a_run_is_busy() {
     }
 }
 
+/// An update loses each of its runs, and a freeze comes right after the last one, before the update has its
+/// answer. The freeze is busy, and it does not say that the ledger lost an end.
+/// Break: the place in the list ends with the runs.
+#[test]
+fn a_freeze_right_after_the_last_run_is_busy() {
+    let (_fixture, _keys, server, _) = ready(None);
+    let own = Rc::clone(&server);
+    let (_hooked, runs) = outside(move |_, run| own.updates(&format!("n{run}")));
+    let own = Rc::clone(&server);
+    let looks = Rc::new(Cell::new(0));
+    let looked = Rc::clone(&looks);
+    hooks::after_the_turns(move |_| {
+        // So does each update of the hook above.
+        if own.shares.is_in_doubt() {
+            let frozen = own.freezes("f1");
+            assert!(matches!(frozen, Err(CommandError::Busy)), "{frozen:?}");
+            looked.set(looked.get() + 1);
+        }
+    });
+    let heard = server.writes(None);
+    assert!(matches!(heard, Heard::Later(_)), "{heard:?}");
+    assert_eq!(runs.get(), 3);
+    assert!(looks.get() > 0, "no freeze came");
+    assert!(!server.is_recorded("f1") && !server.shares.is_in_doubt());
+}
+
+/// The first update of a zone waits for signatures, and it gets no ticket before its deadline. An empty
+/// journal stays, and nothing of the update. The next one takes that journal, after a restart too.
+/// Break: the update that gets no ticket has a row.
+#[test]
+fn a_first_update_with_no_run_leaves_an_empty_journal() {
+    for restarts in [false, true] {
+        let (fixture, keys) = (Fixture::with_no_journal(), key_octets(1));
+        let serial = moved(&Run::of(&fixture, Some(&keys)).renew(T0));
+        let mut server = Updated::of(&fixture, &keys);
+        let journal = fixture.root().join("zones/example-test/updates.jnl");
+        assert!(!journal.exists());
+        let (hooked, runs) = outside(|_, _| {});
+        let none = RunRoom { keeps: 0, works: 0 };
+        let admission = &server.run.manager.admission;
+        let ticket = || admission.pass(Asker::Update, None, none, Until::default());
+        let tickets: Vec<_> = (0..4).map(|_| ticket().unwrap()).collect();
+        let soon = Instant::now() + Duration::from_millis(50);
+        let done = server.sends("b", soon, &|| panic!("it commits with no run"));
+        assert!(matches!(done, Err(UpdateFailed::Abandoned)), "{done:?}");
+        drop(tickets);
+        assert_eq!((runs.get(), frames(&fixture)), (0, 0));
+        assert!(!server.is_recorded("b") && !server.shares.is_in_doubt());
+        let made = std::fs::read(&journal).unwrap();
+        if restarts {
+            drop(server);
+            server = Updated::of(&fixture, &keys);
+            assert_eq!(server.is_unsettled(), None);
+            assert_eq!(server.run.serves(), Ok(serial));
+        }
+        let done = server.send("b", 9);
+        assert!(matches!(done, Ok(UpdateDone::Applied)), "{done:?}");
+        assert_eq!(server.run.serves(), Ok(serial + 1));
+        let now = std::fs::read(&journal).unwrap();
+        assert!(now.starts_with(&made), "another journal");
+        let read = zone::journal::outline(&now).unwrap();
+        let sequences: Vec<_> = read.frames.iter().map(|frame| frame.sequence).collect();
+        assert_eq!(sequences, [1], "{restarts}");
+        drop(hooked);
+    }
+}
+
+/// An update of a signed zone goes into a lane of its own, and no other one does.
+/// Break: a signed zone is one that is not.
+#[test]
+fn an_update_of_a_signed_zone_waits_for_signatures() {
+    let (_fixture, _keys, server, _) = ready(None);
+    add_room_zone(&server.run.manager);
+    let signs = |name: &str| {
+        let id = ZoneId::new(name).unwrap();
+        server.run.manager.zones().signs_updates(&id)
+    };
+    assert!(signs("example-test"));
+    assert!(!signs("other-test") && !signs("no-test"));
+}
+
 /// The client of an update stops to wait. Before the run, nothing of the update is written and no run
 /// is made. In the run it is too late to take the update back, so it lands, and a repeat hears NOERROR.
 /// Breaks: the run begins though the client heard an answer. A deadline ends an update that committed.

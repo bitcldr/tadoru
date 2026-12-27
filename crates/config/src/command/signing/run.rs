@@ -23,7 +23,6 @@ use zone_store::signed_zones::{PrepareError, Staged, stage};
 use zone_store::zone_clock::SigningTime;
 
 use super::admission::{Admission, Asker, NoPass, Pass, Room, Ticket, Until};
-use super::unsettled::Listed;
 use super::version::{NotMade, Sources};
 use crate::gate::{Gate, GateGuard};
 
@@ -404,8 +403,6 @@ pub(crate) struct Hands {
     sizes: Vec<(SizeKey, Sizes)>,
     /// The zones whose directory was proven to take a signed version.
     places: Vec<ZoneId>,
-    /// The zone of a write that asked for a run, in the list that a freeze reads.
-    pub(super) listed: Option<Listed>,
 }
 
 impl Hands {
@@ -420,7 +417,6 @@ impl Hands {
             made: Vec::new(),
             sizes: Vec::new(),
             places: Vec::new(),
-            listed: None,
         }
     }
 

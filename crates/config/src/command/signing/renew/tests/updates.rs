@@ -828,7 +828,11 @@ fn an_update_that_is_refused_writes_nothing() {
         };
         assert_eq!(code, right, "{case}: {done:?}");
         assert!(!is_not_known(&done), "{case}: {done:?}");
-        assert_eq!(server.state(case), CommandState::Failed, "{case}");
+        // A client that heard its answer already has no use for a row.
+        let command = CommandId::new(case).unwrap();
+        let recorded = server.run.manager.control.get(&command).unwrap();
+        let state = (case != "client").then_some(CommandState::Failed);
+        assert_eq!(recorded.map(|row| row.state), state, "{case}");
         assert_eq!(server.run.serves(), Ok(serial), "{case}");
         assert!(fixture.octets() == octets, "{case}");
         assert_eq!(fixture.row(), row, "{case}");
