@@ -435,6 +435,25 @@ pub(crate) const SYNC_SUMMARY: &str = "sync the members of the secondary catalog
 
 /// What the audit log shows for a payload.
 pub(crate) fn summarize(payload: &Payload) -> String {
+    // The address of the console, in whatever file and spelling: a refused change keeps its row, and its
+    // text can hold a secret. The file that says how people sign in has the first arms below.
+    match payload {
+        Payload::Set {
+            path,
+            setting,
+            value,
+        } if !settings::sign_in::is_its_name(path) => {
+            if let Some(name) = settings::login_input::withheld_name(path, setting, Some(value)) {
+                return format!("set {name} in {}, with its value left out", path.display());
+            }
+        }
+        Payload::Unset { path, setting } if !settings::sign_in::is_its_name(path) => {
+            if let Some(name) = settings::login_input::withheld_name(path, setting, None) {
+                return format!("put {name} back to its default in {}", path.display());
+            }
+        }
+        _ => {}
+    }
     match payload {
         // Somebody can paste a secret into any key of the file that says how people sign in, so its
         // row holds no value, and no name of a setting that is not known.
@@ -448,26 +467,6 @@ pub(crate) fn summarize(payload: &Payload) -> String {
             settings::sign_in::shown_setting(setting),
             path.display()
         ),
-        // The same of the address of the console, in whatever file and spelling: a refused change keeps
-        // its row, and its text can hold a secret.
-        Payload::Set {
-            path,
-            setting,
-            value,
-        } if settings::login_input::names_console_url(path, setting, Some(value)) => format!(
-            "set {} in {}, with its value left out",
-            settings::login_input::CONSOLE_URL,
-            path.display()
-        ),
-        Payload::Unset { path, setting }
-            if settings::login_input::names_console_url(path, setting, None) =>
-        {
-            format!(
-                "put {} back to its default in {}",
-                settings::login_input::CONSOLE_URL,
-                path.display()
-            )
-        }
         // A value of a setting of transfers over TLS is left out, by its setting or by a key
         // inside it, before anything shows it: it can be a key pasted into the wrong field. The
         // generation holds the file whole either way.

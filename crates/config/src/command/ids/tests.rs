@@ -300,3 +300,24 @@ fn a_summary_of_the_console_url_holds_no_value() {
     let back = "put console_url back to its default in node.toml";
     assert_eq!(unset(&format!("console_url.{S}")), back);
 }
+
+/// The summary of a value that does not read keeps the name of the setting that was sent, and names no other
+/// one. Break: take a `\` in the value for the key `console_url`.
+#[test]
+fn a_summary_names_no_setting_that_was_not_sent() {
+    let set = |setting: &str, value: String| {
+        summarize(&Payload::Set {
+            path: PathBuf::from("node.toml"),
+            setting: setting.to_owned(),
+            value,
+        })
+    };
+    let said = "set name in node.toml, with its value left out";
+    assert_eq!(set("name", format!("\"{S}\\q\"")), said);
+    assert_eq!(set("name", format!("\"a\"\nconsole_url = {S}")), said);
+    let unread = set(&format!("console_url = {S}"), String::from("1"));
+    assert!(
+        !unread.contains(S) && !unread.contains("console_url"),
+        "{unread}"
+    );
+}
