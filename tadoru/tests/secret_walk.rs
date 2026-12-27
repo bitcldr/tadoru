@@ -1,7 +1,8 @@
 //! The secrets of a real server, walked for marked values: a value is in its own file alone, and in
 //! no other file of the roots, no answer, no log, no debug report and no archive in the clear. A
 //! value that was refused or replaced is in none. The control plants a value in each kind of place,
-//! and each check then finds it.
+//! and each check then finds it. The state root holds the entries of one list, each with its mode, so
+//! a new file has to come into that list.
 
 // A test panics where a program would answer, and that is the point of `expect` here: the message
 // says which step of the setup failed.
@@ -10,7 +11,7 @@
 mod common;
 mod witness;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read as _, Write as _};
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
@@ -18,7 +19,7 @@ use std::process::Command;
 use std::time::Duration;
 
 use base64::Engine as _;
-use witness::{a_zone_at, command, logged, said, started, stop};
+use witness::{a_zone_at, command, logged, said, soa_of, started_logging, stop};
 
 const PASSPHRASE: &str = "a long enough passphrase";
 
@@ -42,6 +43,75 @@ const GONE: [&str; 6] = [
     "walk-9d41-refused-body",
     "walk-9d41-refused-long",
     "walk-9d41-refused-name",
+];
+
+/// What the server logs: every target at `trace`. A bare `trace` keeps the libraries of HTTP and of
+/// TLS at `info`, so each is named.
+const LOG: &str = "trace,h2=trace,h3=trace,hyper=trace,quinn=trace,rustls=trace,\
+                   tokio_rustls=trace,tower=trace";
+
+/// A marked value that the server logs at `trace` alone, as the name of a query, and that query as
+/// it goes on the wire. It proves that the log which the walk searches holds the lines of `trace`.
+const ASKED: &str = "walk-9d41-asked";
+const ASKED_WIRE: &[u8] = b"\x0fwalk-9d41-asked\x03lab\x04test\x00";
+
+/// Every entry of the state root after the work, each with its mode, a directory with a `/` at its
+/// end. `<serial>` stands for a number of a certificate, and a zero for each digit of a date. A file
+/// of a key has mode 0600, below directories of mode 0700.
+const ENTRIES: [(&str, u32); 53] = [
+    ("aging.clock", 0o644),
+    ("auth.gate", 0o644),
+    ("auth.lock", 0o644),
+    ("cache/", 0o750),
+    ("cache/snapshot.bin", 0o600),
+    ("generations/", 0o750),
+    ("generations/1/", 0o750),
+    ("generations/1/blocking.toml", 0o640),
+    ("generations/1/clients.toml", 0o640),
+    ("generations/1/node.toml", 0o640),
+    ("generations/1/server.toml", 0o640),
+    ("generations/1/zones/", 0o750),
+    ("generations/1/zones/lab-test/", 0o750),
+    ("generations/1/zones/lab-test/records.zone", 0o640),
+    ("generations/1/zones/lab-test/zone.toml", 0o640),
+    ("generations/current", 0o640),
+    ("owner.lock", 0o644),
+    ("pki/", 0o700),
+    ("pki/self-signed/", 0o700),
+    ("pki/self-signed/<serial>/", 0o700),
+    ("pki/self-signed/<serial>/chain.pem", 0o600),
+    ("pki/self-signed/<serial>/key.pem", 0o600),
+    ("pki/self-signed/current", 0o600),
+    ("pki/self-signed/lock", 0o600),
+    ("pki/transfer-client/", 0o700),
+    ("pki/transfer-client/<serial>/", 0o700),
+    ("pki/transfer-client/<serial>/chain.pem", 0o600),
+    ("pki/transfer-client/<serial>/key.pem", 0o600),
+    ("pki/transfer-client/current", 0o600),
+    ("pki/transfer-client/lock", 0o600),
+    ("projected.toml", 0o640),
+    ("prune.lock", 0o644),
+    ("secrets/", 0o700),
+    ("secrets/node/", 0o700),
+    ("secrets/node/outbound_proxy_password", 0o600),
+    ("secrets/node/tls_pkcs12_password", 0o600),
+    ("secrets/shared/", 0o700),
+    ("secrets/shared/oidc_client_secret", 0o600),
+    ("secrets/tsig/", 0o700),
+    ("secrets/tsig/keys.toml", 0o600),
+    ("setup-token", 0o600),
+    ("state.sqlite", 0o600),
+    ("telemetry.place", 0o600),
+    ("telemetry/", 0o700),
+    ("telemetry/log/", 0o700),
+    ("telemetry/log/0000/", 0o700),
+    ("telemetry/log/0000/00/", 0o700),
+    ("telemetry/log/0000/00/00/", 0o700),
+    ("telemetry/log/0000/00/00/000.seg", 0o600),
+    ("telemetry/rollups.lock", 0o600),
+    ("telemetry/rollups/", 0o700),
+    ("telemetry/rollups/0000-00.rollup", 0o600),
+    ("trust-anchors.toml", 0o640),
 ];
 
 /// Every marked value.
@@ -142,7 +212,18 @@ fn text(path: &Path) -> &str {
 fn worked() -> (tempfile::TempDir, String) {
     let dir = a_zone_at(1);
     let path = dir.path();
-    let (server, _) = started(path, 1);
+    // Two doors, and a certificate that the server makes for the second one.
+    let [listen, door] = [(); 2].map(|()| format!("127.0.0.1:{}", common::port()));
+    std::fs::write(
+        path.join("config/node.toml"),
+        format!(
+            "listen = [\"{listen}\"]\napi_listen = [\"{door}\"]\ntls_self_signed = true\n\
+             metrics_listen = \"\"\nclock_grace_minutes = 0\n"
+        ),
+    )
+    .expect("node.toml can be written");
+    let (server, _) = started_logging(path, 1, Some(&listen), LOG);
+    soa_of(&listen, ASKED_WIRE);
     let [node, proxy, client, tsig] = KEPT.map(|(value, _)| value);
     let long = format!("{}{}", GONE[4], "x".repeat(1024));
     let mut answers = String::new();
@@ -171,6 +252,9 @@ fn worked() -> (tempfile::TempDir, String) {
     let (status, answer) = asked(path, "POST /api/tsig-keys", &key);
     assert!((200..300).contains(&status), "{answer}");
     answers.push_str(&answer);
+    let (status, answer) = asked(path, "POST /api/node/transfer-identity", "{}");
+    assert!((200..300).contains(&status), "{answer}");
+    answers.push_str(&answer);
     for read in [
         "/api/secrets",
         "/api/tsig-keys",
@@ -197,6 +281,68 @@ fn worked() -> (tempfile::TempDir, String) {
     (dir, answers)
 }
 
+/// Each entry below `root`, by its path from there with the parts that differ between two runs
+/// written as [`ENTRIES`] writes them, with its mode.
+fn entries(root: &Path) -> BTreeSet<(String, u32)> {
+    let serial = |part: &str| part.len() == 32 && part.bytes().all(|byte| byte.is_ascii_hexdigit());
+    let mut found = BTreeSet::new();
+    let mut folders = vec![root.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(&folder).expect("a folder") {
+            let path = entry.expect("an entry").path();
+            let held = std::fs::symlink_metadata(&path).expect("what an entry is");
+            let below = path.strip_prefix(root).expect("a path below the root");
+            let mut shown = below
+                .iter()
+                .map(|part| part.to_str().expect("a name of text"))
+                .map(|part| if serial(part) { "<serial>" } else { part })
+                .collect::<Vec<_>>()
+                .join("/");
+            // The folders of a year, a month and a day, and the names of the files in them.
+            for above in ["telemetry/log/", "telemetry/rollups/"] {
+                if let Some(day) = shown.strip_prefix(above) {
+                    let day: String = day
+                        .chars()
+                        .map(|shown| if shown.is_ascii_digit() { '0' } else { shown })
+                        .collect();
+                    shown = format!("{above}{day}");
+                }
+            }
+            if held.is_dir() {
+                shown.push('/');
+                folders.push(path);
+            } else {
+                assert!(held.is_file(), "{shown} is no file and no folder");
+            }
+            found.insert((shown, held.permissions().mode() & 0o7777));
+        }
+    }
+    found
+}
+
+/// The state root holds the entries of the list alone, each with its mode: a new file of a key, a
+/// temporary file that stays, and a wider mode each fail here. The runtime root holds the socket
+/// alone. Break: write a key to a new file, or leave the mode of one to the umask.
+#[test]
+fn the_state_root_holds_the_entries_of_the_list() {
+    let (dir, _) = worked();
+    let expected: BTreeSet<_> = ENTRIES
+        .iter()
+        .map(|(path, mode)| (String::from(*path), *mode))
+        .collect();
+    let found = entries(&dir.path().join("state"));
+    let new: Vec<_> = found.difference(&expected).collect();
+    let gone: Vec<_> = expected.difference(&found).collect();
+    assert!(
+        new.is_empty() && gone.is_empty(),
+        "not in the list: {new:#?}\nnot in the state root: {gone:#?}"
+    );
+    let run = std::fs::read_dir(dir.path().join("run")).expect("the runtime root");
+    for entry in run {
+        assert_eq!(entry.expect("an entry").file_name(), "api.sock");
+    }
+}
+
 /// After the work, each value in force is in its own file of mode 0600, below directories of mode
 /// 0700, and in no other file of the state root, the configuration root, the runtime root and the
 /// logs. A value that was replaced or refused is nowhere. Break: log the body of a refusal, put the
@@ -213,9 +359,14 @@ fn each_value_is_in_its_own_file_alone() {
         .map(|(file, held)| (Path::new("state").join(file), held))
         .collect();
     assert_eq!(walked(path), below, "the other roots and the logs");
+    // The log that the walk went over has the lines that could hold a value, and those of `trace`: a
+    // marked value that goes into such a line is found there.
+    let log = logged(path, 1);
+    assert!(log.contains("a change of a shared secret is in place"));
+    let mut traced = log.lines().filter(|line| line.contains(" TRACE "));
     assert!(
-        logged(path, 1).contains("a change of a shared secret is in place"),
-        "the log has the lines that could hold a value"
+        traced.any(|line| holds(line.as_bytes(), ASKED)),
+        "the log has no line of trace with the marked name"
     );
     for (_, file) in KEPT {
         let file = state.join(file);

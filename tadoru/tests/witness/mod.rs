@@ -39,6 +39,16 @@ pub fn started(dir: &Path, run: usize) -> (Server, String) {
 /// [`started`], on the address `again` of an earlier run where it is given, so `node.toml` stays as
 /// it was and the start adopts no new revision.
 pub fn started_on(dir: &Path, run: usize, again: Option<&str>) -> (Server, String) {
+    started_logging(dir, run, again, "info")
+}
+
+/// [`started_on`], with the filter `log` of what the server logs.
+pub fn started_logging(
+    dir: &Path,
+    run: usize,
+    again: Option<&str>,
+    log_filter: &str,
+) -> (Server, String) {
     let runtime = dir.join("run");
     for _ in 0..3 {
         let listen = match again {
@@ -62,7 +72,7 @@ pub fn started_on(dir: &Path, run: usize, again: Option<&str>) -> (Server, Strin
             .arg(dir)
             .arg("--runtime-dir")
             .arg(&runtime)
-            .env("TADORU_LOG", "info")
+            .env("TADORU_LOG", log_filter)
             .env_remove("TADORU_LOG_FORMAT")
             .env_remove("RUST_LOG")
             .stdout(log)
