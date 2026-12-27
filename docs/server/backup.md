@@ -1283,8 +1283,8 @@ are refused if one of these is true:
 - A link or a file stands at the name of the directory. Remove it by hand, and run the restore again.
 - A link or a directory stands at the name of the client secret. Remove it by hand, and run the
   restore again.
-- A link stands at the name of a secret in `secrets/node/` that the archive puts there. Remove the
-  link by hand, and run the restore again.
+- A link or a directory stands at the name of a secret in `secrets/node/` that the archive puts there.
+  Remove it by hand, and run the restore again.
 
 The run gives these directories the mode 0700. It does not change the mode of another directory
 there. For example, if the archive holds no client secret that the passphrase opens,

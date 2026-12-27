@@ -234,9 +234,9 @@ pub(super) fn owner_checked(shown: &Path, owner: u32, me: u32) -> Result<(), Sto
 }
 
 /// Refuse a restore where the name of a shared secret that it places holds anything but a file, or
-/// where the name of a secret of the node that it places holds a link: the placement stops at it,
-/// with other secrets gone by then. Its rename replaces a named pipe at the name of a secret of the
-/// node, so that one does not refuse. The directories above are looked at already
+/// where the name of a secret of the node that it places holds a link or a directory: the placement
+/// stops at it, with other secrets gone by then. Its rename replaces a named pipe at the name of a
+/// secret of the node, so that one does not refuse. The directories above are looked at already
 /// ([`super::places_checked`]).
 ///
 /// # Errors
@@ -256,7 +256,7 @@ pub(super) fn files_checked(staged: &Staged, root: &PinnedRoot) -> Result<(), St
             Ok(found) => match FileType::from_raw_mode(found.st_mode) {
                 FileType::RegularFile => {}
                 FileType::Symlink => return Err(refused(&shown, LINK)),
-                _ if !shared(path) => {}
+                kind if !shared(path) && kind != FileType::Directory => {}
                 _ => return Err(refused(&shown, IN_THE_WAY)),
             },
             Err(Errno::NOENT) => {}
