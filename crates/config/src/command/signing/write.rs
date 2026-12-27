@@ -17,7 +17,7 @@ use std::time::SystemTime;
 
 use dns_proto::{Rcode, Serial};
 use settings::live::{Live, Snapshot};
-use state::{JournalPlace, StoreError};
+use state::{JournalPlace, Recorded, StoreError};
 use tadoru_core::{CommandId, CommandState, UnixSeconds};
 use zone::journal::JournalId;
 use zone::signed_file::Change;
@@ -154,6 +154,9 @@ pub(in crate::command) enum NotWritten {
     NotBegun,
     /// Whether the zone has the write is not known, and a later turn ends it.
     Unknown(String),
+    /// The zone serves the write, and the ledger holds its command as failed: another command has the
+    /// place of its frame, which only a change of the files by hand makes. Nothing of it is open.
+    Failed(String),
 }
 
 impl From<End> for NotWritten {
@@ -179,7 +182,7 @@ impl From<NotWritten> for UpdateFailed {
             | NotWritten::CrossFile(reason) => Self::refused(Rcode::REFUSED, reason),
             NotWritten::Large(why) | NotWritten::Later(why) => Self::failed(no_version(&why)),
             NotWritten::NotBegun => Self::failed("its client heard already that it failed"),
-            NotWritten::Unknown(reason) => Self::NotKnown { reason },
+            NotWritten::Unknown(reason) | NotWritten::Failed(reason) => Self::NotKnown { reason },
         }
     }
 }
@@ -472,7 +475,7 @@ impl Locked<'_> {
             .serve_work(live, id, &work, Some((zones, emptied)))
             .map_err(|end| self.not_known(id, &end.why()))?;
         let ended = self.end_work(id, &work, served, write.now);
-        let records = ended.map_err(NotWritten::Unknown)?;
+        let records = ended?;
         let serial = prepared.serial;
         tracing::debug!(
             zone = id.as_str(),
@@ -490,7 +493,7 @@ impl Locked<'_> {
         work: &JournalWork,
         served: Served,
         now: i64,
-    ) -> Result<Option<Settled>, String> {
+    ) -> Result<Option<Settled>, NotWritten> {
         match &work.ends {
             Ends::Command(command) => {
                 (self.end_served(id, command, work.place, work.now)).map(|()| None)
@@ -509,22 +512,25 @@ impl Locked<'_> {
         id: &CommandId,
         place: JournalPlace,
         now: i64,
-    ) -> Result<(), String> {
-        let Err(error) = self.give_end(zone, id, CommandEnd::Served(place), now) else {
-            return Ok(());
+    ) -> Result<(), NotWritten> {
+        let error = match self.give_end(zone, id, CommandEnd::Served(place), now) {
+            Ok(None) => return Ok(()),
+            Ok(Some(reason)) => return Err(NotWritten::Failed(reason)),
+            Err(error) => error,
         };
         // The next start then reads a journal that lost its end as lost.
         let highest = self.control.record_highest(place);
         let highest = highest.map_or_else(|error| error.to_string(), |()| String::from("written"));
-        Err(format!(
+        Err(NotWritten::Unknown(format!(
             "the update is served, and the ledger did not take its end: {error}. The place of its \
              frame: {highest}"
-        ))
+        )))
     }
 
     /// Give the ledger `end`, the end of `command` in the zone `id`. Each end of a command of a signed
     /// zone goes this way, and the zone owes the one that the ledger does not take: the next write of
-    /// the zone and the timer give it again.
+    /// the zone and the timer give it again. `Some` is the reason where the ledger holds a served
+    /// command as failed.
     ///
     /// # Errors
     ///
@@ -535,28 +541,35 @@ impl Locked<'_> {
         command: &CommandId,
         end: CommandEnd,
         now: i64,
-    ) -> Result<(), StoreError> {
+    ) -> Result<Option<String>, StoreError> {
         let (control, now) = (&self.control, UnixSeconds::new(now));
         let activated = CommandState::Activated;
         let ended = match &end {
             CommandEnd::Served(place) => control
                 .finish_in_journals(command, activated, None, now, &[*place])
-                .or_else(|_| self.finish_placed(command, &[*place], now).map(drop)),
-            CommandEnd::Unchanged => control.set_state(command, activated, None, now),
-            CommandEnd::Failed(problem) => control.fail_unwritten(command, problem, now),
-            CommandEnd::Releases(problem) => control.fail_releasing(command, problem, now),
+                .map(|()| None)
+                .or_else(|_| self.finish_placed(command, &[*place], now)),
+            CommandEnd::Unchanged => {
+                (control.set_state(command, activated, None, now)).map(|()| None)
+            }
+            CommandEnd::Failed(problem) => {
+                (control.fail_unwritten(command, problem, now)).map(|()| None)
+            }
+            CommandEnd::Releases(problem) => {
+                (control.fail_releasing(command, problem, now)).map(|()| None)
+            }
         };
-        // A commit can answer with an error, and a renewal can end the command by its frame.
-        let has_end = || {
-            let open = control.unfinished();
-            open.is_ok_and(|open| open.iter().all(|row| row.id != *command))
-        };
-        if let Err(error) = ended {
+        let failed = ended.or_else(|error| {
             // A zone that is not signed owes only what it owed before.
             if self.signing_bar(id).is_none() && self.unsettled().late_of(id).is_none() {
                 return Err(error);
             }
-            if !has_end() {
+            // A commit can answer with an error, and a renewal can end the command by its frame.
+            let row = control.get(command);
+            let has_end = |row: &Option<Recorded>| {
+                (row.as_ref()).is_none_or(|row| !row.state.needs_recovery())
+            };
+            let Some(row) = row.ok().filter(has_end) else {
                 tracing::warn!(
                     zone = id.as_str(),
                     command = command.as_str(),
@@ -566,11 +579,14 @@ impl Locked<'_> {
                 let command = command.clone();
                 self.unsettled().late(id, Some(LateEnd { command, end }));
                 return Err(error);
-            }
-        }
+            };
+            let is_served = matches!(end, CommandEnd::Served(_));
+            let row = row.filter(|row| is_served && row.state == CommandState::Failed);
+            Ok(row.map(|row| row.problem.unwrap_or_default()))
+        })?;
         self.unsettled().end_doubt(command);
         self.unsettled().late(id, None);
-        Ok(())
+        Ok(failed)
     }
 
     /// Each signed zone that serves, with a result of a change of records that the ledger did not take.

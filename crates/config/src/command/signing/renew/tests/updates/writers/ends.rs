@@ -520,3 +520,97 @@ fn a_stop_before_the_row_leaves_the_ledger_nothing_to_end() {
     assert!(matches!(server.write(Records, "k1"), Heard::In(_)));
     assert_eq!(server.ends(Records), ["activated"]);
 }
+
+/// An add of a challenge failed and is still held, so its record can be in the journal. A removal of
+/// it is refused for good, and the add stays held, where the ledger takes that end at once and where the
+/// timer gives it.
+/// Break: a removal that is refused for good lets each add of its digest go.
+#[test]
+fn a_removal_refused_for_good_keeps_a_failed_add_held() {
+    for is_late in [false, true] {
+        let (_fixture, _keys, server, _) = Acme.ready();
+        assert_eq!(server.write(Acme, "k1"), Heard::In(None));
+        let manager = &server.run.manager;
+        let add = manager.control.held_adds().unwrap().remove(0);
+        server.ledger("UPDATE commands SET state = 'failed' WHERE id LIKE 'acme:%'");
+        let is_held = || manager.control.acme_entry(&add.id).unwrap().unwrap().1;
+        let txt = add.record.as_ref().unwrap();
+        let owner = dns_proto::Name::from_text(&txt.owner).unwrap();
+        let removal = AcmeRecord::remove(id(), owner, &txt.value, add.id.clone()).unwrap();
+        if is_late {
+            server.takes_no_end(Acme);
+        }
+        let command = tadoru_core::acme::acme_id();
+        let at = UnixSeconds::new(ASKS + 1);
+        let heard = manager.zones().submit_acme_record(removal, command, at);
+        match is_late {
+            true => assert!(matches!(heard, AcmeOutcome::Unsettled(_)), "{heard:?}"),
+            false => assert!(matches!(heard, AcmeOutcome::RefusedFinal(_)), "{heard:?}"),
+        }
+        assert!(is_held(), "{is_late}");
+        if is_late {
+            assert_eq!(server.ends(Acme), ["failed", "received"]);
+            server.ledger("DROP TRIGGER stops_b");
+            server.minute();
+        }
+        assert_eq!(server.ends(Acme), ["failed", "failed"], "{is_late}");
+        assert!(is_held(), "{is_late}");
+        assert!(!server.is_open(), "{is_late}");
+    }
+}
+
+/// Another command has the place of a frame in the ledger. The command of the frame is failed then, so
+/// nobody hears that it is applied, and the zone owes nothing: the next update goes on. A later turn
+/// that ends the write does the same.
+/// Breaks: the first caller hears that the write is applied. The turn that ends the write waits once
+/// more.
+#[test]
+fn a_place_that_another_command_holds_is_no_success() {
+    for writer in [None, Some(Acme), Some(Expiry)] {
+        for is_late in [false, true] {
+            let says = (writer, is_late);
+            let (fixture, _keys, server, serial) = writer.unwrap_or(Records).ready();
+            server.updates("holder");
+            let earlier = frames(&fixture);
+            server.ledger(
+                "INSERT INTO journal_places (command, journal, sequence)
+                 SELECT command, journal, sequence + 1 FROM journal_places WHERE command = 'holder'",
+            );
+            if is_late {
+                server.leaves_open(&fixture, Served);
+            }
+            let ends = || match writer {
+                Some(writer) => server.ends(writer),
+                None => vec![String::from(server.state("b").label())],
+            };
+            match writer {
+                None => {
+                    let heard = server.send("b", 9);
+                    assert!(is_not_known(&heard), "{says:?}: {heard:?}");
+                }
+                Some(writer) => {
+                    let heard = server.write(writer, "k1");
+                    let is_right = match (writer, is_late) {
+                        (Expiry, false) => {
+                            matches!(&heard, Heard::Later(why) if why.contains("holder"))
+                        }
+                        _ => heard == Heard::Unknown,
+                    };
+                    assert!(is_right, "{says:?}: {heard:?}");
+                }
+            }
+            if is_late {
+                assert_eq!(ends(), ["received"], "{says:?}");
+                server.ends_open(&fixture, Served);
+            } else {
+                assert_eq!(ends(), ["failed"], "{says:?}");
+            }
+            assert_eq!(server.is_open(), is_late, "{says:?}");
+            assert_eq!(server.shares.is_in_doubt(), is_late, "{says:?}");
+            server.updates("d");
+            assert_eq!(ends(), ["failed"], "{says:?}");
+            assert_eq!(frames(&fixture), earlier + 2, "{says:?}");
+            assert_eq!(server.run.serves(), Ok(serial + 3), "{says:?}");
+        }
+    }
+}

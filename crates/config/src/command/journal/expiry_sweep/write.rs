@@ -145,10 +145,14 @@ impl crate::command::Locked<'_> {
         };
         match why {
             NotWritten::Unknown(reason) => crashed(reason),
+            NotWritten::Failed(reason) => ExpiryOutcome::Failed {
+                reason,
+                recorded: SweepRecorded::Failed,
+            },
             NotWritten::Later(reason) if has_row => {
                 let end = CommandEnd::Failed(reason.clone());
                 let recorded = match self.give_end(id, &command.id, end, now) {
-                    Ok(()) => SweepRecorded::Failed,
+                    Ok(_) => SweepRecorded::Failed,
                     Err(_) => SweepRecorded::Received,
                 };
                 ExpiryOutcome::Failed { reason, recorded }

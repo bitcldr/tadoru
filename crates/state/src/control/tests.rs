@@ -175,6 +175,16 @@ fn an_acme_add_is_held_until_a_removal_of_it_settles() {
         .unwrap();
     assert!(!held("a2"));
     // Refused, to try again: the add stays. Refused for good: it goes.
+    for add in ["a3", "a4"] {
+        store
+            .set_state(
+                &id(add),
+                CommandState::Activated,
+                None,
+                UnixSeconds::new(105),
+            )
+            .unwrap();
+    }
     record("r3", removal("a3"), digest);
     store
         .set_state(
@@ -246,6 +256,65 @@ fn an_acme_add_is_held_until_a_removal_of_it_settles() {
             .execute("DELETE FROM commands WHERE id = 'a1'", [])
             .is_err()
     );
+}
+
+/// A removal that is refused for good lets go only what the ledger holds as an applied add of the same
+/// zone and digest. The removal fails each time.
+/// Breaks: the statement does not ask the state, the zone, the action or the digest of the add.
+#[test]
+fn a_removal_refused_for_good_lets_only_its_applied_add_go() {
+    for case in ["applied", "failed", "received", "zone", "action", "digest"] {
+        let (_dir, store) = store();
+        let record = |name: &str, zone: &str, action: AcmeAction, digest: [u8; 32]| {
+            let origin = ChangeOrigin::Acme { zone: zone.into() };
+            let entry = AcmeEntry { action, digest };
+            let (id, by, at) = (id(name), tester(), UnixSeconds::new(100));
+            store
+                .record_acme(&id, &origin, by, name, &entry, &txt(name), at)
+                .unwrap();
+        };
+        record("add", "example-test", AcmeAction::Add, [7; 32]);
+        let state = match case {
+            "failed" => CommandState::Failed,
+            "received" => CommandState::Received,
+            _ => CommandState::Activated,
+        };
+        store
+            .set_state(&id("add"), state, None, UnixSeconds::new(110))
+            .unwrap();
+        if case == "action" {
+            // Only a file that another program changed has this.
+            let sql = "PRAGMA ignore_check_constraints = ON;
+                       UPDATE acme_records SET action = 'remove', removes = 'add', held = 1;";
+            store.lock_for_tests().execute_batch(sql).unwrap();
+        }
+        let zone = if case == "zone" {
+            "other-test"
+        } else {
+            "example-test"
+        };
+        let digest = if case == "digest" { [8; 32] } else { [7; 32] };
+        record(
+            "removal",
+            zone,
+            AcmeAction::Remove { add: id("add") },
+            digest,
+        );
+        store
+            .fail_releasing(&id("removal"), "not held", UnixSeconds::new(120))
+            .unwrap();
+        let held: bool = store
+            .lock_for_tests()
+            .query_row(
+                "SELECT held FROM acme_records WHERE command = 'add'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(held, case != "applied", "{case}");
+        let row = store.get(&id("removal")).unwrap().unwrap();
+        assert_eq!(row.state, CommandState::Failed, "{case}");
+    }
 }
 
 /// The record in words of the command `name`.

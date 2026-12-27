@@ -71,7 +71,10 @@ impl Locked<'_> {
         }
         let served = self.serve_work(live, id, work, None)?;
         let ended = self.end_work(id, work, served, self.wall_now());
-        ended.map_err(End::Waits)?;
+        // An end that the ledger holds as failed is one too, so the zone goes on.
+        if let Err(NotWritten::Unknown(why)) = ended {
+            return waits(why);
+        }
         tracing::info!(
             zone = id.as_str(),
             command = command.as_str(),

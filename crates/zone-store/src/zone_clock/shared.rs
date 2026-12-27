@@ -209,8 +209,8 @@ impl SharedClock {
         )
     }
 
-    /// Run `f` with what the clock says now of a signature, a wait and an expiry of records, sampled and judged under
-    /// the lock of the clock, and with the lock held until `f` returns.
+    /// Run `f` with what the clock says now of a signature, a wait and an expiry of records, sampled and
+    /// judged under the lock of the clock, and with the lock held until `f` returns.
     ///
     /// A run of the signer asks at its start, and again with that first answer in `ask` right before
     /// the fact that decides. It makes that fact durable inside `f`, before all else, so no tick, no

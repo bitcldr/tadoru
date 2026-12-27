@@ -367,7 +367,8 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
     // A removal that finishes `activated` lets its add go in a trigger, so every path that settles
     // one does it in the same commit: the applier, a removal that finds the record gone, and the
     // recovery of a start, which never rebuilds the command. A final refusal lets it go through
-    // `ControlStore::fail_releasing`. Only an add of the same digest goes. An add known to have
+    // `ControlStore::fail_releasing`. Only an add of the same digest goes, and with a refusal only
+    // one that is applied in the same zone. An add known to have
     // written no transaction lets itself go through `ControlStore::fail_unwritten`. A failure of
     // another kind keeps it, such as a transaction that the recovery found at the place of another
     // command. The foreign key has no cascade, so nothing deletes the row of a command while it has
@@ -1144,8 +1145,9 @@ impl ControlStore {
 
     /// Fail the removal `id` with `problem`, as [`ControlStore::set_state`] does, and let its add
     /// go in the same transaction: a removal refused for good settles, and its record has no line
-    /// left to remove it. An add of another digest stays held. A command that is no
-    /// removal fails alone.
+    /// left to remove it. Only an applied add of the same zone and digest goes. One that failed and is
+    /// still held can have its record in the journal, so it stays held. A command that is no removal
+    /// fails alone.
     pub fn fail_releasing(
         &self,
         id: &CommandId,
@@ -1158,9 +1160,14 @@ impl ControlStore {
             now,
             "UPDATE acme_records SET held = 0
              WHERE action = 'add'
-               AND command = (SELECT removes FROM acme_records
-                               WHERE command = ?1 AND action = 'remove')
-               AND digest = (SELECT digest FROM acme_records WHERE command = ?1)",
+               AND digest = (SELECT digest FROM acme_records WHERE command = ?1)
+               AND command = (SELECT added.id FROM acme_records
+                                JOIN commands AS added ON added.id = removes
+                                JOIN commands AS removal ON removal.id = command
+                               WHERE command = ?1 AND action = 'remove'
+                                 AND added.state = 'activated'
+                                 AND added.origin = removal.origin
+                                 AND added.actor IS removal.actor)",
         )
     }
 
