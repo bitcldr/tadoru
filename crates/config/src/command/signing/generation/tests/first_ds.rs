@@ -4,7 +4,7 @@ use signer::{KeyFile, KeyMode, KeyRole, NewKeyAlgorithm, RolloverState, StoredKe
 use state::{ParentLook, RunningWait, SigningBasis, SigningWait, StoreError, WaitKind};
 
 use super::*;
-use crate::command::signing::show::{DsState, DsWait};
+use crate::command::signing::show::{DsState, DsTimes, DsWait};
 
 const WEEK: u64 = 7 * DAY;
 
@@ -54,7 +54,58 @@ fn wait_of(disk: &Disk, proved: u64) -> SigningWait {
 
 fn caches(proved: u64) -> DsState {
     let needed = WEEK;
-    DsState::Wait(DsWait::Caches { proved, needed })
+    DsState::Wait(DsWait::Caches(DsTimes { proved, needed }))
+}
+
+/// The wait has `proved` seconds, and the last look did not confirm it.
+fn servers(proved: u64) -> DsState {
+    let needed = WEEK;
+    DsState::Wait(DsWait::Servers(Some(DsTimes { proved, needed })))
+}
+
+/// `wait` as a look that does not confirm writes it: with no boot, so no time counts from then on.
+fn stopped(wait: SigningWait) -> SigningWait {
+    SigningWait {
+        boot_id: [0; 16],
+        boot_ms: 0,
+        ..wait
+    }
+}
+
+/// Give the zone the key file with `keys`, each one a role and a state, as the one that signed last.
+fn bring_keys(disk: &Disk, mode: KeyMode, keys: &[(KeyRole, RolloverState)]) {
+    let algorithm = NewKeyAlgorithm::EcdsaP256Sha256;
+    let made = |(role, state): &(KeyRole, RolloverState)| {
+        StoredKey::generate(algorithm, *role, *state).unwrap()
+    };
+    let keys = keys.iter().map(made).collect();
+    let apex = dns_proto::Name::from_text(APEX).unwrap();
+    let file = KeyFile::new(9, &apex, algorithm.into(), mode, keys).unwrap();
+    let held = tempfile::NamedTempFile::new().unwrap();
+    file.write_to(held.as_file()).unwrap();
+    disk.keys.put(&id(), &std::fs::read(held.path()).unwrap());
+    let identity = file.identity();
+    let hex: String = (identity.octets().iter())
+        .map(|octet| format!("{octet:02x}"))
+        .collect();
+    disk.outside(&format!("UPDATE served_signed SET key = x'{hex}'"));
+}
+
+fn mark_a_lost_server(server: &Server) {
+    let begun = RunningWait {
+        restore: None,
+        proved_ms: 0,
+        boot_id: [7; 16],
+        boot_ms: 100,
+    };
+    let look = ParentLook {
+        apex: &wire(APEX),
+        ds_ttl: None,
+        named: &[],
+        begun,
+        cut: true,
+    };
+    write(server, |store, basis| store.saw_parent(basis, &look));
 }
 
 /// Put `wait`, and end it with `ready`.
@@ -77,7 +128,7 @@ fn end(server: &Server, wait: &SigningWait, ready: [u8; 32]) {
 fn the_record_can_go_to_the_parent_once_a_look_ended_the_wait() {
     let (disk, _) = Disk::signed();
     let server = disk.start(T0);
-    assert_eq!(state_of_ds(&server), DsState::Wait(DsWait::Servers));
+    assert_eq!(state_of_ds(&server), DsState::Wait(DsWait::Servers(None)));
     let key = first_ds_key(&file_of(&disk)).unwrap();
 
     let wait = wait_of(&disk, WEEK + 5);
@@ -94,11 +145,11 @@ fn the_record_can_go_to_the_parent_once_a_look_ended_the_wait() {
     let server = disk.start(T0);
     assert_eq!(state_of_ds(&server), DsState::AddNow);
 
-    let again = wait_of(&disk, 3);
+    let again = stopped(wait_of(&disk, 0));
     write(&server, |store, basis| {
         store.withdraw_ready(basis, key, &again, None)
     });
-    assert_eq!(state_of_ds(&server), caches(3));
+    assert_eq!(state_of_ds(&server), servers(0));
 }
 
 /// What was proved for another key says nothing of the key that is served, and a wait that runs for
@@ -123,9 +174,9 @@ fn a_proof_for_another_key_is_not_ready() {
 fn a_wait_of_something_else_is_not_the_first_wait() {
     for (column, expected) in [
         ("goal = 1", DsWait::KeyChange),
-        ("key_identity = zeroblob(32)", DsWait::Servers),
-        ("restore_id = zeroblob(16)", DsWait::Servers),
-        ("kind = 'signature'", DsWait::Servers),
+        ("key_identity = zeroblob(32)", DsWait::Servers(None)),
+        ("restore_id = zeroblob(16)", DsWait::Servers(None)),
+        ("kind = 'signature'", DsWait::Servers(None)),
     ] {
         let (disk, _) = Disk::signed();
         let server = disk.start(T0);
@@ -138,20 +189,7 @@ fn a_wait_of_something_else_is_not_the_first_wait() {
 
     let (disk, _) = Disk::signed();
     let server = disk.start(T0);
-    let begun = RunningWait {
-        restore: None,
-        proved_ms: 0,
-        boot_id: [7; 16],
-        boot_ms: 100,
-    };
-    let look = ParentLook {
-        apex: &wire(APEX),
-        ds_ttl: None,
-        named: &[],
-        begun,
-        cut: true,
-    };
-    write(&server, |store, basis| store.saw_parent(basis, &look));
+    mark_a_lost_server(&server);
     assert_eq!(state_of_ds(&server), DsState::Wait(DsWait::ServerList));
 }
 
@@ -214,7 +252,7 @@ fn a_route_over_the_parent_is_said() {
         let (disk, _) = Disk::signed();
         let server = disk.start(T0);
         server.save("beside", way("other.example")).unwrap();
-        assert_eq!(state_of_ds(&server), DsState::Wait(DsWait::Servers));
+        assert_eq!(state_of_ds(&server), DsState::Wait(DsWait::Servers(None)));
         server.save("over", way("test")).unwrap();
         assert_eq!(state_of_ds(&server), routed);
         let wait = wait_of(&disk, 60);
@@ -241,21 +279,75 @@ fn in_a_change_of_the_key_no_record_can_go() {
     let server = disk.start(T0);
     let key = first_ds_key(&file_of(&disk)).unwrap();
     end(&server, &wait_of(&disk, WEEK), key);
-    let algorithm = NewKeyAlgorithm::EcdsaP256Sha256;
-    let made = |state| StoredKey::generate(algorithm, KeyRole::Csk, state).unwrap();
-    let keys = vec![made(RolloverState::Active), made(RolloverState::Incoming)];
-    let apex = dns_proto::Name::from_text(APEX).unwrap();
-    let file = KeyFile::new(9, &apex, algorithm.into(), KeyMode::Csk, keys).unwrap();
-    let held = tempfile::NamedTempFile::new().unwrap();
-    file.write_to(held.as_file()).unwrap();
-    disk.keys.put(&id(), &std::fs::read(held.path()).unwrap());
-    let identity = file.identity();
-    let hex: String = (identity.octets().iter())
-        .map(|octet| format!("{octet:02x}"))
-        .collect();
-    disk.outside(&format!("UPDATE served_signed SET key = x'{hex}'"));
+    let keys = [
+        (KeyRole::Csk, RolloverState::Active),
+        (KeyRole::Csk, RolloverState::Incoming),
+    ];
+    bring_keys(&disk, KeyMode::Csk, &keys);
     let signing = server.manager.zones().signing();
     let shown = signing.shown(&id(), Clock::Synchronized, None).unwrap();
     let states: Vec<_> = shown.ds.iter().map(|(_, state)| *state).collect();
     assert_eq!(states, [DsState::Wait(DsWait::KeyChange); 2]);
+}
+
+/// While the zone signing key changes, a row of a wait is of that change, so its time says nothing of
+/// the first wait. A record that was ready stays ready, because the proof is about the other key.
+/// Breaks: the time of the change is shown. The change takes a record back that is ready.
+#[test]
+fn a_change_of_the_zone_signing_key_is_said() {
+    let (disk, _) = Disk::signed();
+    let server = disk.start(T0);
+    let keys = [
+        (KeyRole::Ksk, RolloverState::Active),
+        (KeyRole::Zsk, RolloverState::Active),
+        (KeyRole::Zsk, RolloverState::Incoming),
+    ];
+    bring_keys(&disk, KeyMode::KskZsk, &keys);
+    let change = DsState::Wait(DsWait::KeyChange);
+    for kind in [WaitKind::Signature, WaitKind::Dnskey] {
+        let wait = SigningWait {
+            kind,
+            ..wait_of(&disk, 60)
+        };
+        write(&server, |store, basis| {
+            store.put_wait(basis, &wait, None, None)
+        });
+        assert_eq!(state_of_ds(&server), change, "{kind:?}");
+    }
+    let key = first_ds_key(&file_of(&disk)).unwrap();
+    disk.outside("DELETE FROM signing_waits");
+    end(&server, &wait_of(&disk, WEEK), key);
+    assert_eq!(state_of_ds(&server), DsState::AddNow);
+}
+
+/// A look that does not confirm writes the wait with no boot, with the time that it had. The record
+/// then waits for a server, and not for the caches. A mark for a server that is not known comes before
+/// both, because no look confirms while it stands.
+/// Breaks: the caches are named while a server is silent or old. The wait hides the mark.
+#[test]
+fn a_wait_that_stands_still_names_what_stops_it() {
+    let (disk, _) = Disk::signed();
+    let server = disk.start(T0);
+    let wait = wait_of(&disk, 3 * DAY);
+    let revision = write(&server, |store, basis| {
+        store.put_wait(basis, &wait, None, None)
+    });
+    assert_eq!(state_of_ds(&server), caches(3 * DAY));
+    let read = SigningWait { revision, ..wait };
+    let silent = stopped(read.clone());
+    write(&server, |store, basis| {
+        store.put_wait(basis, &silent, Some(&read), None)
+    });
+    assert_eq!(state_of_ds(&server), servers(3 * DAY));
+    mark_a_lost_server(&server);
+    let cut = DsState::Wait(DsWait::ServerList);
+    assert_eq!(state_of_ds(&server), cut);
+
+    let (disk, _) = Disk::signed();
+    let server = disk.start(T0);
+    write(&server, |store, basis| {
+        store.put_wait(basis, &wait_of(&disk, 60), None, None)
+    });
+    mark_a_lost_server(&server);
+    assert_eq!(state_of_ds(&server), cut);
 }

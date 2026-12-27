@@ -279,7 +279,7 @@ fn each_code_has_its_word() {
     );
 }
 
-/// Each state of a DS record has its words, and only a wait for the caches has its two times.
+/// Each state of a DS record has its words, and a wait that is begun has its two times.
 /// Breaks: two reasons share a word. A record that can go has a reason. The two times change places.
 #[test]
 fn each_state_of_a_ds_record_has_its_words() {
@@ -300,20 +300,25 @@ fn each_state_of_a_ds_record_has_its_words() {
         (DsWait::OtherKeyFile, "other_key_file"),
         (DsWait::KeyChange, "key_change"),
         (DsWait::ParentRouted, "parent_routed"),
-        (DsWait::Servers, "servers"),
+        (DsWait::Servers(None), "servers"),
         (DsWait::ServerList, "server_list"),
         (DsWait::OtherKey, "other_key"),
     ] {
         let expected = serde_json::json!({"reason": word});
         assert_eq!(json(DsState::Wait(wait)), ("wait".into(), Some(expected)));
     }
-    let caches = DsWait::Caches {
+    let times = config::DsTimes {
         proved: 60,
         needed: 604_800,
     };
-    let expected =
-        serde_json::json!({"reason": "caches", "proved_seconds": 60, "needed_seconds": 604_800});
-    assert_eq!(json(DsState::Wait(caches)), ("wait".into(), Some(expected)));
+    for (wait, word) in [
+        (DsWait::Caches(times), "caches"),
+        (DsWait::Servers(Some(times)), "servers"),
+    ] {
+        let expected =
+            serde_json::json!({"reason": word, "proved_seconds": 60, "needed_seconds": 604_800});
+        assert_eq!(json(DsState::Wait(wait)), ("wait".into(), Some(expected)));
+    }
 }
 
 /// What the signing route shows of a zone at `apex` that serves the signed version `serial`.

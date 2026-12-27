@@ -71,8 +71,8 @@ pub use command::hooks::{
 pub use command::hooks::{older_build_for_tests, refuse_dry_judge_for_tests};
 pub use command::{
     ActsHandle, Against, Applied, AskId, By, CheckedChange, Checkpointed, Command, CommandError,
-    CommandOutcome, ConfigManager, Cut, CutDecision, DifferenceLists, DryRun, DsState, DsWait,
-    Freeze, Gone, Granting, HandCheckpoint, HostClock, JournalCommandError, JournalCount,
+    CommandOutcome, ConfigManager, Cut, CutDecision, DifferenceLists, DryRun, DsState, DsTimes,
+    DsWait, Freeze, Gone, Granting, HandCheckpoint, HostClock, JournalCommandError, JournalCount,
     KeyFaultKind, LongExpire, MachineRefusal, MoveOutcome, MovedSerial, NextStart, NotMade,
     NotRenewed, NotRolled, OfferedWay, OldMark, OverrideError, Overwrite, Payload, Preview,
     Projected, PublicKey, RecordTag, Remake, RemakeDecision, Renewal, RenewalDue, RenewalState,

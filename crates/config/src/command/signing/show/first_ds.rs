@@ -4,7 +4,7 @@
 //! nothing again: no clock and no answer of a server can make a record ready here.
 
 use dns_proto::Name;
-use signer::{KeyFile, first_ds_key};
+use signer::{KeyFile, KeyRole, first_ds_key};
 use state::{SigningRows, WaitKind};
 
 use crate::command::ConfigManager;
@@ -33,15 +33,22 @@ pub enum DsWait {
     KeyChange,
     /// A `[[forward]]` or a stub covers the parent, so no look asks the parent, and no wait can end.
     ParentRouted,
-    /// No look saw yet that each server has the key set of the zone.
-    Servers,
+    /// The last look did not show that each server has the key set of the zone, or no look ran yet.
+    /// The times are those of the wait, where one is begun.
+    Servers(Option<DsTimes>),
     /// The list of the servers of the zone is not whole: a server that the parent named is not known.
     ServerList,
     /// What was proved is about another key, and nothing is proved yet for this one.
     OtherKey,
-    /// Each server has the key set, and old answers still have to leave each cache. In seconds, as
-    /// the last look wrote it.
-    Caches { proved: u64, needed: u64 },
+    /// The last look showed the key set on each server, and old answers still have to leave each cache.
+    Caches(DsTimes),
+}
+
+/// How far a wait is, in seconds, as the last look wrote it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DsTimes {
+    pub proved: u64,
+    pub needed: u64,
 }
 
 /// The state of the DS record of `file`, the key file of the zone at `apex`, by `rows`.
@@ -68,6 +75,11 @@ pub(super) fn stored(
     if ready == Some(key) {
         return DsState::AddNow;
     }
+    let zsks = file.keys().iter().map(|key| key.key().role());
+    if zsks.filter(|role| *role == KeyRole::Zsk).count() > 1 {
+        // The row of a wait is of this change, and the first wait begins after it.
+        return DsState::Wait(DsWait::KeyChange);
+    }
     // A wait of before a restore, or of another key file, has no effect.
     let wait = rows.waits.iter().find(|wait| {
         wait.apex == apex
@@ -80,19 +92,25 @@ pub(super) fn stored(
         parents.any(|parent| parent.apex == apex && parent.lost.is_some())
     };
     DsState::Wait(match wait {
-        // The first wait has no goal. One with a goal is of a change of the zone signing key.
+        // The first wait has no goal.
         Some(wait) if wait.goal != 0 => DsWait::KeyChange,
         _ if is_routed => DsWait::ParentRouted,
+        // No look confirms while the mark stands, so it comes before a wait that runs.
+        _ if is_cut() => DsWait::ServerList,
         Some(wait) => {
             let needed = wait.needed_ms.div_ceil(1_000);
-            DsWait::Caches {
+            let times = DsTimes {
                 proved: (wait.proved_ms / 1_000).min(needed),
                 needed,
+            };
+            // A look that does not confirm writes no boot, so the time stands still.
+            match wait.boot_id == [0; 16] {
+                true => DsWait::Servers(Some(times)),
+                false => DsWait::Caches(times),
             }
         }
-        None if is_cut() => DsWait::ServerList,
         None if ready.is_some() => DsWait::OtherKey,
-        None => DsWait::Servers,
+        None => DsWait::Servers(None),
     })
 }
 

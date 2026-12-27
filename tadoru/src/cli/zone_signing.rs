@@ -188,6 +188,10 @@ const ADD_NOW: &str = "Add the DS record to the parent zone now, for example at 
 fn wait_words(wait: &Value) -> Option<String> {
     let reason = wait.get("reason")?.as_str()?;
     let time = |key: &str| wait.get(key).and_then(Value::as_u64).map(span);
+    let times = || {
+        let (proved, needed) = (time("proved_seconds")?, time("needed_seconds")?);
+        Some(format!("{proved} of {needed} are over"))
+    };
     Some(String::from(match reason {
         "facts_unknown" => {
             "the server cannot read how far the record is (facts_unknown). Read the log of the server"
@@ -205,9 +209,15 @@ fn wait_words(wait: &Value) -> Option<String> {
              private name, nobody has to do anything at a parent"
         }
         "servers" => {
-            "no look showed yet that each server of the zone has the signed zone (servers). Make sure \
-             that each name server of the zone answers this host and has the newest version. A name \
-             that no parent zone delegates stays in this state"
+            let over = match times() {
+                Some(times) => format!(" {times}, and the time stands still."),
+                None => String::new(),
+            };
+            return Some(format!(
+                "the last look did not show that each server of the zone has the signed zone \
+                 (servers).{over} Make sure that each name server of the zone answers this host and \
+                 has the newest version. A name that no parent zone delegates stays in this state"
+            ));
         }
         "server_list" => {
             "the server does not know the address of each name server that the parent zone names \
@@ -218,10 +228,9 @@ fn wait_words(wait: &Value) -> Option<String> {
         }
         "caches" => {
             return Some(format!(
-                "old answers must leave each cache (caches). {} of {} are over. The time stands still \
-                 while a server of the zone does not answer",
-                time("proved_seconds")?,
-                time("needed_seconds")?
+                "each server of the zone has the signed zone, and old answers must leave each cache \
+                 (caches). {}. The time counts only while each server shows the signed zone",
+                times()?
             ));
         }
         other => other,

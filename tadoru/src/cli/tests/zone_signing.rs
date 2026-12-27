@@ -185,11 +185,15 @@ fn the_text_says_what_a_record_waits_for() {
         text(serde_json::json!([ready, other])),
         format!("{first}\n{second}\n{missing}\n{WAIT}")
     );
-    let caches = serde_json::json!({"reason": "caches", "proved_seconds": 180_000,
-                                    "needed_seconds": 604_800});
-    let said = text(serde_json::json!([waits(caches)]));
     let times = "2 days and 2 hours of 7 days and 0 hours are over";
-    assert!(said.contains(times), "{said}");
+    for code in ["caches", "servers"] {
+        let wait = serde_json::json!({"reason": code, "proved_seconds": 180_000,
+                                      "needed_seconds": 604_800});
+        let said = text(serde_json::json!([waits(wait)]));
+        assert!(said.contains(times), "{said}");
+        let stands = said.contains("the time stands still");
+        assert_eq!(stands, code == "servers", "{said}");
+    }
     for code in [
         "facts_unknown",
         "not_served",

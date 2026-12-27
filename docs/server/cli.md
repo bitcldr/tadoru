@@ -1286,8 +1286,8 @@ The line `missing` says what the record waits for:
 
 | Code             | What is missing | What to do |
 | ---------------- | --------------- | ---------- |
-| `servers`        | No look showed yet that each server of the zone has the signed zone | Make sure that each name server of the zone answers this host and has the newest version |
-| `caches`         | Old answers must leave each cache. The line gives the time that is over and the whole wait | Wait. The time stands still while a server of the zone does not answer |
+| `servers`        | The last look did not show that each server of the zone has the signed zone. If the wait is begun, the line gives the time that is over, and that time stands still | Make sure that each name server of the zone answers this host and has the newest version |
+| `caches`         | The last look showed the signed zone on each server, and old answers must leave each cache. The line gives the time that is over and the whole wait | Wait. The time counts only while each server shows the signed zone |
 | `server_list`    | The server does not know the address of each name server that the parent zone names | Make sure that each name there has an address. This can last 7 days more |
 | `parent_routed`  | A `[[forward]]` or a stub zone covers the parent zone, so the server does not ask the parent zone. It cannot say when the record can go | This is not a fault. For a private name, nobody has to do anything at a parent |
 | `not_served`     | The zone gives no signed answer now, for example because the server is stopped | Read the state of the zone, and correct that first |

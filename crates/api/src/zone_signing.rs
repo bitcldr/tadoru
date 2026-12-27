@@ -188,11 +188,12 @@ pub struct DsRow {
 pub struct DsWaitRow {
     pub reason: DsWaitCode,
     /// How much of the wait is over, in seconds, as the last look at the servers of the zone wrote
-    /// it. Present with `caches` alone. It stands still while a server does not answer.
+    /// it. Present with `caches`, and with `servers` where the wait is begun. It counts only while each
+    /// server shows the signed zone.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub proved_seconds: Option<u64>,
-    /// How long the whole wait is, in seconds. Present with `caches` alone.
+    /// How long the whole wait is, in seconds. Present where `proved_seconds` is.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub needed_seconds: Option<u64>,
@@ -214,14 +215,15 @@ pub enum DsWaitCode {
     /// A `[[forward]]` or a stub zone covers the parent zone, so the server does not ask the parent
     /// zone and cannot say when the record can go. No server of the zone has a fault.
     ParentRouted,
-    /// No look showed yet that each server of the zone has the signed zone. A name that no parent
-    /// zone delegates, such as `corp.lan`, keeps this reason.
+    /// The last look did not show that each server of the zone has the signed zone, or no look ran
+    /// yet. A name that no parent zone delegates, such as `corp.lan`, keeps this reason.
     Servers,
     /// The server does not know each name server that the parent zone names.
     ServerList,
     /// What was proved is about another key of the zone.
     OtherKey,
-    /// Each server has the signed zone, and old answers must still leave each cache.
+    /// The last look showed the signed zone on each server, and old answers must still leave each
+    /// cache.
     Caches,
 }
 
@@ -422,25 +424,21 @@ impl ZoneSigning {
 }
 
 fn wait_row(wait: DsWait) -> DsWaitRow {
-    let plain = |reason| DsWaitRow {
-        reason,
-        proved_seconds: None,
-        needed_seconds: None,
+    let (reason, times) = match wait {
+        DsWait::FactsUnknown => (DsWaitCode::FactsUnknown, None),
+        DsWait::NotServed => (DsWaitCode::NotServed, None),
+        DsWait::OtherKeyFile => (DsWaitCode::OtherKeyFile, None),
+        DsWait::KeyChange => (DsWaitCode::KeyChange, None),
+        DsWait::ParentRouted => (DsWaitCode::ParentRouted, None),
+        DsWait::Servers(times) => (DsWaitCode::Servers, times),
+        DsWait::ServerList => (DsWaitCode::ServerList, None),
+        DsWait::OtherKey => (DsWaitCode::OtherKey, None),
+        DsWait::Caches(times) => (DsWaitCode::Caches, Some(times)),
     };
-    match wait {
-        DsWait::FactsUnknown => plain(DsWaitCode::FactsUnknown),
-        DsWait::NotServed => plain(DsWaitCode::NotServed),
-        DsWait::OtherKeyFile => plain(DsWaitCode::OtherKeyFile),
-        DsWait::KeyChange => plain(DsWaitCode::KeyChange),
-        DsWait::ParentRouted => plain(DsWaitCode::ParentRouted),
-        DsWait::Servers => plain(DsWaitCode::Servers),
-        DsWait::ServerList => plain(DsWaitCode::ServerList),
-        DsWait::OtherKey => plain(DsWaitCode::OtherKey),
-        DsWait::Caches { proved, needed } => DsWaitRow {
-            reason: DsWaitCode::Caches,
-            proved_seconds: Some(proved),
-            needed_seconds: Some(needed),
-        },
+    DsWaitRow {
+        reason,
+        proved_seconds: times.map(|times| times.proved),
+        needed_seconds: times.map(|times| times.needed),
     }
 }
 

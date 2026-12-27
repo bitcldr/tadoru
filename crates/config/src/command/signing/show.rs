@@ -19,7 +19,7 @@ use crate::command::{ConfigManager, KeyFileFault, KeyFiles, RetiredFiles};
 
 mod first_ds;
 
-pub use first_ds::{DsState, DsWait};
+pub use first_ds::{DsState, DsTimes, DsWait};
 
 /// The signing of one zone. It has the public part of each key and nothing else of a key file.
 #[derive(Debug, Clone, PartialEq, Eq)]

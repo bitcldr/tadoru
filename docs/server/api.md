@@ -7624,8 +7624,8 @@ What is missing before a DS record can go to the parent zone.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `needed_seconds` | integer | no | How long the whole wait is, in seconds. Present with `caches` alone. |
-| `proved_seconds` | integer | no | How much of the wait is over, in seconds, as the last look at the servers of the zone wrote it. Present with `caches` alone. It stands still while a server does not answer. |
+| `needed_seconds` | integer | no | How long the whole wait is, in seconds. Present where `proved_seconds` is. |
+| `proved_seconds` | integer | no | How much of the wait is over, in seconds, as the last look at the servers of the zone wrote it. Present with `caches`, and with `servers` where the wait is begun. It counts only while each server shows the signed zone. |
 | `reason` | [`DsWaitCode`](#schema-dswaitcode) | yes |  |
 
 <a id="schema-effectiveplace"></a>
