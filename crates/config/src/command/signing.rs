@@ -14,6 +14,7 @@ mod holds;
 mod key_look;
 mod key_read;
 mod key_swap;
+pub(in crate::command) mod looks;
 // Nothing asks for a change of keys yet: the commands that turn signing on and off do.
 #[allow(dead_code)]
 pub(in crate::command) mod keys;
