@@ -5,11 +5,14 @@
 //! judges each zone that the generation lists as unmarked by this read, because the start cannot
 //! move the serial of a zone whose journal has no anchor.
 
-use state::{SerialWitness, StoreError, WitnessLook};
+use std::sync::Arc;
+
+use dns_proto::Name;
+use state::{SerialWitness, StoreError, WitnessLook, WitnessRow};
 
 use super::way_out::PrintedCommand;
-use super::{Known, witnessed};
-use crate::command::signing::guard::Protected;
+use super::{Known, Stop, apex_key, witnessed};
+use crate::command::signing::guard::{Candidate, Protected};
 use crate::command::{CommandError, ConfigManager};
 
 /// What a read of the witness found, with the server stopped.
@@ -65,7 +68,59 @@ impl WayOut {
     }
 }
 
+/// What the witness says of one apex.
+pub(in crate::command) struct AtApex {
+    pub(in crate::command) protected: Arc<Protected>,
+    /// The good row.
+    pub(in crate::command) row: Option<WitnessRow>,
+    /// The stop that the row gives, or that its absence gives after a lost history.
+    pub(in crate::command) stop: Option<String>,
+}
+
+impl AtApex {
+    fn of(known: &Known, name: &Name<'static>, zone: Option<&zone::Zone>) -> Self {
+        let candidate = zone.map_or(Candidate::Nothing, Candidate::Zone);
+        let stop = known.row_stop_at(name, candidate).map(|stop| match stop {
+            Stop::Lasting(reason)
+            | Stop::Spent(reason)
+            | Stop::Signing(reason)
+            | Stop::Waits(reason) => reason,
+        });
+        Self {
+            protected: Arc::clone(&known.signing),
+            row: known.rows.get(&apex_key(name)).cloned(),
+            stop,
+        }
+    }
+}
+
 impl ConfigManager {
+    /// What the witness says of the apex `name`, where `zone` stands: the one that this process
+    /// holds, else the one of its file.
+    ///
+    /// # Errors
+    ///
+    /// Why nothing says it now.
+    pub(in crate::command) fn witness_at(
+        &self,
+        name: &Name<'static>,
+        zone: Option<&zone::Zone>,
+    ) -> Result<AtApex, String> {
+        if let Some(held) = self.witness_lock().as_ref() {
+            return match held.is_behind() {
+                true => Err(String::from(
+                    "the rows of the serial witness were not read after their last write",
+                )),
+                false => Ok(AtApex::of(held, name, zone)),
+            };
+        }
+        match self.witness_offline() {
+            Offline::Read(known) => Ok(AtApex::of(&known, name, zone)),
+            Offline::NotMade => Err(String::from("no start made the serial witness yet")),
+            Offline::Unread { why, .. } => Err(format!("the serial witness does not read: {why}")),
+        }
+    }
+
     /// The witness as a read of it gives it now, for a command with the server stopped, which holds
     /// the lock of the state root. It writes no page of it.
     fn witness_offline(&self) -> Offline {

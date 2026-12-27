@@ -1,6 +1,7 @@
 //! The signing of zones in the applier.
 
 mod admission;
+pub(in crate::command) mod ask;
 mod decided;
 mod end;
 pub(super) mod generation;
@@ -13,6 +14,7 @@ pub(in crate::command) mod keys;
 pub(super) mod lost;
 pub(in crate::command) mod next_keys;
 mod owed;
+pub(super) mod preview;
 pub(super) mod published;
 pub(super) mod renew;
 pub(super) mod renewals;
@@ -20,6 +22,7 @@ mod retired_keys;
 mod run;
 pub(super) mod show;
 mod source;
+pub(super) mod source_at;
 pub(super) mod start;
 mod thaw;
 mod transition;

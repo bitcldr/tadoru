@@ -37,6 +37,7 @@ pub(super) mod hooks;
 mod lines;
 pub(super) mod lists;
 mod offline;
+pub(super) use offline::AtApex;
 pub(super) mod owed_lists;
 mod restore;
 mod restore_frozen;

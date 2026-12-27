@@ -309,6 +309,15 @@ impl Protected {
         self.keys.contains_key(&apex_key(name))
     }
 
+    /// Whether `name` was served signed, and with which key file, also where it is held now.
+    pub(super) fn served(&self, name: &Name<'_>) -> state::ServedKey {
+        match self.keys.get(&apex_key(name)) {
+            None => state::ServedKey::NotServed,
+            Some(None) => state::ServedKey::NoKey,
+            Some(Some(key)) => state::ServedKey::Is(*key.octets()),
+        }
+    }
+
     /// The hold of `name`.
     pub(super) fn hold(&self, name: &Name<'_>) -> Option<state::SigningHold> {
         self.holds.get(&apex_key(name)).cloned()
@@ -995,7 +1004,12 @@ impl ConfigManager {
 
     /// What the file `meta` in the directory of `revision` says of signing, where its octets have
     /// `digest`.
-    fn meta_in(&self, revision: Revision, meta: &Path, digest: [u8; 32]) -> Result<Named, Unread> {
+    pub(super) fn meta_in(
+        &self,
+        revision: Revision,
+        meta: &Path,
+        digest: [u8; 32],
+    ) -> Result<Named, Unread> {
         hooks::parent_read();
         let text = self.meta_text(revision, meta, digest)?;
         settings::zones::signing_in(&text, &self.generations.directory(revision).join(meta))

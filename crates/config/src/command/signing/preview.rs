@@ -1,0 +1,781 @@
+//! What stands at the apex of a signed zone, and which ways a person has to end its hold or its
+//! signing with no proof of the parent zone. It only reads.
+
+use std::sync::Arc;
+use std::time::{Duration, Instant, UNIX_EPOCH};
+
+use dns_proto::Name;
+use signer::{KeyFile, KeyFileId};
+use state::{
+    AuditState, EndsMark, HoldWord, OpenEnds, OverrideRow, OverrideWay, ServedKey, SigningHold,
+    WitnessRow,
+};
+use tadoru_core::{Revision, UnixSeconds};
+use zone::sign::SignatureTimes;
+use zone::{Zone, ZoneId};
+
+use super::ask::{Ask, AskId, Asks};
+use super::guard::Kind;
+use super::lost::KEYS_DIR;
+use super::renew::shared;
+use super::show::{KeyFaultKind, SigningStop};
+use super::source_at::{FileMark, Found, NamedZone, Records};
+use super::version::{algorithm_of, reusable};
+use crate::PrintedCommand;
+use crate::command::applying::{Applying, Locked, Purpose};
+use crate::command::handles::SigningHandle;
+use crate::command::journal::updates::Head;
+use crate::command::witness::system_time;
+use crate::command::witness::{AtApex, apex_key, stops_in};
+use crate::command::{ConfigManager, KeyFileFault};
+
+/// The most octets of each text that the audit of an override keeps.
+const MOST_TEXT: usize = 4096;
+
+/// What a person sees before an override of one name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Preview {
+    pub apex: Name<'static>,
+    /// Each way of an override, open or closed.
+    pub ways: Vec<(OverrideWay, OfferedWay)>,
+    /// What stands now, one fact in each line.
+    pub lines: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OfferedWay {
+    /// The person can take it with `ask`, which holds for this way alone. `words` say the risk.
+    Open {
+        ask: AskId,
+        words: String,
+    },
+    Closed {
+        reason: String,
+    },
+}
+
+/// A way that a person took, with what the person saw.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(not(all(test, debug_assertions)), allow(dead_code))]
+pub(in crate::command) struct Asked {
+    /// The local state and the words, for the audit.
+    pub(in crate::command) shown: String,
+    pub(in crate::command) said: String,
+    pub(in crate::command) found: Found,
+}
+
+/// Why there is no preview, or why an answer to one is not taken.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum OverrideError {
+    #[error("the server is stopping")]
+    Stopping,
+    #[error("{apex} is not held and was not served signed, so there is nothing to end")]
+    NothingToEnd { apex: Name<'static> },
+    #[error("the last change of a signed zone is not at its end: {0}")]
+    NotSettled(String),
+    #[error(
+        "the facts of the signing are lost. Restart the server first, because its start says which \
+         names are held"
+    )]
+    Lost,
+    #[error("the key files are not open")]
+    NoKeyFiles,
+    #[error("nothing says what stands at the name now: {0}")]
+    Unknown(String),
+    /// The id is unknown, too old, used or of another call, or something moved since.
+    #[error("this is not what stands now. Ask for the preview again")]
+    Changed,
+}
+
+/// What the applier can see of one apex without a read of its records. Where it is the same before and
+/// after such a read, the records are the ones of it too. A person's answer is taken where it is the
+/// same again.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(super) struct Noted {
+    revision: Revision,
+    /// The zone that the configuration has at the apex.
+    zone: Option<ZoneId>,
+    /// The stops of the zone that serves.
+    stops: Option<String>,
+    head: Option<Head>,
+    /// The directories and the files that the reads go to, which a hand can change under the same
+    /// head and the same row.
+    files: Option<[Option<FileMark>; 5]>,
+    row: Option<WitnessRow>,
+    hold: Option<SigningHold>,
+    served: Option<ServedKey>,
+    key: Option<Result<KeyFileId, KeyFileFault>>,
+    ends: Option<EndsMark>,
+}
+
+/// What stands at one apex.
+struct Stands {
+    apex: Name<'static>,
+    noted: Noted,
+    /// The stop that the row gives, with its way out.
+    row_stop: Option<String>,
+    named: Option<NamedZone>,
+    /// The directory of the key file: the one of the zone at the apex, else the one that the row
+    /// names.
+    keys_of: Option<ZoneId>,
+    key: Option<KeyFile>,
+    ends: Option<OpenEnds>,
+    records: Records,
+    /// The records for the act, which costs a digest.
+    found: Found,
+    /// Whether the server runs, so that it can make a new version.
+    runs: bool,
+    /// The times of the signatures of a version that serves as it is, looked up with the server
+    /// stopped alone.
+    times: Option<SignatureTimes>,
+}
+
+const WAYS: [OverrideWay; 3] = [OverrideWay::Serve, OverrideWay::Leave, OverrideWay::Delete];
+
+/// How often the records are read again where something moved during the read.
+const TRIES: usize = 3;
+
+impl SigningHandle<'_> {
+    /// What stands at `apex`, and each way of an override with its words, for `actor`. The server
+    /// keeps what each open way showed for 30 minutes.
+    ///
+    /// The lock of the applier is not held while the records are read, so no save and no update waits
+    /// for it.
+    ///
+    /// # Errors
+    ///
+    /// [`OverrideError`], where no way can be judged. Nothing is written.
+    pub fn preview_override(&self, actor: &str, apex: &Name<'_>) -> Result<Preview, OverrideError> {
+        let manager = self.manager;
+        let apex = apex.clone().into_owned();
+        for _ in 0..TRIES {
+            let revision = manager.running_revision()?;
+            // A read can fail because something moved, so the second look comes before its error.
+            let (named, mut failed) = match manager.named_at(&apex, revision) {
+                Ok(named) => (named, None),
+                Err(reason) => (None, Some(reason)),
+            };
+            let id = named.as_ref().map(|(id, _)| id);
+            let before = self.hold_to_read()?.locked().note(&apex, id, None)?;
+            if before.noted.revision != revision {
+                continue;
+            }
+            let records = named.as_ref().map_or(Records::Off, |named| {
+                let records = manager.records_of(named, revision);
+                hooks::records_read();
+                records
+            });
+            if let Records::NotRead(reason) = &records {
+                failed = Some(reason.clone());
+            }
+            let mut stands = Stands {
+                found: records.found(),
+                records,
+                named,
+                ..before
+            };
+            if !stands.runs {
+                match manager.served_times(&stands) {
+                    Ok(times) => stands.times = times,
+                    Err(reason) => failed = Some(reason),
+                }
+            }
+            let applying = self.hold_to_read()?;
+            let again = applying
+                .locked()
+                .note(&apex, stands.id(), stands.records.zone())?;
+            if again.noted != stands.noted {
+                continue;
+            }
+            if let Some(reason) = failed {
+                return Err(OverrideError::Unknown(reason));
+            }
+            stands.row_stop = again.row_stop;
+            let now = system_time(manager.wall_now());
+            stands.times = stands.times.filter(|times| times.hold_at(now));
+            return Ok(stands.preview(actor, applying.locked().override_asks()));
+        }
+        Err(OverrideError::NotSettled(format!(
+            "{apex} changed each time that its records were read"
+        )))
+    }
+
+    fn hold_to_read(&self) -> Result<Applying<'_>, OverrideError> {
+        let held = self.manager.hold_for(Purpose::Read);
+        held.map_err(|_| OverrideError::Stopping)
+    }
+}
+
+impl ConfigManager {
+    fn running_revision(&self) -> Result<Revision, OverrideError> {
+        let current = self.generations.current();
+        let current = current.map_err(|error| OverrideError::Unknown(error.to_string()))?;
+        current.ok_or_else(|| {
+            OverrideError::Unknown(String::from("this state root has no configuration yet"))
+        })
+    }
+
+    /// The times of the version that the zone can serve with no new one, or why a read of it failed.
+    fn served_times(&self, stands: &Stands) -> Result<Option<SignatureTimes>, String> {
+        let (Records::Read { zone, .. }, Some(keys)) = (&stands.records, &stands.key) else {
+            return Ok(None);
+        };
+        let Some(policy) = zone.overrides().signing() else {
+            return Ok(None);
+        };
+        let (root, row) = (&self.roots.state.path, stands.noted.row.as_ref());
+        let now = system_time(self.wall_now());
+        reusable(root, zone, row, (keys, policy), now).map_err(|error| error.to_string())
+    }
+}
+
+impl Locked<'_> {
+    /// What stands at `apex`, where the configuration has the zone `id`, or none. The records are not
+    /// read. With no server, `source` is the zone that the words of a stop of the row are for.
+    fn note(
+        &self,
+        apex: &Name<'static>,
+        id: Option<&ZoneId>,
+        source: Option<&Zone>,
+    ) -> Result<Stands, OverrideError> {
+        if let Some(command) = self.owner().bar() {
+            return Err(OverrideError::NotSettled(format!("the command {command}")));
+        }
+        let unknown = |error: &dyn std::fmt::Display| OverrideError::Unknown(error.to_string());
+        let revision = self.running_revision()?;
+        let published = self.live.as_ref().map(|live| live.snapshot());
+        if published.is_some_and(|published| published.revision != revision) {
+            return Err(OverrideError::NotSettled(String::from(
+                "another revision serves than the one that the pointer names",
+            )));
+        }
+        let served_zone = self.served_zone(id);
+        let AtApex {
+            protected,
+            row,
+            stop: row_stop,
+        } = self
+            .witness_at(apex, served_zone.as_deref().or(source))
+            .map_err(OverrideError::Unknown)?;
+        if !protected.knows_each_name() {
+            return Err(OverrideError::Lost);
+        }
+        // An end clears the hold and the mark before its row gets its end, so the row comes first.
+        let key = apex_key(apex);
+        let received = self.control.received_overrides();
+        let received = received.map_err(|error| unknown(&error))?;
+        if let Some(open) = received.iter().find(|row| row.apex == key) {
+            return Err(OverrideError::NotSettled(format!(
+                "the override {} of {apex} has no end yet. The next start of the server ends it, so \
+                 start the server again",
+                open.command
+            )));
+        }
+        let (hold, served) = (protected.hold(apex), protected.served(apex));
+        if hold.is_none() && served == ServedKey::NotServed {
+            return Err(OverrideError::NothingToEnd { apex: apex.clone() });
+        }
+        let of_row = || ZoneId::new(row.as_ref()?.zone_id.as_deref()?).ok();
+        let keys_of = id.cloned().or_else(of_row);
+        let owes = keys_of
+            .as_ref()
+            .is_some_and(|id| self.unsettled().of(id).is_some());
+        if owes || protected.is_changing(apex) {
+            return Err(OverrideError::NotSettled(format!("a step of {apex}")));
+        }
+        let ends = self.control.open_ends(&key);
+        let ends = ends.map_err(|error| unknown(&error))?;
+        let open = self.key_files.as_ref().ok_or(OverrideError::NoKeyFiles)?;
+        let read = keys_of
+            .as_ref()
+            .map(|id| open().and_then(|files| files.read(id, apex)));
+        let (key, mark) = match read {
+            None | Some(Ok(None)) => (None, None),
+            Some(Ok(Some(keys))) => {
+                let identity = keys.identity();
+                (Some(keys), Some(Ok(identity)))
+            }
+            Some(Err(fault)) => (None, Some(Err(fault))),
+        };
+        let stops = served_zone.and_then(|zone| zone.explicit_stop().map(str::to_owned));
+        Ok(Stands {
+            apex: apex.clone(),
+            noted: Noted {
+                revision,
+                zone: id.cloned(),
+                stops,
+                head: id.and_then(|id| self.head(id)),
+                files: id.map(|id| self.marks_of(id)),
+                row,
+                hold,
+                served: Some(served),
+                key: mark,
+                ends: ends.as_ref().map(|ends| ends.mark),
+            },
+            row_stop,
+            named: None,
+            keys_of,
+            key,
+            ends,
+            records: Records::Off,
+            found: Found::Nothing,
+            runs: self.live.is_some(),
+            times: None,
+        })
+    }
+
+    /// The zone `id` of the published set, also where it is turned off.
+    fn served_zone(&self, id: Option<&ZoneId>) -> Option<Arc<Zone>> {
+        let published = self.live.as_ref()?.snapshot();
+        id.and_then(|id| shared(&published, id)).cloned()
+    }
+
+    /// Take the answer `ask` of `actor` for `way` at `apex`, where all that the person saw still
+    /// stands. The first call with an id uses it up, whatever comes of it. The records are not read:
+    /// the act judges them again with [`ConfigManager::records_of`] and compares [`Asked::found`].
+    ///
+    /// # Errors
+    ///
+    /// [`OverrideError::Changed`] for an answer that does not stand, and the others where nothing can
+    /// be judged now.
+    // The command of the override calls it, which comes next.
+    #[cfg_attr(not(all(test, debug_assertions)), allow(dead_code))]
+    pub(in crate::command) fn take_ask(
+        &self,
+        actor: &str,
+        apex: &Name<'_>,
+        way: OverrideWay,
+        ask: &AskId,
+    ) -> Result<Asked, OverrideError> {
+        let taken = self.override_asks().take(ask, Instant::now());
+        let taken = taken.ok_or(OverrideError::Changed)?;
+        if taken.actor != actor || taken.apex != apex_key(apex) || taken.way != way {
+            return Err(OverrideError::Changed);
+        }
+        let apex = apex.clone().into_owned();
+        let noted = self.note(&apex, taken.noted.zone.as_ref(), None);
+        let now = system_time(self.wall_now());
+        if taken.times.is_some_and(|times| !times.hold_at(now)) {
+            return Err(OverrideError::Changed);
+        }
+        match noted {
+            Ok(stands) if stands.noted == taken.noted => Ok(Asked {
+                shown: taken.shown,
+                said: taken.said,
+                found: taken.found,
+            }),
+            Ok(_) | Err(OverrideError::NothingToEnd { .. }) => Err(OverrideError::Changed),
+            Err(error) => Err(error),
+        }
+    }
+}
+
+/// The first stop in `stops` that is neither the hold of the zone nor its wait for a signed form.
+fn other_stop(stops: &str) -> Option<&str> {
+    stops_in(stops).find(|stop| {
+        !matches!(
+            SigningStop::of(stop),
+            SigningStop::Held | SigningStop::SignedBefore
+        )
+    })
+}
+
+impl Stands {
+    fn id(&self) -> Option<&ZoneId> {
+        self.named.as_ref().map(|(id, _)| id)
+    }
+
+    /// Whether a zone that asks for a signature is there.
+    fn is_signed(&self) -> bool {
+        self.named
+            .as_ref()
+            .is_some_and(|(_, zone)| zone.kind == Kind::Primary && zone.policy.is_some())
+    }
+
+    /// The preview for `actor`, where `asks` keeps what each open way shows.
+    fn preview(self, actor: &str, asks: &Asks) -> Preview {
+        let lines = self.lines();
+        let now = Instant::now();
+        let ways = WAYS.map(|way| {
+            let shown = match self.judge(way) {
+                Ok(words) => OfferedWay::Open {
+                    ask: asks.keep(self.ask(actor, way, &words, &lines), now),
+                    words,
+                },
+                Err(reason) => OfferedWay::Closed { reason },
+            };
+            (way, shown)
+        });
+        Preview {
+            apex: self.apex,
+            ways: ways.into(),
+            lines,
+        }
+    }
+
+    /// The words of the risk of `way`, or why it is closed.
+    fn judge(&self, way: OverrideWay) -> Result<String, String> {
+        if let Records::InDoubt(reason) = &self.records {
+            return Err(format!("nothing sure says what the records are: {reason}"));
+        }
+        match way {
+            OverrideWay::Serve => self.serve(),
+            OverrideWay::Leave => self.leave(),
+            OverrideWay::Delete => self.delete(),
+            OverrideWay::Resume => Err(String::from("a resume ends nothing")),
+        }
+    }
+
+    fn serve(&self) -> Result<String, String> {
+        let name = self.apex.to_string();
+        if !self.is_signed() {
+            return Err(format!(
+                "no zone that asks for a signature is at {name}. Give the zone its table [signing] \
+                 again in zone.toml, or run `{}`",
+                PrintedCommand::Leave { apex: &name }
+            ));
+        }
+        let zone = match &self.records {
+            Records::Read { zone, .. } => zone,
+            Records::Damaged(reason) => {
+                return Err(format!(
+                    "the records of the zone do not read: {reason}. Correct that, or delete the zone \
+                     with `--delete-zone`"
+                ));
+            }
+            _ => {
+                return Err(String::from(
+                    "the zone is turned off. Turn it on, and ask again",
+                ));
+            }
+        };
+        self.serves()?;
+        let keys = self.keys()?;
+        let Some(policy) = zone.overrides().signing() else {
+            return Err(String::from("the zone asks for no signature"));
+        };
+        if keys.algorithm() != algorithm_of(policy.algorithm()) {
+            return Err(format!(
+                "the key file {} has keys of the algorithm {}, and the zone asks for {}. Correct one \
+                 of the two",
+                self.key_place(),
+                keys.algorithm().algorithm(),
+                algorithm_of(policy.algorithm()).algorithm()
+            ));
+        }
+        let is_last = self.signed_with(keys.identity());
+        if self.noted.hold.is_none() && is_last {
+            return Err(String::from(
+                "nothing is held, and the zone is signed with this key file",
+            ));
+        }
+        zone::sign::takes_signature(zone, policy.denial()).map_err(|error| error.to_string())?;
+        if !self.runs && self.times.is_none() {
+            return Err(String::from(
+                "the zone needs new signatures, and only a running server makes them. Start the \
+                 server, and ask again",
+            ));
+        }
+        let hold = self.noted.hold.as_ref();
+        let words = match hold.is_some_and(|hold| hold.word == HoldWord::Archive) {
+            _ if is_last => LAST_KEY.to_owned(),
+            true => format!("{OTHER_KEY} {FROM_ARCHIVE}"),
+            false => OTHER_KEY.to_owned(),
+        };
+        let ended = if self.ends.is_some() { ENDED } else { "" };
+        Ok(format!("{words}{ended} {CACHES}"))
+    }
+
+    fn leave(&self) -> Result<String, String> {
+        match &self.records {
+            Records::Damaged(reason) if self.is_signed() => {
+                return Err(format!(
+                    "the records of the zone do not read, so no unsigned zone can answer in its \
+                     place: {reason}. The way `--delete-zone` ends the signing with the zone"
+                ));
+            }
+            // A zone that goes on to answer needs both.
+            Records::Read { frozen: true, zone } => {
+                return Err(format!(
+                    "the zone is frozen. Run `{}` first",
+                    PrintedCommand::Thaw {
+                        zone: zone.id(),
+                        bump: false
+                    }
+                ));
+            }
+            _ => {}
+        }
+        if self.is_signed() {
+            self.serves()?;
+        } else if let (Some(_), Some(stop)) = (&self.named, &self.row_stop) {
+            // The end of the hold of an unsigned zone does not need the zone to serve.
+            return Err(stop.clone());
+        }
+        Ok(format!("{LEAVES}{} {CACHES}", self.wider()))
+    }
+
+    fn delete(&self) -> Result<String, String> {
+        let name = self.apex.to_string();
+        let (Records::Damaged(reason), true, Some(id)) =
+            (&self.records, self.is_signed(), self.id())
+        else {
+            return Err(format!(
+                "this way is only for a signed zone whose records do not read. Run `{}`",
+                PrintedCommand::Leave { apex: &name }
+            ));
+        };
+        Ok(format!(
+            "The records of the zone do not read: {reason}. If a backup has the journal of the zone, \
+             stop the server, restore the file from there first, and ask again. The next preview shows \
+             if that journal has the changes that this server knows. This way deletes the zone {name} from the configuration, with each record of its file and \
+             each change in its journal. The server then does not answer for it. The files in {}/{id}/ \
+             go, so copy them first. {LEAVES} If another zone of this server is above the name, that \
+             zone answers for it from then on. {CACHES}",
+            crate::ZONES_DIR
+        ))
+    }
+
+    /// The sentence for a name with no zone of its own.
+    fn wider(&self) -> &'static str {
+        match self.named {
+            Some(_) => "",
+            None => {
+                " If another zone of this server is above the name, that zone answers for it from \
+                 then on."
+            }
+        }
+    }
+
+    /// Refuse a way that needs the zone to serve after it, where the row or another cause stops it.
+    fn serves(&self) -> Result<(), String> {
+        if let Some(stop) = &self.row_stop {
+            return Err(stop.clone());
+        }
+        match self.noted.stops.as_deref().and_then(other_stop) {
+            Some(stop) => Err(format!("another cause stops the zone: {stop}")),
+            None => Ok(()),
+        }
+    }
+
+    fn key_place(&self) -> String {
+        match &self.keys_of {
+            Some(id) => format!("{KEYS_DIR}/{id}/keys.toml"),
+            None => format!("{KEYS_DIR}/"),
+        }
+    }
+
+    /// The key file that can sign, or why there is none.
+    fn keys(&self) -> Result<&KeyFile, String> {
+        let place = self.key_place();
+        let fault = match (&self.key, self.noted.key) {
+            (Some(keys), _) => return Ok(keys),
+            (None, Some(Err(fault))) => fault,
+            (None, _) => {
+                return Err(format!(
+                    "no key file is at {place}. Import a key or make a new one first, or use \
+                     `--leave`"
+                ));
+            }
+        };
+        let step = match KeyFaultKind::of(fault) {
+            KeyFaultKind::Damaged => "Import a key or make a new one first, or use `--leave`",
+            KeyFaultKind::LaterForm | KeyFaultKind::OtherZone => {
+                "Put back the file of this node, or start the build that wrote it"
+            }
+            KeyFaultKind::Refused | KeyFaultKind::Unreadable => {
+                "Correct that, or put back the file of this node, and ask again"
+            }
+        };
+        Err(format!(
+            "the key file at {place} gives no key: {fault}. {step}"
+        ))
+    }
+
+    fn signed_with(&self, key: KeyFileId) -> bool {
+        self.noted.served == Some(ServedKey::Is(*key.octets()))
+    }
+
+    /// What stands, one fact in each line. No line has the identity of a key file, because an answer
+    /// never shows one.
+    fn lines(&self) -> Vec<String> {
+        let mut lines = vec![match &self.noted.hold {
+            None => format!("{} is not held.", self.apex),
+            Some(hold) => {
+                let word = match hold.word {
+                    HoldWord::Node => "the key file was the one of this node then",
+                    HoldWord::Archive => "the key file came from a backup or was here then",
+                    HoldWord::None => "no key file read then",
+                };
+                format!(
+                    "{} is held since {}: {word}.",
+                    self.apex,
+                    moment(hold.since)
+                )
+            }
+        }];
+        lines.push(self.zone_line());
+        lines.push(match &self.noted.row {
+            Some(row) => format!("The last serial that the name served is {}.", row.serial),
+            None => String::from("Nothing says which serial the name served last."),
+        });
+        let place = self.key_place();
+        match (&self.key, self.noted.key) {
+            _ if self.keys_of.is_none() => {
+                lines.push(String::from("Nothing names the directory of the key file."));
+            }
+            (None, Some(Err(fault))) => {
+                lines.push(format!("The key file at {place} gives no key: {fault}."));
+            }
+            (None, _) => lines.push(format!("No key file is at {place}.")),
+            (Some(keys), _) => {
+                let last = match self.noted.served {
+                    _ if self.signed_with(keys.identity()) => "This node signed with it last.",
+                    Some(ServedKey::Is(_)) => "This node signed with another key file last.",
+                    _ => "Nothing says that this node signed with it.",
+                };
+                lines.push(format!("The key file at {place} reads. {last}"));
+                lines.push(String::from(
+                    "This server did not see the DS records of the parent zone. Compare them with \
+                     the ones of this key file:",
+                ));
+                let keys = keys.keys().iter().filter(|key| key.can_have_a_ds());
+                lines.extend(keys.map(|key| match key.key().ds(&self.apex) {
+                    Ok(ds) => format!("{} IN DS {ds}", self.apex),
+                    Err(error) => format!("A key gives no DS record: {error}."),
+                }));
+            }
+        }
+        lines.extend(self.ends.iter().flat_map(|ends| &ends.rows).map(end_line));
+        lines
+    }
+
+    fn zone_line(&self) -> String {
+        let Some((id, zone)) = &self.named else {
+            return String::from("No zone is at the name.");
+        };
+        let mut line = match (zone.kind, self.is_signed()) {
+            (Kind::Primary, true) => format!("The zone {id} asks for a signature"),
+            (Kind::Primary, false) => format!("The zone {id} asks for no signature"),
+            (Kind::NeverSigned | Kind::NoRecords, _) => {
+                format!("The zone {id} has a kind that this server never signs")
+            }
+        };
+        if !zone.enabled {
+            line.push_str(", is turned off");
+        }
+        match &self.records {
+            Records::Read { frozen: true, .. } => line.push_str(", is frozen"),
+            Records::InDoubt(why) => {
+                line.push_str(&format!(
+                    ", and nothing sure says what its records are: {why}"
+                ));
+            }
+            Records::Damaged(why) => {
+                line.push_str(&format!(", and its records do not read: {why}"));
+            }
+            _ => {}
+        }
+        line.push('.');
+        if let Some(stop) = self.noted.stops.as_deref().and_then(other_stop) {
+            line.push_str(&format!(" Another cause stops it: {stop}."));
+        }
+        if !self.runs {
+            line.push_str(
+                " The server is stopped, so its next start checks the zone against the other zones.",
+            );
+        }
+        line
+    }
+
+    /// What the server keeps of `way` for `actor`.
+    fn ask(&self, actor: &str, way: OverrideWay, words: &str, lines: &[String]) -> Ask {
+        Ask {
+            actor: String::from(actor),
+            apex: apex_key(&self.apex),
+            way,
+            noted: self.noted.clone(),
+            found: self.found.clone(),
+            times: self.times.filter(|_| way == OverrideWay::Serve),
+            shown: cut(lines.join("\n")),
+            said: cut(String::from(words)),
+        }
+    }
+}
+
+fn moment(at: UnixSeconds) -> String {
+    let since = Duration::from_secs(u64::try_from(at.value()).unwrap_or_default());
+    file_io::moment::to_datetime(UNIX_EPOCH + since).to_string()
+}
+
+/// What an end of the signing that nobody cleared says.
+fn end_line(end: &OverrideRow) -> String {
+    let (at, way) = (moment(end.received_at), end.asked.word());
+    match end.state {
+        AuditState::Applied => format!(
+            "A person ended the signing of this name with `{way}` at {at}. Nothing says that the old \
+             DS records are gone."
+        ),
+        _ => format!(
+            "A person asked for `{way}` at {at}, which may have ended the signing of this name. \
+             Nothing says that the old DS records are gone."
+        ),
+    }
+}
+
+/// `text` with at most the octets that the audit takes.
+fn cut(mut text: String) -> String {
+    text.truncate(text.floor_char_boundary(MOST_TEXT));
+    text
+}
+
+/// What `--serve` risks with the key file that this node signed with last.
+const LAST_KEY: &str = "This node signed with this key file last. It does not know if another server \
+    signed the zone with other keys since. If the parent names only such other keys, validating \
+    clients refuse the zone.";
+
+/// What `--serve` risks with a key file that this node did not sign with last.
+const OTHER_KEY: &str = "This node did not sign with this key file last. If the parent zone has DS \
+    records and none of them fits a key of this file, validating clients refuse the zone. If the \
+    parent has no DS record, they take it as an unsigned zone.";
+
+/// What comes on top after a restore, whose word does not say which key file stands now.
+const FROM_ARCHIVE: &str = "The key file can also be the one of the backup. If a key changed after \
+    that backup, a resolver can refuse the zone while it keeps the later DNSKEY set or its \
+    signatures. That can last as long as their TTL.";
+
+/// What `--serve` risks besides, where an earlier end of the signing is open.
+const ENDED: &str = " An earlier override ended the signing of this name, or may have ended it, and \
+    nothing says that the DS records of that time are gone.";
+
+/// What the end of the signing risks.
+const LEAVES: &str = "Validating clients refuse the zone while the parent or a cache has a DS record \
+    of it. A resolver where a person set a trust anchor for the zone refuses it until that anchor \
+    goes.";
+
+/// How long a DS record goes on to count.
+const CACHES: &str = "A cache keeps a DS record for its TTL, which is not known here, and a resolver \
+    that serves stale answers can keep it for some days more, often 3. While the parent has the old \
+    DS record, each cache gets it again.";
+
+#[cfg(test)]
+pub(super) mod hooks;
+/// The bodies of the hooks in a build that is no test.
+#[cfg(not(test))]
+pub(super) mod hooks {
+    use zone::ZoneId;
+    use zone_store::journal::held::Unread;
+
+    #[inline(always)]
+    pub(super) fn records_read() {}
+
+    #[inline(always)]
+    pub(in crate::command::signing) fn proof_read(_id: &ZoneId) -> Result<(), Unread> {
+        Ok(())
+    }
+}
+
+// The tests make their keys with `key_file_for_tests`, which a release build has not.
+#[cfg(all(test, debug_assertions))]
+#[allow(clippy::unwrap_used, clippy::panic)]
+mod tests;

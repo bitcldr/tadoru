@@ -186,7 +186,7 @@ impl SigningStop {
         }
     }
 
-    fn of(reason: &str) -> Self {
+    pub(super) fn of(reason: &str) -> Self {
         match reason {
             zone::Zone::WAITS_FOR_SIGNATURE => return Self::WaitsForSignature,
             NOT_SERVED => return Self::NotServed,

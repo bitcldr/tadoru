@@ -6,6 +6,7 @@ use zone::ZoneId;
 
 use crate::command::applying::owner::Owner;
 use crate::command::journal::book::ZoneBook;
+use crate::command::signing::ask::Asks;
 use crate::command::signing::generation::ChangeBook;
 use crate::command::signing::unsettled::Unsettled;
 use crate::command::touched::in_time;
@@ -24,6 +25,7 @@ pub(crate) struct Books {
     pub(in crate::command) owner: Owner,
     pub(in crate::command) unsettled: Unsettled,
     pub(in crate::command) changes: ChangeBook,
+    pub(in crate::command) asks: Asks,
 }
 
 /// What a writer takes the lock of the applier for, which says whether it goes on while a
@@ -97,6 +99,11 @@ impl<'a> Locked<'a> {
     /// The change of signed zones of this process that is not at its end.
     pub(in crate::command) fn changes(&self) -> &'a ChangeBook {
         &self.turn.state().changes
+    }
+
+    /// What the previews of an override showed.
+    pub(in crate::command) fn override_asks(&self) -> &'a Asks {
+        &self.turn.state().asks
     }
 
     /// Refuse a new command or generation while one that changes signed zones is not at its end.

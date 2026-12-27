@@ -1,3 +1,5 @@
+finding	a	crates/config/src/command/signing/preview.rs	-	#[cfg_attr(not(all(test, debug_assertions)), allow(dead_code))]
+finding	a	crates/config/src/command/signing/preview.rs	-	#[cfg_attr(not(all(test, debug_assertions)), allow(dead_code))]
 finding	b	crates/acme/src/client.rs	-	a field under cfg(test): Fixture
 finding	b	crates/acme/src/client.rs	lookup	a statement under cfg(test): Self::Fixture
 finding	b	crates/acme/src/client.rs	open	a statement under cfg(test): Self::Fixture
@@ -1352,6 +1354,7 @@ call	crates/config/src/command/signing/guard.rs	guard_signing	command::signing::
 call	crates/config/src/command/signing/guard.rs	meta_in	command::signing::guard::hooks::parent_read	not(test)
 call	crates/config/src/command/signing/guard.rs	protected_or_why	command::signing::guard::hooks::witness_looked	not(test)
 call	crates/config/src/command/signing/guard.rs	signing_refusal	command::signing::guard::hooks::passes	not(test)
+call	crates/config/src/command/signing/preview.rs	preview_override	command::signing::preview::hooks::records_read	not(test)
 call	crates/config/src/command/signing/renew.rs	rename_next	command::signing::renew::hooks::before_settle	not(test)
 call	crates/config/src/command/signing/renew.rs	time	command::signing::turn::hooks::run_begins	not(test)
 call	crates/config/src/command/signing/run.rs	file	command::signing::run::hooks::part	not(test)
@@ -1360,6 +1363,7 @@ call	crates/config/src/command/signing/run.rs	full	command::signing::turn::hooks
 call	crates/config/src/command/signing/run.rs	run	command::signing::run::hooks::part	not(test)
 call	crates/config/src/command/signing/run.rs	run	command::signing::run::hooks::part	not(test)
 call	crates/config/src/command/signing/run.rs	with_runs	command::signing::run::hooks::part	not(test)
+call	crates/config/src/command/signing/source_at.rs	proof_of	command::signing::preview::hooks::proof_read	not(test)
 call	crates/config/src/command/signing/start.rs	admit_each	command::signing::start::hooks::read_room	not(test)
 call	crates/config/src/command/signing/start.rs	header_of	command::signing::start::hooks::unread	not(test)
 call	crates/config/src/command/signing/start.rs	signing_start	command::signing::start::hooks::read_room	not(test)
@@ -2107,6 +2111,10 @@ item	crates/config/src/command/prune/hooks.rs	command::prune::hooks::super	use	a
 item	crates/config/src/command/signing/guard.rs	command::signing::guard::hooks::parent_read	fn	not(test)
 item	crates/config/src/command/signing/guard.rs	command::signing::guard::hooks::passes	fn	not(test)
 item	crates/config/src/command/signing/guard.rs	command::signing::guard::hooks::witness_looked	fn	not(test)
+item	crates/config/src/command/signing/preview.rs	command::signing::preview::hooks::proof_read	fn	not(test)
+item	crates/config/src/command/signing/preview.rs	command::signing::preview::hooks::records_read	fn	not(test)
+item	crates/config/src/command/signing/preview.rs	command::signing::preview::hooks::zone	use	not(test)
+item	crates/config/src/command/signing/preview.rs	command::signing::preview::hooks::zone_store	use	not(test)
 item	crates/config/src/command/signing/renew.rs	command::signing::renew::hooks::before_settle	fn	not(test)
 item	crates/config/src/command/signing/run.rs	command::signing::run::hooks::part	fn	not(test)
 item	crates/config/src/command/signing/start.rs	command::signing::start::hooks::read_room	fn	not(test)

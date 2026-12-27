@@ -1,7 +1,9 @@
 //! One signed version of a zone, made in memory. Nothing here writes a file or a row, and nothing
 //! reads the clock: the caller gives the time that the clock of the zones allowed.
 
+use std::path::Path;
 use std::sync::Arc;
+use std::time::SystemTime;
 
 use signer::{KeyFile, KeyMode, SigningAlgorithm};
 use state::{BaseRow, NewRow, SignedServe, WitnessRow};
@@ -9,14 +11,15 @@ use zone::sign::{
     self, Draft, DraftError, Judged, Limit, Reuse, SignatureDays, SignatureTimes, SignedSize,
     SigningRules, Work,
 };
-use zone::signed_file::{self, Change, Header, Policy, SignedFile, VersionId};
+use zone::signed_file::{self, Change, FailureClass, Header, Policy, SignedFile, VersionId};
 use zone::{Compared, ContentDigest, PolicyAlgorithm, SerialScheme, SigningPolicy, Zone};
-use zone_store::signed_zones::Placed;
+use zone_store::signed_zones::{Placed, SignedUnread, Which, read};
 use zone_store::zone_clock::SigningTime;
 
 use super::admission::Room;
 use super::renew::{End, NotRenewed, refused, waits};
 use super::run::{NotRun, Outcome, RunFile};
+use super::start::names;
 use crate::command::witness::{apex_key, witnessed_of};
 
 /// The most records that a new version of one zone serves. A larger one takes more memory and time
@@ -255,12 +258,7 @@ impl Sources<'_> {
     pub(super) fn made(&self, change: Change) -> signed_file::Made {
         signed_file::Made {
             key: *self.keys.identity().octets(),
-            policy: Policy {
-                algorithm: self.keys.algorithm().algorithm(),
-                split_keys: self.keys.mode() == KeyMode::KskZsk,
-                denial: self.policy.denial(),
-                signature_days: self.policy.signature_days(),
-            },
+            policy: made_policy(self.keys, self.policy),
             base: base_of(self.row),
             change,
         }
@@ -346,6 +344,51 @@ pub(super) fn keys_fit(keys: &KeyFile, policy: &SigningPolicy) -> Result<(), Not
     }
 }
 
+/// The settings that a version by `keys` under `policy` names in its file.
+fn made_policy(keys: &KeyFile, policy: &SigningPolicy) -> Policy {
+    Policy {
+        algorithm: keys.algorithm().algorithm(),
+        split_keys: keys.mode() == KeyMode::KskZsk,
+        denial: policy.denial(),
+        signature_days: policy.signature_days(),
+    }
+}
+
+/// The times of the version that `row` names, where one of the two files of the zone holds it, it was
+/// made from the records of `source` by `keys` under `policy`, and each signature is in its time at
+/// `now`. `None` where the zone needs a new version, which takes a running server.
+///
+/// # Errors
+///
+/// A read that failed for a time.
+pub(super) fn reusable(
+    root: &Path,
+    source: &Zone,
+    row: Option<&WitnessRow>,
+    (keys, policy): (&KeyFile, &SigningPolicy),
+    now: SystemTime,
+) -> Result<Option<SignatureTimes>, SignedUnread> {
+    let known = |error: SignedUnread| match error.class() {
+        FailureClass::Temporary => Err(error),
+        FailureClass::Damaged | FailureClass::Foreign => Ok(None),
+    };
+    for which in [Which::Committed, Which::Next] {
+        let file = read(root, source.id(), source.apex(), which).or_else(known)?;
+        let file = file.filter(|file| {
+            let header = file.header();
+            names(row, header)
+                && header.made().key == *keys.identity().octets()
+                && header.made().policy == made_policy(keys, policy)
+        });
+        let zone = file.and_then(|file| file.onto(source.clone()).ok());
+        let times = zone.and_then(|zone| zone.signature_times(now));
+        if let Some(times) = times.filter(|times| times.hold_at(now)) {
+            return Ok(Some(times));
+        }
+    }
+    Ok(None)
+}
+
 fn base_of(row: Option<&WitnessRow>) -> signed_file::Base {
     row.map_or(signed_file::Base::NoRow, |row| signed_file::Base::Row {
         serial: row.serial,
@@ -354,7 +397,7 @@ fn base_of(row: Option<&WitnessRow>) -> signed_file::Base {
     })
 }
 
-fn algorithm_of(policy: PolicyAlgorithm) -> SigningAlgorithm {
+pub(super) fn algorithm_of(policy: PolicyAlgorithm) -> SigningAlgorithm {
     match policy {
         PolicyAlgorithm::EcdsaP256Sha256 => SigningAlgorithm::EcdsaP256Sha256,
         PolicyAlgorithm::Ed25519 => SigningAlgorithm::Ed25519,
