@@ -74,7 +74,11 @@ impl OverrideAction {
             OverrideWay::Serve => Some(Self::Serve),
             OverrideWay::Leave => Some(Self::Leave),
             OverrideWay::Delete => Some(Self::Delete),
-            OverrideWay::Resume => None,
+            OverrideWay::Resume
+            | OverrideWay::Finish
+            | OverrideWay::CancelRollover
+            | OverrideWay::StateServer
+            | OverrideWay::StateParent => None,
         }
     }
 

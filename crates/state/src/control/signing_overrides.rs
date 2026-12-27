@@ -1,6 +1,7 @@
 //! The audit rows of the overrides of the signing, in the ledger: a person ends the hold of a zone,
 //! or ends its signing, with no proof of the parent. A person can also state that the DS records of
-//! an ended signing are gone, before the zone is signed again.
+//! an ended signing are gone, before the zone is signed again, choose where a rollover of a key
+//! goes, or state what a step of it cannot see.
 //!
 //! The row goes in at `received` before any other write of the override, and it gets its end after
 //! them, by the receipt that the part `serials` holds. It is no row of `commands`: a start fails
@@ -109,6 +110,59 @@ pub(super) const MIGRATION_31: &str = "
     ALTER TABLE signing_overrides ADD COLUMN actor_name TEXT;
 ";
 
+/// Migration 33 of the ledger. SQLite changes no `CHECK` in place, so the table of the overrides is
+/// built again, with the words of a rollover of a key. Each row keeps its `rowid`, because the pages
+/// of the audit go by it. `signing_cleared` names this table by its name, so it stays as it is.
+/// No build writes `state-list` yet. The part that first writes it adds a step with no change of a
+/// table, so that a build which does not read the word refuses the ledger.
+///
+/// The copy runs with `ignore_check_constraints` on. A row that damage or a hand edit made against a
+/// `CHECK` then comes across as it is, and it does not stop the start of a server that ran with it.
+/// The pragma goes off at once. A failure between the two ends the open.
+pub(super) const MIGRATION_33: &str = "
+    CREATE TABLE signing_overrides_new (
+        audit       BLOB    PRIMARY KEY CHECK (length(audit) = 16),
+        command     TEXT    NOT NULL UNIQUE CHECK (length(command) BETWEEN 1 AND 128),
+        -- The apex in lowercased wire form.
+        apex        BLOB    NOT NULL CHECK (length(apex) BETWEEN 1 AND 255),
+        asked       TEXT    NOT NULL
+            CHECK (asked IN ('serve', 'leave', 'delete', 'resume', 'finish', 'cancel-rollover',
+                             'state-server', 'state-parent', 'state-list')),
+        actor       TEXT    NOT NULL CHECK (length(CAST(actor AS BLOB)) BETWEEN 1 AND 4096),
+        shown       TEXT    NOT NULL CHECK (length(CAST(shown AS BLOB)) <= 4096),
+        said        TEXT    NOT NULL CHECK (length(CAST(said AS BLOB)) <= 4096),
+        state       TEXT    NOT NULL
+            CHECK (state IN ('received', 'applied', 'failed', 'unknown')),
+        result      TEXT    CHECK (result IS NULL OR length(CAST(result AS BLOB)) <= 4096),
+        received_at INTEGER NOT NULL,
+        settled_at  INTEGER,
+        proofs      INTEGER NOT NULL DEFAULT 0 CHECK (proofs >= 0),
+        -- Who asked. A row from before these columns has none of them.
+        actor_id    TEXT,
+        how         TEXT,
+        credential  TEXT,
+        client      TEXT,
+        actor_name  TEXT,
+        CHECK ((state = 'received') = (settled_at IS NULL)),
+        CHECK ((state IN ('applied', 'failed')) = (result IS NOT NULL))
+    ) STRICT;
+    PRAGMA ignore_check_constraints = ON;
+    INSERT INTO signing_overrides_new
+        (rowid, audit, command, apex, asked, actor, shown, said, state, result, received_at,
+         settled_at, proofs, actor_id, how, credential, client, actor_name)
+      SELECT rowid, audit, command, apex, asked, actor, shown, said, state, result, received_at,
+             settled_at, proofs, actor_id, how, credential, client, actor_name
+      FROM signing_overrides;
+    PRAGMA ignore_check_constraints = OFF;
+    DROP TABLE signing_overrides;
+    ALTER TABLE signing_overrides_new RENAME TO signing_overrides;
+    -- One override at a time for each apex, and the rows that a start settles.
+    CREATE UNIQUE INDEX signing_overrides_received ON signing_overrides (apex)
+        WHERE state = 'received';
+    CREATE INDEX signing_overrides_by_time ON signing_overrides (received_at, audit);
+    CREATE INDEX signing_overrides_by_apex ON signing_overrides (apex, received_at, audit);
+";
+
 /// The ends of the signing of the apex `?1` that no applied `resume` of it clears, in the order of
 /// their ids. An end at `unknown` counts, because nothing proves that the DS record of the parent is
 /// gone. A name that a damaged ledger gives to another row clears nothing.
@@ -137,6 +191,14 @@ pub enum OverrideWay {
     Delete,
     /// Sign the zone again, because the DS records of its ended signing are gone.
     Resume,
+    /// Bring a rollover to its end with the new key.
+    Finish,
+    /// Take the new key of a rollover away again, and keep the old one.
+    CancelRollover,
+    /// State that a server which gives no proof has the version that a step waits for.
+    StateServer,
+    /// State that the parent names the staying key alone, where nothing proves it.
+    StateParent,
 }
 
 impl OverrideWay {
@@ -147,6 +209,10 @@ impl OverrideWay {
             Self::Leave => "leave",
             Self::Delete => "delete",
             Self::Resume => "resume",
+            Self::Finish => "finish",
+            Self::CancelRollover => "cancel-rollover",
+            Self::StateServer => "state-server",
+            Self::StateParent => "state-parent",
         }
     }
 
@@ -156,6 +222,10 @@ impl OverrideWay {
             "leave" => Some(Self::Leave),
             "delete" => Some(Self::Delete),
             "resume" => Some(Self::Resume),
+            "finish" => Some(Self::Finish),
+            "cancel-rollover" => Some(Self::CancelRollover),
+            "state-server" => Some(Self::StateServer),
+            "state-parent" => Some(Self::StateParent),
             _ => None,
         }
     }
@@ -721,4 +791,4 @@ fn read(row: &Row<'_>) -> Result<OverrideRow, StoreError> {
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
-mod tests;
+pub(super) mod tests;

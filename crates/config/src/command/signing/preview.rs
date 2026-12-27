@@ -536,6 +536,10 @@ impl Stands {
             OverrideWay::Leave => self.leave(),
             OverrideWay::Delete => self.delete(),
             OverrideWay::Resume => Err(String::from("a resume ends nothing")),
+            OverrideWay::Finish
+            | OverrideWay::CancelRollover
+            | OverrideWay::StateServer
+            | OverrideWay::StateParent => Err(String::from("a word on a rollover ends nothing")),
         }
     }
 

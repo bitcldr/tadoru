@@ -546,6 +546,12 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         version: 32,
         statements: keys_row::MIGRATION_32,
     },
+    // What a person says of a rollover of a key, as rows of the overrides, and one kind more for a row
+    // of a change of the keys.
+    Migration {
+        version: 33,
+        statements: signing_overrides::MIGRATION_33,
+    },
 ];
 
 /// The query of [`ControlStore::last_failure`]. It names the condition of the index

@@ -56,7 +56,12 @@ const fn names(way: OverrideWay) -> (&'static str, &'static str) {
     match way {
         OverrideWay::Leave => ("leave", "--leave"),
         OverrideWay::Delete => ("delete", "--delete-zone"),
-        OverrideWay::Serve | OverrideWay::Resume => ("serve", "--serve"),
+        OverrideWay::Serve
+        | OverrideWay::Resume
+        | OverrideWay::Finish
+        | OverrideWay::CancelRollover
+        | OverrideWay::StateServer
+        | OverrideWay::StateParent => ("serve", "--serve"),
     }
 }
 

@@ -214,11 +214,11 @@ fn archives_before_15_come_in_as_they_were() {
                 .contains("the test stops the publication here")
         );
         let installed = state::ControlStore::open_read_only(root)
-            .unwrap_or_else(|error| panic!("the ledger in place is at 32 ({version}): {error}"));
+            .unwrap_or_else(|error| panic!("the ledger in place is at 33 ({version}): {error}"));
         assert_eq!(stamps_in(&installed, "old"), [Some(stamp); 3], "{version}");
         drop(installed);
         restore(&roots, &archive, None, true, "0.1.0").unwrap();
-        assert_eq!(version_of(root), 32, "{version}");
+        assert_eq!(version_of(root), 33, "{version}");
         assert_eq!(stamps(root, "old"), [Some(stamp); 3], "{version}");
         let first = first_process(root, &["old"]);
         let expected = if stamp.is_some() { (0, 3) } else { (3, 0) };
@@ -380,7 +380,7 @@ fn an_archive_at_12_comes_in_and_the_ticks_take_its_old_rows_after_the_hold() {
     let root = &roots.state.path;
     let archive = archive_at(dir.path(), &roots, 12, None, AT_12);
     restore(&roots, &archive, None, true, "0.1.0").unwrap();
-    assert_eq!(version_of(root), 32);
+    assert_eq!(version_of(root), 33);
     let revisions = count(root, "revision IS NOT NULL");
     assert!(revisions > 1, "the adoption and the sweep with a revision");
     let prune = "revision IS NULL AND origin IN ('dynamic-update', 'acme', 'aging')";
@@ -555,7 +555,7 @@ fn an_archive_of_a_ledger_with_no_facts_restores() {
     assert!(before.how.is_some(), "the control: {before:?}");
     let archive = archive_at(dir.path(), &roots, 26, None, "");
     restore(&roots, &archive, None, true, "0.1.0").unwrap();
-    assert_eq!(version_of(root), 32);
+    assert_eq!(version_of(root), 33);
     let control = state::ControlStore::open(root).unwrap();
     // By its id, because the list of the audit does not read the short rows that the archive holds.
     let kept = control
@@ -568,6 +568,49 @@ fn an_archive_of_a_ledger_with_no_facts_restores() {
     );
     assert_eq!((kept.id, kept.origin), (row.id, row.origin));
     assert_eq!(control.given(&id).unwrap(), Some(state::Given::default()));
+}
+
+/// An archive whose ledger is of the version before the words of a rollover: the restore builds the table
+/// of the overrides again. Each row keeps its values and its place, and a `resume` still clears its end.
+/// Breaks: the rows get new places. The restore refuses such an archive.
+#[cfg(debug_assertions)]
+#[test]
+fn an_archive_with_overrides_of_version_32_restores() {
+    let (dir, roots) = adopted();
+    let root = &roots.state.path;
+    let rows = "
+        INSERT INTO signing_overrides
+            (rowid, audit, command, apex, asked, actor, shown, said, state, result, received_at,
+             settled_at, proofs, actor_id, how, credential, client, actor_name)
+        VALUES
+            (5, zeroblob(16), 'left', x'04686f6d65046172706100', 'leave', 'a-1', 's1', 'w1',
+             'applied', 'r1', 90, 91, 3, 'i1', 'session', 'c1', '2001:db8::1', 'n1'),
+            (9, x'07070707070707070707070707070707', 'again', x'04686f6d65046172706100', 'resume',
+             'a-2', 's2', 'w2', 'applied', 'r2', 80, 81, 4, 'i2', 'token', 'c2', '192.0.2.2', 'n2');
+        INSERT INTO signing_cleared (resume, cleared)
+            VALUES (x'07070707070707070707070707070707', zeroblob(16));";
+    let archive = archive_at(dir.path(), &roots, 32, None, rows);
+    restore(&roots, &archive, None, true, "0.1.0").unwrap();
+    assert_eq!(version_of(root), 33);
+    let control = state::ControlStore::open(root).unwrap();
+    let page = control.overrides_page(i64::MAX, 10).unwrap();
+    let found = page.iter().map(|row| {
+        let by = [&row.given.id, &row.given.name, &row.given.credential];
+        let by = by.map(|one| one.as_deref().unwrap());
+        (row.place, &*row.command, &*row.asked, row.at.value(), by)
+    });
+    assert_eq!(
+        found.collect::<Vec<_>>(),
+        [
+            (9, "again", "resume", 80, ["i2", "n2", "c2"]),
+            (5, "left", "leave", 90, ["i1", "n1", "c1"]),
+        ]
+    );
+    let left = config::CommandId::new("left").unwrap();
+    let left = control.signing_override(&left).unwrap().unwrap();
+    assert_eq!((&*left.shown, &*left.said), ("s1", "w1"));
+    assert_eq!(left.result.as_deref(), Some("r1"));
+    assert_eq!(control.open_ends(&left.apex).unwrap(), None);
 }
 
 /// Write an act that began, and a login of `account` as the session `session`.

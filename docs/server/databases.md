@@ -256,8 +256,9 @@ and each start logs a warning while it stands. A start over a `state.sqlite` of 
 restores none of it.
 
 A change of the signing keys of a zone that the server makes for itself has the origin `signing`, with the id of the
-zone. No request can set that origin, and the row stays. Version 31 of the part brings it. A build that knows only an
-older version refuses the state file, so no older build reads such a row.
+zone. No request can set that origin, and the row stays. Version 32 of the part brings it. A build that knows only an
+older version refuses the state file, so no older build reads such a row. Version 33 makes room for what a person
+says of a rollover of a key that the parent zone names. This build writes no such row yet.
 
 | Table                    | What one row stores                                                                                   | Why it exists                                                                                       | How long a row stays                                                                              |
 | ------------------------ | ----------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |

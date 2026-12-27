@@ -6,6 +6,7 @@ use super::*;
 use crate::state_file::STATE_FILE as FILE;
 
 mod resume;
+mod words;
 
 const AT: UnixSeconds = UnixSeconds::new(1_800_000_000);
 const LATER: UnixSeconds = UnixSeconds::new(1_800_000_100);
@@ -348,7 +349,7 @@ fn a_ledger_of_version_24_gets_the_table() {
             refused,
             StoreError::PartFromTheFuture {
                 part: "control",
-                found: 32,
+                found: 33,
                 known: 24,
                 ..
             }
@@ -431,6 +432,15 @@ fn no_fact_of_who_asked_stops_a_row() {
     assert_eq!(given.id.as_deref(), Some("uid:0"));
 }
 
+/// The statements that give the table of the overrides the form of the versions 26 to 30, with its rows. A
+/// start compares the text of each table with its version before it does a step.
+pub(in crate::control) fn table_of_30() -> &'static str {
+    let end = MIGRATION_26
+        .find("    -- Which ends of the signing")
+        .unwrap();
+    &MIGRATION_26[..end]
+}
+
 /// A row from before the columns of who asked reads with none of the facts, and it gets its end. The
 /// end of a row that the ledger gave makes no row.
 /// Breaks: a column has a default. The end of a lost row makes one.
@@ -440,12 +450,10 @@ fn an_older_row_has_no_facts() {
     let name = command("c");
     ledger.record_override(&new(&name, 1, APEX), AT).unwrap();
     ledger.close().unwrap();
-    let drops = ["actor_id", "how", "credential", "client", "actor_name"]
-        .map(|name| format!("ALTER TABLE signing_overrides DROP COLUMN {name}; "))
-        .concat();
     let file = Connection::open(dir.path().join(FILE)).unwrap();
     file.execute_batch(&format!(
-        "{drops} UPDATE schema_parts SET version = 30 WHERE part = 'control';"
+        "{} UPDATE schema_parts SET version = 30 WHERE part = 'control';",
+        table_of_30()
     ))
     .unwrap();
     drop(file);

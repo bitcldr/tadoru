@@ -159,12 +159,9 @@ fn a_row_of_the_version_before_has_no_facts() {
         .unwrap();
     store.close().unwrap();
     let drops = ["actor_id", "how", "credential", "client", "actor_name"]
-        .map(|name| {
-            ["commands", "signing_overrides"]
-                .map(|table| format!("ALTER TABLE {table} DROP COLUMN {name}; "))
-                .concat()
-        })
+        .map(|name| format!("ALTER TABLE commands DROP COLUMN {name}; "))
         .concat()
+        + super::signing_overrides::tests::table_of_30()
         + "ALTER TABLE commands DROP COLUMN cleared_at; ";
     run(
         dir.path(),

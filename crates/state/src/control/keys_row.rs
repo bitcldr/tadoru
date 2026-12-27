@@ -29,16 +29,19 @@ pub enum KeysKind {
     NewKey,
     /// One step of a rollover of the zone signing key, which the server takes on its own.
     ZskRollover,
+    /// The start or the last step of a rollover of a key that the parent names. A person asks for the
+    /// start, and the server takes the last step on its own. Its first ledger is the one of version 33.
+    KeyRollover,
 }
 
 impl KeysKind {
     /// The word of the column `signing_act`, which is also the one of the text. `None` for a step of
-    /// the server: that column finds what a person did.
+    /// a rollover: that column finds the keys that a person brought.
     pub(super) const fn act(self) -> Option<&'static str> {
         match self {
             Self::Import => Some("import"),
             Self::NewKey => Some("new-key"),
-            Self::ZskRollover => None,
+            Self::ZskRollover | Self::KeyRollover => None,
         }
     }
 }
@@ -328,9 +331,9 @@ mod tests {
     /// id gives that row and writes nothing, and nothing is written later. A text over the limit and
     /// a change with no zone write no row.
     /// The act of a person and its apex have columns of their own, by which a list finds it. A step
-    /// that the server takes has none, so that list does not show it.
+    /// of a rollover has none, so that list does not show it.
     /// Breaks: the text comes in a second write; the repeat takes the new text; a fact is left out;
-    /// a column has no value; a step of the server has an act.
+    /// a column has no value; a step of a rollover has an act.
     #[test]
     fn a_change_of_keys_lands_with_what_it_changes() {
         let dir = tempfile::tempdir().unwrap();
@@ -379,11 +382,17 @@ mod tests {
             what: String::from("step 2"),
             ..row()
         };
-        let (a_person, the_server) = (Some("a.test."), None);
+        let parent = KeysRow {
+            kind: KeysKind::KeyRollover,
+            what: String::from("start ksk"),
+            ..row()
+        };
+        let (a_person, a_step) = (Some("a.test."), None);
         for (name, first, apex) in [
             ("import", row(), a_person),
             ("new-key", made, a_person),
-            ("zsk-rollover", rolled, the_server),
+            ("zsk-rollover", rolled, a_step),
+            ("key-rollover", parent, a_step),
         ] {
             let recorded = record(name, &first).unwrap();
             assert!(matches!(recorded, Outcome::Recorded(())), "{name}");
