@@ -114,8 +114,14 @@ fn agreed(
         Ok((ask, words)) => (format!("\n{option}: {words}"), Ok(ask)),
         Err(reason) => (String::new(), Err(reason)),
     };
-    // A reader that went away changes nothing: the name still has to come.
-    let _ = writeln!(input.plan, "{}{words}", lines.join("\n")).and_then(|()| input.plan.flush());
+    // Nobody takes a way whose risk did not come out.
+    writeln!(input.plan, "{}{words}", lines.join("\n"))
+        .and_then(|()| input.plan.flush())
+        .map_err(|error| {
+            format!(
+                "nothing was changed, because the lines did not print: standard output: {error}"
+            )
+        })?;
     let ask = offered
         .map_err(|reason| format!("nothing was changed, because {option} is closed: {reason}"))?;
     let typed = match typed {
@@ -183,7 +189,8 @@ fn read(body: &str, way: OverrideWay) -> Option<Shown> {
 }
 
 /// Take the way. Where the answer is lost, or the server is still at it, the same request goes again and
-/// gets the answer of the first one.
+/// gets the answer of the first one. A server that has no room or no time for the later request says
+/// nothing of the first one, so that answer is no end either.
 fn sent(
     server: &Running,
     apex: &Name<'_>,
@@ -224,8 +231,9 @@ fn sent(
             .get("type")
             .and_then(Value::as_str)
             .unwrap_or_default();
-        let is_open =
-            kind.ends_with("/still-writing") || (sends > 0 && kind.ends_with("/not-settled"));
+        let says_nothing = answer.status >= 500 || answer.status == 429;
+        let is_open = kind.ends_with("/still-writing")
+            || (sends > 0 && (says_nothing || kind.ends_with("/not-settled")));
         if !is_open {
             return Err(problem);
         }

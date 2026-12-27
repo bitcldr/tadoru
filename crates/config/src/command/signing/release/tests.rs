@@ -238,9 +238,10 @@ fn a_hold_does_not_end_on_a_pointer_that_can_go_back() {
 }
 
 /// With the server stopped, the version of the row ends the hold with no signature, and the next start
-/// serves it. A clock in doubt, a pointer that can go back and a version that ended each refuse.
+/// serves it. A clock in doubt, one that steps while the audit row is written, a pointer that can go
+/// back and a version that ended each refuse.
 /// Breaks: the clock is not asked. The pointer is not synced. The next start makes another version. The
-/// time of the version is not asked at the act.
+/// time of the version is not asked at the act. The last look at the clock gets no first reading.
 #[test]
 fn a_stopped_server_ends_a_hold_with_the_version_of_the_row() {
     let (fixture, files) = held();
@@ -276,14 +277,22 @@ fn a_stopped_server_ends_a_hold_with_the_version_of_the_row() {
             &clock,
         )
     };
-    for (wall, gate) in [
-        (NOW - 3_600, Clock::Synchronized),
-        (NOW + 120, Clock::Wrong),
+    for (wall, gate, says) in [
+        (
+            NOW - 3_600,
+            Clock::Synchronized,
+            "the zone clock is in doubt: the wall clock went back. Look at the clock of the host, then \
+             run `tadoru zone clock resume`, and ask again",
+        ),
+        (
+            NOW + 120,
+            Clock::Wrong,
+            "the wall clock reads earlier than this build. Set the clock of the host, then run `tadoru \
+             zone clock resume`, and ask again",
+        ),
     ] {
-        let refused = act("r2", &server.ask(), wall, gate)
-            .unwrap_err()
-            .to_string();
-        assert!(refused.contains("`tadoru zone clock resume`"), "{refused}");
+        let refused = act("r2", &server.ask(), wall, gate);
+        assert_eq!(refused, Err(OverrideError::Refused(says.to_owned())));
     }
     let ask = server.ask();
     server.manager.set_wall_clock_for_tests(|| NOW + 100 * DAY);
@@ -302,6 +311,27 @@ fn a_stopped_server_ends_a_hold_with_the_version_of_the_row() {
         "{failed:?}"
     );
     assert_eq!(server.facts("r2"), (true, false));
+
+    let ask = server.ask();
+    let steps_back = || {
+        let is_written = server.state("r4").is_some();
+        let wall = NOW + if is_written { 120 } else { 720 };
+        (Sample::Coherent(of(wall)), Clock::Assumed)
+    };
+    let stepped = server.manager.stopped().release_hold(
+        &command("r4"),
+        ("a", &Acting::socket("a")),
+        &name(APEX),
+        &ask,
+        &steps_back,
+    );
+    assert!(
+        matches!(&stepped, Err(OverrideError::Failed { problem, .. })
+            if problem.starts_with("the wall clock stepped while the command ran")),
+        "{stepped:?}"
+    );
+    assert_eq!(server.state("r4"), Some(AuditState::Failed));
+    assert_eq!(server.facts("r4"), (true, false));
 
     let ask = server.ask();
     let answer = act("r3", &ask, NOW + 120, Clock::Assumed).unwrap();

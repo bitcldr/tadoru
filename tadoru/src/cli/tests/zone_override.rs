@@ -114,16 +114,43 @@ type Said = (Result<String, String>, String, String, Vec<Value>);
 
 /// Run the command against a server that gives `answers` to the requests that take a way.
 fn against(answers: &[String], way: Way, typed: Option<&str>, line: Option<&'static str>) -> Said {
-    #[derive(Clone, Default)]
-    struct Written(Arc<Mutex<Vec<u8>>>);
-    impl std::io::Write for Written {
-        fn write(&mut self, octets: &[u8]) -> std::io::Result<usize> {
-            self.0.lock().unwrap().write(octets)
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
+    printing(Written::default(), answers, way, typed, line)
+}
+
+/// What the command wrote, and the step of a write that fails.
+#[derive(Clone, Default)]
+struct Written {
+    octets: Arc<Mutex<Vec<u8>>>,
+    fails_at: Option<&'static str>,
+}
+
+impl Written {
+    fn step(&self, name: &str) -> std::io::Result<()> {
+        match self.fails_at == Some(name) {
+            true => Err(std::io::ErrorKind::BrokenPipe.into()),
+            false => Ok(()),
         }
     }
+}
+
+impl std::io::Write for Written {
+    fn write(&mut self, octets: &[u8]) -> std::io::Result<usize> {
+        self.step("write")?;
+        self.octets.lock().unwrap().write(octets)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.step("flush")
+    }
+}
+
+/// [`against`], where the preview goes to `plan`.
+fn printing(
+    plan: Written,
+    answers: &[String],
+    way: Way,
+    typed: Option<&str>,
+    line: Option<&'static str>,
+) -> Said {
     let dir = tempfile::tempdir().unwrap();
     let answers = Vec::from(answers);
     let answers = Mutex::new(answers.into_iter());
@@ -133,7 +160,7 @@ fn against(answers: &[String], way: Way, typed: Option<&str>, line: Option<&'sta
             false => preview(),
         }
     });
-    let (plan, question) = (Written::default(), Written::default());
+    let question = Written::default();
     let input = Input {
         terminal: line.is_some(),
         lines: Box::new(std::io::Cursor::new(line.unwrap_or_default())),
@@ -146,7 +173,7 @@ fn against(answers: &[String], way: Way, typed: Option<&str>, line: Option<&'sta
         let (head, body) = request.split_once("\r\n\r\n")?;
         (!head.contains("/check ")).then(|| serde_json::from_str(body).unwrap())
     });
-    let text = |of: Written| String::from_utf8(of.0.lock().unwrap().clone()).unwrap();
+    let text = |of: Written| String::from_utf8(of.octets.lock().unwrap().clone()).unwrap();
     (said, text(plan), text(question), taken.collect())
 }
 
@@ -191,25 +218,60 @@ fn the_name_comes_before_the_act() {
     }
 }
 
+/// A preview that did not come out ends the command: it asks nothing and sends nothing, also with the
+/// name in `--confirm`. Break: the error of the write or of the flush is dropped.
+#[test]
+fn a_preview_that_does_not_print_ends_the_command() {
+    for step in ["write", "flush"] {
+        for (typed, line) in [(Some("a.test"), None), (None, Some("a.test\n"))] {
+            let plan = Written {
+                fails_at: Some(step),
+                ..Written::default()
+            };
+            let (said, _, question, sent) = printing(plan, &[done()], SERVE, typed, line);
+            let said = said.unwrap_err();
+            assert!(said.contains("the lines did not print"), "{step}: {said}");
+            assert_eq!((&*question, sent.len()), ("", 0), "{step}");
+        }
+    }
+}
+
 /// A request whose answer is lost goes again with the same `ask`, until the server says how it ended. A
-/// refusal ends the command at once.
-/// Breaks: a refusal is sent again. A lost answer is a failure with no second look.
+/// refusal ends the command at once. A later answer that says nothing of the first request is no end.
+/// Breaks: a refusal is sent again. A lost answer is a failure with no second look. A full server ends a
+/// request that can still run.
 #[test]
 fn a_lost_answer_is_asked_for_again() {
     let writes = || problem("503 Service Unavailable", "still-writing", "it goes on");
     let open = || problem("409 Conflict", "not-settled", "it runs");
     let changed = || problem("409 Conflict", "signing-changed", "it moved");
+    let full = || problem("503 Service Unavailable", "too-many-changes", "it is full");
+    let limited = || problem("429 Too Many Requests", "too-many-requests", "it is fast");
+    let not_known = Err("it is not known if this was done");
     for (answers, sends, says) in [
         (vec![String::new(), open(), done()], 3, Ok("the hold ended")),
         (vec![writes(), done()], 2, Ok("the hold ended")),
         (vec![open(), done()], 1, Err("it runs")),
         (vec![changed(), done()], 1, Err("it moved")),
         (vec![writes(), changed(), done()], 2, Err("it moved")),
+        (vec![writes(), full(), done()], 3, Ok("the hold ended")),
         (
-            vec![writes(); SENDS + 1],
-            SENDS,
-            Err("it is not known if this was done"),
+            vec![String::new(), limited(), done()],
+            3,
+            Ok("the hold ended"),
         ),
+        (
+            vec![writes(), full(), changed(), done()],
+            3,
+            Err("it moved"),
+        ),
+        (vec![full(), done()], 1, Err("it is full")),
+        (
+            [vec![writes()], vec![full(); SENDS]].concat(),
+            SENDS,
+            not_known,
+        ),
+        (vec![writes(); SENDS + 1], SENDS, not_known),
     ] {
         let (said, _, _, sent) = against(&answers, SERVE, Some("a.test"), None);
         assert_eq!(sent.len(), sends, "{answers:?}");

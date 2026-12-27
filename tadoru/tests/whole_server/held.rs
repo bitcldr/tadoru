@@ -25,6 +25,11 @@ fn hold(root: &Root) {
 
 /// What `tadoru zone signing override example.test` with `options` says, or its problem.
 fn command(root: &Root, options: &[&str]) -> Result<String, String> {
+    command_to(root, options, Stdio::piped())
+}
+
+/// [`command`], whose standard output is `out`.
+fn command_to(root: &Root, options: &[&str], out: Stdio) -> Result<String, String> {
     let output = Command::new(NEW)
         .args(["zone", "signing", "override", APEX])
         .args(options)
@@ -34,6 +39,7 @@ fn command(root: &Root, options: &[&str]) -> Result<String, String> {
         .arg(root.node.dir.join("run"))
         .env("TADORU_TEST_SIGNING", "1")
         .stdin(Stdio::null())
+        .stdout(out)
         .output()
         .expect("the command runs");
     let said = String::from_utf8_lossy(&output.stdout).into_owned();
@@ -69,7 +75,8 @@ fn refuses(server: &Whole<'_>) -> bool {
 /// version of its row, or a new one where another key file stands. With the server stopped, the command
 /// serves the version of the row alone, at the next start.
 /// Breaks: the command asks another route, or without the `ask`. The word of the kernel does not count
-/// there. The row of an act does not name the user. The stopped command makes no act, or its version does not serve at the start.
+/// there. The row of an act does not name the user. The stopped command makes no act, or acts where its preview did
+/// not print, or its version does not serve at the start.
 #[test]
 fn a_person_ends_the_hold_of_a_zone() {
     let witness = tempfile::NamedTempFile::new().expect("a file");
@@ -109,6 +116,12 @@ fn a_person_ends_the_hold_of_a_zone() {
     assert_eq!(own_acts(&root), ["applied socket"]);
 
     hold(&root);
+    let (reader, writer) = std::io::pipe().expect("a pipe");
+    drop(reader);
+    let said = command_to(&root, &["--serve", "--confirm", APEX], writer.into());
+    let said = said.expect_err("a preview that nobody reads");
+    assert!(said.contains("did not print"), "{said}");
+    assert_eq!(own_acts(&root), ["applied socket"]);
     let said = command(&root, &["--serve", "--confirm", APEX]).expect("the stopped act");
     assert!(said.contains("Start the server"), "{said}");
     assert_eq!(own_acts(&root), ["applied socket", "applied cli"]);

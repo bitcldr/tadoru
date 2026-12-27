@@ -146,31 +146,32 @@ struct Fresh {
 
 /// The version that the zone serves after its hold.
 enum Version {
-    /// The one that the row names.
-    Row(Box<Reusable>),
+    /// The one that the row names, with the time at which it was judged.
+    Row(Box<Reusable>, SigningTime),
     New(Box<NewVersion>),
 }
 
 impl Version {
     fn zone(&self) -> &Arc<Zone> {
         match self {
-            Self::Row(row) => &row.zone,
+            Self::Row(row, _) => &row.zone,
             Self::New(new) => &new.zone,
         }
     }
 
     fn times(&self) -> &SignatureTimes {
         match self {
-            Self::Row(row) => &row.times,
+            Self::Row(row, _) => &row.times,
             Self::New(new) => &new.times,
         }
     }
 
-    /// The times of the clock that the version was made after.
-    fn since(&self) -> Vec<SigningTime> {
+    /// The time at which the version was judged or made. A step of the wall clock after it refuses the
+    /// end of the hold.
+    fn since(&self) -> SigningTime {
         match self {
-            Self::Row(..) => Vec::new(),
-            Self::New(new) => vec![new.at],
+            Self::Row(_, at) => *at,
+            Self::New(new) => new.at,
         }
     }
 }
@@ -186,8 +187,7 @@ fn bounded(text: &str) -> String {
 }
 
 /// What a person does about a clock in doubt with the server stopped.
-const RESUME: &str =
-    "Set the clock of the host, then run `tadoru zone clock resume`, and ask again";
+const RESUME: &str = "then run `tadoru zone clock resume`, and ask again";
 
 fn not_done(end: End) -> OverrideError {
     OverrideError::Refused(words(end))
@@ -473,7 +473,7 @@ impl Locked<'_> {
             // keys and the policy name gets one, and only in one turn.
             let found = reusable(root, source, row, (keys, policy), at.wall());
             match found.map_err(|error| OverrideError::Unknown(error.to_string()))? {
-                Some(found) => return Ok(Some(Version::Row(Box::new(found)))),
+                Some(found) => return Ok(Some(Version::Row(Box::new(found), at))),
                 None => kept.needs_new = true,
             }
         }
@@ -601,7 +601,7 @@ impl Locked<'_> {
 
         let active = noted.revision;
         let (file, serve) = match &mut version {
-            Version::Row(own) => {
+            Version::Row(own, _) => {
                 // The row stands beside the pointer, so a power cut must not take the pointer back.
                 if let Err(error) = self.generations.sync_pointer() {
                     return Err(self.fails(&row, words(error.into()), now));
@@ -748,10 +748,14 @@ impl Locked<'_> {
         match stopped_moment(&self.roots.state.path, sample, gate, ask).signing {
             Ok(at) => f(at),
             Err(why @ NoSigning::Gate(Clock::Wrong)) => {
-                refused(NotRenewed::NoTime(format!("{why}, then run {RESUME}")))
+                refused(NotRenewed::NoTime(format!("{why}, {RESUME}")))
             }
             Err(why @ NoSigning::Held(_)) => refused(NotRenewed::NoTime(format!(
-                "{why}. Look at the clock of the host, then run {RESUME}"
+                "{why}. Look at the clock of the host, {RESUME}"
+            ))),
+            Err(NoSigning::Moved(_)) => refused(NotRenewed::NoTime(String::from(
+                "the wall clock stepped while the command ran. Look at the clock of the host, and ask \
+                 again",
             ))),
             Err(why) => refused(NotRenewed::Clock(why)),
         }
@@ -767,7 +771,7 @@ impl Locked<'_> {
         now: UnixSeconds,
     ) -> Result<Result<(), StoreError>, End> {
         let active = release.serve.judged_in.map(Revision::new);
-        self.told(clock, &version.since(), |last| {
+        self.told(clock, &[version.since()], |last| {
             if !version.times().hold_at(last.wall()) {
                 return refused(NotRenewed::NotMade(NotMade::Times));
             }

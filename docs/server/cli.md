@@ -1329,7 +1329,8 @@ the key file. Then it prints the risk of the way. Compare the DS records with th
 zone first. If none of them fits, resolvers that check signatures refuse the zone.
 
 To go on, type the name. Any other text changes nothing. Without a terminal, for example in a script,
-the command needs the name in `--confirm`. The audit keeps what you saw.
+the command needs the name in `--confirm`. If the lines do not print, for example because the program
+that reads them ended, the command stops and changes nothing. The audit keeps what you saw.
 
 | Option          | What it does |
 | --------------- | ------------ |
@@ -1341,12 +1342,14 @@ While the server runs, the command asks it over the socket, so run it as the use
 root. If something moved between the preview and the answer, nothing changes, and you run the command
 again. If the answer of the server is lost, the command asks for it again and does not act twice.
 
-With the server stopped, the command takes the lock of the state root until it ends. A server that you
-start in that time does not start. The command makes no signature then, so it can only serve the last
-signed version. If the zone needs a new one, start the server and run the command there. The command
-also reads the [zone clock](glossary.md#zone-clock). If that clock is in doubt, the command refuses.
-Look at the clock of the host, then run `tadoru zone clock resume`. The zone answers from the next
-start of the server.
+With the server stopped, the command takes the lock of the state root until it ends. A server that
+you start in that time does not start. As each command that opens the state does, it brings the
+state up to the version of its build, also where you then type no name. The command makes no
+signature then, so it can only serve the last signed version. If the zone needs a new one, start the
+server and run the command there. The command also reads the [zone clock](glossary.md#zone-clock).
+If that clock is in doubt, or steps while the command runs, the command refuses. Look at the clock
+of the host, then run `tadoru zone clock resume`. The zone answers from the next start of the
+server.
 
 `zone checkpoint` writes the updates of the journal of a zone into its `records.zone`, as a new
 revision. The server makes such a checkpoint on its own once the journal of a zone passes its
