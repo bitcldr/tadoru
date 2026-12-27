@@ -244,7 +244,8 @@ fn wait_words(wait: &Value) -> Option<String> {
 fn look_lines(look: &Value) -> Option<Vec<String>> {
     let at = super::when(look.get("at")?.as_i64()?);
     let mut lines = vec![format!("  last look at {at}:")];
-    for one in look.get("unconfirmed")?.as_array()? {
+    let unconfirmed = look.get("unconfirmed")?.as_array()?;
+    for one in unconfirmed {
         let text = |key: &str| one.get(key)?.as_str();
         lines.push(format!(
             "    {}, {}: {}",
@@ -259,14 +260,21 @@ fn look_lines(look: &Value) -> Option<Vec<String>> {
              cannot view the setting that names them, or because no setting names them now"
         ));
     }
-    if look.get("more")?.as_bool()? {
+    let (more, whole) = (look.get("more")?.as_bool()?, look.get("whole")?.as_bool()?);
+    if more {
         lines.push(String::from(
             "    more servers did not confirm than this list can hold",
         ));
     }
-    if !look.get("whole")?.as_bool()? {
+    if !whole {
         lines.push(String::from(
-            "    the server does not know each server of the zone, or it did not ask each one",
+            "    the look could not know, ask or judge each server, for example because the clock of \
+             this host was not confirmed",
+        ));
+    }
+    if unconfirmed.is_empty() && look.get("withheld").is_none() && !more && whole {
+        lines.push(String::from(
+            "    each server confirmed at that look, and the next look decides",
         ));
     }
     Some(lines)

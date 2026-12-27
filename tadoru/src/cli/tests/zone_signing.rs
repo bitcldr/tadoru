@@ -213,7 +213,8 @@ fn the_text_says_what_a_record_waits_for() {
 }
 
 /// The text names each server that the answer names, and says where some are left out.
-/// Breaks: a server that is left out is not said. A list that is not whole is not said.
+/// Breaks: a server that is left out is not said. A look that is not whole is not said, or its line
+/// leaves out the clock. A look with no doubt has no line, or one that is not whole has that line.
 #[test]
 fn the_text_names_the_servers_that_did_not_confirm() {
     let text = |look: Value| {
@@ -243,7 +244,23 @@ fn the_text_names_the_servers_that_did_not_confirm() {
         "{said:?}"
     );
     assert!(said[1].contains("than this list can hold"), "{said:?}");
-    assert!(said[2].contains("does not know each server"), "{said:?}");
+    let not_whole = "    the look could not know, ask or judge each server, for example because the \
+                     clock of this host was not confirmed";
+    assert_eq!(said[2], not_whole);
+    let look = |whole: bool| serde_json::json!({"at": 500, "whole": whole, "unconfirmed": [], "more": false});
+    let confirmed = "    each server confirmed at that look, and the next look decides";
+    assert_eq!(text(look(true)), [confirmed]);
+    assert_eq!(text(look(false)), [not_whole]);
+    for (key, value) in [
+        ("withheld", serde_json::json!(1)),
+        ("more", serde_json::json!(true)),
+    ] {
+        let mut look = look(true);
+        look[key] = value;
+        let said = text(look);
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert_ne!(said[0], confirmed, "{key}");
+    }
 }
 
 /// A running server is asked over the socket. A code that this build does not know prints as it is, but

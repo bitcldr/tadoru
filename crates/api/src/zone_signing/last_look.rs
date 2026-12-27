@@ -22,10 +22,13 @@ pub struct LastLookRow {
     /// When the look ended, in seconds since 1970.
     #[schema(value_type = i64)]
     pub at: UnixSeconds,
-    /// Whether the look asked each server of the zone. Where it did not, a server can be missing in
-    /// `unconfirmed`.
+    /// Whether the look knew each server of the zone, asked it, and could judge its answer. It is false
+    /// also where the clock of this host was not confirmed. Where it is false, a server can be missing
+    /// in `unconfirmed`, and a server there can have no fault.
     pub whole: bool,
     /// Each server that did not confirm and that the account can see, the worst first. At most 16.
+    /// Empty with `whole` true, `more` false and no `withheld`: each server confirmed at that look,
+    /// and the next look decides.
     pub unconfirmed: Vec<UnconfirmedRow>,
     /// More servers did not confirm than the server keeps, so some are in no list and in no count.
     pub more: bool,

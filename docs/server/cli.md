@@ -1298,10 +1298,12 @@ The line `missing` says what the record waits for:
 
 With `servers` and `server_list`, the command also shows the last look at the servers of the zone. Each
 line names a server that did not confirm, what names that server, and what it answered. After a start of
-the server, the lines come with the first look. Not each account sees each address. An address that only a
-`notify` list names is there if the `zone.toml` of the zone has it. If only the `[zones]` table of
-`server.toml` has it, the account must also have the right to view `resolver`. In each other case, a line
-says how many servers are left out.
+the server, the lines come with the first look. If each server confirmed at that look, one line says so,
+and the next look decides. If the look could not judge each server, a line says that too. One cause is a
+clock of this host that was not confirmed. Then a server in the list can have no fault. Not each account
+sees each address. An address that only a `notify` list names is there if the `zone.toml` of the zone has
+it. If only the `[zones]` table of `server.toml` has it, the account must also have the right to view
+`resolver`. In each other case, a line says how many servers are left out.
 
 A name that no parent zone delegates, such as `corp.lan`, keeps the reason `servers`. The server cannot
 know all servers of such a zone.

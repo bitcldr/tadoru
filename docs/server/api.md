@@ -8316,8 +8316,8 @@ The last look at the servers of a zone.
 | --- | --- | --- | --- |
 | `at` | integer | yes | When the look ended, in seconds since 1970. |
 | `more` | boolean | yes | More servers did not confirm than the server keeps, so some are in no list and in no count. |
-| `unconfirmed` | array of [`UnconfirmedRow`](#schema-unconfirmedrow) | yes | Each server that did not confirm and that the account can see, the worst first. At most 16. |
-| `whole` | boolean | yes | Whether the look asked each server of the zone. Where it did not, a server can be missing in `unconfirmed`. |
+| `unconfirmed` | array of [`UnconfirmedRow`](#schema-unconfirmedrow) | yes | Each server that did not confirm and that the account can see, the worst first. At most 16. Empty with `whole` true, `more` false and no `withheld`: each server confirmed at that look, and the next look decides. |
+| `whole` | boolean | yes | Whether the look knew each server of the zone, asked it, and could judge its answer. It is false also where the clock of this host was not confirmed. Where it is false, a server can be missing in `unconfirmed`, and a server there can have no fault. |
 | `withheld` | integer | no | How many servers are left out of `unconfirmed`, because a setting that the account cannot view names them, or because no setting names them any more. Absent where none is left out. |
 
 <a id="schema-lastsyncrow"></a>
