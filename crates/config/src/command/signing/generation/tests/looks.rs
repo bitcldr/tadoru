@@ -3,11 +3,19 @@
 use state::{RunningWait, SigningWait, WaitKind};
 
 use super::*;
-use crate::command::{LookNotWritten, LookWrite, SignedZone};
+use crate::command::{
+    KeyFileFault, LookKeyFault, LookNotWritten, LookRead, LookUnread, LookWrite, SignedZone,
+};
+
+const LAB_META: &str = "zones/lab-test/zone.toml";
+
+fn read(server: &Server) -> LookRead {
+    server.manager.zones().signing().zones_to_look_at().unwrap()
+}
 
 /// The only zone that a look can ask about.
 fn looked_at(server: &Server) -> SignedZone {
-    let mut zones = server.manager.zones().signing().zones_to_look_at();
+    let mut zones = read(server).zones;
     assert_eq!(zones.len(), 1);
     zones.remove(0)
 }
@@ -43,19 +51,24 @@ fn put(
     server.manager.zones().signing().write_look(seen, write)
 }
 
-/// Break: give a zone with no policy to a look.
+/// Break: give a zone with no policy to a look, or wait for the applier before the node is known to
+/// sign none.
 #[test]
 fn a_node_with_no_signed_zone_has_nothing_to_look_at() {
     let disk = Disk::new();
     let server = disk.start(T0);
-    assert!(
-        server
-            .manager
-            .zones()
-            .signing()
-            .zones_to_look_at()
-            .is_empty()
-    );
+    let applying = server.manager.hold_applying().unwrap();
+    let manager = Arc::clone(&server.manager);
+    let (done, found) = std::sync::mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        let zones = manager.zones().signing().zones_to_look_at();
+        done.send(zones.unwrap().zones.len()).unwrap();
+    });
+    // The bound is far past what any host needs. It only ends a read that waits for the lock.
+    let found = found.recv_timeout(std::time::Duration::from_secs(120));
+    drop(applying);
+    reader.join().unwrap();
+    assert_eq!(found, Ok(0));
 }
 
 /// Break: lose a write, or write over a row that another look wrote.
@@ -117,7 +130,8 @@ fn a_save_that_keeps_the_key_file_keeps_the_look() {
     let (disk, serial) = Disk::signed();
     let server = disk.start(T0);
     let seen = looked_at(&server);
-    server.edit("edit", serial + 1, 7).unwrap();
+    let more = format!("{}www IN A 192.0.2.7\n", records_at(APEX, serial + 1, 1));
+    server.save("edit", replace(RECORDS, &more)).unwrap();
     put(&server, &seen, &first_wait(&seen), None).unwrap();
     let read = looked_at(&server);
     assert!(read.version.served_soa().serial.value() > serial);
@@ -138,14 +152,8 @@ fn a_new_key_file_between_the_read_and_the_write_writes_nothing() {
     let written = put(&server, &seen, &first_wait(&seen), None);
     assert!(is_changed(&written), "{written:?}");
     // The key file is not the one that signed, so no look asks about the zone.
-    assert!(
-        server
-            .manager
-            .zones()
-            .signing()
-            .zones_to_look_at()
-            .is_empty()
-    );
+    let found = read(&server);
+    assert!(found.zones.is_empty() && found.faults.is_empty());
 }
 
 /// Break: write for an apex that is not served signed any more.
@@ -171,4 +179,174 @@ fn a_restore_between_the_read_and_the_write_writes_nothing() {
     let server = disk.start(T0);
     let written = put(&server, &seen, &first_wait(&seen), None);
     assert!(is_changed(&written), "{written:?}");
+}
+
+/// The first wait of the zone, stored, and the read after it.
+fn waiting(server: &Server) -> SignedZone {
+    let seen = looked_at(server);
+    put(server, &seen, &first_wait(&seen), None).unwrap();
+    looked_at(server)
+}
+
+fn end(server: &Server, seen: &SignedZone) -> Result<Option<u64>, LookNotWritten> {
+    let write = LookWrite::EndWait {
+        expect: &seen.waits[0],
+        ready: Some(*seen.file.identity().octets()),
+        at: at(30),
+    };
+    server.manager.zones().signing().write_look(seen, write)
+}
+
+/// Break: end a wait by a look that did not ask a server that the zone has now.
+#[test]
+fn a_save_that_changes_the_servers_of_the_zone_refuses_the_look() {
+    let targets = format!(
+        "{PLAIN}notify = [\"192.0.2.77\"]\n[signing]\nenabled = true\nsignature_days = 14\n"
+    );
+    let named = |serial| format!("{}@ IN NS ns.example.net.\n", records_at(APEX, serial, 1));
+    for what in ["target", "name", "address"] {
+        let (disk, serial) = Disk::signed();
+        let server = disk.start(T0);
+        let seen = waiting(&server);
+        let payload = match what {
+            "target" => replace(META, &targets),
+            "name" => replace(RECORDS, &named(serial + 1)),
+            _ => replace(RECORDS, &records_at(APEX, serial + 1, 9)),
+        };
+        server.save(what, payload).unwrap();
+        let written = end(&server, &seen);
+        assert!(is_changed(&written), "{what}: {written:?}");
+        // The next look starts from the new list and can write.
+        let now = looked_at(&server);
+        end(&server, &now).unwrap();
+    }
+}
+
+/// Break: write for a zone that no client gets an answer of, or whose apex is held.
+#[test]
+fn a_stop_or_a_hold_after_the_read_refuses_the_look() {
+    let (disk, _) = Disk::signed();
+    let server = disk.start(T0);
+    let seen = waiting(&server);
+    let zones = server.live.snapshot().zones.clone();
+    let stopped = zones.with_stopped(&[(id(), "test: stopped".into())]);
+    server.live.publish_zones(Arc::new(stopped), |_| {});
+    let written = end(&server, &seen);
+    assert!(is_changed(&written), "{written:?}");
+    assert!(read(&server).zones.is_empty());
+
+    server.live.publish_zones(zones, |_| {});
+    hold(&disk.dir, APEX);
+    let written = end(&server, &seen);
+    assert!(is_changed(&written), "{written:?}");
+    assert!(read(&server).zones.is_empty());
+}
+
+/// Break: take the wait of another apex than the one that was checked.
+#[test]
+fn a_wait_of_another_apex_is_not_written() {
+    let (disk, _) = Disk::signed();
+    let lab: ZoneId = ZoneId::new("lab-test").unwrap();
+    disk.keys.put(&lab, &key("lab.test").0);
+    let server = disk.start(T0);
+    let signing = "[signing]\nenabled = true\nsignature_days = 14\n";
+    let meta = format!("{LAB}{signing}");
+    server.save("lab-policy", replace(LAB_META, &meta)).unwrap();
+    let found = read(&server).zones;
+    let of = |apex: &str| {
+        let at = found
+            .iter()
+            .position(|zone| zone.apex.to_string() == format!("{apex}."));
+        &found[at.unwrap()]
+    };
+    let (own, other) = (of(APEX), of("lab.test"));
+    let mut wait = first_wait(other);
+    wait.apex = wire("lab.test");
+    put(&server, other, &wait, None).unwrap();
+    let found = read(&server).zones;
+    let other = found.iter().find(|zone| !zone.waits.is_empty()).unwrap();
+    let write = LookWrite::EndWait {
+        expect: &other.waits[0],
+        ready: None,
+        at: at(30),
+    };
+    let written = server.manager.zones().signing().write_look(own, write);
+    assert!(is_changed(&written), "{written:?}");
+    let left = read(&server).zones;
+    assert_eq!(left.iter().map(|zone| zone.waits.len()).sum::<usize>(), 1);
+}
+
+/// Break: forget the largest TTL of a DS set, at a restart or at a look that saw no DS.
+#[test]
+fn a_read_gives_the_largest_ttl_of_a_ds_set() {
+    let (disk, _) = Disk::signed();
+    let server = disk.start(T0);
+    let seen = looked_at(&server);
+    assert_eq!(seen.largest_ds_ttl, None);
+    let saw = |ds_ttl| LookWrite::SawParent {
+        ds_ttl,
+        named: &[],
+        begun: RunningWait {
+            restore: None,
+            proved_ms: 0,
+            boot_id: [7; 16],
+            boot_ms: 100,
+        },
+        cut: false,
+    };
+    let signing = server.manager.zones().signing();
+    signing.write_look(&seen, saw(Some(3_600))).unwrap();
+    drop(server);
+    let server = disk.start(T0);
+    let seen = looked_at(&server);
+    assert_eq!(seen.largest_ds_ttl, Some(3_600));
+    let signing = server.manager.zones().signing();
+    signing.write_look(&seen, saw(None)).unwrap();
+    assert_eq!(looked_at(&server).largest_ds_ttl, Some(3_600));
+}
+
+/// Break: take a row that says another time of the first signed serve for the one of the read.
+#[test]
+fn another_row_of_the_served_zone_refuses_the_look() {
+    let (disk, _) = Disk::signed();
+    let server = disk.start(T0);
+    let seen = waiting(&server);
+    disk.outside("UPDATE served_signed SET since = since + 1");
+    let written = end(&server, &seen);
+    assert!(is_changed(&written), "{written:?}");
+    end(&server, &looked_at(&server)).unwrap();
+}
+
+/// Break: give a version that the witness row does not name.
+#[test]
+fn a_version_that_is_not_that_of_the_row_is_not_looked_at() {
+    let (disk, serial) = Disk::signed();
+    let server = disk.start(T0);
+    let before = server.live.snapshot().zones.clone();
+    server.edit("edit", serial + 1, 7).unwrap();
+    assert_eq!(read(&server).zones.len(), 1);
+    server.live.publish_zones(before, |_| {});
+    assert!(read(&server).zones.is_empty());
+}
+
+/// Break: give an empty list for a read that failed, or leave a zone out with no word.
+#[test]
+fn a_read_that_fails_says_so() {
+    let (disk, _) = Disk::signed();
+    let server = disk.start(T0);
+    let fault = |server: &Server| {
+        let found = read(server);
+        assert!(found.zones.is_empty());
+        found.faults
+    };
+    disk.keys.put(&id(), b"no key file");
+    assert_eq!(fault(&server), [(id(), LookKeyFault::Unreadable)]);
+    let slot = disk.keys.next_of(&id()).with_extension("");
+    std::fs::remove_file(slot).unwrap();
+    assert_eq!(fault(&server), [(id(), LookKeyFault::Missing)]);
+
+    NOT_OPENED.set(Some(KeyFileFault::Linked));
+    let found = server.manager.zones().signing().zones_to_look_at();
+    NOT_OPENED.set(None);
+    assert!(matches!(found, Err(LookUnread::KeyFiles)), "{found:?}");
 }
