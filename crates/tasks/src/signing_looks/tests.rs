@@ -1543,6 +1543,24 @@ async fn a_server_that_was_left_out_cuts_the_time_when_it_comes_back() {
     assert!(store.wait().unwrap().proved_ms < proved);
 }
 
+/// Where the write that takes the key back did not end, a server that gives no reply confirms
+/// nothing.
+/// Break: a server confirms where the judgment does not name it, also while it takes the key back.
+#[tokio::test]
+async fn a_silent_server_confirms_nothing_while_the_key_is_taken_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::new();
+    let clock = host.clock(dir.path());
+    let file = csk();
+    let network = Net::new(&file, &[(1, Shows::NoKeys), (2, Shows::Silent)]);
+    let mut ended = held(file);
+    ended.ready = Some(first_ds_key(&ended.file).unwrap());
+    let store = Disk::new(Some(ended));
+    *store.refuses.lock().unwrap() = Refuses::All;
+    look_once(&network, &store, &host, &clock, Duration::ZERO).await;
+    assert!(!store.confirmed.lock().unwrap().contains(&at(2)));
+}
+
 /// The mark of an old key set is said before the write of it has a thread.
 /// Break: say it in the write alone.
 #[test]

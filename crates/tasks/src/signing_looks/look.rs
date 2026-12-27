@@ -181,7 +181,6 @@ pub(super) async fn look<N: Network, S: Store>(
         Ok((answered, wall)) => (answered, wall.ok()),
         Err(_) => (None, None),
     };
-    let replied: BTreeSet<SocketAddr> = (server_replies.iter()).map(|reply| reply.server).collect();
     let mut seen = list.seen(server_replies, &zone.file);
     seen.servers.whole &= delivery == Some(Delivery::Whole);
     let whole = seen.servers.whole;
@@ -209,12 +208,13 @@ pub(super) async fn look<N: Network, S: Store>(
         }
     };
     let now = UnixSeconds::of(wall.unwrap_or_else(SystemTime::now));
-    // A reply confirms where the judgment of the first DS takes it so. It asks for the serial of
-    // the wait or a later one, so a server that is one version behind a zone that changes confirms.
-    // A server that is left out as gone is not in `seen`, so it confirmed nothing.
+    // A server confirms where it shows the keys as the judgment of a wait takes them, so it gave an
+    // answer, at the serial of the wait or a later one. A server that is one version behind a zone
+    // that changes confirms. One that is left out as gone is not in `seen`, so it confirmed nothing.
     let not_shown = match &judged {
-        Ok(FirstDs::Waits(_) | FirstDs::GoesBack(_)) => missing.clone(),
-        Ok(FirstDs::Stands) | Err(_) => {
+        Ok(FirstDs::Waits(_)) => missing.clone(),
+        // What takes the key back names no silent server, so each one is judged here.
+        Ok(FirstDs::GoesBack(_) | FirstDs::Stands) | Err(_) => {
             let serial = waited_serial(&rows, &zone);
             seen.servers.shows_keys(&zone.file, serial, &[]).missing
         }
@@ -224,9 +224,8 @@ pub(super) async fn look<N: Network, S: Store>(
         .chain(seen.without_key.iter().copied())
         .collect();
     let taken = || seen.servers.servers.iter().map(|&(server, _)| server);
-    let confirmed: BTreeSet<SocketAddr> = taken()
-        .filter(|server| replied.contains(server) && !unshown.contains(server))
-        .collect();
+    let confirmed: BTreeSet<SocketAddr> =
+        taken().filter(|server| !unshown.contains(server)).collect();
     // A server that did not confirm before, or that was not asked then, can have shown the old
     // thing until now, so no wait counts the time since the last look.
     if taken().any(|server| !kept.confirmed.contains(&server)) {
