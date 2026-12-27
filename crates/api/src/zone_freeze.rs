@@ -430,8 +430,9 @@ fn identity_of(verb: Verb, id: &zone::ZoneId, serial_bump: bool) -> config::Payl
 
 /// The command of the request, once its key has no answer in the ledger and the view of the zones
 /// lets it go on, or the answer: the first answer of a key that the ledger holds, a zone that is
-/// not there, or one of a kind that takes no freeze. A refusal with a key is recorded under its command on the revision of the view, so a retry of the key gets it
-/// again; without a key it records nothing.
+/// not there or of a kind that takes no freeze, or a freeze of a frozen zone. A refusal with a key
+/// is recorded under its command on the revision of the view, so a retry of the key gets it again;
+/// without a key it records nothing.
 async fn first_check(
     state: &ApiState,
     headers: &HeaderMap,
@@ -459,11 +460,11 @@ async fn first_check(
         if let Err(refused) = caller.may_change(state, &view.snapshot, id) {
             return Err(caller.refusal(state, id, &refused).into_response());
         }
-        view.zones().map_err(|why| {
+        let statuses = view.zones().map_err(|why| {
             Problem::unavailable(format!("the state of the zones is not known: {why}"))
                 .into_response()
         })?;
-        let Some(refusal) = refused_by_view(&view.snapshot, id) else {
+        let Some(refusal) = refused_by_view(&view.snapshot, statuses, verb, id) else {
             return match keyed {
                 Some(command) => Ok(Asked {
                     command,
@@ -507,18 +508,41 @@ async fn first_check(
 /// refusal.
 const ATTEMPTS: usize = 3;
 
-/// The refusal that the view of the zones gives a freeze and a thaw of zone `id`, or `None` where the
-/// config manager decides: the kind of the zone, and a zone of an operator that is not there. The
-/// view says nothing about a freeze, because a freeze can come after it and leaves the revision. The
-/// manager asks that under its lock.
-fn refused_by_view(snapshot: &settings::Snapshot, id: &zone::ZoneId) -> Option<Problem> {
+/// The refusal that the view of the zones gives a freeze or a thaw of zone `id`, or `None` where the
+/// config manager decides: the kind of the zone, a zone of an operator that is not there, and a
+/// freeze of a frozen zone. Only a thaw ends a freeze, and it makes a revision, so a refusal on the
+/// revision of the view then says that it moved. A freeze leaves the revision, so the view does not
+/// say that a zone is not frozen: the manager asks that under its lock. A stopped zone and a zone
+/// whose last change did not settle go to the manager too, which says what stops them.
+fn refused_by_view(
+    snapshot: &settings::Snapshot,
+    statuses: &std::collections::BTreeMap<zone::ZoneId, config::command::view::ZoneStatus>,
+    verb: Verb,
+    id: &zone::ZoneId,
+) -> Option<Problem> {
     // The kind first: the local root holds no zone of the set, and takes no freeze or thaw.
     if let Some(problem) = crate::zone_kind::refused(snapshot, id) {
         return Some(problem);
     }
-    let is_there = (snapshot.zones.iter())
-        .any(|zone| zone.origin() == zone::Origin::Operator && zone.id() == id);
-    (!is_there).then(|| crate::zones::no_zone(snapshot, id))
+    let Some(zone) = snapshot
+        .zones
+        .iter()
+        .find(|zone| zone.origin() == zone::Origin::Operator && zone.id() == id)
+    else {
+        return Some(crate::zones::no_zone(snapshot, id));
+    };
+    // The state names a freeze of a signed zone that is not at its end, which moves no head.
+    let unsettled = statuses.get(id).is_some_and(|status| {
+        status.head == config::command::view::ZoneHead::Unsettled
+            || matches!(status.serving, Some((config::ZoneState::Unsettled, _)))
+    });
+    if zone.stopped().is_some() || unsettled {
+        return None;
+    }
+    match (verb, zone.frozen()) {
+        (Verb::Freeze, Some(frozen)) => Some(already_frozen(id, frozen.serial)),
+        _ => None,
+    }
 }
 
 /// The first answer of command `command`, where the ledger holds it, with the state of its row: a
@@ -1241,13 +1265,10 @@ mod tests {
             let identity = super::identity_of(verb, &id, false);
             let caller = caller(zone);
             let asked = super::first_check(&state, &none, &identity, &caller, verb, &id);
-            let asked = asked.await.ok().unwrap();
-            let answer = match verb {
-                super::Verb::Freeze => super::froze(&state, &id, asked, &caller).await,
-                super::Verb::Thaw => {
-                    let serial = config::ThawSerial::AsWritten;
-                    super::thawed(&state, &id, asked, &caller, serial).await
-                }
+            let serial = config::ThawSerial::AsWritten;
+            let answer = match asked.await {
+                Err(answer) => answer,
+                Ok(asked) => super::thawed(&state, &id, asked, &caller, serial).await,
             };
             assert_eq!(answer.status().as_u16(), status);
         }
@@ -1471,6 +1492,74 @@ mod tests {
         assert_eq!(status, StatusCode::OK, "{body}");
         let (status, _, again) = call(&router, thaw()).await;
         assert_eq!((status, again), (StatusCode::OK, body));
+    }
+
+    /// The ledger did not finish the row of a freeze that landed. Another freeze of the zone still hears
+    /// that the zone is frozen, with no key and with a new one.
+    /// Break: the view lets a freeze of a frozen zone go on.
+    #[cfg(debug_assertions)]
+    #[tokio::test]
+    async fn a_freeze_of_a_frozen_zone_is_refused_while_the_row_of_the_first_waits() {
+        let (_dir, router, manager) = four_zones_as(Role::Operator);
+        let ledger = state::state_file::testing::control(&manager.roots().state.path).unwrap();
+        ledger
+            .lock_for_tests()
+            .execute_batch(
+                "CREATE TRIGGER no_places BEFORE INSERT ON journal_places
+                 BEGIN SELECT RAISE(ABORT, 'no places'); END;",
+            )
+            .unwrap();
+        let freeze = |key: &'static str| {
+            let key = [("idempotency-key", key)];
+            let headers = if key[0].1.is_empty() {
+                &[][..]
+            } else {
+                &key[..]
+            };
+            call(&router, post("/api/zones/static-zone/freeze", headers, ""))
+        };
+        let (status, _, body) = freeze("freeze-first").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let row = manager.audit(UnixSeconds::new(0), 1).unwrap().remove(0);
+        assert_eq!(row.state, tadoru_core::CommandState::Received);
+        for key in ["", "freeze-second"] {
+            let (status, _, body) = freeze(key).await;
+            assert_eq!(status, StatusCode::CONFLICT, "{key}: {body}");
+            assert!(body.contains("/problems/zone-frozen"), "{key}: {body}");
+        }
+    }
+
+    /// Two thaws with one key, of a zone that is not frozen, that both find no row of the key: the first
+    /// keeps its refusal, and the second meets it under the lock and answers as every later try.
+    /// Break: the second hears that its command was recorded before.
+    #[tokio::test]
+    async fn the_second_of_two_refused_thaws_of_a_key_hears_the_kept_refusal() {
+        let (_dir, state, _manager) = crate::zones::tests::four_zones_state(Role::Operator);
+        let zone = zone::ZoneId::new("static-zone").unwrap();
+        let identity = super::identity_of(super::Verb::Thaw, &zone, false);
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert("idempotency-key", "thaw-twice".parse().unwrap());
+        let caller = kernel();
+        let look = || {
+            super::first_check(
+                &state,
+                &headers,
+                &identity,
+                &caller,
+                super::Verb::Thaw,
+                &zone,
+            )
+        };
+        let (first, second) = (look().await.ok().unwrap(), look().await.ok().unwrap());
+        for (asked, problem) in [(first, "zone-not-frozen"), (second, "already-refused")] {
+            let serial = config::ThawSerial::AsWritten;
+            let answer = super::thawed(&state, &zone, asked, &caller, serial).await;
+            let status = answer.status();
+            let body = axum::body::to_bytes(answer.into_body(), usize::MAX).await;
+            let body = String::from_utf8(body.unwrap().to_vec()).unwrap();
+            assert_eq!(status, StatusCode::CONFLICT, "{body}");
+            assert!(body.contains(&format!("/problems/{problem}")), "{body}");
+        }
     }
 
     /// Two requests without a key in the same nanosecond are two commands. Review found them one.

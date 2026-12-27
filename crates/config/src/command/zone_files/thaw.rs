@@ -226,7 +226,15 @@ impl ConfigManager {
             return Err(refused(self, zone, waits.left.as_deref().unwrap_or(first)));
         }
         locked.no_unfinished_command(zone)?;
-        if self.control.get(&id)?.is_some() {
+        if let Some(row) = self.control.get(&id)? {
+            // Another try of the key was refused after this one looked for its row.
+            if row.state == tadoru_core::CommandState::Failed {
+                return Err(CommandError::AlreadyFailed {
+                    id: row.id,
+                    problem: (row.problem)
+                        .unwrap_or_else(|| String::from("no reason was recorded")),
+                });
+            }
             return Err(refused(
                 self,
                 zone,
