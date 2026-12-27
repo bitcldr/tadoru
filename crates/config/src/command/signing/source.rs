@@ -12,7 +12,7 @@ use state::{Frames, FramesOf, JournalEnd, JournalPlace, SigningTarget};
 use tadoru_core::Revision;
 use zone::ZoneId;
 use zone::journal::{End, Outline};
-use zone_store::journal::held::Unread;
+use zone_store::journal::held::{self, Unread};
 use zone_store::journal::{Before, Journal, JournalFileError};
 
 use super::walk::Waits;
@@ -513,10 +513,12 @@ impl ConfigManager {
         id: &ZoneId,
     ) -> Result<(Again, Option<JournalEnd>), NoSource> {
         let zones = self.roots.state.path.join(crate::ZONES_DIR);
-        let there = Journal::open_octets(&zones, id)?;
-        let octets = there.as_ref().map(|(_, octets, _)| octets.as_slice());
-        let again = self.again_with(id, octets)?;
-        let end = there.and_then(|(_, _, reading)| end_of(&reading));
+        // A plain read: a sync of a directory that fails says nothing of the records.
+        let octets =
+            held::read_in(&zones, id).map_err(|unread| JournalFileError::Place { unread })?;
+        let again = self.again_with(id, octets.as_deref())?;
+        let reading = octets.and_then(|octets| zone::journal::outline(&octets).ok());
+        let end = reading.as_ref().and_then(end_of);
         let end = end.filter(|_| again.head.is_some());
         Ok((again, end))
     }

@@ -624,6 +624,29 @@ fn a_transaction_after_the_last_proof_is_not_served() {
     assert_eq!(plain_serial(&cut.marked.start()), Ok(last.get()));
 }
 
+/// A sync of the directory of the journal fails after the last proof. The publication only reads the
+/// journal, so the zone serves.
+/// Break: the read for the clients syncs the directory.
+#[test]
+fn a_sync_that_fails_after_the_last_proof_stops_no_zone() {
+    use zone_store::journal::DIRECTORY_IS_GONE;
+    let (cut, server) = Cut::new(Place::First);
+    let serial = cut.adds(Other::Changes(1));
+    let is_asked = std::rc::Rc::new(std::cell::Cell::new(false));
+    let set = std::rc::Rc::clone(&is_asked);
+    at_each_read(move |name| {
+        if name == "again" {
+            set.set(true);
+            DIRECTORY_IS_GONE.set(true);
+        }
+    });
+    pass(&server, 40);
+    at_each_read(|_| {});
+    DIRECTORY_IS_GONE.set(false);
+    assert!(is_asked.get());
+    assert_eq!(plain_serial(&server), Ok(cut.serves(serial)));
+}
+
 /// The last transaction, a freeze, gets another time after the last proof. Its place and the records of
 /// the zone are the same, and the frame is not the one of the target. The zone stops, and the next start
 /// serves it.
@@ -675,6 +698,14 @@ fn a_first_read_that_fails_waits_for_the_next_pass() {
         let (journal, first) = (cut.marked.journal(), cut.marked.decision());
         let zone = state_root(&cut.marked.disk.dir).join("zones/example-test");
         let file = zone.join(zone_store::journal::FILE);
+        let mode = |mode| std::fs::Permissions::from_mode(mode);
+        std::fs::set_permissions(&file, mode(0o000)).unwrap();
+        let is_read = std::fs::read(&file).is_ok();
+        std::fs::set_permissions(&file, mode(0o600)).unwrap();
+        if is_read {
+            // A user that the mode does not stop, such as root, cannot run this test.
+            return;
+        }
         let is_there = std::rc::Rc::new(std::cell::Cell::new(false));
         let set = std::rc::Rc::clone(&is_there);
         at_each_read(move |name| {
