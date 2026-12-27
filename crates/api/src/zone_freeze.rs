@@ -1593,13 +1593,15 @@ mod tests {
             keyed: true,
             deadline: tokio::time::Instant::now() + crate::WRITE_TIMEOUT,
         };
-        let serial = config::ThawSerial::AsWritten;
-        let thawed = super::thawed(&state, &zone, asked("k-thaw"), &kernel(), serial).await;
-        assert_eq!(
-            thawed.status(),
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "the thaw waits"
+        // On this thread, because the fault of the append is one of a thread.
+        let thawed = manager.zones().thaw_keyed(
+            &zone,
+            config::CommandId::new("k-thaw").unwrap(),
+            kernel().by(),
+            UnixSeconds::new(400),
+            config::ThawSerial::AsWritten,
         );
+        assert!(matches!(thawed, Ok(config::Thaw::Unfinished { .. })));
         assert!(manager.zones().thaw_waits().unwrap().is_some());
         let apex = dns_proto::Name::from_text("frozen.test").unwrap();
         let of_the_zone = crate::auth::Caller {
@@ -1609,9 +1611,19 @@ mod tests {
             ..kernel()
         };
         for (caller, key, hears) in [(&kernel(), "k-all", true), (&of_the_zone, "k-own", false)] {
-            for _ in 0..2 {
-                let answer = super::froze(&state, &zone, asked(key), caller).await;
-                assert_eq!(answer.status(), StatusCode::UNPROCESSABLE_ENTITY, "{key}");
+            for status in [StatusCode::UNPROCESSABLE_ENTITY, StatusCode::CONFLICT] {
+                let answer = match status {
+                    StatusCode::UNPROCESSABLE_ENTITY => {
+                        super::froze(&state, &zone, asked(key), caller).await
+                    }
+                    _ => {
+                        let command = config::CommandId::new(key).unwrap();
+                        let verb = super::Verb::Freeze;
+                        let repeat = super::replayed(&state, caller, &command, verb, &zone);
+                        repeat.await.expect("the row of the refusal").1
+                    }
+                };
+                assert_eq!(answer.status(), status, "{key}");
                 let body = axum::body::to_bytes(answer.into_body(), usize::MAX).await;
                 let body = String::from_utf8(body.unwrap().to_vec()).unwrap();
                 assert_eq!(body.contains("a thaw of the zone waits"), hears, "{body}");
