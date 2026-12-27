@@ -89,6 +89,146 @@ fn a_step_rests_on_the_wait_that_was_read() {
     }
 }
 
+/// The last step of a rollover goes in while each thing that its judgment read stands: each wait, the
+/// goal, each statement that it used and the TTL of the DS records. A statement that it did not use can
+/// change.
+/// Breaks: leave out one of the four. Ask for the first wait alone. Compare a statement with no number.
+#[test]
+fn a_last_step_rests_on_each_thing_that_was_read() {
+    let name = apex("a.test");
+    let say = |store: &SerialWitness, what: &str, goal, choice: Option<GoalChoice>| {
+        let command = command(what);
+        let said = SaidStep {
+            command: &command,
+            audit: [3; 16],
+            apex: &name,
+            zone_id: "zone",
+            key_identity: [5; 32],
+            serial: Some(Serial::new(6)),
+            goal,
+        };
+        let now = basis(store, AFTER);
+        match choice {
+            Some(choice) => store.choose_goal(&said, choice, &now, AT).unwrap(),
+            None => store.state_fact(&said, SaidFact::Parent, &now, AT).unwrap(),
+        };
+    };
+    let again = |store: &SerialWitness, at: usize| {
+        let read = rows(store).waits.swap_remove(at);
+        let now = basis(store, AFTER);
+        store
+            .put_wait(&now, &read, Some(&read), DsTtlSeen::default())
+            .unwrap();
+    };
+    let ttl = |store: &SerialWitness, set: &str| {
+        let done = store
+            .lock()
+            .execute(&format!("UPDATE signing_parent SET {set}"), [])
+            .unwrap();
+        assert_eq!(done, 1);
+    };
+    // Each change after the read, whether the judgment used the statement, and whether the step stands.
+    type Change<'a> = &'a dyn Fn(&SerialWitness);
+    let changes: [(&str, Change<'_>, bool, bool); 9] = [
+        ("nothing", &|_| {}, true, true),
+        ("the first wait", &|store| again(store, 0), true, false),
+        ("the second wait", &|store| again(store, 1), true, false),
+        (
+            "the goal",
+            &|store| say(store, "goal", 1, Some(GoalChoice::Finish)),
+            false,
+            false,
+        ),
+        (
+            "the statement",
+            &|store| say(store, "fact", 1, None),
+            true,
+            false,
+        ),
+        (
+            "another statement",
+            &|store| say(store, "fact", 1, None),
+            false,
+            true,
+        ),
+        (
+            "a statement that is gone",
+            &|store| {
+                let done = store.lock().execute("DELETE FROM signing_facts", []);
+                assert_eq!(done.unwrap(), 1);
+            },
+            true,
+            false,
+        ),
+        (
+            "the TTL",
+            &|store| ttl(store, "largest_ds_ttl = 7200"),
+            true,
+            false,
+        ),
+        (
+            "a TTL that is not known",
+            &|store| ttl(store, "ttl_unknown = 1"),
+            true,
+            false,
+        ),
+    ];
+    for (what, change, uses_fact, stands) in changes {
+        let (_dir, store) = store();
+        sign(&store, "a.test");
+        say(&store, "one", 0, Some(GoalChoice::Finish));
+        say(&store, "two", 1, None);
+        for kind in [WaitKind::Ds, WaitKind::Signature] {
+            waits_for(&store, kind, None);
+        }
+        store
+            .lock()
+            .execute(
+                "INSERT OR REPLACE INTO signing_parent (apex, name, largest_ds_ttl)
+                 VALUES (?1, 'a.test.', 3600)",
+                [&name],
+            )
+            .unwrap();
+        let read = rows(&store);
+        assert_eq!((read.waits.len(), read.facts.len()), (2, 1));
+        let facts = if uses_fact { &read.facts[..] } else { &[] };
+        let step = StepRests {
+            apex: &name,
+            waits: &read.waits,
+            goal: 1,
+            facts,
+            ds_ttl: read.parents[0].ds_ttl,
+        };
+        change(&store);
+        assert_eq!(is_stale(&store, RestsOn::Step(step)), !stands, "{what}");
+        let is_written = store.decision(&command("step")).unwrap().is_some();
+        assert_eq!(is_written, stands, "{what}");
+    }
+}
+
+/// The last step takes no wait of another zone, and none from before the last restore.
+/// Breaks: leave out the look at the apex, or the one at the restore.
+#[test]
+fn a_last_step_takes_no_wait_from_elsewhere() {
+    let name = apex("a.test");
+    for (apex, restore) in [(apex("b.test"), None), (name.clone(), Some(ID))] {
+        let (_dir, store) = store();
+        sign(&store, "a.test");
+        let wait = SigningWait {
+            apex,
+            ..waits_for(&store, WaitKind::Dnskey, restore)
+        };
+        let step = StepRests {
+            apex: &name,
+            waits: std::slice::from_ref(&wait),
+            goal: 0,
+            facts: &[],
+            ds_ttl: DsTtlSeen::default(),
+        };
+        assert!(is_stale(&store, RestsOn::Step(step)));
+    }
+}
+
 /// The time of a wait that began before the last restore proves nothing.
 /// Break: compare the wait with its row alone.
 #[test]

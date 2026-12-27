@@ -85,7 +85,9 @@ fn revisions_of(decisions: &[DecisionHead]) -> BTreeSet<Revision> {
         DecisionKind::Generation { revision, before } => {
             Some([Some(revision), before].into_iter().flatten())
         }
-        DecisionKind::Keys | DecisionKind::Leave | DecisionKind::Release => None,
+        DecisionKind::Keys | DecisionKind::Leave | DecisionKind::Release | DecisionKind::Said => {
+            None
+        }
     });
     named.flatten().map(Revision::new).collect()
 }

@@ -334,6 +334,33 @@ fn fact_of(row: &Row<'_>) -> Result<SigningFact, StoreError> {
     })
 }
 
+/// What a person stated about the rollover of `apex`.
+pub(super) fn facts(connection: &Connection, apex: &[u8]) -> Result<Vec<SigningFact>, StoreError> {
+    every_of(
+        connection,
+        ("signing_facts", MAX_FACTS),
+        (
+            &format!("SELECT {FACTS} FROM signing_facts WHERE apex = ?1"),
+            [apex],
+        ),
+        fact_of,
+    )
+}
+
+/// The TTL of the DS sets of `apex` that were seen.
+pub(super) fn ds_ttl(connection: &Connection, apex: &[u8]) -> Result<DsTtlSeen, StoreError> {
+    let found = every_of(
+        connection,
+        ("signing_parent", 1),
+        (
+            &format!("SELECT {PARENTS} FROM signing_parent WHERE apex = ?1"),
+            [apex],
+        ),
+        parent_of,
+    )?;
+    Ok(found.first().map(|row| row.ds_ttl).unwrap_or_default())
+}
+
 /// The id of the last restore and the mark of lost facts, from the store row.
 pub(super) fn store_row(
     connection: &Connection,
@@ -593,6 +620,7 @@ pub(in crate::witness) fn check(
             let target = &stored.target;
             let problem = match head.kind {
                 DecisionKind::Release => Some("an open end of a hold"),
+                DecisionKind::Said => Some("an open statement of a person"),
                 DecisionKind::Keys if !keys.insert(command.clone()) => {
                     Some("a change of keys of two zones")
                 }
@@ -715,7 +743,7 @@ pub(super) fn voided(connection: &Connection) -> Result<Vec<DecisionHead>, Store
         ("signing_decisions", MAX_DECISIONS),
         &format!(
             "SELECT {DECISIONS} FROM signing_decisions
-             WHERE result = 'void' AND kind IN ('release', 'leave') ORDER BY command"
+             WHERE result = 'void' AND kind IN ('release', 'leave', 'said') ORDER BY command"
         ),
         head_of,
     )
@@ -901,6 +929,7 @@ fn head_of(row: &Row<'_>) -> Result<DecisionHead, StoreError> {
         ("keys", None) => DecisionKind::Keys,
         ("leave", None) => DecisionKind::Leave,
         ("release", None) => DecisionKind::Release,
+        ("said", None) => DecisionKind::Said,
         _ => return Err(cells.bad("an unknown kind, or a revision that does not fit it")),
     };
     let result = cells.text(6, MAX_WORD)?;

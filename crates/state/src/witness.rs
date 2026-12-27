@@ -83,10 +83,11 @@ pub use signing::{
     MAX_RETIRED_NAME, MAX_SERVER_ROWS, MAX_SERVERS_OF_APEX, MAX_SIGNED_ROWS, MAX_TARGETS,
     MAX_WAITS, MAX_ZONE_ID, NewDecision, NewHold, NewRow, NewSource, ParentLook, Permission,
     PermissionEvidence, RanBefore, RanPointer, RestoreId, RestoreSigning, RestoredSigning, RestsOn,
-    RunningWait, SaidFact, ServedKey, ServedSigned, Settled, SignedFact, SignedServe, SigningBasis,
-    SigningDecision, SigningFact, SigningHold, SigningParent, SigningRelease, SigningRollover,
-    SigningRows, SigningServer, SigningTarget, SigningWait, StoredTarget, TargetLine,
-    TargetRollover, TargetRow, TargetState, WaitKind, settle_restored_overrides,
+    RunningWait, SaidFact, SaidStep, ServedKey, ServedSigned, Settled, SignedFact, SignedServe,
+    SigningBasis, SigningDecision, SigningFact, SigningHold, SigningParent, SigningRelease,
+    SigningRollover, SigningRows, SigningServer, SigningTarget, SigningWait, StepRests,
+    StoredTarget, TargetLine, TargetRollover, TargetRow, TargetState, WaitKind,
+    settle_restored_overrides,
 };
 pub(crate) use start::schema_stands;
 pub use start::{WitnessFound, WitnessLook, WitnessStart};

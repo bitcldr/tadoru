@@ -7,12 +7,18 @@
 
 use std::net::SocketAddr;
 
-use rusqlite::{Transaction, params};
-use tadoru_core::UnixSeconds;
+use dns_proto::Serial;
+use rusqlite::{Connection, OptionalExtension as _, Transaction, params};
+use tadoru_core::{CommandId, UnixSeconds};
 
-use super::TargetRollover;
+use super::looks::octets_of;
+use super::{
+    Cleanup, DecisionEnd, DecisionHead, DecisionKind, DecisionResult, MAX_FACTS,
+    MAX_SERVERS_OF_APEX, Permission, SignedFact, SigningBasis, SigningTarget, StoredTarget,
+    TargetRollover, TargetRow, TargetState, decide, read,
+};
 use crate::error::StoreError;
-use crate::witness::apex_text;
+use crate::witness::{Length, SerialWitness, apex_text};
 
 /// The twelfth migration of the part `serials`: the goal of a rollover, what a person stated for a step
 /// of it, a DS set whose TTL is not known, and the word `said` of a decision. SQLite changes no CHECK
@@ -153,6 +159,229 @@ impl GoalChoice {
             Self::Cancel => "cancel",
         }
     }
+}
+
+impl SaidFact {
+    /// The columns `fact`, `address` and `port`.
+    fn cells(self) -> (&'static str, Vec<u8>, u16) {
+        match self {
+            Self::Server(at) => ("server", octets_of(at.ip()), at.port()),
+            Self::Parent => ("parent", Vec::new(), 0),
+        }
+    }
+}
+
+/// What a person says about the step of a rollover that the person saw, under one audited command.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SaidStep<'a> {
+    pub command: &'a CommandId,
+    /// The id of the audit row of the override.
+    pub audit: [u8; 16],
+    /// The apex in lowercased wire form.
+    pub apex: &'a [u8],
+    pub zone_id: &'a str,
+    /// The step: the key file, the serial of the version that brought it, or `None` for no version yet, and
+    /// the number of the goal, or 0 for no goal.
+    pub key_identity: [u8; 32],
+    pub serial: Option<Serial>,
+    pub goal: u64,
+}
+
+impl SerialWitness {
+    /// Give the rollover of `said` the goal `choice`, at `now`, in one transaction with its receipt, and
+    /// say its number. What a person stated about the step goes, and no wait of the goal from before
+    /// counts for the new one.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::SigningStale`] where `basis` is not what stands, or where the step is another one
+    /// than the person saw. [`StoreError::SigningRefused`] while the facts of the signing are lost, for a
+    /// command that the store holds, and for an apex that a decision owes. [`StoreError::SigningFull`]
+    /// past a limit. Each writes nothing.
+    pub fn choose_goal(
+        &self,
+        said: &SaidStep<'_>,
+        choice: GoalChoice,
+        basis: &SigningBasis,
+        now: UnixSeconds,
+    ) -> Result<u64, StoreError> {
+        self.signing_write(Length::Short, |transaction| {
+            may_say(transaction, said, basis)?;
+            delete(
+                transaction,
+                "signing_facts",
+                " WHERE apex = ?1",
+                params![said.apex],
+            )?;
+            let goal = chosen(transaction, said.apex, choice, now)?;
+            receipt(transaction, said, basis, now)?;
+            Ok(goal)
+        })
+    }
+
+    /// Keep that a person stated `fact` about the step of `said`, at `now`, in one transaction with its
+    /// receipt, and say its number. A fact that was stated again gets a new number. One about an earlier
+    /// step of the apex goes.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Self::choose_goal`], and [`StoreError::SigningRefused`] while no version has the key
+    /// file. The limits are one more than the servers of an apex, and
+    /// [`MAX_FACTS`] for all.
+    pub fn state_fact(
+        &self,
+        said: &SaidStep<'_>,
+        fact: SaidFact,
+        basis: &SigningBasis,
+        now: UnixSeconds,
+    ) -> Result<u64, StoreError> {
+        self.signing_write(Length::Short, |transaction| {
+            may_say(transaction, said, basis)?;
+            let Some(serial) = said.serial.map(Serial::value) else {
+                return Err(decide::refusal(
+                    said.command,
+                    said.apex,
+                    "no version of the zone has the key file yet, so no server can show it",
+                ));
+            };
+            let step = params![said.apex, said.key_identity, serial, said.goal];
+            let of_another = " WHERE apex = ?1 AND (key_identity, serial, goal) <> (?2, ?3, ?4)";
+            delete(transaction, "signing_facts", of_another, step)?;
+            let number = next_number(transaction)?;
+            let (word, address, port) = fact.cells();
+            transaction
+                .execute(
+                    "INSERT OR REPLACE INTO signing_facts (apex, fact, address, port, key_identity,
+                                                           serial, goal, number, stated_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                    params![
+                        said.apex,
+                        word,
+                        address,
+                        port,
+                        said.key_identity,
+                        serial,
+                        said.goal,
+                        number,
+                        now.value()
+                    ],
+                )
+                .map_err(|error| StoreError::failed("keeping a statement", &error))?;
+            for (limit, of) in [
+                (MAX_SERVERS_OF_APEX + 1, "WHERE apex = ?1"),
+                (MAX_FACTS, "WHERE ?1 IS NOT NULL"),
+            ] {
+                let count: usize = transaction
+                    .query_row(
+                        &format!("SELECT COUNT(*) FROM signing_facts {of}"),
+                        params![said.apex],
+                        |row| row.get(0),
+                    )
+                    .map_err(|error| StoreError::failed("counting the statements", &error))?;
+                if count > limit {
+                    let what = "statements about servers";
+                    return Err(StoreError::SigningFull { what, count, limit });
+                }
+            }
+            receipt(transaction, said, basis, now)?;
+            Ok(number)
+        })
+    }
+}
+
+/// Refuse where the person of `said` saw another step than the one that stands, or where something else
+/// is under way at its apex.
+fn may_say(
+    transaction: &Transaction<'_>,
+    said: &SaidStep<'_>,
+    basis: &SigningBasis,
+) -> Result<(), StoreError> {
+    decide::stands(transaction, basis)?;
+    let refused = |problem: &str| Err(decide::refusal(said.command, said.apex, problem));
+    if basis.lost.is_some() {
+        return refused("the facts of the signing are lost, and a start holds each zone first");
+    }
+    if read::head(transaction, said.command)?.is_some() {
+        return refused("the store holds a decision of this command already");
+    }
+    if decide::is_owed(transaction, said.apex)? {
+        return refused("another open decision owes a target of the apex");
+    }
+    let is_step: bool = transaction
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM served_signed
+                 WHERE apex = ?1 AND key = ?2 AND brought IS ?3)",
+            params![said.apex, said.key_identity, said.serial.map(Serial::value)],
+            |row| row.get(0),
+        )
+        .map_err(|error| StoreError::failed("reading what is served signed", &error))?;
+    match is_step && goal_of(transaction, said.apex)? == said.goal {
+        true => Ok(()),
+        false => Err(StoreError::SigningStale {
+            what: "step of the rollover",
+        }),
+    }
+}
+
+/// The number of the goal of `apex`, or 0 for none.
+pub(super) fn goal_of(connection: &Connection, apex: &[u8]) -> Result<u64, StoreError> {
+    connection
+        .query_row(
+            "SELECT goal FROM signing_rollovers WHERE apex = ?1",
+            params![apex],
+            |row| row.get(0),
+        )
+        .optional()
+        .map(Option::unwrap_or_default)
+        .map_err(|error| StoreError::failed("reading the goal of a rollover", &error))
+}
+
+/// Write the receipt of `said`: a decision that is written ended.
+fn receipt(
+    transaction: &Transaction<'_>,
+    said: &SaidStep<'_>,
+    basis: &SigningBasis,
+    now: UnixSeconds,
+) -> Result<(), StoreError> {
+    let head = DecisionHead {
+        command: said.command.clone(),
+        kind: DecisionKind::Said,
+        restore: basis.restore,
+        decided_at: now,
+        end: None,
+    };
+    let end = DecisionEnd {
+        result: DecisionResult::Applied,
+        at: now,
+        problem: None,
+        made: None,
+    };
+    decide::insert_head(transaction, &head, Some(&end))?;
+    let target = SigningTarget {
+        apex: said.apex.to_vec(),
+        zone_id: Some(said.zone_id.to_owned()),
+        base: None,
+        row: TargetRow::Stays,
+        fact: SignedFact::Keep,
+        ends_hold: None,
+        source: None,
+        key_before: None,
+        key_after: None,
+        frames: None,
+        end: None,
+        permission: Some(Permission::asked(said.audit)),
+        retired_name: None,
+        key_note: None,
+        rollover: None,
+    };
+    let stored = StoredTarget {
+        target,
+        state: TargetState::Done,
+        cleanup: Cleanup::None,
+        problem: None,
+    };
+    decide::insert_target(transaction, said.command.as_str(), &stored)?;
+    decide::within_limits(transaction)
 }
 
 /// The next number of a goal or of a stated fact. The store gives none twice.

@@ -3,7 +3,10 @@
 
 use rusqlite::{Transaction, params};
 
-use super::{DecisionKind, NewDecision, SigningBasis, SigningWait, decide, looks};
+use super::{
+    DecisionKind, DsTtlSeen, NewDecision, SigningBasis, SigningFact, SigningWait, decide, looks,
+    read, rollovers,
+};
 use crate::error::StoreError;
 
 /// The fact that a decision about keys rests on. The transaction of the decision reads it again.
@@ -14,6 +17,23 @@ pub enum RestsOn<'a> {
     Ready { apex: &'a [u8], key: [u8; 32] },
     /// This wait, as the caller read it. Whether it is over is for the caller to say.
     Wait(&'a SigningWait),
+    /// All that the last step of a rollover rests on, as the caller read it.
+    Step(StepRests<'a>),
+}
+
+/// What the last step of a rollover rests on. Another write can change each part of it alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StepRests<'a> {
+    /// The apex in lowercased wire form.
+    pub apex: &'a [u8],
+    /// Each wait that the step needed. Whether they are over is for the caller to say.
+    pub waits: &'a [SigningWait],
+    /// The number of the goal, or 0 for none.
+    pub goal: u64,
+    /// Each stated fact that the judgment used.
+    pub facts: &'a [SigningFact],
+    /// The TTL of the DS sets that the length of the wait came from.
+    pub ds_ttl: DsTtlSeen,
 }
 
 impl RestsOn<'_> {
@@ -21,6 +41,7 @@ impl RestsOn<'_> {
         match self {
             Self::Ready { apex, .. } => apex,
             Self::Wait(wait) => &wait.apex,
+            Self::Step(step) => step.apex,
         }
     }
 
@@ -42,13 +63,48 @@ impl RestsOn<'_> {
         }
         match self {
             Self::Ready { apex, key } => ready(transaction, apex, *key),
-            // The time of a wait from before a restore proves nothing about the keys of now.
-            Self::Wait(wait) if wait.restore != basis.restore => {
-                Err(StoreError::SigningStale { what: "wait" })
-            }
-            Self::Wait(wait) => looks::standing(transaction, &wait.apex, wait.kind, Some(wait)),
+            Self::Wait(wait) => waited(transaction, self.apex(), wait, basis),
+            Self::Step(step) => step.stands(transaction, basis),
         }
     }
+}
+
+impl StepRests<'_> {
+    fn stands(
+        &self,
+        transaction: &Transaction<'_>,
+        basis: &SigningBasis,
+    ) -> Result<(), StoreError> {
+        let stale = |what| Err(StoreError::SigningStale { what });
+        for wait in self.waits {
+            waited(transaction, self.apex, wait, basis)?;
+        }
+        if rollovers::goal_of(transaction, self.apex)? != self.goal {
+            return stale("goal of the rollover");
+        }
+        let stated = read::facts(transaction, self.apex)?;
+        if !self.facts.iter().all(|fact| stated.contains(fact)) {
+            return stale("statement about the rollover");
+        }
+        match read::ds_ttl(transaction, self.apex)? == self.ds_ttl {
+            true => Ok(()),
+            false => stale("time to live of the DS records"),
+        }
+    }
+}
+
+/// Refuse where `wait` is not the row of `apex` any more. The time of a wait from before a restore
+/// proves nothing about the keys of now.
+fn waited(
+    transaction: &Transaction<'_>,
+    apex: &[u8],
+    wait: &SigningWait,
+    basis: &SigningBasis,
+) -> Result<(), StoreError> {
+    if wait.restore != basis.restore {
+        return Err(StoreError::SigningStale { what: "wait" });
+    }
+    looks::standing(transaction, apex, wait.kind, Some(wait))
 }
 
 /// Refuse where the first DS wait of `apex` did not end with `key`.

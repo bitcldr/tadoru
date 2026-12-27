@@ -118,8 +118,9 @@ pub use witness::{
     FramesOf, GoalChoice, HoldCause, HoldWord, JournalEnd, KeyBrought, KeyStood, LookWrite,
     MAX_SERVER_ROWS, MAX_SERVERS_OF_APEX, NewDecision, NewHold, NewRow, NewSource, ParentLook,
     Permission, PermissionEvidence, RanBefore, RanPointer, RestoreId, RestoreSigning,
-    RestoredSigning, RestsOn, RunningWait, SaidFact, ServedKey, ServedSigned, Settled, SignedFact,
-    SignedServe, SigningBasis, SigningDecision, SigningFact, SigningHold, SigningParent,
-    SigningRelease, SigningRollover, SigningRows, SigningServer, SigningTarget, SigningWait,
-    StoredTarget, TargetLine, TargetRollover, TargetRow, TargetState, WaitKind,
+    RestoredSigning, RestsOn, RunningWait, SaidFact, SaidStep, ServedKey, ServedSigned, Settled,
+    SignedFact, SignedServe, SigningBasis, SigningDecision, SigningFact, SigningHold,
+    SigningParent, SigningRelease, SigningRollover, SigningRows, SigningServer, SigningTarget,
+    SigningWait, StepRests, StoredTarget, TargetLine, TargetRollover, TargetRow, TargetState,
+    WaitKind,
 };

@@ -618,6 +618,12 @@ fn whole(new: &NewDecision) -> Result<(), StoreError> {
     if new.kind == DecisionKind::Release {
         return refused(&[], "the end of a hold is one transaction, and no decision");
     }
+    if new.kind == DecisionKind::Said {
+        return refused(
+            &[],
+            "what a person says is one transaction, and no decision",
+        );
+    }
     if let DecisionKind::Generation { revision, before } = new.kind {
         if [Some(revision), before]
             .into_iter()

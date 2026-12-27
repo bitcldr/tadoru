@@ -339,7 +339,8 @@ fn carries_out(head: &DecisionHead, stored: &StoredTarget, row: &OverrideRow) ->
         DecisionKind::Generation { .. } => {
             row.asked == OverrideWay::Leave && stored.target.fact == SignedFact::End
         }
-        DecisionKind::Keys => false,
+        // No row of the ledger asks for a statement yet.
+        DecisionKind::Keys | DecisionKind::Said => false,
     };
     is_way
         && head.command == row.command
@@ -399,7 +400,7 @@ fn was_made(
 ) -> Result<Option<bool>, StoreError> {
     let revision = match head.kind {
         // One transaction writes the decision and does its change.
-        DecisionKind::Leave | DecisionKind::Release => return Ok(Some(true)),
+        DecisionKind::Leave | DecisionKind::Release | DecisionKind::Said => return Ok(Some(true)),
         DecisionKind::Keys => return Ok(None),
         DecisionKind::Generation { revision, .. } => revision,
     };

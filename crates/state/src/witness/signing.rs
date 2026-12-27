@@ -53,9 +53,9 @@ pub use restore::settle_restored_overrides;
 pub use restore::{
     DecisionSide, EndedDecision, RanBefore, RanPointer, RestoreSigning, RestoredSigning,
 };
-pub use rests_on::RestsOn;
+pub use rests_on::{RestsOn, StepRests};
 pub(super) use rollovers::MIGRATION_12;
-pub use rollovers::{GoalChoice, SaidFact, SigningFact, SigningRollover};
+pub use rollovers::{GoalChoice, SaidFact, SaidStep, SigningFact, SigningRollover};
 pub use serve::SignedServe;
 
 /// How many apexes "served signed" holds, and how many holds stand: one for each row that the
@@ -454,6 +454,8 @@ pub enum DecisionKind {
     Leave,
     /// The end of a hold with the zone still signed. It is written ended, as a receipt.
     Release,
+    /// What a person chose or stated for a rollover. It is written ended, as a receipt.
+    Said,
 }
 
 impl DecisionKind {
@@ -463,6 +465,7 @@ impl DecisionKind {
             Self::Keys => "keys",
             Self::Leave => "leave",
             Self::Release => "release",
+            Self::Said => "said",
         }
     }
 }
