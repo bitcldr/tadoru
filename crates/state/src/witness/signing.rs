@@ -641,9 +641,13 @@ pub struct SigningTarget {
 pub enum TargetRollover {
     /// It starts the rollover of the key that the parent names, with the goal to finish it.
     Start,
-    /// It starts the rollover of a ZSK. That one goes on with no goal.
+    /// It starts the rollover of a ZSK. That one goes on with no goal until a person chooses one.
     StartZsk,
-    /// It ends a rollover.
+    /// It ends the rollover of a ZSK with the ZSK of before, because a person cancelled it. The time of
+    /// that ZSK starts again. The decision rests on [`RestsOn::Step`], and on no wait for a DS.
+    CancelZsk,
+    /// It ends the rollover of the key that the parent names, and the decision rests on
+    /// [`RestsOn::Step`]. The rollover of a ZSK that finishes ends with a change that is no step here.
     End {
         /// The key that the parent names from now on, by the SHA-256 digest of its DNSKEY data. Its first
         /// DS wait is over with this step. `None` leaves what the store says.
@@ -656,6 +660,7 @@ impl TargetRollover {
         match self {
             Self::Start => "start",
             Self::StartZsk => "start-zsk",
+            Self::CancelZsk => "cancel-zsk",
             Self::End { .. } => "end",
         }
     }
@@ -663,7 +668,7 @@ impl TargetRollover {
     fn ready(self) -> Option<[u8; 32]> {
         match self {
             Self::End { ready } => ready,
-            Self::Start | Self::StartZsk => None,
+            Self::Start | Self::StartZsk | Self::CancelZsk => None,
         }
     }
 
@@ -672,6 +677,7 @@ impl TargetRollover {
         match (word, ready) {
             ("start", None) => Some(Self::Start),
             ("start-zsk", None) => Some(Self::StartZsk),
+            ("cancel-zsk", None) => Some(Self::CancelZsk),
             ("end", ready) => Some(Self::End { ready }),
             _ => None,
         }

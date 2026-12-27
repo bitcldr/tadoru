@@ -13,7 +13,7 @@ use super::{
     FramesOf, JournalEnd, KeyStood, MAX_ALL_FRAMES, MAX_DECISIONS, MAX_EVIDENCE, MAX_FRAMES,
     MAX_KEY_NOTE, MAX_RETIRED_NAME, MAX_SIGNED_ROWS, MAX_TARGETS, MAX_ZONE_ID, NewDecision, NewRow,
     Permission, RestsOn, SignedFact, SigningBasis, SigningDecision, SigningTarget, StoredTarget,
-    TargetRollover, TargetRow, TargetState, cut, cut_to, in_use, rollovers,
+    TargetRollover, TargetRow, TargetState, WaitKind, cut, cut_to, in_use, rollovers,
 };
 use crate::error::StoreError;
 use crate::witness::{
@@ -96,7 +96,8 @@ impl SerialWitness {
     ///
     /// [`StoreError::SigningRefused`] for a decision whose parts do not hold together, for a
     /// command that stands already, for a target that the rows of the store do not allow, for a
-    /// generation beside one that owes a target, and while the facts of the signing are lost.
+    /// generation beside one that owes a target, for the last step of a rollover, which
+    /// [`Self::decide_resting`] alone takes, and while the facts of the signing are lost.
     /// [`StoreError::SigningStale`] where `basis` is not what stands, or where a generation does not
     /// replace the active revision. [`StoreError::SigningFull`] and [`StoreError::WitnessFull`] past
     /// a limit. Each writes nothing.
@@ -141,6 +142,21 @@ impl SerialWitness {
         now: UnixSeconds,
     ) -> Result<(), StoreError> {
         whole(new)?;
+        for target in &new.targets {
+            let is_cancel_of_zsk = match target.rollover {
+                Some(TargetRollover::CancelZsk) => true,
+                Some(TargetRollover::End { .. }) => false,
+                Some(TargetRollover::Start | TargetRollover::StartZsk) | None => continue,
+            };
+            let refused = |problem| Err(refusal(&new.command, &target.apex, problem));
+            let Some((RestsOn::Step(rests), _)) = rests_on else {
+                return refused("the last step of a rollover rests on all that its judgment read");
+            };
+            // The parent names no ZSK, so such a wait is of the rollover of another key.
+            if is_cancel_of_zsk && rests.waits.iter().any(|wait| wait.kind == WaitKind::Ds) {
+                return refused("the cancel of a rollover of a ZSK rests on no wait for a DS");
+            }
+        }
         self.signing_write(length_of(new.targets.len()), |transaction| {
             stands(transaction, basis)?;
             if let Some((fact, is_good)) = rests_on {
@@ -856,6 +872,18 @@ fn decided(
                 &new.command,
                 &target.apex,
                 "the name is signed or held, and a key file comes there with its source alone",
+            ));
+        }
+        // The settle writes the step where another key file comes. With no key file to replace, or with
+        // the new one there already, the step would be lost with no word.
+        if target.rollover.is_some()
+            && (target.key_before.is_none()
+                || read::served_signed_with(transaction, &target.apex)? != Some(target.key_before))
+        {
+            return Err(refusal(
+                &new.command,
+                &target.apex,
+                "a step of a rollover replaces the key file that the zone is served signed with",
             ));
         }
         allowed(transaction, target, old, lost, now)

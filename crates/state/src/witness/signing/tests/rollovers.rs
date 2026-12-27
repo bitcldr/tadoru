@@ -27,6 +27,26 @@ fn step(rollover: TargetRollover) -> SigningTarget {
     }
 }
 
+/// Decide `rollover` of `a.test` under the command `k`. An end rests on all that the store holds.
+fn decides_step(store: &SerialWitness, rollover: TargetRollover) {
+    let new = decision("k", DecisionKind::Keys, vec![step(rollover)]);
+    if matches!(rollover, TargetRollover::Start | TargetRollover::StartZsk) {
+        return store.decides(&new, AT).unwrap();
+    }
+    let (name, read) = (apex("a.test"), rows(store));
+    let rests = StepRests {
+        apex: &name,
+        waits: &read.waits,
+        goal: read.rollovers.first().map_or(0, |of| of.goal),
+        facts: &read.facts,
+        ds_ttl: read.parents.first().map(|of| of.ds_ttl).unwrap_or_default(),
+    };
+    let now = basis(store, BEFORE);
+    store
+        .decide_resting(&new, RestsOn::Step(rests), &|| true, &now, AT)
+        .unwrap();
+}
+
 /// How the new key file of a step came into its place.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Ends {
@@ -44,11 +64,9 @@ fn after(rollover: TargetRollover, ends: Ends) -> (tempfile::TempDir, SerialWitn
     let (dir, store) = store();
     sign(&store, "a.test");
     super::in_use::chosen(&store, "a.test");
-    let (step, name, now) = (step(rollover), apex("a.test"), later(20));
+    let (name, now) = (apex("a.test"), later(20));
     let command = command("k");
-    store
-        .decides(&decision("k", DecisionKind::Keys, vec![step]), AT)
-        .unwrap();
+    decides_step(&store, rollover);
     let fails = |stood| {
         let stood = [(name.clone(), stood)];
         store.fail_decision(&command, ("p", &stood), &basis(&store, BEFORE), now)
@@ -104,7 +122,7 @@ fn a_start_writes_its_goal_with_the_key_file() {
     assert_eq!(held.served_signed[0].started, Some(FROM));
 }
 
-/// The start of a rollover of a ZSK has no goal. It marks the key file that this node made, and a renewal
+/// The start of a rollover of a ZSK writes no goal. It marks the key file that this node made, and a renewal
 /// keeps the mark.
 /// Breaks: it writes a goal. The mark is that of the file before. A renewal takes the mark away.
 #[test]
@@ -163,18 +181,10 @@ fn the_end_of_a_rollover_leaves_no_wait_for_the_first_ds() {
 /// Break: a cancel takes it away.
 #[test]
 fn a_cancel_keeps_that_the_first_wait_was_over() {
-    let (dir, store) = store();
+    let (_dir, store) = store();
     sign(&store, "a.test");
-    by_hand(&dir)
-        .execute(
-            "UPDATE served_signed SET ds_ready = ?1, ds_ready_at = ?2",
-            rusqlite::params![READY, NOW],
-        )
-        .unwrap();
-    let cancel = step(TargetRollover::End { ready: None });
-    store
-        .decides(&decision("k", DecisionKind::Keys, vec![cancel]), AT)
-        .unwrap();
+    first_wait_ended(&store);
+    decides_step(&store, TargetRollover::End { ready: None });
     store
         .settles(&command("k"), &[apex("a.test")], later(20))
         .unwrap();
@@ -182,6 +192,235 @@ fn a_cancel_keeps_that_the_first_wait_was_over() {
     assert_eq!(held.key, Some(TO));
     let found = held.ds_ready.map(|of| (of.key, of.at));
     assert_eq!(found, Some((READY, UnixSeconds::new(NOW))));
+}
+
+/// The cancel of the rollover of a ZSK starts the time of the ZSK that stays again, with a goal of a
+/// person and without one, or the next look starts the same rollover. The end of the rollover of another
+/// key keeps the time, whatever its goal is. Only the finish of that one writes the key that is ready.
+/// Breaks: the word settles as a plain end. Each end with no ready key starts the time.
+#[test]
+fn a_cancel_of_a_zsk_rollover_starts_the_time_of_the_zsk_again() {
+    const ZSK: [u8; 32] = [8; 32];
+    let (cancel, old_stays) = (
+        TargetRollover::CancelZsk,
+        TargetRollover::End { ready: None },
+    );
+    let new_stays = TargetRollover::End { ready: Some(READY) };
+    let ways = [
+        (KeyStood::After, false),
+        (KeyStood::After, true),
+        (KeyStood::NotAfter, true),
+    ];
+    let steps = [cancel, old_stays, new_stays];
+    let cases =
+        (steps.into_iter()).flat_map(|step| ways.map(|(stood, fails)| (step, stood, fails)));
+    for (step, stood, fails) in cases {
+        for has_goal in [false, true] {
+            let (_dir, store) = store();
+            sign(&store, "a.test");
+            if has_goal {
+                super::in_use::chosen(&store, "a.test");
+            }
+            let (name, now) = (apex("a.test"), basis(&store, BEFORE));
+            assert!(store.note_zsk(&now, &name, FROM, ZSK, AT).unwrap());
+            decides_step(&store, step);
+            match fails {
+                true => {
+                    let stood = [(name.clone(), stood)];
+                    let failed = ("p", &stood[..]);
+                    store
+                        .fail_decision(&command("k"), failed, &now, later(20))
+                        .unwrap();
+                }
+                false => drop(
+                    store
+                        .settles(&command("k"), std::slice::from_ref(&name), later(20))
+                        .unwrap(),
+                ),
+            }
+            let is_in_place = stood == KeyStood::After;
+            let what = format!("{step:?}, {stood:?}, goal {has_goal}, fails {fails}");
+            let held = rows(&store);
+            let served = &held.served_signed[0];
+            let starts_again = is_in_place && step == cancel;
+            let expected = ActiveZsk {
+                key: ZSK,
+                since: if starts_again { later(20) } else { AT },
+            };
+            assert_eq!(served.zsk, Some(expected), "{what}");
+            let ready = served.ds_ready.map(|ready| ready.key);
+            let is_ready = is_in_place && step == new_stays;
+            assert_eq!(ready, is_ready.then_some(READY), "{what}");
+            let goals = usize::from(has_goal && !is_in_place);
+            assert_eq!(held.rollovers.len(), goals, "{what}");
+        }
+    }
+    // A zone whose ZSK no look saw has no time to start.
+    let (_dir, store) = store();
+    sign(&store, "a.test");
+    decides_step(&store, cancel);
+    store
+        .settles(&command("k"), &[apex("a.test")], later(20))
+        .unwrap();
+    assert_eq!(rows(&store).served_signed[0].zsk, None);
+}
+
+/// Only the rollover of the key that the parent names has a wait for a DS, so the cancel of one of a ZSK
+/// that rests on such a wait is refused. Break: take it.
+#[test]
+fn a_cancel_of_a_zsk_rollover_rests_on_no_ds_wait() {
+    let (_dir, store) = store();
+    sign(&store, "a.test");
+    let (name, now) = (apex("a.test"), basis(&store, AFTER));
+    let wait = |kind| SigningWait {
+        apex: name.clone(),
+        kind,
+        restore: None,
+        key_identity: Some(FROM),
+        serial: Some(6),
+        needed_ms: 9,
+        proved_ms: 9,
+        boot_id: [7; 16],
+        boot_ms: 7,
+        goal: 0,
+        revision: 0,
+    };
+    for kind in [WaitKind::Signature, WaitKind::Ds] {
+        let none = DsTtlSeen::default();
+        store.put_wait(&now, &wait(kind), None, none).unwrap();
+    }
+    let read = rows(&store);
+    let cancel = |waits: &[SigningWait]| {
+        let new = decision(
+            "k",
+            DecisionKind::Keys,
+            vec![step(TargetRollover::CancelZsk)],
+        );
+        let rests = RestsOn::Step(StepRests {
+            apex: &name,
+            waits,
+            goal: 0,
+            facts: &[],
+            ds_ttl: read.parents.first().map(|of| of.ds_ttl).unwrap_or_default(),
+        });
+        store.decide_resting(&new, rests, &|| true, &now, AT)
+    };
+    let before = dump(&store.lock());
+    let refused = cancel(&read.waits);
+    assert!(
+        matches!(refused, Err(StoreError::SigningRefused { .. })),
+        "{refused:?}"
+    );
+    assert_eq!(dump(&store.lock()), before);
+    let signature: Vec<_> = (read.waits.iter())
+        .filter(|wait| wait.kind == WaitKind::Signature)
+        .cloned()
+        .collect();
+    assert_eq!(signature.len(), 1);
+    cancel(&signature).unwrap();
+}
+
+/// The last step goes in with all that its judgment read, and never without it, also where it needed no
+/// wait. Breaks: take it with no check. Take it with a check of one wait, or of the first DS wait.
+#[test]
+fn an_end_is_refused_without_what_its_judgment_read() {
+    let (_dir, store) = store();
+    sign(&store, "a.test");
+    let name = apex("a.test");
+    let now = basis(&store, AFTER);
+    let wait = SigningWait {
+        apex: name.clone(),
+        kind: WaitKind::Dnskey,
+        restore: None,
+        key_identity: Some(FROM),
+        serial: Some(6),
+        needed_ms: 9,
+        proved_ms: 9,
+        boot_id: [7; 16],
+        boot_ms: 7,
+        goal: 0,
+        revision: 0,
+    };
+    store
+        .put_wait(&now, &wait, None, DsTtlSeen::default())
+        .unwrap();
+    let wait = rows(&store).waits.remove(0);
+    first_wait_ended(&store);
+    for last in [
+        TargetRollover::CancelZsk,
+        TargetRollover::End { ready: None },
+        TargetRollover::End { ready: Some(READY) },
+    ] {
+        let end = step(last);
+        let new = decision("k", DecisionKind::Keys, vec![end]);
+        let of_ready = RestsOn::Ready {
+            apex: &name,
+            key: READY,
+        };
+        let before = dump(&store.lock());
+        for done in [
+            store.decides(&new, AT),
+            store.decide_resting(&new, RestsOn::Wait(&wait), &|| true, &now, AT),
+            store.decide_resting(&new, of_ready, &|| true, &now, AT),
+        ] {
+            assert!(
+                matches!(done, Err(StoreError::SigningRefused { .. })),
+                "{last:?}: {done:?}"
+            );
+        }
+        assert_eq!(dump(&store.lock()), before);
+    }
+    decides_step(&store, TargetRollover::End { ready: None });
+}
+
+/// The first DS wait of the only signed zone ended with [`READY`].
+fn first_wait_ended(store: &SerialWitness) {
+    store
+        .lock()
+        .execute(
+            "UPDATE served_signed SET ds_ready = ?1, ds_ready_at = ?2",
+            rusqlite::params![READY, NOW],
+        )
+        .unwrap();
+}
+
+/// A step replaces the key file that the zone is served signed with. Where the store has no such row,
+/// no key file in it, the one of after or a third one, its settle would do nothing, so the decision is
+/// refused. Breaks: do not look at the row. Take a target with no key file of before.
+#[test]
+fn a_step_replaces_the_key_file_that_is_served() {
+    let start = step(TargetRollover::Start);
+    let from_none = SigningTarget {
+        key_before: None,
+        ..start.clone()
+    };
+    for (what, change, target) in [
+        ("no row", "DELETE FROM served_signed", &start),
+        ("no key", "UPDATE served_signed SET key = NULL", &start),
+        ("no key", "UPDATE served_signed SET key = NULL", &from_none),
+        (
+            "after",
+            "UPDATE served_signed SET key = CAST(replace(hex(zeroblob(32)), '00', char(6)) AS BLOB)",
+            &start,
+        ),
+        (
+            "a third one",
+            "UPDATE served_signed SET key = zeroblob(32)",
+            &start,
+        ),
+    ] {
+        let (_dir, store) = store();
+        sign(&store, "a.test");
+        assert_eq!(store.lock().execute(change, []).unwrap(), 1);
+        let before = dump(&store.lock());
+        let new = decision("k", DecisionKind::Keys, vec![target.clone()]);
+        let done = store.decides(&new, AT);
+        assert!(
+            matches!(done, Err(StoreError::SigningRefused { .. })),
+            "{what}: {done:?}"
+        );
+        assert_eq!(dump(&store.lock()), before, "{what}");
+    }
 }
 
 /// A step of a rollover is a change of keys that signs the zone with another key file, and no other
@@ -401,6 +640,48 @@ fn a_person_speaks_only_for_the_step_that_was_seen() {
         )
         .unwrap();
     refuses(&good, &now, false);
+}
+
+/// The id of the zone is counted in octets, as the read of the receipt does. One that is past the limit
+/// or empty is refused, and nothing of the choice or the statement stays. One at the limit reads back.
+/// Breaks: no look at the length. It counts characters.
+#[test]
+fn a_receipt_that_no_start_can_read_is_never_written() {
+    let (_dir, store) = store();
+    sign(&store, "a.test");
+    let name = apex("a.test");
+    let now = basis(&store, AFTER);
+    let of = |id: &str, zone_id: &str, chooses: bool| {
+        let command = command(id);
+        let said = SaidStep {
+            zone_id,
+            ..said(&command, &name, 0)
+        };
+        match chooses {
+            true => store.choose_goal(&said, GoalChoice::Finish, &now, AT),
+            false => store.state_fact(&said, SaidFact::Parent, &now, AT),
+        }
+    };
+    let before = dump(&store.lock());
+    let long = "z".repeat(MAX_ZONE_ID + 1);
+    for zone_id in ["", &long, &"\u{e9}".repeat(MAX_ZONE_ID)] {
+        for chooses in [true, false] {
+            let done = of("k", zone_id, chooses);
+            assert!(
+                matches!(done, Err(StoreError::SigningRefused { .. })),
+                "{done:?}"
+            );
+            assert_eq!(dump(&store.lock()), before);
+        }
+    }
+    let most = "\u{e9}".repeat(MAX_ZONE_ID / 2) + "z";
+    assert_eq!(most.len(), MAX_ZONE_ID);
+    of("fact", &most, false).unwrap();
+    of("goal", &most, true).unwrap();
+    for id in ["fact", "goal"] {
+        let receipt = store.decision(&command(id)).unwrap().unwrap();
+        assert_eq!(receipt.targets[0].target.zone_id.as_ref(), Some(&most));
+    }
 }
 
 /// A statement that is made again has a new number, and it takes the place of the first. One about a

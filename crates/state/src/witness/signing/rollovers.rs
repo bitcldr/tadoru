@@ -14,8 +14,8 @@ use tadoru_core::{CommandId, UnixSeconds};
 use super::looks::octets_of;
 use super::{
     Cleanup, DecisionEnd, DecisionHead, DecisionKind, DecisionResult, MAX_FACTS,
-    MAX_SERVERS_OF_APEX, Permission, SignedFact, SigningBasis, SigningTarget, StoredTarget,
-    TargetRollover, TargetRow, TargetState, decide, read,
+    MAX_SERVERS_OF_APEX, MAX_ZONE_ID, Permission, SignedFact, SigningBasis, SigningTarget,
+    StoredTarget, TargetRollover, TargetRow, TargetState, decide, read,
 };
 use crate::error::StoreError;
 use crate::witness::{Length, SerialWitness, apex_text};
@@ -196,7 +196,8 @@ impl SerialWitness {
     ///
     /// [`StoreError::SigningStale`] where `basis` is not what stands, or where the step is another one
     /// than the person saw. [`StoreError::SigningRefused`] while the facts of the signing are lost, for a
-    /// command that the store holds, and for an apex that a decision owes. [`StoreError::SigningFull`]
+    /// command that the store holds, for an id of the zone that is empty or past its limit, and for an
+    /// apex that a decision owes. [`StoreError::SigningFull`]
     /// past a limit. Each writes nothing.
     pub fn choose_goal(
         &self,
@@ -300,6 +301,9 @@ fn may_say(
     let refused = |problem: &str| Err(decide::refusal(said.command, said.apex, problem));
     if basis.lost.is_some() {
         return refused("the facts of the signing are lost, and a start holds each zone first");
+    }
+    if said.zone_id.is_empty() || said.zone_id.len() > MAX_ZONE_ID {
+        return refused("the id of the zone is empty or past its limit");
     }
     if read::head(transaction, said.command)?.is_some() {
         return refused("the store holds a decision of this command already");
@@ -414,7 +418,8 @@ fn chosen(
         .map_err(|error| StoreError::failed("writing the goal of a rollover", &error))
 }
 
-/// The key file of the step `step` is the one of `apex` now. The caller ended the step from before.
+/// The key file of the step `step` is the one of `apex` now. The caller ended the step from before,
+/// which had the goal `goal`, or 0 for none.
 pub(super) fn settled(
     transaction: &Transaction<'_>,
     apex: &[u8],
@@ -433,6 +438,12 @@ pub(super) fn settled(
         TargetRollover::End { ready: Some(key) } => transaction.execute(
             "UPDATE served_signed SET ds_ready = ?2, ds_ready_at = ?3 WHERE apex = ?1",
             params![apex, key, now.value()],
+        ),
+        // The ZSK that stays is due again after its whole time only, or the next look starts the same
+        // rollover again.
+        TargetRollover::CancelZsk => transaction.execute(
+            "UPDATE served_signed SET zsk_since = ?2 WHERE apex = ?1 AND zsk IS NOT NULL",
+            params![apex, now.value()],
         ),
         TargetRollover::End { ready: None } => return Ok(()),
     };

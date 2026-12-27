@@ -90,13 +90,18 @@ fn a_step_rests_on_the_wait_that_was_read() {
 }
 
 /// The last step of a rollover goes in while each thing that its judgment read stands: each wait, the
-/// goal, each statement that it used and the TTL of the DS records. A statement that it did not use can
-/// change.
+/// goal, each statement and the TTL of the DS records. A statement that came after the read refuses it too.
 /// Breaks: leave out one of the four. Ask for the first wait alone. Compare a statement with no number.
+/// Look only for the statements that the caller names, or count them.
 #[test]
 fn a_last_step_rests_on_each_thing_that_was_read() {
     let name = apex("a.test");
-    let say = |store: &SerialWitness, what: &str, goal, choice: Option<GoalChoice>| {
+    enum Says {
+        Goal(GoalChoice),
+        Fact(SaidFact),
+    }
+    const PARENT: Says = Says::Fact(SaidFact::Parent);
+    let say = |store: &SerialWitness, what: &str, goal, says: Says| {
         let command = command(what);
         let said = SaidStep {
             command: &command,
@@ -108,9 +113,9 @@ fn a_last_step_rests_on_each_thing_that_was_read() {
             goal,
         };
         let now = basis(store, AFTER);
-        match choice {
-            Some(choice) => store.choose_goal(&said, choice, &now, AT).unwrap(),
-            None => store.state_fact(&said, SaidFact::Parent, &now, AT).unwrap(),
+        match says {
+            Says::Goal(choice) => store.choose_goal(&said, choice, &now, AT).unwrap(),
+            Says::Fact(fact) => store.state_fact(&said, fact, &now, AT).unwrap(),
         };
     };
     let again = |store: &SerialWitness, at: usize| {
@@ -127,57 +132,37 @@ fn a_last_step_rests_on_each_thing_that_was_read() {
             .unwrap();
         assert_eq!(done, 1);
     };
-    // Each change after the read, whether the judgment used the statement, and whether the step stands.
+    let server = |store: &SerialWitness| {
+        let at = std::net::SocketAddr::from(([192, 0, 2, 1], 53));
+        say(store, "fact", 1, Says::Fact(SaidFact::Server(at)));
+    };
+    let gone = |store: &SerialWitness| {
+        let done = store.lock().execute("DELETE FROM signing_facts", []);
+        assert_eq!(done.unwrap(), 1);
+    };
+    // Each change after the read.
     type Change<'a> = &'a dyn Fn(&SerialWitness);
-    let changes: [(&str, Change<'_>, bool, bool); 9] = [
-        ("nothing", &|_| {}, true, true),
-        ("the first wait", &|store| again(store, 0), true, false),
-        ("the second wait", &|store| again(store, 1), true, false),
-        (
-            "the goal",
-            &|store| say(store, "goal", 1, Some(GoalChoice::Finish)),
-            false,
-            false,
-        ),
-        (
-            "the statement",
-            &|store| say(store, "fact", 1, None),
-            true,
-            false,
-        ),
-        (
-            "another statement",
-            &|store| say(store, "fact", 1, None),
-            false,
-            true,
-        ),
-        (
-            "a statement that is gone",
-            &|store| {
-                let done = store.lock().execute("DELETE FROM signing_facts", []);
-                assert_eq!(done.unwrap(), 1);
-            },
-            true,
-            false,
-        ),
-        (
-            "the TTL",
-            &|store| ttl(store, "largest_ds_ttl = 7200"),
-            true,
-            false,
-        ),
-        (
-            "a TTL that is not known",
-            &|store| ttl(store, "ttl_unknown = 1"),
-            true,
-            false,
-        ),
+    let changes: [(&str, Change<'_>); 9] = [
+        ("nothing", &|_| {}),
+        ("the first wait", &|store| again(store, 0)),
+        ("the second wait", &|store| again(store, 1)),
+        ("the goal", &|store| {
+            say(store, "goal", 1, Says::Goal(GoalChoice::Finish));
+        }),
+        ("the statement", &|store| say(store, "fact", 1, PARENT)),
+        ("a statement more", &server),
+        ("a statement that is gone", &gone),
+        ("the TTL", &|store| ttl(store, "largest_ds_ttl = 7200")),
+        ("a TTL that is not known", &|store| {
+            ttl(store, "ttl_unknown = 1");
+        }),
     ];
-    for (what, change, uses_fact, stands) in changes {
+    for (what, change) in changes {
+        let stands = what == "nothing";
         let (_dir, store) = store();
         sign(&store, "a.test");
-        say(&store, "one", 0, Some(GoalChoice::Finish));
-        say(&store, "two", 1, None);
+        say(&store, "one", 0, Says::Goal(GoalChoice::Finish));
+        say(&store, "two", 1, PARENT);
         for kind in [WaitKind::Ds, WaitKind::Signature] {
             waits_for(&store, kind, None);
         }
@@ -191,18 +176,50 @@ fn a_last_step_rests_on_each_thing_that_was_read() {
             .unwrap();
         let read = rows(&store);
         assert_eq!((read.waits.len(), read.facts.len()), (2, 1));
-        let facts = if uses_fact { &read.facts[..] } else { &[] };
         let step = StepRests {
             apex: &name,
             waits: &read.waits,
             goal: 1,
-            facts,
+            facts: &read.facts,
             ds_ttl: read.parents[0].ds_ttl,
         };
         change(&store);
         assert_eq!(is_stale(&store, RestsOn::Step(step)), !stands, "{what}");
         let is_written = store.decision(&command("step")).unwrap().is_some();
         assert_eq!(is_written, stands, "{what}");
+    }
+}
+
+/// The statements are compared as a set: their order says nothing, and one that is named twice stands
+/// for no other one and does no harm. Breaks: compare them in their order. Compare how many there are.
+#[test]
+fn a_last_step_compares_the_statements_as_a_set() {
+    let name = apex("a.test");
+    for (what, stands) in [
+        ("another order", true),
+        ("each and one twice", true),
+        ("one twice for both", false),
+    ] {
+        let (_dir, store) = store();
+        sign(&store, "a.test");
+        super::in_use::chosen(&store, "a.test");
+        let mut facts = rows(&store).facts;
+        assert_eq!(facts.len(), 2);
+        match what {
+            "another order" => facts.reverse(),
+            "each and one twice" => facts.push(facts[0].clone()),
+            _ => facts[1] = facts[0].clone(),
+        }
+        let step = StepRests {
+            apex: &name,
+            waits: &[],
+            goal: 1,
+            facts: &facts,
+            ds_ttl: DsTtlSeen::default(),
+        };
+        assert_eq!(is_stale(&store, RestsOn::Step(step)), !stands, "{what}");
+        let is_recorded = store.decision(&command("step")).unwrap().is_some();
+        assert_eq!(is_recorded, stands, "{what}");
     }
 }
 

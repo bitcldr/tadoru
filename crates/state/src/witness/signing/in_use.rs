@@ -50,7 +50,8 @@ pub struct KeyBrought {
 pub struct ActiveZsk {
     /// The SHA-256 digest of the DNSKEY data of the key.
     pub key: [u8; 32],
-    /// The first look that saw it as the active one, by the wall clock.
+    /// The first look that saw it as the active one, or the end of a rollover of it that a person
+    /// cancelled, by the wall clock.
     pub since: UnixSeconds,
 }
 
@@ -126,7 +127,7 @@ pub(super) fn committed(
     rollover: Option<TargetRollover>,
     now: UnixSeconds,
 ) -> Result<(), StoreError> {
-    let is_other = end_step_of_old_key(transaction, apex, key.as_ref())?;
+    let ended = end_step_of_old_key(transaction, apex, key.as_ref())?;
     transaction
         .execute(
             "INSERT INTO served_signed (apex, name, since, key, brought, brought_at)
@@ -147,8 +148,8 @@ pub(super) fn committed(
             ],
         )
         .map_err(|error| StoreError::failed("writing that a zone is served signed", &error))?;
-    match rollover {
-        Some(step) if is_other => rollovers::settled(transaction, apex, step, now),
+    match (rollover, ended) {
+        (Some(step), true) => rollovers::settled(transaction, apex, step, now),
         _ => Ok(()),
     }
 }
@@ -162,7 +163,7 @@ pub(super) fn replaced_alone(
     now: UnixSeconds,
 ) -> Result<(), StoreError> {
     let (apex, key) = (changed.apex.as_slice(), &changed.after);
-    let is_other = end_step_of_old_key(transaction, apex, Some(key))?;
+    let ended = end_step_of_old_key(transaction, apex, Some(key))?;
     transaction
         .execute(
             "UPDATE served_signed SET key = ?2, brought = NULL, brought_at = NULL,
@@ -171,15 +172,14 @@ pub(super) fn replaced_alone(
             params![apex, key],
         )
         .map_err(|error| StoreError::failed("writing the key file of a zone", &error))?;
-    match changed.rollover {
-        Some(step) if is_other => rollovers::settled(transaction, apex, step, now),
+    match (changed.rollover, ended) {
+        (Some(step), true) => rollovers::settled(transaction, apex, step, now),
         _ => Ok(()),
     }
 }
 
 /// End the step of the rollover of `apex` where `key` is another key file than the one of the row: its
-/// waits, its goal and what a person stated are about the one from before. It says whether `key` is
-/// another one.
+/// waits, its goal and what a person stated are about the one from before. It gives whether it did.
 fn end_step_of_old_key(
     transaction: &Transaction<'_>,
     apex: &[u8],

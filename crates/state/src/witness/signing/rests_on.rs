@@ -30,7 +30,7 @@ pub struct StepRests<'a> {
     pub waits: &'a [SigningWait],
     /// The number of the goal, or 0 for none.
     pub goal: u64,
-    /// Each stated fact that the judgment used.
+    /// Each stated fact of the apex, in any order, also one that the judgment did not use.
     pub facts: &'a [SigningFact],
     /// The TTL of the DS sets that the length of the wait came from.
     pub ds_ttl: DsTtlSeen,
@@ -83,7 +83,10 @@ impl StepRests<'_> {
             return stale("goal of the rollover");
         }
         let stated = read::facts(transaction, self.apex)?;
-        if !self.facts.iter().all(|fact| stated.contains(fact)) {
+        // Both ways and no count, because the caller can name one fact twice.
+        let is_same = self.facts.iter().all(|fact| stated.contains(fact))
+            && stated.iter().all(|fact| self.facts.contains(fact));
+        if !is_same {
             return stale("statement about the rollover");
         }
         match read::ds_ttl(transaction, self.apex)? == self.ds_ttl {
