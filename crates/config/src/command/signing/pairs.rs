@@ -282,7 +282,9 @@ impl Locked<'_> {
         let by_override =
             asks.and_then(|((command, turn), _)| turn.permission(command, name, hold.as_ref()));
         let permitted = || {
-            let own = by_override.clone();
+            let own = by_override
+                .as_ref()
+                .map(|(permission, _)| permission.clone());
             own.or_else(|| asks.and_then(|_| hooks::permitted(name)))
         };
         let known = protected.knows_each_name();
@@ -324,6 +326,10 @@ impl Locked<'_> {
                     return refused(&Refusal::SignsAgain);
                 }
                 let granted = self.grant(name, (command, active), hold, permission);
+                let granted = match by_override {
+                    Some((_, key)) => granted.on_key(key),
+                    None => granted,
+                };
                 found
                     .leaves
                     .push(Leaving::new(granted, before.id.clone(), name.clone(), &way));

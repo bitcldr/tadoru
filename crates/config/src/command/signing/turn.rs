@@ -14,6 +14,7 @@ use zone_store::zone_clock::{Ask, SharedClock, SigningTime};
 
 pub(in crate::command) use super::admission::{Asker, NoPass, Until};
 use super::keys::Brings;
+use super::preview::KeySeen;
 use super::renew::NotRenewed;
 use super::run::{
     Attempt, JournalPlace, MadeRun, Making, Outcome, RunInput, Runner, SizeInput, SizeKey, Sizes,
@@ -48,6 +49,8 @@ pub(super) struct Permit {
     pub(super) command: CommandId,
     pub(super) apex: Name<'static>,
     pub(super) hold: Option<SigningHold>,
+    /// The key file that the person saw at the place of the zone.
+    pub(super) key: KeySeen,
     /// The id of the audit row of the override.
     pub(super) audit: [u8; 16],
 }
@@ -71,19 +74,19 @@ impl<'h> Turn<'h> {
         *self.permit.borrow_mut() = Some(permit);
     }
 
-    /// The permission of `command` to end the signing of `apex` while `hold` stands, or `None` where the
-    /// override of this turn is about something else.
+    /// The permission of `command` to end the signing of `apex` while `hold` stands, with the key file for
+    /// which it is, or `None` where the override of this turn is about something else.
     pub(super) fn permission(
         &self,
         command: &CommandId,
         apex: &Name<'_>,
         hold: Option<&SigningHold>,
-    ) -> Option<Permission> {
+    ) -> Option<(Permission, KeySeen)> {
         let permit = self.permit.borrow();
         let permit = permit.as_ref().filter(|permit| {
             permit.command == *command && permit.apex == *apex && permit.hold.as_ref() == hold
         });
-        permit.map(|permit| Permission::asked(permit.audit))
+        permit.map(|permit| (Permission::asked(permit.audit), permit.key))
     }
 
     /// The keys that the change brings for one of its zones.

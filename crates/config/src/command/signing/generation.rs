@@ -1455,14 +1455,22 @@ impl Locked<'_> {
 
     /// Drop the change `command`, which has no decision, for `why`: its files, its revision and then
     /// its row. The owner keeps it until all three went.
-    fn drop_change(&self, command: &CommandId, zones: &[ZoneId], why: String, now: UnixSeconds) {
+    ///
+    /// Whether its row has that end.
+    fn drop_change(
+        &self,
+        command: &CommandId,
+        zones: &[ZoneId],
+        why: String,
+        now: UnixSeconds,
+    ) -> bool {
         self.change_book().drop_it(Dropped {
             command: command.clone(),
             zones: zones.to_vec(),
             why,
         });
         self.owner().put(command, Some(State::Dropping));
-        self.write_off(command, now);
+        self.write_off(command, now)
     }
 
     /// Walk the decided change `command` and publish its end.
@@ -1888,7 +1896,9 @@ impl Locked<'_> {
                         let ids = pending.filled.iter().map(|one| one.source.id().clone());
                         let ids: Vec<ZoneId> = ids.collect();
                         let why = format!("the change was not decided: {}", pending.problem);
-                        self.drop_change(command, &ids, why, now);
+                        if self.drop_change(command, &ids, why, now) {
+                            self.end_undecided_override(command, now);
+                        }
                     }
                     return true;
                 }

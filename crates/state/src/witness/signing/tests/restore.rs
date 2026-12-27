@@ -513,6 +513,48 @@ fn a_receipt_comes_in_only_with_its_row_in_the_ledger() {
     }
 }
 
+/// A backup takes its pointer and its ledger while an override waits, and its witness once the node had
+/// moved on to the change. The archive then has the older pointer with the open decision, and nothing says
+/// that the change was not made. A repeat of the restore says the same.
+/// Break: the older pointer of the archive counts as the word that nothing was made.
+#[test]
+fn an_older_pointer_of_an_archive_does_not_say_that_an_override_failed() {
+    let (_ledger_dir, ledger) = ledger();
+    asks(
+        &ledger,
+        "c",
+        &apex("b.test"),
+        OverrideWay::Leave,
+        [b'b'; 16],
+    );
+    let ran = RanBefore {
+        node: RanPointer::Unknown,
+        archive: RanPointer::At(BEFORE),
+    };
+    // The witness comes after both.
+    let (_copy_dir, copy) = store();
+    let target = leaves("b.test", None, None);
+    copy.decides(&decision("c", GENERATION, vec![target]), AT)
+        .unwrap();
+    assert_eq!(
+        settle_restored_overrides(&ledger, Some(&copy), LATER).unwrap(),
+        0
+    );
+    let (_dir, local) = store();
+    for _ in 0..2 {
+        let restore = RestoreSigning {
+            ran,
+            ..restore_of(ID, false, &|_, _| HoldWord::None)
+        };
+        merged_with(&local, &copy, &ledger, &restore, LATER);
+        let receipt = local.decision(&command("c")).unwrap().unwrap();
+        let row = ledger.signing_override(&command("c")).unwrap().unwrap();
+        assert!(receipt.carried_out(&row).is_some());
+        let end = receipt.head.end.unwrap();
+        assert_eq!((end.result, end.made), (DecisionResult::Void, None));
+    }
+}
+
 /// A restore ends each override of the ledger that comes in as unknown, where the witness of the archive
 /// has no receipt that fits it. One with a receipt stays for the next start, also where the restore ends
 /// that receipt. A receipt of this node counts for nothing, and a row with an end keeps it.

@@ -114,7 +114,7 @@ impl Locked<'_> {
     /// Make the row of the witness durable for each apex that an override with no end names, and for
     /// each one of a receipt. It runs at a start, before anything is published. A start with no
     /// override writes nothing. An override that a generation carries out is left out, because the
-    /// recovery of that generation proves its rows, or holds the name.
+    /// recovery of that generation proves its rows, or the start withholds the name.
     ///
     /// # Errors
     ///
@@ -207,6 +207,17 @@ impl Locked<'_> {
         if let Err(Waits(problem)) = self.settle_override(command, now) {
             self.owes_an_end(command, &problem);
         }
+    }
+
+    /// End the override whose change `command` was not decided and is written off, where it waits for its
+    /// end. The turn that asked for the change got no answer, and no decision is left to end the row by.
+    pub(super) fn end_undecided_override(&self, command: &CommandId, now: UnixSeconds) {
+        let row = self.control.signing_override(command);
+        // A read that fails here fails again below, and the owner then keeps it for a later try.
+        if row.is_ok_and(|row| row.is_none_or(|row| row.state != AuditState::Received)) {
+            return;
+        }
+        self.end_by_receipt(command, now);
     }
 
     /// The audit row of `command` did not get its end, for `problem`.

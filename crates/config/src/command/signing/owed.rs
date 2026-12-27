@@ -570,7 +570,9 @@ impl Locked<'_> {
         match state {
             State::Publishing | State::Result => self.signing_ended(command, now),
             State::Dropping => {
-                self.write_off(command, now);
+                if self.write_off(command, now) {
+                    self.end_undecided_override(command, now);
+                }
             }
             State::Deciding | State::Walking | State::OtherKind => {}
         }

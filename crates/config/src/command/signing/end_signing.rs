@@ -175,6 +175,7 @@ impl ConfigManager {
             command: ask.command.clone(),
             apex: ask.apex.clone().into_owned(),
             hold: stands.noted.hold,
+            key: stands.noted.key,
             audit: kept.audit,
         });
         let applied = self.apply_turn(tried, change, Again::Never, now.value(), turn);

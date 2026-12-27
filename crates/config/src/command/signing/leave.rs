@@ -19,6 +19,7 @@ use zone::ZoneId;
 use super::guard::meta_of;
 use super::key_look::says_nothing;
 use super::lost::KEYS_DIR;
+use super::preview::KeySeen;
 use super::renew::End;
 use super::transition::Way;
 use crate::command::witness::apex_key;
@@ -35,7 +36,19 @@ pub(in crate::command) struct Granted<'a> {
     hold: Option<SigningHold>,
     active: Revision,
     permission: Permission,
+    /// The key file that has to be there, where a person saw it.
+    key: Option<KeySeen>,
     lock: PhantomData<&'a ()>,
+}
+
+impl Granted<'_> {
+    /// This permission for the key file `key` alone, which a person saw. No file is one of them.
+    pub(super) fn on_key(self, key: KeySeen) -> Self {
+        Self {
+            key: Some(key),
+            ..self
+        }
+    }
 }
 
 /// A name that a generation takes out of the signed state.
@@ -77,7 +90,17 @@ pub(super) enum KeyEnd {
     Retire(KeyFileId, RetiredName),
     NoFile,
     /// It can be the key of something else, so it stays, with why.
-    Stays(String),
+    Stays(KeyFileId, String),
+}
+
+impl KeyEnd {
+    /// The key file that was at the place.
+    const fn found(&self) -> Option<KeyFileId> {
+        match self {
+            Self::Retire(identity, _) | Self::Stays(identity, _) => Some(*identity),
+            Self::NoFile => None,
+        }
+    }
 }
 
 impl<'a> Leaving<'a> {
@@ -104,8 +127,8 @@ impl<'a> Leaving<'a> {
     }
 
     /// The target of this name in the decision of `command`, over the row `base`, where the permission
-    /// is one for this command, this name, the hold that stands and the generation that runs. `None`
-    /// where it is not.
+    /// is one for this command, this name, the hold that stands, the generation that runs and the key
+    /// file `key`. `None` where it is not.
     fn target(
         self,
         (command, hold, active): (&CommandId, Option<&SigningHold>, Option<Revision>),
@@ -119,8 +142,12 @@ impl<'a> Leaving<'a> {
             hold: held,
             active: ran,
             permission,
+            key: seen,
             lock: _,
         } = self.granted;
+        if seen.is_some_and(|seen| seen != key.found().map(Ok)) {
+            return None;
+        }
         if of != *command || apex != self.apex || held.as_ref() != hold || Some(ran) != active {
             return None;
         }
@@ -131,7 +158,7 @@ impl<'a> Leaving<'a> {
                 None,
             ),
             KeyEnd::NoFile => (None, None, None),
-            KeyEnd::Stays(why) => (None, None, Some(why)),
+            KeyEnd::Stays(_, why) => (None, None, Some(why)),
         };
         let (frames, end) = unsigned.and_then(|one| one.added.clone()).unzip();
         Some(SigningTarget {
@@ -169,6 +196,7 @@ impl Locked<'_> {
             hold,
             active,
             permission,
+            key: None,
             lock: PhantomData,
         }
     }
@@ -219,12 +247,12 @@ impl Locked<'_> {
             // It went between the two looks.
             Ok(None) => return Err(refused(KeyFileFault::Other)),
             Err(KeyFileFault::Content(KeyFileError::Version)) => {
-                return Ok(KeyEnd::Stays(String::from(LATER_FORM)));
+                return Ok(KeyEnd::Stays(identity, String::from(LATER_FORM)));
             }
             Err(KeyFileFault::Content(KeyFileError::OtherApex)) => {
                 let of = files.apex(id).map_err(refused)?;
                 let of = of.map_or_else(|| String::from("another zone"), |of| of.to_string());
-                return Ok(KeyEnd::Stays(format!("it is a key of {of}")));
+                return Ok(KeyEnd::Stays(identity, format!("it is a key of {of}")));
             }
             // No build reads it as a key, or this one cannot load it. The new name loses nothing.
             Err(KeyFileFault::Content(error))
@@ -235,7 +263,7 @@ impl Locked<'_> {
         match files.retired_name(id, apex, identity) {
             Ok(name) => Ok(KeyEnd::Retire(identity, name)),
             Err(KeyFileFault::Content(KeyFileError::Version)) => {
-                Ok(KeyEnd::Stays(String::from(LATER_FORM)))
+                Ok(KeyEnd::Stays(identity, String::from(LATER_FORM)))
             }
             Err(fault) => Err(refused(fault)),
         }

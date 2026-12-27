@@ -82,9 +82,11 @@ fn take(
     apex: &str,
     way: OverrideWay,
     ask: &AskId,
-) -> Result<Asked, OverrideError> {
+) -> Result<super::super::ask::Ask, OverrideError> {
     let applying = manager.hold_for(Purpose::Read).unwrap();
-    applying.locked().take_ask(actor, &name(apex), way, ask)
+    let taken = applying.locked().take_kept(actor, &name(apex), way, ask)?;
+    applying.locked().stands_again(&name(apex), &taken)?;
+    Ok(taken)
 }
 
 fn change(dir: &tempfile::TempDir, sql: &str) {

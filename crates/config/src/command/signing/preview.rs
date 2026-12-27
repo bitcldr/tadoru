@@ -56,16 +56,6 @@ pub enum OfferedWay {
     },
 }
 
-/// A way that a person took, with what the person saw.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(not(all(test, debug_assertions)), allow(dead_code))]
-pub(in crate::command) struct Asked {
-    /// The local state and the words, for the audit.
-    pub(in crate::command) shown: String,
-    pub(in crate::command) said: String,
-    pub(in crate::command) found: Found,
-}
-
 /// Why there is no preview, or why an answer to one is not taken.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum OverrideError {
@@ -103,6 +93,9 @@ pub enum OverrideError {
     OtherCommand(CommandId),
 }
 
+/// The key file at the place of a zone: which one it is, none, or why nothing says it.
+pub(super) type KeySeen = Option<Result<KeyFileId, KeyFileFault>>;
+
 /// What the applier can see of one apex without a read of its records. Where it is the same before and
 /// after such a read, the records are the ones of it too. A person's answer is taken where it is the
 /// same again.
@@ -120,7 +113,7 @@ pub(super) struct Noted {
     pub(super) row: Option<WitnessRow>,
     pub(super) hold: Option<SigningHold>,
     pub(super) served: Option<ServedKey>,
-    key: Option<Result<KeyFileId, KeyFileFault>>,
+    pub(super) key: KeySeen,
     /// Why nothing signs with that key file again, where a signing ended with it.
     ended_key: Option<String>,
     ends: Option<EndsMark>,
@@ -388,32 +381,6 @@ impl Locked<'_> {
         id.and_then(|id| shared(&published, id)).cloned()
     }
 
-    /// Take the answer `ask` of `actor` for `way` at `apex`, where all that the person saw still
-    /// stands. The first call with an id uses it up, whatever comes of it. The records are not read:
-    /// the act judges them again with [`ConfigManager::records_of`] and compares [`Asked::found`].
-    ///
-    /// # Errors
-    ///
-    /// [`OverrideError::Changed`] for an answer that does not stand, and the others where nothing can
-    /// be judged now.
-    // The end of a signing calls it, which comes next.
-    #[cfg_attr(not(all(test, debug_assertions)), allow(dead_code))]
-    pub(in crate::command) fn take_ask(
-        &self,
-        actor: &str,
-        apex: &Name<'_>,
-        way: OverrideWay,
-        ask: &AskId,
-    ) -> Result<Asked, OverrideError> {
-        let taken = self.take_kept(actor, apex, way, ask)?;
-        self.stands_again(&apex.clone().into_owned(), &taken)?;
-        Ok(Asked {
-            shown: taken.shown,
-            said: taken.said,
-            found: taken.found,
-        })
-    }
-
     /// Use the answer `ask` of `actor` up. Nothing says yet that what the person saw still stands.
     ///
     /// # Errors
@@ -439,7 +406,7 @@ impl Locked<'_> {
     ///
     /// # Errors
     ///
-    /// As [`Self::take_ask`].
+    /// [`OverrideError::Changed`] where something moved, and the others where nothing can be judged now.
     pub(super) fn stands_again(
         &self,
         apex: &Name<'static>,

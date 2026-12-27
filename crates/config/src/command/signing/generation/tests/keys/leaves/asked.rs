@@ -11,6 +11,7 @@ use crate::command::signing::ask::AskId;
 use crate::command::signing::end_signing::NewEnd;
 use crate::command::signing::preview::{OfferedWay, OverrideError};
 use crate::command::signing::source_at::Found;
+use crate::watcher::Reconciler;
 
 const ENDED: &str = "the signing ended";
 
@@ -139,6 +140,7 @@ fn a_person_ends_the_signing_of_a_zone() {
 /// pass, after a start, and after two starts. Where the change goes back, both rows fail with its reason.
 /// Breaks: a generation is no receipt of an override, so a start writes that nothing was carried out.
 /// The record of the change goes before the audit row has its end.
+/// A start that cannot prove the end serves the zone with no signature.
 #[test]
 fn each_cut_gives_the_override_the_end_of_its_change() {
     for cut in CUTS {
@@ -171,6 +173,14 @@ fn each_cut_gives_the_override_the_end_of_its_change() {
                 if starts == 2 && cut != Cut::Ledger {
                     drop(server);
                     server = zoned.start();
+                    // The fault is still there, so nothing says to a client that the signing ended.
+                    if !matches!(cut, Cut::Key | Cut::Renamed) {
+                        let says = answers(&server.live, APEX);
+                        assert_ne!(says, "serves", "{case}");
+                        let audit = server.audit("leave");
+                        assert_eq!(audit, Some((AuditState::Received, None)), "{case}");
+                    }
+                    assert_eq!(answers(&server.live, "lab.test"), "serves", "{case}");
                 }
                 zoned.repair(cut);
                 if starts > 0 {
@@ -258,10 +268,12 @@ fn the_record_of_the_change_waits_for_the_audit() {
 fn a_permission_is_for_one_change() {
     use crate::command::signing::turn::{Hands, Permit, Turn};
     let own = CommandId::new("leave").unwrap();
+    let seen = Zoned::new().keys.identity(CURRENT);
     let permit = |command: &str, apex: &str| Permit {
         command: CommandId::new(command).unwrap(),
         apex: name(apex),
         hold: None,
+        key: seen.map(Ok),
         audit: [7; 16],
     };
     let mut cases = vec![
@@ -313,6 +325,202 @@ fn a_permission_is_for_one_change() {
         assert!(server.serves().is_ok(), "{what}, {says}");
         assert_eq!(zoned.keys.loaded(), [CURRENT], "{what}, {says}");
     }
+}
+
+/// The key file at the place of the zone is not the one that the person saw: another one, none, or one
+/// where none was. Where it moved while the change was made, the override fails and says so. Where it
+/// moved between two turns of a large zone, the person looks again. The zone stays signed and the key
+/// file of now stays at its place.
+/// Breaks: the permission does not say the key file. No file counts as each file.
+#[test]
+fn a_key_file_that_the_person_did_not_see_stays() {
+    use crate::command::signing::run::TurnBudget;
+    use crate::command::signing::run::hooks::at_each_part;
+    use crate::command::signing::turn::hooks;
+    let other = || octets_of(&new_file(APEX, 2));
+    for (what, was_there, now) in [
+        ("another", true, Some(other())),
+        ("gone", true, None),
+        ("new", false, Some(other())),
+    ] {
+        for is_large in [false, true] {
+            let case = format!("{what}, large: {is_large}");
+            let zoned = Zoned::new();
+            let server = zoned.start();
+            let serial = server.serves();
+            if !was_there {
+                zoned.keys.take(CURRENT).unwrap();
+            }
+            let ask = server.offers().unwrap();
+            let (keys, now) = (zoned.keys.clone(), now.clone());
+            let moves = move || match &now {
+                Some(octets) => keys.put(CURRENT, octets.clone()),
+                None => drop(keys.take(CURRENT)),
+            };
+            if is_large {
+                hooks::set_budget(Some(TurnBudget::of_records(0)));
+                // The look at the records of a large zone holds no lock.
+                at_each_part(move |part| {
+                    if part == "size" {
+                        moves();
+                    }
+                });
+            } else {
+                hooks::after_each_look(move |_, _| moves());
+            }
+            let ended = server.end(&ask);
+            hooks::clear();
+            at_each_part(|_| {});
+            if is_large {
+                assert_eq!(ended, Err(OverrideError::Changed), "{case}");
+                assert_eq!(server.audit("leave"), None, "{case}");
+            } else {
+                let Err(OverrideError::Failed { problem, .. }) = ended else {
+                    panic!("{case}: {ended:?}");
+                };
+                assert!(problem.contains("not for what stands now"), "{problem}");
+                let row = Some((AuditState::Failed, Some(problem)));
+                assert_eq!(server.audit("leave"), row, "{case}");
+            }
+            assert_eq!(server.serves(), serial, "{case}");
+            assert!(!zoned.disk.is_open(), "{case}");
+            assert_eq!(
+                zoned.keys.names().len(),
+                usize::from(what != "gone"),
+                "{case}"
+            );
+            assert_eq!(
+                zoned.keys.loaded().len(),
+                zoned.keys.names().len(),
+                "{case}"
+            );
+        }
+    }
+}
+
+/// Nothing says whether the store took the decision, because its proof fails too. The audit row then
+/// waits. Once the disk works, the next writer, the next pass or the next start ends it by what the store
+/// has, also where the row of the change first does not take its end. A repeat hears that, and after a
+/// failure the person can look again.
+/// Breaks: the change is written off and its audit row waits for a restart. The row says that the
+/// signing ended.
+#[test]
+fn an_override_with_no_known_decision_gets_its_end_later() {
+    use crate::command::applying::owner::State;
+    for landed in [true, false] {
+        for by in ["writer", "pass", "restart", "the second pass"] {
+            for is_held in [false, true] {
+                let case = format!("{landed}, {by}, held: {is_held}");
+                let zoned = Zoned::new();
+                if is_held {
+                    hold(&zoned.disk.dir, APEX);
+                }
+                let mut server = zoned.start();
+                let ask = server.offers().unwrap();
+                stop_proofs(&zoned.disk, None);
+                server.store(|store| match landed {
+                    true => store.fail_next_write_after_commit(),
+                    false => store.fail_next_write(),
+                });
+                let open = server.end(&ask);
+                assert!(
+                    matches!(open, Err(OverrideError::NotSettled(_))),
+                    "{case}: {open:?}"
+                );
+                assert_eq!(held(&server), [State::Deciding], "{case}");
+                let received = Some((AuditState::Received, None));
+                assert_eq!(server.audit("leave"), received, "{case}");
+                let_proofs(&zoned.disk);
+                match by {
+                    "writer" => server.update("u1", 7).unwrap(),
+                    "pass" => super::super::super::starts::pass(&server, 90),
+                    "restart" => {
+                        drop(server);
+                        server = zoned.start();
+                    }
+                    _ => {
+                        zoned.disk.outside(
+                            "CREATE TRIGGER no_end BEFORE UPDATE ON commands
+                             WHEN NEW.state = 'failed'
+                             BEGIN SELECT RAISE(ABORT, 'no write, for a test'); END",
+                        );
+                        super::super::super::starts::pass(&server, 90);
+                        if !landed {
+                            assert_eq!(held(&server), [State::Dropping], "{case}");
+                            assert_eq!(server.audit("leave"), received, "{case}");
+                        }
+                        zoned.disk.outside("DROP TRIGGER no_end");
+                        super::super::super::starts::pass(&server, 95);
+                    }
+                }
+                assert!(held(&server).is_empty(), "{case}");
+                let (state, says) = server.audit("leave").unwrap();
+                let again = server.end(&ask);
+                if landed {
+                    assert_eq!(state, AuditState::Applied, "{case}");
+                    assert_eq!(again.as_deref(), Ok(ENDED), "{case}");
+                    zoned.serves_after(&server, After::Zone, &case);
+                } else {
+                    assert_eq!(state, AuditState::Failed, "{case}: {says:?}");
+                    let failed = matches!(again, Err(OverrideError::Failed { .. }));
+                    assert!(failed, "{case}: {again:?}");
+                    assert_eq!(server.serves().is_ok(), !is_held, "{case}");
+                    assert_eq!(zoned.keys.names(), [CURRENT], "{case}");
+                    let next = server.offers().unwrap();
+                    let next = server.end_by(("next", "a-1", &name(APEX)), &next);
+                    assert_eq!(next.as_deref(), Ok(ENDED), "{case}");
+                }
+            }
+        }
+    }
+}
+
+/// A rollback to the signed revision and an edit by hand of the same table wait for the lock while the
+/// override has it. Both are judged on what the override left, so neither signs the zone again, and
+/// neither uses its permission.
+/// Break: a change is judged by what stood when it came.
+#[test]
+fn the_writers_that_wait_for_the_override_are_judged_after_it() {
+    use crate::command::signing::turn::hooks;
+    let zoned = Zoned::new();
+    let server = zoned.start();
+    let before = server.manager.generations.current().unwrap().unwrap();
+    let ask = server.offers().unwrap();
+    let writers = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let (manager, kept) = (Arc::clone(&server.manager), Arc::clone(&writers));
+    hooks::after_each_look(move |_, _| {
+        let mut writers = kept.lock().unwrap();
+        if !writers.is_empty() {
+            return;
+        }
+        let file = manager.roots.config.path.join(META);
+        std::fs::write(file, signed_for(20)).unwrap();
+        let own = Arc::clone(&manager);
+        writers.push(std::thread::spawn(move || {
+            let back = Payload::Rollback { to: before };
+            own.submit(command("back", back), at(21)).map(drop)
+        }));
+        let own = Arc::clone(&manager);
+        writers.push(std::thread::spawn(move || {
+            Reconciler::new(own).reconcile_on_timer(at(22)).map(drop)
+        }));
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while manager.applier.waiting() < 2 {
+            assert!(std::time::Instant::now() < end, "a writer does not wait");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    });
+    assert_eq!(server.end(&ask).as_deref(), Ok(ENDED));
+    hooks::clear();
+    let mut writers = std::mem::take(&mut *writers.lock().unwrap()).into_iter();
+    let back = writers.next().unwrap().join().unwrap().unwrap_err();
+    assert!(back.to_string().contains("signing"), "{back}");
+    let _ = writers.next().unwrap().join().unwrap();
+    assert_eq!(server.audit("leave"), applied());
+    let left = server.row("leave").revision;
+    assert_eq!(server.manager.generations.current().unwrap(), left);
+    assert!(plain_serial(&server).is_ok());
+    assert_eq!(zoned.keys.names(), [RETIRED]);
 }
 
 /// An override runs, and an edit by hand, a new table and a rollback come after it. Each one is judged

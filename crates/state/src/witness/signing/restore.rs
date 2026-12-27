@@ -184,6 +184,9 @@ impl SerialWitness {
                 .filter(|head| head.end.is_none())
             {
                 let made = was_made(&connection, head, restore.ran.archive)?;
+                // A backup copies the witness after its pointer, and the node can have moved on to the
+                // change in between. So an older pointer of the archive does not say that it did not.
+                let made = made.filter(|made| *made);
                 archived.made.insert(head.command.to_string(), made);
             }
             archived.receipts = read::receipts(&connection)?;

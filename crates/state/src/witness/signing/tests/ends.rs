@@ -445,8 +445,9 @@ fn seed(store: &SerialWitness, case: &str) {
 
 /// Whether the change of a generation was made, for each state that a restore can find it in and
 /// each answer of the pointer, on the side of the node and on that of the archive. A target of before
-/// the pointer proves nothing. Breaks: it is read after the targets changed, so each one failed. A
-/// target of before the pointer counts. A decision that failed counts by its targets.
+/// the pointer proves nothing, and neither does an older pointer of the archive. Breaks: it is read after the targets changed, so each one failed. A
+/// target of before the pointer counts. A decision that failed counts by its targets. The older
+/// pointer of an archive counts as one that ran no such change.
 #[test]
 fn a_restore_says_whether_a_change_was_made() {
     let (none, no, yes) = (None, Some(false), Some(true));
@@ -504,7 +505,8 @@ fn a_restore_says_whether_a_change_was_made() {
             let expected = match case {
                 "failed" => (DecisionResult::Failed, None),
                 "applied" => (DecisionResult::Applied, None),
-                _ => (DecisionResult::Void, made),
+                // The copy of the witness is younger than the pointer of its archive.
+                _ => (DecisionResult::Void, made.filter(|made| *made)),
             };
             assert_eq!(made_of(&node, "g"), expected, "{words}");
             assert!(
