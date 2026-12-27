@@ -283,6 +283,8 @@ impl Locked<'_> {
         let by_override =
             asks.and_then(|((command, turn), _)| turn.permission(command, name, hold.as_ref()));
         let not_yet = Cell::new(None);
+        // The key file for which the looks permit it.
+        let looked = Cell::new(None);
         let permitted = || {
             let own = by_override
                 .as_ref()
@@ -292,6 +294,11 @@ impl Locked<'_> {
                 hooks::permitted(name).or_else(|| {
                     let id = pair.before?.id;
                     let shown = self.ds_gone(id, name, None);
+                    let shown = shown.map(|(permission, key)| {
+                        looked.set(Some(key));
+                        hooks::judged();
+                        permission
+                    });
                     shown.map_err(|why| not_yet.set(Some(why))).ok()
                 })
             })
@@ -341,8 +348,9 @@ impl Locked<'_> {
                     return refused(&Refusal::SignsAgain);
                 }
                 let granted = self.grant(name, (command, active), hold, permission);
-                let granted = match by_override {
-                    Some((_, key)) => granted.on_key(key),
+                let looked = looked.get().map(|key| Some(Ok(key)));
+                let granted = match by_override.map(|(_, key)| key).or(looked) {
+                    Some(key) => granted.on_key(key),
                     None => granted,
                 };
                 found

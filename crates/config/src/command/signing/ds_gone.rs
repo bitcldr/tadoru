@@ -139,7 +139,8 @@ fn words(left: Duration) -> String {
 
 impl Locked<'_> {
     /// The permission for the signed name `apex` of the zone `id` to leave the signed state with no
-    /// override: that of the looks, or that of `said` for a name of local use.
+    /// override: that of the looks, or that of `said` for a name of local use. It comes with the key
+    /// file that was judged, which the write has to find in place.
     ///
     /// # Errors
     ///
@@ -149,18 +150,20 @@ impl Locked<'_> {
         id: &ZoneId,
         apex: &Name<'_>,
         said: Option<&NoParentSaid>,
-    ) -> Result<Permission, NotYet> {
+    ) -> Result<(Permission, KeyFileId), NotYet> {
         let files = self.key_files.as_ref().and_then(|open| open().ok());
         let current = files.and_then(|files| files.current(id).ok().flatten());
         if self.has_no_parent_to_ask(apex) {
             let is_of_this = |said: &&NoParentSaid| {
                 apex_key(&said.apex) == apex_key(apex) && current == Some(said.key)
             };
-            said.filter(is_of_this).ok_or(NotYet::Unconfirmed)?;
+            let key = said.filter(is_of_this).ok_or(NotYet::Unconfirmed)?.key;
             let text = format!("a person confirmed that {NO_PARENT}");
-            return self.shown_now(text).ok_or(NotYet::NotRead);
+            let shown = self.shown_now(text).ok_or(NotYet::NotRead)?;
+            return Ok((shown, key));
         }
         let judged = self.ds_waited(apex, current);
+        let judged = judged.and_then(|shown| Ok((shown, current.ok_or(NotYet::NotSeen)?)));
         // A look can show what is missing, or show it sooner than at its own time.
         if !matches!(judged, Ok(_) | Err(NotYet::Clock | NotYet::NotRead)) {
             self.renewal_marks.asked.ask(id);

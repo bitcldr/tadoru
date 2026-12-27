@@ -75,6 +75,9 @@ pub(super) mod hooks {
     ) -> Option<state::Permission> {
         None
     }
+
+    #[inline(always)]
+    pub(in crate::command::signing) fn judged() {}
 }
 
 /// The first word of the reason of a name with a hold.

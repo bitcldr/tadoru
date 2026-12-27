@@ -160,6 +160,26 @@ impl Zoned {
 
 const RETIRED: &str = "keys.retired-1.toml";
 
+/// The key file that the wait was judged for has to be in place where the end is written.
+/// Break: the permission of the looks names no key file.
+#[cfg(debug_assertions)]
+#[test]
+fn a_key_file_that_moved_after_the_judgment_keeps_the_zone_signed() {
+    use crate::command::signing::guard::hooks::after_judged;
+    let zoned = Zoned::new();
+    let server = zoned.start();
+    forward(&server, "route", "test");
+    let seen = looked_at(&server);
+    put(&server, &seen, &ds_wait(&server, &seen), None).unwrap();
+    let (keys, other) = (zoned.keys.clone(), octets_of(&new_file(APEX, 2)));
+    after_judged(move || keys.put(CURRENT, other));
+    let refused = server.save("off", replace(META, PLAIN)).unwrap_err();
+    let refused = refused.to_string();
+    assert!(refused.contains("not for what stands now"), "{refused}");
+    assert_eq!(facts(&zoned.disk).served_signed.len(), 1);
+    assert_eq!(server.serves().map(|_| ()), Ok(()));
+}
+
 /// The whole wait of the looks for the DS record lets the signing end, with no person.
 /// Break: ask for a person also where the looks saw no DS for the whole wait.
 #[test]

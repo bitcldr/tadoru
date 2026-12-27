@@ -130,6 +130,8 @@ struct Held {
     servers: Vec<SigningServer>,
     /// The NOTIFY targets of the zone.
     targets: Vec<SocketAddr>,
+    /// What earlier looks stored of the TTL of the DS record.
+    ds_ttl: DsTtlSeen,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -255,7 +257,7 @@ impl Disk {
             file: copy(&held.file),
             since: UnixSeconds::new(1),
             brought: Some(Serial::new(SERIAL)),
-            ds_ttl: DsTtlSeen::default(),
+            ds_ttl: held.ds_ttl,
             targets: held.targets.clone(),
             restore: None,
             ready: held.ready,
@@ -779,6 +781,7 @@ fn held(file: KeyFile) -> Held {
         lost: None,
         servers: Vec::new(),
         targets: Vec::new(),
+        ds_ttl: DsTtlSeen::default(),
     }
 }
 
@@ -1980,6 +1983,30 @@ async fn a_large_ds_ttl_makes_the_wait_longer() {
     }
     look_once(&network, &store, &host, &clock, Duration::ZERO).await;
     assert_eq!(gone_wait(&store).unwrap().needed_ms, days(33));
+}
+
+/// A DS set whose TTL was not read once keeps the long wait, also beside a TTL that was read.
+/// Break: the stored mark is not read.
+#[tokio::test]
+async fn a_ds_ttl_that_was_not_read_keeps_the_long_wait() {
+    let day = 24 * 60 * 60;
+    for (is_unknown, needs) in [(false, 7), (true, 10)] {
+        let dir = tempfile::tempdir().unwrap();
+        let host = Host::new();
+        let clock = host.clock(dir.path());
+        let file = csk();
+        let network = Net::new(&file, &[(1, Shows::Keys)]);
+        let mut stored = held(file);
+        stored.ds_ttl = DsTtlSeen {
+            largest: Some(day),
+            is_unknown,
+        };
+        let store = Disk::new(Some(stored));
+
+        look_once(&network, &store, &host, &clock, Duration::ZERO).await;
+        let needed = millis(Duration::from_secs(u64::from(needs * day)));
+        assert_eq!(gone_wait(&store).unwrap().needed_ms, needed, "{is_unknown}");
+    }
 }
 
 /// The next look comes at the short interval while the wait before an end of signing runs, also

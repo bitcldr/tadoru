@@ -55,6 +55,25 @@ pub(in crate::command::signing) fn permitted(
     })
 }
 
+thread_local! {
+    /// What a test does right after the looks permit a name to leave the signed state.
+    static JUDGED: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Call `f` once, right after the looks permit a name to leave the signed state on this thread.
+#[cfg(debug_assertions)]
+pub(in crate::command::signing) fn after_judged(f: impl FnOnce() + 'static) {
+    JUDGED.set(Some(Box::new(f)));
+}
+
+/// The looks permit a name to leave the signed state.
+pub(in crate::command::signing) fn judged() {
+    if let Some(f) = JUDGED.take() {
+        f();
+    }
+}
+
 /// Whether the guard passes this generation.
 pub(in crate::command::signing) fn passes() -> bool {
     PASSES.with(Cell::get)

@@ -734,22 +734,11 @@ fn a_wait_that_is_not_whole_keeps_the_zone_signed() {
         change(&mut wait);
         put(&server, &seen, &wait, None).unwrap();
         if ttl_days > 0 {
-            let saw = LookWrite::SawParent {
-                ds_ttl: state::DsTtlSeen {
-                    largest: Some(ttl_days * 24 * 60 * 60),
-                    is_unknown: false,
-                },
-                named: &[],
-                begun: RunningWait {
-                    restore: None,
-                    proved_ms: 0,
-                    boot_id: [7; 16],
-                    boot_ms: 100,
-                },
-                cut: false,
+            let ttl = DsTtlSeen {
+                largest: Some(ttl_days * 24 * 60 * 60),
+                is_unknown: false,
             };
-            let signing = server.manager.zones().signing();
-            signing.write_look(&seen, saw).unwrap();
+            saw_ttl(&server, &seen, ttl);
         }
         let refused = signing_off(&server, "off").unwrap_err();
         assert!(refused.contains(says), "{refused}");
@@ -768,6 +757,63 @@ fn a_wait_that_is_not_whole_keeps_the_zone_signed() {
     refused(&|_| {}, 30, "has 23 days left");
     let silent = "last look at the parent did not show";
     refused(&|wait| wait.boot_id = [0; 16], 0, silent);
+}
+
+/// Store what a look saw of the TTL of the DS record of `seen`.
+fn saw_ttl(server: &Server, seen: &SignedZone, ds_ttl: DsTtlSeen) {
+    let saw = LookWrite::SawParent {
+        ds_ttl,
+        named: &[],
+        begun: RunningWait {
+            restore: None,
+            proved_ms: 0,
+            boot_id: [7; 16],
+            boot_ms: 100,
+        },
+        cut: false,
+    };
+    let signing = server.manager.zones().signing();
+    signing.write_look(seen, saw).unwrap();
+}
+
+/// A TTL of the DS record that no look could read keeps the long wait, also where a later look read
+/// one, over a start of the server.
+/// Break: the end of signing does not read the mark.
+#[test]
+fn a_ds_ttl_that_was_not_read_keeps_the_zone_signed_after_a_start() {
+    for is_unknown in [false, true] {
+        let (disk, _) = Disk::signed();
+        {
+            let server = disk.start(T0);
+            forward(&server, "route", "test");
+            let seen = looked_at(&server);
+            if is_unknown {
+                let unread = DsTtlSeen {
+                    largest: None,
+                    is_unknown: true,
+                };
+                saw_ttl(&server, &seen, unread);
+            }
+            let read = DsTtlSeen {
+                largest: Some(3_600),
+                is_unknown: false,
+            };
+            saw_ttl(&server, &seen, read);
+        }
+        let server = disk.start(T0);
+        let seen = looked_at(&server);
+        let mut wait = ds_wait(&server, &seen);
+        (wait.needed_ms, wait.proved_ms) = (7 * DAY_MS, 7 * DAY_MS);
+        put(&server, &seen, &wait, None).unwrap();
+        match judged(&server, None) {
+            Ok(_) => assert!(!is_unknown, "the unread TTL is not counted"),
+            Err(NotYet::Runs(left)) => {
+                assert!(is_unknown, "a read TTL makes the wait longer");
+                assert_eq!(left.as_millis(), u128::from(3 * DAY_MS));
+            }
+            Err(_) => panic!("{is_unknown}: the wait is not the one that was put"),
+        }
+    }
 }
 
 /// Where a look says that a DS showed again, or the clock lets no wait end, a whole wait does not
@@ -801,7 +847,8 @@ fn a_ds_that_shows_again_or_a_held_clock_keeps_the_zone_signed() {
 /// What the judge says of the end of the signing of the zone with `said`.
 fn judged(server: &Server, said: Option<&NoParentSaid>) -> Result<state::Permission, NotYet> {
     let applying = server.manager.hold_applying().unwrap();
-    applying.locked().ds_gone(&id(), &name(APEX), said)
+    let judged = applying.locked().ds_gone(&id(), &name(APEX), said);
+    judged.map(|(permission, _)| permission)
 }
 
 fn name(text: &str) -> Name<'static> {
