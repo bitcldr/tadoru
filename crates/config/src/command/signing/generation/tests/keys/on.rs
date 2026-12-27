@@ -365,7 +365,7 @@ fn a_zone_that_cannot_be_signed_is_refused() {
         ("two keys", &split, "split_keys"),
         ("a secondary", secondary, "no primary zone"),
     ] {
-        let zone = Bare::new(false);
+        let zone = Bare::with_no_journal();
         let server = zone.start();
         let mut files = vec![replace(META, meta)];
         if case == "a secondary" {
@@ -1013,7 +1013,7 @@ fn an_edit_with_no_key_names_the_command() {
 /// Breaks: the key is made first. A dry run asks the place.
 #[test]
 fn a_place_that_takes_no_version_gets_no_key() {
-    let zone = Bare::new(false);
+    let zone = Bare::with_no_journal();
     let server = zone.start();
     let place = zone.disk.path(Which::Next);
     let directory = place.parent().unwrap().to_owned();

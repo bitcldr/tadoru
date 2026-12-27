@@ -9,6 +9,7 @@
 //! publication, and it takes the version only where the zone, its row and its key are the ones of the
 //! run. No query waits for either.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
@@ -26,7 +27,6 @@ use zone_store::zone_clock::{Ask, Moment, NoSigning, SharedClock, SigningTime};
 
 use super::admission::{Asker, NoPass};
 use super::guard::Candidate;
-use super::owed::digests_below;
 use super::published::Published;
 use super::run::{
     Attempt, Hands, NotRun, Outcome, RunFile, RunInput, Same, SizeKey, SourceKey, TurnBudget,
@@ -919,8 +919,9 @@ impl Locked<'_> {
         })
     }
 
-    /// Whether `payload` gives the zone `id` other files. A rollback names no file, so the files of
-    /// the two revisions say it, and one that does not read says yes.
+    /// Whether `payload` gives the zone `id` other files. A rollback names no file, so the records of
+    /// the two revisions say it. No file of another zone is read, because damage there can be what the
+    /// rollback repairs. A file of this zone that does not read says yes.
     pub(super) fn changes_zone(&self, payload: &Payload, id: &ZoneId) -> bool {
         let directory = std::path::Path::new(crate::ZONES_DIR).join(id.as_str());
         let Payload::Rollback { to } = payload else {
@@ -929,10 +930,14 @@ impl Locked<'_> {
             return paths.iter().any(|path| path.starts_with(&directory));
         };
         let of = |revision| {
-            Some(digests_below(
-                &self.generations.files(revision).ok()?,
-                &directory,
-            ))
+            let record = self.recorded_generation(revision).ok()??;
+            self.zone_files_in(&record, id).ok()?;
+            let own = record.manifest.into_iter();
+            let own = own.filter(|file| file.path.starts_with(&directory));
+            Some(
+                own.map(|file| (file.path, file.digest))
+                    .collect::<BTreeMap<_, _>>(),
+            )
         };
         let current = self.generations.current().ok().flatten();
         match (of(*to), current.and_then(of)) {

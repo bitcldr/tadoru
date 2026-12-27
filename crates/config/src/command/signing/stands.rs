@@ -124,7 +124,9 @@ impl ConfigManager {
         now: &Declares,
         payload: &Payload,
     ) -> Result<Stands, SignOnError> {
-        self.check_frozen_touched(payload, Some(now.revision))?;
+        if self.live.is_some() {
+            self.check_frozen_touched(payload, Some(now.revision))?;
+        }
         let apex = &now.declared.apex;
         let protected = self.protected();
         if !protected.knows_each_name() {
@@ -134,7 +136,10 @@ impl ConfigManager {
         if protected.is_changing(apex) || !(is_held || protected.is_settled(apex)) {
             return Err(SignOnError::NotSettled(id.clone()));
         }
-        // With the server stopped the change itself reads the zone, and ends where it does not read.
+        if self.live.is_none() {
+            // No replay ran here, so the look above would wait for one. This reads the journal itself.
+            self.zone_of_a_start(id, apex, now.revision)?;
+        }
         let served = now.served.as_ref().and_then(|served| shared(served, id));
         let stop = served.and_then(|zone| zone.explicit_stop());
         if let Some(reason) = stop.filter(|_| !is_held) {

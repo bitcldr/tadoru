@@ -14,6 +14,7 @@ use zone::{Zone, ZoneId};
 use super::on::SignOnError;
 use super::run::SourceKey;
 use super::source_at::Records;
+use crate::command::hand_edit::frozen;
 use crate::command::witness::apex_key;
 use crate::command::{CommandError, ConfigManager, Locked, Payload};
 
@@ -37,17 +38,20 @@ impl Locked<'_> {
         }
         let key = apex_key(apex);
         for head in protected.decisions() {
-            let decision = self.decision_of(&head.command)?;
+            let Some(decision) = self.decision_of(&head.command)? else {
+                continue;
+            };
+            let targets = &decision.targets;
             // The record of an ended signing whose key file stays says that this key is out of use. No
-            // start ends it.
-            let is_open = |stored: &state::StoredTarget| {
-                head.end.is_none() || stored.cleanup != Cleanup::Stays
-            };
-            let is_here = |target: &state::SigningTarget| {
+            // start takes such a record away, so none of its zones waits for one.
+            let is_kept = targets
+                .iter()
+                .any(|stored| stored.cleanup == Cleanup::Stays);
+            let is_here = targets.iter().any(|stored| {
+                let target = &stored.target;
                 target.apex == key || target.zone_id.as_deref() == Some(id.as_str())
-            };
-            let mut targets = decision.iter().flat_map(|decision| &decision.targets);
-            if targets.any(|stored| is_here(&stored.target) && is_open(stored)) {
+            });
+            if is_here && (head.end.is_none() || !is_kept) {
                 return start_first();
             }
         }
@@ -90,25 +94,42 @@ impl Locked<'_> {
 
 impl ConfigManager {
     /// The zone `id` at `apex` as the next start serves it from `revision`, and what its records were made
-    /// from.
+    /// from. The journal is read as that start reads it.
     ///
     /// # Errors
     ///
-    /// Why its records do not read.
+    /// Why that start does not serve it: a freeze, records that do not read, or a stop by its row of the
+    /// serial witness. The row does not count where the name is held, because the hold stops it anyway.
     pub(super) fn zone_of_a_start(
         &self,
         id: &ZoneId,
         apex: &Name<'_>,
         revision: Revision,
-    ) -> Result<(Arc<Zone>, SourceKey), String> {
-        let named = self.named_at(apex, revision)?;
+    ) -> Result<(Arc<Zone>, SourceKey), SignOnError> {
+        let stopped = |reason: String| SignOnError::Stopped {
+            zone: id.clone(),
+            reason,
+        };
+        let named = self.named_at(apex, revision).map_err(stopped)?;
         let named = named.filter(|(named, _)| named == id);
-        let named = named.ok_or_else(|| format!("another zone has the name {apex}"))?;
-        match self.records_of(&named, revision) {
-            Records::Read { zone, key, .. } => Ok((zone, key)),
-            Records::Off => Err(String::from("the zone is turned off")),
-            Records::NotPrimary => Err(String::from("the zone is no primary")),
-            Records::InDoubt(why) | Records::Damaged(why) | Records::NotRead(why) => Err(why),
+        let named = named.ok_or_else(|| stopped(format!("another zone has the name {apex}")))?;
+        let (zone, key) = match self.records_of(&named, revision) {
+            Records::Read { frozen: true, .. } => {
+                let why = format!("zone {id} is frozen. Thaw it first, with tadoru zone thaw {id}");
+                return Err(frozen(self, id, &why).into());
+            }
+            Records::Read { zone, key, .. } => (zone, key),
+            Records::Off => return Err(SignOnError::Off(id.clone())),
+            Records::NotPrimary => return Err(SignOnError::NeverSigned(id.clone())),
+            Records::InDoubt(why) | Records::Damaged(why) | Records::NotRead(why) => {
+                return Err(stopped(why));
+            }
+        };
+        if !self.protected().is_held(apex)
+            && let Some(reason) = self.row_stop_of(&zone)
+        {
+            return Err(stopped(reason));
         }
+        Ok((zone, key))
     }
 }

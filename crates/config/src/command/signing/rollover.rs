@@ -252,6 +252,10 @@ impl ConfigManager {
         judge: &dyn Fn(&KeyFile) -> Result<(), NotRolled>,
         make: &dyn Fn(&KeyFile, u64) -> Result<KeyFile, NotMade>,
     ) -> Result<KeyFileId, NotRolled> {
+        // Each step makes a signature, so none begins with the server stopped.
+        if self.live.is_none() {
+            return Err(NotRolled::NotFree);
+        }
         let why = Cell::new(None);
         let stop = |reason: NotRolled| {
             let error = self.keys_refused(id, &reason.to_string());

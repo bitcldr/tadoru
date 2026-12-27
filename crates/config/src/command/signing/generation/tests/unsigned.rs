@@ -16,7 +16,7 @@ use crate::command::signing::walk::other_frames::hooks::{Fails, at_each_end};
 use crate::command::{Thaw, ThawSerial};
 
 /// The `zone.toml` of the zone once its signing ends, with a policy for updates.
-const OPEN: &str = "name = \"example.test\"\nkind = \"primary\"\nquery_from = [\"0.0.0.0/0\"]\n\
+pub(super) const OPEN: &str = "name = \"example.test\"\nkind = \"primary\"\nquery_from = [\"0.0.0.0/0\"]\n\
                     [[update.allow]]\nfrom = [\"192.0.2.1\"]\nnames = [\"example.test\", \
                     \"*.example.test\"]\ntypes = [\"*\"]\n";
 

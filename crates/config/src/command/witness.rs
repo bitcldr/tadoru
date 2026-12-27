@@ -1116,6 +1116,16 @@ impl ConfigManager {
         waits
     }
 
+    /// The stop that a start gives `zone` by its row of the serial witness. The stops by the signing are
+    /// not in it.
+    pub(super) fn row_stop_of(&self, zone: &zone::Zone) -> Option<String> {
+        let held = self.witness_lock();
+        match held.as_ref().filter(|_| witnessed(zone))?.stop_of(zone)? {
+            Stop::Lasting(reason) | Stop::Spent(reason) => Some(reason),
+            Stop::Signing(_) | Stop::Waits(_) => None,
+        }
+    }
+
     fn witness_stops(
         &self,
         zones: &zone::Zones,

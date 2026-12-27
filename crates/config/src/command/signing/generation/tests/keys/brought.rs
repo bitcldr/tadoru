@@ -8,10 +8,12 @@ use std::rc::Rc;
 use tadoru_core::rights::{Authority, Level, Rights};
 
 use super::super::rounds::{create, new_zone_of};
+use super::super::thaws::{thaw, try_freeze};
 use super::super::turns::outside;
 use super::*;
 use crate::command::hooks::{CRASH_BEFORE, CrashBefore};
 use crate::command::signing::keys::brought::{BroughtKeys, KeysSaved};
+use crate::command::{Freeze, Thaw, ThawSerial};
 
 type Saved = Result<KeysSaved, CommandError>;
 type Makes<'a> = &'a mut dyn FnMut(&KeyBase<'_>) -> Result<KeyFile, CommandError>;
@@ -25,9 +27,25 @@ pub(super) struct Bare {
 }
 
 impl Bare {
+    /// The zone has a journal, as each zone that was once frozen or updated.
     pub(super) fn new(has_key: bool) -> Self {
         let disk = Disk::new();
+        let server = disk.start(T0);
+        assert!(matches!(try_freeze(&server, "f0"), Ok(Freeze::Made(_))));
+        let thawed = thaw(&server, "t0", ThawSerial::AsWritten);
+        assert!(matches!(thawed, Ok(Thaw::Made(_))), "{thawed:?}");
+        drop(server);
+        Self::on(disk, has_key)
+    }
+
+    /// The zone was never frozen or updated.
+    pub(super) fn with_no_journal() -> Self {
+        let disk = Disk::new();
         drop(disk.start(T0));
+        Self::on(disk, false)
+    }
+
+    fn on(disk: Disk, has_key: bool) -> Self {
         let keys = Store::of(&disk);
         if !has_key {
             keys.take(CURRENT);

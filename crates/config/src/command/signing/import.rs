@@ -110,6 +110,9 @@ impl StoppedHandle<'_> {
         if !settings::zones::signing_is_open() {
             return Err(SignOnError::NotOpen);
         }
+        if self.manager.live.is_some() {
+            return Err(SignOnError::HasServer);
+        }
         self.manager.import_key(id, by, import).map(imported)
     }
 }
@@ -307,6 +310,10 @@ impl ConfigManager {
         }
         let is_signed = !is_held && self.protected().was_served_signed(apex);
         let in_place = place.identity();
+        // Before the answer for a key that is in place, or the caller takes that for a signed zone.
+        if self.live.is_none() && !is_held && !is_signed && policy.is_some() {
+            return Err(SignOnError::NeedsSignature(id.clone()));
+        }
         if let InPlace::Reads(_, Some(public)) = &place
             && *public == brought.public
             && (!is_signed || served_key == in_place)
@@ -339,9 +346,6 @@ impl ConfigManager {
         }
         if (is_held || in_place.is_some()) && !brought.may_replace {
             return Err(SignOnError::NeedsAdmin(id.clone()));
-        }
-        if self.live.is_none() && !is_held && policy.is_some() {
-            return Err(SignOnError::NeedsSignature(id.clone()));
         }
         Ok(Way::Comes {
             apex: apex.clone(),

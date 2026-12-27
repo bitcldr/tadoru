@@ -717,8 +717,7 @@ impl Locked<'_> {
         };
         let apex = self.declares(id).map_err(ended)?.declared.apex;
         self.nothing_for_a_start(id, &apex).map_err(ended)?;
-        self.zone_of_a_start(id, &apex, revision)
-            .map_err(End::Waits)
+        self.zone_of_a_start(id, &apex, revision).map_err(ended)
     }
 
     /// What stands at the key file of the zone `id` at `apex`, where a change of it can start.

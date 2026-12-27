@@ -6,15 +6,20 @@ use tadoru_core::rights::Authority;
 
 use super::super::faults::{let_proofs, stop_proofs};
 use super::super::rounds::create;
+use super::super::thaws::{thaw, try_freeze};
+use super::super::unsigned::OPEN;
 use super::alone::{new_key, renames};
 use super::brought::Bare;
 use super::firsts::First;
 use super::imports::{Pem, asked, has_key, import_by, says_import};
-use super::leaves::facts;
+use super::leaves::{Permitted, facts};
 use super::on::on;
 use super::*;
+use crate::command::applying::Purpose;
 use crate::command::signing::import::KeyImported;
 use crate::command::signing::on::{KeyOutcome, SignOnError};
+use crate::command::signing::rollover::NotRolled;
+use crate::command::{Freeze, Thaw, ThawSerial};
 
 /// The tables of the serial witness.
 const WITNESS: &[&str] = &[
@@ -315,18 +320,166 @@ fn the_record_of_an_ended_signing_waits_for_no_start() {
     assert!(has_key(&zoned.keys, CURRENT, &key));
 }
 
+/// The save that ended the signing changed another zone too. Its record stays for the first zone alone, so
+/// the other zone waits for no start either.
+/// Break: only the zone with the kept key file is free.
+#[test]
+fn the_record_of_an_ended_signing_holds_no_other_zone() {
+    let zoned = Zoned::new();
+    let server = zoned.start();
+    let (meta, records) = ("zones/b-test/zone.toml", "zones/b-test/records.zone");
+    let new = Payload::Batch(vec![
+        create(meta, "name = \"b.test\"\nkind = \"primary\"\n"),
+        create(records, &records_at("b.test", 1, 5)),
+    ]);
+    server.save("new", new).unwrap();
+    let permitted = Permitted::new();
+    zoned
+        .keys
+        .fail("retire", KeyFileFault::NameTaken, usize::MAX);
+    let both = Payload::Batch(vec![
+        replace(META, PLAIN),
+        replace(records, &records_at("b.test", 2, 6)),
+    ]);
+    server.save("leave", both).unwrap();
+    zoned.keys.heal();
+    drop((server, permitted));
+    drop(zoned.start());
+    let stopped = Stopped::on(&zoned.disk, &zoned.keys);
+    stopped.0.hold_witness_stopped().unwrap();
+    let applying = stopped.0.hold_for(Purpose::Command).unwrap();
+    let (other, apex) = (ZoneId::new("b-test").unwrap(), Name::from_text("b.test"));
+    let decision = applying
+        .locked()
+        .decision_of(&CommandId::new("leave").unwrap())
+        .unwrap()
+        .unwrap();
+    let cleanups: Vec<_> = decision.targets.iter().map(|one| one.cleanup).collect();
+    assert_eq!(cleanups.len(), 2, "{cleanups:?}");
+    assert!(cleanups.contains(&state::Cleanup::Stays), "{cleanups:?}");
+    let asked = applying
+        .locked()
+        .nothing_for_a_start(&other, &apex.unwrap());
+    assert!(asked.is_ok(), "{asked:?}");
+}
+
+/// A zone with a journal takes a key as each other zone, where the journal is whole. One that is frozen,
+/// also where a thaw was committed and its journal does not have it yet, and one whose journal is damaged
+/// take none.
+/// Breaks: a journal that no replay read refuses. A freeze is not asked. A damaged journal is one of a zone
+/// at its files.
+#[test]
+fn a_stopped_server_reads_the_journal_of_the_zone() {
+    for (is_held, case) in [
+        (false, "an update"),
+        (true, "an update"),
+        (false, "a freeze"),
+        (true, "a freeze"),
+        (false, "a thaw"),
+        (true, "a thaw"),
+        (false, "damage"),
+        (true, "damage"),
+    ] {
+        let zone = Bare::new(false);
+        let journal = state_root(&zone.disk.dir)
+            .join("zones/example-test")
+            .join(zone_store::journal::FILE);
+        let server = zone.start();
+        server.save("open", replace(META, OPEN)).unwrap();
+        server.update_own("u", 20).unwrap();
+        if matches!(case, "a freeze" | "a thaw") {
+            assert!(matches!(try_freeze(&server, "f"), Ok(Freeze::Made(_))));
+        }
+        let frozen = std::fs::read(&journal).unwrap();
+        if case == "a thaw" {
+            let made = thaw(&server, "t", ThawSerial::AsWritten);
+            assert!(matches!(made, Ok(Thaw::Made(_))), "{made:?}");
+        } else if case != "a freeze" && is_held {
+            let policy = format!("{OPEN}[signing]\nenabled = true\n");
+            // The key goes again, and a held name with its table takes another one.
+            zone.keys.put(CURRENT, octets_of(&new_file(APEX, 9)));
+            server.save("policy", replace(META, &policy)).unwrap();
+            zone.keys.take(CURRENT);
+        }
+        drop(server);
+        if is_held {
+            hold(&zone.disk.dir, APEX);
+        }
+        match case {
+            "a thaw" => std::fs::write(&journal, frozen).unwrap(),
+            "damage" => {
+                let mut octets = std::fs::read(&journal).unwrap();
+                let middle = octets.len() / 2;
+                octets[middle] ^= 0xff;
+                std::fs::write(&journal, octets).unwrap();
+            }
+            _ => {}
+        }
+        let case = format!("{case}, {is_held}");
+        let stopped = Stopped::on(&zone.disk, &zone.keys);
+        if case.starts_with("an update") {
+            let key = new_key();
+            stopped
+                .import("k", &key)
+                .unwrap_or_else(|error| panic!("{case}: {error}"));
+            assert!(has_key(&zone.keys, CURRENT, &key), "{case}");
+            continue;
+        }
+        let refused = stopped.refuses(&zone.keys, &new_key(), &case);
+        let fits = match &refused {
+            SignOnError::Command(CommandError::Frozen(_)) => !case.starts_with("damage"),
+            SignOnError::Stopped { .. } => !case.starts_with("a freeze"),
+            // The table is not asked for a held name that has none.
+            SignOnError::HeldImport(_) => is_held && !case.starts_with("damage"),
+            _ => false,
+        };
+        assert!(fits, "{case}: {refused}");
+    }
+}
+
+/// A restore can leave the row of a name fenced, and then a start stops the zone. The key does not come
+/// there, as with the running server. A held name stops anyway, and takes the key.
+/// Breaks: the row is not asked. It is asked for a held name.
+#[test]
+fn a_fenced_row_refuses_the_key_of_a_free_name() {
+    let fence = "UPDATE witness SET state = 'fenced' WHERE zone_id = 'example-test'";
+    let zone = Bare::new(false);
+    zone.disk.outside(fence);
+    let stopped = Stopped::on(&zone.disk, &zone.keys);
+    let refused = stopped.refuses(&zone.keys, &new_key(), "free").to_string();
+    assert!(refused.contains("witness-fenced: "), "{refused}");
+    drop(stopped);
+    let server = zone.start();
+    let online = import_by(&server.manager, "k", &new_key(), &asked()).unwrap_err();
+    assert_eq!(online.to_string(), refused);
+    drop(server);
+
+    let zoned = Zoned::new();
+    drop(zoned.start());
+    hold(&zoned.disk.dir, APEX);
+    zoned.keys.take(CURRENT);
+    zoned.disk.outside(fence);
+    let (stopped, key) = (Stopped::on(&zoned.disk, &zoned.keys), new_key());
+    stopped.import("k", &key).unwrap();
+    assert!(has_key(&zoned.keys, CURRENT, &key));
+}
+
 /// With the server stopped nothing is signed. A zone that waits for its first version is refused, and so is
 /// a signed zone. The calls of the running server are refused with no server.
-/// Break: the key file comes with no version.
+/// Breaks: the key file comes with no version. The key that is in place already counts as an import. A
+/// server takes the way of a stopped one. A step of a rollover looks at the key file with no server.
 #[test]
 fn a_stopped_server_signs_nothing() {
-    let first = First::new((true, false));
+    let first = First::new((true, true));
+    let own = Pem::of(&first.keys.octets(CURRENT).unwrap());
     let stopped = Stopped::on(&first.disk, &first.keys);
-    let refused = stopped.refuses(&first.keys, &new_key(), "a first version");
-    assert!(
-        matches!(refused, SignOnError::NeedsSignature(_)),
-        "{refused}"
-    );
+    for (case, key) in [("a first version", new_key()), ("the key in place", own)] {
+        let refused = stopped.refuses(&first.keys, &key, case);
+        assert!(
+            matches!(refused, SignOnError::NeedsSignature(_)),
+            "{case}: {refused}"
+        );
+    }
     let refused = import_by(&stopped.0, "k", &new_key(), &asked()).unwrap_err();
     assert!(matches!(refused, SignOnError::NeedsServer), "{refused}");
     let by = (
@@ -344,12 +497,31 @@ fn a_stopped_server_signs_nothing() {
     let stopped = Stopped::on(&zoned.disk, &zoned.keys);
     let refused = stopped.refuses(&zoned.keys, &new_key(), "a signed zone");
     assert!(matches!(refused, SignOnError::IsSigned(_)), "{refused}");
+    drop(stopped);
+
+    let first = First::new((true, false));
+    let server = first.start();
+    let import = says_import(&new_key(), &asked());
+    let refused = server.manager.stopped().import_key(&name, &by, import);
+    assert!(
+        matches!(refused, Err(SignOnError::HasServer)),
+        "{refused:?}"
+    );
+    assert!(first.keys.names().is_empty());
+
+    hold(&zoned.disk.dir, APEX);
+    let stopped = Stopped::on(&zoned.disk, &zoned.keys);
+    let refused = stopped.0.zones().signing().start_zsk_rollover(&id());
+    assert!(matches!(refused, Err(NotRolled::NotFree)), "{refused:?}");
+    assert!(stopped.0.witness_lock().is_none());
 }
 
 /// With the server stopped, no rollback deletes a zone whose key file waits for its place, gives its id
 /// another name or changes its files. One of another zone goes on beside the open step, because that can be
-/// what lets the server start. Once a start ended the step, each one goes through.
-/// Breaks: the rollback goes in beside the open step. An open step holds each rollback.
+/// what lets the server start, also where the files of the other zone are damaged. Once a start ended the
+/// step, each one goes through.
+/// Breaks: the rollback goes in beside the open step. An open step holds each rollback. The files of the
+/// other zone are read. Damage in the files of the zone says that they are the same.
 #[test]
 fn a_stopped_rollback_waits_for_the_key_file_of_its_zone() {
     let zone = Bare::new(false);
@@ -372,7 +544,7 @@ fn a_stopped_rollback_waits_for_the_key_file_of_its_zone() {
     );
     let own = revision("own", replace(META, &own("")));
     let lab = format!("{LAB}# a note\n");
-    revision("lab", replace("zones/lab-test/zone.toml", &lab));
+    let current = revision("lab", replace("zones/lab-test/zone.toml", &lab));
     zone.keys.fail("commit", STEP, usize::MAX);
     assert!(is_open(&server.import("k", &new_key())));
     drop(server);
@@ -394,6 +566,26 @@ fn a_stopped_rollback_waits_for_the_key_file_of_its_zone() {
         );
         assert!(is_open && !has_row, "{case}: {done:?}");
     }
+    // Two generations can have one file, and only the running one gets the damage.
+    let put_anew = |path: &std::path::Path, octets: &[u8]| {
+        std::fs::remove_file(path).unwrap();
+        std::fs::write(path, octets).unwrap();
+    };
+    let running = state_root(&zone.disk.dir)
+        .join(crate::generation::DIRECTORY)
+        .join(current.to_string());
+    let damaged = |path: &str| {
+        let path = running.join(path);
+        let whole = std::fs::read(&path).unwrap();
+        put_anew(&path, b"name = 7");
+        (path, whole)
+    };
+    let (path, whole) = damaged(META);
+    let (done, has_row) = back("lab-back", own);
+    let is_open = matches!(&done, Err(CommandError::NotSettled { .. }));
+    assert!(is_open && !has_row, "{done:?}");
+    put_anew(&path, &whole);
+    damaged("zones/lab-test/records.zone");
     let (done, _) = back("lab-back", own);
     done.unwrap();
     assert!(zone.disk.is_open());

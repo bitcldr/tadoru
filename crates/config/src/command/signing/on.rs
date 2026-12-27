@@ -97,6 +97,9 @@ pub enum SignOnError {
     Stopped { zone: ZoneId, reason: String },
     #[error("signing on needs the running server, because it makes signatures")]
     NeedsServer,
+    /// The way of a stopped server, asked of a manager that serves.
+    #[error("this change is for a stopped server, and one runs here")]
+    HasServer,
     /// An import with the server stopped, into a zone that waits for its first version.
     #[error(
         "the zone {0} asks for signing, and only the running server makes its first signature. Start \
