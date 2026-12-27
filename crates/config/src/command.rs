@@ -1183,6 +1183,25 @@ impl ConfigManager {
         Some((node, server))
     }
 
+    /// The names of the files that `revision` holds, for the check of a second spelling alone: by its
+    /// record, or by its directory where the ledger has no record. Nothing is held to those names but the
+    /// spelling, and who can make the change is asked apart from this. A record or a directory that does not
+    /// read gives no name, and no name lets no second spelling in.
+    fn names_held(&self, revision: Revision) -> BTreeSet<PathBuf> {
+        match self.recorded_generation(revision) {
+            Ok(Some(record)) => record
+                .manifest
+                .into_iter()
+                .map(|entry| entry.path)
+                .collect(),
+            Ok(None) => self
+                .files_of(revision)
+                .map(|files| files.into_keys().collect())
+                .unwrap_or_default(),
+            Err(_) => BTreeSet::new(),
+        }
+    }
+
     /// What one revision holds, as a file set.
     pub fn files_of(&self, revision: Revision) -> Result<FileSet, CommandError> {
         read_set(&self.generations.directory(revision)).map_err(CommandError::Invalid)
@@ -3367,9 +3386,7 @@ impl ConfigManager {
             let files = self.files_of(to)?;
             verify_against(&generation, &files, &self.generations.directory(to))?;
             check_sign_in_alone(&self.roots.config.path, &files, || {
-                let running = current.and_then(|current| self.recorded_generation(current).ok()?);
-                let entries = running.into_iter().flat_map(|record| record.manifest);
-                entries.map(|entry| entry.path).collect()
+                current.map_or_else(BTreeSet::new, |current| self.names_held(current))
             })?;
             // A source whose `path` the walk skips, which a build before this one took. Its file is
             // in no revision, so the words say to choose another revision rather than to rename.

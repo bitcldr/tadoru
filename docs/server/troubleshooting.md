@@ -6488,12 +6488,15 @@ on the disk after the revision was made. Roll back to a revision that verifies, 
 `tadoru config rollback 3`, or restore from a backup. Until then, the next change of the
 configuration is refused for the same reason. The other files of the revision still read.
 
-One rollback is refused here: one to a revision that holds `sign-in.toml` and a second file or directory whose
-name differs only in small and capital letters, such as `Sign-In.toml`. An older build can have left such a
-revision. The refusal says `has the name of sign-in.toml in another spelling`. If the running revision has no
-record, no edit by hand helps, because the server refuses it too. Roll back to a revision that does not hold both
-names, and look at the directories of `generations/` in the state root to find one. If each of them holds both,
-restore from a backup from before the second name.
+An older build can have left `sign-in.toml` beside a second file or directory of nearly the same name, such as
+`Sign-In.toml`. If the running revision holds both and has no record, get rid of the second name in this order:
+
+1. Roll back to a revision that verifies. It can hold both names too.
+2. Move the second file or directory out of the config root, and wait until the log names a new revision.
+
+Before the rollback, the server refuses the edit of step 2, and the rollback then writes the file back. A rollback
+that says `has the name of sign-in.toml in another spelling` would bring a second name that does not run now, or
+the files of the running revision do not read. Roll back to a revision that does not hold both names then.
 
 ## `tadoru zone export` refuses
 

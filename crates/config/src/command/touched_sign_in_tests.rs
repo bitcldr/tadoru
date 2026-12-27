@@ -619,32 +619,141 @@ fn both_readers_take_another_spelling_for_no_file() {
     }
 }
 
-/// The way out that the manual gives where the ledger lost its record of a running pair. A deletion by hand
-/// and a rollback to another pair are refused, and a rollback to a revision without the pair makes a server
-/// that starts. Break: refuse each rollback where the record is missing.
+/// A server that runs a pair and lost the record of it, with an older revision that holds the same pair.
+fn beside_with_no_record(other: &str) -> Option<(tempfile::TempDir, ConfigManager, Revision)> {
+    let (dir, manager, _) = beside(other)?;
+    let pair = manager.generations.current().unwrap().unwrap();
+    submit(
+        &manager,
+        "more",
+        replace("server.toml", "max_retries = 5\n"),
+    );
+    damage(&manager, Fault::Record);
+    manager.verified_current().unwrap_err();
+    Some((dir, manager, pair))
+}
+
+/// The way out that the manual gives where the ledger lost its record of a running pair: a rollback to a
+/// revision that holds the pair too, and then the second name moved away by hand. The next start takes what
+/// that made. Before the rollback no edit by hand goes in, and the rollback writes the file again.
+/// Break: take a missing record for a revision with no names.
 #[test]
-fn a_rollback_without_the_pair_is_the_way_out_of_a_lost_record() {
+fn a_lost_record_of_a_pair_has_a_way_out() {
     for other in OTHERS {
-        let Some((_dir, manager, alone)) = beside(other) else {
+        let Some((dir, manager, pair)) = beside_with_no_record(other) else {
             return;
         };
         let manager = Arc::new(manager);
-        let pair = manager.generations.current().unwrap().unwrap();
-        submit(
-            &manager,
-            "more",
-            replace("server.toml", "max_retries = 5\n"),
-        );
-        damage(&manager, Fault::Record);
-        manager.verified_current().unwrap_err();
-        std::fs::remove_file(manager.roots.config.path.join(other)).unwrap();
+        let second = manager.roots.config.path.join(other);
+        let kept = dir.path().join("kept");
         let reconciler = crate::watcher::Reconciler::new(Arc::clone(&manager));
-        let by_hand = reconciler.reconcile(UnixSeconds::new(NOW.value() + 10));
-        by_hand.expect_err("a deletion by hand");
-        let back = |name: &str, to| on(&Authority::Socket, name, Payload::Rollback { to });
-        manager.submit(back("pair", pair), NOW).expect_err("a pair");
-        let made = passes(&manager, back("alone", alone));
+        let at = |seconds: i64| UnixSeconds::new(NOW.value() + seconds);
+        std::fs::rename(&second, &kept).unwrap();
+        reconciler.reconcile(at(10)).expect_err("no record");
+
+        let back = on(&Authority::Socket, "back", Payload::Rollback { to: pair });
+        let made = passes(&manager, back);
+        assert!(second.exists(), "the rollback writes {other} again");
         assert_eq!(manager.verified_current().unwrap(), Some(made), "{other}");
+        assert!(live(&manager).sign_in.has_other_spelling(), "{other}");
+
+        std::fs::rename(&second, &kept).unwrap();
+        let passed = reconciler.reconcile(at(20)).unwrap();
+        assert_eq!(
+            (passed.applied.len(), passed.refused.len()),
+            (1, 0),
+            "{passed:?}"
+        );
+        drop(reconciler);
+        drop(manager);
+
+        let manager = ConfigManager::open(&roots_of(&dir)).unwrap();
+        manager.recover(NOW).unwrap();
+        let running = manager
+            .verified_current()
+            .unwrap()
+            .expect("a revision runs");
+        assert!(running > made, "{other}");
+        let held = manager.snapshot_of(running).unwrap().sign_in;
+        assert!(
+            held.digest().is_some() && !held.has_other_spelling(),
+            "{other}"
+        );
+    }
+}
+
+/// With the record lost, who can change a pair stays as it was: an operator can take no part of it away, and
+/// not even keep it, because nobody can prove that it stays. Break: take the names of the directory for the
+/// proof that nothing of the pair changed.
+#[test]
+fn a_lost_record_of_a_pair_opens_nothing_for_an_operator() {
+    for other in OTHERS {
+        let Some((_dir, manager, pair)) = beside_with_no_record(other) else {
+            return;
+        };
+        let alone = Revision::new(pair.value() - 1);
+        for to in [pair, alone] {
+            for word in [proved(Role::Operator), role(Role::Admin)] {
+                let back = on(&word, "back", Payload::Rollback { to });
+                assert_eq!(missing(&manager, back), PROVEN, "{other} to {to}");
+            }
+        }
+        let back = Payload::Rollback { to: pair };
+        passes(&manager, on(&proved(Role::Admin), "back", back));
+    }
+}
+
+/// With the record lost, a rollback brings no spelling that does not run, for nobody. Break: let each pair
+/// pass where the record is missing.
+#[test]
+fn a_lost_record_lets_no_new_spelling_in() {
+    for (other, third) in [
+        ("Sign-In.toml", "SIGN-in.toml"),
+        ("Sign-In.toml", "SIGN-IN.TOML/notes.md"),
+        ("SIGN-IN.TOML/notes.md", "\u{17f}ign-in.toml"),
+    ] {
+        let Some((_dir, manager, alone)) = beside(other) else {
+            return;
+        };
+        let pair = manager.generations.current().unwrap().unwrap();
+        crate::older_build_for_tests(&manager, true);
+        let swap = Payload::Batch(vec![delete(other), create(third, "a note\n")]);
+        submit(&manager, "swap", swap);
+        crate::older_build_for_tests(&manager, false);
+        damage(&manager, Fault::Record);
+        let back = |name: &str, to| on(&Authority::Socket, name, Payload::Rollback { to });
+        let refused = manager.submit(back("back-pair", pair), NOW);
+        let error = refused.expect_err("another spelling than the one that runs");
+        assert!(error.to_string().contains("another spelling"), "{error}");
+        passes(&manager, back("alone", alone));
+
+        damage(&manager, Fault::Record);
+        let refused = manager.submit(back("again", pair), NOW);
+        refused.expect_err("a second spelling beside the file alone");
+    }
+}
+
+/// With the record lost and a directory of the running revision that does not read, or that is not there, a
+/// rollback to the pair is refused. Break: take a directory that does not read for one that holds the pair.
+#[test]
+fn a_lost_record_and_no_directory_let_no_pair_in() {
+    for other in OTHERS {
+        let Some((_dir, manager, pair)) = beside_with_no_record(other) else {
+            return;
+        };
+        let running = manager.generations.current().unwrap().unwrap();
+        let directory = manager.generations.directory(running);
+        let back = |name: &str| on(&Authority::Socket, name, Payload::Rollback { to: pair });
+        let link = directory.join("link");
+        std::os::unix::fs::symlink("gone", &link).unwrap();
+        manager.files_of(running).unwrap_err();
+        let refused = manager.submit(back("back-link"), NOW);
+        let error = refused.expect_err("a directory that does not read");
+        assert!(error.to_string().contains("another spelling"), "{error}");
+
+        std::fs::remove_dir_all(&directory).unwrap();
+        let refused = manager.submit(back("back-gone"), NOW);
+        refused.expect_err("a directory that is not there");
     }
 }
 
