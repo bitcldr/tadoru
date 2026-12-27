@@ -192,12 +192,17 @@ const SITES: &[(&str, &str, Role)] = &[
         "open",
         Role::Part("record_times"),
     ),
-    // The part `serials`, the serial witness: its open by its owner type, and the look of a reader
-    // that writes no page.
+    // The part `serials`, the serial witness: its open by its owner type, and the two looks of a
+    // reader that write no page.
     ("crates/state/src/witness.rs", "open", Role::Part("serials")),
     (
         "crates/state/src/witness/start.rs",
         "look",
+        Role::Part("serials"),
+    ),
+    (
+        "crates/state/src/witness/signing/decide.rs",
+        "look_decision",
         Role::Part("serials"),
     ),
     // The backup: the online backup of each database and of the part of the query log, and the
