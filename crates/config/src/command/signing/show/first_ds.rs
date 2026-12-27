@@ -4,7 +4,7 @@
 //! nothing again: no clock and no answer of a server can make a record ready here.
 
 use dns_proto::Name;
-use signer::{KeyFile, KeyRole, first_ds_key};
+use signer::{KeyFile, KeyRole, StoredKey, first_ds_key};
 use state::{SigningRows, WaitKind};
 
 use crate::command::ConfigManager;
@@ -68,6 +68,12 @@ pub(super) fn stored(
     if served.key != identity {
         return DsState::Wait(DsWait::OtherKeyFile);
     }
+    let is_zsk = |key: &&StoredKey| key.key().role() == KeyRole::Zsk;
+    let zsks = file.keys().iter().filter(is_zsk).count();
+    // What is stored is about one key, and this state is for the record of each of the two.
+    if file.keys().len() - zsks > 1 {
+        return DsState::Wait(DsWait::KeyChange);
+    }
     let Ok(key) = first_ds_key(file) else {
         return DsState::Wait(DsWait::KeyChange);
     };
@@ -75,8 +81,7 @@ pub(super) fn stored(
     if ready == Some(key) {
         return DsState::AddNow;
     }
-    let zsks = file.keys().iter().map(|key| key.key().role());
-    if zsks.filter(|role| *role == KeyRole::Zsk).count() > 1 {
+    if zsks > 1 {
         // The row of a wait is of this change, and the first wait begins after it.
         return DsState::Wait(DsWait::KeyChange);
     }

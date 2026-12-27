@@ -270,24 +270,26 @@ fn a_route_over_the_parent_is_said() {
     }
 }
 
-/// With two keys that a DS can name, neither record can go by this state, also where the proof of the
-/// first one is there.
+/// With two keys that a DS can name, neither record can go by this state, also where the first wait
+/// ended for the key that is active.
 /// Break: the proof of one key makes the records of both ready.
 #[test]
 fn in_a_change_of_the_key_no_record_can_go() {
-    let (disk, _) = Disk::signed();
-    let server = disk.start(T0);
-    let key = first_ds_key(&file_of(&disk)).unwrap();
-    end(&server, &wait_of(&disk, WEEK), key);
-    let keys = [
-        (KeyRole::Csk, RolloverState::Active),
-        (KeyRole::Csk, RolloverState::Incoming),
-    ];
-    bring_keys(&disk, KeyMode::Csk, &keys);
-    let signing = server.manager.zones().signing();
-    let shown = signing.shown(&id(), Clock::Synchronized, None).unwrap();
-    let states: Vec<_> = shown.ds.iter().map(|(_, state)| *state).collect();
-    assert_eq!(states, [DsState::Wait(DsWait::KeyChange); 2]);
+    use KeyRole::{Csk, Ksk, Zsk};
+    use RolloverState::{Active, Incoming};
+    let csk = [(Csk, Active), (Csk, Incoming)];
+    let ksk = [(Ksk, Active), (Ksk, Incoming), (Zsk, Active)];
+    for (mode, keys) in [(KeyMode::Csk, &csk[..]), (KeyMode::KskZsk, &ksk)] {
+        let (disk, _) = Disk::signed();
+        let server = disk.start(T0);
+        bring_keys(&disk, mode, keys);
+        let key = first_ds_key(&file_of(&disk)).unwrap();
+        end(&server, &wait_of(&disk, WEEK), key);
+        let signing = server.manager.zones().signing();
+        let shown = signing.shown(&id(), Clock::Synchronized, None).unwrap();
+        let states: Vec<_> = shown.ds.iter().map(|(_, state)| *state).collect();
+        assert_eq!(states, [DsState::Wait(DsWait::KeyChange); 2], "{mode:?}");
+    }
 }
 
 /// While the zone signing key changes, a row of a wait is of that change, so its time says nothing of
