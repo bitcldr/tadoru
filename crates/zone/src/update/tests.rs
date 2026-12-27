@@ -1,13 +1,14 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use super::*;
-use crate::{Files, Found, Served, ZoneId, Zones};
+use crate::{Files, Served, ZoneId, Zones};
 use dns_proto::Soa;
 use std::net::Ipv4Addr;
 
 mod aging;
 mod apex_ns;
 mod keys;
+mod signed;
 mod times;
 
 const ZONE: &str = "$TTL 300
@@ -2017,6 +2018,45 @@ fn seeds_for_the_zone_update_target() {
                     bare("g.dhcp", RecordType::A, ANY),
                     data("g.dhcp", IN, 300, a(32)),
                 ],
+            ),
+        ),
+    ]);
+    // The types of a signer, and ANY in the class of the zone. The target signs the zone, and the
+    // fuzzer finds none of them alone.
+    let key = RData::Dnskey(dns_proto::Dnskey::new(
+        dns_proto::DnskeyFlags::new(257),
+        dns_proto::Dnskey::PROTOCOL,
+        dns_proto::Algorithm::ECDSAP256SHA256,
+        vec![1; 64],
+    ));
+    seeds.extend([
+        (
+            "signed-delete-set",
+            seed(&[], &[bare("nas", RecordType::NSEC, ANY)]),
+        ),
+        (
+            "signed-delete-record",
+            seed(&[], &[data("@", NONE, 0, key)]),
+        ),
+        (
+            "signed-condition",
+            seed(
+                &[bare("@", RecordType::DNSKEY, ANY)],
+                &[data("nas", IN, 300, a(33))],
+            ),
+        ),
+        (
+            "signed-condition-any",
+            seed(
+                &[bare("@", RecordType::ANY, IN)],
+                &[data("nas", IN, 300, a(33))],
+            ),
+        ),
+        (
+            "signed-delete-under-condition",
+            seed(
+                &[bare("nas", RecordType::NSEC, NONE)],
+                &[bare("nas", RecordType::NSEC, ANY)],
             ),
         ),
     ]);

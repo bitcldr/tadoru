@@ -18,8 +18,8 @@ use crate::export::TIME_SLACK;
 use crate::journal::Noted;
 use crate::notes::NotesAfter;
 use crate::{
-    Aging, AgingNow, Aname, Origin, RecordKey, Refreshed, Sender, SerialScheme, UpdatePolicy, Zone,
-    ZoneError, ZoneWarning, key_of, record_key,
+    Aging, AgingNow, Aname, Found, Origin, RecordKey, Refreshed, Sender, SerialScheme,
+    UpdatePolicy, Zone, ZoneError, ZoneWarning, key_of, record_key,
 };
 
 /// WKS, which `dns-proto` names by number alone. An add of it replaces the record of the same
@@ -468,8 +468,10 @@ pub enum UpdateError {
     /// More records than one update holds.
     #[error("the update holds {records} records, and an update holds {limit} at most")]
     TooManyRecords { records: usize, limit: usize },
-    /// An add of a type that a signer makes, which a zone file never holds.
-    #[error("{rtype} records come from signing a zone, and an update cannot add one at {name}")]
+    /// An add of a type that a signer makes, or a deletion of one in a signed zone.
+    #[error(
+        "{rtype} records come from signing a zone, and an update cannot add or delete one at {name}"
+    )]
     SignedType {
         name: Name<'static>,
         rtype: RecordType,
@@ -566,7 +568,10 @@ impl Zone {
     /// Check the prerequisites and apply the update records, all or nothing.
     ///
     /// The prerequisites read the records that the zone owns, never the answer of a lookup, and an
-    /// ANAME counts as a record of its owner. The changes apply in order, with the rules of RFC
+    /// ANAME counts as a record of its owner. In a signed zone they also read the served SOA and the
+    /// records that the signer makes, and a deletion of such a record is refused.
+    ///
+    /// The changes apply in order, with the rules of RFC
     /// 2136 section 3.4.2 and RFC 6672 section 5.2: an add of a record the zone holds gives its set
     /// the lifetime of the add and changes nothing else; a CNAME and other data never share a name,
     /// an ANAME counting as data; a DNAME replaces a DNAME; a SOA replaces the SOA only at the apex
@@ -872,12 +877,20 @@ impl Zone {
                 UpdateRecord::DeleteName(name) | UpdateRecord::DeleteSet { name, .. } => name,
             };
             self.inside(name)?;
-            if let UpdateRecord::Add(record) = change
-                && crate::made_by_a_signer(record.record_type())
-            {
+            // In a zone that is not signed, a deletion of such a set finds nothing and is ignored. A
+            // deletion of a whole name names no type: it takes the records of the source.
+            let rtype = match change {
+                UpdateRecord::Add(record) => Some(record.record_type()),
+                UpdateRecord::DeleteRecord(record) if self.signed().is_some() => {
+                    Some(record.record_type())
+                }
+                UpdateRecord::DeleteSet { rtype, .. } if self.signed().is_some() => Some(*rtype),
+                _ => None,
+            };
+            if let Some(rtype) = rtype.filter(|rtype| crate::made_by_a_signer(*rtype)) {
                 return Err(UpdateError::SignedType {
-                    name: record.name.clone().into_owned(),
-                    rtype: record.record_type(),
+                    name: name.clone().into_owned(),
+                    rtype,
                 });
             }
         }
@@ -1171,7 +1184,7 @@ impl Zone {
                 }
                 Prerequisite::Exists { name, rtype } => {
                     self.inside(name)?;
-                    if !working.has(name, *rtype) {
+                    if !self.serves_set(name, *rtype, working) {
                         return Err(UpdateError::NxRrset {
                             name: owned(name),
                             rtype: *rtype,
@@ -1180,7 +1193,7 @@ impl Zone {
                 }
                 Prerequisite::Absent { name, rtype } => {
                     self.inside(name)?;
-                    if working.has(name, *rtype) {
+                    if self.serves_set(name, *rtype, working) {
                         return Err(UpdateError::YxRrset {
                             name: owned(name),
                             rtype: *rtype,
@@ -1198,7 +1211,10 @@ impl Zone {
         }
         for ((_, rtype), (name, wanted)) in held {
             let rtype = RecordType::new(rtype);
-            let mut have = working.data(&name, rtype);
+            let mut have = match self.generated(&name, rtype, working) {
+                Some(records) => records.iter().map(data_of).collect(),
+                None => working.data(&name, rtype),
+            };
             let mut want: Vec<Vec<u8>> = wanted.iter().map(|r| data_of(r)).collect();
             want.sort();
             want.dedup();
@@ -1210,8 +1226,45 @@ impl Zone {
         Ok(())
     }
 
+    /// Whether the zone, as it is served, holds a set of `rtype` at `name`.
+    fn serves_set(&self, name: &Name<'_>, rtype: RecordType, working: &Working) -> bool {
+        self.generated(name, rtype, working).is_some() || working.has(name, rtype)
+    }
+
+    /// The set of `rtype` at `name` that a signed zone holds in place of a set of its source: the SOA
+    /// with the served serial, and the sets that the signer makes. A name that only an NSEC3 record
+    /// owns has none (RFC 5155 section 7.2.8).
+    ///
+    /// A condition reads the zone and not the answer to a query (RFC 2136 section 3.2). So the owner of
+    /// a zone cut shows its NSEC set and its signatures, which are records of this zone (RFC 4035
+    /// section 2.3), as it shows its NS set. A query gets a referral there. ANY names no set, though a
+    /// query for it has an answer.
+    fn generated(
+        &self,
+        name: &Name<'_>,
+        rtype: RecordType,
+        working: &Working,
+    ) -> Option<&[Record<'static>]> {
+        let served = matches!(
+            rtype,
+            RecordType::SOA
+                | RecordType::DNSKEY
+                | RecordType::NSEC3PARAM
+                | RecordType::NSEC
+                | RecordType::RRSIG
+        );
+        if !served || !working.owns(name) {
+            return None;
+        }
+        match self.served_generated(name, &key_of(name), rtype)? {
+            Found::Data(records) => Some(records),
+            _ => None,
+        }
+    }
+
     /// Whether `name` owns a record: one of the zone's, or an ANAME (section 2.4.4). A name that
-    /// exists because a name below it does owns none.
+    /// exists because a name below it does owns none, and one that only an NSEC3 record owns is not
+    /// in use.
     fn in_use(&self, name: &Name<'_>, working: &Working) -> bool {
         working.owns(name) || self.aname(name).is_some()
     }

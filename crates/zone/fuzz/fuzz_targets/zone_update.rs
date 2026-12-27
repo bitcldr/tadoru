@@ -74,6 +74,11 @@
 //!   are expiry times. The reading of the target ignores the deletion of the last NS of the apex
 //!   with no expiry time as `LastApexNsWithoutExpiry`, in the order of the section, and the zone
 //!   after an update that applies serves one such NS. The seeds come with and without the line.
+//! - A signed zone. The zone with no ANAME, because a zone with one takes no signature, and with a
+//!   signed form at the serial of its source. The first refusal comes from the same second reading,
+//!   over the records of the signed form, where a deletion of a type of the signer is refused. Past
+//!   it, the zone takes the update as the zone with no signed form takes the same changes with no
+//!   condition: the same change and the same source, or the same refusal.
 
 #![no_main]
 
@@ -81,7 +86,10 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr};
 use std::time::{Duration, SystemTime};
 
-use dns_proto::{Name, Prerequisite, RData, Rcode, Record, RecordType, Update, UpdateRecord};
+use dns_proto::{
+    Algorithm, Class, Dnskey, DnskeyFlags, Name, Prerequisite, RData, Rcode, Record, RecordType,
+    Rrsig, Ttl, Update, UpdateRecord,
+};
 use libfuzzer_sys::fuzz_target;
 use zone::{
     Aging, AgingNow, Change, Files, MAX_RECORDS, MAX_TEXT_BYTES, NamePattern, Refreshed, SerialScheme,
@@ -664,12 +672,13 @@ fn first_ignored(
 /// where it owns a record or an ANAME. The conditions that hold records are read by [`sets_differ`].
 fn fails_with(
     zone: &Zone,
+    held: &[Record<'static>],
     owners: &HashSet<Vec<u8>>,
     prerequisite: &Prerequisite<'_>,
 ) -> Option<Rcode> {
     let in_use = |name: &Name<'_>| owners.contains(&key(name)) || zone.aname(name).is_some();
     let exists = |name: &Name<'_>, rtype: RecordType| {
-        zone.holds()
+        held.iter()
             .any(|record| key(&record.name) == key(name) && record.record_type() == rtype)
     };
     match prerequisite {
@@ -683,7 +692,7 @@ fn fails_with(
 
 /// Whether a set that the conditions hold records of is another set in the zone before, compared
 /// by owner, type and the canonical data of each record (RFC 2136 section 3.2.3).
-fn sets_differ(zone: &Zone, prerequisites: &[Prerequisite<'_>]) -> bool {
+fn sets_differ(held: &[Record<'static>], prerequisites: &[Prerequisite<'_>]) -> bool {
     let mut wanted: HashMap<(Vec<u8>, u16), BTreeSet<Vec<u8>>> = HashMap::new();
     for prerequisite in prerequisites {
         if let Prerequisite::Holds(record) = prerequisite {
@@ -694,8 +703,8 @@ fn sets_differ(zone: &Zone, prerequisites: &[Prerequisite<'_>]) -> bool {
         }
     }
     wanted.into_iter().any(|((owner, rtype), want)| {
-        let have: BTreeSet<Vec<u8>> = zone
-            .holds()
+        let have: BTreeSet<Vec<u8>> = held
+            .iter()
             .filter(|record| key(&record.name) == owner && record.record_type().value() == rtype)
             .map(|record| canonical(&record.rdata))
             .collect();
@@ -727,8 +736,20 @@ const SIGNED: [u16; 5] = [46, 47, 48, 50, 51];
 /// decide. Review found the conditions read as a bag, which took the code of any failing condition
 /// rather than the first.
 fn first_refusal(zone: &Zone, update: &Update<'_>) -> Option<Rcode> {
+    let held: Vec<Record<'static>> = zone.holds().cloned().collect();
+    first_refusal_of(zone, &held, false, update)
+}
+
+/// [`first_refusal`] where the conditions read `held`. In a `signed` zone, a deletion of a type of the
+/// signer is a refusal too.
+fn first_refusal_of(
+    zone: &Zone,
+    held: &[Record<'static>],
+    signed: bool,
+    update: &Update<'_>,
+) -> Option<Rcode> {
     let outside = |name: &Name<'_>| !name.is_subdomain_of(zone.apex());
-    let owners: HashSet<Vec<u8>> = zone.holds().map(|record| key(&record.name)).collect();
+    let owners: HashSet<Vec<u8>> = held.iter().map(|record| key(&record.name)).collect();
     for prerequisite in update.prerequisites() {
         let named = match prerequisite {
             Prerequisite::InUse(name)
@@ -740,11 +761,11 @@ fn first_refusal(zone: &Zone, update: &Update<'_>) -> Option<Rcode> {
         if outside(named) {
             return Some(Rcode::NOTZONE);
         }
-        if let Some(code) = fails_with(zone, &owners, prerequisite) {
+        if let Some(code) = fails_with(zone, held, &owners, prerequisite) {
             return Some(code);
         }
     }
-    if sets_differ(zone, update.prerequisites()) {
+    if sets_differ(held, update.prerequisites()) {
         return Some(Rcode::NXRRSET);
     }
     for change in update.updates() {
@@ -755,9 +776,13 @@ fn first_refusal(zone: &Zone, update: &Update<'_>) -> Option<Rcode> {
         if outside(named) {
             return Some(Rcode::NOTZONE);
         }
-        if let UpdateRecord::Add(record) = change
-            && SIGNED.contains(&record.record_type().value())
-        {
+        let rtype = match change {
+            UpdateRecord::Add(record) => Some(record.record_type()),
+            UpdateRecord::DeleteRecord(record) if signed => Some(record.record_type()),
+            UpdateRecord::DeleteSet { rtype, .. } if signed => Some(*rtype),
+            _ => None,
+        };
+        if rtype.is_some_and(|rtype| SIGNED.contains(&rtype.value())) {
             return Some(Rcode::REFUSED);
         }
     }
@@ -777,7 +802,8 @@ fn notzone_explained(zone: &Zone, update: &Update<'_>, error: &UpdateError) {
         outside(name),
         "NOTZONE for {name}, which is inside the zone"
     );
-    let owners: HashSet<Vec<u8>> = zone.holds().map(|record| key(&record.name)).collect();
+    let held: Vec<Record<'static>> = zone.holds().cloned().collect();
+    let owners: HashSet<Vec<u8>> = held.iter().map(|record| key(&record.name)).collect();
     for prerequisite in update.prerequisites() {
         let named = match prerequisite {
             Prerequisite::InUse(name)
@@ -793,14 +819,14 @@ fn notzone_explained(zone: &Zone, update: &Update<'_>, error: &UpdateError) {
             );
             return;
         }
-        let failed = fails_with(zone, &owners, prerequisite);
+        let failed = fails_with(zone, &held, &owners, prerequisite);
         assert!(
             failed.is_none(),
             "NOTZONE, and {prerequisite:?} fails first with {failed:?}"
         );
     }
     assert!(
-        !sets_differ(zone, update.prerequisites()),
+        !sets_differ(&held, update.prerequisites()),
         "NOTZONE, and a set that the conditions hold is another set"
     );
     let first = update.updates().iter().find_map(|change| {
@@ -1554,6 +1580,95 @@ fn aging_explained(
     }
 }
 
+/// `zone` with a signed form at the serial of its source, and the records that it holds then, or `None`
+/// where it takes none.
+fn signed(zone: &Zone) -> Option<(Zone, Vec<Record<'static>>)> {
+    let apex = zone.apex().clone();
+    let soa = zone
+        .holds()
+        .find(|record| record.record_type() == RecordType::SOA)?
+        .clone();
+    let key = Dnskey::new(
+        DnskeyFlags::new(257),
+        Dnskey::PROTOCOL,
+        Algorithm::ECDSAP256SHA256,
+        vec![1; 64],
+    );
+    let of = |covered, ttl: Ttl| {
+        let labels = u8::try_from(apex.rrsig_label_count()).expect("an apex this target writes");
+        let signature = Rrsig::new(
+            covered,
+            Algorithm::ECDSAP256SHA256,
+            labels,
+            ttl.seconds(),
+            2_000_000_000,
+            1_900_000_000,
+            1,
+            apex.clone(),
+            vec![2; 64],
+        );
+        Record::new(apex.clone(), Class::IN, ttl, RData::Rrsig(signature))
+    };
+    let mut records = zone::fixtures::signed_chain(zone, 1, 3);
+    records.push(of(RecordType::SOA, soa.ttl));
+    records.push(of(RecordType::DNSKEY, soa.ttl));
+    let key = RData::Dnskey(key);
+    records.push(Record::new(apex.clone(), Class::IN, soa.ttl, key));
+    let held = zone.holds().chain(&records).cloned().collect();
+    Some((zone.clone().with_signed(soa, records).ok()?, held))
+}
+
+/// `zone` with no ANAME set and each other record. An export writes each record as one line, or a SOA as
+/// one line and its numbers: the owner, a lifetime where it differs, the class and the type. An owner
+/// holds no blank, and the word after it is a lifetime or the class.
+fn without_anames(zone: &Zone, expiry: bool) -> Option<Zone> {
+    let kept = |line: &&str| {
+        let mut words = line.split_ascii_whitespace().skip(1).take(3);
+        words.find(|word| *word == "IN").is_none() || words.next() != Some("ANAME")
+    };
+    let export = zone.export();
+    let lines: Vec<&str> = export.lines().filter(kept).collect();
+    let text = lines.join("\n");
+    let files = Files::one(&text).with_record_expiry(expiry);
+    let plain = Zone::read_files(zone.id().clone(), zone.apex().clone(), &files).ok()?;
+    assert!(plain.anames().is_empty(), "an ANAME stayed in the zone");
+    assert_eq!(content(&plain).0, content(zone).0, "another record went");
+    Some(plain)
+}
+
+/// Hold the update of `zone` with no ANAME and with a signed form to a second reading.
+fn signed_alike(zone: &Zone, expiry: bool, update: &Update<'_>) {
+    let Some(plain) = without_anames(zone, expiry) else {
+        return;
+    };
+    let Some((signed, held)) = signed(&plain) else {
+        return;
+    };
+    let found = signed.update(update, SerialScheme::Increment, NOW);
+    if let Some(first) = first_refusal_of(&plain, &held, true, update) {
+        let error = found.expect_err("a signed zone took an update that has to fail");
+        assert_eq!(error.rcode(), first, "a signed zone refused with {error}");
+        let made = matches!(error, UpdateError::SignedType { .. });
+        assert_eq!(made, first == Rcode::REFUSED, "a signed zone refused with {error}");
+        return;
+    }
+    // Every condition holds, so the changes alone decide.
+    let Ok(free) = Update::build(update.id(), plain.apex(), update.updates()) else {
+        panic!("the changes of an update that reads do not read alone");
+    };
+    match (found, plain.update(&free, SerialScheme::Increment, NOW)) {
+        (Ok(found), Ok(plain)) => {
+            assert_eq!(found.change, plain.change, "a signed zone changed another way");
+            assert_eq!(
+                (found.zone.source_digest(), found.zone.soa().serial),
+                (plain.zone.source_digest(), plain.zone.soa().serial),
+                "a signed zone has another source"
+            );
+        }
+        (found, plain) => assert_eq!(found.err(), plain.err(), "a signed zone refused another way"),
+    }
+}
+
 fuzz_target!(|data: &[u8]| {
     let split = data
         .iter()
@@ -1606,6 +1721,7 @@ fuzz_target!(|data: &[u8]| {
     // its rule. Where the reading finds none, strict mode gives what the mode of RFC 2136 gives.
     let strict = zone.update_strict(&update, SerialScheme::Increment, NOW);
     let rfc = zone.update(&update, SerialScheme::Increment, NOW);
+    signed_alike(&zone, keyed, &update);
     let past_the_changes = matches!(
         &rfc,
         Ok(_) | Err(UpdateError::Broken(_) | UpdateError::Unreplayable { .. })
