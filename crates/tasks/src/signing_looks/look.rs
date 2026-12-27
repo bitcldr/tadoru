@@ -86,6 +86,8 @@ pub(super) async fn look<N: Network, S: Store>(
     zone: SignedZone,
     kept: Kept,
 ) -> Looked {
+    // One setting of the server for the whole look.
+    let network = network.pin();
     let zone = Arc::new(zone);
     let writer = Writer {
         store,
@@ -102,7 +104,6 @@ pub(super) async fn look<N: Network, S: Store>(
         writer.marked(rows);
     })
     .await;
-    // One setting of the family for the whole look.
     let family = network.family();
     let budget = LookBudget::new(LOOK_SENDS);
     let deadline = std::time::Instant::now() + LOOK_TIME;
@@ -150,13 +151,6 @@ pub(super) async fn look<N: Network, S: Store>(
         .await
         .unwrap_or_else(|_| nothing_found(&zone.apex, names.names.len()));
     let list = sources.listed(&names, &found);
-    // A server that did not confirm before, or that was not asked, can have shown the old thing
-    // until now, so no wait counts the time since the last look.
-    if list.servers().any(|one| !kept.confirmed.contains(&one)) {
-        writer.debts.cut(&zone.zone);
-        blocking(&writer, &mut rows, |writer, rows| writer.pay(rows)).await;
-    }
-
     // A server that the family setting leaves out has its address and is in `delegated`.
     let is_left_out = |one: &Missing| one.why == Unasked::Family && one.address.is_some();
     let writes = ListWrites {
@@ -171,13 +165,22 @@ pub(super) async fn look<N: Network, S: Store>(
     .await;
 
     let origin = origins(&list, &found, &zone.targets);
-    let asked_servers: BTreeSet<SocketAddr> = list.servers().collect();
     let (server_replies, delivery) = ask_servers(
         &*network, &writer, &mut rows, &list, &shown, &budget, deadline,
     )
     .await;
-    // The clock of the waits, right after the last answer.
-    let answered = writer.wait_look();
+    // The clock of the waits, right after the last answer. It can wait for a write, so it is read on
+    // the blocking pool.
+    let own = writer.clone();
+    let read = tokio::task::spawn_blocking(move || {
+        let answered = own.wait_look();
+        (answered, own.clock.with_limit_and_wall(|_, wall| wall))
+    });
+    let (answered, wall) = match read.await {
+        Ok((answered, wall)) => (answered, wall.ok()),
+        Err(_) => (None, None),
+    };
+    let replied: BTreeSet<SocketAddr> = (server_replies.iter()).map(|reply| reply.server).collect();
     let mut seen = list.seen(server_replies, &zone.file);
     seen.servers.whole &= delivery == Some(Delivery::Whole);
     let whole = seen.servers.whole;
@@ -204,19 +207,32 @@ pub(super) async fn look<N: Network, S: Store>(
             Vec::new()
         }
     };
-    let wall = clock.with_limit_and_wall(|_, wall| wall);
-    let now = UnixSeconds::of(wall.unwrap_or_else(|_| SystemTime::now()));
+    let now = UnixSeconds::of(wall.unwrap_or_else(SystemTime::now));
+    // Only a reply that showed the keys of the zone confirms. A server that is left out as gone is
+    // not in `seen`, so it confirmed nothing either.
+    let serving = zone.version.served_soa().serial;
+    let not_shown = seen.servers.shows_keys(&zone.file, serving, &[]).missing;
+    let unshown: BTreeSet<SocketAddr> = (not_shown.iter().chain(&missing))
+        .filter_map(server_of)
+        .chain(seen.without_key.iter().copied())
+        .collect();
+    let taken = || seen.servers.servers.iter().map(|&(server, _)| server);
+    let confirmed: BTreeSet<SocketAddr> = taken()
+        .filter(|server| replied.contains(server) && !unshown.contains(server))
+        .collect();
+    // A server that did not confirm before, or that was not asked then, can have shown the old
+    // thing until now, so no wait counts the time since the last look.
+    if taken().any(|server| !kept.confirmed.contains(&server)) {
+        blocking(&writer, &mut rows, |writer, rows| {
+            writer.cut_waits(rows);
+        })
+        .await;
+    }
     if let Ok(judged) = judged {
         blocking(&writer, &mut rows, move |writer, rows| {
             writer.conclude(rows, &judged, answered, now);
         })
         .await;
-    }
-    let mut confirmed = asked_servers;
-    for one in &missing {
-        if let Some(server) = server_of(one) {
-            confirmed.remove(&server);
-        }
     }
     let (unconfirmed, cut) = unconfirmed(&missing, origin);
     Looked {
@@ -300,6 +316,10 @@ async fn ask_servers<N: Network, S: Store>(
                 let seen = list.seen(replies.clone(), &writer.zone.file);
                 let old = writer.old_of_rollover(rows, &seen);
                 if !old.is_empty() {
+                    // No step of the change can pass while the write of this waits for a thread.
+                    for wait in &old {
+                        writer.store.old_coming(wait);
+                    }
                     blocking(writer, rows, move |writer, rows| {
                         writer.start_again_marked(rows, &old);
                     })

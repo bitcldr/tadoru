@@ -104,3 +104,23 @@ fn a_look_sets_its_mark_before_a_step_or_after_it() {
     });
     assert!(seen.hold().stop(&read));
 }
+
+/// A look that says its mark comes stops the step at once, also before it has a thread for the write,
+/// and the next look gets the mark where that write never ran.
+/// Breaks: a step asks the marks that stand alone. A wait that was said is forgotten.
+#[test]
+fn a_mark_that_comes_stops_the_step_before_it_stands() {
+    let seen = OldSeen::default();
+    let read = wait(b"a", WaitKind::Dnskey);
+    let held = seen.hold();
+    // No wait for the step that holds the marks.
+    seen.say(&read);
+    assert!(held.stop(&read));
+    assert!(!held.stop(&wait(b"b", WaitKind::Dnskey)));
+    drop(held);
+    assert!(seen.saw_since(b"a", seen.last()));
+    let marks = seen.of_waits(b"a", std::slice::from_ref(&read));
+    assert_eq!(marks.len(), 1);
+    seen.written(&marks[0]);
+    assert!(!seen.hold().stop(&read));
+}

@@ -158,3 +158,35 @@ async fn the_servers_of_a_private_zone_are_asked() {
     assert_eq!(looked.await.unwrap_err(), NoLook::NoValidator);
     assert!(replies.recv().await.is_none());
 }
+
+/// A look that began keeps the rules of the server that it began with, also where a reload comes
+/// between two of its stages.
+/// Break: give a service that reads the configuration in force at each stage.
+#[tokio::test]
+async fn a_pinned_service_keeps_its_configuration_through_a_reload() {
+    let mut world = World::new();
+    let there = Says::answer(vec![record(
+        "ns2.example",
+        RData::A(Ipv4Addr::new(192, 0, 2, 77)),
+    )]);
+    world.put("ns2.example.", RecordType::A, there);
+    for qtype in [RecordType::NS, RecordType::AAAA] {
+        world.put("ns2.example.", qtype, Says::denial(vec![soa("example")]));
+    }
+    let (server, _) = world.serve().await;
+    let (forwarder, _) = world.serve().await;
+    let service = DnsService::new().built_with(forwarding(&world, forwarder, server));
+    let pinned = service.pinned_for_look();
+    let covered = Settings {
+        forwards: forward("example", forwarder, true),
+        ..forwarding(&world, forwarder, server)
+    };
+    service.reload(Revision::new(2), covered);
+
+    let names = [outside("ns2.example", &[])];
+    let budget = LookBudget::new(LOOK_SENDS);
+    let found = pinned.addresses_of_servers(&names, &budget, soon()).await;
+    assert!(found.unwrap().missing.is_empty());
+    let found = service.addresses_of_servers(&names, &budget, soon()).await;
+    assert_eq!(found.unwrap().missing.len(), 1);
+}

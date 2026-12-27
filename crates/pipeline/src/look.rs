@@ -5,15 +5,18 @@
 //! name that a `[[forward]]` or a stub covers, because the operator says that another route knows
 //! that name, and nothing for a name of local use.
 
+use std::sync::Arc;
+
+use arc_swap::ArcSwap;
 use dns_proto::Name;
 use resolver::Family;
 use resolver::Iteration;
 use resolver::look::{Delivery, LookBudget, NoParent, ParentReply, ParentServers};
 use tokio::sync::mpsc;
 
-use crate::DnsService;
 use crate::policy::Policy;
 use crate::route::Route;
+use crate::{DnsService, Inner};
 
 mod server;
 
@@ -100,6 +103,17 @@ pub struct ParentAsked {
 }
 
 impl DnsService {
+    /// This service with the configuration in force now, which no later reload changes. One look at
+    /// the servers of a zone asks all that it asks through one of these.
+    #[must_use]
+    pub fn pinned_for_look(&self) -> Self {
+        let mut inner = Inner::clone(&self.inner);
+        inner.policy = Arc::new(ArcSwap::new(self.inner.policy.load_full()));
+        Self {
+            inner: Arc::new(inner),
+        }
+    }
+
     /// The families that a look sends to, as the walk in force has them. Each family where no look
     /// can go out.
     pub fn look_family(&self) -> Family {

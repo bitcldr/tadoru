@@ -1030,6 +1030,11 @@ impl List {
 }
 
 impl Iteration {
+    /// The families that the walk sends to.
+    pub fn family(&self) -> Family {
+        self.family
+    }
+
     /// The parent zone of `apex` and each of its servers, asked on the wire from the root hints.
     ///
     /// The servers are those that the delegations of the parent name, those that answer for it at

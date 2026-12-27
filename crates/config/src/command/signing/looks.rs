@@ -12,6 +12,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, OnceLock};
 
 use dns_proto::{Name, RData, RecordType, Serial};
+use settings::live::Live;
 use signer::KeyFile;
 use state::{ApexSeen, LookWrite, RunningWait, SigningServer, SigningWait, StoreError};
 use tadoru_core::{Revision, UnixSeconds};
@@ -68,6 +69,33 @@ pub struct LookRead {
     pub zones: Vec<SignedZone>,
     /// Each served signed zone that is left out because its key file is not there to read.
     pub faults: Vec<(ZoneId, LookKeyFault)>,
+}
+
+/// Tells a read of the looks to its caller once, with `None` where the read did not get that far.
+pub(super) struct Teller<'a> {
+    told: &'a dyn Fn(Option<&LookRead>),
+    is_done: bool,
+}
+
+impl<'a> Teller<'a> {
+    pub(super) fn new(told: &'a dyn Fn(Option<&LookRead>)) -> Self {
+        Self {
+            told,
+            is_done: false,
+        }
+    }
+
+    fn tell(&mut self, read: Option<&LookRead>) {
+        if !std::mem::replace(&mut self.is_done, true) {
+            (self.told)(read);
+        }
+    }
+}
+
+impl Drop for Teller<'_> {
+    fn drop(&mut self) {
+        self.tell(None);
+    }
 }
 
 /// Why the key file of one zone gives no look. It names no path and holds no part of the file.
@@ -127,17 +155,40 @@ impl SigningHandle<'_> {
     ///
     /// [`LookUnread`]. An empty list with no error says that no zone can be asked about now.
     pub fn zones_to_look_at(self) -> Result<LookRead, LookUnread> {
+        self.zones_told_to(&|_| {})
+    }
+
+    /// [`Self::zones_to_look_at`], which also calls `told` once with what it read, `None` where it
+    /// failed or panicked. `told` runs before the lock of the applier goes, so a write of a look
+    /// that comes after this read sees all that `told` did.
+    ///
+    /// # Errors
+    ///
+    /// [`LookUnread`].
+    pub fn zones_told_to(self, told: &dyn Fn(Option<&LookRead>)) -> Result<LookRead, LookUnread> {
         let manager = self.manager;
-        let Some(live) = &manager.live else {
-            return Ok(LookRead::default());
-        };
         let is_signed = |zone: &Zone| Candidate::Zone(zone).is_signed();
-        if !live.snapshot().zones.iter().any(is_signed) {
-            return Ok(LookRead::default());
-        }
-        let _applying = manager
-            .hold_for(Purpose::Read)
-            .map_err(|_| LookUnread::Shut)?;
+        let live = manager.live.as_ref();
+        let Some(live) = live.filter(|live| live.snapshot().zones.iter().any(is_signed)) else {
+            let read = LookRead::default();
+            told(Some(&read));
+            return Ok(read);
+        };
+        let Ok(_applying) = manager.hold_for(Purpose::Read) else {
+            told(None);
+            return Err(LookUnread::Shut);
+        };
+        // Declared after the lock, so it goes before it, also in a panic.
+        let mut teller = Teller::new(told);
+        let read = self.read_signed(live);
+        teller.tell(read.as_ref().ok());
+        read
+    }
+
+    /// The read of [`Self::zones_to_look_at`]. The caller holds the lock of the applier.
+    fn read_signed(self, live: &Live) -> Result<LookRead, LookUnread> {
+        let manager = self.manager;
+        let is_signed = |zone: &Zone| Candidate::Zone(zone).is_signed();
         let files = manager.key_files.as_ref().ok_or(LookUnread::KeyFiles)?;
         let files = files().map_err(|_| LookUnread::KeyFiles)?;
         let published = live.snapshot();
@@ -232,10 +283,38 @@ impl SigningHandle<'_> {
         seen: &SignedZone,
         write: LookWrite<'_>,
     ) -> Result<Option<u64>, LookNotWritten> {
+        self.write_look_unless(seen, write, &|| false)
+    }
+
+    /// The gate of each write of a look: under the lock of the applier, held to the commit, it asks
+    /// whether the caller still owes something of this zone and what the clock says now.
+    ///
+    /// While `owes` says so, no write adds time, begins or ends a wait, or takes a row of the
+    /// history away, and a sighting of the parent starts waits that count nothing yet. A write that
+    /// ends a wait or takes a row away also needs a clock that lets a wait end.
+    ///
+    /// # Errors
+    ///
+    /// [`LookNotWritten`].
+    pub fn write_look_unless(
+        self,
+        seen: &SignedZone,
+        mut write: LookWrite<'_>,
+        owes: &dyn Fn() -> bool,
+    ) -> Result<Option<u64>, LookNotWritten> {
         let manager = self.manager;
         let _applying = manager
             .hold_for(Purpose::Write)
             .map_err(|_| LookNotWritten::Changed)?;
+        // A read tells what it owes before it gives up this lock.
+        if owes() {
+            if write.adds_time() {
+                return Err(LookNotWritten::Changed);
+            }
+            if let LookWrite::SawParent { begun, .. } = &mut write {
+                begun.boot_id = [0; 16];
+            }
+        }
         let live = manager.live.as_ref().ok_or(LookNotWritten::Changed)?;
         let published = live.snapshot();
         let apex = apex_key(&seen.apex);

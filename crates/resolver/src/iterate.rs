@@ -663,11 +663,6 @@ impl Iteration {
         self
     }
 
-    /// The families that the walk sends to.
-    pub fn family(&self) -> Family {
-        self.family
-    }
-
     /// The same, remembering a failed zone for `failure`.
     pub fn with_failure(mut self, failure: Duration) -> Self {
         self.failure = failure;

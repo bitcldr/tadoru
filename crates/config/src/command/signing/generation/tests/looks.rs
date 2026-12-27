@@ -563,3 +563,111 @@ fn a_clock_that_stepped_since_the_look_ends_no_wait() {
     assert!(is_changed(&written), "{written:?}");
     assert_eq!(rows(&disk).waits.len(), 1);
 }
+
+/// A read tells what it did before it gives up the lock of the applier, and a write that waits for
+/// that lock asks then what the caller owes: it ends no wait, and a sighting of the parent starts
+/// waits that count nothing.
+/// Breaks: ask before the lock. Keep the boot of a sighting while something is owed.
+#[test]
+fn a_write_that_waited_for_a_read_asks_what_is_owed_under_the_lock() {
+    use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+
+    let (disk, _) = Disk::signed();
+    let server = disk.start(T0);
+    let seen = waiting(&server);
+    let owed = Arc::new(AtomicBool::new(false));
+    let applying = server.manager.hold_applying().unwrap();
+    let (manager, owes) = (Arc::clone(&server.manager), Arc::clone(&owed));
+    let writer = std::thread::spawn(move || {
+        let write = LookWrite::EndWait {
+            expect: &seen.waits[0],
+            ready: Some(*seen.file.identity().octets()),
+            at: at(30),
+        };
+        let owes = || owes.load(SeqCst);
+        let signing = manager.zones().signing();
+        let ended = signing.write_look_unless(&seen, write, &owes);
+        (ended, seen)
+    });
+    // The writer is at the lock, or comes to it later. Either way it asks after this.
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    owed.store(true, SeqCst);
+    drop(applying);
+    let (ended, seen) = writer.join().unwrap();
+    assert!(is_changed(&ended), "{ended:?}");
+    assert_eq!(rows(&disk).waits.len(), 1);
+
+    let named = ["192.0.2.9:53".parse().unwrap()];
+    let saw = LookWrite::SawParent {
+        ds_ttl: None,
+        named: &named,
+        begun: RunningWait {
+            restore: None,
+            proved_ms: 0,
+            boot_id: [7; 16],
+            boot_ms: 100,
+        },
+        cut: true,
+    };
+    let signing = server.manager.zones().signing();
+    signing.write_look_unless(&seen, saw, &|| true).unwrap();
+    let rows = rows(&disk);
+    assert_eq!(rows.servers[0].wait.boot_id, [0; 16]);
+    assert_eq!(rows.parents[0].lost.map(|lost| lost.boot_id), Some([0; 16]));
+}
+
+/// The read of the looks calls its caller once, with the lock of the applier held where it read,
+/// and with nothing where it failed or panicked.
+/// Breaks: tell after the lock went. Tell nothing of a read that failed.
+#[test]
+fn a_read_tells_what_it_read_under_the_lock() {
+    use std::sync::Mutex;
+    use std::sync::mpsc::channel;
+
+    let (disk, _) = Disk::signed();
+    let server = disk.start(T0);
+    let told: Mutex<Vec<Option<usize>>> = Mutex::default();
+    let (locked, is_locked) = channel();
+    let other = Mutex::new(None);
+    let manager = Arc::clone(&server.manager);
+    let tells = |read: Option<&LookRead>| {
+        told.lock().unwrap().push(read.map(|read| read.zones.len()));
+        let (manager, locked) = (Arc::clone(&manager), locked.clone());
+        *other.lock().unwrap() = Some(std::thread::spawn(move || {
+            let applying = manager.hold_applying();
+            locked.send(()).unwrap();
+            drop(applying);
+        }));
+        let free = is_locked.recv_timeout(std::time::Duration::from_millis(200));
+        assert!(free.is_err(), "the lock of the applier is free");
+    };
+    server
+        .manager
+        .zones()
+        .signing()
+        .zones_told_to(&tells)
+        .unwrap();
+    other.lock().unwrap().take().unwrap().join().unwrap();
+    assert_eq!(*told.lock().unwrap(), [Some(1)]);
+
+    NOT_OPENED.set(Some(KeyFileFault::Linked));
+    let failed = Mutex::new(Vec::new());
+    let tells = |read: Option<&LookRead>| failed.lock().unwrap().push(read.is_some());
+    let found = server.manager.zones().signing().zones_told_to(&tells);
+    NOT_OPENED.set(None);
+    assert!(found.is_err());
+    assert_eq!(*failed.lock().unwrap(), [false]);
+}
+
+/// Break: tell nothing of a read that panics.
+#[test]
+fn a_read_that_panics_tells_that_it_gave_nothing() {
+    let told = std::sync::Mutex::new(Vec::new());
+    let tells = |read: Option<&LookRead>| told.lock().unwrap().push(read.is_some());
+    let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _teller = crate::command::signing::looks::Teller::new(&tells);
+        panic!("the read of the test");
+    }));
+    assert!(panicked.is_err());
+    assert_eq!(*told.lock().unwrap(), [false]);
+}

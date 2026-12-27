@@ -557,7 +557,7 @@ fn a_step_that_was_judged_on_something_else_needs_another_look() {
 /// for no age.
 #[test]
 fn a_step_is_not_decided_once_a_look_takes_it_back() {
-    for case in ["mark", "wait", "age", "age in the queue"] {
+    for case in ["mark", "coming", "wait", "age", "age in the queue"] {
         let (zone, server) = begun();
         let server = Arc::new(server);
         let (file, serial) = (zone.file(), server.serves());
@@ -565,6 +565,8 @@ fn a_step_is_not_decided_once_a_look_takes_it_back() {
         let (own, wait) = (Arc::clone(&server), look.wait.clone());
         zone.keys.before("prepare", move || match case {
             "mark" => drop(own.manager.zones().signing().saw_old(&wait)),
+            // The look said what it saw, and its write waits for a thread.
+            "coming" => own.manager.zones().signing().old_coming(&wait),
             "wait" => drop(own.put(&wait, Some(&wait))),
             // The first question comes before the write, and the second one in it.
             "age" => OLD_AT.set(1),

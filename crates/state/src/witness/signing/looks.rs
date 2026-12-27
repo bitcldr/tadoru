@@ -150,6 +150,22 @@ pub enum LookWrite<'a> {
     },
 }
 
+impl LookWrite<'_> {
+    /// Whether the write adds time to a wait, begins one or ends one, or takes a row of the history
+    /// away. A wait that keeps no boot of a last look counts nothing at the next one, so such a
+    /// write takes time away or keeps it as it is.
+    pub fn adds_time(&self) -> bool {
+        match *self {
+            Self::EndWait { .. } | Self::KeepZsk { .. } => true,
+            Self::PutWait { wait, .. } => wait.boot_id != [0; 16],
+            Self::KeepServer { wait, .. } | Self::KeepLost { wait, .. } => {
+                wait.is_none_or(|wait| wait.boot_id != [0; 16])
+            }
+            Self::SawParent { .. } | Self::WithdrawReady { .. } | Self::DropReady { .. } => false,
+        }
+    }
+}
+
 /// What one look at the parent of an apex saw.
 #[derive(Debug, Clone, Copy)]
 pub struct ParentLook<'a> {

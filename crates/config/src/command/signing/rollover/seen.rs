@@ -57,7 +57,12 @@ impl OldMark {
 /// The marks of a manager. No other lock is taken while this one is held, but for the write of the
 /// decision of a step.
 #[derive(Debug, Default)]
-pub(in crate::command) struct OldSeen(Mutex<Marks>);
+pub(in crate::command) struct OldSeen {
+    marks: Mutex<Marks>,
+    /// The waits that a look is about to mark. No step holds this lock over a write, so a look can
+    /// say here what it saw from a thread that must not wait. Taken after `marks`.
+    coming: Mutex<Vec<About>>,
+}
 
 #[derive(Debug, Default)]
 struct Marks {
@@ -70,19 +75,37 @@ struct Marks {
 
 impl OldSeen {
     fn marks(&self) -> MutexGuard<'_, Marks> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.marks.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn coming(&self) -> MutexGuard<'_, Vec<About>> {
+        self.coming.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn say(&self, wait: &SigningWait) {
+        let about = About::of(wait);
+        let mut coming = self.coming();
+        if !coming.contains(&about) {
+            coming.push(about);
+        }
     }
 
     fn set(&self, wait: &SigningWait) -> OldMark {
         let mut marks = self.marks();
+        let mark = Self::stand(&mut marks, About::of(wait));
+        self.coming().retain(|about| *about != mark.about);
+        mark
+    }
+
+    fn stand(marks: &mut Marks, about: About) -> OldMark {
         marks.last += 1;
         let mark = OldMark {
-            about: About::of(wait),
+            about,
             number: marks.last,
         };
         marks.standing.retain(|other| other.about != mark.about);
         marks.standing.push(mark.clone());
-        marks.last_of.insert(wait.apex.clone(), mark.number);
+        marks.last_of.insert(mark.about.apex.clone(), mark.number);
         mark
     }
 
@@ -92,6 +115,11 @@ impl OldSeen {
 
     fn of_waits(&self, apex: &[u8], waits: &[SigningWait]) -> Vec<OldMark> {
         let mut marks = self.marks();
+        // A look that did not get to set its mark leaves the wait here.
+        let left: Vec<About> = self.coming().drain(..).collect();
+        for about in left {
+            let _ = Self::stand(&mut marks, about);
+        }
         let is_there = |mark: &OldMark| waits.iter().any(|wait| mark.is_about(wait));
         (marks.standing).retain(|mark| mark.about.apex != apex || is_there(mark));
         let of_apex = marks.standing.iter().filter(|mark| mark.about.apex == apex);
@@ -106,12 +134,14 @@ impl OldSeen {
     /// Whether a look saw the old keys of the zone at `apex` after the mark with the number `number`.
     /// It counts also where the row of its wait began again since.
     pub(super) fn saw_since(&self, apex: &[u8], number: u64) -> bool {
-        (self.marks().last_of.get(apex)).is_some_and(|&last| last > number)
+        let marks = self.marks();
+        (marks.last_of.get(apex)).is_some_and(|&last| last > number)
+            || self.coming().iter().any(|about| about.apex == apex)
     }
 
     /// The marks for a step, which holds them until its decision is written or refused.
     pub(super) fn hold(&self) -> HeldMarks<'_> {
-        HeldMarks(self.marks())
+        HeldMarks(self.marks(), self)
     }
 }
 
@@ -120,23 +150,30 @@ mod hooks {
     impl super::OldSeen {
         /// Whether a step holds the marks now, so a look that sets one waits.
         pub(in crate::command::signing) fn is_held(&self) -> bool {
-            self.0.try_lock().is_err()
+            self.marks.try_lock().is_err()
         }
     }
 }
 
 /// The marks while no look sets one.
 #[derive(Debug)]
-pub(in crate::command::signing) struct HeldMarks<'a>(MutexGuard<'a, Marks>);
+pub(in crate::command::signing) struct HeldMarks<'a>(MutexGuard<'a, Marks>, &'a OldSeen);
 
 impl HeldMarks<'_> {
     /// Whether the step that rests on `wait` has to wait for another look.
     pub(super) fn stop(&self, wait: &SigningWait) -> bool {
         self.0.standing.iter().any(|mark| mark.is_about(wait))
+            || self.1.coming().contains(&About::of(wait))
     }
 }
 
 impl SigningHandle<'_> {
+    /// Say at once, with no wait for a step, that [`Self::saw_old`] of `wait` comes. No step goes on
+    /// with it from here on.
+    pub fn old_coming(self, wait: &SigningWait) {
+        self.manager.renewal_marks.old_seen.say(wait);
+    }
+
     /// Say that a look saw what `wait` waits for the end of. The look calls it before it starts the wait
     /// again in its row, and [`Self::old_written`] after that write. A look that has no row of a wait
     /// for this step sets no mark, because no wait began.

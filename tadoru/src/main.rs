@@ -3700,8 +3700,7 @@ struct Parts<'a> {
     /// The password of the outbound proxy that the fetches of the lists read, which the secret task
     /// sets.
     lists_password: blocklist_sources::Password,
-    /// The service of the queries. A due expiry sweep gives way to its queue of updates, and the
-    /// looks at the signed zones ask with it.
+    /// The service of the queries: the expiry sweep gives way to its updates, and the looks ask.
     service: DnsService,
 }
 
@@ -3872,8 +3871,7 @@ async fn run(
     }
     begin();
     // The expiry sweep, on the zone clock of this run, after the updates and the timer of the
-    // checkpoints began. It stops before the
-    // clock does.
+    // checkpoints began. It stops before the clock does.
     let updates = service.update_queue().unwrap_or_default();
     let sweeping = expiry_sweep::start(expiry_sweep::Sweeper::new(
         Arc::clone(manager),
@@ -3882,7 +3880,6 @@ async fn run(
         Arc::new(move || !updates.is_empty()),
         Arc::clone(&expiry_report),
     ));
-    // The signatures of the zones and the looks at their servers, on the same clock.
     let reports = (signing_report, looks_report);
     let signing = signing_tasks::start(manager, live, &zone_clock.shared, service, reports);
 

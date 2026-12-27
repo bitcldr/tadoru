@@ -93,9 +93,6 @@ impl<S: Store> Writer<S> {
     /// The debts of the zone are kept here, as their type says.
     fn write(&self, write: LookWrite<'_>) -> Option<Option<u64>> {
         let zone = &self.zone.zone;
-        if adds_time(&write) && self.debts.is_open(zone) {
-            return None;
-        }
         let owed = match &write {
             LookWrite::WithdrawReady { key, .. } | LookWrite::DropReady { key } => {
                 self.debts.key(zone, *key)
@@ -107,7 +104,8 @@ impl<S: Store> Writer<S> {
             } if starts_again(wait, old) => self.debts.again(zone),
             _ => None,
         };
-        match self.store.write(&self.zone, write) {
+        let owes = || self.debts.is_open(zone);
+        match self.store.write(&self.zone, write, &owes) {
             Ok(revision) => {
                 if let Some(owed) = owed {
                     self.debts.paid(zone, owed);
@@ -158,9 +156,9 @@ impl<S: Store> Writer<S> {
         }
     }
 
-    /// Count no time from an earlier look, for each wait of the zone, and say whether that is on the
-    /// disk. It takes time away only, so a zone that changed does not refuse it.
-    fn cut(&self, rows: &mut Rows) -> bool {
+    /// Count no time from an earlier look for each wait for a step, and say whether that is on the
+    /// disk. The rows of the history rest on what the parent says, so they stay.
+    pub(super) fn cut_waits(&self, rows: &mut Rows) -> bool {
         let mut all = true;
         for at in 0..rows.waits.len() {
             let next = SigningWait {
@@ -169,6 +167,13 @@ impl<S: Store> Writer<S> {
             };
             all &= self.put(rows, next, Some(at), None);
         }
+        all
+    }
+
+    /// Count no time from an earlier look, for each wait of the zone, and say whether that is on the
+    /// disk. It takes time away only, so a zone that changed does not refuse it.
+    fn cut(&self, rows: &mut Rows) -> bool {
+        let mut all = self.cut_waits(rows);
         for at in 0..rows.servers.len() {
             let row = rows.servers[at].clone();
             let wait = cut(row.wait);
@@ -576,21 +581,6 @@ impl<S: Store> Writer<S> {
             rows.waits.remove(at);
             rows.ready = Some(key);
         }
-    }
-}
-
-/// Whether `write` adds time to a wait, begins one or ends one. A wait that keeps no boot of a
-/// last look counts nothing at the next one, so it takes time away or keeps it as it is.
-fn adds_time(write: &LookWrite<'_>) -> bool {
-    match *write {
-        LookWrite::EndWait { .. } | LookWrite::KeepZsk { .. } => true,
-        LookWrite::PutWait { wait, .. } => wait.boot_id != [0; 16],
-        LookWrite::KeepServer { wait, .. } | LookWrite::KeepLost { wait, .. } => {
-            wait.is_none_or(|wait| wait.boot_id != [0; 16])
-        }
-        LookWrite::SawParent { .. }
-        | LookWrite::WithdrawReady { .. }
-        | LookWrite::DropReady { .. } => false,
     }
 }
 
