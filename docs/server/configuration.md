@@ -255,11 +255,13 @@ provider sends the browser back to this address, and only to an address that it 
 that you register there. This version offers no login at a provider yet, so the setting changes nothing
 else.
 
-The value is the scheme, the host and the port alone. The server takes one spelling of it: the host in lower
-case, no `/` at the end, and no `:443`. A refusal gives the spelling that it takes.
+The value is the scheme, the host and the port alone. The server takes the spelling of a browser: the host in
+lower case, no `/` at the end, and no `:443`. An IPv6 address is in its short form with no part in dots, such
+as `https://[::ffff:c000:201]`. A refusal says so, and repeats no part of the value.
 
-It has no default. Only an administrator who confirmed it a short time ago can change it, also through a rollback. A hand
-edit of the file and a caller of the socket need no such proof, because they own the machine. An older
+It has no default. No account can change it through the API in this version, and also not an administrator: the
+answer is 403 `not-permitted`. The same is true for a rollback that changes it. Edit the file by hand, or use the
+socket, because these belong to the owner of the machine. An older
 release does not know the setting and refuses the file, so delete the line before you go back to one.
 
 ### The waits of a TCP connection
@@ -3292,7 +3294,7 @@ client_id = "tadoru"
 | `client_id`          | `""`                    | Up to 1,024 characters of ASCII | The id of this server at the provider              |
 | `client_auth`        | `"basic"`               | `basic`, `post`     | How this server proves itself: in the header of the request, or in its body |
 | `scopes`             | `["openid", "profile"]` | 1 to 32 scopes      | What a login asks for. `openid` must be there, and no scope twice |
-| `groups_claim`       | `"groups"`              | 1 to 256 characters | The claim that holds the groups of a person                    |
+| `groups_claim`       | `"groups"`              | 1 to 256 bytes      | The claim that holds the groups of a person                    |
 | `sign_up`            | `"mapped"`              | `mapped`, `off`, `all` | Who gets an account at the first login: a person in a mapped group, nobody, or everybody |
 
 Each value is checked, also while `enabled` is `false`. An address has at most 2,048 characters, with no
@@ -3303,12 +3305,16 @@ other key that is not in the table. No refusal, no log line and no history entry
 wrote there. The history gives an address of a provider only where it is a host and a port alone, and says
 of the other texts that they changed. The preview of a rollback shows the same, also to an administrator.
 
-Only an administrator who confirmed it a short time ago can change this file, also through a rollback.
-The whole name is reserved: a directory called `sign-in.toml` and another spelling, such as
-`Sign-In.toml`, need the same, and neither can stand beside the file. A block list cannot
-have its `path` there. No route of the API changes this file in this version. To change it, edit it by hand:
-the watcher takes your save, as it does for each file. A caller of the socket can go back to a revision
-with another `sign-in.toml` or another `console_url`, because the socket belongs to the owner of the machine.
+No account can change this file through the API in this version, also not through a rollback: the answer is 403
+`not-permitted`. To change it, edit it by hand: the watcher takes your save, as it does for each file.
+
+The whole name is reserved. A directory called `sign-in.toml` and another spelling, such as `Sign-In.toml`, have
+the same protection, and a change cannot add one of them beside the file. An older build can have left one there.
+Then the server starts and takes your other changes, and you delete the second one by hand. A block list cannot
+have its `path` at one of these names.
+
+A caller of the socket can go back to a revision with another `sign-in.toml` or another `console_url`,
+because the socket belongs to the owner of the machine.
 
 Did you have a file of this name before this version read it? It was a note then, and from the first start
 with this version it counts. Read [Upgrade](install.md#upgrade) first.

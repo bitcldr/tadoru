@@ -894,8 +894,14 @@ ls config | grep -i '^sign-in.toml$'
 
 An older build kept a file of that name as a note. This build reads it as
 [the settings of the logins](configuration.md#sign-intoml-how-people-sign-in), and does not start where the file is
-not valid. Where the command prints a name, move that file or directory away with the old build still
-running, and wait until the log names a new revision. Then upgrade.
+not valid. If the command prints a name, do these steps while the old build still runs:
+
+1. Look in `blocking.toml` for a `[[source]]` whose `path` is that name or is in that directory. Copy its list to
+   another name, such as `blocklists/own.txt`, and change `path` to it. This build does not start with a list at
+   the old name, also where the file is gone.
+2. Wait until the log names a new revision.
+3. Move the old file or directory out of the config root.
+4. Wait until the log names a new revision again. Then upgrade.
 
 **A container.** The directory `data/` keeps your files. Take the backup inside the container,
 into `data/`. Then pull the new version, stop and remove the container, and start a new one on
