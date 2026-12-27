@@ -30,3 +30,10 @@ path = "fuzz_targets/tsig_stream.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "login_code_parse"
+path = "fuzz_targets/login_code_parse.rs"
+test = false
+doc = false
+bench = false

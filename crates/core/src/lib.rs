@@ -55,6 +55,7 @@ pub mod signatures;
 pub mod subnet;
 pub mod switch;
 pub mod task_ended;
+pub mod totp;
 pub mod transport;
 pub mod tsig;
 pub mod upstream_report;

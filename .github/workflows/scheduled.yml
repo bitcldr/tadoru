@@ -434,7 +434,7 @@ jobs:
               frame_read head_read
           - crate: core
             targets: >-
-              presented_parse tsig_stream
+              presented_parse tsig_stream login_code_parse
           - crate: blocklist-sources
             targets: >-
               redirect_beside
@@ -641,6 +641,7 @@ jobs:
         crates/front:feed_page crates/core:tsig_stream crates/api:pkcs12_body
         crates/dns-proto:signed_data crates/signer:key_file crates/signer:pkcs8_import
         crates/zone:signed_file crates/pipeline:signed_answer crates/zone:signed_copy
+        crates/core:login_code_parse
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
