@@ -574,10 +574,7 @@ fn a_file_that_the_change_retires_stays_under_its_name() {
     let old = zone.keys.octets(CURRENT).unwrap();
     let server = zone.start();
     let done = server.change_of("k", "retire", Some(zone.from)).unwrap();
-    assert_eq!(
-        zone.keys.octets("keys.retired-1.toml").as_deref(),
-        Some(&*old)
-    );
+    assert!(zone.keys.octets("keys.retired-1.toml").as_deref() == Some(&*old));
     assert_eq!(zone.keys.identity(CURRENT), Some(done.key));
     let row = KeysRow::of(&server.row("k")).unwrap();
     assert_eq!(row.retired.as_deref(), Some("keys.retired-1.toml"));

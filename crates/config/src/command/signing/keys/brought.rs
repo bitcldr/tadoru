@@ -176,7 +176,8 @@ impl ConfigManager {
         let Some(row) = self.control.answer_of(&command.id, Again::Never)? else {
             return Ok(None);
         };
-        self.ask_stored(&command.authority, &row, false)?;
+        let rollback = crate::command::is_rollback(&command.payload);
+        self.ask_stored(&command.authority, &row, rollback)?;
         // A change that was refused before its keys were made says nothing of them.
         if row.state == CommandState::Failed && KeysRow::of(&row).is_none() {
             return Ok(Some(Err(crate::command::repeat_answer(row))));
