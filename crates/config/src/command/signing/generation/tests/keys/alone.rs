@@ -24,7 +24,7 @@ const OPEN: &str = "name = \"example.test\"\nkind = \"primary\"\nquery_from = [\
                     [[update.allow]]\nfrom = [\"192.0.2.1\"]\nnames = [\"example.test\", \
                     \"*.example.test\"]\ntypes = [\"*\"]\n";
 
-fn new_key() -> Pem {
+pub(super) fn new_key() -> Pem {
     Pem::of(&octets_of(&new_file(APEX, 1)))
 }
 

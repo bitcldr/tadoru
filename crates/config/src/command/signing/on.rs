@@ -97,8 +97,17 @@ pub enum SignOnError {
     Stopped { zone: ZoneId, reason: String },
     #[error("signing on needs the running server, because it makes signatures")]
     NeedsServer,
+    /// An import with the server stopped, into a zone that waits for its first version.
+    #[error(
+        "the zone {0} asks for signing, and only the running server makes its first signature. Start \
+         the server, and import the key there"
+    )]
+    NeedsSignature(ZoneId),
     #[error("the last change of the zone {0} is not settled. Run this again")]
     NotSettled(ZoneId),
+    /// The same with the server stopped, where only a start ends it.
+    #[error("the last change of the zone {0} is not settled. Start the server first")]
+    StartFirst(ZoneId),
     #[error(
         "the facts of the signing are lost, so nothing says which key the parent of the zone {0} \
          names. Restart the server first"
@@ -375,6 +384,9 @@ impl SigningHandle<'_> {
         if !settings::zones::signing_is_open() {
             return Err(SignOnError::NotOpen);
         }
+        if self.manager.live.is_none() {
+            return Err(SignOnError::NeedsServer);
+        }
         self.manager.turn_on(id, by, on, now)
     }
 }
@@ -480,6 +492,10 @@ impl ConfigManager {
         let locked = applying.locked();
         if let Some(command) = locked.owner().bar() {
             return Err(CommandError::NotSettled { command }.into());
+        }
+        if self.live.is_none() {
+            let apex = self.declares(zone)?.declared.apex;
+            locked.nothing_for_a_start(zone, &apex)?;
         }
         locked.settle_zone(zone)?;
         if locked.unsettled().of(zone).is_some() {

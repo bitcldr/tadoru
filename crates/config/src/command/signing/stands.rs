@@ -61,7 +61,8 @@ pub(super) struct Declares {
     pub(super) text: String,
     pub(super) declared: Declared,
     revision: Revision,
-    served: Arc<Snapshot>,
+    /// What the clients have. `None` with the server stopped.
+    served: Option<Arc<Snapshot>>,
 }
 
 /// What stands at a zone that a change can bring a key.
@@ -82,9 +83,11 @@ impl ConfigManager {
         };
         let current = self.generations.current().map_err(CommandError::Invalid)?;
         let revision = current.ok_or_else(|| no_zone("no configuration was adopted yet"))?;
-        let live = self.live.as_ref().ok_or(SignOnError::NeedsServer)?;
-        let served = live.snapshot();
-        if served.revision != revision {
+        let served = self.live.as_ref().map(|live| live.snapshot());
+        if served
+            .as_ref()
+            .is_some_and(|served| served.revision != revision)
+        {
             return Err(SignOnError::NotSettled(id.clone()));
         }
         let text = self
@@ -131,7 +134,9 @@ impl ConfigManager {
         if protected.is_changing(apex) || !(is_held || protected.is_settled(apex)) {
             return Err(SignOnError::NotSettled(id.clone()));
         }
-        let stop = shared(&now.served, id).and_then(|zone| zone.explicit_stop());
+        // With the server stopped the change itself reads the zone, and ends where it does not read.
+        let served = now.served.as_ref().and_then(|served| shared(served, id));
+        let stop = served.and_then(|zone| zone.explicit_stop());
         if let Some(reason) = stop.filter(|_| !is_held) {
             return Err(SignOnError::Stopped {
                 zone: id.clone(),

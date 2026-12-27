@@ -876,6 +876,9 @@ impl Locked<'_> {
     /// [`CommandError::Storage`] where a zone that `payload` can change still owes it. Nothing is
     /// recorded for the change then, so the same one goes through later.
     pub(in crate::command) fn settle_before(&self, payload: &Payload) -> Result<(), CommandError> {
+        if self.live.is_none() {
+            return self.waits_for_a_start(payload);
+        }
         for id in self.owing() {
             let Err(End::Waits(why)) = self.settle_open(&id) else {
                 continue;
@@ -918,7 +921,7 @@ impl Locked<'_> {
 
     /// Whether `payload` gives the zone `id` other files. A rollback names no file, so the files of
     /// the two revisions say it, and one that does not read says yes.
-    fn changes_zone(&self, payload: &Payload, id: &ZoneId) -> bool {
+    pub(super) fn changes_zone(&self, payload: &Payload, id: &ZoneId) -> bool {
         let directory = std::path::Path::new(crate::ZONES_DIR).join(id.as_str());
         let Payload::Rollback { to } = payload else {
             let mut paths = Vec::new();

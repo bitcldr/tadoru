@@ -26,6 +26,7 @@ pub(in crate::command) mod keys;
 pub(in crate::command) mod leave;
 pub(super) mod lost;
 pub(in crate::command) mod next_keys;
+mod offline;
 pub(super) mod on;
 mod owed;
 mod pairs;

@@ -44,13 +44,13 @@ impl Pem {
 
 /// How an import is asked for.
 #[derive(Clone)]
-struct How {
+pub(super) struct How {
     algorithm: Option<SigningAlgorithm>,
     may_replace: bool,
     authority: Authority,
 }
 
-fn asked() -> How {
+pub(super) fn asked() -> How {
     How {
         algorithm: None,
         may_replace: true,
@@ -58,7 +58,16 @@ fn asked() -> How {
     }
 }
 
-fn import_by(manager: &ConfigManager, name: &str, key: &Pem, how: &How) -> Done {
+pub(super) fn says_import(key: &Pem, how: &How) -> KeyImport {
+    KeyImport {
+        zone: id(),
+        key: key.import(),
+        algorithm: how.algorithm,
+        may_replace: how.may_replace,
+    }
+}
+
+pub(super) fn import_by(manager: &ConfigManager, name: &str, key: &Pem, how: &How) -> Done {
     let by = (
         ChangeOrigin::Api {
             user: String::from("a"),
@@ -66,12 +75,7 @@ fn import_by(manager: &ConfigManager, name: &str, key: &Pem, how: &How) -> Done 
         how.authority.clone(),
         tadoru_core::Acting::server(),
     );
-    let import = KeyImport {
-        zone: id(),
-        key: key.import(),
-        algorithm: how.algorithm,
-        may_replace: how.may_replace,
-    };
+    let import = says_import(key, how);
     let command = CommandId::new(name).unwrap();
     manager.zones().signing().import_key(&command, &by, import)
 }

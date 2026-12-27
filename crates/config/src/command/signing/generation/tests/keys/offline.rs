@@ -1,0 +1,429 @@
+//! The import of a key with the server stopped: what it changes, what it leaves to a start, and what a
+//! start makes of a cut.
+
+use state::{NewOverride, OverrideWay};
+use tadoru_core::rights::Authority;
+
+use super::super::faults::{let_proofs, stop_proofs};
+use super::super::rounds::create;
+use super::alone::{new_key, renames};
+use super::brought::Bare;
+use super::firsts::First;
+use super::imports::{Pem, asked, has_key, import_by, says_import};
+use super::leaves::facts;
+use super::on::on;
+use super::*;
+use crate::command::signing::import::KeyImported;
+use crate::command::signing::on::{KeyOutcome, SignOnError};
+
+/// The tables of the serial witness.
+const WITNESS: &[&str] = &[
+    "store",
+    "witness",
+    "applied",
+    "quarantine",
+    "uncovered",
+    "rekey_pending",
+    "signing_targets",
+    "signing_decisions",
+    "signing_waits",
+    "signing_servers",
+    "signing_parent",
+    "signing_holds",
+    "served_signed",
+];
+
+type Done = Result<KeyImported, SignOnError>;
+
+/// A manager of the command line on `disk`, with no server.
+struct Stopped(ConfigManager);
+
+impl Stopped {
+    fn on(disk: &Disk, keys: &Store) -> Self {
+        let manager = ConfigManager::open(&roots_of(&disk.dir)).unwrap();
+        let keys = keys.clone();
+        let manager = crate::command::with_key_files(manager, move || Ok(Box::new(keys.clone())));
+        manager.set_wall_clock_for_tests(|| NOW + 50);
+        Self(manager)
+    }
+
+    fn import(&self, name: &str, key: &Pem) -> Done {
+        let by = (
+            ChangeOrigin::Api {
+                user: String::from("a"),
+            },
+            Authority::Socket,
+            tadoru_core::Acting::server(),
+        );
+        let name = CommandId::new(name).unwrap();
+        let import = says_import(key, &asked());
+        self.0.stopped().import_key(&name, &by, import)
+    }
+
+    /// A refusal that leaves each key file and no row.
+    fn refuses(&self, keys: &Store, key: &Pem, case: &str) -> SignOnError {
+        let files = || {
+            let names = keys.names().into_iter();
+            names
+                .map(|name| (keys.identity(&name), name))
+                .collect::<Vec<_>>()
+        };
+        let before = files();
+        let refused = self.import("refused", key).expect_err(case);
+        assert!(files() == before, "{case}: {refused}");
+        let id = CommandId::new("refused").unwrap();
+        assert!(self.0.control.get(&id).unwrap().is_none(), "{case}");
+        refused
+    }
+}
+
+fn is_open(done: &Done) -> bool {
+    matches!(
+        done,
+        Err(SignOnError::Command(CommandError::NotSettled { command })) if command.as_str() == "k"
+    )
+}
+
+/// A zone with no policy and a held name get the key file with the server stopped. The file of before has
+/// a retired name with each octet. The next start changes nothing of it, and a repeat gets one answer with
+/// and with no server.
+/// Breaks: the import needs a server. The file of before goes.
+#[test]
+fn a_stopped_server_takes_a_key() {
+    for (is_held, place) in [
+        (false, None),
+        (false, Some(octets_of(&new_file(APEX, 9)))),
+        (true, None),
+        (true, Some(octets_of(&new_file(APEX, 9)))),
+    ] {
+        let case = format!("{is_held}, {}", place.is_some());
+        let (bare, zoned) = (Bare::new(false), Zoned::new());
+        if is_held {
+            drop(zoned.start());
+            hold(&zoned.disk.dir, APEX);
+        }
+        let (disk, keys) = match is_held {
+            true => (&zoned.disk, &zoned.keys),
+            false => (&bare.disk, &bare.keys),
+        };
+        keys.take(CURRENT);
+        if let Some(place) = place.clone() {
+            keys.put(CURRENT, place);
+        }
+        let key = new_key();
+        let stopped = Stopped::on(disk, keys);
+        let done = stopped.import("k", &key).unwrap();
+        let KeyOutcome::Made { retired, .. } = &done.key else {
+            panic!("{case}: {done:?}");
+        };
+        let kept = retired.as_ref().map(|name| keys.octets(name).unwrap());
+        assert!(kept == place, "{case}");
+        assert_eq!(stopped.import("k", &key).unwrap(), done, "{case}");
+        let again = stopped.import("again", &key).unwrap();
+        assert_eq!(again.key, KeyOutcome::InPlaceBefore, "{case}");
+        drop(stopped);
+        for start in ["first", "second"] {
+            let server = match is_held {
+                true => zoned.start(),
+                false => bare.start(),
+            };
+            assert!(has_key(keys, CURRENT, &key), "{case}, {start}");
+            assert!(keys.octets(NEXT).is_none(), "{case}, {start}");
+            assert_eq!(
+                import_by(&server.manager, "k", &key, &asked()).unwrap(),
+                done
+            );
+            assert_eq!(facts(disk).holds.is_empty(), !is_held, "{case}, {start}");
+            assert!(!disk.is_open(), "{case}, {start}");
+        }
+    }
+}
+
+/// A command that is cut at each step of the change leaves a state that the next start ends: the new key
+/// file or the old one, and the row says which. Another stopped import before that start changes nothing.
+/// Breaks: a decided change is not taken by the start. The stopped import goes in beside the open one.
+#[test]
+fn a_start_ends_a_stopped_import_from_each_step() {
+    for (at, applies) in [
+        ("no decision", false),
+        ("the decision", true),
+        ("the retirement", true),
+        ("the rename", true),
+    ] {
+        let zone = Bare::new(true);
+        let old = zone.keys.octets(CURRENT);
+        let stopped = Stopped::on(&zone.disk, &zone.keys);
+        stopped.0.hold_witness_stopped().unwrap();
+        match at {
+            "no decision" => {
+                stop_proofs(&zone.disk, None);
+                on_store_of(&stopped.0, state::SerialWitness::fail_next_write);
+            }
+            "the decision" => {
+                stop_proofs(&zone.disk, None);
+                on_store_of(
+                    &stopped.0,
+                    state::SerialWitness::fail_next_write_after_commit,
+                );
+            }
+            "the retirement" => zone.keys.fail("retire", STEP, usize::MAX),
+            _ => zone.keys.fail("commit", STEP, usize::MAX),
+        }
+        let key = new_key();
+        assert!(is_open(&stopped.import("k", &key)), "{at}");
+        drop(stopped);
+        zone.keys.heal();
+        if matches!(at, "no decision" | "the decision") {
+            let_proofs(&zone.disk);
+        }
+        let stopped = Stopped::on(&zone.disk, &zone.keys);
+        let refused = stopped.refuses(&zone.keys, &new_key(), at);
+        assert!(
+            matches!(refused, SignOnError::StartFirst(_)),
+            "{at}: {refused}"
+        );
+        assert!(is_open(&stopped.import("k", &key)), "{at}");
+        drop(stopped);
+
+        let server = zone.start();
+        let done = import_by(&server.manager, "k", &key, &asked());
+        assert_eq!(done.is_ok(), applies, "{at}: {done:?}");
+        assert_eq!(has_key(&zone.keys, CURRENT, &key), applies, "{at}");
+        let names = zone.keys.names();
+        assert!(
+            names.iter().any(|name| zone.keys.octets(name) == old),
+            "{at}"
+        );
+        assert!(zone.keys.octets(NEXT).is_none(), "{at}");
+        assert!(!zone.disk.is_open(), "{at}");
+        drop(server);
+        let stopped = Stopped::on(&zone.disk, &zone.keys);
+        stopped.import("k2", &new_key()).unwrap();
+    }
+}
+
+/// What only a start ends refuses the import before its row: a command of the zone, of a revision or of no
+/// known end in the ledger, a step at another name of the same zone, and old files of an ended signing. A
+/// command of another zone does not. A store that no start made is refused too.
+/// Breaks: each look left out. The name of the zone alone counts.
+#[test]
+fn what_waits_for_a_start_refuses_the_import() {
+    let zone = Bare::new(false);
+    let api = ChangeOrigin::Api {
+        user: String::from("a"),
+    };
+    let acting = tadoru_core::Acting::server();
+    for (case, of) in [
+        ("another zone", Some("other-test")),
+        ("the zone", Some(id().as_str())),
+        ("a revision", None),
+    ] {
+        let stopped = Stopped::on(&zone.disk, &zone.keys);
+        let control = &stopped.0.control;
+        let name = CommandId::new(case.replace(' ', "-")).unwrap();
+        match of {
+            Some(of) => {
+                let done = control.record_without_revision(&name, &api, &acting, "x", &[of], at(5));
+                done.unwrap();
+            }
+            None => drop(control.record(&name, &api, &acting, "x", at(5)).unwrap()),
+        }
+        match case {
+            "another zone" => drop(stopped.import("k", &new_key()).unwrap()),
+            _ => {
+                let refused = stopped.refuses(&zone.keys, &new_key(), case);
+                assert!(
+                    matches!(refused, SignOnError::StartFirst(_)),
+                    "{case}: {refused}"
+                );
+            }
+        }
+        control
+            .set_state(&name, CommandState::Failed, Some("x"), at(6))
+            .unwrap();
+    }
+
+    // The open step is the one of another name, and the key files have the id of the zone.
+    let zone = Bare::new(false);
+    let server = zone.start();
+    zone.keys.fail("commit", STEP, usize::MAX);
+    assert!(is_open(&import_by(
+        &server.manager,
+        "k",
+        &new_key(),
+        &asked()
+    )));
+    drop(server);
+    zone.keys.heal();
+    zone.disk.outside(
+        "UPDATE signing_targets SET apex = X'056f74686572047465737400', name = 'other.test';
+         UPDATE commands SET state = 'activated', finished_at = 1 WHERE id = 'k'",
+    );
+    let stopped = Stopped::on(&zone.disk, &zone.keys);
+    let refused = stopped.refuses(&zone.keys, &new_key(), "the id");
+    assert!(matches!(refused, SignOnError::StartFirst(_)), "{refused}");
+}
+
+/// An override of the name that has no end, and lost facts of the signing, refuse the import too.
+/// Breaks: the overrides are not asked. The loss is not asked.
+#[test]
+fn an_open_override_and_lost_facts_refuse_the_import() {
+    let zone = Bare::new(false);
+    let stopped = Stopped::on(&zone.disk, &zone.keys);
+    let (command, apex) = (CommandId::new("over").unwrap(), wire(APEX));
+    let new = NewOverride {
+        audit: [7; 16],
+        command: &command,
+        apex: &apex,
+        asked: OverrideWay::Serve,
+        actor: "a person",
+        by: &tadoru_core::Acting::socket("a person"),
+        shown: "the state",
+        said: "the words",
+    };
+    stopped.0.control.record_override(&new, at(5)).unwrap();
+    let refused = stopped.refuses(&zone.keys, &new_key(), "an override");
+    assert!(matches!(refused, SignOnError::StartFirst(_)), "{refused}");
+
+    let zone = Bare::new(false);
+    crate::command::signing::lost::tests::lose(&zone.disk.dir);
+    let stopped = Stopped::on(&zone.disk, &zone.keys);
+    let refused = stopped.refuses(&zone.keys, &new_key(), "lost facts");
+    assert!(matches!(refused, SignOnError::FactsLost(_)), "{refused}");
+}
+
+/// The key of an ended signing stays out of use with the server stopped too. The record of it waits for no
+/// start, so another key comes.
+/// Break: each decision that is there refuses.
+#[test]
+fn the_record_of_an_ended_signing_waits_for_no_start() {
+    let zoned = Zoned::new();
+    let own = Pem::of(&zoned.keys.octets(CURRENT).unwrap());
+    let server = zoned.start();
+    zoned.leave_with_its_key(&server);
+    drop(server);
+    let stopped = Stopped::on(&zoned.disk, &zoned.keys);
+    let refused = stopped
+        .refuses(&zoned.keys, &own, "the ended key")
+        .to_string();
+    assert!(
+        refused.contains("is the one of a signing that ended"),
+        "{refused}"
+    );
+    let key = new_key();
+    stopped.import("k", &key).unwrap();
+    assert!(has_key(&zoned.keys, CURRENT, &key));
+}
+
+/// With the server stopped nothing is signed. A zone that waits for its first version is refused, and so is
+/// a signed zone. The calls of the running server are refused with no server.
+/// Break: the key file comes with no version.
+#[test]
+fn a_stopped_server_signs_nothing() {
+    let first = First::new((true, false));
+    let stopped = Stopped::on(&first.disk, &first.keys);
+    let refused = stopped.refuses(&first.keys, &new_key(), "a first version");
+    assert!(
+        matches!(refused, SignOnError::NeedsSignature(_)),
+        "{refused}"
+    );
+    let refused = import_by(&stopped.0, "k", &new_key(), &asked()).unwrap_err();
+    assert!(matches!(refused, SignOnError::NeedsServer), "{refused}");
+    let by = (
+        crate::command::tests::by_hand(),
+        Authority::Socket,
+        tadoru_core::Acting::server(),
+    );
+    let name = CommandId::new("on").unwrap();
+    let signing = stopped.0.zones().signing();
+    let refused = signing.turn_on(&name, &by, &on(), at(20)).unwrap_err();
+    assert!(matches!(refused, SignOnError::NeedsServer), "{refused}");
+
+    let zoned = Zoned::new();
+    drop(zoned.start());
+    let stopped = Stopped::on(&zoned.disk, &zoned.keys);
+    let refused = stopped.refuses(&zoned.keys, &new_key(), "a signed zone");
+    assert!(matches!(refused, SignOnError::IsSigned(_)), "{refused}");
+}
+
+/// With the server stopped, no rollback deletes a zone whose key file waits for its place, gives its id
+/// another name or changes its files. One of another zone goes on beside the open step, because that can be
+/// what lets the server start. Once a start ended the step, each one goes through.
+/// Breaks: the rollback goes in beside the open step. An open step holds each rollback.
+#[test]
+fn a_stopped_rollback_waits_for_the_key_file_of_its_zone() {
+    let zone = Bare::new(false);
+    let server = zone.start();
+    let revision = |name: &str, payload: Payload| {
+        let done = server.save(name, payload);
+        done.unwrap_or_else(|error| panic!("{name}: {error}"));
+        server.live.revision()
+    };
+    let renamed = revision("rename", renames(PLAIN));
+    let files = [META, RECORDS].map(|path| Payload::DeleteFile { path: path.into() });
+    let deleted = revision("delete", Payload::Batch(files.into()));
+    let own = |note: &str| format!("{PLAIN}{note}");
+    let noted = revision(
+        "create",
+        Payload::Batch(vec![
+            create(META, &own("# a note\n")),
+            create(RECORDS, &records_at(APEX, 9, 9)),
+        ]),
+    );
+    let own = revision("own", replace(META, &own("")));
+    let lab = format!("{LAB}# a note\n");
+    revision("lab", replace("zones/lab-test/zone.toml", &lab));
+    zone.keys.fail("commit", STEP, usize::MAX);
+    assert!(is_open(&server.import("k", &new_key())));
+    drop(server);
+    zone.keys.heal();
+    let back = |name: &str, to| {
+        let stopped = Stopped::on(&zone.disk, &zone.keys);
+        let done = stopped
+            .0
+            .submit(command(name, Payload::Rollback { to }), at(60));
+        let id = CommandId::new(name).unwrap();
+        (done, stopped.0.control.get(&id).unwrap().is_some())
+    };
+    let cases = [("renamed", renamed), ("deleted", deleted), ("noted", noted)];
+    for (case, to) in cases {
+        let (done, has_row) = back("back", to);
+        let is_open = matches!(
+            &done,
+            Err(CommandError::NotSettled { command }) if command.as_str() == "k"
+        );
+        assert!(is_open && !has_row, "{case}: {done:?}");
+    }
+    let (done, _) = back("lab-back", own);
+    done.unwrap();
+    assert!(zone.disk.is_open());
+    let server = zone.start();
+    assert_eq!(server.state("k"), CommandState::Activated);
+    assert!(!zone.disk.is_open());
+    drop(server);
+    for (case, to) in cases {
+        let (done, _) = back(case, to);
+        done.unwrap_or_else(|error| panic!("{case}: {error}"));
+    }
+}
+
+/// A state root with no serial witness does not say whether the name is held, and only a start makes that
+/// store. A command makes none.
+/// Break: a root with no witness is one with a free name.
+#[test]
+fn a_root_with_no_witness_takes_no_key() {
+    let zone = Bare::new(false);
+    let drops: Vec<_> = WITNESS
+        .iter()
+        .map(|table| format!("DROP TABLE IF EXISTS \"{table}\";"))
+        .collect();
+    zone.disk.outside(&format!(
+        "PRAGMA foreign_keys = OFF; {} DELETE FROM schema_parts WHERE part = 'serials';",
+        drops.concat()
+    ));
+    for case in ["first", "second"] {
+        let stopped = Stopped::on(&zone.disk, &zone.keys);
+        let refused = stopped.refuses(&zone.keys, &new_key(), case).to_string();
+        assert!(refused.contains("start the server once"), "{refused}");
+    }
+}

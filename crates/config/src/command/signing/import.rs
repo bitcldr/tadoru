@@ -22,7 +22,7 @@ use super::show::word_of;
 use super::stands::{InPlace, Stands};
 use super::version::algorithm_of;
 use crate::command::applying::Purpose;
-use crate::command::handles::SigningHandle;
+use crate::command::handles::{SigningHandle, StoppedHandle};
 use crate::command::touched::in_time;
 use crate::command::witness::hex;
 use crate::command::{By, Command, CommandError, ConfigManager, Payload};
@@ -86,11 +86,38 @@ impl SigningHandle<'_> {
         if !settings::zones::signing_is_open() {
             return Err(SignOnError::NotOpen);
         }
-        let done = self.manager.import_key(id, by, import)?;
-        Ok(KeyImported {
-            key: done.key,
-            problem: done.problem,
-        })
+        if self.manager.live.is_none() {
+            return Err(SignOnError::NeedsServer);
+        }
+        self.manager.import_key(id, by, import).map(imported)
+    }
+}
+
+impl StoppedHandle<'_> {
+    /// [`SigningHandle::import_key`] with the server stopped. It makes no signature, so a zone that waits
+    /// for its first version is refused. Where an earlier change of the zone is not at its end, the import
+    /// is refused too, because only a start ends that. The caller holds the lock of the state root.
+    ///
+    /// # Errors
+    ///
+    /// [`SignOnError`], as with the running server. A change that is left open goes on at the next start.
+    pub fn import_key(
+        &self,
+        id: &CommandId,
+        by: &By,
+        import: KeyImport,
+    ) -> Result<KeyImported, SignOnError> {
+        if !settings::zones::signing_is_open() {
+            return Err(SignOnError::NotOpen);
+        }
+        self.manager.import_key(id, by, import).map(imported)
+    }
+}
+
+fn imported(done: TurnedOn) -> KeyImported {
+    KeyImported {
+        key: done.key,
+        problem: done.problem,
     }
 }
 
@@ -312,6 +339,9 @@ impl ConfigManager {
         }
         if (is_held || in_place.is_some()) && !brought.may_replace {
             return Err(SignOnError::NeedsAdmin(id.clone()));
+        }
+        if self.live.is_none() && !is_held && policy.is_some() {
+            return Err(SignOnError::NeedsSignature(id.clone()));
         }
         Ok(Way::Comes {
             apex: apex.clone(),

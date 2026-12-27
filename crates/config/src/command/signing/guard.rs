@@ -29,7 +29,7 @@ use settings::error::ConfigError;
 pub(super) use settings::zones::SigningKind as Kind;
 use signer::KeyFileId;
 use state::{DecisionHead, DecisionKind, TargetState, WitnessRow};
-use tadoru_core::{Revision, UnixSeconds};
+use tadoru_core::{CommandId, Revision, UnixSeconds};
 use zone::{Origin, Zone, ZoneId, Zones};
 
 use super::debt::{self, Owed};
@@ -190,6 +190,8 @@ pub(in crate::command) struct Protected {
     stands: (Option<state::RestoreId>, Option<UnixSeconds>),
     /// Those whose row in the witness belongs to an open change, whatever their cause.
     changing: BTreeSet<Vec<u8>>,
+    /// Each open change that brings a key file alone, with the id of its zone.
+    alone: Vec<(CommandId, String)>,
     /// Each name that was served signed, also a held one, and its last key file where the store knows
     /// it. After a restore it can know the name alone.
     keys: BTreeMap<Vec<u8>, Option<KeyFileId>>,
@@ -239,6 +241,14 @@ impl Protected {
         let owed = owed.filter(|line| line.state == TargetState::Owed);
         let owed: Vec<&state::TargetLine> = owed.collect();
         let changing = owed.iter().map(|line| line.apex.clone()).collect();
+        let alone = owed.iter().filter(|line| line.is_key_alone);
+        let alone = alone.map(|line| {
+            (
+                line.command.clone(),
+                line.zone_id.clone().unwrap_or_default(),
+            )
+        });
+        let alone = alone.collect();
         // A key file alone changes nothing that a client or an update of the zone meets.
         let owed = owed.into_iter().filter(|line| !line.is_key_alone);
         let owed = owed.map(|line| (&line.apex, Cause::Owed));
@@ -255,6 +265,7 @@ impl Protected {
             decisions: rows.decisions.clone(),
             stands: (rows.last_restore, rows.lost),
             changing,
+            alone,
             keys: rows
                 .served_signed
                 .iter()
@@ -305,6 +316,11 @@ impl Protected {
     /// Each decision that the store holds, open or ended, in the order of its command.
     pub(super) fn decisions(&self) -> &[DecisionHead] {
         &self.decisions
+    }
+
+    /// Each open change that brings a key file alone, with the id of its zone.
+    pub(super) fn keys_alone(&self) -> &[(CommandId, String)] {
+        &self.alone
     }
 
     /// What each end of signing still has to do.

@@ -30,6 +30,7 @@ use super::end::{self, Prepared};
 use super::guard::{Candidate, Protected, meta_of};
 use super::import::says_in_place;
 use super::next_keys::{self, Ended, NextFile};
+use super::on::SignOnError;
 use super::renew::{End, Filed, NotRenewed, Read, not_made, refused, shared, waits};
 use super::rollover::{Grounds, Rests};
 use super::run::{self, RunInput, Same, SizeKey, SourceKey};
@@ -254,6 +255,8 @@ impl KeyWork {
 /// What the zone of a change has before it.
 struct Before {
     zone: Arc<Zone>,
+    /// What the records of `zone` were made from, by which a turn keeps their digest.
+    source: SourceKey,
     row: Option<WitnessRow>,
     active: Option<Revision>,
     gets: Gets,
@@ -492,7 +495,7 @@ impl Locked<'_> {
         let digest = match (&signed, &before.gets) {
             (Some(signed), _) => Some(signed.digest),
             (None, Gets::InHold(policy)) => {
-                Some(self.digest_in_hold(&before.zone, policy, &file, turn)?)
+                Some(self.digest_in_hold((&before.zone, &before.source), policy, &file, turn)?)
             }
             (None, _) => None,
         };
@@ -627,18 +630,23 @@ impl Locked<'_> {
         files: &dyn KeyFiles,
         retires: Option<KeyFileId>,
     ) -> Result<Before, End> {
-        let Some(live) = &self.live else {
-            return waits("no server runs on this configuration");
-        };
-        let published = live.snapshot();
         let active = self.generations.current()?;
-        if active != Some(published.revision) {
-            return waits("another revision serves than the one that the pointer names");
-        }
-        let zone = shared(&published, id).filter(|zone| Candidate::Zone(zone).is_primary());
-        let Some(zone) = zone else {
-            return refused(NotRenewed::NotSigned);
+        let published = self.live.as_ref().map(|live| live.snapshot());
+        let (zone, source) = match &published {
+            Some(published) => {
+                if active != Some(published.revision) {
+                    return waits("another revision serves than the one that the pointer names");
+                }
+                let Some(zone) = shared(published, id) else {
+                    return refused(NotRenewed::NotSigned);
+                };
+                (Arc::clone(zone), SourceKey::Served(Same::of(zone)))
+            }
+            None => self.before_a_start(id, active)?,
         };
+        if !Candidate::Zone(&zone).is_primary() {
+            return refused(NotRenewed::NotSigned);
+        }
         let policy = zone.overrides().signing().cloned();
         if policy.is_none() != is_alone {
             return refused(NotRenewed::NotSigned);
@@ -674,16 +682,20 @@ impl Locked<'_> {
         let gets = match policy {
             None => Gets::Alone,
             Some(policy) if is_held => Gets::InHold(policy),
-            Some(policy) => Gets::Version(Read {
-                zone: Arc::clone(zone),
-                policy,
-                row: row.clone(),
-                active,
-                published: Arc::clone(&published),
-            }),
+            Some(policy) => match published {
+                Some(published) => Gets::Version(Read {
+                    zone: Arc::clone(&zone),
+                    policy,
+                    row: row.clone(),
+                    active,
+                    published,
+                }),
+                None => return waits("no server runs, and only a server signs"),
+            },
         };
         Ok(Before {
-            zone: Arc::clone(zone),
+            zone,
+            source,
             row,
             active,
             gets,
@@ -691,6 +703,22 @@ impl Locked<'_> {
             from,
             retired,
         })
+    }
+
+    /// The zone `id` with the server stopped, after the looks at what only a start ends.
+    fn before_a_start(
+        &self,
+        id: &ZoneId,
+        active: Option<Revision>,
+    ) -> Result<(Arc<Zone>, SourceKey), End> {
+        let ended = |why: SignOnError| End::Waits(why.to_string());
+        let Some(revision) = active else {
+            return refused(NotRenewed::NotSigned);
+        };
+        let apex = self.declares(id).map_err(ended)?.declared.apex;
+        self.nothing_for_a_start(id, &apex).map_err(ended)?;
+        self.zone_of_a_start(id, &apex, revision)
+            .map_err(End::Waits)
     }
 
     /// What stands at the key file of the zone `id` at `apex`, where a change of it can start.
@@ -775,13 +803,13 @@ impl Locked<'_> {
     /// [`CommandError::Busy`] where the turn asks for it.
     fn digest_in_hold(
         &self,
-        zone: &Arc<Zone>,
+        (zone, source): (&Arc<Zone>, &SourceKey),
         policy: &SigningPolicy,
         file: &KeyFile,
         turn: &Turn<'_>,
     ) -> Result<ContentDigest, CommandError> {
         let size = SizeKey {
-            source: SourceKey::Served(Same::of(zone)),
+            source: source.clone(),
             shape: file.shape(),
             denial: policy.denial(),
         };
