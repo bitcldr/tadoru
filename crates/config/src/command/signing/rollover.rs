@@ -79,7 +79,8 @@ pub struct StepAsk<'a> {
     /// What the parent showed, with the TTL of the DS sets as the store has it after this look.
     pub parent: &'a ParentSeen,
     pub lengths: Lengths,
-    /// The row of each wait of the step, as the store has it after this look.
+    /// The row of each wait of the step, as the store has it after this look. The cancel of a rollover of
+    /// the ZSK that this server started has none.
     pub waits: &'a [SigningWait],
     /// The look at the clock right after the last answer.
     pub look: WaitLook,
@@ -175,17 +176,23 @@ enum Ends {
     Nothing,
     /// A rollover of the key that the parent names finishes.
     NewKeyStays,
-    /// A rollover is cancelled.
+    /// That one is cancelled.
     OldKeyStays,
+    /// A rollover of the ZSK is cancelled.
+    OldZskStays,
 }
 
 impl Looked {
     fn of(ask: &StepAsk<'_>) -> Self {
-        let goal = ask.zone_seen.goal.as_ref();
-        let ends = match goal.map(|goal| goal.choice) {
-            Some(GoalChoice::Cancel) => Ends::OldKeyStays,
-            _ if rolls_named_key(&ask.zone_seen.file) => Ends::NewKeyStays,
-            _ => Ends::Nothing,
+        let (goal, file) = (ask.zone_seen.goal.as_ref(), &ask.zone_seen.file);
+        // Once the new ZSK signs in the place of the old one, no cancel is left.
+        let is_cancel = goal.is_some_and(|goal| goal.choice == GoalChoice::Cancel)
+            && (file.keys().iter()).any(|key| key.state() == RolloverState::Incoming);
+        let ends = match (rolls_named_key(file), is_cancel) {
+            (true, true) => Ends::OldKeyStays,
+            (true, false) => Ends::NewKeyStays,
+            (false, true) => Ends::OldZskStays,
+            (false, false) => Ends::Nothing,
         };
         Self {
             waits: ask.waits.to_vec(),
@@ -228,18 +235,18 @@ impl Rests {
     /// What the change that gives the zone the key file `file` does to its rollover, for the store.
     pub(super) fn step(&self, file: &KeyFile) -> Result<Option<TargetRollover>, End> {
         let ends = match self {
-            Self::Ready => Ends::Nothing,
+            Self::Ready => return Ok(Some(TargetRollover::StartZsk)),
             Self::Looked(looked) => looked.ends,
         };
-        let ready = match ends {
-            Ends::Nothing => return Ok(None),
-            Ends::OldKeyStays => None,
+        Ok(match ends {
+            Ends::Nothing => None,
+            Ends::OldZskStays => Some(TargetRollover::CancelZsk),
+            Ends::OldKeyStays => Some(TargetRollover::End { ready: None }),
             Ends::NewKeyStays => match signer::first_ds_key(file) {
-                Ok(key) => Some(key),
+                Ok(key) => Some(TargetRollover::End { ready: Some(key) }),
                 Err(error) => return refused(NotRenewed::File(error.to_string())),
             },
-        };
-        Ok(Some(TargetRollover::End { ready }))
+        })
     }
 
     /// Hold back each look that can say that a wait is not over, where the step can still go on at
@@ -318,7 +325,7 @@ impl SigningHandle<'_> {
         let what = match (kind, looked.ends) {
             (KeysKind::KeyRollover, Ends::OldKeyStays) => "take the new key away",
             (KeysKind::KeyRollover, _) => "take the old key away",
-            (_, Ends::OldKeyStays) => "take the new ZSK away",
+            (_, Ends::OldZskStays) => "take the new ZSK away",
             _ if retires.is_some() => "take the old ZSK away",
             _ => "sign with the new ZSK",
         };
@@ -594,7 +601,8 @@ fn judged(ask: &StepAsk<'_>, file: &KeyFile, rows: &StepRows) -> Option<Rollover
         parent: ask.parent,
         stated: &stated.collect::<Vec<_>>(),
         ready: served.ds_ready.map(|ready| ready.key),
-        is_new_zsk_unused: false,
+        // A restore and each other key file take this mark away.
+        is_new_zsk_unused: served.started == Some(*file.identity().octets()),
         lengths: ask.lengths,
     };
     let judged = signer::judge_rollover(&facts).ok()?;

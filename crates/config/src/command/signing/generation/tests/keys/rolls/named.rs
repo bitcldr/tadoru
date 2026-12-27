@@ -103,7 +103,7 @@ impl Server {
         said
     }
 
-    fn choose(&self, choice: GoalChoice) {
+    pub(super) fn choose(&self, choice: GoalChoice) {
         let name = format!("goal-{}", self.goal().map_or(0, |goal| goal.number));
         self.said(&name, |store, step, basis| {
             store.choose_goal(step, choice, basis, at(1))
@@ -135,18 +135,20 @@ impl Server {
 
     /// A look at which each server is current and the parent names the key that stays, after the whole
     /// of each wait of the step.
-    fn whole_look(&self, file: &KeyFile) -> Look {
+    pub(super) fn whole_look(&self, file: &KeyFile) -> Look {
         let goal = self.goal().unwrap();
         let brought = self.served().brought.unwrap().serial;
         let choice = match goal.choice {
             RolloverChoice::Finish => GoalChoice::Finish,
             RolloverChoice::Cancel => GoalChoice::Cancel,
         };
-        let [stays, _] = staying(file, choice);
-        let (seen, parent) = (
-            seen(file, brought),
-            parent(vec![names(file, &[stays])], self.ttl()),
-        );
+        let is_of_zsk = (file.keys().iter())
+            .any(|key| key.key().role() == KeyRole::Zsk && key.state() != RolloverState::Active);
+        let shown = match is_of_zsk {
+            true => Vec::new(),
+            false => vec![names(file, &[staying(file, choice)[0]])],
+        };
+        let (seen, parent) = (seen(file, brought), parent(shown, self.ttl()));
         let facts = RolloverFacts {
             file,
             brought: Some(brought),
@@ -155,7 +157,7 @@ impl Server {
             parent: &parent,
             stated: &[],
             ready: None,
-            is_new_zsk_unused: false,
+            is_new_zsk_unused: self.served().started == Some(*file.identity().octets()),
             lengths: Lengths::default(),
         };
         let judged = signer::judge_rollover(&facts).unwrap();
@@ -196,7 +198,7 @@ impl Server {
 }
 
 /// `look` gives no step: nothing is written, and the zone keeps both keys.
-fn needs_another(zone: &Zoned, server: &Server, look: &Look, case: &str) {
+pub(super) fn needs_another(zone: &Zoned, server: &Server, look: &Look, case: &str) {
     let before = (stands(zone, server), zone.steps());
     let refused = server.step(look).unwrap_err();
     assert!(

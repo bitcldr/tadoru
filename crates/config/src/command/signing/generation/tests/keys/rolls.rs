@@ -22,6 +22,7 @@ use crate::command::signing::rollover::hooks::{IN_WRITE, OLD_AT};
 use crate::command::signing::rollover::{NotRolled, StepAsk};
 use crate::command::signing::version::hooks::with_most;
 
+mod cancel;
 mod named;
 
 type Taken = Result<KeyFileId, NotRolled>;
