@@ -81,7 +81,7 @@ fn a_start_judges_the_real_key_files_of_each_end() {
     std::fs::remove_file(real.left.next()).unwrap();
     real.left.is_failed(&real.start(), "a version that went");
     assert_eq!(real.prepared(), [false, false]);
-    assert_eq!(real.files.octets(&id("example-test")), Some(real.from));
+    assert!(real.files.octets(&id("example-test")) == Some(real.from));
 
     let real = Real::new();
     real.put(&real.from, true);
@@ -125,10 +125,7 @@ fn a_start_gives_a_served_key_file_its_place_again() {
     let other = real.files.next_of(&id("other-test")).with_extension("");
     std::fs::rename(&other, other.with_file_name(RETIRED)).unwrap();
     real.left.is_failed(&real.start(), "between the renames");
-    assert_eq!(
-        real.files.octets(&id("example-test")),
-        Some(real.from.clone())
-    );
+    assert!(real.files.octets(&id("example-test")) == Some(real.from.clone()));
     assert_eq!(real.prepared(), [false, true]);
     assert!(!other.exists() && other.with_file_name(RETIRED).exists());
 }
@@ -147,7 +144,7 @@ fn a_restore_between_the_renames_leaves_the_move_to_a_person() {
         .find(|line| line.contains("mv -n secrets/dnssec/example-test/keys.retired-1.toml"))
         .unwrap();
     assert!(line.contains("last served signed"), "{line}");
-    assert_eq!(real.files.octets(&id("example-test")), None);
+    assert!(real.files.octets(&id("example-test")).is_none());
     let retired = real
         .files
         .next_of(&id("example-test"))
@@ -194,10 +191,7 @@ fn a_clean_up_that_failed_has_the_pair_at_its_next_try() {
             };
             real.left.is_failed(&manager, step);
             assert_eq!(real.prepared(), [false, false], "{step}");
-            assert_eq!(
-                real.files.octets(&id("example-test")),
-                Some(real.from.clone())
-            );
+            assert!(real.files.octets(&id("example-test")) == Some(real.from.clone()));
         }
     }
 }

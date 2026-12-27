@@ -5,7 +5,7 @@ use std::cell::Cell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 
-use super::super::rounds::new_zone_of;
+use super::super::rounds::{create, new_zone_of};
 use super::super::turns::outside;
 use super::*;
 use crate::command::hooks::{CRASH_BEFORE, CrashBefore};
@@ -45,7 +45,7 @@ impl Bare {
 
     /// Each place names the version and the key file of `saved`.
     fn is_signed(&self, server: &Server, saved: &KeysSaved, case: &str) {
-        let (key, serial) = (saved.keys.key, saved.keys.serial);
+        let KeysChanged { key, serial } = saved.keys.clone().unwrap();
         assert!(serial > Some(self.serial), "{case}");
         assert_eq!(saved.problem, None, "{case}");
         assert_eq!(server.serves().ok(), serial, "{case}");
@@ -64,7 +64,7 @@ impl Bare {
         assert!(server.zone().signed().is_none(), "{case}");
         assert!(server.zone().overrides().signing().is_none(), "{case}");
         assert_eq!(self.disk.files(), (false, false), "{case}");
-        assert_eq!(self.keys.octets(NEXT), None, "{case}");
+        assert!(self.keys.octets(NEXT).is_none(), "{case}");
         assert_eq!(self.keys.identity(CURRENT), self.from, "{case}");
         assert_eq!(served_key_of(&self.disk), None, "{case}");
         assert!(!self.disk.is_open(), "{case}");
@@ -143,12 +143,12 @@ fn a_save_brings_the_first_key_of_a_zone() {
         zone.is_signed(&server, &done, &case);
         assert_eq!(server.live.revision(), done.revision, "{case}");
         assert_eq!(server.state("policy"), CommandState::Activated, "{case}");
-        let row = server.row("policy");
+        let (row, made) = (server.row("policy"), done.keys.clone().unwrap());
         let keys = KeysRow::of(&row).unwrap();
-        assert_eq!(keys.key, *done.keys.key.octets(), "{case}");
+        assert_eq!(keys.key, *made.key.octets(), "{case}");
         assert_eq!(
             (keys.serial, keys.retired.is_some()),
-            (done.keys.serial, has_key)
+            (made.serial, has_key)
         );
         let text = row.changes.unwrap();
         let changes = settings::changes::Changes::from_text(&text).unwrap();
@@ -158,7 +158,7 @@ fn a_save_brings_the_first_key_of_a_zone() {
         assert!(!changes.to_text().unwrap().contains(&hex), "{case}");
 
         server.edit("edit", 5, 9).unwrap();
-        assert_eq!(zone.keys.identity(CURRENT), Some(done.keys.key), "{case}");
+        assert_eq!(zone.keys.identity(CURRENT), Some(made.key), "{case}");
         let never = &mut |_: &KeyBase<'_>| panic!("a repeat makes no key");
         let ask = ("a first key", None);
         let again = server.save_keys_by("policy", policy(), ask, never);
@@ -281,14 +281,14 @@ fn other_days_with_a_new_key_give_a_version() {
     assert_eq!(server.serves(), Ok(zone.serial));
     zone.is_clean("refused");
 
-    let done = server.save_keys("days", days()).unwrap();
-    assert!(done.keys.serial > Some(zone.serial));
+    let done = server.save_keys("days", days()).unwrap().keys.unwrap();
+    assert!(done.serial > Some(zone.serial));
     let row = KeysRow::of(&server.row("days")).unwrap();
     assert!(zone.keys.octets(&row.retired.unwrap()) == Some(old));
     let is_served = |server: &Server| {
-        assert_eq!(server.serves().ok(), done.keys.serial);
-        assert_eq!(zone.keys.identity(CURRENT), Some(done.keys.key));
-        assert_eq!(zone.served_key(), Some(done.keys.key));
+        assert_eq!(server.serves().ok(), done.serial);
+        assert_eq!(zone.keys.identity(CURRENT), Some(done.key));
+        assert_eq!(zone.served_key(), Some(done.key));
         zone.is_clean("saved");
     };
     is_served(&server);
@@ -540,6 +540,9 @@ fn another_key_file_in_place_ends_the_keys_of_a_save() {
         }
         let done = server.save_keys("k", Payload::Batch(parts));
         BEFORE_POINTER.with(|hook| hook.borrow_mut().take());
+        if is_after {
+            assert_eq!(done.as_ref().unwrap().keys, None, "{case}");
+        }
         if !is_after {
             let is_open = matches!(done, Err(CommandError::NotSettled { .. }));
             assert!(is_open, "{case}: {done:?}");
@@ -547,9 +550,21 @@ fn another_key_file_in_place_ends_the_keys_of_a_save() {
             zone.keys.heal();
             server.manager.settle_signing(at(40));
         }
-        assert_eq!(zone.keys.octets(CURRENT), Some(person), "{case}");
+        assert!(zone.keys.octets(CURRENT) == Some(person), "{case}");
         assert!(!zone.disk.is_open(), "{case}");
         assert!(held(&server).is_empty(), "{case}");
+        let has_no_key = |server: &Server| match server.save_keys("k", policy()) {
+            Ok(saved) => {
+                assert!(is_after, "{case}");
+                assert_eq!(saved.keys, None, "{case}");
+                assert!(saved.problem.unwrap().contains("example-test"), "{case}");
+            }
+            Err(error) => {
+                let is_failed = matches!(error, CommandError::AlreadyFailed { .. });
+                assert!(!is_after && is_failed, "{case}: {error:?}");
+            }
+        };
+        has_no_key(&server);
         let state = match is_after {
             true => CommandState::Activated,
             false => CommandState::Failed,
@@ -561,5 +576,230 @@ fn another_key_file_in_place_ends_the_keys_of_a_save() {
         let server = zone.start();
         assert!(server.serves().is_err(), "{case}");
         assert_eq!(serves_new(&server), is_after, "{case}");
+        has_no_key(&server);
     }
+}
+
+/// A zone of the save that does not bring the keys fails alone after the pointer. The answer gives the
+/// keys then, with the words of the other zone, also for a repeat after a start.
+/// Break: each problem of a save takes the keys out of its answer.
+#[test]
+fn another_zone_that_fails_leaves_the_keys_of_a_save_in_the_answer() {
+    const OTHER: &str = "other.test";
+    let zone = Zoned::new();
+    let other = ZoneId::new("other-test").unwrap();
+    let put = |keys: &Files| {
+        keys.put(
+            &other,
+            &crate::command::witness::restore_keys::tests::key(OTHER).0,
+        )
+    };
+    put(&zone.disk.keys);
+    let server = zone.start();
+    let meta = signed_for(14).replace(APEX, OTHER);
+    let parts = vec![
+        create("zones/other-test/zone.toml", &meta),
+        create("zones/other-test/records.zone", &records_at(OTHER, 1, 5)),
+        replace(META, &signed_for(30)),
+    ];
+    let keys = zone.disk.keys.clone();
+    let another = crate::command::witness::restore_keys::tests::key(OTHER).0;
+    BEFORE_POINTER.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(move |_| {
+            keys.put(&ZoneId::new("other-test").unwrap(), &another);
+        }));
+    });
+    let done = server.save_keys("k", Payload::Batch(parts));
+    BEFORE_POINTER.with(|hook| hook.borrow_mut().take());
+    let done = done.unwrap();
+    let made = done.keys.clone().unwrap();
+    assert_eq!(server.serves().ok(), made.serial);
+    assert!(done.problem.as_ref().unwrap().contains("other-test"));
+    drop(server);
+    let server = zone.start();
+    assert_eq!(server.save_keys("k", policy()).unwrap(), done);
+    assert_eq!(zone.keys.identity(CURRENT), Some(made.key));
+}
+
+/// Stop a save with the first key right before the write of its rows, with its row at `staged`.
+fn stopped_save(server: &Server) -> Revision {
+    CRASH_BEFORE.with(|at| at.set(Some(CrashBefore::Rows)));
+    let done = catch_unwind(AssertUnwindSafe(|| server.save_keys("k", policy())));
+    CRASH_BEFORE.with(|at| at.set(None));
+    assert!(done.is_err());
+    let row = server.row("k");
+    assert_eq!(row.state, CommandState::Staged);
+    row.revision.unwrap()
+}
+
+/// A start that cannot judge a stopped save, or that finds a later change, writes `failed` only once
+/// the prepared key file went. Until then the row waits, and the next start ends both.
+/// Breaks: either way out writes the row first.
+#[test]
+fn a_save_that_a_start_cannot_judge_leaves_no_key_file() {
+    for is_later in [false, true] {
+        for stays in [false, true] {
+            let case = format!("{is_later}, {stays}");
+            let zone = Bare::new(false);
+            let server = zone.start();
+            let revision = stopped_save(&server);
+            if is_later {
+                let note = crate::command::journal::updates::tests::note();
+                server.save("later", note).unwrap();
+            } else {
+                let root = &server.manager.generations;
+                let file = root.directory(revision).join(META);
+                std::fs::write(file, "damaged").unwrap();
+            }
+            drop(server);
+            if stays {
+                zone.keys.fail("discard", STEP, usize::MAX);
+                let server = zone.start();
+                assert_eq!(server.state("k"), CommandState::Staged, "{case}");
+                assert!(zone.keys.octets(NEXT).is_some(), "{case}");
+                assert_eq!(server.serves(), Ok(zone.serial), "{case}");
+                drop(server);
+                zone.keys.heal();
+            }
+            let server = zone.start();
+            assert_eq!(server.state("k"), CommandState::Failed, "{case}");
+            zone.is_plain(&server, &case);
+            let done = server.save_keys("k2", policy()).unwrap();
+            zone.is_signed(&server, &done, &case);
+        }
+    }
+}
+
+/// Key files whose directory is refused leave the row of a stopped save for a later start, and they
+/// hold no other writer. A look that can work later still does.
+/// Breaks: the refused directory holds each writer. The row ends with its file there.
+#[test]
+fn a_refused_key_directory_holds_no_other_writer() {
+    let refused = KeyFileFault::Refused(tadoru_core::SecretFault::DirectoryWrongMode);
+    for (fault, is_held) in [(refused, false), (STEP, true)] {
+        let case = format!("{fault:?}");
+        let zone = Bare::new(false);
+        let server = zone.start();
+        stopped_save(&server);
+        drop(server);
+        NOT_OPENED.set(Some(fault));
+        let server = zone.start();
+        assert_eq!(server.state("k"), CommandState::Staged, "{case}");
+        assert_eq!(zone.disk.files(), (false, false), "{case}");
+        let note = crate::command::journal::updates::tests::note();
+        assert_eq!(server.save("note", note).is_err(), is_held, "{case}");
+        assert_eq!(server.state("k"), CommandState::Staged, "{case}");
+        drop(server);
+        NOT_OPENED.set(None);
+        assert!(zone.keys.octets(NEXT).is_some(), "{case}");
+        let server = zone.start();
+        assert_eq!(server.state("k"), CommandState::Failed, "{case}");
+        zone.is_plain(&server, &case);
+        assert!(server.save_keys("k2", policy()).is_ok(), "{case}");
+    }
+}
+
+/// A stop in the middle of the write of the prepared key file leaves it empty or cut. The start deletes
+/// it by the row of the save, the key file of before stays, and a new save passes.
+/// Break: a file that does not read stays.
+#[test]
+fn a_part_of_a_prepared_key_file_goes_with_its_save() {
+    for part in [0, 1, 40, usize::MAX] {
+        let case = format!("{part}");
+        let zone = Bare::new(true);
+        let server = zone.start();
+        stopped_save(&server);
+        drop(server);
+        let mut octets = zone.keys.octets(NEXT).unwrap();
+        octets.truncate(part.min(octets.len() - 1));
+        zone.keys.put(NEXT, octets);
+        let server = zone.start();
+        assert_eq!(server.state("k"), CommandState::Failed, "{case}");
+        zone.is_plain(&server, &case);
+        let done = server.save_keys("k2", policy()).unwrap();
+        zone.is_signed(&server, &done, &case);
+    }
+}
+
+/// A repeat of a save gets its own answer while a later change of signed zones is open.
+/// Break: the open change gives the answer of each plain save.
+#[test]
+fn a_repeat_beside_an_open_change_gets_its_keys() {
+    let zone = Bare::new(false);
+    let server = zone.start();
+    let done = server.save_keys("k", policy()).unwrap();
+    server.store(state::SerialWitness::fail_next_write_after_commit);
+    stop_proofs(&zone.disk, None);
+    let open = server.edit("later", 5, 9);
+    assert!(
+        matches!(open, Err(CommandError::NotSettled { .. })),
+        "{open:?}"
+    );
+    let refused = server.save_keys("k2", policy());
+    assert!(
+        matches!(refused, Err(CommandError::NotSettled { .. })),
+        "{refused:?}"
+    );
+    assert_eq!(server.save_keys("k", policy()).unwrap(), done);
+    let other = server.save_keys_by("k", policy(), ("other", None), &mut keep_file);
+    let says = other.unwrap_err().to_string();
+    assert!(says.contains("names another command"), "{says}");
+    let_proofs(&zone.disk);
+}
+
+/// The answer of a save is no answer to a change of the keys alone, and the other way round.
+/// Break: the row is compared by its words alone.
+#[test]
+fn a_save_and_a_change_of_keys_have_no_answer_of_each_other() {
+    let zone = Zoned::new();
+    let server = zone.start();
+    let days = replace(META, &signed_for(30));
+    let what = ("a new key", None);
+    server
+        .save_keys_by("save", days.clone(), what, &mut keep_file)
+        .unwrap();
+    server.change("change").unwrap();
+    let file = zone.keys.identity(CURRENT);
+    let refused = [
+        server.change("save").map(drop),
+        server
+            .save_keys_by("change", days, what, &mut keep_file)
+            .map(drop),
+    ];
+    for refused in refused {
+        let says = refused.unwrap_err().to_string();
+        assert!(says.contains("names another command"), "{says}");
+    }
+    assert_eq!(zone.keys.identity(CURRENT), file);
+}
+
+/// The row of a save with keys names the person who saved, as the row of each other save does.
+/// Break: the row names the server.
+#[test]
+fn a_save_with_keys_names_who_saved() {
+    let zone = Bare::new(false);
+    let server = zone.start();
+    let save = crate::command::Command {
+        acting: tadoru_core::Acting::cli("uid:7", "a person"),
+        ..command("k", policy())
+    };
+    let keys = BroughtKeys {
+        zone: id(),
+        kind: KeysKind::NewKey,
+        what: "a first key",
+        retires: None,
+        judge: &mut |_| Ok(()),
+        make: &mut keep_file,
+    };
+    server.manager.save_with_keys(&save, keys, at(20)).unwrap();
+    let file = state_root(&zone.disk.dir).join(state::STATE_FILE);
+    let ledger = rusqlite::Connection::open(file).unwrap();
+    let who: (String, String, String) = ledger
+        .query_row(
+            "SELECT actor_id, actor_name, how FROM commands WHERE id = 'k'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(who, ("uid:7".into(), "a person".into(), "cli".into()));
 }

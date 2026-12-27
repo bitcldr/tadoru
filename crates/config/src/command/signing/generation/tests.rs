@@ -66,8 +66,9 @@ thread_local! {
         const { std::cell::RefCell::new(std::sync::Weak::new()) };
     /// At which of the next opens of the key files `example.test` gets another key file. 0 is none.
     static SWAP_AT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    /// Whether each open of the key files fails.
-    static NOT_OPENED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Why each open of the key files fails, where it does.
+    static NOT_OPENED: std::cell::Cell<Option<crate::command::KeyFileFault>> =
+        const { std::cell::Cell::new(None) };
 }
 
 /// Run `call` on the store of `manager`.
@@ -172,8 +173,8 @@ impl Disk {
                 own.put(&id(), &key(APEX).0);
             }
             match NOT_OPENED.get() {
-                true => Err(disk_fault()),
-                false => Ok(Box::new(files.clone())),
+                Some(fault) => Err(fault),
+                None => Ok(Box::new(files.clone())),
             }
         });
         let hands = Arc::new(Hands {

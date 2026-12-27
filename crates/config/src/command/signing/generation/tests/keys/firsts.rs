@@ -83,7 +83,7 @@ impl First {
             "{case}"
         );
         assert_eq!(self.disk.files(), (false, false), "{case}");
-        assert_eq!(self.keys.octets(NEXT), None, "{case}");
+        assert!(self.keys.octets(NEXT).is_none(), "{case}");
         assert_eq!(self.keys.identity(CURRENT), key, "{case}");
         assert_eq!(self.served_key(), None, "{case}");
         assert!(!self.disk.is_open(), "{case}");

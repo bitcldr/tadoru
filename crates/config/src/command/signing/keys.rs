@@ -36,7 +36,9 @@ use super::walk::{Waits, is_settled};
 use crate::command::applying::Purpose;
 use crate::command::journal::updates::Head;
 use crate::command::witness::{apex_key, system_time};
-use crate::command::{CommandError, ConfigManager, KeyFileFault, KeyFiles, Locked, RetiredName};
+use crate::command::{
+    CommandError, ConfigManager, Finished, KeyFileFault, KeyFiles, Locked, RetiredName,
+};
 
 pub(super) mod brought;
 mod serve;
@@ -69,6 +71,15 @@ pub(in crate::command) struct NewKeys<'a> {
     /// at each call, so a version that the first one signed fits no second one. The turns of one change
     /// keep the file while its base stands.
     pub(in crate::command) make: &'a mut dyn FnMut(&KeyBase<'_>) -> Result<KeyFile, CommandError>,
+}
+
+/// Which command a row with a new key file is of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Receipt {
+    /// A save, which has a revision.
+    Save,
+    /// A change of the keys alone.
+    Keys,
 }
 
 /// What a new key file starts from.
@@ -300,14 +311,22 @@ impl ConfigManager {
         }
     }
 
+    /// The answer of the ledger to `command`, where it is a change of the keys of `zone` of the kind
+    /// `receipt`, for the same question.
     fn receipt_of(
         &self,
         (command, zone, asked): (&CommandId, &ZoneId, (KeysKind, &str)),
+        receipt: Receipt,
     ) -> Result<Option<Result<KeysChanged, CommandError>>, CommandError> {
         let Some(row) = self.control.answer_of(command, Again::Never)? else {
             return Ok(None);
         };
+        let kind = match row.revision {
+            Some(_) => Receipt::Save,
+            None => Receipt::Keys,
+        };
         let keys = KeysRow::of(&row)
+            .filter(|_| kind == receipt)
             .filter(|keys| keys.zone == zone.as_str() && (keys.kind, &*keys.what) == asked);
         let Some(keys) = keys else {
             return Ok(Some(Err(self.keys_refused(
@@ -486,7 +505,7 @@ impl Locked<'_> {
             Err(end @ End::Refused(_)) => return Err(refused(end)),
         }
         let repeat = (&command, &id, (kind, what));
-        self.receipt_of(repeat)?
+        self.receipt_of(repeat, Receipt::Keys)?
             .unwrap_or(Err(CommandError::NotSettled {
                 command: command.clone(),
             }))
@@ -498,7 +517,10 @@ impl Locked<'_> {
         &self,
         ask: &NewKeys<'_>,
     ) -> Result<Option<Result<KeysChanged, CommandError>>, CommandError> {
-        self.receipt_of((&ask.command, &ask.zone, (ask.kind, ask.what)))
+        self.receipt_of(
+            (&ask.command, &ask.zone, (ask.kind, ask.what)),
+            Receipt::Keys,
+        )
     }
 
     /// End what the zone `id` owes from an earlier call, before another change of it.
@@ -890,6 +912,22 @@ impl Locked<'_> {
             );
         }
         end.is_ok()
+    }
+
+    /// Finish `command`, which the last run staged. Where it does not run, the key file that it
+    /// prepared goes first, because the row of the command alone names it.
+    pub(in crate::command) fn finish_with_keys(
+        &self,
+        command: &state::Recorded,
+        now: UnixSeconds,
+    ) -> Result<Finished, CommandError> {
+        let finished = self.finish(command);
+        match finished {
+            // The caller writes an undecided one off, with its versions and its key file.
+            Ok(Finished::Activated | Finished::Undecided) => finished,
+            _ if self.undecided_keys_went(&command.id, now) => finished,
+            _ => Ok(Finished::Waits),
+        }
     }
 
     pub(super) fn drop_undecided_file(

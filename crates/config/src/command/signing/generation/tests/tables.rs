@@ -563,13 +563,13 @@ fn a_held_zone_asks_its_key_file_for_another_algorithm() {
         let own = disk.keys.octets(&id()).unwrap();
         match file {
             "later" => disk.keys.put(&id(), &later(own)),
-            "step" => NOT_OPENED.set(true),
+            "step" => NOT_OPENED.set(Some(disk_fault())),
             "none" => std::fs::remove_dir_all(disk.keys.root.path().join("secrets")).unwrap(),
             "damaged" => disk.keys.put(&id(), b"no key file"),
             _ => {}
         }
         let made = server.save("other", replace(META, &with_algorithm(14, "ed25519")));
-        NOT_OPENED.set(false);
+        NOT_OPENED.set(None);
         match words {
             Some(words) => {
                 let refused = says(made.unwrap_err());

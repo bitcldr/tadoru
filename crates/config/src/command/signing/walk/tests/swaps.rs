@@ -283,7 +283,8 @@ fn a_held_zone_whose_new_key_is_gone_fails_alone() {
 }
 
 /// The same where the listeners refuse the new set, and where a signed zone fails alone after the
-/// pointer. Break: one of the two ways out leaves the old key at its retired name.
+/// pointer. A new key file that came into place stays, and the problem of the change names it.
+/// Breaks: one of the two ways out leaves the old key at its retired name; the problem is silent.
 #[test]
 fn each_other_way_out_puts_the_old_key_back_too() {
     struct NoPort;
@@ -293,18 +294,26 @@ fn each_other_way_out_puts_the_old_key_back_too() {
         }
     }
     let moved = [(RETIRED, OLD), (NEXT, NEW)];
-    let left = Left::swapping(retires);
-    let disk = Disk::of(&moved);
-    let open = disk.clone();
-    let manager = ConfigManager::open(&roots_of(&left.dir))
-        .unwrap()
-        .with_live(Arc::new(Live::starting()))
-        .with_preflight(Box::new(NoPort));
-    let manager = crate::command::with_key_files(manager, move || Ok(Box::new(open.clone())));
-    manager.witness().open_witness(at(20)).unwrap();
-    manager.recover(at(20)).unwrap();
-    left.is_failed(&manager, "no port");
-    assert_eq!(disk.names(), names(&[(KEYS, OLD), (NEXT, NEW)]));
+    let back = [(KEYS, OLD), (NEXT, NEW)];
+    let placed = [(RETIRED, OLD), (KEYS, NEW)];
+    for (state, ends, is_placed) in [(moved, back, false), (placed, placed, true)] {
+        let left = Left::swapping(retires);
+        let disk = Disk::of(&state);
+        let open = disk.clone();
+        let manager = ConfigManager::open(&roots_of(&left.dir))
+            .unwrap()
+            .with_live(Arc::new(Live::starting()))
+            .with_preflight(Box::new(NoPort));
+        let manager = crate::command::with_key_files(manager, move || Ok(Box::new(open.clone())));
+        manager.witness().open_witness(at(20)).unwrap();
+        manager.recover(at(20)).unwrap();
+        left.is_failed(&manager, "no port");
+        let says = ledger(&manager).1.unwrap();
+        assert!(says.contains("no port"), "{says}");
+        let names_it = says.contains("new key file is in place") && says.contains("example-test");
+        assert_eq!(names_it, is_placed, "{says}");
+        assert_eq!(disk.names(), names(&ends));
+    }
 
     let left = Left::swapping(retires);
     left.point();

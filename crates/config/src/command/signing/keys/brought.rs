@@ -7,6 +7,7 @@ use std::cell::RefCell;
 use super::*;
 use crate::command::Command;
 use crate::command::signing::generation::Changing;
+use crate::command::signing::owed::is_done_for;
 
 /// The keys that a change of the configuration brings for one zone.
 pub(in crate::command) struct BroughtKeys<'a> {
@@ -28,13 +29,16 @@ pub(in crate::command) struct BroughtKeys<'a> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::command) struct KeysSaved {
     pub(in crate::command) revision: Revision,
-    /// The new key file and the version that it signed first.
-    pub(in crate::command) keys: KeysChanged,
+    /// The new key file and the version that it signed first. `None` where the zone did not get them,
+    /// and then `problem` says why.
+    pub(in crate::command) keys: Option<KeysChanged>,
     /// Why a zone of the change does not serve its new version, where the revision runs all the same.
+    /// It can be another zone than the one of the keys.
     pub(in crate::command) problem: Option<String>,
 }
 
-/// The keys that a turn has for one zone of its change.
+/// The keys that a turn has for one zone of its change. It is a trait because [`Bringing`] is invariant
+/// over the lifetime of the calls of its caller, and a [`Turn`] lives shorter than that.
 pub(in crate::command) trait Brings {
     fn zone(&self) -> &ZoneId;
 
@@ -97,6 +101,17 @@ impl Brought {
     }
 }
 
+/// Whether `error` is the answer that the ledger holds for `command`.
+fn is_answer_of(error: &CommandError, command: &CommandId) -> bool {
+    match error {
+        CommandError::AlreadyApplied(applied) => applied.id == *command,
+        CommandError::AlreadyFailed { id, .. }
+        | CommandError::Unfinished { id, .. }
+        | CommandError::NotARevision { id } => id == command,
+        _ => false,
+    }
+}
+
 impl ConfigManager {
     /// Apply `command` as [`ConfigManager::submit`] does, with a new key file for one of its zones.
     /// The zone gets a new signed version by the change. A repeat of the command gets the answer of its
@@ -104,8 +119,9 @@ impl ConfigManager {
     ///
     /// # Errors
     ///
-    /// Those of [`ConfigManager::submit`], and a refusal of the new keys. Nothing of the change is left
-    /// then, but for [`CommandError::NotSettled`].
+    /// Those of [`ConfigManager::submit`], and a refusal of the new keys. The change does not run then,
+    /// but for [`CommandError::NotSettled`]. Its prepared files can still wait for their delete, and no
+    /// other generation is taken until they went.
     pub(in crate::command) fn save_with_keys(
         &self,
         command: &Command,
@@ -117,8 +133,19 @@ impl ConfigManager {
         let retires = kept.borrow().0.retires;
         let brings = Bringing(zone.clone(), retires, asked, kept);
         self.in_turns_with(&brings, |guard, turn| {
-            let mut tried = self.hold_asked_with(guard, command, Again::Never)?;
-            if let Some(answer) = self.saved_keys(&command.id, &zone, asked)? {
+            let mut tried = match self.hold_asked_with(guard, command, Again::Never) {
+                Ok(tried) => tried,
+                // Another change can be open, and a repeat gets its answer all the same.
+                Err(error) => {
+                    return match is_answer_of(&error, &command.id) {
+                        true => self
+                            .saved_keys(command, &zone, asked)?
+                            .unwrap_or(Err(error)),
+                        false => Err(error),
+                    };
+                }
+            };
+            if let Some(answer) = self.saved_keys(command, &zone, asked)? {
                 return answer;
             }
             self.apply_turn(
@@ -128,7 +155,7 @@ impl ConfigManager {
                 now.value(),
                 turn,
             )?;
-            self.saved_keys(&command.id, &zone, asked)?
+            self.saved_keys(command, &zone, asked)?
                 .unwrap_or(Err(CommandError::NotSettled {
                     command: command.id.clone(),
                 }))
@@ -136,26 +163,31 @@ impl ConfigManager {
     }
 
     /// The answer of the ledger to `command`, or `None` for a new one.
+    ///
+    /// # Errors
+    ///
+    /// The word of `command` does not allow what its first run did.
     fn saved_keys(
         &self,
-        command: &CommandId,
+        command: &Command,
         zone: &ZoneId,
         asked: (KeysKind, &str),
     ) -> Result<Option<Result<KeysSaved, CommandError>>, CommandError> {
-        let Some(row) = self.control.answer_of(command, Again::Never)? else {
+        let Some(row) = self.control.answer_of(&command.id, Again::Never)? else {
             return Ok(None);
         };
+        self.ask_stored(&command.authority, &row, false)?;
         // A change that was refused before its keys were made says nothing of them.
         if row.state == CommandState::Failed && KeysRow::of(&row).is_none() {
             return Ok(Some(Err(crate::command::repeat_answer(row))));
         }
-        let Some(keys) = self.receipt_of((command, zone, asked))? else {
+        let Some(keys) = self.receipt_of((&command.id, zone, asked), Receipt::Save)? else {
             return Ok(None);
         };
         Ok(Some(keys.and_then(|keys| match row.revision {
             Some(revision) => Ok(KeysSaved {
                 revision,
-                keys,
+                keys: is_done_for(row.problem.as_deref(), zone).then_some(keys),
                 problem: row.problem,
             }),
             None => Err(CommandError::NotARevision { id: row.id }),

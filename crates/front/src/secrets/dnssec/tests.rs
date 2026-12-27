@@ -640,6 +640,28 @@ fn an_empty_next_file_is_damaged_whatever_its_mode() {
     assert_eq!(read, Err(wrong_mode));
 }
 
+/// A stop in the middle of the write of a next file leaves a part of it. Each part is damaged for good,
+/// so its change can delete it, and then the next file is written. Break: a part reads as a file of a
+/// later build.
+#[test]
+fn each_part_of_a_next_file_is_damaged() {
+    let (case, from) = Case::with(1);
+    case.prepare(Some(from), 2).unwrap();
+    let whole = std::fs::read(case.at(NEXT)).unwrap();
+    for length in 0..whole.len() {
+        case.place(NEXT, &whole[..length]);
+        let fault = case.files.read_next(&case.zone).map(drop).unwrap_err();
+        assert_eq!(
+            fault.verdict(),
+            KeyFileVerdict::Damaged,
+            "{length}: {fault}"
+        );
+    }
+    assert_eq!(case.files.discard(&case.zone), Ok(true));
+    assert_eq!(case.current(), Some(from));
+    assert!(case.prepare(Some(from), 2).is_ok());
+}
+
 /// A first key never goes over a file that came between the look and the rename, and neither does a
 /// retired file. Break: a rename that replaces.
 #[test]

@@ -12,7 +12,7 @@
 
 use std::ops::Deref;
 
-use signer::{KeyFile, KeyFileError, KeyFileId};
+use signer::{KeyFile, KeyFileError, KeyFileId, KeyFileVerdict};
 use tadoru_core::SecretFault;
 use zone::ZoneId;
 
@@ -68,7 +68,8 @@ pub(super) fn drop_next(
 /// Delete the prepared key file of the zone `id` where it is `made`, the file of a change that the
 /// last run recorded and never decided. The row of that change is the one thing that names the file,
 /// and only the identity says that the file is the one that this server made for it. Then no version
-/// was ever signed with it, so it goes from a held name too.
+/// was ever signed with it, so it goes from a held name too. So does a file that is damaged for good, such
+/// as an empty one or a part of one.
 ///
 /// The caller has asked that the facts of the signing are there and that no change of the name is open.
 /// Each other file stays here for good, and [`sweep`] and a later change of the keys judge it.
@@ -86,6 +87,12 @@ pub(super) fn drop_undecided(
         Ok(Some(next)) => next,
         // The last run can have deleted it with no sync.
         Ok(None) => return files.discard(id).map(|_| NextFile::Gone),
+        // A stop in the middle of its write leaves a part of it. This server signs only with a file that
+        // it wrote whole.
+        Err(fault) if fault.verdict() == KeyFileVerdict::Damaged => {
+            files.discard(id)?;
+            return Ok(NextFile::Gone);
+        }
         Err(fault) => return stays_or(fault, "the prepared key file does not read"),
     };
     if next.identity() != made {

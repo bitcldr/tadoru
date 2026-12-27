@@ -794,6 +794,45 @@ impl Locked<'_> {
         }
     }
 
+    /// [`Self::write_off`] for a command that the last run left. Where the directory of the key files
+    /// is refused until a person acts, the prepared key file of the command cannot go. Then the row
+    /// stays for the next start, because it alone names the file, and no other writer waits for it.
+    pub(in crate::command) fn write_off_at_start(
+        &self,
+        command: &CommandId,
+        now: UnixSeconds,
+    ) -> bool {
+        let brings = self.control.get(command);
+        let brings =
+            brings.is_ok_and(|row| row.as_ref().is_some_and(|row| KeysRow::of(row).is_some()));
+        let fault = (self.key_files.as_ref())
+            .filter(|_| brings)
+            .and_then(|open| open().err())
+            .filter(|fault| !next_keys::is_temporary(*fault));
+        let Some(fault) = fault else {
+            return self.write_off(command, now);
+        };
+        if self.drop_versions_of(command, now).is_err() {
+            return self.write_off(command, now);
+        }
+        tracing::error!(
+            %command,
+            %fault,
+            "a command with a new key file did not reach its end, and the key files do not open, so \
+             its row waits for a later start"
+        );
+        false
+    }
+
+    /// Delete the prepared versions of `command`, which was not decided.
+    fn drop_versions_of(&self, command: &CommandId, now: UnixSeconds) -> Result<(), Waits> {
+        let (zones, _) = self.changes().dropped(command).unzip();
+        let revision = self.control.get(command)?.and_then(|row| row.revision);
+        self.versions_of(command, zones, revision)
+            .and_then(|found| self.drop_prepared(found, Some(command), now))
+            .map(drop)
+    }
+
     fn try_write_off(&self, command: &CommandId, now: UnixSeconds) -> Result<(), CommandError> {
         let (zones, own) = self.changes().dropped(command).unzip();
         let row = self.control.get(command)?;
@@ -852,7 +891,25 @@ fn made_by(header: &Header) -> Option<CommandId> {
     }
 }
 
+/// The words of a change that runs, and that a restore ended before each zone was done.
+const RESTORED: &str = "a restore ended the rest of the change";
+
+/// Whether the words `problem` of a change that runs, as [`left_out`] made them, say that the zone
+/// `id` has what the change gave it.
+pub(super) fn is_done_for(problem: Option<&str>, id: &ZoneId) -> bool {
+    let own = format!("zone {id}: ");
+    problem.is_none_or(|problem| {
+        problem != RESTORED
+            && !problem.starts_with(&own)
+            && !problem.contains(&format!("{BETWEEN}{own}"))
+    })
+}
+
+/// What stands between the words of two zones.
+const BETWEEN: &str = "; ";
+
 /// The zones of `decision` whose signed version failed, for the row of a change that runs.
+/// [`is_done_for`] reads this form.
 fn left_out(decision: &SigningDecision) -> Option<String> {
     let failed: Vec<String> = decision
         .targets
@@ -869,8 +926,8 @@ fn left_out(decision: &SigningDecision) -> Option<String> {
         .as_ref()
         .is_some_and(|end| end.result == DecisionResult::Void);
     match (void, failed.is_empty()) {
-        (true, _) => Some(String::from("a restore ended the rest of the change")),
+        (true, _) => Some(String::from(RESTORED)),
         (false, true) => None,
-        (false, false) => Some(failed.join("; ")),
+        (false, false) => Some(failed.join(BETWEEN)),
     }
 }

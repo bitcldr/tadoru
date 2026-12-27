@@ -111,7 +111,7 @@ fn a_key_file_must_fit_the_policy_also_in_a_hold() {
             let refused = done.unwrap_err().to_string();
             assert!(refused.contains(word), "{holds}: {refused}");
             assert!(!server.has_row("k"), "{holds}, {word}");
-            assert_eq!(zone.keys.octets(CURRENT), old, "{holds}, {word}");
+            assert!(zone.keys.octets(CURRENT) == old, "{holds}, {word}");
             zone.is_clean(word);
         }
     }
@@ -527,7 +527,7 @@ fn a_change_fails_only_after_its_prepared_file_went_for_certain() {
                 server.settle();
             }
         }
-        assert_eq!(zone.keys.octets(NEXT), None, "{case}");
+        assert!(zone.keys.octets(NEXT).is_none(), "{case}");
         assert_eq!(server.state("k"), CommandState::Received, "{case}");
         server.settle();
         assert_eq!(server.state("k"), CommandState::Received, "{case}");

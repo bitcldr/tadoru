@@ -105,7 +105,7 @@ fn a_change_that_moved_nothing_leaves_no_prepared_file() {
     let change = ended(Some(damaged_id), Some(to_id));
     let files = slot(Some(&damaged), Some(&to));
     assert_eq!(drop(&files, held(), change), Ok(NextFile::Gone));
-    assert_eq!(files.octets(&id("example")), Some(damaged.clone()));
+    assert!(files.octets(&id("example")) == Some(damaged.clone()));
     let first = ended(None, Some(to_id));
     let files = slot(None, Some(&to));
     assert_eq!(drop(&files, held(), first), Ok(NextFile::Gone));
@@ -155,8 +155,9 @@ fn the_file_that_served_last_never_goes() {
 /// The file of a change that was recorded and never decided goes, also where its name is held and
 /// where the file in place does not read. It stays where one thing of these is not so: it reads and has
 /// the identity of the row, its name was not last served signed with it, and it is not the file in
-/// place. A step that failed is told, and the next call ends it.
-/// Breaks: each of these questions is left out. A name with no file gets no sync.
+/// place. A file that is damaged for good goes too. A step that failed is told, and the next call ends
+/// it.
+/// Breaks: each of these questions is left out. An empty file or a part of one stays. A name with no file gets no sync.
 #[test]
 fn the_file_of_a_change_with_no_decision_goes_by_its_identity_alone() {
     let ((from, from_id), (to, to_id), (other, _)) = (key(APEX), key(APEX), key(APEX));
@@ -171,13 +172,16 @@ fn the_file_of_a_change_with_no_decision_goes_by_its_identity_alone() {
         for facts in [held(), Facts::default().served(APEX, Some(from_id))] {
             let files = slot(current.map(Vec::as_slice), Some(&to));
             assert_eq!(drop(&files, facts), Ok(NextFile::Gone));
-            assert_eq!(files.octets(&id("example")).as_ref(), current);
+            assert!(files.octets(&id("example")).as_ref() == current);
         }
     }
-    let half = to[..to.len() - 20].to_vec();
+    for damaged in [Vec::new(), to[..to.len() - 20].to_vec()] {
+        let files = slot(Some(&from), Some(&damaged));
+        assert_eq!(drop(&files, held()), Ok(NextFile::Gone));
+        assert!(files.octets(&id("example")).as_ref() == Some(&from));
+    }
     for (case, current, next, facts) in [
         ("another file", &from, &other, held()),
-        ("half a file", &from, &half, held()),
         (
             "the last key",
             &from,

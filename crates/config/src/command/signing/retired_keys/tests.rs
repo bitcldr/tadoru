@@ -71,7 +71,7 @@ fn the_served_key_file_gets_its_place_again() {
         "keys.toml.next",
     ];
     assert_eq!(names(&files), left);
-    assert_eq!(files.octets(&id("example")), Some(served));
+    assert!(files.octets(&id("example")) == Some(served));
     assert_eq!(run(&files, facts()), "");
     assert_eq!(names(&files), left);
 }
@@ -206,7 +206,7 @@ fn a_step_that_failed_stops_no_other_zone() {
             "{step}: {logs}"
         );
         assert_eq!(names(&files), [RETIRED], "{step}");
-        assert_eq!(files.octets(&after), Some(old.clone()), "{step}");
+        assert!(files.octets(&after) == Some(old.clone()), "{step}");
     }
     let mut opened = false;
     let open = || -> Result<&dyn KeyFiles, _> {

@@ -549,7 +549,8 @@ impl KeyFiles for DnssecFiles {
             false => failed.into(),
         })?;
         if let Err(failed) = self.fill(&walk, &next, new) {
-            // Best effort: a file that stays decides nothing, and the start removes it.
+            // Best effort: a file that stays decides nothing. A start removes it where a row of the ledger
+            // names its change, and else a later change of the keys says that it is there.
             let _ = self.step(Step::CleanUp, || {
                 Ok(rustix::fs::unlinkat(directory, NEXT, AtFlags::empty())?)
             });

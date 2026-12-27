@@ -598,7 +598,7 @@ fn a_change_that_is_refused_leaves_nothing() {
         assert_eq!(server.serves(), Ok(zone.serial), "{case}");
         assert!(!zone.disk.is_open(), "{case}");
         assert_eq!(zone.disk.files(), (true, false), "{case}");
-        assert_eq!(zone.keys.octets(NEXT), None, "{case}");
+        assert!(zone.keys.octets(NEXT).is_none(), "{case}");
     };
     let ask = ("a new key", None);
     let gone = |_: &KeyBase<'_>| {
@@ -785,7 +785,7 @@ fn another_key_file_in_place_holds_the_zone() {
     for _ in 0..2 {
         let server = zone.start();
         assert!(server.serves().is_err());
-        assert_eq!(zone.keys.octets(NEXT).as_deref(), Some(&*next));
+        assert!(zone.keys.octets(NEXT).as_deref() == Some(&*next));
         assert!(!zone.disk.is_open());
     }
 }

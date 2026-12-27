@@ -72,6 +72,39 @@ fn a_change_that_names_no_new_key_file_stays_open() {
     }
 }
 
+/// The same for a change with a version, whose stop came after the rename of the key file. The file in
+/// place is the new one, and the record names it twice.
+/// Break: only a change with no version is asked.
+#[test]
+fn a_signed_change_that_names_one_file_twice_stays_open() {
+    let zone = Zoned::new();
+    let server = zone.start();
+    zone.keys.fail_the_sync();
+    assert!(is_open(&server.change("k")));
+    drop(server);
+    zone.keys.heal();
+    zone.disk.outside(
+        "CREATE TABLE kept AS SELECT key_before, retired_name FROM signing_targets;
+         UPDATE signing_targets SET key_before = key_after, retired_name = NULL",
+    );
+    let mut server = None;
+    let log = logged_debug(|| server = Some(zone.start()));
+    let server = server.unwrap();
+    assert!(log.contains("names no new key file"), "{log}");
+    assert_eq!(server.state("k"), CommandState::Received);
+    assert!(zone.disk.is_open());
+    server.update("u1", 7).unwrap();
+    drop(server);
+    zone.disk.outside(
+        "UPDATE signing_targets SET key_before = (SELECT key_before FROM kept),
+                                    retired_name = (SELECT retired_name FROM kept);
+         DROP TABLE kept",
+    );
+    let server = zone.start();
+    assert_eq!(server.state("k"), CommandState::Activated);
+    zone.is_clean("whole again");
+}
+
 /// A prepared file that no change names goes where the key file in place is the one of the last
 /// version. Beside another key file, or with another apex than the key file in place, it stays, and it
 /// stays over two starts. The change is refused then.
@@ -98,7 +131,7 @@ fn a_prepared_file_of_nobody_goes_only_with_no_doubt() {
         drop(server);
         for _ in 0..2 {
             drop(zone.start());
-            assert_eq!(zone.keys.octets(NEXT).as_deref(), Some(&*next), "{apex}");
+            assert!(zone.keys.octets(NEXT).as_deref() == Some(&*next), "{apex}");
         }
     }
 }
@@ -179,7 +212,7 @@ fn a_change_with_no_decision_leaves_no_file_in_a_hold() {
             assert_eq!(server.state("k"), CommandState::Received, "{case}");
             match left {
                 NotSynced => zone.keys.put(NEXT, own.clone()),
-                _ => assert_eq!(zone.keys.octets(NEXT).as_ref(), Some(&own), "{case}"),
+                _ => assert!(zone.keys.octets(NEXT).as_ref() == Some(&own), "{case}"),
             }
             let refused = server.change("k2").unwrap_err().to_string();
             assert!(
@@ -192,7 +225,7 @@ fn a_change_with_no_decision_leaves_no_file_in_a_hold() {
         for _ in 0..2 {
             let server = zone.start();
             assert_eq!(server.state("k"), CommandState::Failed, "{case}");
-            assert_eq!(zone.keys.octets(NEXT), stays, "{case}");
+            assert!(zone.keys.octets(NEXT) == stays, "{case}");
             assert!(is_held(&server), "{case}");
             assert_eq!(zone.keys.identity(CURRENT), Some(zone.from), "{case}");
         }
@@ -237,7 +270,7 @@ fn an_open_change_keeps_the_file_that_its_row_names() {
         });
         assert!(logs.contains(why), "{name}: {logs}");
         assert_eq!(server.state(name), CommandState::Received, "{name}");
-        assert_eq!(zone.keys.octets(NEXT), next, "{name}");
+        assert!(zone.keys.octets(NEXT) == next, "{name}");
     }
 }
 
@@ -366,7 +399,7 @@ fn a_file_that_a_person_puts_in_place_is_not_taken() {
                 assert!(!server.has_row("k3"), "{case}");
             }
             is_as_held(&server);
-            assert_eq!(zone.keys.octets(CURRENT), put, "{case}");
+            assert!(zone.keys.octets(CURRENT) == put, "{case}");
         }
         zone.keys.put(CURRENT, old);
         let server = zone.start();

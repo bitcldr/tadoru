@@ -5738,7 +5738,8 @@ impl ConfigManager {
                     );
                     recovered.waiting.push(command.id);
                 }
-                CommandState::Staged => match applying.locked().finish(&command) {
+                CommandState::Staged => match applying.locked().finish_with_keys(&command, now) {
+                    Ok(Finished::Waits) => recovered.waiting.push(command.id),
                     Ok(Finished::Activated) => {
                         self.control.set_state(
                             &command.id,
@@ -5776,7 +5777,7 @@ impl ConfigManager {
                     // Only its own decision could move it on, and a power cut can have come
                     // before that. An edit by hand that is still in the config root comes again.
                     Ok(Finished::Undecided) => {
-                        if applying.locked().write_off(&command.id, now) {
+                        if applying.locked().write_off_at_start(&command.id, now) {
                             tracing::warn!(
                                 command = %command.id,
                                 revision = command.revision.map(Revision::value),
@@ -6014,7 +6015,7 @@ impl ConfigManager {
                     }
                 }
                 CommandState::Received => {
-                    if applying.locked().write_off(&command.id, now) {
+                    if applying.locked().write_off_at_start(&command.id, now) {
                         tracing::warn!(
                             command = %command.id,
                             revision = command.revision.map(Revision::value),
@@ -6644,6 +6645,8 @@ enum Finished {
     Undecided,
     /// This machine cannot serve it now, and it carries the reason.
     Unservable(String),
+    /// It does not run, and the key file that it prepared did not go yet.
+    Waits,
 }
 
 /// The text of `records.zone` that each bumped thaw of `generation` replaced, and each serial that

@@ -43,11 +43,11 @@ impl Locked<'_> {
             return Ok(());
         };
         // No build writes one, so what the change was is not known, and nothing says that it is made.
-        if target.row == TargetRow::Stays
-            && target
-                .key_after
-                .is_none_or(|to| target.key_before == Some(to))
-        {
+        let names_none = |target: &SigningTarget| {
+            let after = target.key_after;
+            after.is_none_or(|to| target.key_before == Some(to))
+        };
+        if owed(&decision).any(names_none) {
             return waits("the record of the change names no new key file");
         }
         let keys = self.open_keys(&decision.targets)?;

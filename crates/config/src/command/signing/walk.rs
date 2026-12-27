@@ -374,7 +374,19 @@ impl Locked<'_> {
             && let Err(problem) = preflight.preflight_for(&side.served, command)
         {
             put_back()?;
-            return fail(&problem.to_string(), &stood);
+            let new: Vec<&str> = owed(decision)
+                .filter(|target| target.key_before != target.key_after)
+                .filter(|target| stood.contains(&(target.apex.clone(), KeyStood::After)))
+                .map(|target| target.zone_or_empty())
+                .collect();
+            let problem = match new.is_empty() {
+                true => problem.to_string(),
+                false => format!(
+                    "{problem}. The new key file is in place all the same, and it stays: {}",
+                    new.join(", ")
+                ),
+            };
+            return fail(&problem, &stood);
         }
 
         for target in renames {
