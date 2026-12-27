@@ -194,6 +194,31 @@ fn a_link_where_a_shared_secret_goes_leaves_no_mark() {
     }
 }
 
+/// A link where a secret of the node goes refuses the preview and the run before the mark too: the
+/// client secret of this node stays, and no restore waits for its end.
+/// Break: look at the names of the shared secrets alone.
+#[test]
+fn a_link_where_a_secret_of_the_node_goes_leaves_no_mark() {
+    let held = [(NodeSecret::OutboundProxyPassword.into(), ELSEWHERE)];
+    let (dir, roots, archive, passphrase) = archived(&held);
+    wrote(&roots, CLIENT, "stays");
+    wrote(&roots, NodeSecret::OutboundProxyPassword, "aside");
+    let at = "secrets/node/outbound_proxy_password";
+    let there = roots.state.path.join(at);
+    let aside = dir.path().join("aside");
+    std::fs::rename(&there, &aside).unwrap();
+    std::os::unix::fs::symlink(&aside, &there).unwrap();
+    for yes in [false, true] {
+        let mut report = Vec::new();
+        let given = Some(passphrase.as_path());
+        let refused = restore_reporting(&roots, &archive, given, yes, "0.1.0", &mut report);
+        let refused = refused.unwrap_err();
+        assert!(refused.contains(&format!("{at} is a link")), "{refused}");
+        assert!(!state::backup::unfinished(&roots.state.path));
+        assert_eq!(client(&roots).as_deref(), Some("stays"));
+    }
+}
+
 /// A stop right after the restore made a directory of the secrets, where a umask took a bit of the
 /// owner away: the preview says that a run with --yes sets the mode, and changes nothing. Neither does
 /// a run of another archive, which the mark refuses. The run of the same archive finishes.

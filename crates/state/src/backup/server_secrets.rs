@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use rustix::fs::{AtFlags, Dir, FileType};
 use rustix::io::Errno;
-use tadoru_core::{ServerSecret, SharedSecret};
+use tadoru_core::{NodeSecret, ServerSecret, SharedSecret};
 
 use super::directories::{IN_THE_WAY, LINK, refused};
 use super::{Left, Message, PinnedRoot, Staged, failed_at, left, left_at, secret_file};
@@ -17,6 +17,8 @@ use crate::error::StoreError;
 const SECRETS: &str = "secrets";
 /// The directory of the shared secrets below it.
 const SHARED: &str = ServerSecret::Shared(SharedSecret::OidcClientSecret).directory();
+/// The directory of the secrets of the node below it.
+const NODE: &str = ServerSecret::Node(NodeSecret::TlsPkcs12Password).directory();
 
 /// The path of the file of `secret` from the state root.
 fn file_of(secret: ServerSecret) -> PathBuf {
@@ -199,9 +201,14 @@ pub(super) fn exact(relative: &Path) -> bool {
 
 /// Whether `relative` is below the directory of the shared secrets, or that directory.
 pub(super) fn shared(relative: &Path) -> bool {
+    below(relative, SHARED)
+}
+
+/// Whether `relative` is below the directory `directory` of `secrets/`, or that directory.
+fn below(relative: &Path, directory: &str) -> bool {
     let mut parts = relative.components().map(|part| part.as_os_str());
     parts.next().is_some_and(|part| part == SECRETS)
-        && parts.next().is_some_and(|part| part == SHARED)
+        && parts.next().is_some_and(|part| part == directory)
 }
 
 /// The user of this run.
@@ -226,9 +233,11 @@ pub(super) fn owner_checked(shown: &Path, owner: u32, me: u32) -> Result<(), Sto
     ))
 }
 
-/// Refuse a restore where the name of a shared secret that it places holds anything but a file: the
-/// sweep leaves such an entry, and the placement stops at it. The directories above are looked at
-/// already ([`super::places_checked`]).
+/// Refuse a restore where the name of a shared secret that it places holds anything but a file, or
+/// where the name of a secret of the node that it places holds a link: the placement stops at it,
+/// with other secrets gone by then. Its rename replaces a named pipe at the name of a secret of the
+/// node, so that one does not refuse. The directories above are looked at already
+/// ([`super::places_checked`]).
 ///
 /// # Errors
 ///
@@ -236,7 +245,7 @@ pub(super) fn owner_checked(shown: &Path, owner: u32, me: u32) -> Result<(), Sto
 pub(super) fn files_checked(staged: &Staged, root: &PinnedRoot) -> Result<(), StoreError> {
     for path in placed(staged) {
         let shown = root.path().join(path);
-        let failed = |error| failed_at("checking the place of a shared secret", &shown, error);
+        let failed = |error| failed_at("checking the place of a secret", &shown, error);
         let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
             continue;
         };
@@ -247,6 +256,7 @@ pub(super) fn files_checked(staged: &Staged, root: &PinnedRoot) -> Result<(), St
             Ok(found) => match FileType::from_raw_mode(found.st_mode) {
                 FileType::RegularFile => {}
                 FileType::Symlink => return Err(refused(&shown, LINK)),
+                _ if !shared(path) => {}
                 _ => return Err(refused(&shown, IN_THE_WAY)),
             },
             Err(Errno::NOENT) => {}
@@ -256,14 +266,15 @@ pub(super) fn files_checked(staged: &Staged, root: &PinnedRoot) -> Result<(), St
     Ok(())
 }
 
-/// Each path of a shared secret that the restore of `staged` puts in place.
+/// Each path of a shared secret and of a secret of the node that the restore of `staged` puts in
+/// place.
 fn placed(staged: &Staged) -> impl Iterator<Item = &Path> {
     staged
         .manifest
         .entries
         .iter()
         .map(|entry| entry.path.as_path())
-        .filter(|path| shared(path) && left::placed(staged, path))
+        .filter(|path| (shared(path) || below(path, NODE)) && left::placed(staged, path))
 }
 
 /// What a restore does with a shared secret of this node that it does not replace.

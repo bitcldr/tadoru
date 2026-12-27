@@ -124,7 +124,7 @@ pub(super) fn restored_directory(
 /// Look at each directory of secrets that the restore of `staged` writes into, and at each one above
 /// it, and refuse a link, another kind of entry and another owner there: the sweep would leave it,
 /// and the placement would stop at it with other secrets gone. It looks at the name of each shared
-/// secret that the restore places too. With `repair`, each of these directories gets its mode, one
+/// secret and of each secret of the node that the restore places too. With `repair`, each of these directories gets its mode, one
 /// before the ones in it, so a restore that stopped between a `mkdir` and its mode goes on. A
 /// directory that the restore does not write into keeps its mode, since the secret in it stays as it
 /// is.

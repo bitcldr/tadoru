@@ -13,6 +13,8 @@ const TEMPORARIES: [&str; 3] = [
     "secrets/node/.tls_pkcs12_password.tmp",
     "secrets/node/.outbound_proxy_password.tmp",
 ];
+#[path = "server_secrets_node_tests.rs"]
+mod node;
 
 /// A secret in the root `root`, as the server writes one.
 fn put(root: &Path, relative: &str, text: &str) {
