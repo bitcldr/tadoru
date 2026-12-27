@@ -17,7 +17,7 @@
 // message says which step of the setup failed.
 #![allow(clippy::expect_used)]
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[path = "manual/metrics.rs"]
 mod metrics;
@@ -417,7 +417,6 @@ fn the_table_of_crates_reads_each_row_by_its_first_cell() {
 // ---- Links and anchors -------------------------------------------------------------------
 
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
 
 /// The repository root, from this crate.
 fn repository() -> PathBuf {
@@ -753,6 +752,46 @@ fn the_link_check_fails_on_each_kind_of_broken_link() {
             file(23, "gone2.md"),
         ]
     );
+}
+
+/// The command of the upgrade steps finds the names that the server takes for `sign-in.toml`, and no other
+/// one, in the locale that knows bytes alone. Each name has a directory of its own, because a volume that folds
+/// case holds one of them. Breaks: a `.` for any character; a pattern with the letters of ASCII alone.
+#[test]
+fn the_upgrade_command_finds_the_names_that_the_server_takes() {
+    let page = std::fs::read_to_string(server().join("install.md")).expect("the page reads");
+    let line = line_of(&page, "sudo ls /etc/tadoru | ");
+    let command = line.trim().replace("sudo ls /etc/tadoru", "ls \"$ROOT\"");
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let names = [
+        "sign-in.toml",
+        "Sign-In.toml",
+        "SIGN-IN.TOML",
+        "\u{17f}ign-in.toml",
+        "s\u{131}gn-in.toml",
+        "\u{17f}\u{131}GN-\u{131}N.Toml",
+        "sign-inXtoml",
+        "sign-in.toml.old",
+        "my-sign-in.toml",
+        "sign\u{2010}in.toml",
+        "s\u{130}gn-in.toml",
+        "server.toml",
+    ];
+    for (at, name) in names.iter().enumerate() {
+        let root = dir.path().join(at.to_string());
+        std::fs::create_dir(&root).expect("a config root");
+        std::fs::write(root.join(name), "").expect("a file");
+        let output = std::process::Command::new("sh")
+            .args(["-c", &command])
+            .env("ROOT", &root)
+            .env("LC_ALL", "C")
+            .output()
+            .expect("the command runs");
+        let printed = String::from_utf8(output.stdout).expect("text");
+        let taken = settings::sign_in::is_its_name(Path::new(name));
+        assert_eq!(!printed.is_empty(), taken, "{name}: {printed}");
+        assert_eq!(taken, at < 6, "{name}");
+    }
 }
 
 /// `docs/server/install.md` holds the upgrade note of the default of `query_from` under its

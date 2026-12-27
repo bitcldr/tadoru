@@ -886,22 +886,28 @@ your network can stop doing so.
 Read [Secondary zones over TLS or QUIC start to transfer](#secondary-zones-over-tls-or-quic-start-to-transfer)
 below before an upgrade from a build that took `tls://` and `quic://` primaries and sent nothing.
 
-Look for a file `sign-in.toml` in the config root before an upgrade from a build that did not read one:
-
-```bash
-ls config | grep -i '^sign-in.toml$'
-```
-
-An older build kept a file of that name as a note. This build reads it as
+Before an upgrade from a build that did not read `sign-in.toml`, look for that name in two places, while the old
+build still runs. An older build kept a file of that name as a note. This build reads it as
 [the settings of the logins](configuration.md#sign-intoml-how-people-sign-in), and does not start where the file is
-not valid. If the command prints a name, do these steps while the old build still runs:
+not valid. It also reserves the name in small and capital letters, with `ſ` for the `s`, and with `ı` for an `i`,
+for a file and for a directory.
 
-1. Look in `blocking.toml` for a `[[source]]` whose `path` is that name or is in that directory. Copy its list to
-   another name, such as `blocklists/own.txt`, and change `path` to it. This build does not start with a list at
-   the old name, also where the file is gone.
-2. Wait until the log names a new revision.
-3. Move the old file or directory out of the config root.
-4. Wait until the log names a new revision again. Then upgrade.
+1. Open `blocking.toml` in the [config root](glossary.md#config-root), and look at the `path` of each `[[source]]`.
+   Do this also where step 3 finds nothing, because this build does not start with a list at such a name, even if
+   the file is gone. If a `path` is such a name or is in such a directory, copy the list to another name, such as
+   `blocklists/own.txt`, and change `path` to it.
+2. If you changed `blocking.toml`, wait until the log names a new revision.
+3. List the names in the config root. This one is for the systemd unit. Write your own config root in place of
+   `/etc/tadoru`, such as `data/config` for a container:
+
+   ```bash
+   sudo ls /etc/tadoru | LC_ALL=C grep -iE '^(s|ſ)(i|ı)gn-(i|ı)n[.]toml$'
+   ```
+
+4. If the command prints a name, move that file or directory out of the config root, and wait until the log names
+   a new revision again.
+
+Then upgrade.
 
 **A container.** The directory `data/` keeps your files. Take the backup inside the container,
 into `data/`. Then pull the new version, stop and remove the container, and start a new one on

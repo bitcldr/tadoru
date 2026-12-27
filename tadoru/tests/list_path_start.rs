@@ -2,7 +2,8 @@
 //! the walk of the config root skips. The running revision is one that the build before wrote, made
 //! here with the hook of `config` that takes such a path, so the test needs debug assertions. The
 //! start refuses, and names the file. The way through of the manual follows: `tadoru config edit`
-//! with the server stopped, the rename of the file, and a start that serves the list.
+//! with the server stopped, the rename of the file, and a start that serves the list. A list under the name
+//! of the file that says how people sign in is refused the same way.
 
 #![cfg(debug_assertions)]
 #![allow(clippy::expect_used)]
@@ -95,11 +96,11 @@ fn refusal(mut server: Server) -> String {
     stderr
 }
 
-#[test]
-fn a_start_refuses_a_list_file_that_the_walk_skips_and_serves_it_after_the_way_through() {
-    let dir = tempfile::tempdir().expect("a temporary directory");
+/// The data directory `dir` of a server that runs a revision of the build before, whose one list has the
+/// source `path`, and that revision. No file of the list is there.
+fn upgraded(dir: &Path, listen: &str, path: &str) -> (config::Roots, Revision) {
     let decided = |name: &str| config::Decided {
-        path: dir.path().join(name),
+        path: dir.join(name),
         source: config::Source::Flag,
     };
     let roots = config::Roots {
@@ -109,7 +110,6 @@ fn a_start_refuses_a_list_file_that_the_walk_skips_and_serves_it_after_the_way_t
     };
     let config = roots.config.path.clone();
     std::fs::create_dir_all(&config).expect("the config root can be made");
-    let listen = format!("127.0.0.1:{}", common::port());
     std::fs::write(
         config.join("node.toml"),
         format!("listen = [\"{listen}\"]\nmetrics_listen = \"\"\n"),
@@ -123,6 +123,8 @@ fn a_start_refuses_a_list_file_that_the_walk_skips_and_serves_it_after_the_way_t
     .expect("server.toml can be written");
     let source = |path: &str| format!("[[source]]\nid = \"home\"\npath = \"{path}\"\n");
     config::prepare(&roots).expect("the roots are prepared");
+    // The build before wrote no such file.
+    std::fs::remove_file(config.join(settings::sign_in::FILE)).expect("the default file goes");
     state::testing::state_file(&roots.state.path).expect("the state file is made");
     let before = {
         let manager = config::ConfigManager::open(&roots).expect("the manager opens");
@@ -138,13 +140,22 @@ fn a_start_refuses_a_list_file_that_the_walk_skips_and_serves_it_after_the_way_t
             revision: None,
             payload: config::Payload::ReplaceFile {
                 path: PathBuf::from("blocking.toml"),
-                content: source(".local-list"),
+                content: source(path),
             },
         };
         settings::without_list_path_refusals(|| manager.submit(written, UnixSeconds::new(200)))
             .expect("the build before")
             .revision
     };
+    (roots, before)
+}
+
+#[test]
+fn a_start_refuses_a_list_file_that_the_walk_skips_and_serves_it_after_the_way_through() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let listen = format!("127.0.0.1:{}", common::port());
+    let (roots, before) = upgraded(dir.path(), &listen, ".local-list");
+    let config = roots.config.path.clone();
     std::fs::write(config.join(".local-list"), "ads.example.com\n").expect("the list");
 
     let stderr = refusal(start(dir.path()));
@@ -221,4 +232,31 @@ fn a_start_refuses_a_list_file_that_the_walk_skips_and_serves_it_after_the_way_t
         .expect("the file reads")
         .expect("the running revision holds the renamed file");
     assert_eq!(list, b"ads.example.com\n");
+}
+
+/// A build before the file `sign-in.toml` had a meaning took a list at that name. The start refuses it in each
+/// spelling, says to move the list, and says the same where the file is gone. Break: refuse such a source only
+/// while its file is there, or only in a new revision.
+#[test]
+fn a_start_refuses_a_list_at_the_name_of_the_sign_in_file() {
+    for path in ["Sign-In.toml", "sign-in.toml", "SIGN-IN.TOML/ads.txt"] {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let listen = format!("127.0.0.1:{}", common::port());
+        let (roots, _) = upgraded(dir.path(), &listen, path);
+        for there in [false, true] {
+            if there && path == "Sign-In.toml" {
+                std::fs::write(roots.config.path.join(path), "ads.example.com\n")
+                    .expect("the list");
+            }
+            let stderr = refusal(start(dir.path()));
+            for part in [
+                "blocking.toml",
+                &format!("home names {path}, "),
+                "how people sign in",
+                "Move the list to another name",
+            ] {
+                assert!(stderr.contains(part), "{path}, {there}: {stderr}");
+            }
+        }
+    }
 }
