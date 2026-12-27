@@ -631,3 +631,61 @@ fn a_planted_value_is_found_in_each_place() {
         std::fs::remove_file(&packed).expect("the archive goes");
     }
 }
+
+/// The state root of a running server is the one that it locked. A link above the configured path
+/// names another data directory from now on: a write, a clear, the list and a new transfer identity
+/// stay with the first root, and nothing comes into the other. A state root that is itself a link
+/// is refused at the start. Break: open the configured path again.
+#[test]
+fn a_link_that_moves_sends_no_secret_to_another_root() {
+    let (first, other) = (a_zone_at(1), tempfile::tempdir().expect("a folder"));
+    let above = tempfile::tempdir().expect("a folder");
+    let link = above.path().join("data");
+    let state = |dir: &Path| dir.join("state");
+    std::fs::create_dir(state(other.path())).expect("another state root");
+    let mode = std::fs::Permissions::from_mode(0o750);
+    std::fs::set_permissions(state(other.path()), mode).expect("its mode");
+    let point_to = |dir: &Path| {
+        let next = above.path().join("next");
+        std::os::unix::fs::symlink(dir, &next).expect("a link");
+        std::fs::rename(&next, &link).expect("the link moves");
+    };
+    point_to(first.path());
+    let (server, _) = witness::started(&link, 1);
+    let name = "secrets/oidc_client_secret";
+    // The socket is in the first data directory, by its own path.
+    let done = |line: &str, body: &str| {
+        let (status, answer) = asked(first.path(), line, body);
+        assert!((200..300).contains(&status), "{line}: {answer}");
+        answer
+    };
+    let set = |of: &str| {
+        let answer = done("GET /api/secrets", "");
+        let (_, body) = answer.split_once("\r\n\r\n").expect("a body");
+        let list: serde_json::Value = serde_json::from_str(body).expect("the list");
+        let mut rows = list["secrets"].as_array().expect("the rows").iter();
+        let row = rows.find(|row| row["name"] == of).expect("the row");
+        row["set"].as_bool().expect("set or not")
+    };
+    done(&format!("PUT /api/{name}"), &value_of("walk-9d41-first"));
+    point_to(other.path());
+    let own = state(first.path()).join("secrets/shared/oidc_client_secret");
+    done(&format!("PUT /api/{name}"), &value_of("walk-9d41-second"));
+    let held = std::fs::read_to_string(&own).expect("the first root");
+    assert_eq!(held, "walk-9d41-second");
+    assert!(!set("transfer_identity_key"));
+    done("POST /api/node/transfer-identity", "{}");
+    generations(&state(first.path()), STORES[1]);
+    assert!(set("transfer_identity_key"));
+    // A key that the other root alone has is not set.
+    let account = state(other.path()).join("pki/acme/accounts/a");
+    std::fs::create_dir_all(&account).expect("a folder");
+    std::fs::write(account.join("key.pem"), "x").expect("a file");
+    assert!(!set("acme_account_key"));
+    done(&format!("DELETE /api/{name}"), "");
+    assert!(!own.exists(), "the clear left the file");
+    for place in ["secrets", STORES[1].0] {
+        assert!(!state(other.path()).join(place).exists(), "{place}");
+    }
+    drop(server);
+}

@@ -1021,3 +1021,26 @@ fn the_directories_of_a_staged_password_are_judged_as_the_placement_leaves_them(
     let read = read_placed(&root_handle(&linked), &staged, 0o600, SECRET);
     assert_eq!(placed_fault(&read), Some(SecretFault::DirectoryLink));
 }
+
+/// The files of an owner stay those of the root that it holds, where the path of its take is a link
+/// that names another root later. A link that moved before the open is refused. Break: keep the path
+/// as it was given, or leave out the compare.
+#[test]
+fn the_files_of_an_owner_follow_no_link_that_moves() {
+    let base = tempfile::tempdir().unwrap();
+    let (first, other) = (base.path().join("first"), base.path().join("other"));
+    std::fs::create_dir(&first).unwrap();
+    std::fs::create_dir(&other).unwrap();
+    let link = base.path().join("state");
+    std::os::unix::fs::symlink(&first, &link).unwrap();
+    let owner = state::owner::testing::take(&link).unwrap();
+    let files = Files::of_owner(&owner).unwrap();
+    std::fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink(&other, &link).unwrap();
+    assert_eq!(files.state_root(), first.canonicalize().unwrap());
+    let root = std::fs::File::from(files.open_root().unwrap());
+    let found = root.metadata().unwrap();
+    assert_eq!((found.dev(), found.ino()), owner.root());
+    let step = Files::of_owner(&owner).err().map(|failed| failed.step);
+    assert_eq!(step, Some(Step::RootMoved));
+}

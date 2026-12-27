@@ -67,7 +67,7 @@ use blocklist::telemetry as blocklist_telemetry;
 use cache::telemetry as cache_telemetry;
 use cache::{Ttl, TtlLimits};
 use clap::Parser;
-use config::{Bootstrap, RootArgs, Roots};
+use config::{Bootstrap, Owner, RootArgs, Roots};
 use metrics::gauge;
 use pipeline::{DnsService, Forwarding, telemetry};
 use query_log::Retention;
@@ -847,7 +847,7 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
     // Whether the step of the start made the part of the query log again from a loss: the log
     // says so in the row of its store.
     let query_log_remade = state_opened.query_log_found().remade();
-    let mut opened = open_node(&roots, state_opened.auth()?)?;
+    let mut opened = open_node(&owner, state_opened.auth()?)?;
     let mut path = build_query_path(&opened.secrets.tsig);
     let reloading = build_reload(&roots, &opened, &path, &logged.pipe, logged.log);
     // In `opened`, before its runtime, so the gate closes and drains before the runtime goes on
@@ -1100,13 +1100,13 @@ fn claim_state(roots: &Roots) -> Result<config::Owner, Box<dyn std::error::Error
 }
 
 /// The secrets of the node, the store of the accounts and the runtime, under the owner lock.
-fn open_node(roots: &Roots, auth: state::AuthStore) -> Result<Opened, Box<dyn std::error::Error>> {
+fn open_node(owner: &Owner, auth: state::AuthStore) -> Result<Opened, Box<dyn std::error::Error>> {
     // The secrets of the node, read under the owner lock and before the first revision applies,
     // with each temporary file of a stopped write removed. An
     // unreadable secret is a warning and an entry of the health, never a stop. The listeners and
     // the secret task share the one book: a PKCS #12 file reads its password from it, and the
     // first revision reads what this start read.
-    let secret_files = secrets::Files::new(roots.state.path.clone());
+    let secret_files = secrets::Files::of_owner(owner).map_err(|failed| failed.to_string())?;
     let secret_book = Arc::new(secrets::SecretBook::new(secrets::open(&secret_files)));
     // The handles of the outbound proxy for the run, with the password that this start read, before
     // the first revision applies. Each commit writes the routes of its revision into them, and the
@@ -1327,7 +1327,7 @@ fn build_reload(
         roots.runtime.path.clone(),
         Arc::clone(&opened.secrets.book),
     );
-    listeners.serve_self_signed(&roots.state.path, Arc::clone(&clock));
+    listeners.serve_self_signed(&opened.secrets.files.state_root(), Arc::clone(&clock));
     // Before any listener serves, so no forward of an update goes to this server itself.
     path.service.know_listeners(listeners.own_listeners());
     let trust = trust_store::TrustStore::load();
@@ -1340,7 +1340,7 @@ fn build_reload(
     // a backup holds. The clients of TLS and QUIC of the secondary zones check a primary by the
     // roots of the machine, read once here, and show the key of this identity.
     let client_identity = client_identity::ClientIdentity::open(
-        &roots.state.path,
+        &opened.secrets.files.state_root(),
         &clock,
         opened.runtime.handle().clone(),
         resolver::xot::XotClients::new(Arc::new(trust.roots())),
@@ -1378,7 +1378,7 @@ fn build_reload(
         clock: Arc::clone(&clock),
         signatures: Arc::clone(&signatures),
         runtime: opened.runtime.handle().clone(),
-        renewal: renewal::Renewal::new(&roots.state.path, RELEASE_VERSION),
+        renewal: renewal::Renewal::new(&opened.secrets.files.state_root(), RELEASE_VERSION),
         file: logging::FileSwitch::new(pipe.clone(), roots.state.path.clone()).in_zone(log.zone()),
         log,
         serving: nothing_served(&clock),

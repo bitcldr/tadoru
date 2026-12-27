@@ -279,7 +279,7 @@ pub struct Files {
 /// How an operation finds the state root.
 #[derive(Clone)]
 enum Root {
-    /// By its path, at each operation: the server, which holds the state root by its owner lock.
+    /// By its path, at each operation: the server, with the path of [`Files::of_owner`].
     Path(PathBuf),
     /// Through a descriptor that the caller opened and checked once: `tadoru secret` with the
     /// server stopped, so a path that names another directory later sends nothing there.
@@ -291,14 +291,31 @@ impl Files {
         Self::of(Root::Path(state_root))
     }
 
+    /// The files of the state root that `owner` holds. Its path is taken with every link resolved,
+    /// so a link of the configured path that names another root later sends nothing there. Where
+    /// the path names another directory than the held one already, this refuses.
+    pub fn of_owner(owner: &state::owner::Owner) -> Result<Self, Failed> {
+        let configured = owner.path().parent().unwrap_or(owner.path());
+        let failed = |error: std::io::Error| Failed::io(Step::OpenRoot, &error);
+        let root = std::fs::canonicalize(configured).map_err(failed)?;
+        let found = std::fs::metadata(&root).map_err(failed)?;
+        if (found.dev(), found.ino()) != owner.root() {
+            return Err(Failed {
+                step: Step::RootMoved,
+                cause: Cause::System(None),
+            });
+        }
+        Ok(Self::new(root))
+    }
+
     /// The files of the state root that `root` is a descriptor of, whatever its path names later.
     pub fn at(root: OwnedFd) -> Self {
         Self::of(Root::Opened(std::sync::Arc::new(root)))
     }
 
-    /// The path of the state root, for the lock of the prune beside it. A root that a descriptor
-    /// holds names it through `/proc/self/fd`.
-    pub(crate) fn state_root(&self) -> PathBuf {
+    /// The path of the state root, for the lock of the prune beside it and for the stores of the
+    /// keys in `pki/`. A root that a descriptor holds names it through `/proc/self/fd`.
+    pub fn state_root(&self) -> PathBuf {
         match &self.root {
             Root::Path(path) => path.clone(),
             Root::Opened(root) => {
