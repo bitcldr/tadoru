@@ -52,7 +52,7 @@ async fn ask(
 
 /// The state of the API over a manager with the real key files, which serves `zones`, each an id and an
 /// apex, and the owner of its state root.
-fn served(zones: &[(&str, &str)]) -> (tempfile::TempDir, api::ApiState, Arc<Owner>) {
+pub(super) fn served(zones: &[(&str, &str)]) -> (tempfile::TempDir, api::ApiState, Arc<Owner>) {
     let (dir, mut state) = api_state();
     let roots = state.config.roots().clone();
     let owner = Arc::new(state::owner::testing::take(&roots.state.path).unwrap());

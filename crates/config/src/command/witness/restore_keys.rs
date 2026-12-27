@@ -570,6 +570,10 @@ pub fn hold_steps(
     };
     // The server serves only once it runs again, and only then can it sign.
     let start = || String::from("start the server");
+    let thaw = match zone {
+        HeldZone::Frozen { zone, bump } => Some(PrintedCommand::Thaw { zone, bump: *bump }),
+        HeldZone::Damaged { .. } | HeldZone::There | HeldZone::Gone => None,
+    };
     let mut steps = Vec::new();
     let archived = match slot {
         HeldSlot::Reads => Archived::No,
@@ -602,24 +606,38 @@ pub fn hold_steps(
         steps.extend(repair(zone));
         steps.extend(witness());
         if *slot != HeldSlot::Reads {
+            // A frozen zone takes no key.
+            if let Some(thaw) = &thaw {
+                steps.push(start());
+                steps.push(format!("run `{thaw}`"));
+            }
             steps.push(format!(
-                "bring the key with `{}`, or make a new key and put its DS at the parent of the \
-                 zone",
-                PrintedCommand::Import
+                "with the server stopped, bring the key with `{}`. If no copy of it is left, first \
+                 delete the DS record of the zone at the parent zone. From the moment when each server \
+                 of the parent zone no longer has it, wait 7 days, or the TTL of that record and 3 \
+                 days where that is longer. Do this also where the parent zone shows no DS record now \
+                 and an old one went less than that time ago. A resolver that cannot reach the servers \
+                 can serve an old answer for up to three days past its TTL. Then, with the server \
+                 stopped, make a new key with `{}`",
+                PrintedCommand::Import,
+                PrintedCommand::NewKey
             ));
         }
         steps.push(start());
         steps.push(format!("run `{}`", PrintedCommand::Serve { apex }));
+        if *slot != HeldSlot::Reads {
+            // A server or a cache with the old version makes a DS record of the new key wrong.
+            steps.push(String::from(
+                "for a new key, wait 7 days after each server of the zone serves the new signed \
+                 version, and only after that add its DS record at the parent zone",
+            ));
+        }
     }
     let mut out = format!(
         "{apex}: to serve the zone signed again, {}",
         steps.join(". Then ")
     );
     // Also with a key that reads: a zone that never was served signed has no version to serve.
-    let thaw = match zone {
-        HeldZone::Frozen { zone, bump } => Some(PrintedCommand::Thaw { zone, bump: *bump }),
-        HeldZone::Damaged { .. } | HeldZone::There | HeldZone::Gone => None,
-    };
     if *zone != HeldZone::There || !again {
         let mut steps: Vec<_> = repair(zone)
             .into_iter()

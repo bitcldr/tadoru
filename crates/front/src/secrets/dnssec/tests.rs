@@ -14,6 +14,8 @@ use super::*;
 use crate::secrets::files::hooks::{INJECTED, When};
 use crate::secrets::hold::tests::Task;
 
+#[cfg(debug_assertions)]
+mod import;
 mod put_back;
 mod route;
 

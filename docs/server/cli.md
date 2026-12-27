@@ -1413,9 +1413,11 @@ tadoru zone signing import home-arpa --key-file key.pem
 tadoru zone signing import home-arpa --key-file - < key.pem
 ```
 
-The command needs the server stopped. It takes the lock of the state root before it reads the key,
-and it refuses while a restore is not finished. After such a refusal, each octet of the input is still
-there.
+Run the command as the user that owns the state root, which is the user of the server, as in `sudo -u tadoru
+tadoru zone signing import`. For each other user, also for root, it refuses, because the server cannot open
+a key file of another user. The command needs the server stopped. It takes the lock of the state root before
+it reads the key, and it refuses while a restore is not finished. After such a refusal, each octet of the
+input is still there.
 
 The key is one PKCS #8 key with no encryption, in PEM or DER, of at most 8 KiB. `openssl genpkey`
 writes this form. No option takes the text of a key, because the process list and the history of the
@@ -1433,17 +1435,45 @@ the server has a part of the key.
 algorithm that `[signing]` of the zone asks for, or ECDSA P-256 where the zone has no such table.
 
 Delete your copy of the key after the import. If other users of the host can have access to an ordinary
-file that you give, the command prints one line that says so.
+file that you give, or if the file belongs to another user, the command prints one line that says so.
 
 What the import does depends on the zone:
 
 | The zone | What the import does |
 | -------- | -------------------- |
 | It asks for no signing | The key comes into its place, and signs nothing |
-| Its name is held | The key comes into its place, and the hold stays. Start the server, compare the DS record with the ones of the parent zone, then run `zone signing override` |
-| It asks for signing, and was never signed | Refused, because only the running server makes the first signature. Take the `[signing]` table out of its `zone.toml` first, then import the key |
+| Its name is held | Its `zone.toml` must have `[signing]` with `enabled = true`, and the algorithm there must be the one of the key. The key comes into its place, and the hold stays. Then do the steps for a held name below |
+| It asks for signing, and was never signed | Refused, because only the running server makes the first signature. Do the steps for the first signature below |
 | It is signed | Refused, because a new key at once would make the zone wrong for each resolver that checks signatures |
-| It is frozen | Refused. Run `tadoru zone thaw` first |
+| It is frozen | Refused. Start the server, run `tadoru zone thaw`, stop the server, then import the key. This is also the order for a held name |
+
+For a held name, the parent zone decides when resolvers accept the zone again:
+
+1. If the zone is frozen, start the server, run `tadoru zone thaw`, and stop the server.
+2. With the server stopped, import the key. The command prints the DS record of the key.
+3. Compare that record with the DS records of the parent zone. If the parent zone had the DS record of
+   this key alone for the whole time that step 4 names, go to step 5. If it has a DS record of another key,
+   delete that record there.
+4. From the moment when each server of the parent zone no longer has the old record, wait 7 days. If the TTL
+   of that record and 3 days are longer than that, wait that time. Do this also where the parent zone shows
+   no DS record now, and an old one went less than that time ago.
+5. Start the server, and run `tadoru zone signing override <apex> --serve`.
+6. If the parent zone has no DS record of this key, wait until each server of the zone serves the new
+   signed version. Wait 7 days from then. Only then add the DS record at the parent zone.
+
+The waits are this long because a resolver that cannot reach the servers can serve an old answer for up to
+three days past its TTL. If you add the DS record too early, a resolver that checks signatures refuses each
+answer of the zone that has no signature of the new key.
+
+For a zone that asks for signing and was never signed, take the table out before the import:
+
+1. Take the `[signing]` table out with `tadoru config edit zones/<zone-id>/zone.toml`, which puts the
+   change in force. A change of the file alone does not count, because the import reads the running
+   revision.
+2. With the server stopped, import the key. For a key of Ed25519 or RSA, give `--algorithm`, because the
+   zone no longer names one.
+3. Start the server.
+4. Put `[signing]` back with the same command, with `enabled = true` and the algorithm of the key.
 
 A key file that is in its place already is not deleted. It gets the name
 `keys.retired-<number>.toml` beside the new one, and the command prints it. Keep that file, because the
@@ -1454,18 +1484,22 @@ If the command says that it is not known if the key came into its place, start t
 the change. Until then, each later import into the zone is refused. A rollback with the server stopped is
 refused too where it changes the files of this zone.
 
-`zone signing on` with `--new-key` makes a new ECDSA P-256 or Ed25519 key for a held name, with the
-server stopped. The table `[signing]` must be in the `zone.toml` of the zone, with `enabled = true` and
-the settings that you ask for. The hold stays. A new key needs a new DS record in the parent zone, so use
-it only where no copy of the old key is left. The command refuses a held zone whose key file is the one
-that signed it last, because `zone signing override --serve` serves that zone.
+`zone signing on` with `--new-key` makes a new ECDSA P-256 or Ed25519 key for a held name, with the server
+stopped. Run it as the user that owns the state root, as the import. The table `[signing]` must be in the
+`zone.toml` of the zone, with `enabled = true` and the settings that you ask for. The hold stays. A new key
+needs a new DS record in the parent zone, so use it only where no copy of the old key is left. Do the six
+steps for a held name above, with this command in place of the import. The new DS record comes last. The
+command refuses a held zone whose key file is the one that signed it last, because
+`zone signing override --serve` serves that zone.
 
 ```bash
 tadoru zone signing on home-arpa --new-key
 ```
 
-For each name that is not held, `zone signing on` is refused, because it makes signatures and a stopped
-server makes none.
+For each name that is not held, `zone signing on` is refused in this version, with the server running and
+with it stopped. A zone with no key gets one from `zone signing import`. After that, start the server, and
+put `[signing]` with `enabled = true` and the algorithm of the key into its `zone.toml` with
+`tadoru config edit`.
 
 `zone checkpoint` writes the updates of the journal of a zone into its `records.zone`, as a new
 revision. The server makes such a checkpoint on its own once the journal of a zone passes its

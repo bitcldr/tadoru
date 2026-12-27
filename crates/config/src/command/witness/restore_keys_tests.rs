@@ -873,6 +873,9 @@ const BUMP: &str = "`tadoru zone thaw --serial-bump home-1`";
 const ASIDE: &str = "`mv -n -- /s/updates.jnl /s/updates.jnl.aside`";
 const REMAKE: &str = "`tadoru zone journal remake home-1`";
 const IMPORT: &str = "`tadoru zone signing import <zone> --key-file <file>`";
+const NEW_KEY: &str = "`tadoru zone signing on <zone> --new-key`";
+const OLD_DS: &str = "delete the DS record of the zone at the parent zone";
+const NEW_DS: &str = "after that add its DS record at the parent zone";
 const MOVE: &str = "`mv -n -- /s/keys.toml /s/keys.toml.aside`";
 const AGAIN: &str = "run this restore again";
 
@@ -880,7 +883,8 @@ const AGAIN: &str = "run this restore again";
 /// stops and starts.
 fn commands(steps: &str) -> Vec<&'static str> {
     let all = [
-        STOPPED, START, SERVE, LEAVE, RAISE, RESET, THAW, BUMP, ASIDE, REMAKE, IMPORT, MOVE, AGAIN,
+        STOPPED, START, SERVE, LEAVE, RAISE, RESET, THAW, BUMP, ASIDE, REMAKE, IMPORT, NEW_KEY,
+        OLD_DS, NEW_DS, MOVE, AGAIN,
     ];
     let mut found: Vec<(usize, &str)> = all
         .into_iter()
@@ -904,7 +908,8 @@ fn blocked(archived: Archived) -> HeldSlot {
 
 /// Every slot, zone and row of the witness: each command of the steps in full and in its order. The
 /// table beside it is written out from the rule: a file goes out of the way, a run again or the row
-/// of the witness, a key, and then the start before `--serve`. The way out with no key has the row,
+/// of the witness, the thaw of a frozen zone, a key, and then the start before `--serve`. The DS record of
+/// an old key goes before the new key is made, and the one of the new key comes last. The way out with no key has the row,
 /// the start and the thaw of its own, and stands beside each of the others but a run again. A
 /// damaged journal is moved away before the row, and needs no thaw then. Breaks: a thaw of such a
 /// zone, a step that points at another one, no start before `--serve`, a row of the witness that
@@ -930,14 +935,14 @@ fn the_steps_of_each_hold_are_whole_and_in_order() {
         (HeldRow::Ended, &[STOPPED, RESET], None),
     ];
     let slots = [
-        (HeldSlot::Reads, &[][..], true, &[][..]),
+        (HeldSlot::Reads, &[][..], true, false),
         (
             HeldSlot::Empty {
                 archived: Archived::No,
             },
             &[],
             true,
-            &[IMPORT],
+            true,
         ),
         (
             HeldSlot::Empty {
@@ -945,7 +950,7 @@ fn the_steps_of_each_hold_are_whole_and_in_order() {
             },
             &[AGAIN],
             false,
-            &[],
+            true,
         ),
         (
             HeldSlot::Empty {
@@ -953,20 +958,15 @@ fn the_steps_of_each_hold_are_whole_and_in_order() {
             },
             &[AGAIN],
             true,
-            &[IMPORT],
-        ),
-        (blocked(Archived::No), &[MOVE], true, &[IMPORT]),
-        (blocked(Archived::Yes), &[MOVE, AGAIN], false, &[]),
-        (
-            blocked(Archived::ByLaterBuild),
-            &[MOVE, AGAIN],
             true,
-            &[IMPORT],
         ),
+        (blocked(Archived::No), &[MOVE], true, true),
+        (blocked(Archived::Yes), &[MOVE, AGAIN], false, true),
+        (blocked(Archived::ByLaterBuild), &[MOVE, AGAIN], true, true),
     ];
     for (row, witness, serial) in rows {
         let row = (row, serial.is_some_and(|serial| serial.contains("expire")));
-        for (slot, first, serves, key) in &slots {
+        for (slot, first, serves, has_no_key) in &slots {
             let steps = hold_steps("example.com", &HeldZone::Gone, slot, row);
             assert_eq!(commands(&steps), [LEAVE], "{steps}");
             let frozen = |bump| HeldZone::Frozen {
@@ -987,8 +987,13 @@ fn the_steps_of_each_hold_are_whole_and_in_order() {
                 let steps = hold_steps("example.com", &zone, slot, row);
                 let mut wanted = first.to_vec();
                 if *serves {
-                    let steps = repair.iter().chain(witness).chain(*key);
-                    wanted.extend(steps.chain(&[START, SERVE]));
+                    wanted.extend(repair.iter().chain(witness));
+                    if *has_no_key {
+                        wanted.extend(thaw.iter().flat_map(|thaw| [START, thaw]));
+                        wanted.extend([STOPPED, IMPORT, OLD_DS, STOPPED, NEW_KEY]);
+                    }
+                    wanted.extend([START, SERVE]);
+                    wanted.extend(has_no_key.then_some(NEW_DS));
                 }
                 if zone != HeldZone::There || *serves {
                     wanted.extend(repair.iter().chain(witness).chain(&[START]));

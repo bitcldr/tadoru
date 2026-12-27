@@ -2216,14 +2216,28 @@ starts with one of these:
 | `witness-bound:`        | The zone cannot serve or move inside 2^31 from the first serial of its row. Or a change found no next serial there, and the row holds the mark that the history of the apex is spent, which a restart keeps | Stop the server, and run `tadoru zone witness reset <apex>`. That starts the history of the apex again on purpose. A secondary of the zone then needs a fresh transfer, as the command prints                         |
 | `witness:`              | The serial of the zone moves past the serial that it served, or waits for something to let it move. The rest of the reason says which             | As the reason says: nothing where the stop lifts in the same start, `tadoru zone thaw <zone-id> --serial-bump` for a frozen zone behind its row, or a restart after a rollback or a failed write                      |
 | `signing-held:`         | Nothing says which key the parent of the zone names now. A start after a loss of the facts of the signing holds each name that can have been served signed: the name in each key file, and each zone whose `zone.toml` has `enabled = true` in `[signing]`. The server gives no answer for the names that it covers | Make sure that the parent zone has a DS record of the key file, or none. Then run `tadoru zone signing override <apex> --serve`, as [CLI](cli.md) says. A move of the key file, a restart, a thaw and a change of the zone do not end the hold |
-| `signing-lost:`         | The server lost the facts about its signed zones, and one place does not say which zone was signed. That place is in `secrets/dnssec/` of the state root, or it is the running configuration. So the server cannot tell whether this zone was signed. Every primary zone stops until a start reads each place | The reason names the first place, its cause and its way out, and the log has a line for each place. An account that cannot view every zone reads a reason with no place. For a damaged key file, first put a good copy of the file back, and start the server again. If you have no good copy, you can stop the server and give the file another name. The zone of that file can then answer with no signature, and a resolver that validates refuses such an answer while the parent holds the DS record of the zone. So first remove the DS record at the parent and wait until its TTL is over. Or leave the zone turned off, and let no other zone and no forward answer for its names |
+| `signing-lost:`         | The server lost the facts about its signed zones, and one place does not say which zone was signed. That place is in `secrets/dnssec/` of the state root, or it is the running configuration. So the server cannot tell whether this zone was signed. Every primary zone stops until a start reads each place | The reason names the first place, its cause and its way out, and the log has a line for each place. An account that cannot view every zone reads a reason with no place. For a damaged key file, first put a good copy of the file back, and start the server again. If you have no good copy, you can stop the server and give the file another name. The zone of that file can then answer with no signature, and a resolver that validates refuses such an answer while the parent holds the DS record of the zone. So first remove the DS record at the parent. Then wait 7 days from the moment when each server of the parent zone no longer has it, or the TTL of the record and 3 days where that is longer. Or leave the zone turned off, and let no other zone and no forward answer for its names |
 | `freeze-uncertain:`     | Nothing says whether the zone was frozen, as [The freeze state of a zone is not certain](#the-freeze-state-of-a-zone-is-not-certain) says          | `tadoru zone journal settle-freeze <zone-id>` with the server stopped                                                                                                                                                   |
 | `witness-behind:`       | The copy of a secondary zone on the disk is behind the serial that this server served, or has that serial with other records | On the primary, move the serial of the zone past the serial that the reason names. The zone answers again when the new copy loads. If you cannot, make sure that a primary answers, stop the server, run `tadoru zone witness reset <apex>`, which deletes the copy here, and start the server |
 
 A held name can have no key file, for example after a loss of the state root. Bring the key file back
 first, from a backup or by hand with the server stopped. If no copy of it is left, a build that can sign
-zones takes a new key: `tadoru zone signing import` or `tadoru zone signing on <zone-id> --new-key`, as
-[CLI](cli.md#tadoru-zone) says. A new key needs a new DS record in the parent zone.
+zones takes a new key: `tadoru zone signing import` or `tadoru zone signing on <zone-id> --new-key`. The
+order of the steps keeps the zone from an answer that resolvers refuse:
+
+1. Delete the DS record of the old key at the parent zone. From the moment when each server of the parent
+   zone no longer has it, wait 7 days, or the TTL of that record and 3 days where that is longer. Do this
+   also where the parent zone shows no DS record now, and an old one went less than that time ago.
+2. If the zone is frozen, start the server and run `tadoru zone thaw <zone-id>`.
+3. With the server stopped, give the zone the new key.
+4. Start the server, and run `tadoru zone signing override <apex> --serve`.
+5. Wait until each server of the zone serves the new signed version, and then 7 days more. Only then add
+   the DS record of the new key at the parent zone.
+
+The waits are this long because a resolver that cannot reach the servers can serve an old answer for up to
+three days past its TTL.
+
+[CLI](cli.md#tadoru-zone) says more about both commands.
 
 These lines come from `zone signing import` and `zone signing on`:
 
@@ -2232,7 +2246,10 @@ These lines come from `zone signing import` and `zone signing on`:
 | `this version cannot sign zones yet` | Nothing was read or changed. No option opens the command in this version |
 | `this needs the state root to itself` | Stop the server, run the command again, and start the server afterwards |
 | `is not settled. Start the server first` | An earlier change did not end. Start the server, which ends it, then stop it and run the command again |
-| `it is not known if the key` | Start the server, which ends the change. Then run `tadoru zone signing show <zone-id>` |
+| `it is not known if the key` | The key can be in its place. If the line says that the store does not read, repair that first. Then start the server, and run `tadoru zone signing show <zone-id>` |
+| `the change failed:` | Run `tadoru zone signing show <zone-id>`, which says which key is in its place. Repair the cause that the line gives |
+| `belongs to user` | Run the command as that user, as in `sudo -u tadoru`. Nothing was read or changed |
+| `asks for signing, and only the running server` | Take `[signing]` out with `tadoru config edit` first, as [CLI](cli.md#tadoru-zone) says |
 | `the facts of the signing are lost` | Start the server, and read the reason of the stop with `tadoru zone list` |
 | `cannot be used`, with the path of a key file | The file can hold the key of the zone, so the command keeps it. Repair the cause that the line gives, or move the file to a safe place |
 

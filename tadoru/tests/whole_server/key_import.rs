@@ -96,16 +96,24 @@ fn piped(text: &str) -> (PipeReader, PipeReader) {
     (reader.try_clone().expect("a second end"), reader)
 }
 
-/// Each file below `dir` that is no key file.
-fn files(dir: &Path, all: &mut Vec<(PathBuf, Vec<u8>)>) {
+/// Each file below `dir`, but for the key file and the retired ones in `place`. A prepared key file is no
+/// exception, because each command here ends.
+fn files(dir: &Path, place: &Path, all: &mut Vec<(PathBuf, Vec<u8>)>) {
     for entry in std::fs::read_dir(dir).expect("a directory") {
         let entry = entry.expect("an entry");
         let (path, kind) = (entry.path(), entry.file_type().expect("a type"));
         let name = entry.file_name();
-        let is_key = matches!(name.to_str(), Some(name) if name == "keys.toml"
-            || name.starts_with("keys.retired-"));
+        let is_key = name.to_str().is_some_and(|name| {
+            let number = name.strip_prefix("keys.retired-");
+            let number = number.and_then(|rest| rest.strip_suffix(".toml"));
+            name == "keys.toml"
+                || number.is_some_and(|number| {
+                    !number.is_empty() && number.bytes().all(|octet| octet.is_ascii_digit())
+                })
+        });
+        let is_key = is_key && dir == place;
         if kind.is_dir() {
-            files(&path, all);
+            files(&path, place, all);
         } else if kind.is_file() && !is_key {
             let octets = std::fs::read(&path).expect("a file");
             all.push((path, octets));
@@ -116,7 +124,8 @@ fn files(dir: &Path, all: &mut Vec<(PathBuf, Vec<u8>)>) {
 /// Nothing of `keys` is in `said` or in a file of `root` that is no key file.
 fn shows_nothing(root: &Root, keys: &[&Own], said: &str, case: &str) {
     let mut all = vec![(PathBuf::from("the output"), said.as_bytes().to_vec())];
-    files(&root.node.dir, &mut all);
+    let place = root.state().join("secrets/dnssec/example-test");
+    files(&root.node.dir, &place, &mut all);
     assert!(all.len() > 5, "{case}");
     for needle in keys.iter().flat_map(|key| key.needles()) {
         for (path, octets) in &all {
@@ -256,10 +265,10 @@ fn a_held_name_gets_a_new_key() {
     let server = root.start();
     let first = signed_serial(&server).expect("the first version");
     let (done, said) = on(&["--new-key"]);
-    assert!(!done && said.contains("the server stopped alone"), "{said}");
+    assert!(!done && said.contains("a held name alone"), "{said}");
     server.stop();
     let (done, said) = on(&["--new-key"]);
-    assert!(!done && said.contains("needs the running server"), "{said}");
+    assert!(!done && said.contains("is not held"), "{said}");
 
     hold(&root);
     let (done, said) = on(&["--new-key"]);

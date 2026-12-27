@@ -755,8 +755,19 @@ fn held(roots: &Roots, root: BorrowedFd<'_>, owner: u32) -> Result<Taken, Stop> 
     online::refusal(reached, roots, owner, nobody, unasked).map(Taken::Running)
 }
 
+/// Refuses where the user of this command does not own the state root at `path`, as
+/// [`refusal_of_owner`] says. A root that is not there is left to the caller.
+pub(crate) fn refusal_of_root(path: &Path, command: &str) -> Result<(), String> {
+    let owner = match std::fs::metadata(path) {
+        Ok(root) => seen_owner(std::os::unix::fs::MetadataExt::uid(&root)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(format!("{}: {error}", path.display())),
+    };
+    refusal_of_owner(euid(), owner, path, command).map_or(Ok(()), Err)
+}
+
 /// The effective uid of the command. A test can name another.
-fn euid() -> u32 {
+pub(crate) fn euid() -> u32 {
     #[cfg(test)]
     if let Some(uid) = EUID.with(std::cell::Cell::get) {
         return uid;

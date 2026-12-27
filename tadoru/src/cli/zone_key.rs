@@ -22,6 +22,7 @@ use zone::{PolicyAlgorithm, ZoneId};
 
 use super::zone_signing::{lines, shown_of};
 use super::{acting, command_id_of, restore_finished, whoami, zone_id};
+use crate::cli::secret::{euid, refusal_of_root};
 use crate::cli::tsig::input::no_terminal;
 use crate::cli::{Roots, claim, open};
 
@@ -30,9 +31,13 @@ const IMPORT_WAY_OUT: &str = "Stop the process that holds it, which is usually t
                               again, and start the server afterwards. Nothing was read from the key";
 
 /// The same for `on`, which has no way over the socket yet.
-const ON_WAY_OUT: &str = "In this version the command works with the server stopped alone, and only for \
-                          a held name, with --new-key. Stop the process that holds the state root, \
-                          which is usually the server, and run this again";
+const ON_WAY_OUT: &str = "In this version the command makes a new key for a held name alone, with \
+                          --new-key and the server stopped. For such a name, stop the process that \
+                          holds the state root, which is usually the server, and run this again. For \
+                          each other name, give the zone a key first, with tadoru zone signing import \
+                          and the server stopped. Then start the server, and put [signing] with \
+                          enabled = true and the algorithm of the key into its zone.toml with \
+                          tadoru config edit";
 
 /// What a build says that signs no zone.
 const CLOSED: &str = "this version cannot sign zones yet, so it takes no key and makes none. Nothing was \
@@ -93,6 +98,19 @@ pub struct Settings {
     new_key: bool,
 }
 
+#[cfg(all(test, debug_assertions))]
+impl Settings {
+    /// Whether `--new-key` is the one setting that is asked.
+    pub fn is_new_key_alone(self) -> bool {
+        self == Self {
+            algorithm: None,
+            denial: None,
+            signature_days: None,
+            new_key: true,
+        }
+    }
+}
+
 /// A state root whose lock this process holds, for a change of a key file.
 struct Stopped<'a> {
     roots: &'a Roots,
@@ -102,10 +120,17 @@ struct Stopped<'a> {
 }
 
 impl<'a> Stopped<'a> {
-    /// The looks that come before a key: the build, the lock and the mark of a restore.
-    fn open(roots: &'a Roots, zone: &str, way_out: &str) -> Result<Self, String> {
+    /// The looks that come before a key: the build, the owner of the state root, the lock and the mark of a
+    /// restore. `command` is the command, for the example of a refusal.
+    fn open(
+        roots: &'a Roots,
+        zone: &str,
+        (command, way_out): (&str, &str),
+    ) -> Result<Self, String> {
         let id = zone_id(zone)?;
         open_here(settings::zones::signing_is_open())?;
+        // Another user would make the directories of the secrets its own, and the server opens none of them.
+        refusal_of_root(&roots.state.path, command)?;
         let owner = Arc::new(claim(roots, way_out)?);
         restore_finished(roots)?;
         let keys = DnssecFiles::opener(Arc::clone(&owner));
@@ -162,7 +187,14 @@ pub(super) fn import(
     input: BorrowedFd<'_>,
     notes: &mut dyn Write,
 ) -> Result<String, String> {
-    let stopped = Stopped::open(roots, zone, IMPORT_WAY_OUT)?;
+    let stopped = Stopped::open(
+        roots,
+        zone,
+        (
+            "tadoru zone signing import ZONE --key-file key.pem",
+            IMPORT_WAY_OUT,
+        ),
+    )?;
     let key = read_key(file, input, notes)?;
     let import = KeyImport {
         zone: stopped.id.clone(),
@@ -182,7 +214,11 @@ pub(super) fn import(
 /// Make a new key for a held zone. Each other way to turn signing on makes signatures, so it needs a
 /// server.
 pub(super) fn on(roots: &Roots, zone: &str, asks: Settings) -> Result<String, String> {
-    let stopped = Stopped::open(roots, zone, ON_WAY_OUT)?;
+    let stopped = Stopped::open(
+        roots,
+        zone,
+        ("tadoru zone signing on ZONE --new-key", ON_WAY_OUT),
+    )?;
     let on = SignOn {
         zone: stopped.id.clone(),
         algorithm: choice(asks.algorithm.map(KeyAlgorithm::of_policy)),
@@ -209,12 +245,36 @@ fn choice<T>(asked: Option<T>) -> SignChoice<T> {
 
 /// The words of a change that was not made, or that did not come to its end.
 fn refusal(id: &ZoneId, why: SignOnError) -> String {
+    let not_known = || {
+        format!(
+            "it is not known if the key of the zone {id} came into its place. Start the server, which \
+             ends the change, then run `tadoru zone signing show {id}`"
+        )
+    };
     match why {
         SignOnError::NotOpen => String::from(CLOSED),
         // Only the change of this command gets here open. Each earlier one is refused by its own words.
-        SignOnError::Command(CommandError::NotSettled { .. }) => format!(
-            "it is not known if the key of the zone {id} came into its place. Start the server, which \
-             ends the change, then run `tadoru zone signing show {id}`"
+        SignOnError::Command(CommandError::NotSettled { .. }) => not_known(),
+        // The read of the answer can fail after the key came, and nothing here says when it was.
+        SignOnError::Command(why @ CommandError::Storage(_)) => {
+            // A start ends the change only where the store reads, so this promises no end.
+            format!(
+                "it is not known if the key of the zone {id} came into its place, because the store \
+                 of the state does not read: {why}. Repair that first. Once the store reads again, \
+                 start the server, then run `tadoru zone signing show {id}`"
+            )
+        }
+        // The key of such a change can stay in its place.
+        SignOnError::Command(CommandError::AlreadyFailed { problem, .. }) => format!(
+            "the change failed: {problem}. Run `tadoru zone signing show {id}`, which says which key is \
+             in its place"
+        ),
+        SignOnError::NeedsServer => format!(
+            "nothing changed: this version makes a new key for a held name alone, and the name of the \
+             zone {id} is not held. If the zone has no key, bring one with tadoru zone signing import. \
+             Then start the server, and put [signing] with enabled = true and the algorithm of the \
+             key into its zone.toml with tadoru config edit zones/{id}/zone.toml. This version makes no \
+             first key itself"
         ),
         why => format!("nothing changed: {why}"),
     }
@@ -254,12 +314,21 @@ fn next(now: &Value) -> Option<String> {
     let apex = now.get("name")?.as_str()?;
     Some(match now.get("state")?.as_str()? {
         "held" => format!(
-            "The name is still held. Start the server, then compare the DS record with the ones of the \
-             parent zone. After that run `tadoru zone signing override {apex} --serve`"
+            "The name is still held. Compare the DS record with the ones of the parent zone. If the \
+             parent has a DS record of another key, delete that record there first. From the moment when \
+             each server of the parent zone no longer has it, wait 7 days, or the TTL of that record and \
+             3 days where that is longer. Do this also where the parent shows no DS record now and an old \
+             one went less than that time ago. A resolver that cannot reach the servers can serve an old \
+             answer for up to three days past its TTL. Where the parent had the DS record of this \
+             key alone for all of that time, no wait is needed. Then start the server, and run `tadoru \
+             zone signing override {apex} --serve`. Add the DS record of a new key 7 days after each \
+             server of the zone serves the new signed version, and not before"
         ),
-        _ => String::from(
+        "key_ready" | "not_signed" => String::from(
             "The key signs nothing until the signing of the zone is on. Start the server",
         ),
+        // The key can be the one that signs the zone.
+        _ => String::from("Start the server"),
     })
 }
 
@@ -296,7 +365,8 @@ fn read_key(file: &Path, input: BorrowedFd<'_>, notes: &mut dyn Write) -> Result
         "tadoru zone signing import ZONE --key-file - < key.pem",
     )?;
     let stat = rustix::fs::fstat(&descriptor).map_err(|errno| failed("read", errno))?;
-    if FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile && stat.st_mode & 0o077 != 0 {
+    let is_of_others = stat.st_mode & 0o077 != 0 || stat.st_uid != euid();
+    if FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile && is_of_others {
         let _ = writeln!(
             notes,
             "note: other users of this host can have access to {source}. Delete that copy after the import"

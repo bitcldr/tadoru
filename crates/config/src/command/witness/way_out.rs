@@ -45,6 +45,8 @@ pub enum PrintedCommand<'a> {
     },
     /// With a place for the ID of the zone and for the key file, which the person fills in.
     Import,
+    /// A new key for a held name, with a place for the ID of the zone.
+    NewKey,
     Serve {
         apex: &'a str,
     },
@@ -98,6 +100,7 @@ impl Display for PrintedCommand<'_> {
                 write!(out, "tadoru zone journal remake {}", zone_argument(zone))
             }
             Self::Import => out.write_str("tadoru zone signing import <zone> --key-file <file>"),
+            Self::NewKey => out.write_str("tadoru zone signing on <zone> --new-key"),
             Self::Serve { apex } => {
                 write!(out, "tadoru zone signing override {} --serve", name(apex))
             }

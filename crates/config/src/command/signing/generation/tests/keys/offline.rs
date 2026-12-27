@@ -19,6 +19,7 @@ use crate::command::applying::Purpose;
 use crate::command::signing::import::KeyImported;
 use crate::command::signing::on::{KeyOutcome, SignChoice, SignOn, SignOnError, TurnedOn};
 use crate::command::signing::rollover::NotRolled;
+use crate::command::witness::tests::offline;
 use crate::command::{Freeze, Thaw, ThawSerial};
 
 /// The tables of the serial witness.
@@ -437,6 +438,32 @@ fn a_stopped_server_reads_the_journal_of_the_zone() {
     }
 }
 
+/// The steps for a held name that is frozen and has no key: the zone is thawed on the running server, which
+/// needs no key for that, and only then does the stopped server take one.
+/// Break: the thaw of a held name with no key is refused.
+#[test]
+fn a_held_name_is_thawed_before_its_key() {
+    let zoned = Zoned::new();
+    let server = zoned.start();
+    assert!(matches!(try_freeze(&server, "f"), Ok(Freeze::Made(_))));
+    drop(server);
+    hold(&zoned.disk.dir, APEX);
+    zoned.keys.take(CURRENT);
+    let stopped = Stopped::on(&zoned.disk, &zoned.keys);
+    let refused = stopped.refuses(&zoned.keys, &new_key(), "frozen");
+    let is_frozen = matches!(refused, SignOnError::Command(CommandError::Frozen(_)));
+    assert!(is_frozen, "{refused}");
+    drop(stopped);
+
+    let server = zoned.start();
+    let made = thaw(&server, "t", ThawSerial::AsWritten);
+    assert!(matches!(made, Ok(Thaw::Made(_))), "{made:?}");
+    drop(server);
+    let (stopped, key) = (Stopped::on(&zoned.disk, &zoned.keys), new_key());
+    stopped.import("k", &key).unwrap();
+    assert!(has_key(&zoned.keys, CURRENT, &key));
+}
+
 /// A thaw whose revision is committed and whose append failed waits for the start that appends it. The
 /// journal reads as the one of a thawed zone, and the key does not come before that start.
 /// Break: the thaw that waits is not asked.
@@ -563,6 +590,74 @@ fn a_stopped_server_signs_nothing() {
     let refused = stopped.0.zones().signing().start_zsk_rollover(&id());
     assert!(matches!(refused, Err(NotRolled::NotFree)), "{refused:?}");
     assert!(stopped.0.witness_lock().is_none());
+}
+
+/// The way out of a zone that waits for its first version: a change that takes `[signing]` out counts once it
+/// is in force. An edit of the file alone does not. With the table back, the next start signs with the key.
+/// Breaks: the way out names an edit of the file. The look reads the file of the config root.
+#[test]
+fn the_table_goes_before_a_stopped_import() {
+    let first = First::new((true, false));
+    let file = first.disk.dir.path().join("config").join(META);
+    let signed = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, PLAIN).unwrap();
+    let stopped = Stopped::on(&first.disk, &first.keys);
+    let refused = stopped.refuses(&first.keys, &new_key(), "the file alone");
+    assert!(
+        matches!(refused, SignOnError::NeedsSignature(_)),
+        "{refused}"
+    );
+    let said = refused.to_string();
+    assert!(
+        said.contains("tadoru config edit zones/example-test/zone.toml")
+            && said.contains("the file alone does not count")
+            && said.contains("--algorithm"),
+        "{said}"
+    );
+    std::fs::write(&file, signed).unwrap();
+    drop(stopped);
+
+    let key = new_key();
+    offline(&first.disk.dir, NOW + 40, |manager| {
+        manager
+            .submit(command("out", replace(META, PLAIN)), at(40))
+            .unwrap();
+    });
+    let stopped = Stopped::on(&first.disk, &first.keys);
+    stopped.import("k", &key).unwrap();
+    drop(stopped);
+    assert!(has_key(&first.keys, CURRENT, &key));
+}
+
+/// The ledger that does not read after the key file is in its place gives the error of a store, which does
+/// not say that nothing changed. The key is there, and a start ends the change.
+/// Break: the error is the one of a refusal.
+#[test]
+fn a_ledger_that_does_not_read_after_the_key_is_no_refusal() {
+    let zone = Bare::new(false);
+    let stopped = Stopped::on(&zone.disk, &zone.keys);
+    let file = state_root(&zone.disk.dir).join(state::STATE_FILE);
+    zone.keys.before("commit", move || {
+        let connection = rusqlite::Connection::open(file).unwrap();
+        connection
+            .execute_batch("UPDATE commands SET received_at = 'x' || received_at WHERE id = 'k'")
+            .unwrap();
+    });
+    let key = new_key();
+    let done = stopped.import("k", &key);
+    assert!(
+        matches!(done, Err(SignOnError::Command(CommandError::Storage(_)))),
+        "{done:?}"
+    );
+    assert!(has_key(&zone.keys, CURRENT, &key));
+    drop(stopped);
+    zone.disk.outside(
+        "UPDATE commands SET received_at = CAST(substr(received_at, 2) AS INTEGER) WHERE id = 'k'",
+    );
+    let server = zone.start();
+    assert!(has_key(&zone.keys, CURRENT, &key));
+    assert_eq!(server.state("k"), CommandState::Activated);
+    assert!(!zone.disk.is_open());
 }
 
 /// With the server stopped, no rollback deletes a zone whose key file waits for its place, gives its id

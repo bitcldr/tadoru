@@ -107,8 +107,10 @@ pub enum SignOnError {
     /// An import with the server stopped, into a zone that waits for its first version.
     #[error(
         "the zone {0} asks for signing, and only the running server makes its first signature. To \
-         import a key with the server stopped, take [signing] out of its zone.toml first, and put it back \
-         once the server runs"
+         import a key with the server stopped, take [signing] out first with tadoru config edit \
+         zones/{0}/zone.toml, which puts the change in force. A change of the file alone does not count. \
+         Then import the key again, with --algorithm for a key of ed25519 or rsasha256. Start the server, \
+         and put [signing] back with the same command and with that algorithm"
     )]
     NeedsSignature(ZoneId),
     #[error("the last change of the zone {0} is not settled. Run this again")]

@@ -64,6 +64,35 @@ fn no_key_is_read_before_the_looks() {
     assert!(nowhere.unwrap_err().contains("could not be opened"));
 }
 
+/// A user that does not own the state root is refused before the lock and the key, for both commands, and no
+/// directory of the secrets comes.
+/// Break: the owner is not asked.
+#[cfg(debug_assertions)]
+#[test]
+fn another_owner_of_the_state_root_is_refused() {
+    use crate::cli::secret::OWNER;
+    let (_dir, roots) = adopted_with_zone(RECORDS);
+    let _open = settings::open_signing_for_tests();
+    OWNER.with(|cell| cell.set(Some(euid() + 1)));
+    let imported = unread_by(&roots, "home-arpa");
+    let asks = Settings {
+        algorithm: None,
+        denial: None,
+        signature_days: None,
+        new_key: true,
+    };
+    let made = on(&roots, "home-arpa", asks).unwrap_err();
+    OWNER.with(|cell| cell.set(None));
+    for (refused, command) in [(imported, "import"), (made, "on")] {
+        assert!(
+            refused.contains("belongs to user")
+                && refused.contains(&format!("sudo -u tadoru tadoru zone signing {command} ")),
+            "{refused}"
+        );
+    }
+    assert!(!roots.state.path.join("secrets").exists());
+}
+
 /// A build that signs no zone says so for both commands, and it does not look at the state root.
 /// Break: the words are the ones of a missing state root.
 #[test]
@@ -115,7 +144,7 @@ fn a_terminal_is_refused() {
 
 /// An ordinary file that another user can have access to gets one line, by its path and as standard input. A
 /// file of this user alone and a pipe get none.
-/// Breaks: the mode of a pipe counts. The bits of the group do not count.
+/// Breaks: the mode of a pipe counts. The bits of the group do not count. The owner of the file is not asked.
 #[test]
 fn an_open_copy_of_the_key_gets_a_line() {
     let dir = tempfile::tempdir().unwrap();
@@ -143,6 +172,12 @@ fn an_open_copy_of_the_key_gets_a_line() {
             );
         }
     }
+    // The owner of the file can read it, also where the mode is for that user alone.
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    crate::cli::secret::EUID.with(|cell| cell.set(Some(euid() + 1)));
+    let said = lines_of(&path, piped().as_fd());
+    crate::cli::secret::EUID.with(|cell| cell.set(None));
+    assert!(said.contains("Delete that copy"), "{said}");
     assert_eq!(lines_of(Path::new("-"), piped().as_fd()), "");
     // A pipe with a name has a mode as a file does, and no copy of the key stays in it.
     let fifo = dir.path().join("pipe");
@@ -244,9 +279,70 @@ fn each_end_has_its_words() {
         let said = outcome(&id, (failed, Some("why".into()))).unwrap_err();
         assert!(said.contains("why") && !said.contains("already"), "{said}");
     }
-    let open = CommandError::NotSettled {
-        command: config::CommandId::new("k").unwrap(),
+    let named = || config::CommandId::new("k").unwrap();
+    let failed = state::StoreError::Failed {
+        operation: "reading a command",
+        problem: String::from("the disk"),
     };
-    let said = refusal(&id, SignOnError::Command(open));
-    assert!(said.contains("Start the server"), "{said}");
+    // Each of the three can come after the key is in its place.
+    for (error, way) in [
+        (
+            CommandError::NotSettled { command: named() },
+            "Start the server",
+        ),
+        (
+            CommandError::Storage(failed),
+            "Once the store reads again, start the server",
+        ),
+        (
+            CommandError::AlreadyFailed {
+                id: named(),
+                problem: String::from("why"),
+            },
+            "tadoru zone signing show a-test",
+        ),
+    ] {
+        let said = refusal(&id, SignOnError::Command(error));
+        assert!(said.contains(way), "{said}");
+        assert!(!said.contains("nothing changed"), "{said}");
+    }
+}
+
+/// What comes next, by the state of the zone. A key of a zone that is or was served signed is not said to
+/// sign nothing, and the DS record of a new key is the last step.
+/// Break: each zone that is not held gets the words of a key that waits.
+#[test]
+fn the_next_step_fits_the_state() {
+    let next = |state: &str| next(&serde_json::json!({"name": "a.test.", "state": state})).unwrap();
+    for state in ["key_ready", "not_signed"] {
+        assert!(next(state).contains("signs nothing until"), "{state}");
+    }
+    for state in ["waits", "stopped", "signed", "a_later_one"] {
+        assert_eq!(next(state), "Start the server", "{state}");
+    }
+    let held = next("held");
+    let at = |part: &str| held.find(part).unwrap();
+    assert!(at("delete that record there first") < at("start the server"));
+    assert!(at("start the server") < at("override a.test. --serve"));
+    assert!(at("override a.test. --serve") < at("Add the DS record of a new key 7 days after"));
+    assert!(at("wait 7 days, or the TTL of that record and 3 days") < at("start the server"));
+    assert!(at("shows no DS record now") < at("start the server"));
+}
+
+/// No text sends a person from a stopped server to a running one and back: for a zone that is not held, both
+/// texts of `on` name the import and the edit of its file, which work in this version.
+/// Break: the words of the change itself, which say to start the server and turn the signing on there.
+#[test]
+fn the_ways_of_on_make_no_circle() {
+    let id = ZoneId::new("a-test").unwrap();
+    for said in [
+        refusal(&id, SignOnError::NeedsServer),
+        String::from(ON_WAY_OUT),
+    ] {
+        assert!(said.contains("tadoru zone signing import"), "{said}");
+        assert!(said.contains("tadoru config edit"), "{said}");
+        assert!(!said.contains("turn the signing on there"), "{said}");
+        let settings = "[signing] with enabled = true and the algorithm of the key";
+        assert!(said.contains(settings), "{said}");
+    }
 }

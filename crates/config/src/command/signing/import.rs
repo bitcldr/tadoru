@@ -76,7 +76,8 @@ impl SigningHandle<'_> {
     /// # Errors
     ///
     /// [`SignOnError`], with nothing left of the change, but for [`CommandError::NotSettled`]: that
-    /// change goes on, and a repeat of the command gets its answer.
+    /// change goes on, and a repeat of the command gets its answer. After a [`CommandError::Storage`] the
+    /// key can be in its place too.
     pub fn import_key(
         &self,
         id: &CommandId,

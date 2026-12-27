@@ -597,6 +597,15 @@ fn runs_as_it_says(command: &config::PrintedCommand<'_>) {
             }
             read => panic!("{text}: {read:?}"),
         },
+        Printed::NewKey => match zone_command() {
+            ZoneCommand::Signing {
+                what: ZoneSigningCommand::On { zone, settings },
+            } => {
+                assert_eq!(zone, "home-1", "{text}");
+                assert!(settings.is_new_key_alone(), "{text}");
+            }
+            read => panic!("{text}: {read:?}"),
+        },
         Printed::Serve { apex } => overrides(apex, state::OverrideWay::Serve),
         Printed::Leave { apex } => overrides(apex, state::OverrideWay::Leave),
         Printed::Move { from, to } => assert_eq!(words, ["mv", "-n", "--", from, to]),
@@ -628,6 +637,7 @@ fn each_printed_command_does_what_its_step_says() {
         let mut known = vec![
             Printed::Reset { apex },
             Printed::Import,
+            Printed::NewKey,
             Printed::Serve { apex },
             Printed::Leave { apex },
             Printed::Move {
