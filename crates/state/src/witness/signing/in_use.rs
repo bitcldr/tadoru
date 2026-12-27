@@ -1,5 +1,5 @@
-//! The keys that a zone is served with: since which version its key file signs, and since when its
-//! active ZSK is in use.
+//! The keys that a zone is served with: since which version its key file signs, and which
+//! ZSK the last look saw, since when.
 //!
 //! A change of a key file replaces a key in the caches of the world, so each step of a rollover waits
 //! from the first version of its key file. [`KeyBrought`] is that version. Each function that writes
@@ -15,7 +15,7 @@ use crate::error::StoreError;
 use crate::witness::{Length, SerialWitness, apex_text};
 
 /// The eleventh migration of the part `serials`: the first version of the key file of an apex, and the
-/// active ZSK with its age. A row of an earlier build has none of them, because nothing says when its
+/// ZSK that the last look saw, with its age. A row of an earlier build has none of them, because nothing says when its
 /// key file began to sign.
 pub(in crate::witness) const MIGRATION_11: &str = "
     -- The serial of the first version that this node committed with the key file in `key`, and when,
@@ -25,8 +25,9 @@ pub(in crate::witness) const MIGRATION_11: &str = "
     ALTER TABLE served_signed ADD COLUMN brought_at INTEGER
         CHECK ((brought_at IS NULL) = (brought IS NULL));
 
-    -- The SHA-256 digest of the DNSKEY data of the active ZSK, and since when it is the active one by
-    -- the wall clock, or both NULL while no look saw it.
+    -- The SHA-256 digest of the DNSKEY data of the ZSK that the last look saw as the active one, and
+    -- the first look that saw it so, by the wall clock, or both NULL while no look saw one. The key can
+    -- be of an earlier key file than the one in `key`.
     ALTER TABLE served_signed ADD COLUMN zsk BLOB
         CHECK (zsk IS NULL OR length(zsk) = 32);
     ALTER TABLE served_signed ADD COLUMN zsk_since INTEGER
@@ -40,7 +41,10 @@ pub struct KeyBrought {
     pub at: UnixSeconds,
 }
 
-/// The active ZSK of an apex.
+/// The ZSK of an apex that the last look saw as the active one. It can be of an earlier key file,
+/// because a change of keys leaves it as it was until the next look. A reader uses `since` only where
+/// `key` is the digest of the active ZSK of the key file that it read. With any other digest, the age
+/// of the active ZSK is not known.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ActiveZsk {
     /// The SHA-256 digest of the DNSKEY data of the key.

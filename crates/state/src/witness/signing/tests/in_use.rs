@@ -357,16 +357,20 @@ fn a_release_brings_its_key_file() {
     }
 }
 
-/// A stored version with no time, a time with no version, and a value out of its range are damage. Break:
-/// the time is read as absent.
+/// A version or a key with no time, a time with no version or key, and a value out of its range are
+/// damage. Breaks: the time is read as absent, or it is not read where its value is absent.
 #[test]
 fn a_half_of_a_fact_does_not_read() {
     for damage in [
         "brought_at = NULL",
+        "brought = NULL",
         "brought = -1",
         "brought = 4294967296",
         "zsk = zeroblob(31), zsk_since = 1",
         "zsk = zeroblob(32)",
+        "zsk_since = 1",
+        "ds_ready = zeroblob(32)",
+        "ds_ready_at = 1",
     ] {
         let (dir, store) = store();
         sign(&store, "a.test");

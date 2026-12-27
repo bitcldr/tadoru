@@ -370,7 +370,9 @@ pub struct ServedSigned {
     /// The first version that this node committed with `key`, or `None` where nothing says it: after a
     /// restore, for a row of an earlier build, and for a key file that no version of the zone has yet.
     pub brought: Option<KeyBrought>,
-    /// The active ZSK, or `None` while no look saw it. A key file with one key for all has none.
+    /// The ZSK that the last look saw as the active one, or `None` while no look saw one. It can be of
+    /// an earlier key file, so a reader compares it first ([`ActiveZsk`]). A key file with one key for
+    /// all has none.
     pub zsk: Option<ActiveZsk>,
 }
 

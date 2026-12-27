@@ -162,6 +162,19 @@ impl<'a, 'r> Cells<'a, 'r> {
         self.get(at).map(UnixSeconds::new)
     }
 
+    /// `value` with its time in column `at`. The two are there together, or neither is.
+    fn with_time<T>(
+        &self,
+        value: Option<T>,
+        at: usize,
+    ) -> Result<Option<(T, UnixSeconds)>, StoreError> {
+        match (value, self.number::<i64>(at)?) {
+            (Some(value), Some(time)) => Ok(Some((value, UnixSeconds::new(time)))),
+            (None, None) => Ok(None),
+            _ => Err(self.bad("a value and its time are not both there")),
+        }
+    }
+
     /// `value`, where a rule of the table says that it is there.
     fn present<T>(&self, value: Option<T>) -> Result<T, StoreError> {
         value.ok_or_else(|| self.bad("a value is missing"))
@@ -285,27 +298,18 @@ pub(in crate::witness) fn read(connection: &Connection) -> Result<SigningRows, S
                 apex,
                 since: cells.time(2)?,
                 key: cells.octets(3)?,
-                ds_ready: match cells.octets(4)? {
-                    Some(key) => Some(DsReady {
-                        key,
-                        at: cells.time(5)?,
-                    }),
-                    None => None,
-                },
-                brought: match cells.number::<u32>(6)? {
-                    Some(serial) => Some(KeyBrought {
+                ds_ready: cells
+                    .with_time(cells.octets(4)?, 5)?
+                    .map(|(key, at)| DsReady { key, at }),
+                brought: cells
+                    .with_time(cells.number::<u32>(6)?, 7)?
+                    .map(|(serial, at)| KeyBrought {
                         serial: Serial::new(serial),
-                        at: cells.time(7)?,
+                        at,
                     }),
-                    None => None,
-                },
-                zsk: match cells.octets(8)? {
-                    Some(key) => Some(ActiveZsk {
-                        key,
-                        since: cells.time(9)?,
-                    }),
-                    None => None,
-                },
+                zsk: cells
+                    .with_time(cells.octets(8)?, 9)?
+                    .map(|(key, since)| ActiveZsk { key, since }),
             })
         },
     )?;
