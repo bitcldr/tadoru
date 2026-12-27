@@ -16625,11 +16625,11 @@ export type CreateTokenData = {
      * The current password of your account, and a label if you want one
      */
     body: NewToken;
-    headers?: {
+    headers: {
         /**
          * The forgery token from the session, which this route always needs, because it takes a session alone
          */
-        'x-csrf-token'?: string | null;
+        'x-csrf-token': string;
     };
     path?: never;
     query?: never;

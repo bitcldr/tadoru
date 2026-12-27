@@ -521,8 +521,14 @@ fn a_write_asks_again_for_all_that_the_check_stood_on() {
     let spent: Between<'_> = &|_, sql, _| {
         sql.execute_batch("UPDATE tokens SET spent_at = 1").unwrap();
     };
-    let of_bob: Between<'_> = &|store, sql, _| {
+    // With the mark of the first account, so that the owner alone is another.
+    let of_bob: Between<'_> = &|store, sql, id| {
         let bob = made(store, "bob", Role::Operator).id;
+        sql.execute(
+            "UPDATE accounts SET mark = (SELECT mark FROM accounts WHERE id = ?1) WHERE id = ?2",
+            [id, &bob],
+        )
+        .unwrap();
         sql.execute("UPDATE sessions SET account = ?1", [&bob])
             .unwrap();
         sql.execute("UPDATE tokens SET account = ?1", [&bob])

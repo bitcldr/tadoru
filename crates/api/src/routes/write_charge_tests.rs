@@ -453,6 +453,12 @@ async fn a_held_write_of_the_accounts_keeps_its_charge(
     request: Request<Body>,
     charged: impl Fn() -> usize,
 ) {
+    a_held_task_keeps_its_charge(name, router, request, 0, charged).await;
+}
+
+/// The next task of the accounts on this thread waits. It gives the end that says when the task started, and
+/// the end that lets it go.
+fn hold_the_next() -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
     let (started, heard) = std::sync::mpsc::channel();
     let (release, waits) = std::sync::mpsc::channel();
     let stall = crate::zone_records::Stall {
@@ -460,11 +466,31 @@ async fn a_held_write_of_the_accounts_keeps_its_charge(
         release: waits,
     };
     super::HELD_STALL.with(|cell| cell.set(Some(stall)));
+    (heard, release)
+}
+
+/// The same for a request with more than one task: the first `before_it` tasks run, and the one after them
+/// is held.
+async fn a_held_task_keeps_its_charge(
+    name: &str,
+    router: &Router,
+    request: Request<Body>,
+    before_it: usize,
+    charged: impl Fn() -> usize,
+) {
+    let (mut heard, mut release) = hold_the_next();
     let sent = {
         let router = router.clone();
         tokio::spawn(async move { crate::zones::tests::call(&router, request).await })
     };
     until(name, || heard.try_recv().is_ok()).await;
+    for _ in 0..before_it {
+        // The next one is held before this one goes on.
+        let (next_heard, next_release) = hold_the_next();
+        release.send(()).unwrap();
+        (heard, release) = (next_heard, next_release);
+        until(name, || heard.try_recv().is_ok()).await;
+    }
     let before = charged();
     assert!(before > 0, "{name}: the body is charged");
 
@@ -494,7 +520,7 @@ fn admin(method: &str, path: &str, body: &str) -> Request<Body> {
 }
 
 /// The writes of an account, a password and a token, whose tasks copy fields of the body. Break:
-/// pass no charge to the task of one of the four.
+/// pass no charge to the task of one of the four, or to one of the two tasks of a new token, the hash and the write.
 #[tokio::test(start_paused = true)]
 async fn a_write_of_the_accounts_keeps_its_charge_past_its_answer() {
     let (_dir, mut state, _manager, _token) = crate::testing::served_as(Role::Admin);
@@ -503,25 +529,39 @@ async fn a_write_of_the_accounts_keeps_its_charge_past_its_answer() {
     let (bodies, auth) = (Arc::clone(&state.bodies), Arc::clone(&state.auth));
     let router = crate::testing::router(state, crate::Door::Socket);
     let password = r#"{"password": "another long passphrase"}"#;
-    for (method, path, body) in [
+    for (method, path, body, before_it) in [
         (
             "POST",
             String::from("/api/accounts"),
             r#"{"name": "held", "role": "viewer"}"#,
+            0,
         ),
         (
             "PATCH",
             format!("/api/accounts/{keeper}"),
             r#"{"display": "Held"}"#,
+            0,
         ),
-        ("PUT", format!("/api/accounts/{keeper}/password"), password),
+        (
+            "PUT",
+            format!("/api/accounts/{keeper}/password"),
+            password,
+            0,
+        ),
         (
             "POST",
             String::from("/api/tokens"),
             r#"{"label": "held", "password": "a long enough passphrase"}"#,
+            0,
+        ),
+        (
+            "POST",
+            String::from("/api/tokens"),
+            r#"{"label": "held", "password": "a long enough passphrase"}"#,
+            1,
         ),
     ] {
-        let name = format!("{method} {path}");
+        let name = format!("{method} {path}, task {before_it}");
         let request = if path == "/api/tokens" {
             super::tests::person(&auth)
                 .method(method)
@@ -532,8 +572,39 @@ async fn a_write_of_the_accounts_keeps_its_charge_past_its_answer() {
         } else {
             admin(method, &path, body)
         };
-        a_held_write_of_the_accounts_keeps_its_charge(&name, &router, request, || charged(&bodies))
-            .await;
+        a_held_task_keeps_its_charge(&name, &router, request, before_it, || charged(&bodies)).await;
+    }
+}
+
+/// A password that is still being hashed or checked when its request times out keeps its place at the
+/// hash, so requests that nobody waits for run no more hashes at once than the server allows. Break: hold the
+/// permit in the handler and not in the task, of a new password or of the proof of a new token.
+#[tokio::test(start_paused = true)]
+async fn a_hash_keeps_its_place_past_its_answer() {
+    let (_dir, mut state, _manager, _token) = crate::testing::served_as(Role::Admin);
+    state.auth_reads = Arc::new(crate::auth::Reads::inline());
+    let keeper = state.auth.account_named("keeper").unwrap().unwrap().id;
+    let (hashing, auth) = (Arc::clone(&state.hashing), Arc::clone(&state.auth));
+    let places = hashing.available_permits();
+    let router = crate::testing::router(state, crate::Door::Socket);
+    let proof = super::tests::person(&auth)
+        .method("POST")
+        .uri("/api/tokens")
+        .header(JSON.0, JSON.1)
+        .body(Body::from(
+            r#"{"label": "held", "password": "a long enough passphrase"}"#,
+        ))
+        .unwrap();
+    let password = admin(
+        "PUT",
+        &format!("/api/accounts/{keeper}/password"),
+        r#"{"password": "another long passphrase"}"#,
+    );
+    for (name, request) in [("the proof", proof), ("a new password", password)] {
+        a_held_task_keeps_its_charge(name, &router, request, 0, || {
+            places - hashing.available_permits()
+        })
+        .await;
     }
 }
 

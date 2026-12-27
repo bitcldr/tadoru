@@ -16,6 +16,9 @@ export function readTokens(signal?: AbortSignal, send?: typeof fetch): Promise<R
 // token.
 export const PASSWORD_SETTING = "password"
 
+// The interceptor of client.ts sets the forgery token, so this sets none.
+const SET_ELSEWHERE = {} as { "x-csrf-token": string }
+
 // The body holds the current password of the account of the user, and the
 // label where it is not empty. The answer holds the token, and the server
 // shows it this once only. Keep the password and the token out of every log
@@ -28,7 +31,7 @@ export function createToken(
   send?: typeof fetch,
 ): Promise<Result<Created>> {
   const body = label ? { label, password } : { password }
-  return call(postToken({ body, meta: { refusedSetting: PASSWORD_SETTING }, fetch: send }))
+  return call(postToken({ headers: SET_ELSEWHERE, body, meta: { refusedSetting: PASSWORD_SETTING }, fetch: send }))
 }
 
 // The server answers 204.

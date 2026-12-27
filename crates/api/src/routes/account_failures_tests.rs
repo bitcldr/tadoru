@@ -189,6 +189,51 @@ async fn a_wrong_current_password_counts_toward_the_threshold() {
     assert_eq!(alarms(&kept).len(), 1, "{}", kept.text());
 }
 
+/// A wrong password on a new token counts once on each count: ten of them and ninety failed logins from
+/// other addresses write the line of the threshold, no sooner, and ten of them and twenty failed logins at
+/// other names use up the address. Break: count the account twice, or leave out the key of the address.
+#[tokio::test]
+async fn a_wrong_password_of_a_new_token_counts_once_on_each_count() {
+    let (kept, _logging) = crate::testing::capture();
+    let (_dir, router, state, _tester) = door();
+    let mint = || {
+        let mut request = crate::routes::tests::person(&state.auth)
+            .method("POST")
+            .uri("/api/tokens")
+            .header("content-type", "application/json")
+            .header("x-forwarded-for", "198.51.100.20")
+            .body(Body::from(r#"{"password": "not the right passphrase"}"#))
+            .unwrap();
+        // The cookie of a TCP door has another name than the one of the socket.
+        let cookie = request.headers()["cookie"].to_str().unwrap();
+        let cookie = format!("__Host-{cookie}").parse().unwrap();
+        request.headers_mut().insert("cookie", cookie);
+        request
+    };
+    for _ in 0..10 {
+        assert_eq!(status_of(&router, mint()).await, StatusCode::UNAUTHORIZED);
+    }
+    assert_eq!(
+        status_of(&router, mint()).await,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    for name in ["one", "two"] {
+        guess(&router, "198.51.100.20", name, 10).await;
+    }
+    let past = log_in("198.51.100.20", "three", "a wrong passphrase");
+    assert_eq!(
+        status_of(&router, past).await,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    for n in 1..=8 {
+        guess(&router, &format!("198.51.100.{n}"), "tester", 10).await;
+    }
+    guess(&router, "198.51.100.9", "tester", 9).await;
+    assert!(alarms(&kept).is_empty(), "{}", kept.text());
+    guess(&router, "198.51.100.9", "tester", 1).await;
+    assert_eq!(alarms(&kept).len(), 1, "{}", kept.text());
+}
+
 /// A change of one's own password that names no current password is refused as a wrong one is,
 /// and counts against the limits, but it is no guess at the password: fifty of them, from five
 /// addresses, write no line of the threshold and add no count of the account. Break: a count of

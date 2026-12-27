@@ -66,7 +66,7 @@ async fn during<F: Future<Output = ()>>(
     state: &crate::ApiState,
     router: &axum::Router,
     probe: Request<Body>,
-    request: Request<Body>,
+    request: impl FnOnce() -> Request<Body>,
     between: impl FnOnce() -> F,
 ) -> (StatusCode, String) {
     let reads = || state.auth_reads.started.load(Ordering::SeqCst);
@@ -81,6 +81,8 @@ async fn during<F: Future<Output = ()>>(
         .await
         .unwrap();
     let start = reads();
+    // Made after the probe, so a slow probe takes nothing from the life of a short session.
+    let request = request();
     let waiting = tokio::spawn({
         let router = router.clone();
         async move { call(&router, request).await }
@@ -233,20 +235,25 @@ async fn a_person_who_changed_during_the_hash_writes_nothing() {
                 .unwrap()
                 .verifier;
             let tokens = state.auth.tokens().unwrap().len();
-            let ends = match between {
-                Between::TheEnd => now_seconds() + 3,
-                _ => now_seconds() + 600,
+            let sent = std::cell::OnceCell::new();
+            let request = || {
+                let ends = match between {
+                    Between::TheEnd => now_seconds() + 3,
+                    _ => now_seconds() + 600,
+                };
+                let request = ask(person_until(&state.auth, ends), PASSWORD);
+                sent.set((request.headers().clone(), ends)).unwrap();
+                request
             };
-            let request = ask(person_until(&state.auth, ends), PASSWORD);
-            let headers = request.headers().clone();
             let (status, answer) = during(&state, &router, probe, request, || async {
+                let (headers, ends) = sent.get().unwrap();
                 match between {
                     Between::Nothing => {}
                     Between::RoleThereAndBack => role_there_and_back(&state),
-                    Between::LogOut => log_out(&router, &headers).await,
+                    Between::LogOut => log_out(&router, headers).await,
                     Between::TheEnd => {
                         let wait = std::time::Duration::from_secs(4);
-                        assert!(crate::testing::within(wait, || now_seconds() >= ends).await);
+                        assert!(crate::testing::within(wait, || now_seconds() >= *ends).await);
                     }
                 }
             })
@@ -296,7 +303,7 @@ async fn a_token_revoked_during_the_hash_sets_no_password() {
         .verifier;
     let id = crate::testing::TOKEN.split_once('.').unwrap().0;
     let probe = own_password(&state, signed(), "not the passphrase");
-    let request = own_password(&state, signed(), PASSWORD);
+    let request = || own_password(&state, signed(), PASSWORD);
     let (status, answer) = during(&state, &router, probe, request, || async {
         let revoke = person(&state.auth)
             .method("DELETE")

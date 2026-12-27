@@ -4584,7 +4584,7 @@ Role: any role. The token acts as you, so it carries your role.
 
 | In | Name | Type | Required | Description |
 | --- | --- | --- | --- | --- |
-| header | `x-csrf-token` | string | no | The forgery token from the session, which this route always needs, because it takes a session alone |
+| header | `x-csrf-token` | string | yes | The forgery token from the session, which this route always needs, because it takes a session alone |
 | body | `label` | string | no | What it is for, in your words, at most 200 characters. Shown in the list, so that revoking the right one does not need a guess. |
 | body | `password` | string | yes | The current password of your account. Required: a session alone cannot make a token, so a stolen cookie does not become a token of its own account that outlives the session. A wrong one counts as a failed login. |
 

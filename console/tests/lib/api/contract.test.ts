@@ -26,8 +26,31 @@ test("a different info.version gives a mismatch with the number of the server", 
   assert.deepEqual(readContract({ info: { version: "7" } }), { match: false, server: "7" })
 })
 
-test("the console supports contract 6, where a session alone makes an API token", () => {
+test("the console supports contract 6, where a new API token takes a session, its forgery token and the password", () => {
   assert.equal(SUPPORTED_CONTRACT, "6")
+  const document = fixture as unknown as {
+    paths: Record<
+      string,
+      {
+        post: {
+          security: unknown
+          parameters: { name: string; required: boolean; schema: { type: unknown } }[]
+          requestBody: { required: boolean; content: Record<string, { schema: unknown }> }
+        }
+      }
+    >
+    components: { schemas: Record<string, { required: string[]; properties: Record<string, { type: unknown }> }> }
+  }
+  const mint = document.paths["/api/tokens"]?.post
+  assert.deepEqual(mint?.security, [{ session: [] }])
+  assert.deepEqual(
+    mint?.parameters.map(({ name, required, schema }) => [name, required, schema.type]),
+    [["x-csrf-token", true, "string"]],
+  )
+  assert.equal(mint?.requestBody.required, true)
+  assert.deepEqual(mint?.requestBody.content["application/json"]?.schema, { $ref: "#/components/schemas/NewToken" })
+  assert.deepEqual(document.components.schemas.NewToken?.required, ["password"])
+  assert.equal(document.components.schemas.NewToken?.properties.password?.type, "string")
 })
 
 test("a missing info.version gives a mismatch with no number of the server", () => {

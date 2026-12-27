@@ -140,7 +140,7 @@ pub(super) async fn list_tokens(
     tag = "tokens",
     security(("session" = [])),
     params(
-        ("x-csrf-token" = Option<String>, Header, description = "The forgery token from the session, which this route always needs, because it takes a session alone"),
+        ("x-csrf-token" = String, Header, description = "The forgery token from the session, which this route always needs, because it takes a session alone"),
     ),
     request_body(
         content = NewToken,

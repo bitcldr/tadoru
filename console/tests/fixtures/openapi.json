@@ -11533,9 +11533,9 @@
             "name": "x-csrf-token",
             "in": "header",
             "description": "The forgery token from the session, which this route always needs, because it takes a session alone",
-            "required": false,
+            "required": true,
             "schema": {
-              "type": ["string", "null"]
+              "type": "string"
             }
           }
         ],
