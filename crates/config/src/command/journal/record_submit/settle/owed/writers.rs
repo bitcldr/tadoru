@@ -407,8 +407,10 @@ fn each_writer_answers_a_zone_that_its_try_stops() {
 
 /// Each writer of the journal of a zone that this server signs, or that it served signed, is refused
 /// before anything runs: no frame, no call of the ledger, and the row and its result stay. The
-/// refusal is no stop of the zone. The signing refuses no thaw of a zone with a policy, so there the owed
-/// result refuses it.
+/// refusal is no stop of the zone. The signing refuses no freeze and no thaw of a zone with a policy, so
+/// there the change that has no end refuses them. A prune says nothing, so the result that stays is its
+/// proof.
+/// Break: a writer that the signing refuses runs.
 #[test]
 fn no_writer_runs_for_a_signed_zone() {
     use crate::command::signing::guard::tests::{serve_signed, sign_live};
@@ -425,15 +427,22 @@ fn no_writer_runs_for_a_signed_zone() {
             let revision = owing.manager.generations.current().unwrap();
             LEDGER_CALLS.with(|calls| calls.set(0));
             let wrote = write(&owing, writer);
-            if writer != "prune" {
-                let words = wrote.expect_err(&what);
-                // An update goes on where the zone owes nothing.
-                let says = match (case, writer) {
-                    ("a policy", "thaw") => "owes the result of the change of records",
-                    (_, "update") => "owes the result",
-                    _ => "cannot change a signed zone",
-                };
-                assert!(words.contains(says), "{what}: {words}");
+            // Each writer by its name, so one that opens needs a line of its own.
+            let says = match (case, writer) {
+                (_, "update") => Some("owes the result"),
+                (_, "acme" | "record change" | "checkpoint") => Some("cannot change a signed zone"),
+                ("a policy", "freeze") => Some("has not settled"),
+                ("a policy", "thaw") => Some("owes the result of the change of records"),
+                ("served signed", "freeze" | "thaw") => Some("cannot change a signed zone"),
+                (_, "prune") => None,
+                _ => panic!("{what} has no expectation"),
+            };
+            match says {
+                None => assert_eq!(wrote, Ok(()), "{what}"),
+                Some(says) => {
+                    let words = wrote.expect_err(&what);
+                    assert!(words.contains(says), "{what}: {words}");
+                }
             }
             assert_eq!(LEDGER_CALLS.with(std::cell::Cell::get), 0, "{what}");
             assert!(owing.owed(), "{what}");
@@ -449,9 +458,10 @@ fn no_writer_runs_for_a_signed_zone() {
     }
 }
 
-/// The same holds where the zone owes nothing, so the refusal does not come from an owed result:
-/// each writer but the update names the signing, and the journal and the revision stay. A thaw finds
-/// that the zone is not frozen.
+/// The same where the zone owes nothing, so no refusal comes from an owed result. A freeze alone writes:
+/// one frame, and the zone is frozen. A thaw finds that the zone is not frozen. For each other writer the
+/// journal and the revision stay.
+/// Breaks: a writer that the signing refuses runs. The freeze is refused.
 #[test]
 fn no_writer_runs_for_a_signed_zone_that_owes_nothing() {
     use crate::command::signing::guard::tests::sign_live;
@@ -464,23 +474,32 @@ fn no_writer_runs_for_a_signed_zone_that_owes_nothing() {
         let journal = std::fs::read(&file).unwrap();
         let revision = owing.manager.generations.current().unwrap();
         let wrote = write(&owing, writer);
-        if writer == "thaw" {
-            assert_eq!(wrote, Ok(()), "{writer}");
-        } else if writer != "prune" {
-            let words = wrote.expect_err(writer);
+        // Each writer by its name, so one that opens needs a line of its own.
+        let says = match writer {
             // This process has no serial witness, so an update has no signed version.
-            let right = match writer {
-                "update" => "no new signed version",
-                _ => "cannot change a signed zone",
-            };
-            assert!(words.contains(right), "{writer}: {words}");
+            "update" => Some("no new signed version"),
+            "acme" | "record change" | "checkpoint" => Some("cannot change a signed zone"),
+            "freeze" | "thaw" | "prune" => None,
+            _ => panic!("{writer} has no expectation"),
+        };
+        match says {
+            None => assert_eq!(wrote, Ok(()), "{writer}"),
+            Some(says) => {
+                let words = wrote.expect_err(writer);
+                assert!(words.contains(says), "{writer}: {words}");
+            }
         }
-        assert_eq!(std::fs::read(&file).unwrap(), journal, "{writer}");
-        assert_eq!(
-            owing.manager.generations.current().unwrap(),
-            revision,
-            "{writer}"
-        );
+        let zones = owing.live.snapshot().zones.clone();
+        let zone = zones.iter().find(|zone| *zone.id() == example()).unwrap();
+        let is_freeze = writer == "freeze";
+        assert_eq!(zone.frozen().is_some(), is_freeze, "{writer}");
+        let is_same = std::fs::read(&file).unwrap() == journal;
+        assert_eq!(is_same, !is_freeze, "{writer}");
+        if !is_freeze {
+            // The checkpoint that a freeze makes first is a revision of its own.
+            let now = owing.manager.generations.current().unwrap();
+            assert_eq!(now, revision, "{writer}");
+        }
     }
 }
 
