@@ -1,7 +1,9 @@
 //! What a look at the servers of the signed zones starts from, and what it writes.
 //!
-//! The task of the looks asks the network with no lock of this crate. So each write compares the
-//! zone with what its read gave, and writes nothing where another change came in between.
+//! The task of the looks asks the network with no lock of this crate. So each write compares what
+//! its read gave: the apex, the key file, the last restore and the revision of a wait. A save that
+//! keeps the key file does not make what the servers showed false, so the version can be another
+//! one.
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -79,9 +81,9 @@ pub enum LookWrite<'a> {
 /// Why a look wrote nothing.
 #[derive(Debug, thiserror::Error)]
 pub enum LookNotWritten {
-    /// The zone, its version, its key file or what the look read changed. The next look starts
-    /// again.
-    #[error("the zone changed while the look ran")]
+    /// The zone is not signed any more, or its key file, the last restore or what the look read
+    /// changed. The next look starts again.
+    #[error("the signing of the zone changed while the look ran")]
     Changed,
     #[error(transparent)]
     Store(StoreError),
@@ -186,7 +188,7 @@ impl SigningHandle<'_> {
         let live = manager.live.as_ref().ok_or(LookNotWritten::Changed)?;
         let published = live.snapshot();
         let zone = published.zones.at_apex(&seen.apex);
-        if !zone.is_some_and(|zone| Arc::ptr_eq(zone, &seen.version)) {
+        if !zone.is_some_and(|zone| Candidate::Zone(zone).is_signed()) {
             return Err(LookNotWritten::Changed);
         }
         let files = manager.key_files.as_ref().and_then(|open| open().ok());
@@ -200,40 +202,47 @@ impl SigningHandle<'_> {
         let held = held.as_ref().filter(|held| !held.is_behind());
         let held = held.ok_or(LookNotWritten::Changed)?;
         let apex = apex_key(&seen.apex);
-        let written = held.on_signing(active.map(Revision::value), |store, basis| match write {
-            LookWrite::SawParent {
-                ds_ttl,
-                named,
-                begun,
-                cut,
-            } => {
-                let look = ParentLook {
-                    apex: &apex,
+        let written = held.on_signing(active.map(Revision::value), |store, basis| {
+            if basis.restore.map(state::RestoreId::octets) != seen.restore {
+                return Err(StoreError::SigningStale {
+                    what: "last restore",
+                });
+            }
+            match write {
+                LookWrite::SawParent {
                     ds_ttl,
                     named,
                     begun,
                     cut,
-                };
-                store.saw_parent(basis, &look).map(|()| None)
+                } => {
+                    let look = ParentLook {
+                        apex: &apex,
+                        ds_ttl,
+                        named,
+                        begun,
+                        cut,
+                    };
+                    store.saw_parent(basis, &look).map(|()| None)
+                }
+                LookWrite::KeepServer { server, read, wait } => store
+                    .keep_server(basis, &apex, server, read, wait)
+                    .map(|()| None),
+                LookWrite::KeepLost { read, wait } => {
+                    store.keep_lost(basis, &apex, read, wait).map(|()| None)
+                }
+                LookWrite::PutWait {
+                    wait,
+                    expect,
+                    ds_ttl,
+                } => store.put_wait(basis, wait, expect, ds_ttl).map(Some),
+                LookWrite::EndWait { expect, ready, at } => {
+                    store.end_wait(basis, expect, ready, at).map(|()| None)
+                }
+                LookWrite::WithdrawReady { key, wait, expect } => {
+                    store.withdraw_ready(basis, key, wait, expect)
+                }
+                LookWrite::DropReady { key } => store.drop_ready(basis, &apex, key).map(|_| None),
             }
-            LookWrite::KeepServer { server, read, wait } => store
-                .keep_server(basis, &apex, server, read, wait)
-                .map(|()| None),
-            LookWrite::KeepLost { read, wait } => {
-                store.keep_lost(basis, &apex, read, wait).map(|()| None)
-            }
-            LookWrite::PutWait {
-                wait,
-                expect,
-                ds_ttl,
-            } => store.put_wait(basis, wait, expect, ds_ttl).map(Some),
-            LookWrite::EndWait { expect, ready, at } => {
-                store.end_wait(basis, expect, ready, at).map(|()| None)
-            }
-            LookWrite::WithdrawReady { key, wait, expect } => {
-                store.withdraw_ready(basis, key, wait, expect)
-            }
-            LookWrite::DropReady { key } => store.drop_ready(basis, &apex, key).map(|_| None),
         })?;
         Ok(written)
     }

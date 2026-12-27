@@ -58,7 +58,7 @@ fn a_node_with_no_signed_zone_has_nothing_to_look_at() {
     );
 }
 
-/// Break: lose the wait, the version or the key file between the read and the write.
+/// Break: lose a write, or write over a row that another look wrote.
 #[test]
 fn a_look_writes_over_what_it_read() {
     let (disk, serial) = Disk::signed();
@@ -111,26 +111,32 @@ fn a_look_writes_over_what_it_read() {
     assert!(seen.lost.is_some());
 }
 
-/// Break: write for a version or a key file that is not in place any more.
+/// Break: refuse a write because a save made another version.
 #[test]
-fn a_look_of_a_zone_that_changed_writes_nothing() {
+fn a_save_that_keeps_the_key_file_keeps_the_look() {
     let (disk, serial) = Disk::signed();
     let server = disk.start(T0);
     let seen = looked_at(&server);
     server.edit("edit", serial + 1, 7).unwrap();
-    let written = put(&server, &seen, &first_wait(&seen), None);
-    assert!(
-        matches!(written, Err(LookNotWritten::Changed)),
-        "{written:?}"
-    );
+    put(&server, &seen, &first_wait(&seen), None).unwrap();
+    let read = looked_at(&server);
+    assert!(read.version.served_soa().serial.value() > serial);
+    assert_eq!(read.waits.len(), 1);
+}
 
+fn is_changed(written: &Result<Option<u64>, LookNotWritten>) -> bool {
+    matches!(written, Err(LookNotWritten::Changed))
+}
+
+/// Break: write for a key file that is not in place any more.
+#[test]
+fn a_new_key_file_between_the_read_and_the_write_writes_nothing() {
+    let (disk, _) = Disk::signed();
+    let server = disk.start(T0);
     let seen = looked_at(&server);
     disk.keys.put(&id(), &key(APEX).0);
     let written = put(&server, &seen, &first_wait(&seen), None);
-    assert!(
-        matches!(written, Err(LookNotWritten::Changed)),
-        "{written:?}"
-    );
+    assert!(is_changed(&written), "{written:?}");
     // The key file is not the one that signed, so no look asks about the zone.
     assert!(
         server
@@ -140,4 +146,29 @@ fn a_look_of_a_zone_that_changed_writes_nothing() {
             .zones_to_look_at()
             .is_empty()
     );
+}
+
+/// Break: write for an apex that is not served signed any more.
+#[test]
+fn an_end_of_signing_between_the_read_and_the_write_writes_nothing() {
+    let (disk, _) = Disk::signed();
+    let server = disk.start(T0);
+    let seen = looked_at(&server);
+    // What the end of signing does to the row of the apex.
+    disk.outside("DELETE FROM served_signed");
+    let written = put(&server, &seen, &first_wait(&seen), None);
+    assert!(is_changed(&written), "{written:?}");
+}
+
+/// Break: take the last restore of the write for that of the read.
+#[test]
+fn a_restore_between_the_read_and_the_write_writes_nothing() {
+    let (disk, _) = Disk::signed();
+    let server = disk.start(T0);
+    let seen = looked_at(&server);
+    drop(server);
+    disk.outside("UPDATE store SET last_restore = x'01010101010101010101010101010101'");
+    let server = disk.start(T0);
+    let written = put(&server, &seen, &first_wait(&seen), None);
+    assert!(is_changed(&written), "{written:?}");
 }
