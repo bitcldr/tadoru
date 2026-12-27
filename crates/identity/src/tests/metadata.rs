@@ -5,7 +5,7 @@ use tadoru_core::PeerName;
 
 use super::fixtures::{ISSUER, METADATA, issuer, with, without};
 use crate::{
-    ANSWER_MAX, Field, HttpsUrl, Issuer, JsonProblem, Metadata, MetadataProblem, Pkce, UrlProblem,
+    ANSWER_MAX, Field, HttpsUrl, Issuer, JsonProblem, Listed, Metadata, MetadataProblem, UrlProblem,
 };
 
 fn good() -> Value {
@@ -32,7 +32,7 @@ fn the_metadata_of_a_provider_read() {
     assert_eq!(small.jwks_uri().as_str(), "https://id.example/keys");
     assert_eq!(small.userinfo_endpoint(), None);
     assert!(!small.sends_iss());
-    assert_eq!(small.pkce(), Pkce::NotSaid);
+    assert_eq!(small.pkce(), Listed::NotSaid);
 
     let full = read(&with(
         good(),
@@ -57,9 +57,9 @@ fn the_metadata_of_a_provider_read() {
         "https://api.example/me"
     );
     assert!(full.sends_iss());
-    assert_eq!(full.pkce(), Pkce::Listed);
+    assert_eq!(full.pkce(), Listed::Yes);
     let plain = json!({"code_challenge_methods_supported": ["plain"]});
-    assert_eq!(read(&with(good(), plain)).unwrap().pkce(), Pkce::NotListed);
+    assert_eq!(read(&with(good(), plain)).unwrap().pkce(), Listed::No);
 }
 
 /// Break: compare with the `/` at the end taken off.
@@ -136,6 +136,7 @@ fn a_member_of_another_form_is_refused() {
         Field::Issuer,
         Field::SigningAlgorithms,
         Field::CodeChallengeMethods,
+        Field::ClientAuthMethods,
         Field::SendsIss,
     ] {
         for form in [json!(1), json!(null), json!([1])] {
@@ -328,5 +329,20 @@ fn an_address_gives_its_parts() {
             (port, target),
             "{text}"
         );
+    }
+}
+
+/// Breaks: an IPv6 address with no brackets; no port.
+#[test]
+fn the_header_host_has_the_brackets_and_the_port() {
+    for (text, authority) in [
+        ("https://ID.example/a", "id.example"),
+        ("https://id.example:443", "id.example"),
+        ("https://id.example:8443?a", "id.example:8443"),
+        ("https://192.0.2.1:1/a", "192.0.2.1:1"),
+        ("https://[2001:db8::1]/a", "[2001:db8::1]"),
+        ("https://[::1]:8443/token", "[::1]:8443"),
+    ] {
+        assert_eq!(HttpsUrl::parse(text).unwrap().authority(), authority);
     }
 }

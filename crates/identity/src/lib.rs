@@ -1,5 +1,5 @@
-//! What an OpenID Connect provider sends, read and checked: its metadata, its keys, and the ID token
-//! of a login.
+//! A login at an OpenID Connect provider: the requests to it, and the readers of its metadata, its
+//! keys and the ID token of a login.
 //!
 //! Every octet comes from outside, so each reader has a bound and never panics. A refusal is one of
 //! a closed list of reasons and holds no text of the provider, because it goes to a log line.
@@ -8,9 +8,16 @@
 //! the signature first. The two take two types and give two types, so a login never counts as
 //! a fresh confirmation.
 //!
-//! Nothing here opens a connection or reads a clock.
+//! A [`Provider`] is the metadata with the settings that they were read for, and its [`LoginStart`]
+//! gives the address for the browser.
+//!
+//! The [`ProviderClient`] makes the requests. Its module is the one place that opens a connection or
+//! reads a clock, and the time of a check comes from the caller.
 
+mod ask;
 mod claims;
+mod flow;
+mod form;
 #[cfg(any(test, fuzzing))]
 pub mod fuzzing;
 mod json;
@@ -22,12 +29,19 @@ mod tests;
 mod token;
 mod url;
 
+pub use ask::{
+    AskDeadline, AskProblem, AskReason, AskStep, AskWay, HandshakeProblem, ProviderClient,
+};
 pub use claims::{
     Claim, Confirmation, Expected, ExpectedConfirmation, IdToken, Person, PersonGroups,
 };
+pub use flow::{
+    ClientAuth, EndpointsDigest, FlowProblem, LoginStart, Mark, Provider, Purpose, RedirectUri,
+    Registration, RegistrationParts, Verifier,
+};
 pub use json::JsonProblem;
 pub use keys::{KeyProblem, KeySet, KeySetProblem};
-pub use metadata::{Field, Issuer, Metadata, MetadataProblem, Pkce};
+pub use metadata::{Field, Issuer, Listed, Metadata, MetadataProblem};
 pub use token::{Kid, TokenProblem, check_confirmation, check_id_token};
 pub use url::{HttpsUrl, UrlProblem};
 

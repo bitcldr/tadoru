@@ -1,6 +1,7 @@
-//! The one file that calls the crypto library: the public keys of a provider, and the check of a
-//! signature with one.
+//! The one file that calls the crypto library: the public keys of a provider, the check of a
+//! signature with one, and the hash of the PKCE verifier.
 
+use ring::digest;
 use ring::signature::{self, RsaPublicKeyComponents, UnparsedPublicKey};
 
 /// The algorithms of a signature that this server takes. The list is fixed, and the word of a token
@@ -29,6 +30,13 @@ impl Algorithm {
     pub(crate) fn shared_secret(word: &str) -> bool {
         matches!(word, "HS256" | "HS384" | "HS512")
     }
+}
+
+/// The SHA-256 of `data`.
+pub(crate) fn sha256(data: &[u8]) -> [u8; 32] {
+    let mut hash = [0; 32];
+    hash.copy_from_slice(digest::digest(&digest::SHA256, data).as_ref());
+    hash
 }
 
 /// A public key, in the form that the crypto call takes.

@@ -1,5 +1,7 @@
 //! A provider of the tests, which signs with the keys that the RFCs print.
 
+use std::sync::Arc;
+
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use ring::rand::SystemRandom;
@@ -9,12 +11,17 @@ use ring::signature::{
     RsaPublicKeyComponents,
 };
 use serde_json::{Value, json};
+use tadoru_core::Secret;
 
 use crate::fuzzing::vectors::{EC_X, EC_Y, ED_X, RSA_E, RSA_N, private};
 pub(super) use crate::fuzzing::{
     CLIENT, ISSUER, METADATA, NONCE, NOW, expected, expected_confirmation,
 };
-use crate::{Confirmation, IdToken, Issuer, KeySet, Metadata, TokenProblem};
+use crate::{
+    ClientAuth, Confirmation, FlowProblem, HttpsUrl, IdToken, Issuer, KeySet, LoginStart, Mark,
+    Metadata, Provider, Purpose, RedirectUri, Registration, RegistrationParts, TokenProblem,
+    Verifier,
+};
 
 pub(super) fn encode(octets: impl AsRef<[u8]>) -> String {
     URL_SAFE_NO_PAD.encode(octets)
@@ -192,5 +199,46 @@ pub(super) fn confirmed(claims: &Value, started_at: i64) -> Result<Confirmation,
         &token,
         &keys(),
         expected_confirmation(&issuer(), started_at),
+    )
+}
+
+/// The secret of the client, with each character that an encoding can lose.
+pub(super) const CLIENT_SECRET: &str = "a%b+c:d é";
+
+/// The mark of the settings of every test.
+pub(super) const SETTINGS: Mark = Mark::new([1; 16]);
+
+pub(super) fn registration_parts() -> RegistrationParts {
+    RegistrationParts {
+        mark: SETTINGS,
+        issuer: issuer(),
+        metadata_url: None,
+        redirect_uri: RedirectUri::of(&HttpsUrl::parse("https://dns1.lan:5343").unwrap()).unwrap(),
+        client_id: CLIENT.to_owned(),
+        client_secret: Secret::new(CLIENT_SECRET),
+        client_auth: ClientAuth::Basic,
+        scopes: vec!["openid".to_owned(), "profile".to_owned()],
+        groups_claim: "groups".to_owned(),
+    }
+}
+
+/// A provider with these settings, whose metadata have the members of `changes`.
+pub(super) fn provider(
+    parts: RegistrationParts,
+    changes: Value,
+) -> Result<Arc<Provider>, FlowProblem> {
+    let document = with(serde_json::from_str(METADATA).unwrap(), changes).to_string();
+    let metadata = Metadata::read(document.as_bytes(), &issuer()).unwrap();
+    Provider::new(Arc::new(Registration::new(parts)?), metadata).map(Arc::new)
+}
+
+/// The start of a login at `provider`, with the verifier that RFC 7636 appendix B prints.
+pub(super) fn start(provider: &Provider, purpose: Purpose) -> LoginStart {
+    let octets = decode("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk");
+    provider.start(
+        Secret::new("state-1"),
+        Secret::new(NONCE),
+        Verifier::new(octets.try_into().unwrap()),
+        purpose,
     )
 }

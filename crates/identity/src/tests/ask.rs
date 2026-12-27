@@ -1,0 +1,725 @@
+//! The requests, over loopback alone, with a host that follows a script.
+
+mod host;
+
+use std::future::Future;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::channel;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use host::{Act, Event, Front, Gate, Host, Identity, PATIENCE, Script};
+use outbound::Credential;
+use serde_json::json;
+use tadoru_core::{Bypass, Proxy, ProxyKind, RequestKind, Routes, Secret};
+use tokio::time::Instant;
+
+use super::fixtures::{METADATA, registration_parts, with};
+use crate::ask::exchange::{Ask, Net, talk};
+use crate::{
+    ANSWER_MAX, AskDeadline, AskReason, AskStep, AskWay, Field, HttpsUrl, MetadataProblem,
+    Provider, ProviderClient, Registration, UrlProblem,
+};
+
+/// Far more than a request on loopback takes.
+fn long() -> AskDeadline {
+    AskDeadline::after(PATIENCE)
+}
+
+/// A clock that only [`tokio::time::advance`] moves, so no time of a loaded machine ends a login.
+///
+/// A paused clock goes on by itself where the runtime has nothing to do, also while it waits for a
+/// socket. It does not while a thread of the runtime is busy, and this holds one.
+struct Clockwork(std::sync::mpsc::Sender<()>);
+
+impl Clockwork {
+    fn stopped() -> Self {
+        tokio::time::pause();
+        let (stop, wait) = channel::<()>();
+        tokio::task::spawn_blocking(move || wait.recv());
+        Self(stop)
+    }
+
+    /// The outcome of `work`, where the clock moves by `time` once `stage` is over.
+    async fn moves<T>(
+        &self,
+        time: Duration,
+        work: impl Future<Output = T>,
+        stage: impl Future<Output = ()>,
+    ) -> T {
+        let _held = &self.0;
+        let mover = async {
+            stage.await;
+            tokio::time::advance(time).await;
+        };
+        tokio::join!(work, mover).0
+    }
+}
+
+/// Until `count` is `most`.
+async fn counted(count: &AtomicUsize, most: usize) {
+    let begun = std::time::Instant::now();
+    while count.load(Ordering::SeqCst) < most {
+        assert!(begun.elapsed() < PATIENCE);
+        std::thread::sleep(Duration::from_millis(1));
+        tokio::task::yield_now().await;
+    }
+}
+
+/// Time of the machine for what a broken client would do. The right one passes however short it is.
+async fn a_while() {
+    for _ in 0..50 {
+        std::thread::sleep(Duration::from_millis(1));
+        tokio::task::yield_now().await;
+    }
+}
+
+/// More than a whole login has.
+const TOO_LONG: Duration = Duration::from_secs(16);
+
+fn direct() -> Routes {
+    Routes::direct()
+}
+
+/// The way of these routes, for a kind that they can send through a proxy.
+fn way(routes: &Routes) -> AskWay<'_> {
+    AskWay {
+        routes,
+        kind: RequestKind::Updates,
+        password: None,
+    }
+}
+
+fn ok(body: &str) -> Vec<u8> {
+    let length = body.len();
+    format!("HTTP/1.1 200 OK\r\ncontent-length: {length}\r\n\r\n{body}").into_bytes()
+}
+
+fn registration() -> Arc<Registration> {
+    Arc::new(Registration::new(registration_parts()).unwrap())
+}
+
+fn id() -> Identity {
+    Identity::of(&["id.example"])
+}
+
+/// The metadata request to a host that does `act`.
+async fn metadata_of(act: Act, end: AskDeadline) -> Result<Provider, AskReason> {
+    let identity = id();
+    let host = Host::start(&identity, vec![act]);
+    let client = Script::to(&host).client(&identity);
+    let routes = direct();
+    let read = client.provider(&registration(), way(&routes), end).await;
+    read.map_err(|problem| {
+        assert_eq!(problem.step, AskStep::Metadata);
+        problem.reason
+    })
+}
+
+async fn refused(answer: impl Into<Vec<u8>>) -> AskReason {
+    metadata_of(Act::Say(answer.into()), long())
+        .await
+        .unwrap_err()
+}
+
+/// Break: ask the standard address all the same.
+#[tokio::test]
+async fn the_settings_can_name_where_the_metadata_are() {
+    let identity = Identity::of(&["meta.example"]);
+    let host = Host::start(&identity, vec![Act::Say(ok(METADATA))]);
+    let script = Script::default().with("meta.example", Some(host.port));
+    let mut parts = registration_parts();
+    parts.metadata_url = Some(HttpsUrl::parse("https://meta.example:8443/x?y").unwrap());
+    let registration = Arc::new(Registration::new(parts).unwrap());
+    let routes = direct();
+    let client = script.client(&identity);
+    client
+        .provider(&registration, way(&routes), long())
+        .await
+        .unwrap();
+    let request = host.request();
+    assert!(
+        request.starts_with("GET /x?y HTTP/1.1\r\nhost: meta.example:8443\r\n"),
+        "{request}"
+    );
+}
+
+/// The clock moves where the host says how far it is. The body of the last one comes in small parts,
+/// and some of them between the two moves. Break: a time for each step in place of one end.
+#[tokio::test]
+async fn a_slow_provider_ends_with_the_time_of_the_login() {
+    let head = b"HTTP/1.1 200 OK\r\ncontent-length: 5000\r\n\r\n".to_vec();
+    let drip = Act::Repeat(head, b" ".to_vec(), Duration::from_millis(5));
+    let clock = Clockwork::stopped();
+    for (act, reached) in [
+        (Act::NoHandshake, false),
+        (Act::Say(Vec::new()), true),
+        (Act::Say(b"HTTP/1.1 200 OK\r\nx: ".to_vec()), true),
+        (drip, true),
+    ] {
+        let identity = id();
+        let host = Host::start(&identity, vec![act]);
+        let client = Script::to(&host).client(&identity);
+        let routes = direct();
+        let settings = registration();
+        let ask = client.provider(&settings, way(&routes), AskDeadline::start());
+        let stage = async {
+            let event = host.reached().await;
+            assert_eq!(matches!(event, Event::Request(..)), reached, "{event:?}");
+            tokio::time::advance(Duration::from_secs(8)).await;
+            a_while().await;
+        };
+        let read = clock.moves(Duration::from_secs(8), ask, stage).await;
+        assert_eq!(read.unwrap_err().reason, AskReason::TimedOut);
+        assert_eq!(host.event(), Event::Closed);
+    }
+}
+
+/// A lookup and a socket that never end. Break: leave the lookup out of the time.
+#[tokio::test]
+async fn a_lookup_and_a_connection_end_with_the_login_too() {
+    let (gate, open) = Gate::new();
+    let begun = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&begun);
+    let stuck = Net::new(
+        move |_, _| {
+            count.fetch_add(1, Ordering::SeqCst);
+            gate.wait();
+            Ok(Vec::new())
+        },
+        |_| panic!("no address was found"),
+    );
+    let count = Arc::clone(&begun);
+    let pending = Net::new(
+        |_, port| Ok(vec![([192, 0, 2, 1], port).into()]),
+        move |_| {
+            count.fetch_add(1, Ordering::SeqCst);
+            Box::pin(std::future::pending())
+        },
+    );
+    let clock = Clockwork::stopped();
+    let routes = direct();
+    for (at, net) in [(1, stuck), (2, pending)] {
+        let client = ProviderClient::with_net(id().roots(), "test", net);
+        let settings = registration();
+        let ask = client.provider(&settings, way(&routes), AskDeadline::start());
+        let read = clock.moves(TOO_LONG, ask, counted(&begun, at)).await;
+        assert_eq!(read.unwrap_err().reason, AskReason::TimedOut);
+    }
+    drop(open);
+}
+
+/// The runtime has one thread for lookups, and it is busy. Break: only drop the task of the lookup,
+/// which then begins later.
+#[test]
+fn a_lookup_that_did_not_begin_ends_with_its_request() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(1)
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let (gate, open) = Gate::new();
+        let busy = tokio::task::spawn_blocking(move || gate.wait());
+        let begun = Arc::new(AtomicUsize::new(0));
+        let count = Arc::clone(&begun);
+        let net = Net::new(
+            move |_, _| {
+                count.fetch_add(1, Ordering::SeqCst);
+                Ok(Vec::new())
+            },
+            |_| panic!("no address was found"),
+        );
+        let client = ProviderClient::with_net(id().roots(), "test", net);
+        let (routes, settings) = (direct(), registration());
+        {
+            let mut ask = std::pin::pin!(client.provider(&settings, way(&routes), long()));
+            let first = std::future::poll_fn(|context| {
+                std::task::Poll::Ready(ask.as_mut().poll(context).is_pending())
+            });
+            assert!(first.await);
+        }
+        drop(open);
+        busy.await.unwrap();
+        // The thread takes its work in order, so an earlier lookup would have begun.
+        tokio::task::spawn_blocking(|| {}).await.unwrap();
+        assert_eq!(begun.load(Ordering::SeqCst), 0);
+        let read = client.provider(&settings, way(&routes), long()).await;
+        assert_eq!(read.unwrap_err().reason, AskReason::Lookup);
+        assert_eq!(begun.load(Ordering::SeqCst), 1);
+    });
+}
+
+/// Two addresses that never answer, on a clock that runs only while nothing else does. Break: let the
+/// first address have the whole time.
+#[tokio::test(start_paused = true)]
+async fn an_address_that_never_answers_leaves_time_for_the_next() {
+    let dialed = Arc::new(Mutex::new(Vec::new()));
+    let begun = Instant::now();
+    let times = Arc::clone(&dialed);
+    let net = Net::new(
+        |_, port| Ok((1..=2).map(|end| ([192, 0, 2, end], port).into()).collect()),
+        move |_| {
+            times.lock().unwrap().push(begun.elapsed().as_secs());
+            Box::pin(std::future::pending())
+        },
+    );
+    let client = ProviderClient::with_net(id().roots(), "test", net);
+    let routes = direct();
+    let end = AskDeadline::start();
+    let read = client.provider(&registration(), way(&routes), end).await;
+    assert_eq!(read.unwrap_err().reason, AskReason::Connect);
+    assert_eq!(*dialed.lock().unwrap(), [0, 5]);
+    // The rest of the 15 seconds is less than the time of two addresses.
+    let read = client.provider(&registration(), way(&routes), end).await;
+    assert_eq!(read.unwrap_err().reason, AskReason::TimedOut);
+    assert_eq!(begun.elapsed().as_secs(), 15);
+}
+
+/// Break: run the connection in a task of its own.
+#[tokio::test]
+async fn a_request_that_is_dropped_closes_its_socket() {
+    let identity = id();
+    let host = Host::start(&identity, vec![Act::Say(Vec::new())]);
+    let client = Script::to(&host).client(&identity);
+    let task = tokio::spawn(async move {
+        let routes = Routes::direct();
+        let _ = client.provider(&registration(), way(&routes), long()).await;
+    });
+    let host = tokio::task::spawn_blocking(move || {
+        host.request();
+        host
+    })
+    .await
+    .unwrap();
+    task.abort();
+    assert!(task.await.unwrap_err().is_cancelled());
+    assert_eq!(host.event(), Event::Closed);
+}
+
+/// The five requests give up, and four lookups still run. Breaks: give the place back with the
+/// request; no bound at all.
+#[tokio::test]
+async fn a_lookup_keeps_its_place_until_it_ends() {
+    let begun = Arc::new(AtomicUsize::new(0));
+    let (gate, open) = Gate::new();
+    let count = Arc::clone(&begun);
+    let net = Net::new(
+        move |_, _| {
+            count.fetch_add(1, Ordering::SeqCst);
+            gate.wait();
+            Err(std::io::ErrorKind::NotFound.into())
+        },
+        |_| panic!("no address was found"),
+    );
+    let client = ProviderClient::with_net(id().roots(), "test", net);
+    let ask = || {
+        let client = client.clone();
+        async move {
+            let routes = Routes::direct();
+            let end = AskDeadline::start();
+            let read = client.provider(&registration(), way(&routes), end).await;
+            read.unwrap_err().reason
+        }
+    };
+    let clock = Clockwork::stopped();
+    let four = async { tokio::join!(ask(), ask(), ask(), ask()) };
+    let (a, b, c, d) = clock.moves(TOO_LONG, four, counted(&begun, 4)).await;
+    assert_eq!([a, b, c, d], [const { AskReason::TimedOut }; 4]);
+    let fifth = clock.moves(TOO_LONG, ask(), a_while()).await;
+    assert_eq!(fifth, AskReason::TimedOut);
+    assert_eq!(begun.load(Ordering::SeqCst), 4);
+    drop(open);
+    assert_eq!(ask().await, AskReason::Lookup);
+    assert_eq!(begun.load(Ordering::SeqCst), 5);
+}
+
+/// The answer never comes to an end, and no head of it is long. Break: count the body alone.
+#[tokio::test]
+async fn all_that_a_connection_gives_has_a_bound() {
+    let early = format!(
+        "HTTP/1.1 103 Early Hints\r\nlink: {}\r\n\r\n",
+        "a".repeat(4096)
+    );
+    let flood = Act::Repeat(Vec::new(), early.clone().into(), Duration::ZERO);
+    assert_eq!(
+        metadata_of(flood, long()).await.unwrap_err(),
+        AskReason::TooLong
+    );
+    // The bound is passed in the body, which is within its own bound. With fewer heads before it, the
+    // same body is good.
+    for (heads, good) in [(200, true), (240, false)] {
+        let mut answer = early.repeat(heads).into_bytes();
+        answer.extend(ok(&padded(200 * 1024)));
+        match metadata_of(Act::Say(answer), long()).await {
+            Ok(_) => assert!(good),
+            Err(reason) => assert_eq!((reason, good), (AskReason::TooLong, false)),
+        }
+    }
+}
+
+/// The stream is ready and the time is over, as where the end of TLS and the first octet of the request
+/// fall into one poll. Break: write with no look at the clock.
+#[tokio::test(start_paused = true)]
+async fn a_credential_does_not_leave_after_the_end() {
+    use tokio::io::AsyncReadExt as _;
+    let url = HttpsUrl::parse("https://id.example/token").unwrap();
+    let request = || {
+        let mut ask = Ask::get(&url);
+        ask.authorization = Some("Basic c2VjcmV0".to_owned().into());
+        ask.form = Some("code=code-1".to_owned().into());
+        ask.request("test").unwrap()
+    };
+    for (left, sent) in [(1, true), (0, false)] {
+        let (client, mut provider) = tokio::io::duplex(4096);
+        let end = Instant::now() + Duration::from_secs(left);
+        let _ = tokio::time::timeout(Duration::from_millis(1), talk(client, request(), true, end))
+            .await;
+        let mut octets = Vec::new();
+        provider.read_to_end(&mut octets).await.unwrap();
+        assert_eq!(!octets.is_empty(), sent);
+    }
+}
+
+/// Break: put the value in as any other.
+#[test]
+fn the_credential_is_marked_as_sensitive() {
+    let url = HttpsUrl::parse("https://id.example/token").unwrap();
+    let mut ask = Ask::get(&url);
+    ask.authorization = Some("Bearer MARKED".to_owned().into());
+    let request = ask.request("test").unwrap();
+    assert_eq!(request.headers()["authorization"], "Bearer MARKED");
+    assert!(request.headers()["authorization"].is_sensitive());
+    assert!(!format!("{request:?}").contains("MARKED"));
+}
+
+/// The metadata with blanks up to `length` octets.
+fn padded(length: usize) -> String {
+    format!("{METADATA}{}", " ".repeat(length - METADATA.len()))
+}
+
+fn chunked(body: &str, trailers: &str) -> Vec<u8> {
+    let mut answer = String::from("HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n");
+    for part in body.as_bytes().chunks(50_000) {
+        let part = std::str::from_utf8(part).unwrap();
+        answer.push_str(&format!("{:x}\r\n{part}\r\n", part.len()));
+    }
+    answer.push_str(&format!("0\r\n{trailers}\r\n"));
+    answer.into_bytes()
+}
+
+/// The reader of the metadata has the same bound and another reason. Breaks: read all and compare
+/// then; trust the length that the host says.
+#[tokio::test]
+async fn a_large_answer_is_refused_where_it_passes_the_bound() {
+    let until_close = |body: &str| format!("HTTP/1.1 200 OK\r\n\r\n{body}").into_bytes();
+    let (most, more) = (padded(ANSWER_MAX), padded(ANSWER_MAX + 1));
+    for good in [ok(&most), chunked(&most, ""), until_close(&most)] {
+        assert!(metadata_of(Act::SayAndEnd(good), long()).await.is_ok());
+    }
+    for bad in [ok(&more), chunked(&more, ""), until_close(&more)] {
+        let read = metadata_of(Act::SayAndEnd(bad), long()).await;
+        assert_eq!(read.unwrap_err(), AskReason::TooLong);
+    }
+    // A length past the bound is enough, with no octet of the body.
+    let length = ANSWER_MAX + 1;
+    let said = format!("HTTP/1.1 200 OK\r\ncontent-length: {length}\r\n\r\n");
+    assert_eq!(refused(said).await, AskReason::TooLong);
+    // One that never ends.
+    let head = b"HTTP/1.1 200 OK\r\n\r\n".to_vec();
+    let flood = Act::Repeat(head, vec![b' '; 10_000], Duration::ZERO);
+    let read = metadata_of(flood, long()).await;
+    assert_eq!(read.unwrap_err(), AskReason::TooLong);
+}
+
+/// Break: no bound for the trailers.
+#[tokio::test]
+async fn the_head_and_the_trailers_have_a_bound() {
+    let field = |length| format!("x: {}\r\n", "a".repeat(length));
+    let small = chunked(METADATA, "content-encoding: gzip\r\n");
+    assert!(metadata_of(Act::Say(small), long()).await.is_ok());
+    let large = chunked(METADATA, &field(70 * 1024));
+    assert_eq!(refused(large).await, AskReason::Cut);
+    let head = format!("HTTP/1.1 200 OK\r\n{}", field(70 * 1024));
+    assert_eq!(refused(head).await, AskReason::Head);
+    assert_eq!(refused("no HTTP\r\n\r\n").await, AskReason::Head);
+}
+
+/// Breaks: read the first field alone; take a coding that this server cannot count.
+#[tokio::test]
+async fn a_compressed_answer_is_refused() {
+    let with_fields = |fields: &str| {
+        let length = METADATA.len();
+        format!("HTTP/1.1 200 OK\r\n{fields}content-length: {length}\r\n\r\n{METADATA}")
+    };
+    for fields in [
+        "content-encoding: gzip\r\n",
+        "content-encoding: identity\r\ncontent-encoding: br\r\n",
+        "content-encoding: identity, GZIP\r\n",
+        "content-encoding: \u{e9}\r\n",
+    ] {
+        assert_eq!(
+            refused(with_fields(fields)).await,
+            AskReason::Encoded,
+            "{fields}"
+        );
+    }
+    let plain = with_fields("content-encoding: Identity\r\ncontent-encoding:\r\n");
+    assert!(metadata_of(Act::Say(plain.into()), long()).await.is_ok());
+    for kind in ["application/jwt", "Application/JWT ; charset=utf-8"] {
+        let signed = with_fields(&format!("content-type: {kind}\r\n"));
+        assert_eq!(refused(signed).await, AskReason::Jwt);
+    }
+}
+
+/// The JSON is whole each time, so only the end of the answer is missing. Break: take a body that was
+/// cut.
+#[tokio::test]
+async fn an_answer_that_is_cut_is_refused() {
+    let long_length = METADATA.len() + 1;
+    let short = format!("HTTP/1.1 200 OK\r\ncontent-length: {long_length}\r\n\r\n{METADATA}");
+    let until_close = format!("HTTP/1.1 200 OK\r\n\r\n{METADATA}");
+    let no_last_chunk = chunked(METADATA, "");
+    let no_last_chunk = no_last_chunk[..no_last_chunk.len() - 5].to_vec();
+    for act in [
+        Act::SayAndEnd(short.into()),
+        Act::SayAndEnd(no_last_chunk),
+        Act::SayAndDrop(until_close.into()),
+        Act::SayAndEnd(Vec::new()),
+        Act::SayAndEnd(b"HTTP/1.1 200 OK\r\n".to_vec()),
+    ] {
+        let read = metadata_of(act, long()).await;
+        assert_eq!(read.unwrap_err(), AskReason::Cut);
+    }
+}
+
+/// None of them has a body that ends, so a client that reads one waits. Break: read the body first.
+#[tokio::test]
+async fn another_status_ends_the_request() {
+    for status in [101, 201, 204, 206, 400, 401, 404, 500, 503] {
+        let answer = format!("HTTP/1.1 {status} x\r\ncontent-length: 9\r\n\r\n");
+        assert_eq!(refused(answer).await, AskReason::Status(status));
+    }
+    // What comes before the answer is no answer.
+    let mut early = b"HTTP/1.1 103 Early Hints\r\nlink: x\r\n\r\n".to_vec();
+    early.extend(ok(METADATA));
+    assert!(metadata_of(Act::Say(early), long()).await.is_ok());
+}
+
+/// An endpoint with `http` stops at the reader, so nothing goes to it. Break: take the scheme.
+#[tokio::test]
+async fn an_endpoint_in_the_clear_gets_no_request() {
+    for (name, field) in [
+        ("token_endpoint", Field::TokenEndpoint),
+        ("jwks_uri", Field::JwksUri),
+        ("userinfo_endpoint", Field::UserinfoEndpoint),
+    ] {
+        let identity = id();
+        let clear = json!({name: "http://id.example/x"});
+        let document = with(serde_json::from_str(METADATA).unwrap(), clear).to_string();
+        let host = Host::start(&identity, vec![Act::Say(ok(&document))]);
+        let script = Script::to(&host);
+        let routes = direct();
+        let client = script.client(&identity);
+        let read = client.provider(&registration(), way(&routes), long()).await;
+        let problem = MetadataProblem::Address(field, UrlProblem::NotHttps);
+        assert_eq!(read.unwrap_err().reason, AskReason::Metadata(problem));
+        assert_eq!(script.sockets(), 1);
+    }
+}
+
+fn proxied(kind: ProxyKind, bypass: &[&str], user: Option<&str>) -> Routes {
+    let bypass = bypass.iter().map(|entry| Bypass::parse(entry).unwrap());
+    Routes::new(
+        Some(Proxy::new(kind, ([192, 0, 2, 9], 3128).into()).unwrap()),
+        vec![RequestKind::Updates],
+        bypass.collect(),
+        user.map(str::to_owned),
+    )
+    .unwrap()
+}
+
+/// The proxy gets the name, its own login and no octet of the request. Breaks: look the name up; go
+/// direct where the proxy refuses; send the password of the proxy to the provider.
+#[tokio::test]
+async fn a_request_goes_through_the_proxy_with_the_name() {
+    let identity = id();
+    let password = Credential::Password(Secret::new("proxy-pass"));
+    let routes = proxied(
+        ProxyKind::Http,
+        &["192.0.2.0/24", "other.example"],
+        Some("me"),
+    );
+    let way = AskWay {
+        password: Some(&password),
+        ..way(&routes)
+    };
+    let front = |front| Host::behind(front, &identity, vec![Act::Say(ok(METADATA))]);
+    let host = front(Front::Proxy);
+    // The one lookup of the script has no name, and each address goes to the proxy.
+    let through = |host: &Host| {
+        Script::default()
+            .with("nobody", None)
+            .with("x", Some(host.port))
+    };
+    let net = |host: &Host| {
+        let script = through(host);
+        let (port, opened) = (host.port, Arc::clone(&script.opened));
+        let looked_up = Arc::clone(&script.looked_up);
+        let net = Net::new(
+            move |name, _| {
+                looked_up.lock().unwrap().push(name.to_owned());
+                Err(std::io::ErrorKind::NotFound.into())
+            },
+            move |at| {
+                opened.lock().unwrap().push(at);
+                Box::pin(tokio::net::TcpStream::connect(("127.0.0.1", port)))
+            },
+        );
+        (
+            ProviderClient::with_net(identity.roots(), "test", net),
+            script,
+        )
+    };
+    let (client, script) = net(&host);
+    client.provider(&registration(), way, long()).await.unwrap();
+    let Event::Tunnel(head) = host.event() else {
+        panic!("no tunnel");
+    };
+    assert!(
+        head.starts_with("CONNECT id.example:443 HTTP/1.1\r\n"),
+        "{head}"
+    );
+    // base64 of `me:proxy-pass`.
+    assert!(head.contains("Basic bWU6cHJveHktcGFzcw=="), "{head}");
+    let request = host.request();
+    assert!(request.starts_with("GET /o/tadoru/"), "{request}");
+    assert!(
+        !request.to_lowercase().contains("authorization"),
+        "{request}"
+    );
+    assert!(script.lookups().is_empty());
+    assert_eq!(
+        *script.opened.lock().unwrap(),
+        [([192, 0, 2, 9], 3128).into()]
+    );
+
+    let host = front(Front::ProxyThatRefuses);
+    let (client, script) = net(&host);
+    let read = client.provider(&registration(), way, long()).await;
+    let reason = read.unwrap_err().reason;
+    assert!(matches!(reason, AskReason::Proxy(_)), "{reason:?}");
+    assert!(!format!("{reason:?} {reason}").contains("proxy-pass"));
+    assert_eq!((script.sockets(), script.lookups().len()), (1, 0));
+
+    let host = front(Front::ProxyThatStalls);
+    let (client, _) = net(&host);
+    let clock = Clockwork::stopped();
+    let settings = registration();
+    let ask = client.provider(&settings, way, AskDeadline::start());
+    let stage = async { assert!(matches!(host.reached().await, Event::Tunnel(_))) };
+    let read = clock.moves(TOO_LONG, ask, stage).await;
+    assert_eq!(read.unwrap_err().reason, AskReason::TimedOut);
+}
+
+/// Break: send the name of Tor to an HTTP proxy, which can ask the public DNS for it.
+#[tokio::test]
+async fn a_name_under_onion_goes_to_a_socks_proxy_alone() {
+    let mut parts = registration_parts();
+    parts.metadata_url = Some(HttpsUrl::parse("https://abc.onion/x").unwrap());
+    let registration = Arc::new(Registration::new(parts).unwrap());
+    let script = Script::default();
+    let client = script.client(&id());
+    for routes in [direct(), proxied(ProxyKind::Http, &[], None)] {
+        let read = client.provider(&registration, way(&routes), long()).await;
+        assert_eq!(read.unwrap_err().reason, AskReason::NoRoute);
+    }
+    assert_eq!((script.sockets(), script.lookups().len()), (0, 0));
+}
+
+/// Breaks: look an address up; give the port or the name of the address to TLS.
+#[tokio::test]
+async fn an_address_needs_no_lookup_and_a_certificate_of_its_own() {
+    let identity = Identity::of(&["192.0.2.1"]);
+    let host = Host::start(&identity, vec![Act::Say(ok(METADATA))]);
+    let script = Script::default().with("unused", Some(host.port));
+    let mut parts = registration_parts();
+    parts.metadata_url = Some(HttpsUrl::parse("https://192.0.2.1:8443/x").unwrap());
+    let registration = Arc::new(Registration::new(parts).unwrap());
+    let routes = direct();
+    let client = script.client(&identity);
+    client
+        .provider(&registration, way(&routes), long())
+        .await
+        .unwrap();
+    assert!(script.lookups().is_empty());
+    let Event::Request(request, named) = host.event() else {
+        panic!("no request");
+    };
+    assert!(
+        request.contains("\r\nhost: 192.0.2.1:8443\r\n"),
+        "{request}"
+    );
+    assert_eq!(named, None);
+}
+
+/// What a subscriber of the server gets at the level `trace`.
+#[derive(Clone, Default)]
+struct Log(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for Log {
+    fn write(&mut self, octets: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend(octets);
+        Ok(octets.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// The host has a certificate with a mark in it. First the same
+/// TLS configuration shows that the library does log the certificate. Then a request logs nothing.
+/// Break: poll the request with no dispatcher around it.
+#[tokio::test]
+async fn a_request_leaves_no_record_of_the_libraries_in_the_log() {
+    // The bridge is for the whole process, and the subscriber for this thread.
+    let _ = tracing_log::LogTracer::init();
+    let log = Log::default();
+    let writer = log.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::TRACE)
+        .with_writer(move || writer.clone())
+        .finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+    let taken = || String::from_utf8(std::mem::take(&mut *log.0.lock().unwrap())).unwrap();
+
+    let identity = Identity::common_name(&["id.example"], "MARKED");
+    // The certificate is logged as hexadecimal.
+    let mark = "4d41524b4544";
+    let host = Host::start(
+        &identity,
+        vec![Act::Say(Vec::new()), Act::Say(ok(METADATA))],
+    );
+    let script = Script::to(&host);
+    let client = script.client(&identity);
+    let socket = tokio::net::TcpStream::connect(("127.0.0.1", host.port))
+        .await
+        .unwrap();
+    let name = "id.example".try_into().unwrap();
+    let stream = client.tls().connect(name, socket).await.unwrap();
+    let logged = taken();
+    assert!(logged.contains(mark), "{logged}");
+    drop(stream);
+    let _ = taken();
+
+    let routes = direct();
+    let end = long();
+    client
+        .provider(&registration(), way(&routes), end)
+        .await
+        .unwrap();
+    assert_eq!(taken(), "");
+    // The log still takes what comes after a request.
+    tracing::trace!("after");
+    assert!(taken().contains("after"));
+}

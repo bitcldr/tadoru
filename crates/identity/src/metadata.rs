@@ -1,6 +1,7 @@
 //! The metadata of the provider (OpenID Connect Discovery 1.0).
 
 use crate::ANSWER_MAX;
+use crate::flow::ClientAuth;
 use crate::json::{Json, JsonProblem, Members};
 use crate::signature::Algorithm;
 use crate::url::{HttpsUrl, UrlProblem};
@@ -44,6 +45,7 @@ pub enum Field {
     UserinfoEndpoint,
     SigningAlgorithms,
     CodeChallengeMethods,
+    ClientAuthMethods,
     SendsIss,
 }
 
@@ -58,6 +60,7 @@ impl Field {
             Self::UserinfoEndpoint => "userinfo_endpoint",
             Self::SigningAlgorithms => "id_token_signing_alg_values_supported",
             Self::CodeChallengeMethods => "code_challenge_methods_supported",
+            Self::ClientAuthMethods => "token_endpoint_auth_methods_supported",
             Self::SendsIss => "authorization_response_iss_parameter_supported",
         }
     }
@@ -91,11 +94,11 @@ pub enum MetadataProblem {
     NoAlgorithm,
 }
 
-/// Whether the provider says that it takes a PKCE challenge with `S256`.
+/// Whether the metadata list something that this server uses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Pkce {
-    Listed,
-    NotListed,
+pub enum Listed {
+    Yes,
+    No,
     /// The metadata do not say.
     NotSaid,
 }
@@ -109,7 +112,9 @@ pub struct Metadata {
     jwks_uri: HttpsUrl,
     userinfo_endpoint: Option<HttpsUrl>,
     sends_iss: bool,
-    pkce: Pkce,
+    pkce: Listed,
+    basic: Listed,
+    post: Listed,
 }
 
 impl Metadata {
@@ -128,11 +133,6 @@ impl Metadata {
             return Err(MetadataProblem::AnotherIssuer);
         }
         check_algorithms(&members)?;
-        let pkce = match texts(&members, Field::CodeChallengeMethods)? {
-            None => Pkce::NotSaid,
-            Some(methods) if methods.contains(&"S256") => Pkce::Listed,
-            Some(_) => Pkce::NotListed,
-        };
         let sends_iss = match members.get(Field::SendsIss.name()) {
             None => false,
             Some(Json::Bool(sends)) => *sends,
@@ -149,7 +149,9 @@ impl Metadata {
             jwks_uri: address(&members, Field::JwksUri)?,
             userinfo_endpoint,
             sends_iss,
-            pkce,
+            pkce: listed(&members, Field::CodeChallengeMethods, "S256")?,
+            basic: listed(&members, Field::ClientAuthMethods, "client_secret_basic")?,
+            post: listed(&members, Field::ClientAuthMethods, "client_secret_post")?,
         })
     }
 
@@ -180,8 +182,19 @@ impl Metadata {
         self.sends_iss
     }
 
-    pub fn pkce(&self) -> Pkce {
+    /// Whether the provider takes a PKCE challenge with `S256`.
+    pub fn pkce(&self) -> Listed {
         self.pkce
+    }
+
+    /// Whether the provider takes the secret of a client in this way. One that does not say takes
+    /// `Basic` (Discovery section 3). The setting decides all the same, because metadata can be
+    /// incomplete.
+    pub fn client_auth(&self, way: ClientAuth) -> Listed {
+        match way {
+            ClientAuth::Basic => self.basic,
+            ClientAuth::Post => self.post,
+        }
     }
 }
 
@@ -198,6 +211,14 @@ fn texts(members: &Members, field: Field) -> Result<Option<Vec<&str>>, MetadataP
         .get(field.name())
         .map(|value| value.texts().ok_or(MetadataProblem::WrongForm(field)))
         .transpose()
+}
+
+fn listed(members: &Members, field: Field, word: &str) -> Result<Listed, MetadataProblem> {
+    Ok(match texts(members, field)? {
+        None => Listed::NotSaid,
+        Some(words) if words.contains(&word) => Listed::Yes,
+        Some(_) => Listed::No,
+    })
 }
 
 fn address(members: &Members, field: Field) -> Result<HttpsUrl, MetadataProblem> {

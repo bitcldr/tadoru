@@ -33,7 +33,7 @@ plain bytes.
 | `crates/http3-quic`        | HTTP/3 on QUIC for the listeners: the glue of h3 on quinn, and its bounds. No DNS        |
 | `crates/acme`              | The certificate client: orders, challenges and renewal                                   |
 | `crates/outbound`          | The proxy client of the requests of the server: direct, HTTP or SOCKS5, on one socket    |
-| `crates/identity`          | The readers of a login provider: its metadata, its keys and the ID token. Pure. The server does not use it yet |
+| `crates/identity`          | The login at a provider: the requests to it, and the checks from the start of a login to its person. The server does not use it yet |
 | `crates/console-files`     | The built web console: the checks, the types, the policy, the file a path names. Pure    |
 | `crates/tasks`             | The long-running tasks that keep the zones, the resolver and the cache current           |
 | `crates/front`             | The listeners with their certificates and secrets, the update check, and the ACME glue   |

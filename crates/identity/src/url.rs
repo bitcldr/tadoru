@@ -1,6 +1,7 @@
 //! An address of the provider.
 
 use std::fmt;
+use std::net::IpAddr;
 
 use tadoru_core::PeerName;
 
@@ -130,6 +131,19 @@ impl HttpsUrl {
         match rest.starts_with('/') {
             true => rest.to_owned(),
             false => format!("/{rest}"),
+        }
+    }
+
+    /// The host and the port, as the header `Host` has them: an IPv6 address in brackets, and the port
+    /// where it is not 443.
+    pub(crate) fn authority(&self) -> String {
+        let host = match &self.peer {
+            PeerName::Address(address @ IpAddr::V6(_)) => format!("[{address}]"),
+            peer => peer.to_string(),
+        };
+        match self.port {
+            443 => host,
+            port => format!("{host}:{port}"),
         }
     }
 

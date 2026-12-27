@@ -4,21 +4,44 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Reads what an OpenID Connect provider sends: its metadata, its keys and the ID token of a login. It checks the signature and the claims of the token, and gives nothing of a token that fails. It opens no connection, reads no file and no clock, and stores nothing."
+description = "A login at an OpenID Connect provider: the request for its metadata, and the readers of what it sends. It checks the signature and the claims of the ID token, and gives nothing of a token that fails. It reads no file, and stores nothing."
 
+# Rule: only the files of `src/ask/` name `outbound`, `tokio`, `tokio-rustls`, `hyper`, `hyper-util`,
+# `http-body-util` and `tracing`. The readers open no connection.
 [dependencies]
 base64.workspace = true
-# The signature checks. `src/signature.rs` is the one file that names it.
+# The requests: HTTP/1.1 through hyper over TLS through rustls. The caller hands over the roots.
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+# The connection of each request, direct or through the proxy of the settings.
+outbound.workspace = true
+# The signature checks, and the hash of the PKCE verifier. `src/signature.rs` is the one file that
+# names it.
 ring.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-# The clock gate, the time of the wall clock, and the rule of a host name.
+# The clock gate, the time of the wall clock, the rule of a host name, and the routes.
 tadoru-core.workspace = true
 thiserror.workspace = true
+tokio = { workspace = true, features = ["net", "rt", "sync", "time"] }
+tokio-rustls.workspace = true
+# Keeps the records of the TLS library out of the log during a request. It writes none itself.
+tracing.workspace = true
+# Wipes the buffers that hold a secret or a token.
+zeroize.workspace = true
 
 [dev-dependencies]
+# The certificates of the provider of the tests.
+rcgen.workspace = true
+tokio = { workspace = true, features = ["io-util", "macros", "test-util"] }
+# Turns on the log records of the TLS library, as the server does.
+rustls.workspace = true
 # The manifest of this crate, in the test of what it depends on.
 toml.workspace = true
+# The bridge of the `log` crate, as the server has it, for the test of what the libraries log.
+tracing-log = "0.2"
+tracing-subscriber.workspace = true
 
 [lints]
 workspace = true

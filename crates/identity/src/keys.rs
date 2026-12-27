@@ -1,5 +1,7 @@
 //! The keys of the provider (RFC 7517), bound to the issuer whose metadata named them.
 
+use std::fmt;
+
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 
@@ -61,7 +63,7 @@ pub enum KeyProblem {
 }
 
 /// One key of a set, by its name.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 struct Entry {
     kid: Option<String>,
     key: Result<PublicKey, KeyProblem>,
@@ -69,10 +71,21 @@ struct Entry {
 
 /// The keys of one issuer. A token is checked against them only where it is expected from that
 /// issuer.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct KeySet {
     issuer: Issuer,
     entries: Vec<Entry>,
+}
+
+/// The number of the keys and not their names, which are text of the provider.
+impl fmt::Debug for KeySet {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("KeySet")
+            .field("issuer", &self.issuer)
+            .field("keys", &self.entries.len())
+            .finish_non_exhaustive()
+    }
 }
 
 /// Why a set has no key for a token.

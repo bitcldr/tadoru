@@ -1528,12 +1528,24 @@ name = "identity"
 version = "0.1.0-alpha.6"
 dependencies = [
  "base64",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "outbound",
+ "rcgen",
  "ring",
+ "rustls",
  "serde",
  "serde_json",
  "tadoru-core",
  "thiserror",
+ "tokio",
+ "tokio-rustls",
  "toml",
+ "tracing",
+ "tracing-log",
+ "tracing-subscriber",
+ "zeroize",
 ]
 
 [[package]]
