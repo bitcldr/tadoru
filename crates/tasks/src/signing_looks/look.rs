@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use config::SignedZone;
-use dns_proto::{Dnskey, Name};
+use dns_proto::{Dnskey, Name, Serial};
 use pipeline::{NoLook, ParentAsked};
 use resolver::look::{
     ApexDenial, Delegated, Delivery, LOOK_SENDS, LookBudget, Missing, ParentReply, ServerQuestion,
@@ -20,7 +20,7 @@ use zone_store::zone_clock::SharedClock;
 
 use super::debt::{Debts, Number};
 use super::report::{server_of, unconfirmed};
-use super::rows::{ListWrites, Rows, Writer};
+use super::rows::{ListWrites, Rows, Writer, wait_look};
 use super::{Network, Store};
 use crate::evidence::{ParentShown, parent_shown};
 use crate::zone_seen::{ParentSource, ServerList, ServerSources};
@@ -171,10 +171,11 @@ pub(super) async fn look<N: Network, S: Store>(
     .await;
     // The clock of the waits, right after the last answer. It can wait for a write, so it is read on
     // the blocking pool.
-    let own = writer.clone();
+    // It gets the clock alone: a read of it is no write, so the stop does not wait for it.
+    let own = Arc::clone(&clock);
     let read = tokio::task::spawn_blocking(move || {
-        let answered = own.wait_look();
-        (answered, own.clock.with_limit_and_wall(|_, wall| wall))
+        let answered = wait_look(&own);
+        (answered, own.with_limit_and_wall(|_, wall| wall))
     });
     let (answered, wall) = match read.await {
         Ok((answered, wall)) => (answered, wall.ok()),
@@ -208,11 +209,17 @@ pub(super) async fn look<N: Network, S: Store>(
         }
     };
     let now = UnixSeconds::of(wall.unwrap_or_else(SystemTime::now));
-    // Only a reply that showed the keys of the zone confirms. A server that is left out as gone is
-    // not in `seen`, so it confirmed nothing either.
-    let serving = zone.version.served_soa().serial;
-    let not_shown = seen.servers.shows_keys(&zone.file, serving, &[]).missing;
-    let unshown: BTreeSet<SocketAddr> = (not_shown.iter().chain(&missing))
+    // A reply confirms where the judgment of the first DS takes it so. It asks for the serial of
+    // the wait or a later one, so a server that is one version behind a zone that changes confirms.
+    // A server that is left out as gone is not in `seen`, so it confirmed nothing.
+    let not_shown = match &judged {
+        Ok(FirstDs::Waits(_) | FirstDs::GoesBack(_)) => missing.clone(),
+        Ok(FirstDs::Stands) | Err(_) => {
+            let serial = waited_serial(&rows, &zone);
+            seen.servers.shows_keys(&zone.file, serial, &[]).missing
+        }
+    };
+    let unshown: BTreeSet<SocketAddr> = (not_shown.iter())
         .filter_map(server_of)
         .chain(seen.without_key.iter().copied())
         .collect();
@@ -252,6 +259,15 @@ pub(super) async fn look<N: Network, S: Store>(
             cut,
         },
     }
+}
+
+/// The serial that a server has to have now: that of a wait of the key file, and the one that the
+/// zone serves where no wait has one.
+fn waited_serial(rows: &Rows, zone: &SignedZone) -> Serial {
+    let file = Some(*zone.file.identity().octets());
+    let of_file = rows.waits.iter().filter(|row| row.key_identity == file);
+    let serial = of_file.filter_map(|row| row.serial).next();
+    serial.map_or(zone.version.served_soa().serial, Serial::new)
 }
 
 /// What the servers of the parent say, each reply judged as it comes.

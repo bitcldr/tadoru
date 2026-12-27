@@ -17,17 +17,21 @@
 //! **Who sets it.** The writer of a look sets `key` and `again` *before* it writes what takes a key
 //! back or starts a wait again, so a write that fails or panics leaves the debt. A write that the
 //! store refuses or fails, of any kind, sets `cut`. The task sets `cut` for a zone that is new to
-//! this run, and a look for itself where it asks an address that did not confirm at the look before.
-//! The task sets `unread` for a zone that a read did not give, or whose read failed. A panic sets
-//! `again` and `cut`.
+//! this run. A read sets `unread` for a zone that it does not give, before it gives up the lock of
+//! the applier, also where it fails or panics, and the task does it where the thread of the read
+//! panics. A panic of a look sets `again` and `cut`.
+//!
+//! A server that did not confirm at the look before is no debt: the look cuts the waits for a step
+//! itself, and owes only where that write does not end.
 //!
 //! **Who clears it.** Only the one that knows that the write it stands for ended. Each entry has a
 //! number, and [`Debts::paid`] takes an entry away only while its number is the same. A look also
 //! pays an `unread` only where its number is not newer than the look, so what a read sets while a
 //! look runs stands until a later look.
 //!
-//! **What it stops.** While a zone has a debt, a look makes no write that adds time to a wait,
-//! begins one or ends one. A write that takes time away goes on.
+//! **What it stops.** Each write of a look passes one gate under the lock of the applier. While the
+//! zone has a debt, the gate refuses a write that adds time to a wait, begins one, ends one or
+//! deletes a row of the history. A write that takes time away goes on.
 //!
 //! The debts are in memory alone. A crash of the process before the write loses what was seen, and
 //! each start owes a `cut`.

@@ -30,6 +30,15 @@ const TARGET: &str = "tadoru::signing_looks::rows";
 /// not whole after it lost one.
 pub(super) const HISTORY_WAIT: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
+/// What the clock says now for a wait, `None` where it stopped. It can wait for a write.
+pub(super) fn wait_look(clock: &SharedClock) -> Option<WaitLook> {
+    let ask = Ask {
+        newest_inception: None,
+        since: &[],
+    };
+    clock.with_signing_time(ask, |moment| moment.wait).ok()
+}
+
 /// The rows of one zone, as the read gave them and the writes of this look left them.
 #[derive(Debug, Clone, Default)]
 pub(super) struct Rows {
@@ -201,15 +210,6 @@ impl<S: Store> Writer<S> {
         all
     }
 
-    /// What the clock says now for a wait, `None` where it stopped.
-    pub(super) fn wait_look(&self) -> Option<WaitLook> {
-        let ask = Ask {
-            newest_inception: None,
-            since: &[],
-        };
-        self.clock.with_signing_time(ask, |moment| moment.wait).ok()
-    }
-
     /// Put `next` in place of the wait `old` of `rows`, and say whether it is written.
     fn put(
         &self,
@@ -324,7 +324,7 @@ impl<S: Store> Writer<S> {
     /// it named before, and the mark that the list lost one.
     pub(super) fn list(&self, rows: &mut Rows, seen: &ListWrites) {
         let restore = self.zone.restore.map(RestoreId::new);
-        let look = self.wait_look();
+        let look = wait_look(&self.clock);
         let named: Vec<SocketAddr> = seen.named.iter().copied().collect();
         let begun = look.map_or(
             RunningWait {

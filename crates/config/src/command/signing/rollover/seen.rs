@@ -6,6 +6,10 @@
 //! look says it before the step, which then does not go on, or after it, and then the next step
 //! has a wait of its own.
 //!
+//! The check of the marks that a step makes orders the step and a look, also for a mark that a look
+//! only said comes: a mark from after that check is a look after the decision. The walk of the key
+//! file asks again before each try, so the mark still stops a change whose file did not move.
+//!
 //! The marks are in memory alone. A start has none, and the row of the wait says what is proved.
 
 use std::collections::HashMap;

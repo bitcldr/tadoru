@@ -467,6 +467,8 @@ enum Shows {
     Keys,
     /// That the zone has no DNSKEY set.
     NoKeys,
+    /// The keys of the file, at the serial of an earlier version.
+    Behind(u32),
 }
 
 /// The network of one zone: one server of the parent, and one address for each name.
@@ -533,11 +535,17 @@ impl Net {
             keys: keys.to_vec(),
             ended: true,
         };
-        let soa = Some(by(Serial::new(SERIAL)));
+        let serial = match shows {
+            Shows::Behind(serial) => serial,
+            Shows::Keys | Shows::NoKeys => SERIAL,
+        };
+        let soa = Some(by(Serial::new(serial)));
+        // The set of the keys has the signature of the KSK or the CSK alone, as a server gives it.
+        let of_the_set = keys.iter().filter(|key| key.flags().secure_entry_point());
         let set = match shows {
-            Shows::Keys => KeysReply::Set(SignedBy {
+            Shows::Keys | Shows::Behind(_) => KeysReply::Set(SignedBy {
                 what: keys.to_vec(),
-                keys: keys.to_vec(),
+                keys: of_the_set.cloned().collect(),
                 ended: true,
             }),
             Shows::NoKeys => KeysReply::NoSet,
@@ -1542,7 +1550,9 @@ fn a_mark_is_said_before_its_write_has_a_thread() {
         let looking = look_once(&network, &store, &host, &clock, Duration::ZERO);
         let checking = async {
             let is_said = |one: &Wrote| *one == Wrote::Coming(WaitKind::Dnskey);
+            let limit = std::time::Instant::now() + Duration::from_secs(60);
             while !store.wrote().iter().any(is_said) {
+                assert!(std::time::Instant::now() < limit, "no mark was said");
                 tokio::task::yield_now().await;
             }
             for _ in 0..100 {
@@ -1583,4 +1593,40 @@ async fn the_stop_does_not_wait_for_a_read() {
     assert_eq!(report.load().task, SigningTask::Stopped);
     assert!(!store.barrier_timed_out.load(Ordering::SeqCst));
     release.send(()).unwrap();
+}
+
+/// A server that is one version behind the zone, and not behind the wait, confirms the wait, so the
+/// wait goes on.
+/// Break: ask each server for the newest serial of the zone.
+#[tokio::test]
+async fn a_server_behind_the_zone_and_not_behind_the_wait_confirms() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::new();
+    let clock = host.clock(dir.path());
+    let hour = Duration::from_secs(60 * 60);
+    for (file, is_rolling) in [(csk(), false), (rolling(), true)] {
+        let network = Net::new(&file, &[(1, Shows::Behind(SERIAL - 1))]);
+        let mut begun = held(file);
+        let row = first_wait(&begun.file, hour);
+        begun.waits = vec![SigningWait {
+            serial: Some(SERIAL - 2),
+            boot_id: [7; 16],
+            boot_ms: 1,
+            ..row
+        }];
+        let store = Disk::new(Some(begun));
+        *store.confirmed.lock().unwrap() = [at(1)].into();
+
+        look_once(&network, &store, &host, &clock, Duration::ZERO).await;
+        assert!(store.confirmed.lock().unwrap().contains(&at(1)));
+        // The wait of a change of the zone signing key is not run here, so its row keeps its boot.
+        if is_rolling {
+            assert_eq!(store.wait().unwrap().boot_id, [7; 16]);
+            continue;
+        }
+        let before = store.wait().unwrap().proved_ms;
+        store.age(4 * hour);
+        look_once(&network, &store, &host, &clock, 4 * hour).await;
+        assert!(store.wait().unwrap().proved_ms > before);
+    }
 }

@@ -589,8 +589,15 @@ fn a_write_that_waited_for_a_read_asks_what_is_owed_under_the_lock() {
         let ended = signing.write_look_unless(&seen, write, &owes);
         (ended, seen)
     });
-    // The writer is at the lock, or comes to it later. Either way it asks after this.
-    std::thread::sleep(std::time::Duration::from_millis(50));
+    // The writer stands at the lock of the applier before the caller owes anything.
+    let limit = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while server.manager.applier.waiting() == 0 && !writer.is_finished() {
+        assert!(
+            std::time::Instant::now() < limit,
+            "no writer came to the lock"
+        );
+        std::thread::yield_now();
+    }
     owed.store(true, SeqCst);
     drop(applying);
     let (ended, seen) = writer.join().unwrap();
