@@ -1101,7 +1101,7 @@ jobs:
     # took 12 seconds each on that machine, and the first one builds the image of Unbound from the
     # snapshot archive of Debian, which can be slow. No log of a run gave the margin with all of them,
     # so the limit is 85. The two forms with signed zones took 28 seconds on that machine, with the build of
-    # their test. The two forms of the signing gate took about a minute each there, after a debug build of
+    # their test. The two forms of the signing gate took about two minutes and one there, after a debug build of
     # the binary that took 2 minutes.
     timeout-minutes: 85
     steps:
@@ -1226,7 +1226,7 @@ jobs:
           CARGO_PROFILE_DEV_DEBUG: line-tables-only
         run: cargo build -p tadoru --features settings/test-support
 
-      - name: Sign six zones under a parent of BIND, and validate each answer with delv
+      - name: Sign six zones under a parent of BIND, validate with delv, and renew for a secondary
         env:
           CARGO_PROFILE_DEV_DEBUG: line-tables-only
         run: ./tools/differential/run.sh --signing-gate

@@ -168,12 +168,15 @@
 #                   NSEC3, with keys that a test of `signer` writes. BIND holds their parent with the DS
 #                   records that this server shows, and delv, with the key of that parent as its one
 #                   anchor, must validate each kind of answer through a resolver on 127.0.0.1:SECOND.
+#                   Then BIND, a secondary of two of the zones, must follow a renewal of their
+#                   signatures alone, with the clock 10 days forward by faketime.
 #                   It takes a debug binary that opens signing, target/debug/tadoru by default:
 #                   cargo build -p tadoru --features settings/test-support. It needs cargo.
 #                   tools/differential/README.md has each step.
 #   --signing-gate-control
 #                   The control of --signing-gate: one digit of one DS record is changed, and that zone
 #                   alone must fail. Then delv gets the anchor of another key, and each zone must fail.
+#                   Then the clock goes one day forward, and the two copied zones must keep their serial.
 #   --popular FILE  the popularity list of --unbound: a domain on each line, or RANK,DOMAIN, with the
 #                   most popular first. The repository has no copy of such a list.
 #   --top N         how many names of that list --unbound asks. Default 1000

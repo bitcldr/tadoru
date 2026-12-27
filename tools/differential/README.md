@@ -231,9 +231,26 @@ run takes a debug binary with the hooks of the tests, `target/debug/tadoru` by d
   that does not exist, an empty non-terminal, a CNAME, a DNAME, a delegation with no DS record and the DNSKEY set
   with the algorithm of the zone. Each denial of this server must use the chain that the zone names.
 
+Then BIND, which holds the parent, is also a secondary of two of the zones, `p256-nsec` and `ed-nsec3`. The run
+goes on with a renewal of their signatures and no other change:
+
+- BIND takes each zone by AXFR. With this server stopped, `delv` must validate the same nine answers from the copy.
+- A signature is due when half of its days are over, and these two zones ask for 14 days. So BIND, the resolver,
+  `delv` and then this server start again with a clock 10 days forward, with faketime in the container of the BIND
+  tools. All of them need that clock: a new signature starts in the future of the true time. The clock cannot go
+  back instead, because this server refuses to sign where its clock reads earlier than its build. faketime moves
+  the wall clock alone: with the monotonic clock forward too, a timed wait of this server would end days later.
+- The server renews the signatures. NOTIFY brings the new serial to BIND, which must take it by IXFR or AXFR. The run
+  prints which. The server spaces its NOTIFY to one address, so this can take 30 seconds.
+- The difference from the old serial must hold SOA and RRSIG records alone, and the new signatures must end later.
+  The server keeps a difference only where it is smaller than the whole zone, so these two zones have more data than
+  signatures.
+- `delv` must validate the nine answers from the renewed copy of BIND, with this server stopped again.
+
 `--signing-gate-control` changes one digit of one DS record. That zone must then fail each question, and the other
-five must pass. Then `delv` gets the anchor of another key, and each zone must fail. The exit status is 0 where
-both hold.
+five must pass. Then `delv` gets the anchor of another key, and each zone must fail. Then this server starts again
+with the clock one day forward, so no signature is due, and it and BIND must keep each serial. The exit status is 0
+where all of it holds.
 
 ## The local root
 
