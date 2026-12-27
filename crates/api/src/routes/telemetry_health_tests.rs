@@ -714,15 +714,15 @@ fn each_field_of_the_flow_is_set_or_absent() {
 }
 
 /// The OpenAPI document declares each field of the health of the flow in `telemetry`, the word
-/// `log_room` of `full` and the words of `bound` of `uncounted`, at the contract 5. Break: keep
-/// the contract at 4.
+/// `log_room` of `full` and the words of `bound` of `uncounted`. Break: leave a
+/// field out of the schema.
 #[tokio::test]
-async fn the_document_declares_the_health_of_the_flow_at_contract_5() {
+async fn the_document_declares_the_health_of_the_flow() {
     let (_dir, router, _) = crate::routes::tests::served();
     let (_, body) =
         crate::routes::tests::call(&router, crate::routes::tests::get("/api/openapi.json")).await;
     let document: serde_json::Value = serde_json::from_str(&body).unwrap();
-    assert_eq!(document["info"]["version"], "5");
+    assert_eq!(document["info"]["version"], crate::routes::CONTRACT_VERSION);
     let schemas = &document["components"]["schemas"];
     let properties = &schemas["TelemetryHealth"]["properties"];
     for name in FLOW_FIELDS {

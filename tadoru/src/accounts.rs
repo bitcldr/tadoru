@@ -488,7 +488,7 @@ fn set_password(store: &AuthStore, name: &str, verifier: &str, now: i64) -> Resu
         .set_password(
             &account.id,
             verifier,
-            Some(&account.mark),
+            Some(state::Stood::Mark(&account.mark)),
             &by_the_command_line(),
             UnixSeconds::new(now),
         )

@@ -49,6 +49,8 @@ mod health;
 mod log_answers;
 #[path = "routes/login.rs"]
 mod login;
+#[path = "routes/proof.rs"]
+mod proof;
 #[path = "routes/queries.rs"]
 mod queries;
 #[path = "routes/query_cursor.rs"]
@@ -1689,7 +1691,9 @@ impl utoipa::Modify for HealthIsEither {
 ///   503 `still-clearing` while a redaction runs and 429 `busy` past their bounds, `behind` is
 ///   always false, `GET /api/stats/hourly` gains `estimated`, both top lists gain
 ///   `rounded_to_days`, and `telemetry` of the health gains the health of the flow of the log.
-pub const CONTRACT_VERSION: &str = "5";
+/// - 6: `POST /api/tokens` takes a session alone. A bearer token gets 403 `proof-needed`, even with the
+///   right password.
+pub const CONTRACT_VERSION: &str = "6";
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]

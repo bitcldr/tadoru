@@ -500,7 +500,7 @@ async fn a_write_of_the_accounts_keeps_its_charge_past_its_answer() {
     let (_dir, mut state, _manager, _token) = crate::testing::served_as(Role::Admin);
     state.auth_reads = Arc::new(crate::auth::Reads::inline());
     let keeper = state.auth.account_named("keeper").unwrap().unwrap().id;
-    let bodies = Arc::clone(&state.bodies);
+    let (bodies, auth) = (Arc::clone(&state.bodies), Arc::clone(&state.auth));
     let router = crate::testing::router(state, crate::Door::Socket);
     let password = r#"{"password": "another long passphrase"}"#;
     for (method, path, body) in [
@@ -522,7 +522,16 @@ async fn a_write_of_the_accounts_keeps_its_charge_past_its_answer() {
         ),
     ] {
         let name = format!("{method} {path}");
-        let request = admin(method, &path, body);
+        let request = if path == "/api/tokens" {
+            super::tests::person(&auth)
+                .method(method)
+                .uri(&path)
+                .header(JSON.0, JSON.1)
+                .body(Body::from(body))
+                .unwrap()
+        } else {
+            admin(method, &path, body)
+        };
         a_held_write_of_the_accounts_keeps_its_charge(&name, &router, request, || charged(&bodies))
             .await;
     }

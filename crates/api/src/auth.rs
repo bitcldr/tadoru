@@ -112,6 +112,16 @@ pub enum How {
 }
 
 impl Caller {
+    /// The credential that proved this caller, for a write that asks for it again. The kernel gives none.
+    pub(crate) fn credential(&self) -> Option<state::AccountCredential> {
+        let id = self.acting.credential()?.to_string();
+        match self.how {
+            How::Token => Some(state::AccountCredential::Token(id)),
+            How::Session => Some(state::AccountCredential::Session(id)),
+            How::Local => None,
+        }
+    }
+
     /// The caller that the kernel names on the socket. It has each right of an operator: enough to
     /// change the configuration and to roll back, and not enough to touch who exists.
     pub(crate) fn local(local: crate::Local) -> Self {

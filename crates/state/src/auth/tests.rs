@@ -483,7 +483,7 @@ fn a_moved_password_ends_no_token() {
             .set_password(
                 &alice.id,
                 "second",
-                Some(&AccountMark::from_store([1; 16])),
+                Some(Stood::Mark(&AccountMark::from_store([1; 16]))),
                 &by(),
                 UnixSeconds::new(200)
             )
@@ -495,21 +495,20 @@ fn a_moved_password_ends_no_token() {
 
 /// An API token goes in only while the account has the mark that the caller read with the password it
 /// checked, so a token made with a password that changed in between cannot outlive the change. The control
-/// is the same token with the mark of today. Break: drop `AND mark = ?9` from the insert.
+/// is the same token with the mark of today. Break: write the token without the proof.
 #[test]
 fn an_api_token_goes_in_only_while_the_password_is_the_one_checked() {
     let (_dir, store) = store();
     let alice = account(&store, "alice");
     let keeper = tadoru_core::Acting::cli(alice.id.clone(), alice.name.clone());
+    open_session(&store, "s-1", &alice, 9_000);
+    let proved = in_use::tests::proved_by("s-1", &alice);
 
     assert!(
         store
-            .put_api_token(
-                &api_token("first", &alice),
-                &alice.mark,
-                &keeper,
+            .put_api_token(&api_token("first", &alice), &proved, &keeper, || {
                 UnixSeconds::new(150)
-            )
+            })
             .unwrap()
     );
     assert!(store.token("first").unwrap().is_some());
@@ -527,12 +526,9 @@ fn an_api_token_goes_in_only_while_the_password_is_the_one_checked() {
     ));
     assert!(
         !store
-            .put_api_token(
-                &api_token("late", &alice),
-                &alice.mark,
-                &keeper,
+            .put_api_token(&api_token("late", &alice), &proved, &keeper, || {
                 UnixSeconds::new(210)
-            )
+            })
             .unwrap(),
         "a token checked against the old password went in"
     );
@@ -550,12 +546,9 @@ fn an_api_token_goes_in_only_while_the_password_is_the_one_checked() {
     ));
     assert!(
         !store
-            .put_api_token(
-                &api_token("gone", &alice),
-                &alice.mark,
-                &keeper,
+            .put_api_token(&api_token("gone", &alice), &proved, &keeper, || {
                 UnixSeconds::new(310)
-            )
+            })
             .unwrap()
     );
 }
@@ -570,12 +563,17 @@ fn the_checked_insert_refuses_a_setup_token() {
         ..setup_token("setup", 9_000)
     };
     let refused = store
-        .put_api_token(&setup, &alice.mark, &by(), UnixSeconds::new(150))
+        .put_api_token(
+            &setup,
+            &in_use::tests::proved_by("s-1", &alice),
+            &by(),
+            || UnixSeconds::new(150),
+        )
         .unwrap_err();
     assert!(
         refused
             .to_string()
-            .contains("only an API token of an account"),
+            .contains("an API token of the own account alone"),
         "{refused}"
     );
     assert_eq!(store.token("setup").unwrap(), None);
@@ -759,7 +757,7 @@ fn each_kind_of_token_has_to_make_sense() {
 
 /// A token cannot be redeemed once somebody who can administer can log in.
 ///
-/// Checked inside the transaction, so two requests holding one token cannot both
+/// PasswordChecked inside the transaction, so two requests holding one token cannot both
 /// pass it. A token is only written when nobody can administer, and one
 /// that was written before somebody appeared must not still work.
 #[test]
@@ -1792,7 +1790,7 @@ fn a_password_is_not_written_over_a_newer_one() {
             .set_password(
                 &alice.id,
                 "from the old check",
-                Some(&alice.mark),
+                Some(Stood::Mark(&alice.mark)),
                 &by,
                 UnixSeconds::new(300)
             )

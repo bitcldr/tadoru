@@ -369,7 +369,7 @@ async fn a_damaged_verifier_answers_as_a_wrong_password() {
         .set_password(
             &alice.id,
             foreign,
-            Some(&alice.mark),
+            Some(state::Stood::Mark(&alice.mark)),
             &tadoru_core::Acting::cli("test", "test"),
             UnixSeconds::new(100),
         )
@@ -509,7 +509,7 @@ async fn a_viewer_can_log_out_and_keep_their_own_tokens() {
     );
     assert_eq!(ended.credential.as_ref(), Some(&presented.id));
 
-    let make = signed()
+    let make = super::super::tests::person(&auth)
         .method("POST")
         .uri("/api/tokens")
         .header("content-type", "application/json")

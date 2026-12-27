@@ -1587,9 +1587,10 @@ export const listTokens = <ThrowOnError extends boolean = false>(options?: Optio
 /**
  * Make a token that acts for you.
  *
- * It needs the current password of your account, as `password`. A session or a token alone does
+ * It needs a session and the current password of your account, as `password`. A session alone does
  * not make one: a token never expires, and a session cookie that somebody stole must not become a
- * token of its own account that outlives the session. A stolen cookie of an admin can still make
+ * token of its own account that outlives the session. An API token cannot make another one, even
+ * with the right password, so a script logs in first. A stolen cookie of an admin can still make
  * an account, or set the password of another, and then make a token as that account. A wrong
  * password counts as a failed login, as a wrong current password on a change of your own
  * password does.
@@ -1597,7 +1598,7 @@ export const listTokens = <ThrowOnError extends boolean = false>(options?: Optio
  * Role: any role. The token acts as you, so it carries your role.
  */
 export const createToken = <ThrowOnError extends boolean = false>(options: Options<CreateTokenData, ThrowOnError>): RequestResult<CreateTokenResponses, CreateTokenErrors, ThrowOnError> => (options.client ?? client).post<CreateTokenResponses, CreateTokenErrors, ThrowOnError>({
-    security: [{ scheme: 'bearer', type: 'http' }, {
+    security: [{
             in: 'cookie',
             name: '__Host-tadoru_session',
             type: 'apiKey'

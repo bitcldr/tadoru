@@ -241,7 +241,9 @@ async fn the_line_of_an_asked_refresh_carries_the_target_of_routes() {
 #[tokio::test]
 async fn the_lines_of_the_accounts_and_the_tokens_carry_the_target_of_routes() {
     let (kept, _guard) = crate::testing::capture_as(true);
-    let (_dir, router, _) = super::tests::served();
+    let (_dir, state, _manager, _token) = crate::testing::served();
+    let auth = state.auth.clone();
+    let router = crate::testing::router(state, crate::Door::Socket);
     let made = json("POST", "/api/accounts", r#"{"name":"bob","role":"viewer"}"#);
     let (status, body) = call(&router, made).await;
     assert!(status.is_success(), "{status} {body}");
@@ -264,11 +266,14 @@ async fn the_lines_of_the_accounts_and_the_tokens_carry_the_target_of_routes() {
         ),
         (bare("DELETE", &account), "an account was removed"),
         (
-            json(
-                "POST",
-                "/api/tokens",
-                r#"{"label":"a script","password":"a long enough passphrase"}"#,
-            ),
+            super::tests::person(&auth)
+                .method("POST")
+                .uri("/api/tokens")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    r#"{"label":"a script","password":"a long enough passphrase"}"#,
+                ))
+                .unwrap(),
             "an API token was created",
         ),
     ];

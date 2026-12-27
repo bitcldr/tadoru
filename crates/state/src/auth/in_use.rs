@@ -1,4 +1,4 @@
-//! Whether an account is in use, and the mark that a slow check of it stands on.
+//! Whether an account is in use, the mark that a slow check of it stands on, and the proof of a person.
 //!
 //! An account can be off. Then nobody logs in to it, its sessions are gone, and its tokens rest: they stay
 //! in the table and work again when the account is on again. The reads of this file give a credential only
@@ -7,11 +7,11 @@
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use tadoru_core::UnixSeconds;
 
-use super::{AuthStore, Session, Token, read_session, read_token};
+use super::{Account, AuthStore, Session, Token, read_session, read_token};
 use crate::error::StoreError;
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 /// Migration 7 of the accounts. A column that a build does not write yet is empty.
 ///
@@ -134,6 +134,128 @@ pub(super) fn stands(
             |row| row.get(0),
         )
         .map_err(|error| StoreError::failed("reading a credential again", &error))
+}
+
+/// What a slow check of a password stood on: the credential that asked, its account, and the mark that the
+/// account had. The write that follows asks for each of them again.
+///
+/// Only a check of the password makes one, so a write that takes one cannot be reached without it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PasswordChecked {
+    credential: AccountCredential,
+    account: String,
+    mark: AccountMark,
+}
+
+impl PasswordChecked {
+    /// Compare `password` with the one of `account`, for the caller that `credential` proved. `None` where it
+    /// is another password. It takes as long as a login does, so it belongs on a blocking thread.
+    ///
+    /// # Errors
+    ///
+    /// Where the account has no verifier that this build can read, which says nothing about the password.
+    pub fn by_password(
+        credential: AccountCredential,
+        account: &Account,
+        password: &tadoru_core::Secret,
+    ) -> Result<Option<Self>, tadoru_core::VerifierError> {
+        let verifier = account.verifier.as_deref().unwrap_or_default();
+        Ok(
+            tadoru_core::verify_password(password, verifier)?.then(|| Self {
+                credential,
+                account: account.id.clone(),
+                mark: account.mark.clone(),
+            }),
+        )
+    }
+
+    /// The account whose password was checked.
+    pub fn account(&self) -> &str {
+        &self.account
+    }
+
+    /// Whether all of it still holds at `now`, in the transaction of the write: the credential is there and did
+    /// not end, and its account is on and has the same mark.
+    pub(super) fn still(
+        &self,
+        transaction: &Transaction<'_>,
+        now: UnixSeconds,
+    ) -> Result<bool, StoreError> {
+        let (from, id) = match &self.credential {
+            AccountCredential::Token(id) => ("tokens AS held", id),
+            AccountCredential::Session(id) => ("sessions AS held", id),
+        };
+        let unspent = match &self.credential {
+            AccountCredential::Token(_) => "AND held.spent_at IS NULL",
+            AccountCredential::Session(_) => "",
+        };
+        transaction
+            .query_row(
+                &format!(
+                    "SELECT EXISTS (SELECT 1 FROM {from} JOIN accounts ON accounts.id = held.account
+                     WHERE held.id = ?1 AND accounts.id = ?2 AND accounts.mark = ?3
+                       AND accounts.disabled_at IS NULL
+                       AND (held.expires_at IS NULL OR held.expires_at > ?4) {unspent})"
+                ),
+                params![id, self.account, self.mark.bytes(), now.value()],
+                |row| row.get(0),
+            )
+            .map_err(|error| StoreError::failed("reading what a check stood on", &error))
+    }
+}
+
+/// The proof of the person behind a session, for a write that makes something that outlives the session.
+///
+/// A bearer token never gives one, so a token that somebody stole makes no other token.
+#[derive(Debug, PartialEq, Eq)]
+pub struct PersonProved(PasswordChecked);
+
+impl PersonProved {
+    /// The proof that `checked` is, where a session asked. `None` for a token.
+    pub fn of(checked: PasswordChecked) -> Option<Self> {
+        matches!(checked.credential, AccountCredential::Session(_)).then_some(Self(checked))
+    }
+
+    /// The account of the person.
+    pub fn account(&self) -> &str {
+        &self.0.account
+    }
+
+    /// Use the proof in the transaction of the write that it is for. `false` where something that it stood on
+    /// changed, and then the write must do nothing. A password is not used up. A proof that is good for one use
+    /// ends here, so it ends with the write and never without it.
+    pub(super) fn spend(
+        &self,
+        transaction: &Transaction<'_>,
+        now: UnixSeconds,
+    ) -> Result<bool, StoreError> {
+        self.0.still(transaction, now)
+    }
+}
+
+/// What a new password must still find.
+#[derive(Clone, Copy)]
+pub enum Stood<'a> {
+    /// The account as the caller read it, for the command of the host.
+    Mark(&'a AccountMark),
+    /// All that the check of the current password stood on, at the time that the write itself reads.
+    Checked(&'a PasswordChecked, &'a dyn Fn() -> UnixSeconds),
+}
+
+impl Stood<'_> {
+    /// Whether it holds for `account`, in the transaction of the write.
+    pub(super) fn holds(
+        self,
+        transaction: &Transaction<'_>,
+        account: &Account,
+    ) -> Result<bool, StoreError> {
+        match self {
+            Self::Mark(mark) => Ok(account.mark == *mark),
+            Self::Checked(checked, clock) => {
+                Ok(checked.account == account.id && checked.still(transaction, clock())?)
+            }
+        }
+    }
 }
 
 /// Turn the account `id` off or on, with a new mark. The caller ends the sessions and writes the history.

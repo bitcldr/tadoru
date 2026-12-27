@@ -5139,7 +5139,7 @@ export type NewToken = {
      */
     label?: string | null;
     /**
-     * The current password of your account. Required: a session or a token alone cannot make a
+     * The current password of your account. Required: a session alone cannot make a
      * token, so a stolen cookie does not become a token of its own account that outlives the
      * session. A wrong one counts as a failed login.
      */
@@ -16627,7 +16627,7 @@ export type CreateTokenData = {
     body: NewToken;
     headers?: {
         /**
-         * The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token
+         * The forgery token from the session, which this route always needs, because it takes a session alone
          */
         'x-csrf-token'?: string | null;
     };
@@ -16646,7 +16646,7 @@ export type CreateTokenErrors = {
      */
     401: Problem;
     /**
-     * A session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * An API token asked (`proof-needed`), even with the right password. A session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     403: Problem;
     /**
@@ -16666,7 +16666,7 @@ export type CreateTokenErrors = {
      */
     422: Problem;
     /**
-     * Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * Too many wrong passwords from your address, for your account or for all accounts together. Each count is a fixed window, and the answer says how long to wait. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     429: Problem;
     /**

@@ -4,7 +4,7 @@
 use rusqlite::Connection;
 use tadoru_core::{Acting, Role, UnixSeconds};
 
-use super::{AccountCredential, AccountMark};
+use super::{AccountCredential, AccountMark, PasswordChecked, PersonProved, Stood};
 use crate::auth::{
     Account, AuthStore, Change, Changed, Removed, Replaced, Session, SetUp, Token, TokenKind,
 };
@@ -381,9 +381,10 @@ fn no_new_token_for_an_account_that_is_off() {
     let _root = made(&store, "root", Role::Admin);
     let alice = made(&store, "alice", Role::Operator);
     off(&store, &alice, true);
+    let proved = proved_by("s-1", &now(&store, &alice));
     assert!(
         !store
-            .put_api_token(&token("t-1", &alice), &now(&store, &alice).mark, &by(), NOW)
+            .put_api_token(&token("t-1", &alice), &proved, &by(), || NOW)
             .unwrap()
     );
     store
@@ -403,22 +404,222 @@ fn a_slow_change_does_not_outlive_off_and_on() {
     off(&store, &alice, false);
     let password = |mark: &AccountMark| {
         store
-            .set_password(&alice.id, "another", Some(mark), &by(), NOW)
+            .set_password(&alice.id, "another", Some(Stood::Mark(mark)), &by(), NOW)
             .unwrap()
     };
     assert_eq!(password(&alice.mark), Replaced::Moved);
-    let mint = |mark: &AccountMark| {
+    // The session is new, and the check is the one of before.
+    open(&store, "s-1", &alice);
+    let mint = |account: &Account| {
         store
-            .put_api_token(&token("t-1", &alice), mark, &by(), NOW)
+            .put_api_token(
+                &token("t-1", &alice),
+                &proved_by("s-1", account),
+                &by(),
+                || NOW,
+            )
             .unwrap()
     };
-    assert!(!mint(&alice.mark));
-    let mark = now(&store, &alice).mark;
-    assert!(mint(&mark));
+    assert!(!mint(&alice));
+    let alice = now(&store, &alice);
+    assert!(mint(&alice));
     assert!(matches!(
-        password(&mark),
+        password(&alice.mark),
         Replaced::Applied { tokens_ended: 1 }
     ));
+}
+
+/// What the right password of `account` gives to `credential`.
+fn given(credential: AccountCredential, account: &Account) -> PasswordChecked {
+    PasswordChecked {
+        credential,
+        account: account.id.clone(),
+        mark: account.mark.clone(),
+    }
+}
+
+/// The proof that the session `id` of `account` gives with the right password.
+pub(in crate::auth) fn proved_by(id: &str, account: &Account) -> PersonProved {
+    let session = AccountCredential::Session(id.to_string());
+    PersonProved::of(given(session, account)).expect("a session")
+}
+
+/// The right password gives a check, a wrong one gives none, and a verifier that does not read is neither. A
+/// token gives a check and never a proof. Break: make a proof of a token.
+#[test]
+fn only_the_right_password_of_a_session_is_a_proof() {
+    let (_dir, store) = store();
+    let alice = made(&store, "alice", Role::Operator);
+    let right = tadoru_core::Secret::new("a long passphrase");
+    let session = || AccountCredential::Session(String::from("s-1"));
+    let checked = PasswordChecked::by_password(session(), &alice, &right).unwrap();
+    assert_eq!(checked, Some(given(session(), &alice)));
+    assert_eq!(
+        PersonProved::of(checked.unwrap()).unwrap().account(),
+        alice.id
+    );
+
+    let wrong = tadoru_core::Secret::new("another passphrase");
+    assert_eq!(
+        PasswordChecked::by_password(session(), &alice, &wrong).unwrap(),
+        None
+    );
+    for verifier in [None, Some(String::from("damaged"))] {
+        let unread = Account {
+            verifier,
+            ..alice.clone()
+        };
+        PasswordChecked::by_password(session(), &unread, &right).unwrap_err();
+    }
+
+    let token = AccountCredential::Token(String::from("t-1"));
+    let checked = PasswordChecked::by_password(token, &alice, &right)
+        .unwrap()
+        .unwrap();
+    assert_eq!(PersonProved::of(checked), None);
+}
+
+/// Each thing that a check stood on is asked again in the write, alone: with one of them changed and the
+/// rest as they were, a new password and a new token write nothing. Break: leave one condition out.
+#[test]
+fn a_write_asks_again_for_all_that_the_check_stood_on() {
+    let role = |store: &AuthStore, id: &str, role| {
+        let change = Change {
+            role: Some(role),
+            ..Change::default()
+        };
+        let changed = store.change_account(id, &change, &by(), NOW).unwrap();
+        assert!(matches!(changed, Changed::Applied(_)), "{changed:?}");
+    };
+    type Between<'a> = &'a dyn Fn(&AuthStore, &Connection, &str);
+    let nothing: Between<'_> = &|_, _, _| {};
+    let there_and_back: Between<'_> = &|store, _, id| {
+        role(store, id, Role::Viewer);
+        role(store, id, Role::Operator);
+    };
+    // Past the store, so that the mark and the credential stay as they were.
+    let switch: Between<'_> = &|_, sql, id| {
+        sql.execute("UPDATE accounts SET disabled_at = 1 WHERE id = ?1", [id])
+            .unwrap();
+    };
+    let gone: Between<'_> = &|_, sql, _| {
+        sql.execute_batch("DELETE FROM sessions; DELETE FROM tokens")
+            .unwrap();
+    };
+    let ended: Between<'_> = &|_, sql, _| {
+        sql.execute_batch(
+            "UPDATE sessions SET expires_at = 1000; UPDATE tokens SET expires_at = 1000",
+        )
+        .unwrap();
+    };
+    let lasts: Between<'_> = &|_, sql, _| {
+        sql.execute_batch(
+            "UPDATE sessions SET expires_at = 1001; UPDATE tokens SET expires_at = 1001",
+        )
+        .unwrap();
+    };
+    let spent: Between<'_> = &|_, sql, _| {
+        sql.execute_batch("UPDATE tokens SET spent_at = 1").unwrap();
+    };
+    let of_bob: Between<'_> = &|store, sql, _| {
+        let bob = made(store, "bob", Role::Operator).id;
+        sql.execute("UPDATE sessions SET account = ?1", [&bob])
+            .unwrap();
+        sql.execute("UPDATE tokens SET account = ?1", [&bob])
+            .unwrap();
+    };
+    let session = AccountCredential::Session(String::from("s-1"));
+    let bearer = AccountCredential::Token(String::from("t-1"));
+    for (what, between, credentials, holds) in [
+        ("nothing", nothing, &[&session, &bearer][..], true),
+        ("an end one second later", lasts, &[&session, &bearer], true),
+        (
+            "the role there and back",
+            there_and_back,
+            &[&session, &bearer],
+            false,
+        ),
+        ("the switch alone", switch, &[&session, &bearer], false),
+        ("the credential gone", gone, &[&session, &bearer], false),
+        ("its end", ended, &[&session, &bearer], false),
+        ("a spent token", spent, &[&bearer], false),
+        (
+            "the credential of another",
+            of_bob,
+            &[&session, &bearer],
+            false,
+        ),
+    ] {
+        for &credential in credentials {
+            for mint in [false, true] {
+                let checked = |account: &Account| given(credential.clone(), account);
+                let (dir, store) = store();
+                let _root = made(&store, "root", Role::Admin);
+                let alice = made(&store, "alice", Role::Operator);
+                open(&store, "s-1", &alice);
+                store.put_token(&token("t-1", &alice), &by(), NOW).unwrap();
+                let other = Connection::open(dir.path().join(FILE)).unwrap();
+                other.busy_timeout(std::time::Duration::ZERO).unwrap();
+                between(&store, &other, &alice.id);
+                let before = store.account_changes(100).unwrap().len();
+                // The time is asked while the write holds the lock.
+                let clock = || {
+                    other
+                        .execute_batch("BEGIN IMMEDIATE")
+                        .expect_err("the write holds the lock");
+                    NOW
+                };
+                let wrote = if mint {
+                    let Some(proved) = PersonProved::of(checked(&alice)) else {
+                        continue;
+                    };
+                    store
+                        .put_api_token(&token("t-2", &alice), &proved, &by(), clock)
+                        .unwrap()
+                } else {
+                    let checked = checked(&alice);
+                    let stood = Stood::Checked(&checked, &clock);
+                    let replaced = store
+                        .set_password(&alice.id, "another", Some(stood), &by(), NOW)
+                        .unwrap();
+                    matches!(replaced, Replaced::Applied { .. })
+                };
+                assert_eq!(wrote, holds, "{what} {credential:?} {mint}");
+                let after = store.account_changes(100).unwrap().len();
+                assert_eq!(after > before, holds, "{what} {credential:?} {mint}");
+                assert_eq!(
+                    store.token("t-2").unwrap().is_some(),
+                    holds && mint,
+                    "{what}"
+                );
+            }
+        }
+    }
+}
+
+/// The check of one person makes no token of another and sets no password of another. Break: do not compare
+/// the target with the account of the check.
+#[test]
+fn a_check_of_one_person_writes_nothing_of_another() {
+    let (_dir, store) = store();
+    let alice = made(&store, "alice", Role::Admin);
+    let bob = made(&store, "bob", Role::Operator);
+    open(&store, "s-1", &alice);
+    store
+        .put_api_token(
+            &token("t-1", &bob),
+            &proved_by("s-1", &alice),
+            &by(),
+            || NOW,
+        )
+        .expect_err("a token of another account");
+    let checked = given(AccountCredential::Session(String::from("s-1")), &alice);
+    let stood = Stood::Checked(&checked, &|| NOW);
+    let replaced = store
+        .set_password(&bob.id, "another", Some(stood), &by(), NOW)
+        .unwrap();
+    assert_eq!(replaced, Replaced::Moved);
+    assert!(store.tokens().unwrap().is_empty());
 }
 
 /// A new password leaves an account off. Break: turn it on with the password.

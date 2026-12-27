@@ -207,7 +207,13 @@ fn a_new_password_leaves_no_old_verifier() {
 
         // 110, as the 100 of the account takes one octet in the row, and 200 two.
         let replaced = store
-            .set_password(&bob.id, &new, Some(&bob.mark), &by(), UnixSeconds::new(110))
+            .set_password(
+                &bob.id,
+                &new,
+                Some(crate::Stood::Mark(&bob.mark)),
+                &by(),
+                UnixSeconds::new(110),
+            )
             .unwrap();
         assert!(matches!(replaced, Replaced::Applied { .. }));
         assert_eq!(left(dir.path(), &markers), [], "{new}");

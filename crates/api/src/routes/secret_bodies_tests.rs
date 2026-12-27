@@ -54,6 +54,7 @@ async fn refused_without_the_value(router: &axum::Router, request: Request<Body>
 async fn a_password_of_the_wrong_type_is_not_repeated_in_the_answer() {
     let (_dir, state, _manager, _token) = crate::testing::served();
     let tester = state.auth.account_named("tester").unwrap().unwrap();
+    let person = state.auth.clone();
     let router = crate::testing::router(state, crate::Door::Socket);
     let change = format!("/api/accounts/{}/password", tester.id);
     for (password, mark) in wrong_shapes() {
@@ -66,7 +67,13 @@ async fn a_password_of_the_wrong_type_is_not_repeated_in_the_answer() {
         refused_without_the_value(&router, json("PUT", &change, &current, true), mark).await;
 
         let mint = serde_json::json!({"label": "a script", "password": password});
-        refused_without_the_value(&router, json("POST", "/api/tokens", &mint, true), mark).await;
+        let mint = super::tests::person(&person)
+            .method("POST")
+            .uri("/api/tokens")
+            .header("content-type", "application/json")
+            .body(Body::from(mint.to_string()))
+            .unwrap();
+        refused_without_the_value(&router, mint, mark).await;
     }
 }
 

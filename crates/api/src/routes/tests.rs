@@ -50,6 +50,29 @@ pub(super) fn signed() -> axum::http::request::Builder {
     Request::builder().header("authorization", format!("Bearer {}", crate::testing::TOKEN))
 }
 
+/// A request of a session of the tester that starts here, on the socket, with its forgery token.
+pub(super) fn person(auth: &state::AuthStore) -> axum::http::request::Builder {
+    person_until(auth, now_seconds() + 600)
+}
+
+/// The same, for a session that ends at `ends`.
+pub(super) fn person_until(auth: &state::AuthStore, ends: i64) -> axum::http::request::Builder {
+    let (presented, whole) = tadoru_core::Presented::generate();
+    let tester = auth.account_named("tester").unwrap().unwrap();
+    let session = state::Session {
+        id: presented.id.clone(),
+        verifier: tadoru_core::hash_token(&presented.secret),
+        account: tester.id.clone(),
+        csrf: String::from("the-forgery-token"),
+        created_at: UnixSeconds::new(now_seconds()),
+        expires_at: UnixSeconds::new(ends),
+    };
+    assert!(auth.start_session(&session, &tester.mark, None).unwrap());
+    Request::builder()
+        .header("cookie", format!("tadoru_session={}", whole.expose()))
+        .header("x-csrf-token", "the-forgery-token")
+}
+
 /// The status and the body of one request.
 pub(super) async fn call(router: &Router, request: Request<Body>) -> (StatusCode, String) {
     let response = router.clone().oneshot(request).await.unwrap();
@@ -144,7 +167,7 @@ async fn the_schema_says_which_contract_it_is() {
     assert_eq!(document["info"]["version"], CONTRACT_VERSION);
     // The query log on a log of segments changes the answers of its routes and of the health,
     // which breaks a client of contract 4.
-    assert_eq!(CONTRACT_VERSION, "5");
+    assert_eq!(CONTRACT_VERSION, "6");
 }
 
 /// A repeat that the ledger holds unsettled goes on to the applier, which decides it under its

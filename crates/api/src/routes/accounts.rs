@@ -789,7 +789,7 @@ pub(super) async fn set_password(
     let current = asked.current.map(tadoru_core::Secret::new);
     let target = account.clone();
     let by = actor(&caller);
-    let now = UnixSeconds::new(now_seconds());
+    let credential = caller.credential();
     let Some(permit) = waiting_to_hash(&state).await else {
         return busy_hashing().into_response();
     };
@@ -811,28 +811,21 @@ pub(super) async fn set_password(
         //
         // An account with no verifier cannot reach this: nothing can authenticate as
         // it, so its first password is an administrator's to set.
-        let expected = if own {
+        let checked = if own {
             // One that is off is changed by an administrator alone.
-            let Some(verifier) = target
-                .verifier
-                .as_deref()
-                .filter(|_| target.disabled_at.is_none())
-            else {
-                return Ok((Changed::NoCurrent, None));
-            };
-            let Some(current) = current else {
+            let usable = target.verifier.is_some() && target.disabled_at.is_none();
+            let (Some(credential), Some(current), true) = (credential, current, usable) else {
                 return Ok((Changed::NoCurrent, None));
             };
             // A verifier this build cannot read is damage and not a wrong password, the
             // same as it is at login. Answering "that is not the password being replaced"
             // for it sends somebody to check a password that was never the problem.
             // Found by review.
-            match tadoru_core::verify_password(&current, verifier) {
-                Ok(true) => {}
-                Ok(false) => return Ok((Changed::WrongCurrent, None)),
+            match state::PasswordChecked::by_password(credential, &target, &current) {
+                Ok(Some(checked)) => Some(checked),
+                Ok(None) => return Ok((Changed::WrongCurrent, None)),
                 Err(problem) => return Err(Refusal::Damaged(problem.to_string())),
             }
-            Some(target.mark.clone())
         } else {
             None
         };
@@ -842,11 +835,15 @@ pub(super) async fn set_password(
             Err(error) => return Err(Refusal::Hashing(error.to_string())),
         };
 
-        // One transaction: the verifier, the sessions and the audit row. The mark of the account
-        // that was checked goes with it, so a change made while this was hashing
-        // is not overwritten by a decision taken before that change. Both found by
-        // review.
-        let replaced = auth.set_password(&target.id, &verifier, expected.as_ref(), &by, now)?;
+        // One transaction: the verifier, the sessions and the audit row. What the check
+        // of the current password stood on goes with it, so a change made while this was hashing
+        // is not overwritten by a decision taken before that change, and a caller whose session or token
+        // ended by then changes nothing. Both found by review.
+        let clock = || UnixSeconds::new(now_seconds());
+        let stood = checked
+            .as_ref()
+            .map(|checked| state::Stood::Checked(checked, &clock));
+        let replaced = auth.set_password(&target.id, &verifier, stood, &by, clock())?;
         Ok((Changed::Stored(replaced), Some(verifier)))
     })
     .await;

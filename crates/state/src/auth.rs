@@ -1129,15 +1129,15 @@ impl AuthStore {
     /// Set a password, end that account's sessions and API tokens, and record it, in one
     /// transaction.
     ///
-    /// `expected` is the mark that the caller read with what it checked, such as the current password.
-    /// The write happens only while the account still has it, so a change made while the caller was
-    /// hashing is not overwritten by a decision taken before it. Found by review. Without one it takes the
-    /// account as it is, and an account that is off stays off.
+    /// `expected` is what the caller stood on, such as its session and the current password. The write
+    /// happens only while all of it holds, so a change made while the caller was hashing is not overwritten
+    /// by a decision taken before it, and a session that ended by then changes nothing. Found by review.
+    /// Without one it takes the account as it is, and an account that is off stays off.
     pub fn set_password(
         &self,
         id: &str,
         verifier: &str,
-        expected: Option<&AccountMark>,
+        expected: Option<Stood<'_>>,
         by: &Acting,
         now: UnixSeconds,
     ) -> Result<Replaced, StoreError> {
@@ -1149,7 +1149,7 @@ impl AuthStore {
                     return Ok(Replaced::Missing);
                 };
                 if let Some(expected) = expected
-                    && account.mark != *expected
+                    && !expected.holds(transaction, &account)?
                 {
                     return Ok(Replaced::Moved);
                 }
@@ -1279,9 +1279,9 @@ impl AuthStore {
         self.write(|transaction| insert_token(transaction, token), |()| false)
     }
 
-    /// Store an API token that acts as its account, but only while the account is on and has the mark that
-    /// the caller read with the password it checked. `false` means that it is not:
-    /// the password changed, or the account went or was turned off, while the caller was hashing.
+    /// Store an API token that acts as its account, for the person that `proved` names, but only while all that
+    /// the proof stood on holds. `false` means that something changed while the caller was hashing: the
+    /// password or the role changed, the account went or was turned off, or the session ended.
     ///
     /// A new password ends every API token of the account. Without this check a token made with
     /// the old password could land just after that, and outlive the change. The rule is the one of
@@ -1290,17 +1290,17 @@ impl AuthStore {
     pub fn put_api_token(
         &self,
         token: &Token,
-        expected: &AccountMark,
+        proved: &PersonProved,
         by: &Acting,
-        now: UnixSeconds,
+        clock: impl Fn() -> UnixSeconds,
     ) -> Result<bool, StoreError> {
         let Some(account) = token
             .account
             .as_deref()
-            .filter(|_| token.kind == TokenKind::Api)
+            .filter(|account| token.kind == TokenKind::Api && *account == proved.account())
         else {
             return Err(StoreError::refused(
-                &"only an API token of an account is checked against its password",
+                &"the proof of a person makes an API token of the own account alone",
             ));
         };
         short_enough("token", &token.id)?;
@@ -1309,28 +1309,11 @@ impl AuthStore {
 
         self.write(
             |transaction| {
-                let written = transaction
-                    .execute(
-                        "INSERT INTO tokens
-                     (id, verifier, kind, account, created_at, expires_at, spent_at, label)
-                 SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8
-                 FROM accounts WHERE id = ?4 AND mark = ?9 AND disabled_at IS NULL",
-                        params![
-                            token.id,
-                            token.verifier,
-                            token.kind.label(),
-                            account,
-                            token.created_at.value(),
-                            token.expires_at.map(UnixSeconds::value),
-                            token.spent_at.map(UnixSeconds::value),
-                            token.label,
-                            expected.bytes(),
-                        ],
-                    )
-                    .map_err(|error| StoreError::failed("writing a token", &error))?;
-                if written == 0 {
+                let now = clock();
+                if !proved.spend(transaction, now)? {
                     return Ok(false);
                 }
+                insert_token(transaction, token)?;
                 record_token(transaction, token, by, now)?;
                 Ok(true)
             },
@@ -2377,7 +2360,7 @@ fn allowed_display(display: &str) -> Result<(), StoreError> {
 
 pub(crate) mod groups;
 mod in_use;
-pub use in_use::{AccountCredential, AccountMark};
+pub use in_use::{AccountCredential, AccountMark, PasswordChecked, PersonProved, Stood};
 mod session_acts;
 pub use session_acts::{SESSION_ACTS_OF_AN_ACCOUNT, SessionAct, SessionAction};
 

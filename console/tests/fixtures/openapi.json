@@ -7,7 +7,7 @@
       "name": "Apache-2.0",
       "identifier": "Apache-2.0"
     },
-    "version": "5"
+    "version": "6"
   },
   "paths": {
     "/api/account-groups": {
@@ -6658,7 +6658,7 @@
                   "failed_first": {
                     "summary": "A failure, with no good check yet",
                     "value": {
-                      "contract": "5",
+                      "contract": "6",
                       "started_at": 1789137416,
                       "update": {
                         "checked_at": 1789137716,
@@ -6672,7 +6672,7 @@
                   "failed_newer": {
                     "summary": "A failure after a good check that found a newer release, which it keeps",
                     "value": {
-                      "contract": "5",
+                      "contract": "6",
                       "started_at": 1789137416,
                       "update": {
                         "checked_at": 1789224116,
@@ -6691,7 +6691,7 @@
                   "failed_none": {
                     "summary": "A failure after a good check that found no release",
                     "value": {
-                      "contract": "5",
+                      "contract": "6",
                       "started_at": 1789137416,
                       "update": {
                         "checked_at": 1789224116,
@@ -6708,7 +6708,7 @@
                     "summary": "The update check is off, so `update` is absent",
                     "value": {
                       "build": "c1847881",
-                      "contract": "5",
+                      "contract": "6",
                       "node": "dns1",
                       "started_at": 1789137416,
                       "uptime_seconds": 3600,
@@ -6719,7 +6719,7 @@
                   "ok_newer": {
                     "summary": "A good check that found a newer release",
                     "value": {
-                      "contract": "5",
+                      "contract": "6",
                       "started_at": 1789137416,
                       "update": {
                         "checked_at": 1789137716,
@@ -6736,7 +6736,7 @@
                   "ok_none": {
                     "summary": "A good check that found no release",
                     "value": {
-                      "contract": "5",
+                      "contract": "6",
                       "started_at": 1789137416,
                       "update": {
                         "checked_at": 1789137716,
@@ -6750,7 +6750,7 @@
                   "waiting": {
                     "summary": "The update check is on, and no check has ended yet",
                     "value": {
-                      "contract": "5",
+                      "contract": "6",
                       "started_at": 1789137416,
                       "update": {
                         "state": "waiting"
@@ -11526,13 +11526,13 @@
       "post": {
         "tags": ["tokens"],
         "summary": "Make a token that acts for you.",
-        "description": "It needs the current password of your account, as `password`. A session or a token alone does\nnot make one: a token never expires, and a session cookie that somebody stole must not become a\ntoken of its own account that outlives the session. A stolen cookie of an admin can still make\nan account, or set the password of another, and then make a token as that account. A wrong\npassword counts as a failed login, as a wrong current password on a change of your own\npassword does.\n\nRole: any role. The token acts as you, so it carries your role.",
+        "description": "It needs a session and the current password of your account, as `password`. A session alone does\nnot make one: a token never expires, and a session cookie that somebody stole must not become a\ntoken of its own account that outlives the session. An API token cannot make another one, even\nwith the right password, so a script logs in first. A stolen cookie of an admin can still make\nan account, or set the password of another, and then make a token as that account. A wrong\npassword counts as a failed login, as a wrong current password on a change of your own\npassword does.\n\nRole: any role. The token acts as you, so it carries your role.",
         "operationId": "create_token",
         "parameters": [
           {
             "name": "x-csrf-token",
             "in": "header",
-            "description": "The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token",
+            "description": "The forgery token from the session, which this route always needs, because it takes a session alone",
             "required": false,
             "schema": {
               "type": ["string", "null"]
@@ -11548,7 +11548,7 @@
               },
               "example": {
                 "label": "a dashboard",
-                "password": "alice long passphrase"
+                "password": "a long enough passphrase"
               }
             }
           },
@@ -11590,7 +11590,7 @@
             }
           },
           "403": {
-            "description": "A session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "An API token asked (`proof-needed`), even with the right password. A session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -11640,7 +11640,7 @@
             }
           },
           "429": {
-            "description": "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "Too many wrong passwords from your address, for your account or for all accounts together. Each count is a fixed window, and the answer says how long to wait. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -11669,7 +11669,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
       }
     },
     "/api/tokens/{token}": {
@@ -21793,8 +21798,8 @@
           },
           "password": {
             "type": "string",
-            "description": "The current password of your account. Required: a session or a token alone cannot make a\ntoken, so a stolen cookie does not become a token of its own account that outlives the\nsession. A wrong one counts as a failed login.",
-            "example": "alice long passphrase"
+            "description": "The current password of your account. Required: a session alone cannot make a\ntoken, so a stolen cookie does not become a token of its own account that outlives the\nsession. A wrong one counts as a failed login.",
+            "example": "a long enough passphrase"
           }
         }
       },

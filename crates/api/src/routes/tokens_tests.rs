@@ -4,14 +4,14 @@ use crate::routes::*;
 use axum::body::Body;
 use axum::http::Request;
 
-use crate::routes::tests::{call, get, served, signed};
+use crate::routes::tests::{call, get, person, signed};
 
 /// A token is shown once, works, and stops working when it is revoked.
 #[tokio::test]
 async fn a_token_is_shown_once_and_revoked_by_deletion() {
-    let (_dir, router, _) = served();
+    let (_dir, state, router) = door();
 
-    let request = signed()
+    let request = person(&state.auth)
         .method("POST")
         .uri("/api/tokens")
         .header("content-type", "application/json")
@@ -63,9 +63,9 @@ fn door() -> (tempfile::TempDir, crate::ApiState, axum::Router) {
     (dir, state, router)
 }
 
-/// `POST /api/tokens` as the caller of the test token, with this body.
-fn mint(body: Option<serde_json::Value>) -> Request<Body> {
-    let builder = signed().method("POST").uri("/api/tokens");
+/// `POST /api/tokens` with this body, from a new session of the tester.
+fn mint(state: &crate::ApiState, body: Option<serde_json::Value>) -> Request<Body> {
+    let builder = person(&state.auth).method("POST").uri("/api/tokens");
     match body {
         Some(body) => builder
             .header("content-type", "application/json")
@@ -93,7 +93,7 @@ async fn a_mint_with_no_password_is_400() {
     let (_dir, state, router) = door();
     let before = api_tokens(&state);
     for body in [None, Some(serde_json::json!({"label": "a script"}))] {
-        let (status, answer) = call(&router, mint(body)).await;
+        let (status, answer) = call(&router, mint(&state, body)).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
         assert!(answer.contains("password-needed"), "{answer}");
         assert_eq!(
@@ -109,7 +109,7 @@ async fn a_mint_with_no_password_is_400() {
     );
 
     let right = serde_json::json!({"label": "a script", "password": PASSWORD});
-    let (status, answer) = call(&router, mint(Some(right))).await;
+    let (status, answer) = call(&router, mint(&state, Some(right))).await;
     assert_eq!(status, StatusCode::OK, "{answer}");
     assert_eq!(api_tokens(&state), before + 1);
 }
@@ -122,8 +122,13 @@ async fn a_mint_with_no_password_is_400() {
 #[tokio::test]
 async fn a_mint_with_a_wrong_password_is_401_and_counts_as_a_failed_login() {
     let (_dir, state, router) = door();
-    let right = || mint(Some(serde_json::json!({"password": PASSWORD})));
-    let wrong = || mint(Some(serde_json::json!({"password": "not the passphrase"})));
+    let right = || mint(&state, Some(serde_json::json!({"password": PASSWORD})));
+    let wrong = || {
+        mint(
+            &state,
+            Some(serde_json::json!({"password": "not the passphrase"})),
+        )
+    };
 
     assert_eq!(call(&router, right()).await.0, StatusCode::OK);
     assert_eq!(state.attempts.accounts_counted().0, 0);
@@ -167,7 +172,7 @@ async fn a_token_made_before_a_new_password_is_refused_after_it() {
     let (_dir, state, router) = door();
     let (status, answer) = call(
         &router,
-        mint(Some(serde_json::json!({"password": PASSWORD}))),
+        mint(&state, Some(serde_json::json!({"password": PASSWORD}))),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{answer}");
@@ -257,9 +262,14 @@ fn the_debug_of_a_new_token_shows_no_password() {
 /// reservation back on a success in place of settling it as one.
 #[tokio::test]
 async fn a_good_mint_clears_the_failures_of_the_account() {
-    let (_dir, _state, router) = door();
-    let right = || mint(Some(serde_json::json!({"password": PASSWORD})));
-    let wrong = || mint(Some(serde_json::json!({"password": "not the passphrase"})));
+    let (_dir, state, router) = door();
+    let right = || mint(&state, Some(serde_json::json!({"password": PASSWORD})));
+    let wrong = || {
+        mint(
+            &state,
+            Some(serde_json::json!({"password": "not the passphrase"})),
+        )
+    };
     for _ in 0..9 {
         assert_eq!(call(&router, wrong()).await.0, StatusCode::UNAUTHORIZED);
     }
@@ -296,7 +306,7 @@ async fn a_password_changed_during_a_mint_makes_no_token() {
     let before = reads();
     let (status, answer) = call(
         &router,
-        mint(Some(serde_json::json!({"password": PASSWORD}))),
+        mint(&state, Some(serde_json::json!({"password": PASSWORD}))),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{answer}");
@@ -309,9 +319,10 @@ async fn a_password_changed_during_a_mint_makes_no_token() {
         .await
         .unwrap();
     let start = reads();
-    let request = mint(Some(
-        serde_json::json!({"label": "late", "password": PASSWORD}),
-    ));
+    let request = mint(
+        &state,
+        Some(serde_json::json!({"label": "late", "password": PASSWORD})),
+    );
     let waiting = tokio::spawn({
         let router = router.clone();
         async move { call(&router, request).await }
@@ -362,21 +373,25 @@ fn setting_of(answer: &str) -> Option<String> {
 /// that does not read, or on the refusal of the label.
 #[tokio::test]
 async fn the_other_refusals_of_a_mint_name_no_setting() {
-    let (_dir, _state, router) = door();
+    let (_dir, state, router) = door();
     let long = "x".repeat(201);
     let refusals = [
         (
-            mint(Some(
-                serde_json::json!({"label": long, "password": PASSWORD}),
-            )),
+            mint(
+                &state,
+                Some(serde_json::json!({"label": long, "password": PASSWORD})),
+            ),
             StatusCode::UNPROCESSABLE_ENTITY,
         ),
         (
-            mint(Some(serde_json::json!({"label": 7, "password": PASSWORD}))),
+            mint(
+                &state,
+                Some(serde_json::json!({"label": 7, "password": PASSWORD})),
+            ),
             StatusCode::UNPROCESSABLE_ENTITY,
         ),
         (
-            signed()
+            person(&state.auth)
                 .method("POST")
                 .uri("/api/tokens")
                 .header("content-type", "application/json")
