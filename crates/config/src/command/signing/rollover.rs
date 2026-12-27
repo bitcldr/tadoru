@@ -1,5 +1,6 @@
 //! The change of the key that signs a zone, which the server makes on its own: when it is due, its
-//! start and its two later steps, and what stops a step of it.
+//! start and its later steps, and what stops a step of it. The last step of a change of the key that the
+//! parent names is here too.
 //!
 //! Each step is one change of the key file with the version that it signs. The step stands in the key
 //! file alone, so a crash leaves it done or not done. A start takes nothing away, so it needs no look at
@@ -12,10 +13,14 @@ use std::time::Duration;
 use dns_proto::Serial;
 use signer::{
     ClockSays, KeyFile, KeyFileId, KeyRole, Lengths, NewKeyAlgorithm, NewKeyOrigin, NextStep,
-    ParentSeen, RolloverError, RolloverFacts, RolloverStage, RolloverState, RolloverStep,
-    SeenServers, SigningAlgorithm, StepIdentity, StoredKey, Waited, ZoneSeen,
+    ParentSeen, RolloverChoice, RolloverError, RolloverFacts, RolloverGoal, RolloverState,
+    RolloverStatement, RolloverStep, SigningAlgorithm, StatedFact, StepIdentity, StoredKey, Waited,
+    ZoneSeen,
 };
-use state::{KeysKind, RestsOn, ServedSigned, SigningWait, WaitKind};
+use state::{
+    DsTtlSeen, GoalChoice, KeysKind, RestsOn, SaidFact, ServedSigned, SigningFact, SigningRollover,
+    SigningWait, StepRests, TargetRollover, WaitKind,
+};
 use tadoru_core::{Acting, ChangeOrigin, CommandId, UnixSeconds};
 use zone::{Zone, ZoneId};
 use zone_store::zone_clock::{Ask, SharedClock, WaitLook};
@@ -23,6 +28,7 @@ use zone_store::zone_clock::{Ask, SharedClock, WaitLook};
 use self::seen::{HeldMarks, OldSeen};
 use super::guard::meta_of;
 use super::keys::NewKeys;
+use super::looks::SignedZone;
 use super::renew::{End, NotRenewed, refused, shared};
 use super::renewals::is_free;
 use crate::command::handles::SigningHandle;
@@ -62,22 +68,29 @@ pub enum NotRolled {
     Keys(#[from] CommandError),
 }
 
-/// One step after the start of a rollover, with the look and the wait that it was judged on.
+/// One step after the start of a rollover, with the look and the waits that it was judged on.
 #[derive(Debug, Clone, Copy)]
 pub struct StepAsk<'a> {
-    pub zone: &'a ZoneId,
+    /// The zone as the look read it before it asked a server. A goal or a statement of later needs
+    /// another look.
+    pub zone_seen: &'a SignedZone,
     pub step: &'a RolloverStep,
     pub seen: &'a ZoneSeen,
+    /// What the parent showed, with the TTL of the DS sets as the store has it after this look.
+    pub parent: &'a ParentSeen,
     pub lengths: Lengths,
-    /// The row of the wait, as the store has it after this look.
-    pub wait: &'a SigningWait,
+    /// The row of each wait of the step, as the store has it after this look.
+    pub waits: &'a [SigningWait],
     /// The look at the clock right after the last answer.
     pub look: WaitLook,
 }
 
-/// How the name of each command starts that takes a step of a rollover. A start of the server knows such
-/// a step by it.
-const STEP_NAMES: &str = "zsk-rollover:";
+/// How the name of each command starts that takes a step of a rollover of the ZSK.
+const ZSK_STEP_NAMES: &str = "zsk-rollover:";
+/// The same for the last step of a rollover of the key that the parent names.
+const KEY_STEP_NAMES: &str = "key-rollover:";
+/// A start of the server knows a step of an earlier run by its name.
+const STEP_NAMES: [&str; 2] = [ZSK_STEP_NAMES, KEY_STEP_NAMES];
 
 /// Whether what a decided change was judged on still stands. While the new key file is not in its place,
 /// the change can still fail, and then the zone goes on with the keys that it has.
@@ -98,8 +111,8 @@ impl Grounds {
     pub(super) fn of(rests_on: Option<&Rests>, seen: &OldSeen) -> Self {
         match rests_on {
             None | Some(Rests::Ready) => Self::Stand,
-            Some(Rests::Waited { look, .. }) => Self::Look {
-                look: *look,
+            Some(Rests::Looked(looked)) => Self::Look {
+                look: looked.look,
                 marks: seen.last(),
             },
         }
@@ -107,7 +120,7 @@ impl Grounds {
 
     /// Those of the change `command`, which an earlier run decided.
     pub(super) fn left(command: &CommandId) -> Self {
-        match command.as_str().starts_with(STEP_NAMES) {
+        match (STEP_NAMES.iter()).any(|name| command.as_str().starts_with(name)) {
             true => Self::Gone,
             false => Self::Stand,
         }
@@ -136,8 +149,62 @@ impl Grounds {
 pub(in crate::command) enum Rests {
     /// A start: the first DS wait ended with the key that the DS names.
     Ready,
-    /// A later step: this wait is over, by a look that ended at `look`.
-    Waited { wait: SigningWait, look: WaitLook },
+    /// A later step, which one look allows.
+    Looked(Box<Looked>),
+}
+
+/// What the look of a later step read and showed.
+#[derive(Debug, Clone)]
+pub(in crate::command) struct Looked {
+    /// They are over, all at this look.
+    waits: Vec<SigningWait>,
+    /// The number of the goal, or 0 for none.
+    goal: u64,
+    /// Each stated fact of the apex.
+    facts: Vec<SigningFact>,
+    ds_ttl: DsTtlSeen,
+    /// The look at the clock right after the last answer.
+    look: WaitLook,
+    ends: Ends,
+}
+
+/// What a later step does to the rollover of its zone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Ends {
+    /// A rollover of the ZSK goes on, or it finishes. The store keeps nothing of either one.
+    Nothing,
+    /// A rollover of the key that the parent names finishes.
+    NewKeyStays,
+    /// A rollover is cancelled.
+    OldKeyStays,
+}
+
+impl Looked {
+    fn of(ask: &StepAsk<'_>) -> Self {
+        let goal = ask.zone_seen.goal.as_ref();
+        let ends = match goal.map(|goal| goal.choice) {
+            Some(GoalChoice::Cancel) => Ends::OldKeyStays,
+            _ if rolls_named_key(&ask.zone_seen.file) => Ends::NewKeyStays,
+            _ => Ends::Nothing,
+        };
+        Self {
+            waits: ask.waits.to_vec(),
+            goal: ask.zone_seen.goal_number(),
+            facts: ask.zone_seen.facts.clone(),
+            ds_ttl: DsTtlSeen {
+                largest: ask.parent.largest_ttl,
+                is_unknown: ask.parent.is_ttl_unknown,
+            },
+            look: ask.look,
+            ends,
+        }
+    }
+}
+
+/// Whether `file` is in a rollover of the key that the parent names.
+fn rolls_named_key(file: &KeyFile) -> bool {
+    let mut keys = file.keys().iter();
+    keys.any(|key| key.key().role() != KeyRole::Zsk && key.state() != RolloverState::Active)
 }
 
 impl Rests {
@@ -148,11 +215,34 @@ impl Rests {
                 Ok(key) => Ok(RestsOn::Ready { apex, key }),
                 Err(error) => refused(NotRenewed::File(error.to_string())),
             },
-            Self::Waited { wait, .. } => Ok(RestsOn::Wait(wait)),
+            Self::Looked(looked) => Ok(RestsOn::Step(StepRests {
+                apex,
+                waits: &looked.waits,
+                goal: looked.goal,
+                facts: &looked.facts,
+                ds_ttl: looked.ds_ttl,
+            })),
         }
     }
 
-    /// Hold back each look that can say that the wait is not over, where the step can still go on at
+    /// What the change that gives the zone the key file `file` does to its rollover, for the store.
+    pub(super) fn step(&self, file: &KeyFile) -> Result<Option<TargetRollover>, End> {
+        let ends = match self {
+            Self::Ready => Ends::Nothing,
+            Self::Looked(looked) => looked.ends,
+        };
+        let ready = match ends {
+            Ends::Nothing => return Ok(None),
+            Ends::OldKeyStays => None,
+            Ends::NewKeyStays => match signer::first_ds_key(file) {
+                Ok(key) => Some(key),
+                Err(error) => return refused(NotRenewed::File(error.to_string())),
+            },
+        };
+        Ok(Some(TargetRollover::End { ready }))
+    }
+
+    /// Hold back each look that can say that a wait is not over, where the step can still go on at
     /// `now`. The caller keeps the guard until its decision is written or refused. A start has none.
     ///
     /// # Errors
@@ -163,15 +253,15 @@ impl Rests {
         seen: &'m OldSeen,
         now: &WaitLook,
     ) -> Result<Option<HeldMarks<'m>>, String> {
-        let Self::Waited { wait, look } = self else {
+        let Self::Looked(looked) = self else {
             return Ok(None);
         };
         now.end().map_err(|blocked| blocked.to_string())?;
-        if !is_fresh(now.since(look)) {
+        if !is_fresh(now.since(&looked.look)) {
             return Err(String::from("the last look is too old, or of another boot"));
         }
         let marks = seen.hold();
-        match marks.stop(wait) {
+        match looked.waits.iter().any(|wait| marks.stop(wait)) {
             true => Err(String::from("a look saw the old keys again")),
             false => Ok(Some(marks)),
         }
@@ -183,7 +273,7 @@ impl Rests {
         hooks::in_write();
         match self {
             Self::Ready => true,
-            Self::Waited { look, .. } => is_fresh(clock.age_of(look)),
+            Self::Looked(looked) => is_fresh(clock.age_of(&looked.look)),
         }
     }
 }
@@ -205,36 +295,41 @@ impl SigningHandle<'_> {
         let manager = self.manager;
         manager.roll(
             id,
-            ("start a rollover of the ZSK", None),
+            (KeysKind::ZskRollover, "start a rollover of the ZSK", None),
             Rests::Ready,
             &|base| manager.can_start(id, base),
             &|file, revision| started(|| manager.own_file(id, file), new_zsk, revision),
         )
     }
 
-    /// Take the step of `ask`: the new ZSK signs, or the old one goes. It is judged again on the key
-    /// file, the version and the wait of now, with the look of `ask`.
+    /// Take the step of `ask`: the new ZSK signs, or the key that leaves goes. It is judged again on the
+    /// key file, the version, the waits, the goal and the statements of now, with the look of `ask`.
     ///
     /// # Errors
     ///
     /// [`NotRolled`]. Only [`NotRolled::Keys`] can leave a row in the ledger.
-    pub fn take_zsk_step(self, ask: &StepAsk<'_>) -> Result<KeyFileId, NotRolled> {
+    pub fn take_rollover_step(self, ask: &StepAsk<'_>) -> Result<KeyFileId, NotRolled> {
         let (manager, retires) = (self.manager, ask.step.retires());
-        let what = match retires {
-            None => "sign with the new ZSK",
-            Some(_) => "take the old ZSK away",
+        let (id, looked) = (&ask.zone_seen.zone, Looked::of(ask));
+        let kind = match rolls_named_key(&ask.zone_seen.file) {
+            true => KeysKind::KeyRollover,
+            false => KeysKind::ZskRollover,
         };
-        let rests_on = Rests::Waited {
-            wait: ask.wait.clone(),
-            look: ask.look,
+        let what = match (kind, looked.ends) {
+            (KeysKind::KeyRollover, Ends::OldKeyStays) => "take the new key away",
+            (KeysKind::KeyRollover, _) => "take the old key away",
+            (_, Ends::OldKeyStays) => "take the new ZSK away",
+            _ if retires.is_some() => "take the old ZSK away",
+            _ => "sign with the new ZSK",
         };
+        let rests_on = Rests::Looked(Box::new(looked));
         manager.roll(
-            ask.zone,
-            (what, retires),
+            id,
+            (kind, what, retires),
             rests_on.clone(),
             &|base| manager.can_step(ask, &rests_on, base),
             &|file, revision| {
-                let file = manager.own_file(ask.zone, file)?;
+                let file = manager.own_file(id, file)?;
                 Ok(ask.step.clone().apply(file, revision)?)
             },
         )
@@ -247,7 +342,7 @@ impl ConfigManager {
     fn roll(
         &self,
         id: &ZoneId,
-        (what, retires): (&str, Option<KeyFileId>),
+        (kind, what, retires): (KeysKind, &str, Option<KeyFileId>),
         rests_on: Rests,
         judge: &dyn Fn(&KeyFile) -> Result<(), NotRolled>,
         make: &dyn Fn(&KeyFile, u64) -> Result<KeyFile, NotMade>,
@@ -264,7 +359,11 @@ impl ConfigManager {
         };
         let no_file = || self.keys_refused(id, "the zone has no key file");
         let number: u128 = rand::random();
-        let command = CommandId::new(format!("{STEP_NAMES}{number:032x}"))
+        let names = match kind {
+            KeysKind::KeyRollover => KEY_STEP_NAMES,
+            _ => ZSK_STEP_NAMES,
+        };
+        let command = CommandId::new(format!("{names}{number:032x}"))
             .unwrap_or_else(|| unreachable!("letters, digits and two marks"));
         let done = self.change_keys(NewKeys {
             command,
@@ -273,7 +372,7 @@ impl ConfigManager {
             },
             acting: Acting::server(),
             zone: id.clone(),
-            kind: KeysKind::ZskRollover,
+            kind,
             what,
             retires,
             rests_on: Some(rests_on),
@@ -313,8 +412,8 @@ impl ConfigManager {
         .ok_or(NotRolled::NotFree)
     }
 
-    /// What the store says of `zone`: how it was last served signed, and its waits.
-    fn signed_rows(&self, zone: &Zone) -> Result<(ServedSigned, Vec<SigningWait>), NotRolled> {
+    /// What the store says of the signing of `zone`.
+    fn signed_rows(&self, zone: &Zone) -> Result<StepRows, NotRolled> {
         let apex = apex_key(zone.apex());
         let held = self.witness_lock();
         let Some(held) = held.as_ref() else {
@@ -324,9 +423,17 @@ impl ConfigManager {
         let signing = read.map_err(CommandError::from)?.signing;
         let mut served = signing.served_signed.into_iter();
         let served = served.find(|row| row.apex == apex);
-        let mut waits = signing.waits;
+        let (mut waits, mut facts) = (signing.waits, signing.facts);
         waits.retain(|wait| wait.apex == apex);
-        Ok((served.ok_or(NotRolled::NotFree)?, waits))
+        facts.retain(|fact| fact.apex == apex);
+        let parent = signing.parents.iter().find(|row| row.apex == apex);
+        Ok(StepRows {
+            served: served.ok_or(NotRolled::NotFree)?,
+            waits,
+            goal: (signing.rollovers.into_iter()).find(|row| row.apex == apex),
+            facts,
+            ds_ttl: parent.map(|row| row.ds_ttl).unwrap_or_default(),
+        })
     }
 
     /// Whether a rollover of the ZSK of the zone `id` with the key file `file` can start now.
@@ -335,7 +442,7 @@ impl ConfigManager {
         if signer::can_choose_goal(file) != Err(RolloverError::NoRollover) {
             return Err(NotRolled::Runs);
         }
-        let (served, _) = self.signed_rows(&zone)?;
+        let served = self.signed_rows(&zone)?.served;
         let days = self.zsk_days(id)?;
         if !is_due(file, &served, days, UnixSeconds::new(self.wall_now())) {
             return Err(NotRolled::NotDue);
@@ -373,14 +480,30 @@ impl ConfigManager {
         file: &KeyFile,
     ) -> Result<(), NotRolled> {
         let again = |why: &str| Err(NotRolled::LookAgain(String::from(why)));
-        let zone = self.free_zone(ask.zone)?;
-        let (served, waits) = self.signed_rows(&zone)?;
-        if !waits.contains(ask.wait) {
-            return again("the wait is another one");
+        if ask.zone_seen.file.identity() != file.identity() {
+            return again("the key file is another one");
         }
-        let is_of_file = served.key == Some(*file.identity().octets());
-        let brought = served.brought.filter(|_| is_of_file);
-        if judged(ask, file, brought.map(|brought| brought.serial)).as_ref() != Some(ask.step) {
+        let zone = self.free_zone(&ask.zone_seen.zone)?;
+        let published = self.live.as_ref().map(|live| live.snapshot());
+        let has_sources = published.is_some_and(|published| {
+            let defaults = published.server.zone_defaults();
+            ask.zone_seen.has_sources_of(&zone, defaults)
+        });
+        if !has_sources {
+            return again("the servers of the zone come from another list");
+        }
+        let rows = self.signed_rows(&zone)?;
+        if !ask.waits.iter().all(|wait| rows.waits.contains(wait)) {
+            return again("a wait is another one");
+        }
+        if rows.goal != ask.zone_seen.goal || rows.facts != ask.zone_seen.facts {
+            return again("a person said something about the rollover since the look began");
+        }
+        let seen_ttl = (ask.parent.largest_ttl, ask.parent.is_ttl_unknown);
+        if seen_ttl != (rows.ds_ttl.largest, rows.ds_ttl.is_unknown) {
+            return again("the TTL of the DS records is another one");
+        }
+        if judged(ask, file, &rows).as_ref() != Some(ask.step) {
             return again("the step is not the next one");
         }
         let Some(clock) = self.signing_clock.get() else {
@@ -447,59 +570,90 @@ fn started(
     }
 }
 
-/// The step of a ZSK rollover that comes next for `file`, by the look and the wait of `ask`. The clock
-/// is asked apart from it.
-fn judged(ask: &StepAsk<'_>, file: &KeyFile, brought: Option<Serial>) -> Option<RolloverStep> {
-    let no_parent = ParentSeen {
-        now: SeenServers {
-            is_listed: false,
-            is_ended: true,
-            servers: Vec::new(),
-        },
-        largest_ttl: None,
-        is_ttl_unknown: false,
-    };
+/// What the store says of the signing of one zone.
+struct StepRows {
+    served: ServedSigned,
+    waits: Vec<SigningWait>,
+    goal: Option<SigningRollover>,
+    facts: Vec<SigningFact>,
+    ds_ttl: DsTtlSeen,
+}
+
+/// The step that comes next for `file`, by the look and the waits of `ask`, and by `rows`. The clock is
+/// asked apart from it.
+fn judged(ask: &StepAsk<'_>, file: &KeyFile, rows: &StepRows) -> Option<RolloverStep> {
+    let served = &rows.served;
+    let brought = (served.brought).filter(|_| served.key == Some(*file.identity().octets()));
+    let goal = rows.goal.as_ref().map(goal_of);
+    let stated = rows.facts.iter().filter_map(|fact| stated(fact, goal));
     let facts = RolloverFacts {
         file,
-        brought,
-        goal: None,
+        brought: brought.map(|brought| brought.serial),
+        goal,
         zone: ask.seen,
-        parent: &no_parent,
-        stated: &[],
-        // Both say something of a goal alone, and this step has none.
-        ready: None,
+        parent: ask.parent,
+        stated: &stated.collect::<Vec<_>>(),
+        ready: served.ds_ready.map(|ready| ready.key),
         is_new_zsk_unused: false,
         lengths: ask.lengths,
     };
     let judged = signer::judge_rollover(&facts).ok()?;
-    if !matches!(
-        judged.stage(),
-        RolloverStage::ZskPublished | RolloverStage::ZskReplaced
-    ) {
-        return None;
-    }
-    let waited = waited(ask.wait)?;
-    match judged.next(&[waited]) {
+    let waited: Option<Vec<Waited>> = ask.waits.iter().map(|wait| waited(wait, goal)).collect();
+    match judged.next(&waited?) {
         NextStep::Step { step, .. } => Some(step),
         _ => None,
     }
 }
 
-/// What the row `wait` says for the step that it is about. `None` for one of no ZSK rollover.
-fn waited(wait: &SigningWait) -> Option<Waited> {
+fn goal_of(row: &SigningRollover) -> RolloverGoal {
+    let choice = match row.choice {
+        GoalChoice::Finish => RolloverChoice::Finish,
+        GoalChoice::Cancel => RolloverChoice::Cancel,
+    };
+    RolloverGoal {
+        choice,
+        number: row.goal,
+    }
+}
+
+/// The step that a row names by these three, where `goal` is the goal of now. `None` for a row of
+/// another goal.
+fn about(
+    key: [u8; 32],
+    serial: u32,
+    number: u64,
+    goal: Option<RolloverGoal>,
+) -> Option<StepIdentity> {
+    let is_of_goal = number == goal.map_or(0, |goal| goal.number);
+    is_of_goal.then(|| StepIdentity {
+        file: KeyFileId::from_octets(key),
+        brought: Serial::new(serial),
+        goal,
+    })
+}
+
+/// What the row `fact` states, `None` for one of another goal.
+fn stated(row: &SigningFact, goal: Option<RolloverGoal>) -> Option<RolloverStatement> {
+    let fact = match row.fact {
+        SaidFact::Server(server) => StatedFact::ServerIsCurrent(server),
+        SaidFact::Parent => StatedFact::ParentNamesStayingKeyAlone,
+    };
+    let about = about(row.key_identity, row.serial, row.goal, goal)?;
+    Some(RolloverStatement { about, fact })
+}
+
+/// What the row `wait` says for the step that it is about. `None` for one of no rollover, or of another
+/// goal.
+fn waited(wait: &SigningWait, goal: Option<RolloverGoal>) -> Option<Waited> {
     let kind = match wait.kind {
         WaitKind::Dnskey => signer::WaitKind::Dnskey,
         WaitKind::Signature => signer::WaitKind::Signature,
-        WaitKind::Ds | WaitKind::Unsigned => return None,
+        WaitKind::Ds => signer::WaitKind::Ds,
+        WaitKind::Unsigned => return None,
     };
-    let about = StepIdentity {
-        file: KeyFileId::from_octets(wait.key_identity?),
-        brought: Serial::new(wait.serial?),
-        goal: None,
-    };
-    (wait.goal == 0).then_some(Waited {
+    Some(Waited {
         kind,
-        about,
+        about: about(wait.key_identity?, wait.serial?, wait.goal, goal)?,
         length: Duration::from_millis(wait.needed_ms),
         proved: Duration::from_millis(wait.proved_ms),
         clock: ClockSays::MayEnd,

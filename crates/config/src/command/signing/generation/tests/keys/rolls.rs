@@ -16,25 +16,29 @@ use zone_store::zone_clock::{Ask, WaitLook};
 use super::super::turns::outside;
 use super::turns::hold_now;
 use super::*;
+use crate::command::SignedZone;
 use crate::command::signing::guard::hooks::with_later_build;
 use crate::command::signing::rollover::hooks::{IN_WRITE, OLD_AT};
 use crate::command::signing::rollover::{NotRolled, StepAsk};
 use crate::command::signing::version::hooks::with_most;
 
+mod named;
+
 type Taken = Result<KeyFileId, NotRolled>;
 
 /// What one look found, with what the caller has after it.
 struct Look {
+    of: SignedZone,
     step: RolloverStep,
     seen: ZoneSeen,
-    wait: SigningWait,
+    parent: ParentSeen,
+    waits: Vec<SigningWait>,
     at: WaitLook,
 }
 
 impl Zoned {
     /// A zone that a KSK and a ZSK sign, with a ZSK for 90 days.
     fn split() -> Self {
-        let disk = Disk::new();
         let key = |role| {
             let made = StoredKey::generate(
                 NewKeyAlgorithm::EcdsaP256Sha256,
@@ -43,13 +47,18 @@ impl Zoned {
             );
             made.unwrap()
         };
-        let (apex, keys) = (Name::from_text(APEX).unwrap(), [KeyRole::Ksk, KeyRole::Zsk]);
+        let keys = [KeyRole::Ksk, KeyRole::Zsk].map(key).into();
+        Self::signed_by(KeyMode::KskZsk, keys, split_for(90))
+    }
+
+    /// A zone that `keys` sign, by `policy`.
+    fn signed_by(mode: KeyMode, keys: Vec<StoredKey>, policy: Payload) -> Self {
+        let (disk, apex) = (Disk::new(), Name::from_text(APEX).unwrap());
         let algorithm = NewKeyAlgorithm::EcdsaP256Sha256.into();
-        let keys = keys.map(key).into();
-        let file = KeyFile::new(1, &apex, algorithm, KeyMode::KskZsk, keys).unwrap();
+        let file = KeyFile::new(1, &apex, algorithm, mode, keys).unwrap();
         disk.keys.put(&id(), &octets_of(&file));
         let server = disk.start(T0);
-        server.save("policy", split_for(90)).unwrap();
+        server.save("policy", policy).unwrap();
         let serial = server.serves().unwrap();
         drop(server);
         let keys = Store::of(&disk);
@@ -77,9 +86,7 @@ impl Zoned {
         let file = state_root(&self.disk.dir).join(state::STATE_FILE);
         let store = rusqlite::Connection::open(file).unwrap();
         let mut rows = store
-            .prepare(
-                "SELECT id, origin FROM commands WHERE id LIKE 'zsk-rollover:%' ORDER BY rowid",
-            )
+            .prepare("SELECT id, origin FROM commands WHERE id LIKE '%-rollover:%' ORDER BY rowid")
             .unwrap();
         let rows = rows
             .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
@@ -95,15 +102,7 @@ fn split_for(days: u16) -> Payload {
 }
 
 fn judge(file: &KeyFile, brought: Option<Serial>, zone: &ZoneSeen) -> signer::JudgedRollover {
-    let parent = ParentSeen {
-        now: SeenServers {
-            is_listed: false,
-            is_ended: true,
-            servers: Vec::new(),
-        },
-        largest_ttl: None,
-        is_ttl_unknown: false,
-    };
+    let parent = no_parent();
     let facts = RolloverFacts {
         file,
         brought,
@@ -116,6 +115,19 @@ fn judge(file: &KeyFile, brought: Option<Serial>, zone: &ZoneSeen) -> signer::Ju
         lengths: Lengths::default(),
     };
     signer::judge_rollover(&facts).unwrap()
+}
+
+/// A look at a zone whose parent nobody asked.
+fn no_parent() -> ParentSeen {
+    ParentSeen {
+        now: SeenServers {
+            is_listed: false,
+            is_ended: true,
+            servers: Vec::new(),
+        },
+        largest_ttl: None,
+        is_ttl_unknown: false,
+    }
 }
 
 /// One server with the version `serial` that `file` signs.
@@ -241,6 +253,13 @@ impl Server {
         self.look_on(file, Some(wait))
     }
 
+    /// The zone as a look reads it.
+    fn read_for_a_look(&self) -> SignedZone {
+        let read = self.manager.zones().signing().zones_to_look_at().unwrap();
+        let mut zones = read.zones.into_iter();
+        zones.find(|zone| zone.zone == id()).unwrap()
+    }
+
     fn look_on(&self, file: &KeyFile, held: Option<&SigningWait>) -> Look {
         let brought = self.served().brought.unwrap().serial;
         let seen = seen(file, brought);
@@ -262,9 +281,11 @@ impl Server {
             panic!("no step");
         };
         Look {
+            of: self.read_for_a_look(),
             step,
             seen,
-            wait,
+            parent: no_parent(),
+            waits: vec![wait],
             at: self.look_at_the_clock(),
         }
     }
@@ -279,14 +300,15 @@ impl Server {
 
     fn step_of(&self, look: &Look, step: &RolloverStep, at: WaitLook) -> Taken {
         let ask = StepAsk {
-            zone: &id(),
+            zone_seen: &look.of,
             step,
             seen: &look.seen,
+            parent: &look.parent,
             lengths: Lengths::default(),
-            wait: &look.wait,
+            waits: &look.waits,
             look: at,
         };
-        self.manager.zones().signing().take_zsk_step(&ask)
+        self.manager.zones().signing().take_rollover_step(&ask)
     }
 }
 
@@ -504,13 +526,13 @@ fn a_step_that_was_judged_on_something_else_needs_another_look() {
         let (mut mark, mut step) = (None, look.step.clone());
         let signing = || server.manager.zones().signing();
         match case {
-            "other wait" => drop(server.put(&look.wait, Some(&look.wait))),
+            "other wait" => drop(server.put(&look.waits[0], Some(&look.waits[0]))),
             "short" => {
                 let short = SigningWait {
-                    proved_ms: look.wait.needed_ms - 1,
-                    ..look.wait.clone()
+                    proved_ms: look.waits[0].needed_ms - 1,
+                    ..look.waits[0].clone()
                 };
-                look.wait = server.put(&short, Some(&look.wait));
+                look.waits[0] = server.put(&short, Some(&look.waits[0]));
             }
             "old server" => {
                 let before = Serial::new(zone.serial);
@@ -521,7 +543,7 @@ fn a_step_that_was_judged_on_something_else_needs_another_look() {
                 step = on.look(&other.file()).step;
             }
             "old look" => OLD_AT.set(1),
-            "mark" => mark = Some(signing().saw_old(&look.wait)),
+            "mark" => mark = Some(signing().saw_old(&look.waits[0])),
             "frozen" => {
                 let by = (
                     crate::command::tests::by_hand(),
@@ -548,9 +570,9 @@ fn a_step_that_was_judged_on_something_else_needs_another_look() {
         assert_eq!(zone.file().identity(), file.identity(), "{case}");
         if let Some(mark) = mark {
             // The look starts the wait again, and then the mark goes.
-            let again = server.put(&look.wait, Some(&look.wait));
+            let again = server.put(&look.waits[0], Some(&look.waits[0]));
             signing().old_written(&mark);
-            look.wait = again;
+            look.waits[0] = again;
         }
         if matches!(case, "other step" | "old look" | "mark") {
             server.step(&look).unwrap();
@@ -572,7 +594,7 @@ fn a_step_is_not_decided_once_a_look_takes_it_back() {
         let server = Arc::new(server);
         let (file, serial) = (zone.file(), server.serves());
         let look = server.look(&file);
-        let (own, wait) = (Arc::clone(&server), look.wait.clone());
+        let (own, wait) = (Arc::clone(&server), look.waits[0].clone());
         zone.keys.before("prepare", move || match case {
             "mark" => drop(own.manager.zones().signing().saw_old(&wait)),
             // The look said what it saw, and its write waits for a thread.
@@ -595,7 +617,7 @@ fn a_step_is_not_decided_once_a_look_takes_it_back() {
             signing.old_written(&mark);
         }
         let look = Look {
-            wait: server.waits().pop().unwrap(),
+            waits: server.waits(),
             ..look
         };
         server.step(&look).unwrap();
@@ -614,7 +636,7 @@ fn a_look_waits_for_the_decision_that_is_on_its_way() {
     let server = Arc::new(server);
     let before = stands(&zone, &server);
     let look = server.look(&zone.file());
-    let (own, wait) = (Arc::clone(&server), look.wait.clone());
+    let (own, wait) = (Arc::clone(&server), look.waits[0].clone());
     let (tells, told) = std::sync::mpsc::channel();
     IN_WRITE.set(Some(Box::new(move || {
         let is_held = own.manager.renewal_marks.old_seen.is_held();
@@ -675,7 +697,7 @@ fn a_look_during_the_run_of_a_step_stops_it() {
     let (zone, server) = begun();
     let look = server.look(&zone.file());
     let rows = zone.steps();
-    let wait = look.wait.clone();
+    let wait = look.waits[0].clone();
     let (_hooked, runs) = outside(move |manager, _| {
         drop(manager.zones().signing().saw_old(&wait));
     });
@@ -721,7 +743,7 @@ fn cut_at(zone: &Zoned, server: &Server, cut: &str) -> Option<Look> {
     let is_open = matches!(open, NotRolled::Keys(CommandError::NotSettled { .. }));
     assert!(is_open, "{cut}: {open:?}");
     // The wait goes with the version, and not with the decision.
-    assert_eq!(server.waits(), std::slice::from_ref(&look.wait), "{cut}");
+    assert_eq!(server.waits(), look.waits, "{cut}");
     Some(look)
 }
 
@@ -835,7 +857,7 @@ fn a_later_try_of_a_step_asks_for_a_look_that_saw_the_old_keys() {
         }
         let look = cut_at(&zone, &server, "the new name").unwrap();
         zone.keys.heal();
-        let mut wait = look.wait.clone();
+        let mut wait = look.waits[0].clone();
         if case == "another zone" {
             wait.apex = wire("other.test");
         }

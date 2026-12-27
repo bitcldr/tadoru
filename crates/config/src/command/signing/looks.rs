@@ -13,8 +13,12 @@ use std::sync::{Arc, OnceLock};
 
 use dns_proto::{Name, RData, RecordType, Serial};
 use settings::live::Live;
+use settings::zone_defaults::ZoneDefaults;
 use signer::KeyFile;
-use state::{ApexSeen, LookWrite, RunningWait, SigningServer, SigningWait, StoreError};
+use state::{
+    ApexSeen, LookWrite, RunningWait, SigningFact, SigningRollover, SigningServer, SigningWait,
+    StoreError,
+};
 use tadoru_core::{Revision, UnixSeconds};
 use zone::{Found, Zone, ZoneId};
 use zone_store::zone_clock::Ask;
@@ -45,6 +49,10 @@ pub struct SignedZone {
     /// The key with which the first DS wait ended.
     pub ready: Option<[u8; 32]>,
     pub waits: Vec<SigningWait>,
+    /// Where the rollover goes, `None` where nobody chose.
+    pub goal: Option<SigningRollover>,
+    /// What a person stated for the step of the rollover.
+    pub facts: Vec<SigningFact>,
     /// The wait since a server did not fit the list of the apex.
     pub lost: Option<RunningWait>,
     /// The servers that a parent named.
@@ -59,6 +67,20 @@ impl SignedZone {
     /// The apex as the rows of the witness hold it.
     pub fn witness_apex(&self) -> Vec<u8> {
         apex_key(&self.apex)
+    }
+
+    /// The number of the goal, or 0 for none.
+    pub(super) fn goal_number(&self) -> u64 {
+        self.goal.as_ref().map_or(0, |goal| goal.goal)
+    }
+
+    /// Whether the list of the servers still comes from what it came from at the read: the names that
+    /// `zone` has, their addresses in it, and the NOTIFY targets, with the defaults `defaults`.
+    pub(super) fn has_sources_of(&self, zone: &Arc<Zone>, defaults: &ZoneDefaults) -> bool {
+        let is_same_list = Arc::ptr_eq(zone, &self.version)
+            || names_of(zone) == names_of(&self.version) && same_addresses(zone, self);
+        let targets = settings::notify::targets_of(zone, defaults);
+        is_same_list && same_set(targets.targets(), &self.targets)
     }
 }
 
@@ -263,6 +285,13 @@ impl SigningHandle<'_> {
                     .filter(|wait| wait.apex == apex)
                     .cloned()
                     .collect(),
+                goal: (rows.rollovers.iter())
+                    .find(|row| row.apex == apex)
+                    .cloned(),
+                facts: (rows.facts.iter())
+                    .filter(|row| row.apex == apex)
+                    .cloned()
+                    .collect(),
                 lost: parent.and_then(|row| row.lost),
                 servers: rows.servers.iter().filter(of_apex).cloned().collect(),
                 version: zone,
@@ -326,11 +355,8 @@ impl SigningHandle<'_> {
         }
         let adds = !takes_time_away(&write);
         if adds {
-            let targets = settings::notify::targets_of(zone, published.server.zone_defaults());
-            let same_list = Arc::ptr_eq(zone, &seen.version)
-                || names_of(zone) == names_of(&seen.version) && same_addresses(zone, seen);
-            let is_served = zone.stopped().is_none();
-            if !is_served || !same_list || !same_set(targets.targets(), &seen.targets) {
+            let has_sources = seen.has_sources_of(zone, published.server.zone_defaults());
+            if zone.stopped().is_some() || !has_sources {
                 return Err(LookNotWritten::Changed);
             }
         }
@@ -348,6 +374,7 @@ impl SigningHandle<'_> {
         let asked = ApexSeen {
             since: seen.since,
             unheld: adds,
+            said: adds.then_some((seen.goal_number(), &seen.facts)),
         };
         let store_write = || {
             let held = manager.witness_lock();

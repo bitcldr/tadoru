@@ -11,7 +11,10 @@ use tadoru_core::UnixSeconds;
 
 use super::decide;
 use super::in_use::zsk_in;
-use super::{MAX_SERVER_ROWS, MAX_SERVERS_OF_APEX, RestoreId, SigningBasis, SigningWait, WaitKind};
+use super::{
+    MAX_SERVER_ROWS, MAX_SERVERS_OF_APEX, RestoreId, SigningBasis, SigningFact, SigningWait,
+    WaitKind, rests_on,
+};
 use crate::error::StoreError;
 use crate::witness::{Length, SerialWitness, apex_text};
 
@@ -116,11 +119,14 @@ pub struct SigningServer {
 
 /// What a write of a look asks of the row of its apex, in the transaction of the write.
 #[derive(Debug, Clone, Copy)]
-pub struct ApexSeen {
+pub struct ApexSeen<'a> {
     /// Since when the apex was served signed at the read.
     pub since: UnixSeconds,
     /// Whether a hold of the apex refuses the write.
     pub unheld: bool,
+    /// The number of the goal, or 0 for none, and each stated fact of the apex at the read. `None` for a
+    /// write that is right whatever a person said since.
+    pub said: Option<(u64, &'a [SigningFact])>,
 }
 
 /// One write of what a look saw. Each one is the method of the witness with the same name.
@@ -380,7 +386,7 @@ impl SerialWitness {
         &self,
         basis: &SigningBasis,
         apex: &[u8],
-        seen: ApexSeen,
+        seen: ApexSeen<'_>,
         write: &LookWrite<'_>,
     ) -> Result<Option<u64>, StoreError> {
         self.signing_write(Length::Short, |transaction| {
@@ -428,12 +434,12 @@ impl SerialWitness {
     }
 }
 
-/// Refuse an apex that is not served signed since the time that `seen` names, or that is held where
-/// `seen` asks that it is not.
+/// Refuse an apex that is not served signed since the time that `seen` names, that is held where `seen`
+/// asks that it is not, or for whose rollover a person said something since.
 fn seen_stands(
     transaction: &Transaction<'_>,
     apex: &[u8],
-    seen: ApexSeen,
+    seen: ApexSeen<'_>,
 ) -> Result<(), StoreError> {
     let found: bool = transaction
         .query_row(
@@ -443,11 +449,14 @@ fn seen_stands(
             |row| row.get(0),
         )
         .map_err(|error| StoreError::failed("reading what is served signed", &error))?;
-    match found {
-        true => Ok(()),
-        false => Err(StoreError::SigningStale {
+    if !found {
+        return Err(StoreError::SigningStale {
             what: "zone that is served signed",
-        }),
+        });
+    }
+    match seen.said {
+        Some(said) => rests_on::said(transaction, apex, said),
+        None => Ok(()),
     }
 }
 

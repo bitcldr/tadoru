@@ -257,6 +257,8 @@ impl Disk {
             restore: None,
             ready: held.ready,
             waits: held.waits.clone(),
+            goal: None,
+            facts: Vec::new(),
             lost: held.lost,
             servers: held.servers.clone(),
             named: Default::default(),

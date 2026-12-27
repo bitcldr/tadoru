@@ -19,7 +19,8 @@ use settings::error::ConfigError;
 use signer::{KeyFile, KeyFileId};
 use state::{
     ApexText, BaseRow, DecisionKind, DecisionResult, KeysKind, KeysRow, NewDecision, Outcome,
-    SignedFact, SigningDecision, SigningTarget, StoreError, TargetRow, TargetState, WitnessRow,
+    SignedFact, SigningDecision, SigningTarget, StoreError, TargetRollover, TargetRow, TargetState,
+    WitnessRow,
 };
 use tadoru_core::{Again, ChangeOrigin, CommandId, CommandState, Revision, UnixSeconds};
 use zone::signed_file::Change;
@@ -499,7 +500,11 @@ impl Locked<'_> {
             }
             (None, _) => None,
         };
-        let target = target_of(&before, &file, signed.as_ref(), digest);
+        let step = match &rests_on {
+            Some(rests) => rests.step(&file).map_err(refused)?,
+            None => None,
+        };
+        let target = target_of(&before, (&file, step), signed.as_ref(), digest);
 
         let zone = (before.zone.as_ref(), before.retired.as_ref());
         let Some(row) = row_of((kind, what), zone, &file, &done) else {
@@ -1320,7 +1325,7 @@ fn serial_of(new: &NewVersion) -> u32 {
 /// The one target of a change that puts `file` in the place of the file of `before`.
 fn target_of(
     before: &Before,
-    file: &KeyFile,
+    (file, step): (&KeyFile, Option<TargetRollover>),
     signed: Option<&Signed>,
     digest: Option<ContentDigest>,
 ) -> SigningTarget {
@@ -1351,7 +1356,7 @@ fn target_of(
         permission: None,
         end: None,
         key_note: None,
-        rollover: None,
+        rollover: step,
         retired_name: before
             .retired
             .as_ref()

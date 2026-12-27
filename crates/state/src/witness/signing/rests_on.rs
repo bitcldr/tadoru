@@ -79,20 +79,32 @@ impl StepRests<'_> {
         for wait in self.waits {
             waited(transaction, self.apex, wait, basis)?;
         }
-        if rollovers::goal_of(transaction, self.apex)? != self.goal {
-            return stale("goal of the rollover");
-        }
-        let stated = read::facts(transaction, self.apex)?;
-        // Both ways and no count, because the caller can name one fact twice.
-        let is_same = self.facts.iter().all(|fact| stated.contains(fact))
-            && stated.iter().all(|fact| self.facts.contains(fact));
-        if !is_same {
-            return stale("statement about the rollover");
-        }
+        said(transaction, self.apex, (self.goal, self.facts))?;
         match read::ds_ttl(transaction, self.apex)? == self.ds_ttl {
             true => Ok(()),
             false => stale("time to live of the DS records"),
         }
+    }
+}
+
+/// Refuse where the goal of `apex` has another number than `goal`, or where `facts` are not all that is
+/// stated for it.
+pub(super) fn said(
+    transaction: &Transaction<'_>,
+    apex: &[u8],
+    (goal, facts): (u64, &[SigningFact]),
+) -> Result<(), StoreError> {
+    let stale = |what| Err(StoreError::SigningStale { what });
+    if rollovers::goal_of(transaction, apex)? != goal {
+        return stale("goal of the rollover");
+    }
+    let stated = read::facts(transaction, apex)?;
+    // Both ways and no count, because the caller can name one fact twice.
+    let is_same = facts.iter().all(|fact| stated.contains(fact))
+        && stated.iter().all(|fact| facts.contains(fact));
+    match is_same {
+        true => Ok(()),
+        false => stale("statement about the rollover"),
     }
 }
 
