@@ -67,13 +67,18 @@ impl Drop for Watch {
 pub(super) fn server_of(missing: &Missing) -> Option<SocketAddr> {
     match *missing {
         Missing::Silent(server)
+        | Missing::Unjudged(server)
         | Missing::Changing(server)
         | Missing::Behind(server)
         | Missing::OtherSigner(server)
         | Missing::OtherKeys(server) => Some(server),
         Missing::Servers
+        | Missing::NotEnded
         | Missing::ParentServers
+        | Missing::ParentNotEnded
         | Missing::ParentSilent(_)
+        | Missing::ParentUnjudged(_)
+        | Missing::ParentTooMany(_)
         | Missing::ParentNamesLeaving(_)
         | Missing::ParentNamesNeither(_)
         | Missing::ParentUnreadDigest(_) => None,
@@ -82,7 +87,7 @@ pub(super) fn server_of(missing: &Missing) -> Option<SocketAddr> {
 
 fn doubt_of(missing: &Missing) -> Option<ServerDoubt> {
     match missing {
-        Missing::Silent(_) => Some(ServerDoubt::Silent),
+        Missing::Silent(_) | Missing::Unjudged(_) => Some(ServerDoubt::Silent),
         Missing::Changing(_) => Some(ServerDoubt::Changing),
         Missing::Behind(_) => Some(ServerDoubt::Behind),
         Missing::OtherSigner(_) => Some(ServerDoubt::OtherSigner),

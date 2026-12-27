@@ -111,6 +111,15 @@ fn rolling() -> KeyFile {
     ])
 }
 
+/// Two KSKs and a ZSK, as while a change of the key that the parent names runs.
+fn doubled() -> KeyFile {
+    key_file(&[
+        (KeyRole::Ksk, RolloverState::Active),
+        (KeyRole::Ksk, RolloverState::Incoming),
+        (KeyRole::Zsk, RolloverState::Active),
+    ])
+}
+
 /// What the store holds of the one zone.
 struct Held {
     file: KeyFile,
@@ -862,15 +871,15 @@ async fn a_wait_does_not_count_over_an_old_thing_that_a_save_met() {
     }
 }
 
-/// A server that went back after the wait ended takes the key back, and in a change of the zone
-/// signing key the row of that change keeps its time.
+/// A server that went back after the wait ended takes the key back, and in a change of a key the row
+/// of that change keeps its time.
 /// Breaks: the key stays ready. The row of the change is replaced.
 #[tokio::test]
 async fn a_server_that_goes_back_takes_the_key_back() {
     let dir = tempfile::tempdir().unwrap();
     let host = Host::new();
     let clock = host.clock(dir.path());
-    for (file, is_rolling) in [(csk(), false), (rolling(), true)] {
+    for (file, is_rolling) in [(csk(), false), (rolling(), true), (doubled(), true)] {
         let key = first_ds_key(&file).unwrap();
         let network = Net::new(&file, &[(1, Shows::NoKeys)]);
         let mut ended = held(file);
@@ -979,22 +988,26 @@ async fn a_server_that_no_parent_names_goes_after_seven_days() {
     assert!(kept, "{:?}", store.wrote());
 }
 
-/// While a change of the zone signing key runs, the zone is looked at each hour, also with no row
-/// of a wait.
-/// Break: look once a day where the store holds no wait.
+/// While a change of a key runs, the zone is looked at each hour, also with no row of a wait. The
+/// first wait does not take the row that the change needs, whether the key is ready or not.
+/// Breaks: look once a day where the store holds no wait. Only a change of the zone signing key
+/// counts.
 #[tokio::test]
 async fn a_zone_whose_keys_change_has_a_wait_that_runs() {
     let dir = tempfile::tempdir().unwrap();
     let host = Host::new();
     let clock = host.clock(dir.path());
-    let file = rolling();
-    let network = Net::new(&file, &[(1, Shows::Keys)]);
-    let mut ready = held(file);
-    ready.ready = Some(first_ds_key(&ready.file).unwrap());
-    let store = Disk::new(Some(ready));
+    for file in [rolling(), doubled()] {
+        for is_ready in [true, false] {
+            let network = Net::new(&file, &[(1, Shows::Keys)]);
+            let mut held = held(copy(&file));
+            held.ready = is_ready.then(|| first_ds_key(&held.file).unwrap());
+            let store = Disk::new(Some(held));
 
-    let found = look_once(&network, &store, &host, &clock, Duration::ZERO).await;
-    assert!(store.wait().is_none() && found.waits_run);
+            let found = look_once(&network, &store, &host, &clock, Duration::ZERO).await;
+            assert!(store.wait().is_none() && found.waits_run, "{is_ready}");
+        }
+    }
 }
 
 /// While a change of the zone signing key runs, a server that shows the old keys starts its wait
@@ -1256,8 +1269,9 @@ async fn a_look_that_owes_a_cut_it_cannot_write_adds_nothing() {
     assert_eq!(store.wait().unwrap().proved_ms, proved);
 }
 
-/// With IPv6 off, an IPv6 server of the history is not asked, and the list is not whole.
-/// Break: look with each family.
+/// With IPv6 off, an IPv6 server of the history is not asked, and the look is not whole. The report
+/// names that server.
+/// Breaks: look with each family. The report says that all servers were asked.
 #[tokio::test]
 async fn a_look_sends_to_the_families_of_the_walk_alone() {
     let dir = tempfile::tempdir().unwrap();
@@ -1277,6 +1291,8 @@ async fn a_look_sends_to_the_families_of_the_walk_alone() {
 
     let found = look_once(&network, &store, &host, &clock, Duration::ZERO).await;
     assert!(!found.report.whole);
+    let named: Vec<SocketAddr> = (found.report.unconfirmed.iter().map(|one| one.server)).collect();
+    assert_eq!(named, [six]);
     assert!(!network.asked_servers.lock().unwrap().contains(&six));
 }
 

@@ -12,7 +12,7 @@ use resolver::look::{
     ApexDenial, Delegated, Delivery, LOOK_SENDS, LookBudget, Missing, ParentReply, ServerQuestion,
     ServerReply, Unasked, ZoneAddresses,
 };
-use signer::{FirstDs, FirstDsError, first_ds_key};
+use signer::{FirstDs, first_ds_key};
 use tadoru_core::{ServerOrigin, UnixSeconds, ZoneLook};
 use tokio::sync::mpsc;
 use zone::signed_file::Denial;
@@ -109,30 +109,30 @@ pub(super) async fn look<N: Network, S: Store>(
     let deadline = std::time::Instant::now() + LOOK_TIME;
 
     let (replies, asked) = ask_parent(&*network, &writer, &mut rows, &budget, deadline).await;
-    let (source_whole, source_replies): (bool, &[ParentReply]) = match &asked {
-        Ok(asked) => (
-            asked.servers.is_whole() && asked.delivery == Delivery::Whole,
-            &replies,
-        ),
-        Err(_) => (false, &[]),
+    let (is_listed, is_ended) = halves(&asked);
+    let source_replies: &[ParentReply] = match &asked {
+        Ok(_) => &replies,
+        Err(_) => &[],
     };
     let parent = match asked {
         Err(NoLook::LocalUse) => ParentSource::NoneByRule,
         _ => ParentSource::Asked {
             replies: source_replies,
-            whole: source_whole,
+            is_listed,
+            is_ended,
         },
     };
     let knows_parent = match &parent {
-        ParentSource::Asked { replies, whole } => {
-            *whole
+        ParentSource::Asked { replies, .. } => {
+            is_listed
+                && is_ended
                 && !replies
                     .iter()
                     .any(|one| one.delegated == Delegated::Unknown)
         }
         ParentSource::NoneByRule => true,
     };
-    let shown = parent_shown(source_replies, source_whole);
+    let shown = parent_shown(source_replies, is_listed, is_ended);
     let history: Vec<SocketAddr> = rows.servers.iter().map(|row| row.server).collect();
     let sources = ServerSources {
         parent,
@@ -182,27 +182,26 @@ pub(super) async fn look<N: Network, S: Store>(
         Err(_) => (None, None),
     };
     let mut seen = list.seen(server_replies, &zone.file);
-    seen.servers.whole &= delivery == Some(Delivery::Whole);
-    let whole = seen.servers.whole;
+    seen.servers.is_ended &= delivery == Some(Delivery::Whole);
+    let whole = list.can_ask_all() && seen.servers.is_listed && seen.servers.is_ended;
     let judged = writer.judged(&rows, &seen, &shown.servers);
     let missing = match &judged {
         Ok(FirstDs::Waits(wait) | FirstDs::GoesBack(wait)) => wait.missing().to_vec(),
-        Ok(FirstDs::Stands) => Vec::new(),
-        // In a change of the key that the parent names, the version in force says what a server
-        // has to show.
-        Err(FirstDsError::Rollover) => {
-            let serving = zone.version.served_soa().serial;
-            let mut missing = seen.servers.shows_keys(&zone.file, serving, &[]).missing;
+        // In a change of a key, the report names each server that does not have the key file.
+        Ok(FirstDs::Stands) if writer.rolls_a_key() => {
+            let serial = waited_serial(&rows, &zone);
+            let mut missing = seen.servers.shows_keys(&zone.file, serial, &[]).missing;
             let without = seen.without_key.iter().copied();
             missing.extend(without.map(signer::Missing::OtherKeys));
             missing
         }
-        Err(FirstDsError::Ds(error)) => {
+        Ok(FirstDs::Stands) => Vec::new(),
+        Err(error) => {
             tracing::warn!(
                 target: TARGET,
                 zone = zone.zone.as_str(),
                 error = error as &(dyn std::error::Error + 'static),
-                "a key of a signed zone gives no DS"
+                "the first DS of a signed zone is not judged"
             );
             Vec::new()
         }
@@ -242,12 +241,12 @@ pub(super) async fn look<N: Network, S: Store>(
     }
     let (unconfirmed, cut) = unconfirmed(&missing, origin);
     Looked {
-        // A change of the zone signing key has no row until its next look confirms. A key that was
+        // A change of a key has no row until its next look confirms. A key that was
         // ready for another key file is not ready for this one.
         waits_run: rows.ready.is_none()
             || rows.ready != first_ds_key(&zone.file).ok()
             || !rows.waits.is_empty()
-            || writer.rolls_zsk(),
+            || writer.rolls_a_key(),
         confirmed,
         report: ZoneLook {
             apex: zone.apex.to_string(),
@@ -269,6 +268,22 @@ fn waited_serial(rows: &Rows, zone: &SignedZone) -> Serial {
     serial.map_or(zone.version.served_soa().serial, Serial::new)
 }
 
+/// Whether the servers of the parent are all known, and whether the look at them came to its end. A
+/// person can speak for what the first one lacks, and never for what the second one lacks.
+fn halves(asked: &Result<ParentAsked, NoLook>) -> (bool, bool) {
+    let is_cut = |one: &Missing| matches!(one.why, Unasked::Spent | Unasked::OverBound);
+    match asked {
+        Ok(asked) => (
+            asked.servers.is_whole(),
+            asked.delivery == Delivery::Whole && !asked.servers.missing.iter().any(is_cut),
+        ),
+        // Nobody is there to ask, so nothing more comes. Each other reason is of this server, and a
+        // parent can still name a key.
+        Err(NoLook::LocalUse) => (false, true),
+        Err(_) => (false, false),
+    }
+}
+
 /// What the servers of the parent say, each reply judged as it comes.
 async fn ask_parent<N: Network, S: Store>(
     network: &N,
@@ -287,9 +302,9 @@ async fn ask_parent<N: Network, S: Store>(
             biased;
             reply = reader.recv() => {
                 let Some(reply) = reply else { break };
-                let shown = parent_shown(std::slice::from_ref(&reply), false);
+                let shown = parent_shown(std::slice::from_ref(&reply), false, false);
                 replies.push(reply);
-                if !shown.too_many.is_empty() {
+                if shown.has_too_many() {
                     let ttl = shown.largest_ttl;
                     // The look is not polled here, so it reads on only after the write.
                     blocking(writer, rows, move |writer, rows| writer.too_many(rows, ttl)).await;
@@ -376,7 +391,7 @@ fn question(zone: &SignedZone) -> ServerQuestion {
     }
 }
 
-/// What a lookup that did not run gives: the list cannot be whole.
+/// What a lookup that did not run gives: the list did not come to its end.
 fn nothing_found(apex: &Name<'static>, names: usize) -> ZoneAddresses {
     ZoneAddresses {
         servers: vec![BTreeSet::new(); names],
@@ -408,6 +423,55 @@ fn origins(
             ServerOrigin::NotifyTarget
         } else {
             ServerOrigin::History
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use resolver::look::{ListedServer, NoParent, ParentServers};
+
+    use super::*;
+
+    /// Only a bound, the end of the time and a reason of this server leave a look open.
+    /// Breaks: each reason of the list leaves it open. A route counts as a zone with no parent.
+    #[test]
+    fn a_person_can_speak_only_for_a_look_that_ended() {
+        let name = |text| Name::from_text(text).unwrap();
+        let asked = |why: Option<Unasked>, delivery| {
+            let missing = why.map(|why| Missing {
+                server: name("b.test"),
+                address: None,
+                why,
+            });
+            let servers = ParentServers {
+                zone: name("test"),
+                servers: vec![ListedServer {
+                    name: name("a.test"),
+                    delegated: true,
+                    at_apex: true,
+                    addresses: vec![[192, 0, 2, 1].into()],
+                }],
+                missing: missing.into_iter().collect(),
+            };
+            Ok(ParentAsked { servers, delivery })
+        };
+        let (all, part) = (Delivery::Whole, Delivery::Part);
+        for (asked, expected) in [
+            (asked(None, all), (true, true)),
+            (asked(None, part), (true, false)),
+            (asked(Some(Unasked::Spent), all), (false, false)),
+            (asked(Some(Unasked::OverBound), all), (false, false)),
+            (asked(Some(Unasked::Lookup), all), (false, true)),
+            (asked(Some(Unasked::NoRoute), all), (false, true)),
+            (asked(Some(Unasked::Unclear), all), (false, true)),
+            (Err(NoLook::LocalUse), (false, true)),
+            (Err(NoLook::Routed), (false, false)),
+            (Err(NoLook::NoValidator), (false, false)),
+            (Err(NoParent::Spent.into()), (false, false)),
+        ] {
+            assert_eq!(halves(&asked), expected, "{asked:?}");
         }
     }
 }

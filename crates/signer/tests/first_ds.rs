@@ -11,9 +11,10 @@ use dns_proto::{Dnskey, Ds, Serial};
 use signer::KeyRole::{Csk, Ksk, Zsk};
 use signer::RolloverState::{Active, Incoming, Outgoing};
 use signer::{
-    ClockSays, DsSet, FIRST_DS_WAIT, FirstDs, FirstDsError, FirstDsFacts, FirstDsWait, KeyFile,
-    KeyMode, KeysSeen, Lengths, Missing, ParentServerSeen, SeenServers, SoaSeen, StepIdentity,
-    WaitKind, Waited, Word, ZoneAnswers, ZoneSeen, first_ds_key, judge_first_ds,
+    ClockSays, DsSet, FIRST_DS_WAIT, FirstDs, FirstDsFacts, FirstDsWait, KeyFile, KeyMode,
+    KeysSeen, Lengths, Missing, ParentServerSeen, RolloverChoice, RolloverGoal, SeenServers,
+    SoaSeen, StepIdentity, WaitKind, Waited, Word, ZoneAnswers, ZoneSeen, first_ds_key,
+    judge_first_ds,
 };
 use support::{apex, ed25519_file, stored};
 
@@ -52,6 +53,7 @@ fn shows(serial: u32, keys: Vec<Dnskey<'static>>, by: Vec<Dnskey<'static>>) -> Z
             signed_by: by,
         }),
         soa: [soa.clone(), soa],
+        has_spoken: true,
     }
 }
 
@@ -63,7 +65,8 @@ fn good(file: &KeyFile, serial: u32) -> ZoneAnswers {
 fn zone(servers: Vec<ZoneAnswers>, without_key: &[u8]) -> ZoneSeen {
     ZoneSeen {
         servers: SeenServers {
-            whole: true,
+            is_listed: true,
+            is_ended: true,
             servers: (1..).map(at).zip(servers).collect(),
         },
         without_key: without_key.iter().map(|number| at(*number)).collect(),
@@ -72,7 +75,8 @@ fn zone(servers: Vec<ZoneAnswers>, without_key: &[u8]) -> ZoneSeen {
 
 fn parent(servers: Vec<ParentServerSeen>) -> SeenServers<ParentServerSeen> {
     SeenServers {
-        whole: true,
+        is_listed: true,
+        is_ended: true,
         servers: (100..).map(at).zip(servers).collect(),
     }
 }
@@ -85,6 +89,7 @@ fn facts(file: &KeyFile) -> FirstDsFacts<'_> {
     FirstDsFacts {
         file,
         ready: None,
+        goal: None,
         running: None,
         serving: N,
     }
@@ -322,29 +327,61 @@ fn a_server_without_the_key_takes_the_end_back() {
     }
 }
 
-/// Break: a rollover of a KSK or a CSK is judged with one of its keys. A rollover of a ZSK is not
-/// judged.
+/// In a rollover of the key that the parent names, the old key is judged, whatever a person chose. The
+/// parent names it, and a cancel comes back to it.
+/// Breaks: the new key is judged. The file of a rollover is not judged. The wait of a goal counts for
+/// another one.
 #[test]
-fn a_rollover_of_the_named_key_has_no_first_ds() {
-    for (mode, states, is_judged) in [
-        (KeyMode::Csk, &[(Csk, Active), (Csk, Incoming)][..], false),
-        (
-            KeyMode::KskZsk,
-            &[(Ksk, Active), (Ksk, Incoming), (Zsk, Active)],
-            false,
-        ),
-        (
-            KeyMode::KskZsk,
-            &[(Ksk, Active), (Zsk, Outgoing), (Zsk, Active)],
-            true,
-        ),
-    ] {
-        let file = ed25519_file(mode, states).unwrap();
-        let judged = judge_first_ds(&facts(&file), &zone(vec![], &[]), &unnamed());
-        assert_eq!(judged.is_ok(), is_judged, "{states:?}");
-        assert_eq!(first_ds_key(&file).is_ok(), is_judged, "{states:?}");
-        if !is_judged {
-            assert_eq!(judged, Err(FirstDsError::Rollover));
-        }
+fn a_rollover_of_the_named_key_judges_the_old_one() {
+    let goals = [RolloverChoice::Finish, RolloverChoice::Cancel];
+    let goals = goals.map(|choice| Some(RolloverGoal { choice, number: 4 }));
+    let file = ed25519_file(KeyMode::Csk, &[(Csk, Active), (Csk, Incoming)]).unwrap();
+    let old_file = ed25519_file(KeyMode::Csk, &[(Csk, Active)]).unwrap();
+    let (old, new) = (key(&file, 0), key(&file, 1));
+    assert_eq!(first_ds_key(&file), first_ds_key(&old_file));
+    let both = || vec![old.clone(), new.clone()];
+    for goal in [None, goals[0], goals[1]] {
+        let facts = FirstDsFacts {
+            goal,
+            ..facts(&file)
+        };
+        let good = zone(vec![shows(20, both(), both())], &[]);
+        let wait = waits(&facts, &good);
+        assert_eq!((wait.word(), wait.about().goal), (Word::Confirms, goal));
+        // A version from before the old key, which a rollover of another server can have left.
+        let without_old = shows(20, vec![new.clone()], vec![new.clone()]);
+        let lacks = zone(vec![shows(20, both(), both()), without_old], &[]);
+        assert_eq!(waits(&facts, &lacks).word(), Word::OldAgain);
+        let ready = FirstDsFacts {
+            ready: first_ds_key(&file).ok(),
+            ..facts
+        };
+        let judged = |seen| judge_first_ds(&ready, seen, &unnamed()).unwrap();
+        assert_eq!(judged(&good), FirstDs::Stands);
+        assert!(matches!(judged(&lacks), FirstDs::GoesBack(_)));
+        // A server with the version from before the new key has the old one.
+        let before_new = zone(vec![shows(19, vec![old.clone()], vec![old.clone()])], &[]);
+        assert_eq!(judged(&before_new), FirstDs::Stands);
     }
+    // A rollover of a ZSK leaves that key alone.
+    let states = [(Ksk, Active), (Zsk, Outgoing), (Zsk, Active)];
+    let split = ed25519_file(KeyMode::KskZsk, &states).unwrap();
+    let judged = judge_first_ds(&facts(&split), &zone(vec![], &[]), &unnamed());
+    assert!(matches!(judged, Ok(FirstDs::Waits(_))));
+    // The serial of a row counts only for the goal of the row.
+    let mut running = facts(&file);
+    running.goal = goals[1];
+    let about = waits(&running, &zone(vec![], &[])).about();
+    let later = FirstDsFacts {
+        running: Some(about),
+        serving: Serial::new(25),
+        ..running
+    };
+    assert_eq!(waits(&later, &zone(vec![], &[])).about(), about);
+    let other = FirstDsFacts {
+        goal: goals[0],
+        ..later
+    };
+    let brought = waits(&other, &zone(vec![], &[])).about().brought;
+    assert_eq!(brought, Serial::new(25));
 }

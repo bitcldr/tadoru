@@ -14,28 +14,35 @@ pub(crate) struct ParentShown {
     /// An address is here twice where its referral says another thing than its answer to the DS
     /// question, so that each of the two counts and neither stands for the other.
     pub(crate) servers: SeenServers<ParentServerSeen>,
-    /// The servers that showed a DS set with more records than any zone has. Each shows the old
-    /// thing for each wait for the DS, and confirms nothing.
-    pub(crate) too_many: Vec<SocketAddr>,
     /// The largest TTL that signs a DS set of this look.
     pub(crate) largest_ttl: Option<u32>,
     /// A DS set was seen whose TTL is not known, so no wait for an old DS can end by this look.
     pub(crate) ttl_unknown: bool,
 }
 
-/// The judgment of `replies`. `whole` says that they are the replies of all servers of the parent. They
-/// are not, where the look did not ask an address in full or could not judge what it said.
-pub(crate) fn parent_shown(replies: &[ParentReply], whole: bool) -> ParentShown {
-    let is_judged = |reply: &ParentReply| {
-        let unjudged = DsAnswer::Unjudged;
-        reply.all_asked && reply.ds != unjudged && reply.referred.as_ref() != Some(&unjudged)
-    };
+impl ParentShown {
+    /// Whether a server showed a DS set with more records than any zone has. That starts each wait
+    /// for the DS again.
+    pub(crate) fn has_too_many(&self) -> bool {
+        let mut servers = self.servers.servers.iter();
+        servers.any(|(_, seen)| *seen == ParentServerSeen::TooMany)
+    }
+}
+
+/// The judgment of `replies`. `is_listed` says that the servers of the parent are all known, and
+/// `is_ended` that the look at them came to its end. It did not where a reply is of an address that
+/// the look did not ask in full.
+pub(crate) fn parent_shown(
+    replies: &[ParentReply],
+    is_listed: bool,
+    is_ended: bool,
+) -> ParentShown {
     let mut shown = ParentShown {
         servers: SeenServers {
-            whole: whole && replies.iter().all(is_judged),
+            is_listed,
+            is_ended: is_ended && replies.iter().all(|reply| reply.all_asked),
             servers: Vec::with_capacity(replies.len()),
         },
-        too_many: Vec::new(),
         largest_ttl: None,
         ttl_unknown: false,
     };
@@ -47,10 +54,6 @@ pub(crate) fn parent_shown(replies: &[ParentReply], whole: bool) -> ParentShown 
             shown.servers.servers.push((address, referred));
         }
         shown.servers.servers.push((address, direct));
-        let too_many = |answer: &DsAnswer| *answer == DsAnswer::TooMany;
-        if too_many(&reply.ds) || reply.referred.as_ref().is_some_and(too_many) {
-            shown.too_many.push(address);
-        }
         let largest = reply.ttl.largest.map(|ttl| ttl.seconds());
         shown.largest_ttl = shown.largest_ttl.max(largest);
         shown.ttl_unknown |= reply.ttl.not_known;
@@ -64,7 +67,9 @@ fn seen(answer: &DsAnswer) -> ParentServerSeen {
         DsAnswer::Names(set) => names(set.clone()),
         DsAnswer::Absent => ParentServerSeen::Absent,
         DsAnswer::AbsentUnsigned => ParentServerSeen::AbsentUnsigned,
-        DsAnswer::TooMany | DsAnswer::Unjudged | DsAnswer::Silent => ParentServerSeen::Silent,
+        DsAnswer::TooMany => ParentServerSeen::TooMany,
+        DsAnswer::Unjudged => ParentServerSeen::Unjudged,
+        DsAnswer::Silent => ParentServerSeen::Silent,
     }
 }
 

@@ -66,7 +66,8 @@ fn sources<'a>(version: &'a Zone, replies: &'a [ParentReply]) -> ServerSources<'
     ServerSources {
         parent: ParentSource::Asked {
             replies,
-            whole: true,
+            is_listed: true,
+            is_ended: true,
         },
         version,
         notify: &[],
@@ -175,7 +176,10 @@ fn the_list_joins_each_source() {
     ];
     assert_eq!(list.servers, expected.into());
     assert_eq!(list.delegated, [at(1), at(100)].into());
-    assert_eq!((list.whole, list.lost), (true, false));
+    assert_eq!(
+        (list.is_listed, list.is_ended, list.lost),
+        (true, true, false)
+    );
 }
 
 /// Each thing that a source cannot say makes the list not whole, and nothing else does.
@@ -195,75 +199,176 @@ fn what_a_source_cannot_say_makes_the_list_not_whole() {
         ..one.clone()
     };
     let usual = || sources(&version, &good);
-    let part = ParentSource::Asked {
+    let part = |is_listed, is_ended| ParentSource::Asked {
         replies: &good,
-        whole: false,
+        is_listed,
+        is_ended,
     };
+    let mut cut = good.clone();
+    cut[0].all_asked = false;
     let none = ParentSource::NoneByRule;
+    let of_parent = |parent| ServerSources { parent, ..usual() };
+    let lost = ServerSources {
+        lost: true,
+        ..usual()
+    };
+    let rows = [
+        ("usual", usual(), &one, (true, true, false)),
+        (
+            "no parent by rule",
+            of_parent(none),
+            &one,
+            (true, true, false),
+        ),
+        (
+            "part of the parent",
+            of_parent(part(false, true)),
+            &one,
+            (false, true, false),
+        ),
+        (
+            "a cut look",
+            of_parent(part(true, false)),
+            &one,
+            (true, false, false),
+        ),
+        (
+            "a server not asked",
+            sources(&version, &cut),
+            &one,
+            (true, false, false),
+        ),
+        (
+            "no reply",
+            sources(&version, &[]),
+            &one,
+            (false, true, false),
+        ),
+        (
+            "no referral",
+            sources(&version, &unknown),
+            &one,
+            (false, true, false),
+        ),
+        ("lost before", lost, &one, (false, true, false)),
+        (
+            "no lookup",
+            usual(),
+            &lacks(Unasked::Lookup),
+            (false, true, false),
+        ),
+        (
+            "a bound",
+            usual(),
+            &lacks(Unasked::OverBound),
+            (true, false, true),
+        ),
+        (
+            "no time",
+            usual(),
+            &lacks(Unasked::Spent),
+            (true, false, true),
+        ),
+        (
+            "another route",
+            usual(),
+            &lacks(Unasked::Elsewhere),
+            (false, true, true),
+        ),
+    ];
+    for (what, sources, found, expected) in rows {
+        let list = sources.listed(&names(1, 1), found);
+        assert_eq!(
+            (list.is_listed, list.is_ended, list.lost),
+            expected,
+            "{what}"
+        );
+        assert_eq!(list.servers.len(), 1, "{what}");
+        assert!(list.not_to_ask.is_empty(), "{what}");
+    }
+}
+
+/// A server that this host cannot ask is in the list with no answer, so the look holds each wait and a
+/// person can speak for that one server.
+/// Breaks: it is missing in the list. It makes the list not whole, which no person can fill.
+#[test]
+fn a_server_that_nobody_here_can_ask_is_silent() {
+    let version = version();
+    let good = [refers(100, &["ns0.test"], &[])];
     let v6 = [six(1)];
     let ipv4 = |notify, history| ServerSources {
         notify,
         history,
         family: Family::Disabled,
-        ..usual()
+        ..sources(&version, &good)
     };
-    let rows = [
-        ("usual", usual(), &one, true, false),
+    let lacks = |why| ZoneAddresses {
+        missing: vec![Missing {
+            server: name("ns0.test"),
+            address: Some(six(1).ip()),
+            why,
+        }],
+        ..found(&[&[1]])
+    };
+    let file = csk();
+    let own = keys(&file);
+    for (what, sources, found) in [
+        ("a target", ipv4(&v6, &[]), found(&[&[1]])),
+        ("a history", ipv4(&[], &v6), found(&[&[1]])),
+        ("a family", sources(&version, &good), lacks(Unasked::Family)),
         (
-            "no parent by rule",
-            ServerSources {
-                parent: none,
-                ..usual()
-            },
-            &one,
-            true,
-            false,
+            "no query",
+            sources(&version, &good),
+            lacks(Unasked::Unsendable),
         ),
         (
-            "part of the parent",
-            ServerSources {
-                parent: part,
-                ..usual()
-            },
-            &one,
-            false,
-            false,
+            "no route",
+            sources(&version, &good),
+            lacks(Unasked::NoRoute),
         ),
-        ("no reply", sources(&version, &[]), &one, false, false),
-        (
-            "no referral",
-            sources(&version, &unknown),
-            &one,
-            false,
-            false,
-        ),
-        (
-            "lost before",
-            ServerSources {
-                lost: true,
-                ..usual()
-            },
-            &one,
-            false,
-            false,
-        ),
-        ("no lookup", usual(), &lacks(Unasked::Lookup), false, false),
-        ("a bound", usual(), &lacks(Unasked::OverBound), false, true),
-        ("no time", usual(), &lacks(Unasked::Spent), false, true),
-        (
-            "another route",
-            usual(),
-            &lacks(Unasked::Elsewhere),
-            false,
-            true,
-        ),
-        ("a target with IPv6", ipv4(&v6, &[]), &one, false, false),
-        ("a history with IPv6", ipv4(&[], &v6), &one, false, false),
-    ];
-    for (what, sources, found, whole, lost) in rows {
-        let list = sources.listed(&names(1, 1), found);
-        assert_eq!((list.whole, list.lost), (whole, lost), "{what}");
-        assert_eq!(list.servers.len(), 1, "{what}");
+    ] {
+        let list = sources.listed(&names(1, 1), &found);
+        assert!(list.servers().eq([at(1)]), "{what}");
+        let seen = list.seen(vec![reply(&own, 20, &own)], &file);
+        assert_eq!(words(&seen, &file), SILENT, "{what}");
+        let word = |current: &[SocketAddr]| {
+            let since = Serial::new(20);
+            seen.servers.shows_keys(&file, since, current).word
+        };
+        assert_eq!(word(&[at(1)]), Word::Silent, "{what}");
+        assert_eq!(word(&v6), Word::Confirms, "{what}");
+    }
+}
+
+/// A person can speak for a server that says nothing at all, and for no other one.
+/// Breaks: only the answers that count are read. A server with no route or a closed port is one that
+/// said something.
+#[test]
+fn a_person_speaks_only_for_a_server_that_said_nothing() {
+    let file = csk();
+    for (heard, keys, is_filled) in [
+        (Heard::NoReply, KeysReply::Missing, true),
+        (Heard::Refused, KeysReply::Missing, true),
+        (Heard::NoRoute, KeysReply::Missing, true),
+        (Heard::Closed, KeysReply::Missing, true),
+        (Heard::Other, KeysReply::Missing, false),
+        // Such as an SOA with no signature, and no reply to the DNSKEY question.
+        (Heard::Authority, KeysReply::Missing, false),
+        (Heard::Authority, KeysReply::Unjudged, false),
+    ] {
+        let one = ServerReply {
+            heard,
+            soa: [None, None],
+            keys: keys.clone(),
+            denial: None,
+            ..reply(&[], 20, &[])
+        };
+        let seen = list(false).seen(vec![one], &file);
+        assert_eq!(words(&seen, &file), SILENT, "{heard:?}");
+        let since = Serial::new(20);
+        let word = seen.servers.shows_keys(&file, since, &[at(1)]).word;
+        assert_eq!(word == Word::Confirms, is_filled, "{heard:?} {keys:?}");
+        assert_ne!(word, Word::OldAgain, "{heard:?}");
     }
 }
 
@@ -285,7 +390,8 @@ fn a_name_of_the_version_alone_loses_nothing() {
         };
         for (server, lost) in [("ns0.test", true), ("ns1.test", false)] {
             let list = sources(&version, &good).listed(&names(2, 1), &missing(server));
-            assert_eq!((list.whole, list.lost), (false, lost), "{server} {why:?}");
+            assert!(!(list.is_listed && list.is_ended), "{server} {why:?}");
+            assert_eq!(list.lost, lost, "{server} {why:?}");
         }
     }
 }
@@ -305,7 +411,7 @@ fn the_bound_leaves_out_the_history_first() {
     };
     let full = sources.listed(&names(8, 8), &found(&servers));
     assert_eq!(
-        (full.servers.len(), full.whole, full.lost),
+        (full.servers.len(), full.is_ended, full.lost),
         (64, false, false)
     );
     assert!(!full.servers.contains_key(&at(150)));
@@ -314,7 +420,7 @@ fn the_bound_leaves_out_the_history_first() {
     servers.truncate(8);
     let over = super::tests::sources(&version, &serves).listed(&names(8, 0), &found(&servers));
     assert_eq!(
-        (over.servers.len(), over.whole, over.lost),
+        (over.servers.len(), over.is_ended, over.lost),
         (64, false, true)
     );
 }
@@ -341,7 +447,7 @@ fn an_address_of_another_family_goes_to_the_history() {
     };
     let list = sources(&version, &good).listed(&names(2, 1), &found);
     assert_eq!(list.delegated, [at(1), six(1)].into());
-    assert!(!list.whole);
+    assert_eq!(list.not_to_ask, [six(1), six(2), six(3)].into());
 }
 
 fn file(mode: KeyMode, keys: &[(KeyRole, RolloverState)]) -> KeyFile {
@@ -389,7 +495,8 @@ fn reply(set: &[Dnskey<'static>], serial: u32, signers: &[Dnskey<'static>]) -> S
 fn list(only_history: bool) -> ServerList {
     ServerList {
         servers: [(at(1), only_history)].into(),
-        whole: true,
+        is_listed: true,
+        is_ended: true,
         ..ServerList::default()
     }
 }
@@ -430,37 +537,40 @@ fn only_a_whole_look_confirms() {
     let seen = list(false).seen(vec![], &file);
     assert_eq!(seen.servers.servers, [(at(1), ZoneAnswers::default())]);
     assert_eq!(words(&seen, &file), SILENT);
-    let part = ServerList {
-        whole: false,
-        ..list(false)
-    };
-    assert_eq!(words(&part.seen(vec![good()], &file), &file), SILENT);
+    let parts: [fn(&mut ServerList); 2] =
+        [|list| list.is_listed = false, |list| list.is_ended = false];
+    for part in parts {
+        let mut list = list(false);
+        part(&mut list);
+        assert_eq!(words(&list.seen(vec![good()], &file), &file), SILENT);
+    }
 }
 
-/// The server answered the first SOA with AA, and then the time ended. A rollover that knows the
-/// server as current still gets no confirmation.
-/// Break: the answer to the first question stands for the look at the server.
+/// The time ended before each question to a server had its tries. A person stated that the server is
+/// current, and that counts only where nothing more can come.
+/// Break: a question that did not go out counts as one with no answer.
 #[test]
 fn a_question_that_did_not_go_out_confirms_nothing_of_a_current_server() {
     let file = csk();
-    let own = keys(&file);
-    let cut = ServerReply {
-        all_asked: false,
-        soa: [Some(by(Serial::new(20), &own, true)), None],
-        denial: None,
-        ..reply(&own, 20, &own)
-    };
-    let word = |reply: ServerReply| {
-        let seen = list(false).seen(vec![reply], &file);
+    let word = |all_asked| {
+        let silent = ServerReply {
+            all_asked,
+            heard: Heard::NoReply,
+            soa: [None, None],
+            keys: KeysReply::Missing,
+            denial: None,
+            ..reply(&[], 20, &[])
+        };
+        let seen = list(false).seen(vec![silent], &file);
         let since = Serial::new(20);
-        seen.servers.shows_signatures(&file, since, &[at(1)]).word
+        let current = [at(1)];
+        [
+            seen.servers.shows_keys(&file, since, &current).word,
+            seen.servers.shows_signatures(&file, since, &current).word,
+        ]
     };
-    assert_eq!(word(cut.clone()), Word::Silent);
-    let asked = ServerReply {
-        all_asked: true,
-        ..cut
-    };
-    assert_eq!(word(asked), Word::Confirms);
+    assert_eq!(word(false), [Word::Silent; 2]);
+    assert_eq!(word(true), [Word::Confirms; 2]);
 }
 
 /// The clock was not confirmed for a server that the history alone names, and then it was. The
@@ -654,12 +764,14 @@ fn first_ds(file: &KeyFile, keys: KeysReply, is_ready: bool) -> FirstDs {
         ..reply(&own, 20, &own)
     };
     let parent = SeenServers {
-        whole: true,
+        is_listed: true,
+        is_ended: true,
         servers: vec![(at(100), ParentServerSeen::Absent)],
     };
     let facts = FirstDsFacts {
         file,
         ready: is_ready.then(|| first_ds_key(file).unwrap()),
+        goal: None,
         running: None,
         serving: Serial::new(20),
     };
@@ -715,7 +827,7 @@ fn a_signature_that_was_not_tried_does_not_take_the_first_ds_back() {
 #[test]
 fn a_key_set_that_nobody_judged_leaves_the_look_open() {
     let file = csk();
-    for (keys, is_whole) in [(KeysReply::Unjudged, false), (KeysReply::Missing, true)] {
+    for (keys, is_ended) in [(KeysReply::Unjudged, false), (KeysReply::Missing, true)] {
         let one = ServerReply {
             soa: [None, None],
             keys: keys.clone(),
@@ -723,7 +835,7 @@ fn a_key_set_that_nobody_judged_leaves_the_look_open() {
             ..reply(&[], 20, &[])
         };
         let seen = list(false).seen(vec![one], &file);
-        assert_eq!(seen.servers.whole, is_whole, "{keys:?}");
+        assert_eq!(seen.servers.is_ended, is_ended, "{keys:?}");
         assert_eq!(words(&seen, &file), SILENT, "{keys:?}");
     }
 }
@@ -741,7 +853,7 @@ fn with_no_key_set_the_other_sets_confirm_nothing() {
             ..reply(&own, serial, &own)
         };
         let seen = list(false).seen(vec![with(20)], &file);
-        assert!(!seen.servers.whole);
+        assert!(!seen.servers.is_ended);
         assert_eq!(words(&seen, &file), SILENT);
         let seen = list(false).seen(vec![with(19)], &file);
         assert_eq!(words(&seen, &file), (Word::OldAgain, Word::OldAgain));
@@ -771,9 +883,11 @@ fn the_first_wait_of_a_private_zone_ends_with_no_parent() {
             ready: None,
             running: None,
             serving: Serial::new(20),
+            goal: None,
         };
         let parent = SeenServers {
-            whole: false,
+            is_listed: false,
+            is_ended: false,
             servers: Vec::new(),
         };
         let FirstDs::Waits(wait) = judge_first_ds(&facts, &seen, &parent).unwrap() else {

@@ -14,7 +14,7 @@ use crate::error::DsError;
 use crate::evidence::{Finding, Missing, ParentServerSeen, SeenServers, Word, ZoneAnswers};
 use crate::key::KeyRole;
 use crate::key_file::{KeyFile, RolloverState};
-use crate::rollover::{ClockSays, StepIdentity, WaitKind, Waited};
+use crate::rollover::{ClockSays, RolloverGoal, StepIdentity, WaitKind, Waited};
 
 /// How long the wait before the first DS is, for each zone: 4 days for the largest TTL that a signed
 /// zone can have, and 3 days in which a resolver can serve an answer that is stale.
@@ -30,21 +30,41 @@ pub struct ZoneSeen {
     pub without_key: Vec<SocketAddr>,
 }
 
+impl ZoneSeen {
+    /// `found`, which is of these servers, with each server that shows the zone without the key as one
+    /// with another set. No statement of a person counts against that.
+    pub(crate) fn against(&self, mut found: Finding) -> Finding {
+        for &server in &self.without_key {
+            found.word = Word::OldAgain;
+            (found.missing)
+                .retain(|one| ![Missing::Silent(server), Missing::Unjudged(server)].contains(one));
+            let old = Missing::OtherKeys(server);
+            if !found.missing.contains(&old) {
+                found.missing.push(old);
+            }
+        }
+        found
+    }
+}
+
 /// What stands in the store for the first DS of one zone.
 #[derive(Debug, Clone, Copy)]
 pub struct FirstDsFacts<'a> {
     pub file: &'a KeyFile,
     /// The key with which the first wait ended, as [`first_ds_key`] names it.
     pub ready: Option<[u8; 32]>,
+    /// The goal of the rollover that runs, `None` where none runs or nobody chose.
+    pub goal: Option<RolloverGoal>,
     /// What the running wait is about, `None` where none runs.
     pub running: Option<StepIdentity>,
     /// The serial of the version in force.
     pub serving: Serial,
 }
 
-/// How far the first DS is, by one look. While a rollover of a ZSK runs, its wait has the one row
-/// for a wait of the DNSKEY set. No wait of the first DS is written then: it begins after the
-/// rollover, and the state shows that the DS must wait.
+/// How far the first DS is, by one look. While a rollover of a ZSK runs, or one of another key that is
+/// to end with the new key, its wait has the one row for a wait of the DNSKEY set. No wait of the first
+/// DS is written then: it begins after the rollover or with its cancel, and the state shows that the DS
+/// must wait. [`FirstDs::GoesBack`] still takes the key back.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FirstDs {
     /// The DS must not go to the parent yet.
@@ -52,8 +72,8 @@ pub enum FirstDs {
     /// The wait is over, and this look says nothing against it.
     Stands,
     /// The wait was over, and now a server shows the zone without the key. So the key is not ready
-    /// any more, and the whole wait runs again. In a rollover of a ZSK, only the first of these
-    /// happens at once.
+    /// any more, and the whole wait runs again. Where the row of that wait is in use, only the first of
+    /// these happens at once.
     GoesBack(FirstDsWait),
 }
 
@@ -107,22 +127,19 @@ impl FirstDsWait {
 /// Why no first DS is judged.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum FirstDsError {
-    /// The zone has two keys that a DS can name, so the notice of the rollover says what the parent
-    /// needs.
-    #[error("a rollover of the key that the parent names runs")]
-    Rollover,
+    #[error("the key file has no active key that the parent can name")]
+    NoKey,
     #[error(transparent)]
     Ds(#[from] DsError),
 }
 
-/// The one key of `file` that is not a ZSK.
+/// The active key of `file` that is not a ZSK. In a rollover of that key it is the old one: the parent
+/// names it at the start, and a cancel comes back to it.
 fn named(file: &KeyFile) -> Result<&Dnskey<'static>, FirstDsError> {
-    let mut keys = file.keys().iter().map(|key| key.key());
-    let mut own = keys.by_ref().filter(|key| key.role() != KeyRole::Zsk);
-    match (own.next(), own.next()) {
-        (Some(key), None) => Ok(key.dnskey()),
-        _ => Err(FirstDsError::Rollover),
-    }
+    (file.keys().iter())
+        .find(|key| key.key().role() != KeyRole::Zsk && key.state() == RolloverState::Active)
+        .map(|key| key.key().dnskey())
+        .ok_or(FirstDsError::NoKey)
 }
 
 /// The SHA-256 digest of the DNSKEY data of `key`.
@@ -138,7 +155,7 @@ fn digest(key: &Dnskey<'static>) -> Result<[u8; 32], FirstDsError> {
 ///
 /// # Errors
 ///
-/// [`FirstDsError`] where a rollover of such a key runs.
+/// [`FirstDsError`] where the file has no such key.
 pub fn first_ds_key(file: &KeyFile) -> Result<[u8; 32], FirstDsError> {
     digest(named(file)?)
 }
@@ -157,7 +174,7 @@ pub fn active_zsk(file: &KeyFile) -> Option<[u8; 32]> {
 ///
 /// # Errors
 ///
-/// [`FirstDsError`] where a rollover of the key that a DS names runs.
+/// [`FirstDsError`] where the file has no key that a DS can name.
 pub fn judge_first_ds(
     facts: &FirstDsFacts<'_>,
     seen: &ZoneSeen,
@@ -170,7 +187,7 @@ pub fn judge_first_ds(
         about: StepIdentity {
             file,
             brought,
-            goal: None,
+            goal: facts.goal,
         },
         found,
         key,
@@ -181,11 +198,17 @@ pub fn judge_first_ds(
         // zone whose serial went back never comes to that serial, so it begins a wait of its own.
         let is_before = |brought| facts.serving == brought || facts.serving.is_ahead_of(brought);
         let brought = match facts.running {
-            Some(running) if running.file == file && is_before(running.brought) => running.brought,
+            Some(running)
+                if running.file == file
+                    && running.goal == facts.goal
+                    && is_before(running.brought) =>
+            {
+                running.brought
+            }
             _ => facts.serving,
         };
         let shown = seen.servers.shows_keys(facts.file, brought, &[]);
-        let found = against(shown, &seen.without_key);
+        let found = seen.against(shown);
         return Ok(FirstDs::Waits(wait(brought, found)));
     }
     let gone = without(seen, named);
@@ -199,19 +222,6 @@ pub fn judge_first_ds(
         missing: gone.into_iter().map(Missing::OtherKeys).collect(),
     };
     Ok(FirstDs::GoesBack(wait(facts.serving, found)))
-}
-
-/// `found` with the servers that show the zone without the key, each as one with another set.
-fn against(mut found: Finding, without_key: &[SocketAddr]) -> Finding {
-    for &server in without_key {
-        found.word = Word::OldAgain;
-        found.missing.retain(|one| *one != Missing::Silent(server));
-        let old = Missing::OtherKeys(server);
-        if !found.missing.contains(&old) {
-            found.missing.push(old);
-        }
-    }
-    found
 }
 
 /// The servers from which a cache can take an answer that does not fit a DS of `key`: "no DNSKEY

@@ -65,12 +65,14 @@ fn shown(file: &KeyFile, keys: &[usize], sign_keys: &[usize], rest: &[usize]) ->
         }),
         denial_signed_by: Some(of(rest)),
         soa: [soa.clone(), soa],
+        has_spoken: true,
     }
 }
 
 fn all<T>(servers: Vec<T>) -> SeenServers<T> {
     SeenServers {
-        whole: true,
+        is_listed: true,
+        is_ended: true,
         servers: (1..).map(at).zip(servers).collect(),
     }
 }
@@ -265,30 +267,32 @@ fn a_server_that_changes_in_a_look_keeps_its_old_content() {
 }
 
 /// An answer that did not come takes nothing away from one that shows old content, and a person can
-/// fill it alone. Breaks: judge the whole server as silent, or let the person fill an old answer.
+/// fill it only where the server says nothing at all. Breaks: judge the whole server as silent, or let
+/// the person fill an old answer.
 #[test]
 fn a_missing_answer_hides_no_old_one() {
     let file = zsk_replaced();
     let good = shown(&file, &[0, 1, 2], &[0], &[2]);
     let silent = found(Word::Silent, &[Missing::Silent(at(1))]);
+    let part = found(Word::Silent, &[Missing::Unjudged(at(1))]);
     let judged = |answers: &ZoneAnswers, current: &[SocketAddr]| {
         let seen = all(vec![answers.clone()]);
         let rest = seen.shows_signatures(&file, N, current);
         (seen.shows_keys(&file, N, current), rest)
     };
     let without: [(fn(&mut ZoneAnswers), _); 5] = [
-        (|answers| answers.keys = None, (silent.clone(), confirms())),
+        (|answers| answers.keys = None, (part.clone(), confirms())),
         (
             |answers| answers.denial_signed_by = None,
-            (confirms(), silent.clone()),
+            (confirms(), part.clone()),
         ),
         (
             |answers| answers.soa[0] = None,
-            (silent.clone(), silent.clone()),
+            (part.clone(), part.clone()),
         ),
         (
             |answers| answers.soa[1] = None,
-            (silent.clone(), silent.clone()),
+            (part.clone(), part.clone()),
         ),
         (
             |answers| *answers = ZoneAnswers::default(),
@@ -299,11 +303,12 @@ fn a_missing_answer_hides_no_old_one() {
         let mut answers = good.clone();
         take(&mut answers);
         assert_eq!(judged(&answers, &[]), *expected, "{number}");
-        assert_eq!(
-            judged(&answers, &[at(1)]),
-            (confirms(), confirms()),
-            "{number}"
-        );
+        // A person speaks for a server that says nothing at all.
+        let stated = match answers == ZoneAnswers::default() {
+            true => (confirms(), confirms()),
+            false => expected.clone(),
+        };
+        assert_eq!(judged(&answers, &[at(1)]), stated, "{number}");
     }
 
     // The old ZSK signs the one answer that came.
@@ -315,20 +320,20 @@ fn a_missing_answer_hides_no_old_one() {
     for place in 0..2 {
         let mut answers = ZoneAnswers::default();
         answers.soa[place] = Some(old.clone());
-        assert_eq!(judged(&answers, &[]), (silent.clone(), signer.clone()));
-        assert_eq!(judged(&answers, &[at(1)]), (confirms(), signer.clone()));
+        assert_eq!(judged(&answers, &[]), (part.clone(), signer.clone()));
+        assert_eq!(judged(&answers, &[at(1)]), (part.clone(), signer.clone()));
     }
     let answers = ZoneAnswers {
         denial_signed_by: Some(old.signed_by.clone()),
         ..ZoneAnswers::default()
     };
-    assert_eq!(judged(&answers, &[]), (silent.clone(), signer));
+    assert_eq!(judged(&answers, &[]), (part.clone(), signer));
     let answers = ZoneAnswers {
         keys: shown(&file, &[0, 1], &[0], &[]).keys,
         ..ZoneAnswers::default()
     };
     let keys = found(Word::OldAgain, &[Missing::OtherKeys(at(1))]);
-    assert_eq!(judged(&answers, &[at(1)]), (keys, confirms()));
+    assert_eq!(judged(&answers, &[at(1)]), (keys, part.clone()));
     let behind = found(Word::OldAgain, &[Missing::Behind(at(1))]);
     let serial = Serial::new(19);
     let mut answers = ZoneAnswers::default();
@@ -374,16 +379,26 @@ fn the_worst_server_gives_the_word_of_the_zone() {
         judged(&three, &[at(1), at(2)]),
         found(Word::OldAgain, &missing[1..])
     );
-    three.whole = false;
+    three.is_listed = false;
     missing.insert(0, Missing::Servers);
     assert_eq!(judged(&three, &[]), found(Word::OldAgain, &missing));
+
+    // A list that is whole with a look that did not end names the look alone.
+    let mut open = all(vec![good()]);
+    open.is_ended = false;
+    let expected = found(Word::Silent, &[Missing::NotEnded]);
+    assert_eq!(judged(&open, &[at(1)]), expected);
 
     for whole in [true, false] {
         let servers = match whole {
             true => vec![],
             false => vec![(at(1), good())],
         };
-        let seen = SeenServers { whole, servers };
+        let seen = SeenServers {
+            is_listed: whole,
+            is_ended: true,
+            servers,
+        };
         assert_eq!(
             judged(&seen, &[at(1)]),
             found(Word::Silent, &[Missing::Servers])
@@ -421,6 +436,7 @@ fn parent(servers: Vec<ParentServerSeen>) -> ParentSeen {
     ParentSeen {
         now: all(servers),
         largest_ttl: None,
+        is_ttl_unknown: false,
     }
 }
 
@@ -631,12 +647,21 @@ fn the_worst_server_gives_the_word_of_the_parent() {
         let mut seen = parent(servers);
         assert_eq!(seen.left(&of, false), plain, "{seen:?}");
         assert_eq!(seen.left(&of, true), stated, "{seen:?}");
-        seen.now.whole = false;
+        seen.now.is_listed = false;
         let mut part = plain.clone();
         part.word = plain.word.max(Word::Silent);
         part.missing.insert(0, Missing::ParentServers);
         assert_eq!(seen.left(&of, false), part, "{seen:?}");
         assert_eq!(seen.left(&of, true), stated, "{seen:?}");
+        // No word of a person counts for a look that did not end.
+        seen.now.is_listed = true;
+        seen.now.is_ended = false;
+        for (is_stated, usual) in [(false, plain), (true, stated)] {
+            let mut open = usual;
+            open.word = open.word.max(Word::Silent);
+            open.missing.insert(0, Missing::ParentNotEnded);
+            assert_eq!(seen.left(&of, is_stated), open, "{seen:?}");
+        }
     }
     let none = parent(vec![]);
     let servers = found(Word::Silent, &[Missing::ParentServers]);
@@ -677,7 +702,7 @@ fn the_parent_as_a_whole_says_what_all_its_servers_say() {
     ] {
         let mut seen = parent(servers);
         assert_eq!(seen.evidence(), expected, "{seen:?}");
-        seen.now.whole = false;
+        seen.now.is_listed = false;
         assert_eq!(seen.evidence(), ParentEvidence::Unknown);
     }
     assert_eq!(DsSet::new(vec![]), None);
@@ -746,6 +771,6 @@ fn a_larger_ttl_of_a_ds_makes_the_wait_longer() {
             3 * DAY + Duration::from_secs(u32::MAX.into()),
         ),
     ] {
-        assert_eq!(lengths.ds_after(ttl), expected, "{ttl:?}");
+        assert_eq!(lengths.ds_after(ttl, false), expected, "{ttl:?}");
     }
 }

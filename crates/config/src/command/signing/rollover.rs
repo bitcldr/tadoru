@@ -13,7 +13,7 @@ use dns_proto::Serial;
 use signer::{
     ClockSays, KeyFile, KeyFileId, KeyRole, Lengths, NewKeyAlgorithm, NewKeyOrigin, NextStep,
     ParentSeen, RolloverError, RolloverFacts, RolloverStage, RolloverState, RolloverStep,
-    SeenServers, SigningAlgorithm, StepIdentity, StoredKey, Waited, ZoneAnswers,
+    SeenServers, SigningAlgorithm, StepIdentity, StoredKey, Waited, ZoneSeen,
 };
 use state::{KeysKind, RestsOn, ServedSigned, SigningWait, WaitKind};
 use tadoru_core::{Acting, ChangeOrigin, CommandId, UnixSeconds};
@@ -67,7 +67,7 @@ pub enum NotRolled {
 pub struct StepAsk<'a> {
     pub zone: &'a ZoneId,
     pub step: &'a RolloverStep,
-    pub seen: &'a SeenServers<ZoneAnswers>,
+    pub seen: &'a ZoneSeen,
     pub lengths: Lengths,
     /// The row of the wait, as the store has it after this look.
     pub wait: &'a SigningWait,
@@ -447,10 +447,12 @@ fn started(
 fn judged(ask: &StepAsk<'_>, file: &KeyFile, brought: Option<Serial>) -> Option<RolloverStep> {
     let no_parent = ParentSeen {
         now: SeenServers {
-            whole: false,
+            is_listed: false,
+            is_ended: true,
             servers: Vec::new(),
         },
         largest_ttl: None,
+        is_ttl_unknown: false,
     };
     let facts = RolloverFacts {
         file,
@@ -459,6 +461,9 @@ fn judged(ask: &StepAsk<'_>, file: &KeyFile, brought: Option<Serial>) -> Option<
         zone: ask.seen,
         parent: &no_parent,
         stated: &[],
+        // Both say something of a goal alone, and this step has none.
+        ready: None,
+        is_new_zsk_unused: false,
         lengths: ask.lengths,
     };
     let judged = signer::judge_rollover(&facts).ok()?;

@@ -240,18 +240,22 @@ impl<S: Store> Writer<S> {
         // No server of a parent takes part in such a change.
         let parent = ParentSeen {
             now: SeenServers {
-                whole: false,
+                is_listed: false,
+                is_ended: false,
                 servers: Vec::new(),
             },
             largest_ttl: None,
+            is_ttl_unknown: false,
         };
         let facts = RolloverFacts {
             file: &self.zone.file,
             brought: Some(brought),
             goal: None,
-            zone: &seen.servers,
+            zone: seen,
             parent: &parent,
             stated: &[],
+            ready: rows.ready,
+            is_new_zsk_unused: false,
             lengths: Lengths::default(),
         };
         let Ok(judged) = judge_rollover(&facts) else {
@@ -266,7 +270,7 @@ impl<S: Store> Writer<S> {
                     signer::WaitKind::Signature => WaitKind::Signature,
                     signer::WaitKind::Ds => WaitKind::Ds,
                 };
-                kind == row.kind && (need.word() == Word::OldAgain || !seen.without_key.is_empty())
+                kind == row.kind && need.word() == Word::OldAgain
             })
         };
         let has_time = |row: &&SigningWait| row.proved_ms > 0 || row.boot_id != [0; 16];
@@ -396,10 +400,19 @@ impl<S: Store> Writer<S> {
             && row.key_identity == Some(*self.zone.file.identity().octets())
     }
 
-    /// Whether a change of the zone signing key runs. Its wait has the row of the first DS.
-    pub(super) fn rolls_zsk(&self) -> bool {
+    fn zsks(&self) -> usize {
         let keys = self.zone.file.keys().iter();
-        keys.filter(|key| key.key().role() == KeyRole::Zsk).count() > 1
+        keys.filter(|key| key.key().role() == KeyRole::Zsk).count()
+    }
+
+    fn rolls_zsk(&self) -> bool {
+        self.zsks() > 1
+    }
+
+    /// Whether a change of a key runs, so two keys have one role. Its wait has the row of the first
+    /// DS.
+    pub(super) fn rolls_a_key(&self) -> bool {
+        self.rolls_zsk() || self.zone.file.keys().len() - self.zsks() > 1
     }
 
     /// Judge `seen` for the first DS, from what `rows` hold now.
@@ -421,6 +434,7 @@ impl<S: Store> Writer<S> {
         let facts = FirstDsFacts {
             file: &self.zone.file,
             ready: rows.ready,
+            goal: None,
             running,
             serving: self.zone.version.served_soa().serial,
         };
@@ -441,7 +455,7 @@ impl<S: Store> Writer<S> {
             FirstDs::GoesBack(_) => true,
             FirstDs::Waits(wait) => {
                 wait.word() == Word::OldAgain
-                    && !self.rolls_zsk()
+                    && !self.rolls_a_key()
                     && self.row_of(rows, wait).is_some_and(|at| {
                         rows.waits[at].proved_ms > 0 || rows.waits[at].boot_id != [0; 16]
                     })
@@ -491,8 +505,8 @@ impl<S: Store> Writer<S> {
         if rows.ready != Some(key) {
             return;
         }
-        // The row of a change of the zone signing key keeps its time, so only the key goes.
-        if self.rolls_zsk() {
+        // The row of a change of a key keeps its time, so only the key goes.
+        if self.rolls_a_key() {
             if self.write(LookWrite::DropReady { key }).is_some() {
                 rows.ready = None;
             }
@@ -523,7 +537,7 @@ impl<S: Store> Writer<S> {
     ) {
         let wait = match judged {
             FirstDs::GoesBack(wait) => return self.goes_back(rows, wait),
-            FirstDs::Waits(wait) if !self.rolls_zsk() => wait,
+            FirstDs::Waits(wait) if !self.rolls_a_key() => wait,
             FirstDs::Waits(_) | FirstDs::Stands => return,
         };
         let evidence = match wait.word() {
@@ -589,7 +603,7 @@ fn starts_again(wait: &SigningWait, old: &SigningWait) -> bool {
     wait.proved_ms == 0 && wait.boot_id == [0; 16] && (old.proved_ms > 0 || old.boot_id != [0; 16])
 }
 
-/// The row of the wait for the first DS, which a change of the zone signing key uses too.
+/// The row of the wait for the first DS, which a change of a key uses too.
 fn first_row(rows: &Rows) -> Option<usize> {
     (rows.waits.iter()).position(|row| row.kind == WaitKind::Dnskey)
 }

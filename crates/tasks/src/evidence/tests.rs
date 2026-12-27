@@ -58,9 +58,11 @@ fn each_answer_is_what_the_server_showed() {
         reply(3, DsAnswer::AbsentUnsigned, None),
         reply(4, DsAnswer::Silent, None),
         reply(5, DsAnswer::Names(Vec::new()), None),
+        reply(6, DsAnswer::Unjudged, None),
+        reply(7, DsAnswer::TooMany, None),
     ];
-    let shown = parent_shown(&replies, true);
-    assert!(shown.servers.whole);
+    let shown = parent_shown(&replies, true, true);
+    assert!(shown.servers.is_listed && shown.servers.is_ended);
     assert_eq!(
         of(&shown),
         [
@@ -69,24 +71,29 @@ fn each_answer_is_what_the_server_showed() {
             (3, ParentServerSeen::AbsentUnsigned),
             (4, ParentServerSeen::Silent),
             (5, ParentServerSeen::Silent),
+            (6, ParentServerSeen::Unjudged),
+            (7, ParentServerSeen::TooMany),
         ]
     );
-    assert!(shown.too_many.is_empty());
-    assert!(!parent_shown(&replies, false).servers.whole);
 }
 
-/// Breaks: take an address that the look did not ask in full for one with no answer. Do the same for a
-/// reply that nobody judged.
+/// The two halves of "whole" stay apart, because a person can fill only the first one.
+/// Break: take an address that the look did not ask in full for one with no answer.
 #[test]
-fn a_look_with_an_address_not_asked_or_not_judged_is_not_whole() {
-    let silent = || reply(1, DsAnswer::Silent, None);
-    let whole = |reply| parent_shown(&[reply], true).servers.whole;
-    assert!(whole(silent()));
-    let mut cut = silent();
-    cut.all_asked = false;
-    assert!(!whole(cut));
-    assert!(!whole(reply(1, DsAnswer::Unjudged, None)));
-    assert!(!whole(reply(1, DsAnswer::Absent, Some(DsAnswer::Unjudged))));
+fn a_look_that_did_not_ask_an_address_in_full_did_not_end() {
+    let mut replies = [
+        reply(1, DsAnswer::Absent, None),
+        reply(2, DsAnswer::Silent, None),
+    ];
+    let halves = |replies: &[ParentReply], is_listed, is_ended| {
+        let servers = parent_shown(replies, is_listed, is_ended).servers;
+        (servers.is_listed, servers.is_ended)
+    };
+    for half in [(true, true), (true, false), (false, true)] {
+        assert_eq!(halves(&replies, half.0, half.1), half);
+    }
+    replies[1].all_asked = false;
+    assert_eq!(halves(&replies, true, true), (true, false));
 }
 
 /// Break: judge the answer to the DS question alone, so an old DS in a referral is not seen.
@@ -99,7 +106,7 @@ fn a_referral_that_says_another_thing_counts_too() {
         reply(3, DsAnswer::Names(vec![ds(1)]), Some(DsAnswer::Silent)),
     ];
     assert_eq!(
-        of(&parent_shown(&replies, true)),
+        of(&parent_shown(&replies, true, true)),
         [
             (1, set(&[1])),
             (1, ParentServerSeen::Absent),
@@ -110,18 +117,20 @@ fn a_referral_that_says_another_thing_counts_too() {
     );
 }
 
-/// Break: take a set with too many records as silence alone.
+/// Breaks: take a set with too many records as silence. Read the DS question alone.
 #[test]
-fn a_set_with_too_many_records_is_named_once() {
+fn a_set_with_too_many_records_is_seen_in_each_reply() {
     let replies = [
         reply(1, DsAnswer::TooMany, Some(DsAnswer::TooMany)),
         reply(2, DsAnswer::Absent, Some(DsAnswer::TooMany)),
         reply(3, DsAnswer::Absent, None),
     ];
-    let shown = parent_shown(&replies, true);
-    let at = |last| std::net::SocketAddr::new(address(last), 53);
-    assert_eq!(shown.too_many, [at(1), at(2)]);
-    assert_eq!(of(&shown)[0], (1, ParentServerSeen::Silent));
+    for (reply, is_so) in replies.iter().zip([true, true, false]) {
+        let shown = parent_shown(std::slice::from_ref(reply), true, true);
+        assert_eq!(shown.has_too_many(), is_so, "{reply:?}");
+    }
+    let shown = parent_shown(&replies, true, true);
+    assert_eq!(of(&shown)[0], (1, ParentServerSeen::TooMany));
 }
 
 /// Break: take the first TTL, or lose that one is not known.
@@ -140,11 +149,11 @@ fn the_largest_ttl_of_all_replies_counts() {
         with(3, None, false),
         with(4, Some(30), false),
     ];
-    let shown = parent_shown(&known, true);
+    let shown = parent_shown(&known, true, true);
     assert_eq!((shown.largest_ttl, shown.ttl_unknown), (Some(7_200), false));
     let unknown = [with(1, None, true), with(2, Some(60), false)];
-    let shown = parent_shown(&unknown, true);
+    let shown = parent_shown(&unknown, true, true);
     assert_eq!((shown.largest_ttl, shown.ttl_unknown), (Some(60), true));
-    let shown = parent_shown(&[], false);
+    let shown = parent_shown(&[], false, false);
     assert_eq!((shown.largest_ttl, shown.ttl_unknown), (None, false));
 }

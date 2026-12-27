@@ -435,6 +435,7 @@ impl Truth {
                 signed_by: of(&first.keys_by, &role),
             }),
             denial_signed_by: Some(of(&first.rest_by, &role)),
+            has_spoken: true,
             soa: [first, second].map(|copy| {
                 Some(SoaSeen {
                     serial: Serial::new(copy.serial),
@@ -448,7 +449,8 @@ impl Truth {
         let listed = (self.servers.iter().enumerate())
             .filter(|(_, server)| !server.is_unknown && !server.has_left);
         SeenServers {
-            whole: self.servers.iter().all(|server| !server.is_unknown),
+            is_listed: self.servers.iter().all(|server| !server.is_unknown),
+            is_ended: true,
             servers: listed
                 .map(|(number, one)| (at(2, number), self.answers(one)))
                 .collect(),
@@ -473,10 +475,12 @@ impl Truth {
         });
         ParentSeen {
             now: SeenServers {
-                whole: true,
+                is_listed: true,
+                is_ended: true,
                 servers: servers.collect(),
             },
             largest_ttl: self.largest_ttl.map(|ttl| u32::try_from(ttl * 60).unwrap()),
+            is_ttl_unknown: false,
         }
     }
 

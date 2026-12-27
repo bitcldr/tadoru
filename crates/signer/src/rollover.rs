@@ -14,9 +14,8 @@ use std::time::Duration;
 use dns_proto::{Dnskey, Serial};
 
 use crate::error::RolloverError;
-use crate::evidence::{
-    DsKeys, Finding, Lengths, Missing, Notice, ParentSeen, SeenServers, Word, ZoneAnswers,
-};
+use crate::evidence::{DsKeys, Finding, Lengths, Missing, Notice, ParentSeen, Word};
+use crate::first_ds::{ZoneSeen, first_ds_key};
 use crate::key::KeyRole;
 use crate::key_file::{KeyFile, KeyFileId, RolloverState, StoredKey};
 
@@ -85,9 +84,14 @@ pub struct RolloverFacts<'a> {
     pub brought: Option<Serial>,
     /// `None` where nobody chose, such as after a restore.
     pub goal: Option<RolloverGoal>,
-    pub zone: &'a SeenServers<ZoneAnswers>,
+    pub zone: &'a ZoneSeen,
     pub parent: &'a ParentSeen,
     pub stated: &'a [RolloverStatement],
+    /// The key with which the first wait for a DS ended, as [`first_ds_key`] names it, after this look.
+    pub ready: Option<[u8; 32]>,
+    /// This server proved that the new ZSK of the step in `file` signed nothing, on no other machine
+    /// and in no version of before.
+    pub is_new_zsk_unused: bool,
     pub lengths: Lengths,
 }
 
@@ -301,14 +305,23 @@ pub fn judge_rollover(facts: &RolloverFacts<'_>) -> Result<JudgedRollover, Rollo
         (RolloverStage::ZskPublished, RolloverChoice::Finish) => {
             (Change::ReplaceZsk, vec![look.dnskey()])
         }
-        // The new key signed nothing, so no cache needs it.
-        (RolloverStage::ZskPublished, RolloverChoice::Cancel) => (Change::Drop, Vec::new()),
+        // A new key that signed nothing is needed by no cache.
+        (RolloverStage::ZskPublished, RolloverChoice::Cancel) => match facts.is_new_zsk_unused {
+            true => (Change::Drop, Vec::new()),
+            false => (Change::Drop, vec![look.signature()]),
+        },
         (RolloverStage::Idle | RolloverStage::ZskReplaced, _) => {
             (Change::Drop, vec![look.signature()])
         }
         (RolloverStage::KskDoubled | RolloverStage::CskDoubled, _) => {
             let keys = DsKeys::new(facts.file, leaving, staying)?;
-            notice = facts.parent.notice(&keys, look.parent_is_stated());
+            // A DS of the old key breaks the zone at a server that lacks this key. So in a cancel the
+            // person hears nothing until each server has it. Both keys are served, so to wait is safe.
+            let is_ready = choice == RolloverChoice::Finish
+                || facts.ready.is_some() && facts.ready == first_ds_key(facts.file).ok();
+            if is_ready {
+                notice = facts.parent.notice(&keys, look.parent_is_stated());
+            }
             let mut needs = vec![look.ds(&keys)];
             if choice == RolloverChoice::Finish {
                 needs.push(look.dnskey());
@@ -369,19 +382,24 @@ impl Look<'_> {
 
     fn dnskey(&self) -> Need {
         let RolloverFacts { file, zone, .. } = self.facts;
-        let found = zone.shows_keys(file, self.about.brought, &self.current());
+        let found = (zone.servers).shows_keys(file, self.about.brought, &self.current());
+        let found = zone.against(found);
         self.need(WaitKind::Dnskey, self.facts.lengths.dnskey, found)
     }
 
     fn signature(&self) -> Need {
         let RolloverFacts { file, zone, .. } = self.facts;
-        let found = zone.shows_signatures(file, self.about.brought, &self.current());
+        let found = (zone.servers).shows_signatures(file, self.about.brought, &self.current());
+        let found = zone.against(found);
         self.need(WaitKind::Signature, self.facts.lengths.signature, found)
     }
 
     fn ds(&self, keys: &DsKeys) -> Need {
         let parent = self.facts.parent;
-        let length = self.facts.lengths.ds_after(parent.largest_ttl);
+        let length = self
+            .facts
+            .lengths
+            .ds_after(parent.largest_ttl, parent.is_ttl_unknown);
         self.need(
             WaitKind::Ds,
             length,

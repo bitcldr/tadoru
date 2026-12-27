@@ -16,7 +16,8 @@ use signer::{
     Lengths, Missing, NewKeyOrigin, NextStep, Notice, ParentSeen, ParentServerSeen, RolloverChoice,
     RolloverError, RolloverFacts, RolloverGoal, RolloverStage, RolloverState, RolloverStatement,
     RolloverStep, SeenServers, SigningAlgorithm, SoaSeen, StatedFact, StepIdentity, StoredKey,
-    WaitKind, Waited, Word, ZoneAnswers, can_choose_goal, judge_rollover, start_rollover,
+    WaitKind, Waited, Word, ZoneAnswers, ZoneSeen, can_choose_goal, first_ds_key, judge_rollover,
+    start_rollover,
 };
 use support::{apex, ed25519, ed25519_file, p256, stored};
 use zone::sign::{Covered, ZoneKey as _};
@@ -83,9 +84,11 @@ fn current(file: &KeyFile) -> SeenServers<ZoneAnswers> {
         }),
         denial_signed_by: Some(rest),
         soa: [soa.clone(), soa],
+        has_spoken: true,
     };
     SeenServers {
-        whole: true,
+        is_listed: true,
+        is_ended: true,
         servers: vec![(at(1), shown.clone()), (at(2), shown)],
     }
 }
@@ -100,10 +103,12 @@ fn parent(file: &KeyFile, keys: &[usize]) -> ParentSeen {
     let seen = DsSet::new(set).map_or(ParentServerSeen::Absent, ParentServerSeen::Names);
     ParentSeen {
         now: SeenServers {
-            whole: true,
+            is_listed: true,
+            is_ended: true,
             servers: vec![(at(9), seen)],
         },
         largest_ttl: Some(3600),
+        is_ttl_unknown: false,
     }
 }
 
@@ -111,9 +116,11 @@ fn parent(file: &KeyFile, keys: &[usize]) -> ParentSeen {
 struct World {
     brought: Option<Serial>,
     goal: Option<RolloverGoal>,
-    zone: SeenServers<ZoneAnswers>,
+    zone: ZoneSeen,
     parent: ParentSeen,
     stated: Vec<RolloverStatement>,
+    ready: Option<[u8; 32]>,
+    is_new_zsk_unused: bool,
 }
 
 impl World {
@@ -122,9 +129,14 @@ impl World {
         Self {
             brought: Some(N),
             goal,
-            zone: current(file),
+            zone: ZoneSeen {
+                servers: current(file),
+                without_key: Vec::new(),
+            },
             parent: parent(file, named),
             stated: Vec::new(),
+            ready: first_ds_key(file).ok(),
+            is_new_zsk_unused: true,
         }
     }
 
@@ -136,6 +148,8 @@ impl World {
             zone: &self.zone,
             parent: &self.parent,
             stated: &self.stated,
+            ready: self.ready,
+            is_new_zsk_unused: self.is_new_zsk_unused,
             lengths: Lengths::default(),
         })
     }
@@ -353,7 +367,7 @@ fn a_wait_counts_only_where_each_field_fits() {
 fn a_look_that_does_not_confirm_ends_no_wait() {
     let file = csk();
     let mut world = World::good(&file, FINISH, &[1]);
-    world.zone.servers[1].1 = ZoneAnswers::default();
+    world.zone.servers.servers[1].1 = ZoneAnswers::default();
     let NextStep::Waits(left) = world.next(&file) else {
         panic!("the zone does not confirm");
     };
@@ -449,6 +463,7 @@ fn a_parent_that_nobody_can_ask_has_a_notice() {
             let wanted = Notice {
                 add: Some(ds(&file, stays)),
                 withdraw: vec![ds(&file, 1 - stays)],
+                first: Some(ds(&file, stays)),
                 unseen: true,
             };
             assert_eq!(notice, wanted);
@@ -471,6 +486,215 @@ fn a_parent_that_nobody_can_ask_has_a_notice() {
             .push((at(8), ParentServerSeen::Silent));
         assert!(matches!(world.next(&file), NextStep::Waits(_)));
     }
+}
+
+/// A server has "no DNSKEY set" or the set of an older copy, and a person states that it is current.
+/// Break: the judgment does not read the list of these servers.
+#[test]
+fn a_statement_does_not_count_for_a_server_without_the_key() {
+    let file = csk();
+    let mut world = World::good(&file, FINISH, &[1]);
+    world.zone.servers.servers[1].1 = ZoneAnswers::default();
+    let about = world.judge(&file).unwrap().needs()[0].about();
+    let fact = StatedFact::ServerIsCurrent(at(2));
+    world.stated = vec![RolloverStatement { about, fact }];
+    assert!(matches!(world.next(&file), NextStep::Step { .. }));
+    world.zone.without_key = vec![at(2)];
+    let NextStep::Waits(left) = world.next(&file) else {
+        panic!("the server shows the old thing");
+    };
+    assert_eq!(kinds(&left), [Dnskey, Signature]);
+    for need in &left {
+        assert_eq!(need.word(), Word::OldAgain);
+        assert_eq!(need.missing(), [Missing::OtherKeys(at(2))]);
+    }
+}
+
+/// What a look did not judge or did not come to can hide the old thing, so both statements of a person
+/// leave the wait where it is.
+/// Breaks: a reply that nobody judged reads as silence. The end of a look and its list are one value.
+#[test]
+fn no_statement_counts_for_what_nobody_judged() {
+    type Hides = fn(&mut World);
+    let file = csk();
+    let rows: [(&str, Hides, &[WaitKind], Word); 6] = [
+        ("all is stated", |_| (), &[], Word::Confirms),
+        (
+            "a reply of the zone",
+            |world| world.zone.servers.servers[1].1.has_spoken = true,
+            &[Dnskey, Signature],
+            Word::Silent,
+        ),
+        (
+            "the look at the zone",
+            |world| world.zone.servers.is_ended = false,
+            &[Dnskey, Signature],
+            Word::Silent,
+        ),
+        (
+            "a reply of the parent",
+            |world| world.parent.now.servers[0].1 = ParentServerSeen::Unjudged,
+            &[DS],
+            Word::Silent,
+        ),
+        (
+            "the look at the parent",
+            |world| world.parent.now.is_ended = false,
+            &[DS],
+            Word::Silent,
+        ),
+        (
+            "too many records",
+            |world| world.parent.now.servers[0].1 = ParentServerSeen::TooMany,
+            &[DS],
+            Word::OldAgain,
+        ),
+    ];
+    for (case, hides, held, word) in rows {
+        let mut world = World::good(&file, FINISH, &[1]);
+        world.zone.servers.servers[1].1 = ZoneAnswers::default();
+        world.parent.now.servers[0].1 = ParentServerSeen::Silent;
+        world.parent.now.is_listed = false;
+        let about = world.judge(&file).unwrap().needs()[0].about();
+        let facts = [
+            StatedFact::ServerIsCurrent(at(2)),
+            StatedFact::ParentNamesStayingKeyAlone,
+        ];
+        world.stated = (facts.iter())
+            .map(|&fact| RolloverStatement { about, fact })
+            .collect();
+        hides(&mut world);
+        let left = match world.next(&file) {
+            NextStep::Step { .. } => Vec::new(),
+            NextStep::Waits(waits) | NextStep::AskPerson { waits, .. } => waits,
+            other => panic!("{case}: {other:?}"),
+        };
+        assert_eq!(kinds(&left), held, "{case}");
+        assert!(
+            left.iter().all(|need| need.word() == word),
+            "{case}: {left:?}"
+        );
+    }
+}
+
+/// A zone that no parent names, such as one of local use: the look ended, and it has no server of a
+/// parent. Only the person can say that no DS is there.
+/// Break: such a list counts as a look that did not end.
+#[test]
+fn a_zone_with_no_parent_ends_with_the_word_of_a_person() {
+    for (goal, short) in [
+        (FINISH, true),
+        (FINISH, false),
+        (CANCEL, true),
+        (CANCEL, false),
+    ] {
+        let file = csk();
+        let mut world = World::good(&file, goal, &[]);
+        world.parent.now.servers.clear();
+        world.parent.now.is_listed = false;
+        world.parent.largest_ttl = None;
+        if !short {
+            let about = world.judge(&file).unwrap().needs()[0].about();
+            let fact = StatedFact::ParentNamesStayingKeyAlone;
+            world.stated = vec![RolloverStatement { about, fact }];
+        }
+        let is_step = matches!(world.next(&file), NextStep::Step { .. });
+        assert_eq!(is_step, !short, "{goal:?}");
+    }
+}
+
+/// One server of the parent shows both DS and the other one is silent. The silent one can lack the DS of
+/// the key that stays, so a person has to look before the old one goes.
+/// Break: the condition goes with the DS to add.
+#[test]
+fn a_withdraw_names_the_ds_that_has_to_be_there_first() {
+    let file = csk();
+    let mut world = World::good(&file, FINISH, &[0, 1]);
+    let silent = (at(8), ParentServerSeen::Silent);
+    world.parent.now.servers.push(silent);
+    let NextStep::AskPerson { notice, .. } = world.next(&file) else {
+        panic!("the old DS is there");
+    };
+    let wanted = Notice {
+        add: None,
+        withdraw: vec![ds(&file, 0)],
+        first: Some(ds(&file, 1)),
+        unseen: false,
+    };
+    assert_eq!(notice, wanted);
+}
+
+/// A DS was seen whose TTL nobody could read, and now the parent has none.
+/// Breaks: the mark does not count as a DS that was seen. It does not change the length. It hides a
+/// larger TTL that is known.
+#[test]
+fn a_ds_with_an_unknown_ttl_makes_the_wait_longer() {
+    let file = csk();
+    let mut world = World::good(&file, FINISH, &[]);
+    world.parent.is_ttl_unknown = true;
+    for (largest_ttl, days) in [(None, 10), (Some(3600), 10), (Some(14 * 86_400), 17)] {
+        world.parent.largest_ttl = largest_ttl;
+        let judged = world.judge(&file).unwrap();
+        assert_eq!(judged.needs()[0].kind(), DS);
+        assert_eq!(judged.needs()[0].length(), days * DAY, "{largest_ttl:?}");
+        let NextStep::Step { notice, .. } = world.next(&file) else {
+            panic!("the parent has no DS");
+        };
+        let add = notice.expect("the zone had a DS").add;
+        assert_eq!(add, Some(ds(&file, 1)));
+    }
+}
+
+/// In a cancel, the person hears nothing until each server had the old key for the whole first wait.
+/// Then the parent has either both DS, or the new one alone.
+/// Breaks: the notice comes at once. It comes for another key that is ready.
+#[test]
+fn a_cancel_gives_no_advice_before_the_old_key_is_ready() {
+    for file in [ksk(), csk()] {
+        for (named, add) in [(&[0, 1][..], None), (&[1], Some(ds(&file, 0)))] {
+            let mut world = World::good(&file, CANCEL, named);
+            let ready = world.ready;
+            for not_ready in [None, Some([7; 32])] {
+                world.ready = not_ready;
+                assert!(matches!(world.next(&file), NextStep::Waits(_)), "{named:?}");
+            }
+            world.ready = ready;
+            let NextStep::AskPerson { notice, .. } = world.next(&file) else {
+                panic!("the new DS is there");
+            };
+            assert_eq!(notice.add, add);
+            assert_eq!(notice.withdraw, [ds(&file, 1)]);
+            assert_eq!(notice.first, Some(ds(&file, 0)));
+        }
+        // A finish has the wait of the new key for this.
+        let mut world = World::good(&file, FINISH, &[0]);
+        world.ready = None;
+        assert!(matches!(world.next(&file), NextStep::AskPerson { .. }));
+    }
+}
+
+/// The key file of the first step can come from an archive, and another server signed with the new ZSK
+/// then. So a cancel waits until no cache has such a signature.
+/// Break: a cancel of a ZSK never waits.
+#[test]
+fn a_cancel_of_a_zsk_waits_where_the_new_key_can_have_signed() {
+    let file = zsk_published();
+    let mut world = World::good(&file, CANCEL, &[0]);
+    world.is_new_zsk_unused = false;
+    let judged = world.judge(&file).unwrap();
+    assert_eq!(kinds(judged.needs()), [Signature]);
+    assert_eq!(judged.needs()[0].length(), 7 * DAY);
+    assert!(matches!(
+        world.next_but(&file, &[Signature]),
+        NextStep::Waits(_)
+    ));
+    let after = step(world.next(&file)).apply(zsk_published(), 9).unwrap();
+    assert_eq!(keys(&after).len(), 2);
+    // One server has a version that the new ZSK signed.
+    let new = file.keys()[2].key().dnskey().clone();
+    world.zone.servers.servers[0].1.denial_signed_by = Some(vec![new]);
+    let judged = world.judge(&file).unwrap();
+    assert_eq!(judged.needs()[0].word(), Word::OldAgain);
 }
 
 /// Break: judge a step that is not settled with the serial of the zone.
@@ -527,6 +751,7 @@ fn the_person_is_asked_once_each_cache_can_use_the_key() {
         let wanted = Notice {
             add: Some(ds(&file, 1)),
             withdraw: vec![ds(&file, 0)],
+            first: Some(ds(&file, 1)),
             unseen: false,
         };
         let NextStep::Waits(left) = world.next_but(&file, &[Dnskey]) else {
@@ -561,6 +786,7 @@ fn the_person_is_asked_once_each_cache_can_use_the_key() {
         let wanted = Notice {
             add: Some(ds(&file, 0)),
             withdraw: vec![ds(&file, 1)],
+            first: Some(ds(&file, 0)),
             unseen: false,
         };
         assert_eq!(notice, wanted);
@@ -575,6 +801,7 @@ fn a_parent_with_no_ds_ends_the_wait_and_tells_the_person() {
     let notice = Notice {
         add: Some(ds(&file, 1)),
         withdraw: vec![],
+        first: None,
         unseen: false,
     };
     match world.next_but(&file, &[DS]) {
@@ -634,12 +861,14 @@ fn the_notice_names_what_keeps_the_parent_from_confirming() {
             panic!("the parent is not right");
         };
         let add = add.then(|| new.clone());
+        let first = (!withdraw.is_empty()).then(|| new.clone());
         let unseen = false;
         assert_eq!(
             notice,
             Notice {
                 add,
                 withdraw,
+                first,
                 unseen
             }
         );
@@ -705,13 +934,15 @@ fn each_edit_is_good(foreign: &KeyFile) {
             .collect();
         let seen = ParentSeen {
             now: SeenServers {
-                whole: true,
+                is_listed: true,
+                is_ended: true,
                 servers: vec![(
                     at(9),
                     ParentServerSeen::Names(DsSet::new(set.clone()).unwrap()),
                 )],
             },
             largest_ttl: Some(3600),
+            is_ttl_unknown: false,
         };
         let before = broken(&set, &good);
         let mut now = set.clone();
@@ -732,7 +963,8 @@ fn each_edit_is_good(foreign: &KeyFile) {
         // The edits are enough.
         let done = ParentSeen {
             now: SeenServers {
-                whole: true,
+                is_listed: true,
+                is_ended: true,
                 servers: vec![(at(9), ParentServerSeen::Names(DsSet::new(now).unwrap()))],
             },
             ..seen

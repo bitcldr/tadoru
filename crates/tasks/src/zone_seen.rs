@@ -1,7 +1,7 @@
 //! Which servers a signed zone has, and what a look at each of them says for a wait.
 //!
 //! A server that this list does not have can still serve an old key. So each source that can name one
-//! counts, and what a source cannot say makes the list not whole. A list that is not whole confirms
+//! counts. What a source cannot say makes the list not whole, and a list that is not whole confirms
 //! nothing, but an old thing that a server in it shows still counts.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -29,7 +29,9 @@ pub(crate) enum ParentSource<'a> {
         /// hides that a reply had more addresses than its reader keeps.
         replies: &'a [ParentReply],
         /// Whether these are all servers of the parent.
-        whole: bool,
+        is_listed: bool,
+        /// Whether the look came to its end: each address of the list has its reply here.
+        is_ended: bool,
     },
     /// The zone is at or below a name of local use, and no route covers its parent. So no parent
     /// names a server, and the list can be whole without one.
@@ -62,7 +64,13 @@ pub(crate) struct ServerNames {
 pub(crate) struct ServerList {
     /// Each server, and whether the history alone names it.
     servers: BTreeMap<SocketAddr, bool>,
-    whole: bool,
+    /// The servers that this host cannot ask, by its settings or because nobody can. A person can say
+    /// what they have.
+    not_to_ask: BTreeSet<SocketAddr>,
+    /// Whether these are all servers of the zone.
+    is_listed: bool,
+    /// Whether no bound and no end of the time cut the list.
+    is_ended: bool,
     /// The servers that the parent names, for the history. One that the family setting leaves out is
     /// here too, because a resolver can ask it.
     pub(crate) delegated: BTreeSet<SocketAddr>,
@@ -123,12 +131,19 @@ impl ServerSources<'_> {
     /// The servers to ask, where `found` has the addresses of `names`. The history comes last, so it
     /// is what the bound leaves out first.
     pub(crate) fn listed(&self, names: &ServerNames, found: &ZoneAddresses) -> ServerList {
-        let whole = match &self.parent {
-            ParentSource::Asked { replies, whole } => {
+        let (is_listed, is_ended) = match &self.parent {
+            ParentSource::Asked {
+                replies,
+                is_listed,
+                is_ended,
+            } => {
                 let says_nothing = |reply: &ParentReply| reply.delegated == Delegated::Unknown;
-                *whole && !replies.is_empty() && !replies.iter().any(says_nothing)
+                (
+                    *is_listed && !replies.is_empty() && !replies.iter().any(says_nothing),
+                    *is_ended && replies.iter().all(|reply| reply.all_asked),
+                )
             }
-            ParentSource::NoneByRule => true,
+            ParentSource::NoneByRule => (true, true),
         };
         let named = &names.names[..names.delegated];
         let is_named = |one: &Missing| named.iter().any(|server| server.name == one.server);
@@ -142,7 +157,8 @@ impl ServerSources<'_> {
             is_cut && is_named(one)
         };
         let mut list = ServerList {
-            whole: whole && !self.lost && found.missing.is_empty(),
+            is_listed: is_listed && !self.lost,
+            is_ended,
             lost: found.missing.iter().any(loses),
             ..ServerList::default()
         };
@@ -159,26 +175,35 @@ impl ServerSources<'_> {
             }
         }
         for one in &found.missing {
-            if let (Unasked::Family, Some(address)) = (one.why, one.address)
-                && is_named(one)
-            {
-                list.delegated.insert(plain(address));
+            match (one.why, one.address) {
+                (Unasked::Spent | Unasked::OverBound, _) => list.is_ended = false,
+                (Unasked::Family | Unasked::Unsendable | Unasked::NoRoute, Some(address)) => {
+                    list.not_to_ask.insert(plain(address));
+                    if one.why == Unasked::Family && is_named(one) {
+                        list.delegated.insert(plain(address));
+                    }
+                }
+                _ => list.is_listed = false,
             }
         }
         for &server in self.notify {
             match self.reaches(server) {
                 true => list.add(server, false),
-                false => list.whole = false,
+                false => {
+                    list.not_to_ask.insert(server);
+                }
             }
         }
         for &server in self.history {
             if list.servers.contains_key(&server) {
                 continue;
             }
-            if self.reaches(server) && list.servers.len() < MOST_SERVERS {
+            if !self.reaches(server) {
+                list.not_to_ask.insert(server);
+            } else if list.servers.len() < MOST_SERVERS {
                 list.servers.insert(server, true);
             } else {
-                list.whole = false;
+                list.is_ended = false;
             }
         }
         list
@@ -192,7 +217,7 @@ impl ServerSources<'_> {
 impl ServerList {
     fn add(&mut self, server: SocketAddr, delegated: bool) {
         if !self.servers.contains_key(&server) && self.servers.len() >= MOST_SERVERS {
-            self.whole = false;
+            self.is_ended = false;
             self.lost |= delegated;
             return;
         }
@@ -200,6 +225,11 @@ impl ServerList {
         if delegated {
             self.delegated.insert(server);
         }
+    }
+
+    /// Whether this host can ask each server of the list.
+    pub(crate) fn can_ask_all(&self) -> bool {
+        (self.not_to_ask.iter()).all(|server| self.servers.contains_key(server))
     }
 
     pub(crate) fn servers(&self) -> impl Iterator<Item = SocketAddr> {
@@ -219,19 +249,20 @@ impl ServerList {
         }
         let mut seen = ZoneSeen {
             servers: SeenServers {
-                whole: self.whole,
+                is_listed: self.is_listed,
+                is_ended: self.is_ended,
                 servers: Vec::new(),
             },
             without_key: Vec::new(),
         };
         for (&server, &only_history) in &self.servers {
             let Some(reply) = of_server.remove(&server) else {
-                seen.servers.whole = false;
+                seen.servers.is_ended = false;
                 seen.servers.servers.push((server, ZoneAnswers::default()));
                 continue;
             };
             // Also for a server that goes: the clock counts for the whole look.
-            seen.servers.whole &= reply.clock;
+            seen.servers.is_ended &= reply.clock;
             let is_gone = matches!(reply.heard, Heard::NoReply | Heard::Refused);
             if only_history && reply.last && is_gone {
                 continue;
@@ -242,8 +273,14 @@ impl ServerList {
             }
             let is_asked = reply.last && reply.all_asked;
             let (answers, ended) = answers(reply, file);
-            seen.servers.whole &= is_asked && ended;
+            seen.servers.is_ended &= is_asked && ended;
             seen.servers.servers.push((server, answers));
+        }
+        for &server in &self.not_to_ask {
+            if !self.servers.contains_key(&server) {
+                let silent = ZoneAnswers::default();
+                seen.servers.servers.push((server, silent));
+            }
         }
         seen
     }
@@ -272,6 +309,9 @@ fn answers(reply: ServerReply, file: &KeyFile) -> (ZoneAnswers, bool) {
     // A key that only the server has can have signed the other sets, and without its DNSKEY set
     // nobody tried that key.
     let has_keys = matches!(reply.keys, KeysReply::Set(_));
+    // A reply that said something of which nothing counts. A person cannot speak for that server.
+    let has_spoken =
+        matches!(reply.heard, Heard::Authority | Heard::Other) || reply.keys != KeysReply::Missing;
     let keys = match reply.keys {
         KeysReply::Set(set) => {
             all_ended &= set.ended;
@@ -304,6 +344,7 @@ fn answers(reply: ServerReply, file: &KeyFile) -> (ZoneAnswers, bool) {
         keys,
         denial_signed_by,
         soa,
+        has_spoken,
     };
     (answers, all_ended)
 }

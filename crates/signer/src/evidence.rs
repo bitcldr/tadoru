@@ -21,23 +21,42 @@ const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 /// What the servers of one zone showed at one look.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SeenServers<T> {
-    /// Whether these are all servers of the zone. If not, nothing is confirmed, but what a server in
-    /// the list shows still counts.
-    pub whole: bool,
+    /// Whether these are all servers. If not, nothing is confirmed, but what a server in the list shows
+    /// still counts.
+    pub is_listed: bool,
+    /// Whether each server was asked in full and each reply was read to its end, under a confirmed
+    /// clock. If not, a server can have shown the old thing with nobody to see it. So nothing is
+    /// confirmed, whatever a person stated.
+    pub is_ended: bool,
     /// An address stands twice where it showed two things, and then the worse one counts. An empty
     /// list confirms nothing.
     pub servers: Vec<(SocketAddr, T)>,
 }
 
 impl<T> SeenServers<T> {
+    /// Why the look as a whole confirms nothing: `servers` for the list and `not_ended` for its end. A
+    /// person can state what the list hides, and nobody can state what a look did not come to.
+    fn doubts(
+        &self,
+        servers: Missing,
+        not_ended: Missing,
+        is_stated: bool,
+    ) -> [Option<(Word, Missing)>; 2] {
+        let is_listed = self.is_listed && !self.servers.is_empty();
+        [
+            (!is_listed && !is_stated).then_some((Word::Silent, servers)),
+            (!self.is_ended).then_some((Word::Silent, not_ended)),
+        ]
+    }
+
     fn is_whole(&self) -> bool {
-        self.whole && !self.servers.is_empty()
+        self.is_listed && self.is_ended && !self.servers.is_empty()
     }
 }
 
 /// The answers of one server of the signed zone at one look: the SOA, the DNSKEY set, the denial set
 /// at the apex, and the SOA again. `None` is an answer that did not come, or that no key of the zone
-/// signed. A silent server has none. Keys stand here whole, because two keys can share a key tag.
+/// signed. Keys stand here whole, because two keys can share a key tag.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ZoneAnswers {
     pub keys: Option<KeysSeen>,
@@ -46,6 +65,22 @@ pub struct ZoneAnswers {
     /// The SOA before the other questions and after them. They differ where the server changed its
     /// copy in between, or where two machines answer.
     pub soa: [Option<SoaSeen>; 2],
+    /// Something came back from the server, also where none of it could be judged. A person who states
+    /// that the server is current speaks of one that says nothing at all.
+    pub has_spoken: bool,
+}
+
+impl ZoneAnswers {
+    fn is_silent(&self) -> bool {
+        let Self {
+            keys,
+            denial_signed_by,
+            soa,
+            has_spoken,
+        } = self;
+        let is_empty = keys.is_none() && denial_signed_by.is_none() && *soa == [None, None];
+        is_empty && !has_spoken
+    }
 }
 
 /// The DNSKEY set of one answer.
@@ -69,6 +104,10 @@ pub struct SoaSeen {
 pub enum ParentServerSeen {
     /// It gave no answer, or one that does not validate.
     Silent,
+    /// It gave one that nobody judged to its end, so it can name each key.
+    Unjudged,
+    /// It gave a signed set with more records than any zone has, so the set can name each key.
+    TooMany,
     Names(DsSet),
     /// A valid proof that no DS exists.
     Absent,
@@ -118,6 +157,8 @@ pub struct ParentSeen {
     pub now: SeenServers<ParentServerSeen>,
     /// The largest TTL of a DS that this server ever saw for this zone, `None` where it saw none.
     pub largest_ttl: Option<u32>,
+    /// A DS of this zone was seen whose TTL could not be read, at this look or before.
+    pub is_ttl_unknown: bool,
 }
 
 /// What the parent as a whole says. One value holds only where every server says the same.
@@ -142,6 +183,9 @@ pub struct Notice {
     pub add: Option<Ds<'static>>,
     /// Each DS that has to go, those of neither key first.
     pub withdraw: Vec<Ds<'static>>,
+    /// The DS that each server of the parent has to show before the first one of `withdraw` goes. It is
+    /// here also where `add` is empty, because a silent server can lack it. `None` where nothing goes.
+    pub first: Option<Ds<'static>>,
     /// No server of the parent answered, so the parent can be right already. Both lists then say what
     /// it needs, and not what it lacks.
     pub unseen: bool,
@@ -163,8 +207,12 @@ pub enum Word {
 pub enum Missing {
     /// The list of the servers of the zone is empty or not whole.
     Servers,
-    /// An answer that the judgment needs is not there.
+    /// The look at the servers of the zone did not end.
+    NotEnded,
+    /// The server says nothing.
     Silent(SocketAddr),
+    /// The server says something, and an answer that the judgment needs is not there or was not judged.
+    Unjudged(SocketAddr),
     /// The serial is before the version that brought the step.
     Behind(SocketAddr),
     /// The DNSKEY set is not that of the key file.
@@ -175,7 +223,11 @@ pub enum Missing {
     Changing(SocketAddr),
     /// The list of the servers of the parent is empty or not whole.
     ParentServers,
+    /// The look at the servers of the parent did not end.
+    ParentNotEnded,
     ParentSilent(SocketAddr),
+    ParentUnjudged(SocketAddr),
+    ParentTooMany(SocketAddr),
     ParentNamesLeaving(SocketAddr),
     /// No DS of a digest type that a validator can take is one of the key that stays.
     ParentNamesNeither(SocketAddr),
@@ -215,6 +267,9 @@ pub struct Lengths {
     pub signature: Duration,
     /// The shortest wait until no cache has the old DS.
     pub ds: Duration,
+    /// The shortest wait for a DS whose TTL could not be read: the 7 days that RFC 8767 names as the
+    /// cap of a TTL in a cache, and `stale`.
+    pub ds_unread: Duration,
     /// How long a resolver serves a record after its TTL.
     pub stale: Duration,
 }
@@ -225,6 +280,7 @@ impl Default for Lengths {
             dnskey: HOUR + 3 * DAY,
             signature: 7 * DAY,
             ds: 7 * DAY,
+            ds_unread: 10 * DAY,
             stale: 3 * DAY,
         }
     }
@@ -232,17 +288,22 @@ impl Default for Lengths {
 
 impl Lengths {
     /// The wait for the old DS. The parent sets the TTL of a DS, so a larger one that was seen makes
-    /// the wait longer. A smaller one never makes it shorter, because it can be new.
-    pub fn ds_after(&self, largest_ttl: Option<u32>) -> Duration {
+    /// the wait longer. A smaller one never makes it shorter, because it can be new. Neither does a
+    /// known one where another one could not be read.
+    pub fn ds_after(&self, largest_ttl: Option<u32>, is_ttl_unknown: bool) -> Duration {
         let ttl = Duration::from_secs(u64::from(largest_ttl.unwrap_or_default()));
-        self.ds.max(ttl.saturating_add(self.stale))
+        let shortest = match is_ttl_unknown {
+            true => self.ds.max(self.ds_unread),
+            false => self.ds,
+        };
+        shortest.max(ttl.saturating_add(self.stale))
     }
 }
 
 impl SeenServers<ZoneAnswers> {
     /// Whether every server has the DNSKEY set of `file`, signed by each key that has to sign it, at
-    /// the serial `since` or later. `current` are the servers that a person stated to be current,
-    /// which fills an answer that is missing and never an old one.
+    /// the serial `since` or later. `current` are the servers that a person stated to be current. That
+    /// counts for a server that says nothing at all, and never against an answer.
     pub fn shows_keys(&self, file: &KeyFile, since: Serial, current: &[SocketAddr]) -> Finding {
         let keys = dnskeys(file, |_| true);
         let signers = dnskeys(file, |key| key.signs(Covered::Keys));
@@ -285,7 +346,7 @@ impl SeenServers<ZoneAnswers> {
         current: &[SocketAddr],
         content: impl Fn(&ZoneAnswers) -> Content,
     ) -> Finding {
-        let list = (!self.is_whole()).then_some((Word::Silent, Missing::Servers));
+        let list = self.doubts(Missing::Servers, Missing::NotEnded, false);
         let servers = self.servers.iter().map(|(address, answers)| {
             let [first, second] = [0, 1].map(|at| answers.soa[at].as_ref().map(|soa| soa.serial));
             // A serial with no order to `since` proves nothing about its version.
@@ -298,15 +359,16 @@ impl SeenServers<ZoneAnswers> {
                 Some((Word::OldAgain, missing(*address)))
             } else if first.is_some() && second.is_some() && first != second {
                 Some((Word::Silent, Missing::Changing(*address)))
-            } else if current.contains(address) {
-                None
+            } else if answers.is_silent() {
+                let is_stated = current.contains(address);
+                (!is_stated).then_some((Word::Silent, Missing::Silent(*address)))
             } else if first.is_none() || second.is_none() || matches!(content, Content::Missing) {
-                Some((Word::Silent, Missing::Silent(*address)))
+                Some((Word::Silent, Missing::Unjudged(*address)))
             } else {
                 None
             }
         });
-        Finding::of(std::iter::once(list).chain(servers))
+        Finding::of(list.into_iter().chain(servers))
     }
 }
 
@@ -468,18 +530,21 @@ fn is_computed(ds: &Ds<'_>) -> bool {
 impl ParentSeen {
     /// Whether no server of the parent names the key that goes, and each one names the key that
     /// stays or no key at all. `stated`: a person said that the parent names the key that stays, and
-    /// it alone. That fills silence, and a DS of the key that goes wins against it.
+    /// it alone. That fills silence and a list that is not whole. A DS of the key that goes, a reply
+    /// that nobody judged and a look that did not end win against it.
     pub fn left(&self, keys: &DsKeys, stated: bool) -> Finding {
-        let list =
-            (!self.now.is_whole() && !stated).then_some((Word::Silent, Missing::ParentServers));
+        let list = (self.now).doubts(Missing::ParentServers, Missing::ParentNotEnded, stated);
         let servers = self.now.servers.iter().map(|(address, seen)| match seen {
             ParentServerSeen::Silent if stated => None,
             ParentServerSeen::Silent => Some((Word::Silent, Missing::ParentSilent(*address))),
+            ParentServerSeen::Unjudged => Some((Word::Silent, Missing::ParentUnjudged(*address))),
+            // A DS of the key that goes can be among them, and a cache has it from this look on.
+            ParentServerSeen::TooMany => Some((Word::OldAgain, Missing::ParentTooMany(*address))),
             ParentServerSeen::Names(set) => keys.judged(*address, set, stated),
             // No DS names the key that goes, and no validator asks for a key where no DS exists.
             ParentServerSeen::Absent | ParentServerSeen::AbsentUnsigned => None,
         });
-        Finding::of(std::iter::once(list).chain(servers))
+        Finding::of(list.into_iter().chain(servers))
     }
 
     /// What a person has to change at the parent, `None` where it is right. A server with no DS needs
@@ -487,11 +552,18 @@ impl ParentSeen {
     /// the wait, so the person hears what the parent needs.
     pub fn notice(&self, keys: &DsKeys, stated: bool) -> Option<Notice> {
         let mut servers = self.now.servers.iter();
-        if servers.all(|(_, seen)| *seen == ParentServerSeen::Silent) {
+        let is_unknown = |seen| {
+            matches!(
+                seen,
+                &ParentServerSeen::Silent | &ParentServerSeen::Unjudged
+            )
+        };
+        if servers.all(|(_, seen)| is_unknown(seen)) {
             let given = |ds: &&Ds<'static>| ds.digest_type() == keys.given.digest_type();
             return (!stated).then(|| Notice {
                 add: Some(keys.given.clone()),
                 withdraw: keys.leaving.iter().filter(given).cloned().collect(),
+                first: Some(keys.given.clone()),
                 unseen: true,
             });
         }
@@ -505,9 +577,13 @@ impl ParentSeen {
                     withdraw.extend(hinders.cloned());
                 }
                 ParentServerSeen::Absent | ParentServerSeen::AbsentUnsigned => {
-                    lacks |= self.largest_ttl.is_some();
+                    lacks |= self.largest_ttl.is_some() || self.is_ttl_unknown;
                 }
-                ParentServerSeen::Silent | ParentServerSeen::Names(_) => {}
+                // Nobody can say which records of such a reply have to go, so the report names it.
+                ParentServerSeen::Silent
+                | ParentServerSeen::Unjudged
+                | ParentServerSeen::TooMany
+                | ParentServerSeen::Names(_) => {}
             }
         }
         // Two servers can show the same one.
@@ -517,6 +593,7 @@ impl ParentSeen {
         withdraw.sort_by_key(|ds| keys.is_of_leaving(ds));
         (lacks || !withdraw.is_empty()).then(|| Notice {
             add: lacks.then(|| keys.given.clone()),
+            first: (!withdraw.is_empty()).then(|| keys.given.clone()),
             withdraw,
             unseen: false,
         })
@@ -528,11 +605,13 @@ impl ParentSeen {
         let Some(first) = servers.next() else {
             return ParentEvidence::Unknown;
         };
-        if !self.now.whole || servers.any(|seen| seen != first) {
+        if !self.now.is_whole() || servers.any(|seen| seen != first) {
             return ParentEvidence::Unknown;
         }
         match first {
-            ParentServerSeen::Silent => ParentEvidence::Unknown,
+            ParentServerSeen::Silent | ParentServerSeen::Unjudged | ParentServerSeen::TooMany => {
+                ParentEvidence::Unknown
+            }
             ParentServerSeen::Names(set) => ParentEvidence::Names(set.clone()),
             ParentServerSeen::Absent => ParentEvidence::Absent,
             ParentServerSeen::AbsentUnsigned => ParentEvidence::AbsentUnsigned,

@@ -11,7 +11,8 @@ use dns_proto::{DigestType, Serial};
 use signer::{
     ClockSays, JudgedRollover, KeyFile, KeyMode, KeyRole, Lengths, NewKeyOrigin, NextStep, Notice,
     RolloverChoice, RolloverFacts, RolloverGoal, RolloverStage, RolloverState, RolloverStatement,
-    StatedFact, StepIdentity, WaitKind, Waited, Word, judge_rollover, start_rollover,
+    StatedFact, StepIdentity, WaitKind, Waited, Word, ZoneSeen, first_ds_key, judge_rollover,
+    start_rollover,
 };
 
 use super::truth::{ALGORITHM, Parent, at, content_of};
@@ -189,7 +190,13 @@ impl World {
     }
 
     fn judge(&mut self) -> JudgedRollover {
-        let (zone, parent) = (self.zone(), self.parent());
+        let zone = ZoneSeen {
+            servers: self.zone(),
+            without_key: Vec::new(),
+        };
+        let parent = self.parent();
+        // The model writes no wait for the first DS: each server had the old key long before.
+        let ready = first_ds_key(self.file()).ok();
         judge_rollover(&RolloverFacts {
             file: self.file(),
             brought: self.brought.map(Serial::new),
@@ -197,6 +204,8 @@ impl World {
             zone: &zone,
             parent: &parent,
             stated: &self.stated,
+            ready,
+            is_new_zsk_unused: true,
             lengths: Lengths::default(),
         })
         .unwrap()

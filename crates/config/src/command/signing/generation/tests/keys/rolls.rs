@@ -7,7 +7,7 @@ use std::time::Duration;
 use dns_proto::Serial;
 use signer::{
     KeysSeen, Lengths, ParentSeen, RolloverFacts, RolloverStage, RolloverStep, SeenServers,
-    SoaSeen, ZoneAnswers,
+    SoaSeen, ZoneAnswers, ZoneSeen,
 };
 use state::{SerialWitness, ServedSigned, SigningBasis, SigningWait, WaitKind};
 use zone::sign::{Covered, ZoneKey as _};
@@ -26,7 +26,7 @@ type Taken = Result<KeyFileId, NotRolled>;
 /// What one look found, with what the caller has after it.
 struct Look {
     step: RolloverStep,
-    seen: SeenServers<ZoneAnswers>,
+    seen: ZoneSeen,
     wait: SigningWait,
     at: WaitLook,
 }
@@ -68,10 +68,7 @@ impl Zoned {
     }
 
     fn stage(&self) -> RolloverStage {
-        let seen = SeenServers {
-            whole: true,
-            servers: Vec::new(),
-        };
+        let seen = zone_of(Vec::new());
         judge(&self.file(), None, &seen).stage()
     }
 
@@ -97,17 +94,15 @@ fn split_for(days: u16) -> Payload {
     replace(META, &(signed_for(14) + &keys))
 }
 
-fn judge(
-    file: &KeyFile,
-    brought: Option<Serial>,
-    zone: &SeenServers<ZoneAnswers>,
-) -> signer::JudgedRollover {
+fn judge(file: &KeyFile, brought: Option<Serial>, zone: &ZoneSeen) -> signer::JudgedRollover {
     let parent = ParentSeen {
         now: SeenServers {
-            whole: false,
+            is_listed: false,
+            is_ended: true,
             servers: Vec::new(),
         },
         largest_ttl: None,
+        is_ttl_unknown: false,
     };
     let facts = RolloverFacts {
         file,
@@ -116,13 +111,15 @@ fn judge(
         zone,
         parent: &parent,
         stated: &[],
+        ready: None,
+        is_new_zsk_unused: false,
         lengths: Lengths::default(),
     };
     signer::judge_rollover(&facts).unwrap()
 }
 
 /// One server with the version `serial` that `file` signs.
-fn seen(file: &KeyFile, serial: Serial) -> SeenServers<ZoneAnswers> {
+fn seen(file: &KeyFile, serial: Serial) -> ZoneSeen {
     let of = |which: &dyn Fn(&StoredKey) -> bool| -> Vec<_> {
         let keys = file.keys().iter().filter(|key| which(key));
         keys.map(|key| key.key().dnskey().clone()).collect()
@@ -139,10 +136,20 @@ fn seen(file: &KeyFile, serial: Serial) -> SeenServers<ZoneAnswers> {
         }),
         denial_signed_by: Some(rest),
         soa: [soa.clone(), soa],
+        has_spoken: true,
     };
-    SeenServers {
-        whole: true,
-        servers: vec![(SocketAddr::from(([192, 0, 2, 53], 53)), shown)],
+    zone_of(vec![(SocketAddr::from(([192, 0, 2, 53], 53)), shown)])
+}
+
+/// A whole look at the servers `servers`.
+fn zone_of(servers: Vec<(SocketAddr, ZoneAnswers)>) -> ZoneSeen {
+    ZoneSeen {
+        servers: SeenServers {
+            is_listed: true,
+            is_ended: true,
+            servers,
+        },
+        without_key: Vec::new(),
     }
 }
 
