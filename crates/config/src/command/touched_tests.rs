@@ -128,17 +128,13 @@ fn two_zones() -> (tempfile::TempDir, ConfigManager) {
     (dir, manager)
 }
 
+/// The digest of each file, and none for a directory.
+type Digests = BTreeMap<PathBuf, Option<[u8; 32]>>;
+
 /// Everything on the disk and in the ledger that a refused command must leave alone.
 ///
 /// Each file goes with the digest of its bytes, so a write in place shows, and a directory with none.
-fn state_of(
-    manager: &ConfigManager,
-) -> (
-    Option<Revision>,
-    Revision,
-    usize,
-    BTreeMap<PathBuf, Option<[u8; 32]>>,
-) {
+fn state_of(manager: &ConfigManager) -> (Option<Revision>, Revision, usize, Digests) {
     let mut files = BTreeMap::new();
     let mut open = vec![
         manager.roots.config.path.clone(),

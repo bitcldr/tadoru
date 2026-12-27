@@ -577,6 +577,23 @@ fn a_pair_that_runs_holds_up_no_other_change() {
     }
 }
 
+/// A server that runs the other spelling alone takes no `sign-in.toml` beside it, from nobody. The names of
+/// ASCII have a rule of their own, and this holds for the others too. Break: leave the pair to that rule.
+#[test]
+fn a_running_spelling_lets_no_file_in_beside_it() {
+    for other in OTHERS {
+        let Some((_dir, manager, _)) = beside(other) else {
+            return;
+        };
+        submit(&manager, "own", delete(FILE));
+        let before = state_of(&manager);
+        let add = on(&Authority::Socket, "add", create(FILE, DAYS));
+        manager.submit(add, NOW).expect_err("the pair");
+        let after = state_of(&manager);
+        assert_eq!((after.0, &after.3), (before.0, &before.3), "{other}");
+    }
+}
+
 /// A rollback brings no pair back, for nobody. Break: leave the pair to the check of the new names, which no
 /// rollback meets.
 #[test]

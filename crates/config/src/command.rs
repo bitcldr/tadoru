@@ -3366,6 +3366,11 @@ impl ConfigManager {
             }
             let files = self.files_of(to)?;
             verify_against(&generation, &files, &self.generations.directory(to))?;
+            check_sign_in_alone(&self.roots.config.path, &files, || {
+                let running = current.and_then(|current| self.recorded_generation(current).ok()?);
+                let entries = running.into_iter().flat_map(|record| record.manifest);
+                entries.map(|entry| entry.path).collect()
+            })?;
             // A source whose `path` the walk skips, which a build before this one took. Its file is
             // in no revision, so the words say to choose another revision rather than to rename.
             if let Some(refused) = settings::blocking::rollback_refusal(&files, to) {
@@ -3430,6 +3435,9 @@ impl ConfigManager {
                 files.keys().map(PathBuf::as_path),
             )
             .map_err(CommandError::Invalid)?;
+            check_sign_in_alone(&self.roots.config.path, &files, || {
+                held.into_iter().collect()
+            })?;
         }
         Ok((files, Vec::new(), Vec::new(), base_node))
     }
