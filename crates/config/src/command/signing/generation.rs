@@ -1668,11 +1668,12 @@ impl Locked<'_> {
                 self.owe(&id, None);
             }
             if target.source.is_some() {
-                if target.frames.is_some()
+                if target.end.is_some()
                     && let Some(head) = self.head(&id)
                 {
                     flipped.replay.ends_at(&id, head);
                 }
+                self.takes_the_source(flipped, target, &id);
                 flipped.fresh.push(id);
                 continue;
             }
@@ -1712,6 +1713,30 @@ impl Locked<'_> {
                 }
             }
         }
+    }
+
+    /// Put the zone `id` of `target` into the set of `flipped` as its journal gives it now, where the
+    /// walk went on after the transactions of another writer. The set of the save does not have them.
+    fn takes_the_source(&self, flipped: &mut Flipped, target: &SigningTarget, id: &ZoneId) {
+        let of_save =
+            (self.change_book().pending().as_ref()).is_some_and(|own| own.targets.contains(target));
+        if of_save {
+            return;
+        }
+        let zones = &flipped.snapshot.zones;
+        let read = self.source_again(id).map_err(|why| Waits::from(why).0);
+        let taken = read.and_then(|again| {
+            let taken = zones.with_shared_zones(vec![again.zone]);
+            taken.map_err(|error| error.to_string())
+        });
+        flipped.snapshot.zones = Arc::new(taken.unwrap_or_else(|problem| {
+            let reason: Arc<str> = Arc::from(format!(
+                "its journal took the transactions of another writer, and its records do not read: \
+                 {problem}. Restart the server"
+            ));
+            self.zone_book().stop_first(id, &reason);
+            zones.with_stopped(&[(id.clone(), reason)])
+        }));
     }
 
     /// Stop in `snapshot` each copy of a secondary that passed its deadline after `snapshot` was

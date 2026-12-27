@@ -11,6 +11,7 @@ use std::sync::Arc;
 
 use dns_proto::Serial;
 use state::{WitnessRow, WitnessWrite};
+use zone::journal::Transaction;
 use zone::{Judgment, MoveReason, WitnessStop, Witnessed};
 
 use crate::generation::{FileSet, MoveRecord};
@@ -848,12 +849,7 @@ impl crate::command::Locked<'_> {
         }
         gate.unsigned.push(Unsigned {
             zone: id.clone(),
-            row: state::NewRow {
-                serial: serves.soa().serial,
-                digest: serves.digest().octets(),
-                digest_version: zone::ContentDigest::VERSION,
-                expire: serves.soa().expire,
-            },
+            row: unsigned_row(serves),
             source: serves.source_digest().octets(),
             added,
         });
@@ -873,44 +869,75 @@ impl crate::command::Locked<'_> {
         zone: &zone::Zone,
         to: Serial,
     ) -> Result<(zone::Zone, (state::Frames, state::JournalEnd)), String> {
-        let id = zone.id();
         let Some(live) = &judging.live else {
             return Err(String::from("no server runs on this configuration"));
         };
-        let bound = self.bound(id, live.revision.value());
+        let bound = self.bound(zone.id(), live.revision.value());
         let Bound::Journal(journal) = bound.map_err(|failure| failure.to_string())? else {
             return Err(String::from("its journal is not there"));
         };
-        let none = || format!("no transaction brings its journal to serial {to}");
-        let plan = zone::MovePlan::new(zone.soa().serial, to).ok_or_else(none)?;
         let digest = command_digest(judging.unsigned.0);
-        let steps = zone.serial_steps(&plan);
-        let (transactions, encoded) = journal.encode_steps(digest, &steps, judging.now).map_err(
-            |(Append::Refused(reason) | Append::Io { reason, .. })| {
-                format!("its journal does not take another serial: {reason}")
-            },
-        )?;
-        let mut moved = zone.clone();
-        for transaction in &transactions {
-            moved = moved
-                .replay(transaction)
-                .map_err(|error| error.to_string())?;
-        }
-        let (Some(first), Some((sequence, checksum))) = (transactions.first(), encoded.last())
-        else {
-            return Err(none());
+        moved_by(zone, to, journal.id(), |steps| {
+            let encoded = journal.encode_steps(digest, steps, judging.now);
+            let (transactions, encoded) =
+                encoded.map_err(|(Append::Refused(reason) | Append::Io { reason, .. })| {
+                    format!("its journal does not take another serial: {reason}")
+                })?;
+            Ok((transactions, encoded.octets().to_vec(), encoded.last()))
+        })
+    }
+
+    /// What `zone` serves once its signing ended by `command`, where its journal ends in `end` and
+    /// holds other transactions than the change made for it. `scheme` is the one of a zone that names
+    /// none. Nothing is written.
+    ///
+    /// # Errors
+    ///
+    /// Why it serves nothing: it has no serial left, or its serial has to move after a freeze.
+    pub(in crate::command) fn unsigned_after(
+        &self,
+        command: &tadoru_core::CommandId,
+        (zone, end): (&zone::Zone, state::JournalEnd),
+        scheme: zone::SerialScheme,
+        now: i64,
+    ) -> Result<state::NewSource, String> {
+        let witness = self.witness_lock();
+        let Some(held) = witness.as_ref() else {
+            return Err(String::from("the serial witness is not open"));
         };
-        let frames = state::Frames {
-            journal: journal.id(),
-            first_sequence: first.sequence,
-            what: state::FramesOf::Octets(encoded.octets().to_vec()),
+        let row = held.rows.get(&apex_of(zone));
+        let judged = Witnessed::judge(
+            row.and_then(witnessed_of).as_ref(),
+            held.lost,
+            (zone.soa().serial, zone.digest()),
+            zone.overrides().serial().unwrap_or(scheme),
+            system_time(now),
+        );
+        let (moved, frames, end) = match judged {
+            Judgment::Same | Judgment::Ahead => (None, None, end),
+            Judgment::Stop(stop) => return Err(held.stop_text(zone, row, stop)),
+            Judgment::MovePast { .. } if zone.frozen().is_some() => {
+                return Err(String::from(
+                    "its journal ends in a freeze, and its serial has to move",
+                ));
+            }
+            Judgment::MovePast { to, .. } => {
+                let digest = command_digest(command);
+                let encode = |steps: &[zone::MoveStep]| {
+                    let time = u64::try_from(now).unwrap_or(0);
+                    frames_after(end.sequence, (digest, time), steps)
+                };
+                let (moved, (frames, end)) = moved_by(zone, to, end.journal, encode)?;
+                (Some(moved), Some(frames), end)
+            }
         };
-        let end = state::JournalEnd {
-            journal: journal.id(),
-            sequence,
-            checksum,
-        };
-        Ok((moved, (frames, end)))
+        let serves = moved.as_ref().unwrap_or(zone);
+        Ok(state::NewSource {
+            row: unsigned_row(serves),
+            source: serves.source_digest().octets(),
+            frames,
+            end,
+        })
     }
 
     /// The serve gate of the zones `taken` of `snapshot`, each at a name that another zone left with
@@ -1162,6 +1189,71 @@ fn records_path(id: &zone::ZoneId) -> std::path::PathBuf {
 
 /// The problem of a change whose zone `zone` the bound stops against `row`: the serial to write
 /// where one is inside the bound, and else the reset.
+/// The row of `zone`, which serves with no signature.
+fn unsigned_row(zone: &zone::Zone) -> state::NewRow {
+    state::NewRow {
+        serial: zone.soa().serial,
+        digest: zone.digest().octets(),
+        digest_version: zone::ContentDigest::VERSION,
+        expire: zone.soa().expire,
+    }
+}
+
+/// Transactions with their octets, and the sequence and the checksum of the last one.
+type Encoded = (Vec<Transaction>, Vec<u8>, Option<(u64, [u8; 32])>);
+
+/// The transactions of `steps` after the one at `sequence`, by the command of `digest` at `time`.
+fn frames_after(
+    mut sequence: u64,
+    (digest, time): ([u8; 16], u64),
+    steps: &[zone::MoveStep],
+) -> Result<Encoded, String> {
+    let (mut transactions, mut octets, mut last) = (Vec::new(), Vec::new(), None);
+    for step in steps {
+        sequence = sequence.saturating_add(1);
+        let serials = (step.before, step.after);
+        let made = Transaction::change(sequence, serials, time, digest, &step.change);
+        let made = made.map_err(|error| error.to_string())?;
+        let checksum = made.write(&mut octets);
+        last = Some((sequence, checksum.map_err(|error| error.to_string())?));
+        transactions.push(made);
+    }
+    Ok((transactions, octets, last))
+}
+
+/// `zone` at the serial `to`, with the transactions of `encode` that bring its journal `journal` there,
+/// and the end of the journal after them.
+fn moved_by(
+    zone: &zone::Zone,
+    to: Serial,
+    journal: [u8; 16],
+    encode: impl FnOnce(&[zone::MoveStep]) -> Result<Encoded, String>,
+) -> Result<(zone::Zone, (state::Frames, state::JournalEnd)), String> {
+    let none = || format!("no transaction brings its journal to serial {to}");
+    let plan = zone::MovePlan::new(zone.soa().serial, to).ok_or_else(none)?;
+    let (transactions, octets, last) = encode(&zone.serial_steps(&plan))?;
+    let mut moved = zone.clone();
+    for transaction in &transactions {
+        moved = moved
+            .replay(transaction)
+            .map_err(|error| error.to_string())?;
+    }
+    let (Some(first), Some((sequence, checksum))) = (transactions.first(), last) else {
+        return Err(none());
+    };
+    let frames = state::Frames {
+        journal,
+        first_sequence: first.sequence,
+        what: state::FramesOf::Octets(octets),
+    };
+    let end = state::JournalEnd {
+        journal,
+        sequence,
+        checksum,
+    };
+    Ok((moved, (frames, end)))
+}
+
 fn bound_problem(
     zone: &zone::Zone,
     row: Option<&WitnessRow>,

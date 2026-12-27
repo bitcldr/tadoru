@@ -176,9 +176,16 @@ impl<'a> Bound<'a> {
             if recorded.thaw.is_some() {
                 return wrong("the revision thaws the zone, and the change does not say so");
             }
-            return Ok(recorded.marks.map(|marks| Self {
-                journal: marks.head.journal,
-                end: (marks.head.sequence, marks.head.checksum),
+            // A change that went on after the transactions of another writer names a later end than its
+            // revision.
+            let marked = recorded.marks.map(|marks| {
+                let head = &marks.head;
+                (head.journal, (head.sequence, head.checksum))
+            });
+            let own = end.map(|end| (end.journal, (end.sequence, end.checksum)));
+            return Ok(own.or(marked).map(|(journal, end)| Self {
+                journal,
+                end,
                 adds: Adds::None,
             }));
         };
@@ -377,8 +384,11 @@ impl ConfigManager {
             journal: bound.journal,
             sequence,
         };
-        if let Some(first) = bound.adds.first() {
-            self.head_waits(id, place(first.saturating_sub(1)));
+        let is_moved = target.end.is_some() || bound.adds.first().is_some();
+        if is_moved {
+            let first = bound.adds.first();
+            let before = first.map_or(bound.end.0, |first| first.saturating_sub(1));
+            self.head_waits(id, place(before));
         }
         journal.retract(&whole.before)?;
         match &bound.adds {
@@ -402,7 +412,7 @@ impl ConfigManager {
             return Err(NoSource::Unknown(String::from(changed)));
         }
         let end = place(bound.end.0);
-        if bound.adds.first().is_some() {
+        if is_moved {
             let head = Head::At {
                 place: end,
                 history: whole.history,
@@ -441,6 +451,48 @@ impl ConfigManager {
             true => Ok(()),
             false => wrong("its records are not the ones of the change"),
         }
+    }
+
+    /// The zone `files` of `revision` with its journal as it is, by the rules of a start, and the end of
+    /// that journal. A freeze that stands is in the zone. Nothing is written.
+    ///
+    /// # Errors
+    ///
+    /// A journal that is lost or damaged, or that the marks of `recorded` do not reach.
+    pub(super) fn source_there(
+        &self,
+        files: &zone::Zone,
+        (recorded, revision): (ZoneRecord<'_>, Revision),
+    ) -> Result<(zone::Zone, JournalEnd), NoSource> {
+        let zones = self.roots.state.path.join(crate::ZONES_DIR);
+        let Some((_, mut octets, reading)) = Journal::open_octets(&zones, files.id())? else {
+            return Err(NoSource::damaged("no file is at its place"));
+        };
+        match reading.end {
+            End::Whole => {}
+            // The append takes it back.
+            End::Short { offset } => octets.truncate(offset),
+            End::Damaged { offset, .. } => {
+                return another(format!("its journal is damaged at octet {offset}"));
+            }
+        }
+        let read = self.read_source(files, recorded, revision, Some(&octets))?;
+        let journal = reading.header.id.octets();
+        let sequence = reading.sequence();
+        let checksum = checksum_at(&reading, sequence);
+        let is_placed = recorded.marks.is_some() && !read.is_at_files();
+        let (true, Some(checksum)) = (is_placed && read.read_journal() == Some(journal), checksum)
+        else {
+            return another("nothing places its journal against its files");
+        };
+        let end = JournalEnd {
+            journal,
+            sequence,
+            checksum,
+        };
+        let frozen = read.frozen();
+        let zone = read.into_replayed().unwrap_or_else(|| files.clone());
+        Ok((zone.with_frozen(frozen), end))
     }
 
     /// The zone `id` with its records, as the next start gives it: the files of the revision that the

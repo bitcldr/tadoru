@@ -42,6 +42,7 @@ use crate::generation::judge::Judged;
 use crate::generation::{ConfigGeneration, Marks};
 
 mod keys;
+mod other_frames;
 
 /// Why a walk stopped before the end of its decision. The decision stays open.
 pub(super) struct Waits(pub(super) String);
@@ -453,6 +454,11 @@ impl Locked<'_> {
                 ));
             }
         };
+        let (is_changed, not_taken) = self.goes_after_others((command, &decision), &side, now);
+        let decision = match is_changed {
+            true => self.decision(command)?,
+            false => decision,
+        };
         let keys = self.open_keys(&decision.targets)?;
         let keys = keys.as_deref();
         let at = Some(revision);
@@ -535,6 +541,9 @@ impl Locked<'_> {
                         };
                     }
                 }
+            }
+            if let Some((_, why)) = not_taken.iter().find(|(apex, _)| *apex == target.apex) {
+                conflict.problem = format!("{}, and {why}", conflict.problem);
             }
             // Only a change of a file by hand gives this, and only a person ends it.
             tracing::error!(

@@ -1,6 +1,7 @@
 //! A zone with a journal whose signing ends: transactions of the server bring its serial past each
 //! signed one, before its row moves, and its next writer goes on from the last of them.
 
+use state::SigningDecision;
 use zone::journal::Kind;
 use zone_store::journal::{FAIL_NEXT_APPEND, FAIL_NEXT_SYNC, KEEP_NEXT_TAIL, TEAR_NEXT_APPEND};
 
@@ -206,62 +207,339 @@ fn a_zone_of_a_held_name_takes_the_same_transactions() {
     assert_eq!(plain_serial(&start()), Ok(served + 1));
 }
 
-/// Another writer puts a whole transaction in the place of the ones of the change, or after them. The
-/// change is not taken back and not ended by a guess: the zone gives no answer, its row stays, and the
-/// other zones serve.
-/// Breaks: the journal is compared only up to the last transaction of the change. The transaction of
-/// the other writer is cut away.
-#[test]
-fn a_transaction_of_another_writer_keeps_the_change_open() {
-    for is_after in [false, true] {
-        let case = format!("{is_after}");
+/// Where the transactions of another writer stand in the journal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Place {
+    /// In the place of the one of the change.
+    First,
+    /// After the one of the change.
+    After,
+}
+
+/// What another writer put there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Other {
+    /// So many changes, each one serial further.
+    Changes(u32),
+    /// A change that passes each signed serial.
+    Ahead,
+    Freeze,
+}
+
+/// A change that is decided and made, and whose transaction is not known to be in the journal.
+struct Cut {
+    marked: Marked,
+    /// The zone at the end of the journal before the change.
+    source: zone::Zone,
+    /// The length of the journal before the change.
+    before: usize,
+}
+
+impl Cut {
+    /// The server and its change that waits. The journal has the transaction of the change after the
+    /// cut only for [`Place::After`].
+    fn new(place: Place) -> (Self, Server) {
         let marked = Marked::new();
         let server = marked.start();
+        let before = marked.journal().len();
+        let zones = server.live.snapshot().zones.clone();
+        let own = zones.iter().find(|zone| *zone.id() == id()).unwrap();
+        let source = zone::Zone::clone(own);
         let permitted = Permitted::new();
-        match is_after {
-            true => {
+        match place {
+            Place::After => {
                 FAIL_NEXT_SYNC.set(true);
                 KEEP_NEXT_TAIL.set(true);
             }
-            false => FAIL_NEXT_APPEND.set(true),
+            Place::First => FAIL_NEXT_APPEND.set(true),
         }
         server.save("leave", replace(META, OPEN)).unwrap_err();
         drop(permitted);
-        let revision = server.manager.generations.current().unwrap().unwrap();
+        assert_eq!(
+            marked.journal().len() > before,
+            place == Place::After,
+            "{place:?}"
+        );
+        let cut = Self {
+            marked,
+            source,
+            before,
+        };
+        (cut, server)
+    }
+
+    /// Add what `other` names to the end of the journal, and give the serial after it.
+    fn adds(&self, other: Other) -> u32 {
+        let mut octets = self.marked.journal();
+        let decoded = zone::journal::decode(&octets).unwrap();
+        let before = zone::journal::outline(&octets[..self.before]).unwrap();
+        let (mut sequence, mut zone) = (before.sequence(), self.source.clone());
+        for (_, transaction) in decoded.frames() {
+            if transaction.sequence > sequence {
+                zone = zone.replay(transaction).unwrap();
+                sequence = transaction.sequence;
+            }
+        }
+        let (count, by) = match other {
+            Other::Changes(count) => (count, 1),
+            Other::Ahead => (1, 100),
+            Other::Freeze => {
+                let serial = zone.soa().serial;
+                let freeze = zone::journal::Transaction::freeze(sequence + 1, serial, 9, [9; 16]);
+                freeze.write(&mut octets).unwrap();
+                (0, 0)
+            }
+        };
+        for _ in 0..count {
+            let serial = zone.soa().serial;
+            let plan = zone::MovePlan::new(serial, serial.plus(by)).unwrap();
+            for step in zone.serial_steps(&plan) {
+                sequence += 1;
+                let serials = (step.before, step.after);
+                let change = &step.change;
+                let made =
+                    zone::journal::Transaction::change(sequence, serials, 9, [9; 16], change);
+                let made = made.unwrap();
+                made.write(&mut octets).unwrap();
+                zone = zone.replay(&made).unwrap();
+            }
+        }
+        self.marked.put(&octets);
+        zone.soa().serial.value()
+    }
+
+    /// The serial that the zone serves once the change went on after the serial `other`.
+    fn serves(&self, other: u32) -> u32 {
+        other.max(self.marked.serial + 1)
+    }
+
+    /// Nothing of the change moved: the zone gives no answer, its row stays, and the others serve.
+    fn waits(&self, server: &Server, case: &str) {
+        assert!(plain_serial(server).is_err(), "{case}");
+        let row = self.marked.disk.row(APEX).serial.value();
+        assert_eq!(row, self.marked.serial, "{case}");
+        assert!(self.marked.disk.is_open(), "{case}");
+        assert!(!held(server).is_empty(), "{case}");
+        assert!(server.has_lab(), "{case}");
+    }
+
+    /// The change is made and the zone serves `serial` with no signature, now and after one more start,
+    /// which writes nothing to the journal.
+    fn has_left_at(&self, server: Server, serial: u32, case: &str) -> Server {
+        let is_there = |server: &Server| {
+            assert_eq!(plain_serial(server), Ok(serial), "{case}");
+            let row = self.marked.disk.row(APEX).serial.value();
+            assert_eq!(row, serial, "{case}");
+            assert!(!self.marked.disk.is_open(), "{case}");
+            assert!(facts(&self.marked.disk).served_signed.is_empty(), "{case}");
+            assert_eq!(server.state("leave"), CommandState::Activated, "{case}");
+        };
+        is_there(&server);
+        let journal = self.marked.journal();
         drop(server);
-        let zone = state_root(&marked.disk.dir).join("zones/example-test");
-        let octets = foreign(&marked.journal());
-        std::fs::write(zone.join(zone_store::journal::FILE), &octets).unwrap();
-        for _ in 0..2 {
-            let server = marked.start();
-            assert!(plain_serial(&server).is_err(), "{case}");
-            assert_eq!(
-                marked.disk.row(APEX).serial.value(),
-                marked.serial,
-                "{case}"
-            );
-            assert_eq!(
-                server.manager.generations.current().unwrap(),
-                Some(revision),
-                "{case}"
-            );
-            assert!(marked.disk.is_open(), "{case}");
-            assert!(!held(&server).is_empty(), "{case}");
-            assert!(server.has_lab(), "{case}");
-            assert!(marked.journal() == octets, "{case}");
+        let server = self.marked.start();
+        is_there(&server);
+        assert!(self.marked.journal() == journal, "{case}");
+        server
+    }
+}
+
+impl Marked {
+    fn put(&self, octets: &[u8]) {
+        let zone = state_root(&self.disk.dir).join("zones/example-test");
+        std::fs::write(zone.join(zone_store::journal::FILE), octets).unwrap();
+    }
+
+    fn decision(&self) -> Option<SigningDecision> {
+        let store = state::testing::witness(&state_root(&self.disk.dir)).unwrap();
+        store.decision(&CommandId::new("leave").unwrap()).unwrap()
+    }
+}
+
+/// Another writer puts transactions in the place of the one of the change, or after it. Nothing of them
+/// is taken away: the change goes on after them and ends by itself, in the running server and at a
+/// start. The next update follows, and one more start gives the same serial.
+/// Breaks: the change waits for a person. The end of the journal is not named where no transaction
+/// follows. The clients get the set of the save.
+#[test]
+fn a_change_goes_on_after_the_transactions_of_another_writer() {
+    for place in [Place::First, Place::After] {
+        for other in [Other::Changes(1), Other::Changes(3), Other::Ahead] {
+            for starts in [0, 1] {
+                let case = format!("{place:?} {other:?} {starts}");
+                let (cut, mut server) = Cut::new(place);
+                let serial = cut.serves(cut.adds(other));
+                let journal = cut.marked.journal();
+                if starts == 0 {
+                    pass(&server, 40);
+                    assert_eq!(plain_serial(&server), Ok(serial), "{case}");
+                    server.update_own("u0", 24).unwrap();
+                    assert_eq!(plain_serial(&server), Ok(serial + 1), "{case}");
+                    drop(server);
+                    server = cut.marked.start();
+                    assert_eq!(plain_serial(&server), Ok(serial + 1), "{case}");
+                } else {
+                    drop(server);
+                    server = cut.has_left_at(cut.marked.start(), serial, &case);
+                }
+                assert!(cut.marked.journal().starts_with(&journal), "{case}");
+                server.update_own("u1", 21).unwrap();
+            }
         }
     }
 }
 
-/// `journal` with one more whole transaction of another writer: a freeze at its serial.
-fn foreign(journal: &[u8]) -> Vec<u8> {
-    let decoded = zone::journal::decode(journal).unwrap();
-    let (_, last) = decoded.frames().last().unwrap();
-    let next = last.sequence + 1;
-    let freeze = zone::journal::Transaction::freeze(next, last.serial_after, last.time, [9; 16]);
-    let mut octets = journal.to_vec();
-    freeze.write(&mut octets).unwrap();
-    octets
+/// The other writer stopped in the middle of its second transaction. The whole one stands, the part goes
+/// at the append as at each start, and the change goes on after the whole one.
+/// Break: the part counts as damage.
+#[test]
+fn a_part_of_a_transaction_of_another_writer_goes() {
+    for place in [Place::First, Place::After] {
+        let case = format!("{place:?}");
+        let (cut, server) = Cut::new(place);
+        drop(server);
+        let serial = cut.serves(cut.adds(Other::Changes(1)));
+        let whole = cut.marked.journal();
+        cut.adds(Other::Changes(1));
+        let part = cut.marked.journal();
+        cut.marked.put(&part[..part.len() - 3]);
+        let server = cut.has_left_at(cut.marked.start(), serial, &case);
+        let journal = cut.marked.journal();
+        assert!(journal.starts_with(&whole), "{case}");
+        assert_eq!(journal == whole, place == Place::After, "{case}");
+        server.update_own("u1", 21).unwrap();
+    }
+}
+
+/// The journal ends in a freeze of another writer. A zone whose serial is past the signed one goes on
+/// frozen. One whose serial has to move stays as it is, because no transaction follows a freeze.
+/// Breaks: the served zone is not frozen. A transaction goes in after the freeze.
+#[test]
+fn a_freeze_of_another_writer_stands() {
+    for starts in [0, 1] {
+        for place in [Place::First, Place::After] {
+            let case = format!("{place:?} {starts}");
+            let (cut, mut server) = Cut::new(place);
+            let serial = cut.adds(Other::Freeze);
+            let journal = cut.marked.journal();
+            let decision = cut.marked.decision();
+            for _ in 0..2 {
+                if starts == 0 {
+                    pass(&server, 40);
+                } else {
+                    drop(server);
+                    server = cut.marked.start();
+                }
+            }
+            if place == Place::First {
+                cut.waits(&server, &case);
+                assert_eq!(cut.marked.decision(), decision, "{case}");
+            } else {
+                for start in ["now", "again"] {
+                    let zones = server.live.snapshot().zones.clone();
+                    let own = zones.iter().find(|zone| *zone.id() == id()).unwrap();
+                    assert!(own.frozen().is_some(), "{case} {start}");
+                    assert!(server.update_own(start, 21).is_err(), "{case} {start}");
+                    server = cut.has_left_at(server, serial, &case);
+                }
+            }
+            assert!(cut.marked.journal() == journal, "{case}");
+        }
+    }
+}
+
+/// A journal that does not stand by itself is never taken, because the next start would refuse it: one
+/// with another id, one with a base past the marks of the revision, a damaged one, and none. The record
+/// of the change stays as it is, and the journal that a person puts back ends the change.
+/// Break: the marks of the revision are not asked.
+#[test]
+fn a_journal_that_no_mark_reaches_is_not_taken() {
+    for case in ["another id", "base", "damaged", "gone"] {
+        let (cut, server) = Cut::new(Place::First);
+        drop(server);
+        let good = cut.marked.journal();
+        let mut header = zone::journal::outline(&good).unwrap().header;
+        let mut start = Vec::new();
+        header.write(&mut start);
+        cut.adds(Other::Changes(1));
+        let mut octets = cut.marked.journal();
+        match case {
+            "another id" => {
+                header.id = zone::journal::JournalId::new([7; 16]);
+                let frames = octets.split_off(start.len());
+                octets.clear();
+                header.write(&mut octets);
+                octets.extend(frames);
+            }
+            "base" => {
+                (header.base, header.base_checksum) = (50, [3; 32]);
+                octets.clear();
+                header.write(&mut octets);
+                let serial = cut.source.soa().serial;
+                let freeze = zone::journal::Transaction::freeze(51, serial, 9, [9; 16]);
+                freeze.write(&mut octets).unwrap();
+            }
+            _ => {
+                let last = octets.len() - 1;
+                octets[last] ^= 0x40;
+            }
+        }
+        cut.marked.put(&octets);
+        if case == "gone" {
+            let zone = state_root(&cut.marked.disk.dir).join("zones/example-test");
+            std::fs::remove_file(zone.join(zone_store::journal::FILE)).unwrap();
+        }
+        let decision = cut.marked.decision();
+        for _ in 0..2 {
+            let server = cut.marked.start();
+            cut.waits(&server, case);
+            assert_eq!(cut.marked.decision(), decision, "{case}");
+        }
+        cut.marked.put(&good);
+        let server = cut.marked.start();
+        cut.has_left_at(server, cut.marked.serial + 1, case);
+    }
+}
+
+/// A stop at each step of the turn that goes on after other transactions: before the store takes the new
+/// end, after that, and in the middle of the append. Another writer can also add one more between two
+/// tries. The next start ends the change, and one more gives the same serial.
+/// Break: the append comes before the write of the store.
+#[test]
+fn each_cut_of_the_turn_after_others_ends_later() {
+    for case in ["store", "append", "part", "more"] {
+        let (cut, server) = Cut::new(Place::First);
+        drop(server);
+        let mut serial = cut.adds(Other::Changes(1));
+        let journal = cut.marked.journal();
+        let first = cut.marked.decision();
+        match case {
+            "store" => cut.marked.disk.outside(
+                "CREATE TRIGGER no_end BEFORE UPDATE OF source ON signing_targets
+                 BEGIN SELECT RAISE(ABORT, 'the disk takes no write, for a test'); END",
+            ),
+            _ => FAIL_NEXT_APPEND.set(true),
+        }
+        let server = cut.marked.start();
+        cut.waits(&server, case);
+        drop(server);
+        assert_eq!(cut.marked.decision() == first, case == "store", "{case}");
+        assert!(cut.marked.journal() == journal, "{case}");
+        match case {
+            "store" => cut.marked.disk.outside("DROP TRIGGER no_end"),
+            "more" => serial = cut.adds(Other::Changes(1)),
+            // A start takes a part away before it ends, so a power cut in the append is made by hand.
+            "part" => {
+                cut.adds(Other::Changes(1));
+                let part = cut.marked.journal();
+                cut.marked.put(&part[..part.len() - 3]);
+            }
+            _ => {}
+        }
+        let server = cut.has_left_at(cut.marked.start(), cut.serves(serial), case);
+        assert!(cut.marked.journal().starts_with(&journal), "{case}");
+        server.update_own("u1", 21).unwrap();
+    }
 }
 
 /// A zone that is frozen cannot leave, because it has no answer with no signature.
@@ -279,27 +557,30 @@ fn a_frozen_zone_does_not_leave() {
 }
 
 /// A freeze while an end of the signing is open is refused, and it leaves no frame, no entry and no
-/// command. Once the change is at its end, the same freeze is made.
-/// Break: a freeze does not ask for an open change.
+/// command. Once the change is at its end, the same freeze is made. The second zone has no change in its
+/// journal, so its freeze makes no checkpoint, which is a generation with a gate of its own.
+/// Break: neither the open change nor its row in the ledger refuses the freeze.
 #[test]
 fn a_freeze_waits_for_an_open_end_of_the_signing() {
+    let is_refused = |server: &Server| {
+        let refused = try_freeze(server, "freeze").unwrap_err();
+        assert!(
+            matches!(refused, CommandError::NotSettled { .. }),
+            "{refused:?}"
+        );
+        let manager = &server.manager;
+        assert!(manager.locked_for_tests(|locked| locked.unsettled().of(&id()).is_none()));
+        let name = CommandId::new("freeze").unwrap();
+        assert!(manager.control.get(&name).unwrap().is_none());
+    };
     let marked = Marked::new();
     let server = marked.start();
     let before = marked.journal();
     let permitted = Permitted::new();
     stop_proofs(&marked.disk, None);
     server.save("leave", replace(META, OPEN)).unwrap_err();
-    drop(permitted);
-    let refused = try_freeze(&server, "freeze").unwrap_err();
-    assert!(
-        matches!(refused, CommandError::NotSettled { .. }),
-        "{refused:?}"
-    );
+    is_refused(&server);
     assert!(marked.journal() == before);
-    let manager = &server.manager;
-    assert!(manager.locked_for_tests(|locked| locked.unsettled().of(&id()).is_none()));
-    let name = CommandId::new("freeze").unwrap();
-    assert!(manager.control.get(&name).unwrap().is_none());
 
     let_proofs(&marked.disk);
     pass(&server, 40);
@@ -307,4 +588,12 @@ fn a_freeze_waits_for_an_open_end_of_the_signing() {
     freeze(&server);
     assert_eq!(marked.frames().last(), Some(&Kind::Freeze));
     assert_eq!(plain_serial(&server), Ok(marked.serial + 1));
+
+    let (disk, _) = Disk::signed();
+    let keys = Store::of(&disk);
+    let server = disk.start_with(Clock::Synchronized, T0, keys);
+    stop_proofs(&disk, None);
+    server.save("leave", replace(META, OPEN)).unwrap_err();
+    drop(permitted);
+    is_refused(&server);
 }
