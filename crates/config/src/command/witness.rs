@@ -15,7 +15,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use tadoru_core::UnixSeconds;
+use tadoru_core::{CommandId, UnixSeconds};
 
 use dns_proto::Serial;
 use state::{
@@ -135,6 +135,12 @@ pub(super) struct Held {
     /// since. The write of the hold failed, or its end is not known, so only this keeps the name from
     /// an answer.
     run_holds: std::collections::BTreeSet<Vec<u8>>,
+    /// Each name whose signing ended by a change that a start found with no proof of its end, by the
+    /// command of that change. The rows say already that the name can serve with no signature, and a
+    /// power cut can take them back. So the name serves nothing until the proof passes.
+    unproven: BTreeMap<CommandId, Vec<Vec<u8>>>,
+    /// The names as the last read of the store gave them, without the two sets above.
+    stored: Arc<Protected>,
     /// The copy of the first and the last serial of every row, past the bound included, with the
     /// row as the judgment reads it, that a reader takes with no lock of the witness
     /// ([`WitnessHandle::witness_serials`], and the build of a catalog zone). Each change of the
@@ -561,7 +567,8 @@ impl Held {
         let signing = Protected::of(&rows.signing).with_open(open);
         self.run_holds
             .retain(|apex| !rows.signing.holds.iter().any(|hold| hold.apex == *apex));
-        self.signing = Arc::new(signing.with_held(self.run_holds.iter().cloned()));
+        self.stored = Arc::new(signing);
+        self.protect_again();
         self.publish_serials();
         self.behind = false;
         Ok(())
@@ -570,8 +577,33 @@ impl Held {
     /// Hold `apexes` in this process, until a read of the store shows the hold of each.
     pub(super) fn hold_for_this_run(&mut self, apexes: impl IntoIterator<Item = Vec<u8>>) {
         self.run_holds.extend(apexes);
-        let signing = Protected::clone(&self.signing);
-        self.signing = Arc::new(signing.with_held(self.run_holds.iter().cloned()));
+        self.protect_again();
+    }
+
+    /// Withhold `apexes`, whose signing `command` ended with no proof, until [`Held::set_proven`].
+    pub(super) fn set_unproven(&mut self, command: &CommandId, apexes: Vec<Vec<u8>>) {
+        if !apexes.is_empty() {
+            self.unproven.insert(command.clone(), apexes);
+            self.protect_again();
+        }
+    }
+
+    /// The end of `command` is proven, so its names serve what the rows say.
+    pub(super) fn set_proven(&mut self, command: &CommandId) {
+        if self.unproven.remove(command).is_some() {
+            self.protect_again();
+        }
+    }
+
+    /// Whether a name waits for the proof of the end of `command`.
+    pub(super) fn is_unproven(&self, command: &CommandId) -> bool {
+        self.unproven.contains_key(command)
+    }
+
+    /// Bring the names that the store gave together with those that this process holds back.
+    fn protect_again(&mut self) {
+        let signing = Protected::clone(&self.stored).with_held(self.run_holds.iter().cloned());
+        self.signing = Arc::new(signing.with_unproven(self.unproven.values().flatten()));
     }
 
     /// Run `call` on the store, with the restore and the loss that the last read of it gave and the
@@ -934,17 +966,20 @@ impl WitnessHandle<'_> {
         };
         let seed_owed = matches!(start.found, WitnessFound::First | WitnessFound::Unmarked);
         let signing = Protected::of(&signing).with_open(open);
+        let known = Known {
+            seed_owed,
+            ..Known::of((start.rows.rows, start.rows.past_bound), lost, signing)
+        };
         let held = Held {
             store: start.store,
-            known: Known {
-                seed_owed,
-                ..Known::of((start.rows.rows, start.rows.past_bound), lost, signing)
-            },
+            stored: Arc::clone(&known.signing),
+            known,
             rekey_pending: start.rows.rekey_pending.into_iter().collect(),
             at: now,
             waits_published: false,
             behind: false,
             run_holds: std::collections::BTreeSet::new(),
+            unproven: BTreeMap::new(),
             serials: Arc::clone(&self.manager.witness_serials),
             hooks: hooks::seed(),
         };

@@ -7,6 +7,7 @@ use state::{Permission, SigningRows, TargetState};
 
 use super::*;
 use crate::command::applying::owner::State;
+use crate::command::signing::guard::STOP_OWED;
 use crate::command::signing::guard::hooks::permit;
 use state::CLEANUP_CANCELLED;
 
@@ -343,6 +344,77 @@ fn a_way_out_that_stops_ends_later() {
                 assert_eq!(zoned.keys.names(), [RETIRED], "{case}");
                 zoned.serves_after(&server, after, &case);
                 server.update("u1", 7).unwrap();
+            }
+        }
+    }
+}
+
+/// The end of a signing is in the store and its proof fails, as on a disk that takes no write. No start
+/// lets the name answer then, nor a name below it, with each thing that can stand there, and a pass or a
+/// writer that fails too changes nothing. Each other zone serves. Once the disk works, the next writer,
+/// the next pass or the next start brings the end, with no restart where one is not asked for.
+/// Breaks: the rows alone say what the name serves. The name goes with the first try that fails, or it
+/// stays after the proof. A name with no zone counts as one that this server does not have.
+#[test]
+fn a_start_withholds_a_name_until_its_end_is_proven() {
+    for (cut, is_held) in [
+        (Cut::Rows, false),
+        (Cut::Rows, true),
+        (Cut::Pointer, false),
+        (Cut::Decided, false),
+    ] {
+        for (way, payload, after) in ways() {
+            for by in ["writer", "pass", "restart"] {
+                let case = format!("{cut:?}, held: {is_held}, {way}, {by}");
+                let zoned = Zoned::new();
+                if is_held {
+                    hold(&zoned.disk.dir, APEX);
+                }
+                let mut server = zoned.start();
+                let permitted = Permitted::new();
+                zoned.cut(cut);
+                server.save("leave", payload.clone()).unwrap_err();
+                BEFORE_POINTER.with(|hook| hook.borrow_mut().take());
+                drop(permitted);
+                let withheld = |server: &Server, when: &str| {
+                    for name in [APEX, "www.example.test"] {
+                        let says = answers(&server.live, name);
+                        assert_ne!(says, "serves", "{case}, {when}, {name}");
+                        if cut == Cut::Rows && matches!(after, After::Zone | After::Nothing) {
+                            assert!(says.starts_with(STOP_OWED), "{case}, {when}: {says}");
+                        }
+                    }
+                    assert_eq!(answers(&server.live, "lab.test"), "serves", "{case}");
+                    assert!(!held(server).is_empty(), "{case}, {when}");
+                    assert_ne!(server.state("leave"), CommandState::Activated, "{case}");
+                };
+                for start in ["the first start", "the second start"] {
+                    drop(server);
+                    server = zoned.start();
+                    withheld(&server, start);
+                    super::super::starts::pass(&server, 80);
+                    withheld(&server, "after a pass");
+                    server.update("u0", 6).unwrap_err();
+                    withheld(&server, "after a writer");
+                }
+                zoned.repair(cut);
+                match by {
+                    "writer" => {
+                        let taken = server.update("u1", 7);
+                        taken.unwrap_or_else(|error| panic!("{case}: {error}"));
+                    }
+                    "pass" => super::super::starts::pass(&server, 90),
+                    _ => {
+                        drop(server);
+                        server = zoned.start();
+                    }
+                }
+                if !facts(&zoned.disk).targets.is_empty() {
+                    server.manager.settle_signing(at(95));
+                }
+                zoned.has_left(&server, ("leave", &sentence()), &case);
+                zoned.serves_after(&server, after, &case);
+                assert_eq!(answers(&server.live, "lab.test"), "serves", "{case}");
             }
         }
     }

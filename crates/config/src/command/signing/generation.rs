@@ -1851,11 +1851,13 @@ impl Locked<'_> {
     }
 
     /// Try once each step that a change of this process left, for a writer that took the lock. A
-    /// change that a start left waits for the next start.
+    /// change that a start left waits for a pass of the watcher or the next start, but for one whose
+    /// names that start withholds: a writer tries the proof of its end too, once a set is published.
     pub(in crate::command) fn retry_own(&self) {
         let now = UnixSeconds::new(self.wall_now());
         for (command, state) in self.owner().held() {
-            if self.change_book().is_own(&command) {
+            let is_own = self.change_book().is_own(&command);
+            if is_own || (self.serves_a_set() && self.withholds_for(&command)) {
                 self.retry_one(&command, state, now);
             }
         }

@@ -85,6 +85,8 @@ pub const STOP_OWED: &str = "signing-owed";
 /// Why the store protects a name. Of two that hold, the later one here counts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Cause {
+    /// The end of its signing can still go with a power cut, because no proof of it passed.
+    Unproven,
     /// A decision of its signing did not end.
     Owed,
     /// It was served signed.
@@ -97,7 +99,7 @@ impl Cause {
     /// What a refusal says of the name after "which".
     fn says(self) -> &'static str {
         match self {
-            Self::Owed => "has a step of its signing that did not end",
+            Self::Owed | Self::Unproven => "has a step of its signing that did not end",
             Self::Served => "was served signed",
             Self::Held => "is held, because nothing says which key its parent names",
         }
@@ -282,6 +284,19 @@ impl Protected {
         self
     }
 
+    /// These names, and each of `apexes` as one whose signing ended with no proof of that end.
+    pub(in crate::command) fn with_unproven<'a>(
+        mut self,
+        apexes: impl IntoIterator<Item = &'a Vec<u8>>,
+    ) -> Self {
+        for apex in apexes {
+            // What the store says of a name stops at least as much.
+            self.names.entry(apex.clone()).or_insert(Cause::Unproven);
+            self.changing.insert(apex.clone());
+        }
+        self
+    }
+
     /// Why names can be missing here, or `None`.
     pub(in crate::command) fn open(&self) -> Option<Arc<str>> {
         self.open.clone()
@@ -329,7 +344,11 @@ impl Protected {
 
     /// Whether `name` is not held and has no change of its signing that did not end.
     pub(super) fn is_settled(&self, name: &Name<'_>) -> bool {
-        !self.is_changing(name) && !matches!(self.cause(name), Some(Cause::Held | Cause::Owed))
+        !self.is_changing(name)
+            && !matches!(
+                self.cause(name),
+                Some(Cause::Held | Cause::Owed | Cause::Unproven)
+            )
     }
 
     /// Each name that is served signed, is not held, and has no change of its signing that did not end.
@@ -431,7 +450,15 @@ impl Protected {
             Cause::Held => {
                 format!("{STOP_HELD}: nothing says which key the parent of {name} names now")
             }
-            Cause::Served | Cause::Owed if candidate.is_signed() => return None,
+            Cause::Served | Cause::Owed | Cause::Unproven if candidate.is_signed() => return None,
+            Cause::Unproven => {
+                return Some(format!(
+                    "{STOP_OWED}: the signing of {name} ended, and nothing proves yet that the disk \
+                     keeps that, so a power cut can bring the signing back. The name serves nothing \
+                     until that is proven. Look for the fault of the disk in the log. The server \
+                     tries again by itself"
+                ));
+            }
             Cause::Served => format!(
                 "{STOP_UNSIGNED}: {name} was served signed, and no signed zone is there \
                  now. A resolver that validates refuses an unsigned answer while the parent holds \

@@ -234,7 +234,7 @@ pub(super) fn place(
 ) -> Option<Result<Place, Refusal>> {
     let (was, is) = (pair.was().is_some(), pair.is_signed_after());
     match pair.cause {
-        Some(Cause::Owed) => return Some(Err(Refusal::Owed)),
+        Some(Cause::Owed | Cause::Unproven) => return Some(Err(Refusal::Owed)),
         None => {
             return match (was, is) {
                 (_, true) => Some(Ok(Place::Signed)),

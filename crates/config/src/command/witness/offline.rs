@@ -137,19 +137,22 @@ impl ConfigManager {
         let store = SerialWitness::open_existing(&self.roots.state.path)?;
         let lost = store.file()?.history_lost.is_some();
         let rows = store.read_all()?;
+        let known = Known::of(
+            (rows.rows, rows.past_bound),
+            lost,
+            Protected::of(&rows.signing),
+        );
         let held = Held {
             store,
-            known: Known::of(
-                (rows.rows, rows.past_bound),
-                lost,
-                Protected::of(&rows.signing),
-            ),
+            stored: Arc::clone(&known.signing),
+            known,
             rekey_pending: rows.rekey_pending.into_iter().collect(),
             at: self.wall_now(),
             waits_published: false,
             behind: false,
             // No start ran here, so no hold of one waits for its write.
             run_holds: std::collections::BTreeSet::new(),
+            unproven: std::collections::BTreeMap::new(),
             serials: Arc::clone(&self.witness_serials),
             hooks: hooks::seed(),
         };

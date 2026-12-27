@@ -1346,7 +1346,7 @@ A zone that gives no signed answer has a code that says why:
 | `signing_held`        | Nothing says which key the parent zone names               | See `signing-held:` in [Troubleshooting](troubleshooting.md) |
 | `signing_lost`        | The server lost the facts of the signing                   | See `signing-lost:` in [Troubleshooting](troubleshooting.md) |
 | `signed_before`       | The zone was served signed, and is not signed now          | Bring the `[signing]` table of the zone back |
-| `signing_owed`        | A step of the signing did not end                          | Read the log, then start the server again |
+| `signing_owed`        | A step of the signing did not end                          | Read the log for the fault. The server tries the step again by itself. If the step stays, start the server again |
 | `signing_files`       | A file of a signed version is in the way                   | Read the reason with `tadoru zone list` |
 | `other`               | Something else stops the zone                              | Read the reason with `tadoru zone list` |
 

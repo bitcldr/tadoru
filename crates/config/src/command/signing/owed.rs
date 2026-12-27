@@ -102,6 +102,8 @@ impl Locked<'_> {
                     self.walk_of_a_start(command, now)
                 }
             };
+            // A name whose signing ended serves nothing until the end is proven, which can come later.
+            self.withholds_ends_of(command)?;
             if let Err(Waits(problem)) = ended {
                 tracing::error!(
                     %command,
@@ -697,6 +699,30 @@ impl Locked<'_> {
         }
     }
 
+    /// Withhold each name whose signing the change `command` ends, until its end is proven. The rows
+    /// alone say of such a name that it can serve with no signature.
+    ///
+    /// # Errors
+    ///
+    /// The read of the change that failed. Nothing then says which names these are.
+    fn withholds_ends_of(&self, command: &CommandId) -> Result<(), StoreError> {
+        let decision = self.decision_of(command)?;
+        let targets = decision.into_iter().flat_map(|one| one.targets);
+        let ends = targets.filter(|stored| stored.target.fact == SignedFact::End);
+        let apexes = ends.map(|stored| stored.target.apex).collect();
+        if let Some(held) = self.witness_lock().as_mut() {
+            held.set_unproven(command, apexes);
+        }
+        Ok(())
+    }
+
+    /// Whether this start withholds a name until the end of `command` is proven.
+    pub(super) fn withholds_for(&self, command: &CommandId) -> bool {
+        self.witness_lock()
+            .as_ref()
+            .is_some_and(|held| held.is_unproven(command))
+    }
+
     fn finish_ended(&self, command: &CommandId, now: UnixSeconds) -> Result<(), Waits> {
         if self.settle_override(command, now)? {
             return Ok(());
@@ -711,6 +737,9 @@ impl Locked<'_> {
             Some(decision) if walk::is_settled(&decision) => decision,
             _ => return Err(Waits(String::from("its end is not proven"))),
         };
+        if let Some(held) = self.witness_lock().as_mut() {
+            held.set_proven(command);
+        }
         self.owner().put(command, Some(State::Result));
         self.end_it(&decision, current, now)
     }
