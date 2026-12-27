@@ -12,8 +12,8 @@ use dns_proto::{Dnskey, Name, Serial};
 use pipeline::{NoLook, ParentAsked};
 use resolver::Family;
 use resolver::look::{
-    Delegated, Delivery, DsAnswer, Heard, KeysReply, LargestTtl, ListedServer, NamedServer,
-    ParentReply, ParentServers, ServerQuestion, ServerReply, SignedBy, ZoneAddresses,
+    Delegated, Delivery, DsAnswer, DsTtl, Heard, KeysReply, ListedServer, NamedServer, ParentReply,
+    ParentServers, ServerQuestion, ServerReply, SignedBy, ZoneAddresses,
 };
 use signer::{
     KeyFile, KeyMode, KeyRole, NewKeyAlgorithm, RolloverState, SigningAlgorithm, StoredKey,
@@ -505,7 +505,8 @@ impl Net {
                 names: vec![name("ns1.example.test")],
                 glue: Vec::new(),
             },
-            largest_ttl: LargestTtl::NoSet,
+            ttl: DsTtl::default(),
+            all_asked: true,
         };
         Arc::new(Self {
             parent: Mutex::new(vec![parent]),
@@ -890,7 +891,7 @@ async fn too_many_ds_records_start_each_wait_for_the_ds_again() {
     {
         let mut parent = network.parent.lock().unwrap();
         parent[0].ds = DsAnswer::TooMany;
-        parent[0].largest_ttl = LargestTtl::Signed(dns_proto::Ttl::new(777).unwrap());
+        parent[0].ttl.largest = dns_proto::Ttl::new(777);
     }
     let mut old = held(file);
     let wait = first_wait(&old.file, Duration::from_secs(3_600));

@@ -1,5 +1,5 @@
 use dns_proto::Serial;
-use resolver::look::{DsAnswer, LargestTtl, Missing};
+use resolver::look::{DsAnswer, DsTtl, Missing};
 use signer::KeyRole::{Csk, Ksk, Zsk};
 use signer::RolloverState::{Active, Incoming};
 use signer::{
@@ -48,7 +48,8 @@ fn says(from: u8, delegated: Delegated) -> ParentReply {
         ds: DsAnswer::Absent,
         referred: None,
         delegated,
-        largest_ttl: LargestTtl::NoSet,
+        ttl: DsTtl::default(),
+        all_asked: true,
     }
 }
 
@@ -499,6 +500,7 @@ fn a_server_of_the_history_goes_where_it_is_silent() {
         (Heard::Refused, true),
         (Heard::Other, false),
         (Heard::NotAsked, false),
+        (Heard::NoRoute, false),
     ] {
         let silent = ServerReply {
             heard,
@@ -700,6 +702,25 @@ fn a_signature_that_was_not_tried_does_not_take_the_first_ds_back() {
     assert_eq!(wait.word(), Word::OldAgain);
     let without_key = first_ds(&file, cut([&zsk, &other, &other]), true);
     assert!(matches!(without_key, FirstDs::GoesBack(_)));
+}
+
+/// A server gave a DNSKEY set that nobody judged, and nothing else. A server that gave nothing at all
+/// leaves the look whole.
+/// Break: such a set reads as no reply.
+#[test]
+fn a_key_set_that_nobody_judged_leaves_the_look_open() {
+    let file = csk();
+    for (keys, is_whole) in [(KeysReply::Unjudged, false), (KeysReply::Missing, true)] {
+        let one = ServerReply {
+            soa: [None, None],
+            keys: keys.clone(),
+            denial: None,
+            ..reply(&[], 20, &[])
+        };
+        let seen = list(false).seen(vec![one], &file);
+        assert_eq!(seen.servers.whole, is_whole, "{keys:?}");
+        assert_eq!(words(&seen, &file), SILENT, "{keys:?}");
+    }
 }
 
 /// With no DNSKEY set of the server, nobody tried the keys that only it has. So its other sets confirm

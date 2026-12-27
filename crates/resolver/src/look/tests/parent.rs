@@ -118,6 +118,19 @@ impl Chain {
     }
 }
 
+/// The TTL of an address whose DS sets were all judged, with `seconds` as the largest one.
+fn signed_for(seconds: u32) -> DsTtl {
+    DsTtl {
+        largest: Some(Ttl::new(seconds).expect("a TTL")),
+        not_known: false,
+    }
+}
+
+/// More signatures over one set than the count of its TTL takes.
+fn too_many_ttls() -> Vec<u32> {
+    (0..9).map(|at| 3_600 + at).collect()
+}
+
 fn child_ds() -> Record<'static> {
     Signed::around_now(APEX).ds()
 }
@@ -173,10 +186,7 @@ async fn a_signed_ds_set_is_named_by_each_address() {
         assert_eq!(reply.ds, names, "{reply:?}");
         assert_eq!(reply.referred, Some(names), "{reply:?}");
         assert!(matches!(reply.delegated, Delegated::Referral { .. }));
-        assert_eq!(
-            reply.largest_ttl,
-            LargestTtl::Signed(Ttl::new(3_600).unwrap())
-        );
+        assert_eq!(reply.ttl, signed_for(3_600));
     }
 }
 
@@ -191,7 +201,7 @@ async fn a_proof_that_no_ds_set_exists_is_absent() {
     for reply in &all {
         assert_eq!(reply.ds, DsAnswer::Absent, "{reply:?}");
         assert_eq!(reply.referred, None);
-        assert_eq!(reply.largest_ttl, LargestTtl::NoSet);
+        assert_eq!(reply.ttl, DsTtl::default());
     }
 }
 
@@ -206,7 +216,7 @@ async fn a_ds_set_that_another_key_signed_is_silent() {
     for reply in &all {
         assert_eq!(reply.ds, DsAnswer::Silent, "{reply:?}");
         assert_eq!(reply.referred, Some(DsAnswer::Silent));
-        assert_eq!(reply.largest_ttl, LargestTtl::NoSet);
+        assert_eq!(reply.ttl, DsTtl::default());
     }
 }
 
@@ -298,7 +308,7 @@ async fn a_ds_set_of_a_parent_proved_unsigned_is_silent() {
     let (all, _) = replies(&chain, false, parent).await;
     for reply in &all {
         assert_eq!(reply.ds, DsAnswer::Silent, "{reply:?}");
-        assert_eq!(reply.largest_ttl, LargestTtl::NoSet);
+        assert_eq!(reply.ttl, DsTtl::default());
     }
 }
 
@@ -315,10 +325,35 @@ async fn the_ds_set_of_a_referral_is_judged_beside_the_direct_answer() {
     for reply in &all {
         assert_eq!(reply.ds, DsAnswer::Absent, "{reply:?}");
         assert_eq!(reply.referred, Some(DsAnswer::Names(vec![ds_of(&ds)])));
-        assert_eq!(
-            reply.largest_ttl,
-            LargestTtl::Signed(Ttl::new(3_600).unwrap())
-        );
+        assert_eq!(reply.ttl, signed_for(3_600));
+    }
+}
+
+/// A budget that ends before the last address, and one for all.
+/// Break: an address that was not asked reads as one that is silent.
+#[tokio::test]
+async fn a_budget_that_ends_early_leaves_an_address_not_asked() {
+    let chain = Chain::new();
+    let parent = chain.parent_server(Vec::new(), Vec::new());
+    for (sends, is_whole) in [(5, false), (LOOK_SENDS, true)] {
+        let namespace = chain
+            .namespace(true, parent.clone(), chain.validator())
+            .await;
+        let found = namespace.look(APEX).await.expect("a parent");
+        let (sent, mut received) = mpsc::channel(16);
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        let delivery = namespace
+            .walk
+            .parent_answers(&found, &name(APEX), &LookBudget::new(sends), deadline, sent)
+            .await
+            .expect("a validator");
+        assert_eq!(delivery, Delivery::Whole);
+        let mut asked = Vec::new();
+        while let Some(reply) = received.recv().await {
+            asked.push(reply.all_asked);
+        }
+        assert_eq!(asked.len(), found.addresses().len());
+        assert_eq!(asked.iter().all(|&all| all), is_whole, "{sends}: {asked:?}");
     }
 }
 
@@ -344,7 +379,7 @@ async fn the_answers_send_no_more_than_the_budget() {
             .expect("a validator");
         let mut silent = 0;
         while let Some(reply) = received.recv().await {
-            silent += usize::from(reply.ds == DsAnswer::Silent);
+            silent += usize::from(matches!(reply.ds, DsAnswer::Silent | DsAnswer::Unjudged));
         }
         assert!(
             namespace.heard.load(Ordering::SeqCst) - before <= few,
@@ -363,7 +398,7 @@ async fn a_ds_set_that_the_zone_above_the_parent_signed_is_silent() {
     let (all, _) = replies(&chain, true, parent).await;
     for reply in &all {
         assert_eq!(reply.ds, DsAnswer::Silent, "{reply:?}");
-        assert_eq!(reply.largest_ttl, LargestTtl::NoSet);
+        assert_eq!(reply.ttl, DsTtl::default());
     }
 }
 
@@ -610,7 +645,7 @@ async fn a_link_that_the_server_holds_takes_no_part() {
 
 /// Break: judge under a clock that nobody confirmed.
 #[tokio::test]
-async fn under_an_unconfirmed_clock_each_answer_is_silent() {
+async fn under_an_unconfirmed_clock_no_answer_is_judged() {
     let chain = Chain::new();
     let signed = chain.parent.sign(vec![child_ds()]);
     let parent = chain.parent_server(signed.clone(), signed);
@@ -621,9 +656,9 @@ async fn under_an_unconfirmed_clock_each_answer_is_silent() {
     let mut namespace = chain.namespace(true, parent, Arc::new(validator)).await;
     let (all, _) = answers_of(&mut namespace).await;
     for reply in &all {
-        assert_eq!(reply.ds, DsAnswer::Silent, "{reply:?}");
-        assert_eq!(reply.referred, Some(DsAnswer::Silent));
-        assert_eq!(reply.largest_ttl, LargestTtl::NoSet);
+        assert_eq!(reply.ds, DsAnswer::Unjudged, "{reply:?}");
+        assert_eq!(reply.referred, Some(DsAnswer::Unjudged));
+        assert_eq!(reply.ttl, DsTtl::default());
         assert!(matches!(reply.delegated, Delegated::Referral { .. }));
     }
 }
@@ -644,12 +679,15 @@ fn signed_with(chain: &Chain, ds: &Record<'static>, ttls: &[u32]) -> Vec<Record<
 async fn the_largest_ttl_is_that_of_each_signature_that_verifies() {
     let chain = Chain::new();
     let ds = child_ds();
-    let nine: Vec<u32> = (0..9).map(|at| 3_600 + at).collect();
-    let large = LargestTtl::Signed(Ttl::new(7_200).expect("a TTL"));
+    let large = signed_for(7_200);
+    let not_known = DsTtl {
+        largest: None,
+        not_known: true,
+    };
     for (ttls, expected) in [
         (vec![3_600, 7_200], large),
         (vec![7_200, 3_600], large),
-        (nine, LargestTtl::NotKnown),
+        (too_many_ttls(), not_known),
     ] {
         let signed = signed_with(&chain, &ds, &ttls);
         let parent = chain.parent_server(signed, Vec::new());
@@ -657,7 +695,30 @@ async fn the_largest_ttl_is_that_of_each_signature_that_verifies() {
         for reply in &all {
             let names = DsAnswer::Names(vec![ds_of(&ds)]);
             assert_eq!(reply.ds, names, "{reply:?}");
-            assert_eq!(reply.largest_ttl, expected, "{ttls:?}");
+            assert_eq!(reply.ttl, expected, "{ttls:?}");
+        }
+    }
+}
+
+/// The direct answer has a TTL of 14 days, and the referral has one that nobody knows. Then the same
+/// the other way round.
+/// Break: an unknown TTL deletes the known one, or hides behind it.
+#[tokio::test]
+async fn an_unknown_ttl_stands_beside_a_known_one() {
+    let chain = Chain::new();
+    let ds = child_ds();
+    let days = 14 * 86_400;
+    let known = signed_with(&chain, &ds, &[days]);
+    let unknown = signed_with(&chain, &ds, &too_many_ttls());
+    for (direct, referral) in [(&known, &unknown), (&unknown, &known)] {
+        let parent = chain.parent_server(direct.clone(), referral.clone());
+        let (all, _) = replies(&chain, true, parent).await;
+        for reply in &all {
+            let expected = DsTtl {
+                not_known: true,
+                ..signed_for(days)
+            };
+            assert_eq!(reply.ttl, expected, "{reply:?}");
         }
     }
 }
@@ -678,10 +739,21 @@ async fn a_key_set_with_a_ttl_of_0_still_gives_the_ttl_of_the_ds_set() {
     let (all, _) = replies(&chain, true, parent).await;
     for reply in &all {
         assert!(matches!(reply.ds, DsAnswer::Names(_)), "{reply:?}");
-        assert_eq!(
-            reply.largest_ttl,
-            LargestTtl::Signed(Ttl::new(3_600).expect("a TTL"))
-        );
+        assert_eq!(reply.ttl, signed_for(3_600));
+    }
+}
+
+/// Something came for the DS question, and it is no reply to it. It is not known what the parent has.
+/// Break: it reads as silence.
+#[tokio::test]
+async fn a_reply_to_another_question_is_not_judged() {
+    let chain = Chain::new();
+    let mut parent = chain.parent_server(chain.parent.sign(vec![child_ds()]), Vec::new());
+    parent.astray.push((APEX, RecordType::DS));
+    let (all, _) = replies(&chain, true, parent).await;
+    for reply in &all {
+        assert_eq!(reply.ds, DsAnswer::Unjudged, "{reply:?}");
+        assert!(reply.all_asked, "{reply:?}");
     }
 }
 
@@ -689,7 +761,7 @@ async fn a_key_set_with_a_ttl_of_0_still_gives_the_ttl_of_the_ds_set() {
 #[tokio::test]
 async fn a_ds_set_far_past_the_limit_is_not_judged() {
     let chain = Chain::new();
-    for (count, expected) in [(64, DsAnswer::TooMany), (65, DsAnswer::Silent)] {
+    for (count, expected) in [(64, DsAnswer::TooMany), (65, DsAnswer::Unjudged)] {
         let many: Vec<_> = (0..count).map(|_| child_ds()).collect();
         let parent = chain.parent_server(chain.parent.sign(many), Vec::new());
         each_says(&chain, true, parent, &expected).await;
@@ -698,10 +770,10 @@ async fn a_ds_set_far_past_the_limit_is_not_judged() {
 
 /// Break: take the judgment of a parent with more keys than any zone has.
 #[tokio::test]
-async fn a_parent_with_too_many_keys_is_silent() {
+async fn a_parent_with_too_many_keys_is_not_judged() {
     let chain = Chain::new();
     let ds = child_ds();
-    for (others, silent) in [(15, false), (16, true)] {
+    for (others, too_many) in [(15, false), (16, true)] {
         let mut keys = vec![record(
             "parent.test",
             RData::Dnskey(chain.parent.dnskey.clone()),
@@ -718,8 +790,8 @@ async fn a_parent_with_too_many_keys_is_silent() {
                     if rrsig.type_covered() == RecordType::DNSKEY)
         });
         parent.records.extend(chain.parent.sign(keys));
-        let expected = match silent {
-            true => DsAnswer::Silent,
+        let expected = match too_many {
+            true => DsAnswer::Unjudged,
             false => DsAnswer::Names(vec![ds_of(&ds)]),
         };
         each_says(&chain, true, parent, &expected).await;
@@ -760,6 +832,7 @@ async fn a_silent_ns_question_hides_no_ds_answer() {
         let names = DsAnswer::Names(vec![ds_of(&ds)]);
         assert_eq!(reply.ds, names, "{reply:?}");
         assert_eq!(reply.delegated, Delegated::Unknown);
+        assert!(!reply.all_asked, "{reply:?}");
     }
 }
 
@@ -810,7 +883,8 @@ async fn an_address_that_nobody_asked_gets_a_silent_reply() {
         all.push(reply);
     }
     assert_eq!(all.len(), found.addresses().len());
-    assert!(all.iter().all(|reply| reply.ds == DsAnswer::Silent));
+    let silent = |reply: &ParentReply| reply.ds == DsAnswer::Silent && !reply.all_asked;
+    assert!(all.iter().all(silent), "{all:?}");
     assert_eq!(namespace.heard.load(Ordering::SeqCst), before);
 }
 
@@ -871,6 +945,6 @@ async fn the_ttl_pass_goes_on_with_what_the_chase_left() {
     }
     // The first address that is judged proves the keys, and the others read them from the store
     // of the look.
-    let spent = |reply: &&ParentReply| reply.largest_ttl == LargestTtl::NotKnown;
+    let spent = |reply: &&ParentReply| reply.ttl.not_known;
     assert_eq!(all.iter().filter(spent).count(), 1, "{all:?}");
 }

@@ -3,7 +3,7 @@
 use std::net::SocketAddr;
 
 use dns_proto::Ds;
-use resolver::look::{DsAnswer, LargestTtl, ParentReply};
+use resolver::look::{DsAnswer, ParentReply};
 use signer::{DsSet, ParentServerSeen, SeenServers};
 
 const DNS_PORT: u16 = 53;
@@ -23,11 +23,16 @@ pub(crate) struct ParentShown {
     pub(crate) ttl_unknown: bool,
 }
 
-/// The judgment of `replies`. `whole` says that they are the replies of all servers of the parent.
+/// The judgment of `replies`. `whole` says that they are the replies of all servers of the parent. They
+/// are not, where the look did not ask an address in full or could not judge what it said.
 pub(crate) fn parent_shown(replies: &[ParentReply], whole: bool) -> ParentShown {
+    let is_judged = |reply: &ParentReply| {
+        let unjudged = DsAnswer::Unjudged;
+        reply.all_asked && reply.ds != unjudged && reply.referred.as_ref() != Some(&unjudged)
+    };
     let mut shown = ParentShown {
         servers: SeenServers {
-            whole,
+            whole: whole && replies.iter().all(is_judged),
             servers: Vec::with_capacity(replies.len()),
         },
         too_many: Vec::new(),
@@ -46,13 +51,9 @@ pub(crate) fn parent_shown(replies: &[ParentReply], whole: bool) -> ParentShown 
         if too_many(&reply.ds) || reply.referred.as_ref().is_some_and(too_many) {
             shown.too_many.push(address);
         }
-        match reply.largest_ttl {
-            LargestTtl::NoSet => {}
-            LargestTtl::Signed(ttl) => {
-                shown.largest_ttl = shown.largest_ttl.max(Some(ttl.seconds()));
-            }
-            LargestTtl::NotKnown => shown.ttl_unknown = true,
-        }
+        let largest = reply.ttl.largest.map(|ttl| ttl.seconds());
+        shown.largest_ttl = shown.largest_ttl.max(largest);
+        shown.ttl_unknown |= reply.ttl.not_known;
     }
     shown
 }
@@ -63,7 +64,7 @@ fn seen(answer: &DsAnswer) -> ParentServerSeen {
         DsAnswer::Names(set) => names(set.clone()),
         DsAnswer::Absent => ParentServerSeen::Absent,
         DsAnswer::AbsentUnsigned => ParentServerSeen::AbsentUnsigned,
-        DsAnswer::TooMany | DsAnswer::Silent => ParentServerSeen::Silent,
+        DsAnswer::TooMany | DsAnswer::Unjudged | DsAnswer::Silent => ParentServerSeen::Silent,
     }
 }
 

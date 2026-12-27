@@ -34,7 +34,7 @@ mod parent;
 mod server;
 
 pub use addresses::{NamedServer, ZoneAddresses};
-pub use parent::{Delegated, Delivery, DsAnswer, LargestTtl, NoValidator, ParentReply};
+pub use parent::{Delegated, Delivery, DsAnswer, DsTtl, NoValidator, ParentReply};
 pub use server::{
     ApexDenial, Heard, KeysReply, ServerQuestion, ServerReply, ServersToAsk, SignedBy,
 };
@@ -71,7 +71,7 @@ pub enum Unasked {
     /// Another route of the server knows the name, or no public parent does, so a rule of the caller
     /// kept it from the lookup.
     Elsewhere,
-    /// The look has no send left, or its time ended.
+    /// The look has no send left, or its time ended, so the address was not asked in full.
     Spent,
     /// The address did not give the NS set at the apex of its zone: the parent, or the zone above
     /// it.
@@ -183,6 +183,17 @@ enum NoReply {
     Silent,
     /// Nothing came back, and at least one try was not sent, or was not given its full time.
     Untried,
+}
+
+impl NoReply {
+    /// Why the address is missing from a list. `asked` is the reason of one that was asked in full.
+    fn lacks(self, asked: Unasked) -> Unasked {
+        match self {
+            Self::NoRoute => Unasked::NoRoute,
+            Self::Spent | Self::Untried => Unasked::Spent,
+            Self::Useless | Self::Silent => asked,
+        }
+    }
 }
 
 /// What a question to one address needs.
@@ -731,9 +742,7 @@ impl Descent {
                     }
                     Below::Unclear => Unasked::Unclear,
                 },
-                Err(NoReply::NoRoute) => Unasked::NoRoute,
-                Err(NoReply::Spent) => Unasked::Spent,
-                Err(NoReply::Useless | NoReply::Silent | NoReply::Untried) => Unasked::Unclear,
+                Err(failed) => failed.lacks(Unasked::Unclear),
             };
             list.lacks(&server, Some(address), why);
         }
@@ -1144,9 +1153,7 @@ fn apex_set(
                 reply.flags.authoritative() && reply.rcode() == Rcode::NOERROR && !named.is_empty();
             taken.then_some(named).ok_or(Unasked::NoApexSet)
         }
-        Err(NoReply::NoRoute) => Err(Unasked::NoRoute),
-        Err(NoReply::Spent) => Err(Unasked::Spent),
-        Err(NoReply::Useless | NoReply::Silent | NoReply::Untried) => Err(Unasked::NoApexSet),
+        Err(failed) => Err(failed.lacks(Unasked::NoApexSet)),
     }
 }
 

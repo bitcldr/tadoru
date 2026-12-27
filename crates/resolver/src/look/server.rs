@@ -85,6 +85,8 @@ pub enum Heard {
     Other,
     /// A question that did not go out, or not with its full time.
     NotAsked,
+    /// This host has no route to the server.
+    NoRoute,
     /// REFUSED or NOTAUTH, so no resolver gets data of the zone there.
     Refused,
     /// Each question went out as often as it can, with its full time, and nothing came back.
@@ -107,6 +109,9 @@ pub struct SignedBy<T> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum KeysReply {
     Missing,
+    /// A set with AA that this look does not judge, because it has too many keys or signatures, or
+    /// because the clock is not confirmed. It can be an older copy of the zone.
+    Unjudged,
     /// The server says with AA that the zone has no DNSKEY set. Nobody signs that.
     NoSet,
     /// A set with AA whose scan ended, and no key of the question signed it. It can be an older copy
@@ -122,8 +127,9 @@ pub enum KeysReply {
 pub struct ServerReply {
     pub server: SocketAddr,
     pub heard: Heard,
-    /// Whether each question went out, as often as it can and with its full time. `heard` does not
-    /// say it, because an answer to one question comes before a question that did not go out.
+    /// Whether each question went out, as often as it can and with its full time. A server that this
+    /// host has no route to is asked in full too. `heard` does not say it, because an answer to one
+    /// question comes before a question that did not go out.
     pub all_asked: bool,
     /// Whether the clock was confirmed before the first question and at each judgment. If not, no
     /// signature counts, and the reply confirms nothing.
@@ -258,12 +264,14 @@ impl Look {
         if let Some(message) = keys {
             if self.denies_keys(&message) {
                 reply.keys = KeysReply::NoSet;
-            } else if let Some(set) = self.set(&message, RecordType::DNSKEY)
-                && set.count() <= MOST_KEYS
-            {
+            } else if let Some(set) = self.set(&message, RecordType::DNSKEY) {
                 let of_set = dnskeys(&set);
-                match self.scanned(set, &of_set, &mut reply.clock).await {
-                    None => {}
+                let scan = match set.count() <= MOST_KEYS {
+                    true => self.scanned(set, &of_set, &mut reply.clock).await,
+                    false => None,
+                };
+                match scan {
+                    None => reply.keys = KeysReply::Unjudged,
                     Some(scan) if self.is_foreign(&scan) => reply.keys = KeysReply::Foreign,
                     Some(scan) => {
                         held.clone_from(&of_set);
@@ -480,7 +488,7 @@ fn joined(
 }
 
 /// How far one question came.
-fn heard(reply: &Result<Message<'static>, NoReply>) -> Heard {
+pub(super) fn heard(reply: &Result<Message<'static>, NoReply>) -> Heard {
     match reply {
         Ok(reply) => match reply.rcode() {
             Rcode::REFUSED | Rcode::NOTAUTH => Heard::Refused,
@@ -488,7 +496,8 @@ fn heard(reply: &Result<Message<'static>, NoReply>) -> Heard {
             _ => Heard::Other,
         },
         Err(NoReply::Useless) => Heard::Other,
-        Err(NoReply::NoRoute | NoReply::Spent | NoReply::Untried) => Heard::NotAsked,
+        Err(NoReply::Spent | NoReply::Untried) => Heard::NotAsked,
+        Err(NoReply::NoRoute) => Heard::NoRoute,
         Err(NoReply::Silent) => Heard::NoReply,
     }
 }

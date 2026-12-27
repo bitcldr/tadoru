@@ -281,6 +281,11 @@ fn answers(reply: ServerReply, file: &KeyFile) -> (ZoneAnswers, bool) {
                 signed_by,
             })
         }
+        // Nobody knows which keys such a set has.
+        KeysReply::Unjudged => {
+            all_ended = false;
+            None
+        }
         KeysReply::NoSet | KeysReply::Foreign | KeysReply::Missing => None,
     };
     let soa = reply.soa.map(|soa| {

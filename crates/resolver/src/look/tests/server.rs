@@ -8,7 +8,8 @@ use tokio::sync::Semaphore;
 use super::*;
 use crate::chase::Validator;
 use crate::chase::testing::Signed;
-use crate::look::server::in_place;
+use crate::look::parent::is_in_full;
+use crate::look::server::{heard, in_place};
 
 const APEX: &str = "child.parent.test";
 
@@ -283,6 +284,7 @@ async fn a_set_above_a_bound_is_missing() {
         keys.extend(&others[..count]);
         let reply = ask(&plain(zone(&keys, &[&own])).await, &[&own]).await;
         assert_eq!(matches!(reply.keys, KeysReply::Set(_)), is_there, "{count}");
+        assert_eq!(reply.keys == KeysReply::Unjudged, !is_there, "{count}");
         assert!(by(reply.soa[0].as_ref(), &[&own]), "{count}");
     }
 }
@@ -327,7 +329,7 @@ async fn the_keys_of_a_foreign_set_sign_nothing() {
 
 /// A DNSKEY set that the server signs with keys of its own, or with none, is an older copy of the zone
 /// for all that this server knows. A scan that did not end can lack a key of the question, so the set
-/// is there with that scan. Under a clock that nobody confirmed it is missing.
+/// is there with that scan. Under a clock that nobody confirmed it is not judged.
 /// Breaks: the set of other keys is missing. A scan that did not end gives it. The clock is not read.
 #[tokio::test]
 async fn a_key_set_that_no_known_key_signed_is_foreign() {
@@ -349,7 +351,7 @@ async fn a_key_set_that_no_known_key_signed_is_foreign() {
         }
         let blind = (false, LOOK_SENDS, LONG);
         let asked = ask_with(&[server.at], &[&own], blind).await;
-        assert_eq!(asked.last(&server).keys, KeysReply::Missing, "{by}");
+        assert_eq!(asked.last(&server).keys, KeysReply::Unjudged, "{by}");
     }
 }
 
@@ -430,9 +432,12 @@ async fn with_no_key_set_the_signers_are_those_of_the_question() {
         let is_lost = query.questions[0].qtype == RecordType::DNSKEY;
         (!is_lost).then(|| small.reply(query))
     };
-    for server in [plain(large).await, scripted(Box::new(lost)).await] {
+    for (server, expected) in [
+        (plain(large).await, KeysReply::Unjudged),
+        (scripted(Box::new(lost)).await, KeysReply::Missing),
+    ] {
         let reply = ask(&server, &[&own]).await;
-        assert_eq!(reply.keys, KeysReply::Missing);
+        assert_eq!(reply.keys, expected);
         for soa in &reply.soa {
             assert!(by(soa.as_ref(), &[&own]), "{soa:?}");
         }
@@ -551,6 +556,24 @@ async fn the_reply_says_how_far_the_server_answered() {
     assert!(reply.soa[0].is_some());
 }
 
+/// A server with no route is apart from one that the look did not get to.
+/// Breaks: no route reads as a question that did not go out. A question that nobody tried reads as
+/// silence.
+#[test]
+fn no_route_is_not_the_end_of_the_look() {
+    for (reply, expected, is_whole) in [
+        (NoReply::NoRoute, Heard::NoRoute, true),
+        (NoReply::Silent, Heard::NoReply, true),
+        (NoReply::Useless, Heard::Other, true),
+        (NoReply::Spent, Heard::NotAsked, false),
+        (NoReply::Untried, Heard::NotAsked, false),
+    ] {
+        let reply = Err(reply);
+        assert_eq!(heard(&reply), expected, "{reply:?}");
+        assert_eq!(is_in_full(&reply), is_whole, "{reply:?}");
+    }
+}
+
 /// Breaks: judge a signature under a clock that nobody confirmed, or drop "no DNSKEY set" with it. A
 /// server that gives nothing to judge, or that no question went to, hides the clock.
 #[tokio::test]
@@ -562,7 +585,7 @@ async fn under_an_unconfirmed_clock_no_signature_counts() {
     let reply = asked.last(&server);
     assert!(!reply.clock);
     assert_eq!((&reply.soa, &reply.denial), (&[None, None], &None));
-    assert_eq!(reply.keys, KeysReply::Missing);
+    assert_eq!(reply.keys, KeysReply::Unjudged);
 
     let unsigned = plain(zone(&[], &[])).await;
     let asked = ask_with(&[unsigned.at], &[&own], blind).await;

@@ -72,6 +72,8 @@ struct Server {
     denials: Vec<(&'static str, RecordType, Vec<Record<'static>>)>,
     /// The questions that get no reply.
     mute: Vec<(&'static str, RecordType)>,
+    /// The questions whose reply has another question in it, so it is no reply to them.
+    astray: Vec<(&'static str, RecordType)>,
     /// The questions whose reply has no AA.
     lame: Vec<(&'static str, RecordType)>,
     /// The questions whose reply is NXDOMAIN.
@@ -111,6 +113,14 @@ impl Server {
             .any(|(failing, qtype)| asked == name(failing) && question.qtype == *qtype)
         {
             reply.set_rcode(Rcode::SERVFAIL);
+            return reply;
+        }
+        if self
+            .astray
+            .iter()
+            .any(|(astray, qtype)| asked == name(astray) && question.qtype == *qtype)
+        {
+            reply.questions[0].name = name("astray.test");
             return reply;
         }
         let within = |cut: &str| asked.is_subdomain_of(&name(cut));
@@ -1138,6 +1148,22 @@ fn wire_of(namespace: &Namespace, limit: Duration) -> Wire {
         walk: namespace.walk.clone(),
         budget: LookBudget::new(LOOK_SENDS),
         deadline: tokio::time::Instant::now() + limit,
+    }
+}
+
+/// Break: an address that was not tried in full lacks for what it said, not for the end of the look.
+#[test]
+fn an_address_that_was_not_tried_in_full_lacks_for_the_end_of_the_look() {
+    for (failed, expected) in [
+        (NoReply::NoRoute, Unasked::NoRoute),
+        (NoReply::Spent, Unasked::Spent),
+        (NoReply::Untried, Unasked::Spent),
+        (NoReply::Useless, Unasked::NoApexSet),
+        (NoReply::Silent, Unasked::NoApexSet),
+    ] {
+        assert_eq!(failed.lacks(Unasked::NoApexSet), expected, "{failed:?}");
+        let apex = apex_set(Err(failed), &name("test"));
+        assert_eq!(apex, Err(expected), "{failed:?}");
     }
 }
 

@@ -45,6 +45,10 @@ pub enum DsAnswer {
     Absent,
     /// The parent is proved to be unsigned, and this server says that no DS set exists.
     AbsentUnsigned,
+    /// Something came, and this look cannot say what it holds: it is no reply to the question, it has
+    /// more records or its parent more keys than a look judges, or the chain to the parent was not
+    /// there in time or under a confirmed clock. It can name a key.
+    Unjudged,
     /// No reply, or one that does not prove what it says.
     Silent,
 }
@@ -72,41 +76,43 @@ pub struct ParentReply {
     /// The DS set of a referral, where the reply to the NS question held one.
     pub referred: Option<DsAnswer>,
     pub delegated: Delegated,
-    /// The largest original TTL that signs a DS set of this address, the referral included.
-    pub largest_ttl: LargestTtl,
+    /// The TTL of the DS sets of this address, the referral included.
+    pub ttl: DsTtl,
+    /// Whether each question went out as often as it can, with its full time. An address that this
+    /// host has no route to is asked in full too. If not, silence says nothing of the address.
+    pub all_asked: bool,
 }
 
 impl ParentReply {
-    /// The reply of an address that said nothing.
+    /// The reply of an address that was not asked.
     fn silent(address: IpAddr) -> Self {
         Self {
             address,
             ds: DsAnswer::Silent,
             referred: None,
             delegated: Delegated::Unknown,
-            largest_ttl: LargestTtl::NoSet,
+            ttl: DsTtl::default(),
+            all_asked: false,
         }
     }
 }
 
-/// What the signatures over the DS sets of one address say about their TTL.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LargestTtl {
-    /// No DS set was proved. It does not say that none was there.
-    NoSet,
+/// What the signatures over the DS sets of one address say about their TTL. With no DS set that was
+/// proved, it has neither, and that does not say that none was there.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DsTtl {
     /// The largest original TTL over each signature that verifies.
-    Signed(Ttl),
-    /// A DS set was seen, and the largest TTL that signs it is not known.
-    NotKnown,
+    pub largest: Option<Ttl>,
+    /// A DS set was proved, and the largest TTL that signs it is not known. It takes nothing from
+    /// `largest`, which can be of another DS set of the address.
+    pub not_known: bool,
 }
 
-impl LargestTtl {
-    fn add(&mut self, other: Self) {
-        *self = match (*self, other) {
-            (Self::NotKnown, _) | (_, Self::NotKnown) => Self::NotKnown,
-            (Self::NoSet, only) | (only, Self::NoSet) => only,
-            (Self::Signed(one), Self::Signed(two)) => Self::Signed(one.max(two)),
-        };
+impl DsTtl {
+    /// Count one more DS set that was proved. `None` is one whose largest TTL is not known.
+    fn add(&mut self, ttl: Option<Ttl>) {
+        self.largest = self.largest.max(ttl);
+        self.not_known |= ttl.is_none();
     }
 }
 
@@ -152,6 +158,11 @@ async fn asked(
 ) -> (IpAddr, RecordType, Result<Message<'static>, NoReply>) {
     let reply = wire.ask(&apex, qtype, address).await;
     (address, qtype, reply)
+}
+
+/// Whether the question of `reply` went out as often as it can, with its full time.
+pub(super) fn is_in_full(reply: &Result<Message<'static>, NoReply>) -> bool {
+    !matches!(reply, Err(NoReply::Spent | NoReply::Untried))
 }
 
 /// Whether `reply` went out before `deadline`.
@@ -231,13 +242,17 @@ impl Iteration {
             if qtype == RecordType::DS {
                 // Asked before the judgment, so a slow chain does not hold the second question.
                 asking.spawn(asked(wire.clone(), apex.clone(), address, RecordType::NS));
-                if let Ok(message) = message
-                    && plain(&message, apex)
-                {
-                    reply.ds = judge.judge(&message, &mut reply.largest_ttl).await;
-                }
+                reply.all_asked = is_in_full(&message);
+                reply.ds = match message {
+                    Ok(message) if plain(&message, apex) => {
+                        judge.judge(&message, &mut reply.ttl).await
+                    }
+                    Err(NoReply::Useless) => DsAnswer::Unjudged,
+                    Ok(_) | Err(_) => DsAnswer::Silent,
+                };
                 continue;
             }
+            reply.all_asked &= is_in_full(&message);
             if let Ok(message) = message {
                 judge.delegation(&message, reply).await;
             }
@@ -250,7 +265,9 @@ impl Iteration {
                 return Ok(Delivery::Part);
             }
         }
-        for reply in open.into_values() {
+        for mut reply in open.into_values() {
+            // Its DS question can be over, and its NS question is not.
+            reply.all_asked = false;
             if !deliver(&replies, reply, wire.deadline).await {
                 delivery = Delivery::Part;
             }
@@ -273,7 +290,7 @@ impl Judge {
                     names: cut.servers,
                 };
                 if let Some(referred) = referred(ns, &self.apex) {
-                    let judged = self.judge(&referred, &mut reply.largest_ttl).await;
+                    let judged = self.judge(&referred, &mut reply.ttl).await;
                     reply.referred = Some(judged);
                 }
             }
@@ -282,7 +299,7 @@ impl Judge {
     }
 
     /// The verdict on `message`, a reply about the DS set of the apex, as this look takes it.
-    async fn judge(&mut self, message: &Message<'static>, largest: &mut LargestTtl) -> DsAnswer {
+    async fn judge(&mut self, message: &Message<'static>, ttl: &mut DsTtl) -> DsAnswer {
         // The validation reads the filtered message. An absence reads the one from the network.
         let empty = message.answers.is_empty();
         let message = exact(message, &self.apex);
@@ -291,7 +308,7 @@ impl Judge {
             .as_ref()
             .is_some_and(|ds| ds.count() > MOST_DS + JUDGED_PAST_MOST)
         {
-            return DsAnswer::Silent;
+            return DsAnswer::Unjudged;
         }
         let question = Question {
             name: self.apex.clone(),
@@ -302,7 +319,7 @@ impl Judge {
             .with_decider()
             .with_budget(CryptoBudget::default());
         let Some(concluded) = self.drive(chase).await else {
-            return DsAnswer::Silent;
+            return DsAnswer::Unjudged;
         };
         let answer = self.read(&concluded.verdict, ds.as_ref(), &message, empty);
         let too_many_keys = concluded
@@ -310,17 +327,17 @@ impl Judge {
             .as_ref()
             .is_some_and(|keys| keys.set().count() > MOST_KEYS);
         if too_many_keys && !matches!(answer, DsAnswer::AbsentUnsigned) {
-            return DsAnswer::Silent;
+            return DsAnswer::Unjudged;
         }
         if matches!(answer, DsAnswer::Names(_) | DsAnswer::TooMany)
             && let Some(ds) = ds
         {
             let deadline = self.descent.wire.deadline;
-            largest.add(match concluded.keys {
+            ttl.add(match concluded.keys {
                 Some(keys) => {
                     signed_ttl(keys, ds, concluded.time, concluded.budget, deadline).await
                 }
-                None => LargestTtl::NotKnown,
+                None => None,
             });
         }
         answer
@@ -443,16 +460,17 @@ impl Judge {
     }
 }
 
-/// The largest original TTL that signs `ds` with `keys` at `time`, checked on the blocking pool.
+/// The largest original TTL that signs `ds` with `keys` at `time`, checked on the blocking pool. `None`
+/// where the check did not end in time.
 async fn signed_ttl(
     keys: Arc<ZoneKeys>,
     ds: RecordSet,
     time: SerialTime,
     mut budget: CryptoBudget,
     deadline: tokio::time::Instant,
-) -> LargestTtl {
+) -> Option<Ttl> {
     if tokio::time::Instant::now() >= deadline {
-        return LargestTtl::NotKnown;
+        return None;
     }
     let mut job = tokio::task::spawn_blocking(move || {
         // The job can wait in the queue of a full pool.
@@ -462,10 +480,10 @@ async fn signed_ttl(
         }
     });
     match tokio::time::timeout_at(deadline, &mut job).await {
-        Ok(Ok(Ok(Some(ttl)))) => LargestTtl::Signed(ttl),
+        Ok(Ok(Ok(Some(ttl)))) => Some(ttl),
         _ => {
             job.abort();
-            LargestTtl::NotKnown
+            None
         }
     }
 }

@@ -3,7 +3,7 @@
 use std::net::IpAddr;
 
 use dns_proto::{Algorithm, DigestType, Ds, Ttl};
-use resolver::look::{Delegated, DsAnswer, LargestTtl, ParentReply};
+use resolver::look::{Delegated, DsAnswer, DsTtl, ParentReply};
 use signer::{DsSet, ParentServerSeen};
 
 use super::parent_shown;
@@ -27,7 +27,8 @@ fn reply(last: u8, answer: DsAnswer, referred: Option<DsAnswer>) -> ParentReply 
         ds: answer,
         referred,
         delegated: Delegated::Unknown,
-        largest_ttl: LargestTtl::NoSet,
+        ttl: DsTtl::default(),
+        all_asked: true,
     }
 }
 
@@ -74,6 +75,20 @@ fn each_answer_is_what_the_server_showed() {
     assert!(!parent_shown(&replies, false).servers.whole);
 }
 
+/// Breaks: take an address that the look did not ask in full for one with no answer. Do the same for a
+/// reply that nobody judged.
+#[test]
+fn a_look_with_an_address_not_asked_or_not_judged_is_not_whole() {
+    let silent = || reply(1, DsAnswer::Silent, None);
+    let whole = |reply| parent_shown(&[reply], true).servers.whole;
+    assert!(whole(silent()));
+    let mut cut = silent();
+    cut.all_asked = false;
+    assert!(!whole(cut));
+    assert!(!whole(reply(1, DsAnswer::Unjudged, None)));
+    assert!(!whole(reply(1, DsAnswer::Absent, Some(DsAnswer::Unjudged))));
+}
+
 /// Break: judge the answer to the DS question alone, so an old DS in a referral is not seen.
 #[test]
 fn a_referral_that_says_another_thing_counts_too() {
@@ -112,20 +127,22 @@ fn a_set_with_too_many_records_is_named_once() {
 /// Break: take the first TTL, or lose that one is not known.
 #[test]
 fn the_largest_ttl_of_all_replies_counts() {
-    let with = |last, largest_ttl| ParentReply {
-        largest_ttl,
+    let with = |last, seconds: Option<u32>, not_known| ParentReply {
+        ttl: DsTtl {
+            largest: seconds.and_then(Ttl::new),
+            not_known,
+        },
         ..reply(last, DsAnswer::Absent, None)
     };
-    let signed = |seconds| LargestTtl::Signed(Ttl::new(seconds).unwrap());
     let known = [
-        with(1, signed(60)),
-        with(2, signed(7_200)),
-        with(3, LargestTtl::NoSet),
-        with(4, signed(30)),
+        with(1, Some(60), false),
+        with(2, Some(7_200), false),
+        with(3, None, false),
+        with(4, Some(30), false),
     ];
     let shown = parent_shown(&known, true);
     assert_eq!((shown.largest_ttl, shown.ttl_unknown), (Some(7_200), false));
-    let unknown = [with(1, LargestTtl::NotKnown), with(2, signed(60))];
+    let unknown = [with(1, None, true), with(2, Some(60), false)];
     let shown = parent_shown(&unknown, true);
     assert_eq!((shown.largest_ttl, shown.ttl_unknown), (Some(60), true));
     let shown = parent_shown(&[], false);
