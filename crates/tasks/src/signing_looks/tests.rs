@@ -469,6 +469,8 @@ enum Shows {
     NoKeys,
     /// The keys of the file, at the serial of an earlier version.
     Behind(u32),
+    /// Nothing comes back to any question.
+    Silent,
 }
 
 /// The network of one zone: one server of the parent, and one address for each name.
@@ -530,6 +532,19 @@ impl Net {
         })
     }
 
+    fn silence(server: SocketAddr) -> ServerReply {
+        ServerReply {
+            server,
+            heard: Heard::NoReply,
+            all_asked: true,
+            clock: true,
+            last: true,
+            soa: [None, None],
+            keys: KeysReply::Missing,
+            denial: None,
+        }
+    }
+
     fn reply(keys: &[Dnskey<'static>], server: SocketAddr, shows: Shows) -> ServerReply {
         let by = |serial| SignedBy {
             what: serial,
@@ -539,6 +554,7 @@ impl Net {
         let serial = match shows {
             Shows::Behind(serial) => serial,
             Shows::Keys | Shows::NoKeys => SERIAL,
+            Shows::Silent => return Net::silence(server),
         };
         let soa = Some(by(Serial::new(serial)));
         // The set of the keys has the signature of the KSK or the CSK alone, as a server gives it.
@@ -550,6 +566,7 @@ impl Net {
                 ended: true,
             }),
             Shows::NoKeys => KeysReply::NoSet,
+            Shows::Silent => unreachable!("a silent server has no set"),
         };
         ServerReply {
             server,
@@ -1506,7 +1523,7 @@ async fn a_server_that_was_left_out_cuts_the_time_when_it_comes_back() {
     let clock = host.clock(dir.path());
     let hour = Duration::from_secs(60 * 60);
     let file = csk();
-    let network = Net::new(&file, &[(1, Shows::Keys)]);
+    let network = Net::new(&file, &[(1, Shows::Keys), (9, Shows::Silent)]);
     *network.names_at.lock().unwrap() = Some(vec![ip(1)]);
     let mut begun = held(file);
     begun.waits = vec![first_wait(&begun.file, hour)];
@@ -1520,7 +1537,7 @@ async fn a_server_that_was_left_out_cuts_the_time_when_it_comes_back() {
     assert!(!store.confirmed.lock().unwrap().contains(&at(9)));
 
     store.age(4 * hour);
-    network.shows.lock().unwrap().push((at(9), Shows::Keys));
+    network.shows.lock().unwrap()[1].1 = Shows::Keys;
     look_once(&network, &store, &host, &clock, 4 * hour).await;
     let proved = u64::try_from((2 * hour).as_millis()).unwrap();
     assert!(store.wait().unwrap().proved_ms < proved);
