@@ -14,7 +14,7 @@ use super::decide::{self, drop_what_is_left, end, insert_head, insert_target};
 use super::{
     DecisionEnd, DecisionHead, DecisionKind, DecisionResult, HoldWord, MAX_DECISIONS,
     MAX_SIGNED_ROWS, MAX_TARGETS, Permission, RestoreId, SigningBasis, SigningHold, SigningRows,
-    StoredTarget, holds, looks, read,
+    StoredTarget, holds, in_use, looks, read,
 };
 use crate::error::StoreError;
 use crate::witness::{Length, SerialWitness, rolled_back};
@@ -349,6 +349,7 @@ pub(in crate::witness) fn restored(
             params![restore.id.octets(), unknown.then_some(now.value())],
         )
         .map_err(failed)?;
+    in_use::forgotten(transaction)?;
 
     // What was served signed on either side stays known, and each such apex is held. The key of a row
     // of the archive stays out: it is no key that this node signed with.

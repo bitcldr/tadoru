@@ -1109,6 +1109,8 @@ fn a_reason_says_what_the_store_knows() {
         key: None,
         since: UnixSeconds::new(1),
         ds_ready: None,
+        brought: None,
+        zsk: None,
     });
     let served = reason(&rows);
     assert_eq!(word(&served), STOP_UNSIGNED);

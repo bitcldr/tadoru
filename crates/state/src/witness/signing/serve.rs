@@ -7,7 +7,7 @@ use dns_proto::Serial;
 use rusqlite::{Transaction, params};
 use tadoru_core::UnixSeconds;
 
-use super::{BaseRow, MAX_ZONE_ID, NewRow, SigningBasis, decide, read};
+use super::{BaseRow, MAX_ZONE_ID, NewRow, SigningBasis, decide, in_use, read};
 use crate::error::StoreError;
 use crate::witness::{
     SerialWitness, WitnessRow, WitnessState, WitnessWrite, apex_text, apply, hex, inside_bound,
@@ -219,7 +219,7 @@ pub(super) fn moves(
     let row = decide::moved(old.as_ref(), (apex, Some(&serve.zone_id)), serve.row, now);
     serve_allows(old.as_ref(), &row, lost).map_err(|problem| refused(apex, problem))?;
     apply(transaction, &WitnessWrite::Serve(row), lost)?;
-    decide::set_served_signed(transaction, apex, Some(serve.key), now)
+    in_use::committed(transaction, apex, (Some(serve.key), serve.row.serial), now)
 }
 
 /// The row of `apex`, after a write that puts its page into the log.

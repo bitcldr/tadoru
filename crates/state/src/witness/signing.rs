@@ -27,6 +27,7 @@ use super::MAX_WITNESS_ROWS;
 mod decide;
 mod ends;
 mod holds;
+mod in_use;
 mod looks;
 mod read;
 mod release;
@@ -37,6 +38,8 @@ pub use decide::{NewSource, Settled};
 pub(super) use decide::{not_owed, owes, reserved_rows, still_settles};
 pub(super) use ends::MIGRATION_10;
 pub use holds::{HoldCause, NewHold};
+pub(super) use in_use::MIGRATION_11;
+pub use in_use::{ActiveZsk, KeyBrought};
 pub(super) use looks::MIGRATION_9;
 pub use looks::{ParentLook, RunningWait, SigningParent, SigningServer};
 pub(super) use read::{check, read};
@@ -364,6 +367,11 @@ pub struct ServedSigned {
     pub key: Option<[u8; 32]>,
     /// The key with which the first DS wait ended, and when.
     pub ds_ready: Option<DsReady>,
+    /// The first version that this node committed with `key`, or `None` where nothing says it: after a
+    /// restore, for a row of an earlier build, and for a key file that no version of the zone has yet.
+    pub brought: Option<KeyBrought>,
+    /// The active ZSK, or `None` while no look saw it. A key file with one key for all has none.
+    pub zsk: Option<ActiveZsk>,
 }
 
 /// That the first DS wait of an apex ended.

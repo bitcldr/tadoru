@@ -15,18 +15,19 @@ use tadoru_core::{CommandId, UnixSeconds};
 
 use super::decide::{NO_PERMISSION, parts_fit};
 use super::{
-    BaseRow, Cleanup, DecisionEnd, DecisionHead, DecisionKind, DecisionResult, DsReady, Frames,
-    FramesOf, HoldWord, JournalEnd, MAX_ALL_FRAMES, MAX_DECISIONS, MAX_EVIDENCE, MAX_FRAMES,
-    MAX_KEY_NOTE, MAX_PROBLEM, MAX_RETIRED_NAME, MAX_SERVER_ROWS, MAX_SIGNED_ROWS, MAX_TARGETS,
-    MAX_WAITS, MAX_ZONE_ID, NewRow, Permission, PermissionEvidence, RestoreId, RunningWait,
-    ServedSigned, SignedFact, SigningDecision, SigningHold, SigningParent, SigningRows,
-    SigningServer, SigningTarget, SigningWait, StoredTarget, TargetLine, TargetRow, TargetState,
-    WaitKind,
+    ActiveZsk, BaseRow, Cleanup, DecisionEnd, DecisionHead, DecisionKind, DecisionResult, DsReady,
+    Frames, FramesOf, HoldWord, JournalEnd, KeyBrought, MAX_ALL_FRAMES, MAX_DECISIONS,
+    MAX_EVIDENCE, MAX_FRAMES, MAX_KEY_NOTE, MAX_PROBLEM, MAX_RETIRED_NAME, MAX_SERVER_ROWS,
+    MAX_SIGNED_ROWS, MAX_TARGETS, MAX_WAITS, MAX_ZONE_ID, NewRow, Permission, PermissionEvidence,
+    RestoreId, RunningWait, ServedSigned, SignedFact, SigningDecision, SigningHold, SigningParent,
+    SigningRows, SigningServer, SigningTarget, SigningWait, StoredTarget, TargetLine, TargetRow,
+    TargetState, WaitKind,
 };
 use crate::error::StoreError;
 use crate::witness::{apex_text, hex, read_failed};
 
-pub(super) const SERVED: &str = "apex, name, since, key, ds_ready, ds_ready_at";
+pub(super) const SERVED: &str = "apex, name, since, key, ds_ready, ds_ready_at, \
+                                 brought, brought_at, zsk, zsk_since";
 pub(super) const HOLDS: &str = "apex, name, word, restore_id, since";
 pub(super) const WAITS: &str = "apex, name, kind, restore_id, key_identity, serial, needed_ms, \
                                 proved_ms, boot_id, boot_ms, goal, revision";
@@ -288,6 +289,20 @@ pub(in crate::witness) fn read(connection: &Connection) -> Result<SigningRows, S
                     Some(key) => Some(DsReady {
                         key,
                         at: cells.time(5)?,
+                    }),
+                    None => None,
+                },
+                brought: match cells.number::<u32>(6)? {
+                    Some(serial) => Some(KeyBrought {
+                        serial: Serial::new(serial),
+                        at: cells.time(7)?,
+                    }),
+                    None => None,
+                },
+                zsk: match cells.octets(8)? {
+                    Some(key) => Some(ActiveZsk {
+                        key,
+                        since: cells.time(9)?,
                     }),
                     None => None,
                 },

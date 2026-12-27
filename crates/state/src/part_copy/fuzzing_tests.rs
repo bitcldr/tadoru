@@ -464,7 +464,8 @@ pub(crate) const FULL_ROWS: &str = "
         VALUES (x'046c65667400', 'left.', 'ds', x'0102030405060708090a0b0c0d0e0f10',
                 zeroblob(32), 4294967295, 9, 8, zeroblob(16), 7),
                (x'046c65667400', 'left.', 'signature', NULL, NULL, NULL, 9, 8, zeroblob(16), 7);
-    UPDATE served_signed SET ds_ready = zeroblob(32), ds_ready_at = 43;
+    UPDATE served_signed SET ds_ready = zeroblob(32), ds_ready_at = 43, brought = 4294967295,
+        brought_at = 44, zsk = zeroblob(32), zsk_since = 45;
     INSERT INTO signing_parent (apex, name, largest_ds_ttl, lost_restore_id, lost_proved_ms,
                                 lost_boot_id, lost_boot_ms)
         VALUES (x'046c65667400', 'left.', 3600, NULL, 1, zeroblob(16), 2),

@@ -158,7 +158,7 @@ fn older_part(connection: &Connection, path: &Path, version: u32) {
     }
 }
 
-/// What a build of version 8 or 9 left: an end of signing whose cleanup is left, one that ended with
+/// What a build of version 8, 9 or 10 left: an end of signing whose cleanup is left, one that ended with
 /// its key file missing, and one with an ended decision that a restore ended.
 const OLD_DECISIONS: &str = "
     INSERT INTO signing_decisions (command, kind, decided_at, result, problem, ended_at)
@@ -251,6 +251,7 @@ fn is_migrated(store: &SerialWitness, version: u32) {
         panic!("{signing:?}");
     };
     assert_eq!((served.since, served.ds_ready), (UnixSeconds::new(7), None));
+    assert_eq!((served.brought, served.zsk), (None, None));
     let [wait] = signing.waits.as_slice() else {
         panic!("{signing:?}");
     };
@@ -267,7 +268,7 @@ fn is_migrated(store: &SerialWitness, version: u32) {
 /// the facts of the signing lost.
 #[test]
 fn every_older_version_migrates_with_its_rows_and_no_fact_of_a_signing() {
-    for version in 1..=9 {
+    for version in 1..=10 {
         let root = older_root(version);
         let mut opened = state_file::open_at_start(root.path(), &mut |_| {}).unwrap();
         let control = opened.control().unwrap();
@@ -336,6 +337,7 @@ fn a_cut_of_the_step_leaves_a_whole_version() {
     cut_of_the_steps(7);
     cut_of_the_steps(8);
     cut_of_the_steps(9);
+    cut_of_the_steps(10);
 }
 
 fn cut_of_the_steps(from: u32) {
@@ -360,10 +362,13 @@ fn cut_of_the_steps(from: u32) {
              AND tbl_name NOT IN ('signing_overrides', 'signing_cleared')");
         let columns = one("SELECT COUNT(*) FROM pragma_table_info('store')
              WHERE name IN ('last_restore', 'signing_lost')");
+        let of_keys = one("SELECT COUNT(*) FROM pragma_table_info('served_signed')
+             WHERE name IN ('brought', 'brought_at', 'zsk', 'zsk_since')");
         match version {
-            7 => assert_eq!((objects, columns), (0, 0)),
-            8 => assert_eq!((objects, columns), (6, 2)),
-            9 | 10 => assert_eq!((objects, columns), (8, 2)),
+            7 => assert_eq!((objects, columns, of_keys), (0, 0, 0)),
+            8 => assert_eq!((objects, columns, of_keys), (6, 2, 0)),
+            9 | 10 => assert_eq!((objects, columns, of_keys), (8, 2, 0)),
+            11 => assert_eq!((objects, columns, of_keys), (8, 2, 4)),
             other => panic!("version {other}"),
         }
         let made = one("SELECT COUNT(*) FROM pragma_table_info('signing_targets')
@@ -371,7 +376,7 @@ fn cut_of_the_steps(from: u32) {
             + one(
                 "SELECT COUNT(*) FROM pragma_table_info('signing_decisions') WHERE name = 'made'",
             );
-        assert_eq!(made, if version == 10 { 4 } else { 0 }, "{version}");
+        assert_eq!(made, if version >= 10 { 4 } else { 0 }, "{version}");
         let targets = |version| if version >= 8 && from >= 8 { 3 } else { 0 };
         if version >= 8 {
             assert_eq!(
@@ -386,15 +391,15 @@ fn cut_of_the_steps(from: u32) {
         assert_eq!(at(&store, "a.test"), Some((1, 5, 1)));
         is_migrated(&store, from);
     }
-    let expected: Vec<i64> = (i64::from(from)..=10).collect();
+    let expected: Vec<i64> = (i64::from(from)..=11).collect();
     assert_eq!(found.into_iter().collect::<Vec<_>>(), expected);
 }
 
-/// A build that knows the steps up to 8 or 9 refuses the part and changes no octet of the file.
+/// A build that knows the steps up to 8, 9 or 10 refuses the part and changes no octet of the file.
 /// Break: put the tables into an older step, and the older build takes the file.
 #[test]
 fn an_older_build_refuses_the_part_and_changes_nothing() {
-    for known in [8, 9] {
+    for known in [8, 9, 10] {
         let (dir, store) = store();
         store.lock().execute_batch(FULL_ROWS).unwrap();
         folded(dir.path());
@@ -405,7 +410,7 @@ fn an_older_build_refuses_the_part_and_changes_nothing() {
         let open = part::open_part(dir.path(), Part::Serials, steps, part::Busy::Handled).err();
         for refused in [read_only, open] {
             let Some(StoreError::PartFromTheFuture {
-                found: 10,
+                found: 11,
                 known: says,
                 ..
             }) = refused
@@ -445,6 +450,10 @@ fn rules_hold(connection: &Connection, name: &str) {
         "UPDATE served_signed SET key = zeroblob(31)",
         "UPDATE served_signed SET ds_ready = zeroblob(31)",
         "UPDATE served_signed SET ds_ready_at = NULL WHERE ds_ready IS NOT NULL",
+        "UPDATE served_signed SET brought = 4294967296",
+        "UPDATE served_signed SET brought_at = NULL",
+        "UPDATE served_signed SET zsk = zeroblob(31)",
+        "UPDATE served_signed SET zsk_since = NULL",
         "UPDATE signing_waits SET revision = 0",
         "UPDATE signing_parent SET lost_boot_id = NULL WHERE lost_proved_ms IS NOT NULL",
         "UPDATE signing_servers SET address = zeroblob(5)",

@@ -11,7 +11,7 @@ use super::{
     FramesOf, JournalEnd, KeyStood, MAX_ALL_FRAMES, MAX_DECISIONS, MAX_EVIDENCE, MAX_FRAMES,
     MAX_KEY_NOTE, MAX_RETIRED_NAME, MAX_SIGNED_ROWS, MAX_TARGETS, MAX_ZONE_ID, NewDecision, NewRow,
     Permission, SignedFact, SigningBasis, SigningDecision, SigningTarget, StoredTarget, TargetRow,
-    TargetState, cut, cut_to,
+    TargetState, cut, cut_to, in_use,
 };
 use crate::error::StoreError;
 use crate::witness::{
@@ -970,7 +970,18 @@ fn settled(
     };
     match target.fact {
         SignedFact::Keep => {}
-        SignedFact::Set => set_served_signed(transaction, &target.apex, target.key_after, now)?,
+        SignedFact::Set => {
+            // `parts_fit` gives each target that sets the fact a signed row.
+            let new = target.row.new_row().ok_or_else(|| {
+                conflict(
+                    command,
+                    &target.apex,
+                    "a target with no version sets \"served signed\"",
+                )
+            })?;
+            let signed = (target.key_after, new.serial);
+            in_use::committed(transaction, &target.apex, signed, now)?;
+        }
         SignedFact::End => {
             done(transaction.execute(
                 "DELETE FROM served_signed WHERE apex = ?1",
@@ -997,23 +1008,6 @@ fn settled(
         "UPDATE signing_targets SET state = 'done' WHERE command = ?1 AND apex = ?2",
         params![command.as_str(), target.apex],
     ))
-}
-
-/// Write that `apex` is served signed with the key file `key`. An apex that is there keeps its time.
-pub(super) fn set_served_signed(
-    transaction: &Transaction<'_>,
-    apex: &[u8],
-    key: Option<[u8; 32]>,
-    now: UnixSeconds,
-) -> Result<(), StoreError> {
-    transaction
-        .execute(
-            "INSERT INTO served_signed (apex, name, since, key) VALUES (?1, ?2, ?3, ?4)
-             ON CONFLICT (apex) DO UPDATE SET key = excluded.key",
-            params![apex, apex_text(apex).unwrap_or_default(), now.value(), key],
-        )
-        .map(drop)
-        .map_err(|error| StoreError::failed("writing that a zone is served signed", &error))
 }
 
 /// Whether `row`, the one that stands, is the base of `target` or has its value already.
@@ -1205,13 +1199,7 @@ fn go_on_with_keys(
         match stood(&apex) {
             // The row names the file of before already.
             Some(KeyStood::NotAfter) => {}
-            Some(KeyStood::After) => transaction
-                .execute(
-                    "UPDATE served_signed SET key = ?2 WHERE apex = ?1",
-                    params![apex, after],
-                )
-                .map(drop)
-                .map_err(|error| StoreError::failed("writing the key file of a zone", &error))?,
+            Some(KeyStood::After) => in_use::replaced_alone(transaction, &apex, Some(&after))?,
             None => {
                 return Err(refusal(
                     command,

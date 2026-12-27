@@ -683,6 +683,8 @@ fn rows(held: &[(&str, HoldWord)], served: &[(&str, Option<KeyFileId>)]) -> Sign
                 since: UnixSeconds::new(1),
                 key: key.map(|key| *key.octets()),
                 ds_ready: None,
+                brought: None,
+                zsk: None,
             })
             .collect(),
         ..SigningRows::default()

@@ -55,7 +55,7 @@ pub(super) fn asks(
 
 /// Merge `copy` into `local` with a ledger that has a row for each decision of `copy`, and an audit
 /// row for each end of signing: [`merged_with`].
-fn merged(
+pub(super) fn merged(
     local: &SerialWitness,
     copy: &SerialWitness,
     restore: &RestoreSigning<'_>,

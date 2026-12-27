@@ -148,6 +148,11 @@ fn a_release_ends_the_hold_and_serves_the_version() {
                 since,
                 key: Some(KEY),
                 ds_ready: None,
+                brought: Some(KeyBrought {
+                    serial: Serial::new(8),
+                    at: LATER,
+                }),
+                zsk: None,
             };
             assert_eq!(after.served_signed, [served], "{case}");
             assert_eq!(after.waits.is_empty(), key != is(KEY), "{case}");

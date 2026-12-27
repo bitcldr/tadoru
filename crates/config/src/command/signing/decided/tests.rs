@@ -194,11 +194,15 @@ fn a_stopped_checkpoint_goes_on_beside_a_witness_before_the_decisions() {
         let file = state_root(&dir).join(state::STATE_FILE);
         let sql = rusqlite::Connection::open(&file).unwrap();
         if version <= state::DECISIONS_SINCE {
-            // What the step after the decisions added.
+            // What the steps after the decisions added.
             sql.execute_batch(
                 "DROP TABLE signing_parent; DROP TABLE signing_servers;
                  ALTER TABLE signing_waits DROP COLUMN goal;
                  ALTER TABLE signing_waits DROP COLUMN revision;
+                 ALTER TABLE served_signed DROP COLUMN zsk_since;
+                 ALTER TABLE served_signed DROP COLUMN zsk;
+                 ALTER TABLE served_signed DROP COLUMN brought_at;
+                 ALTER TABLE served_signed DROP COLUMN brought;
                  ALTER TABLE served_signed DROP COLUMN ds_ready_at;
                  ALTER TABLE served_signed DROP COLUMN ds_ready;
                  ALTER TABLE store DROP COLUMN wait_revision",
