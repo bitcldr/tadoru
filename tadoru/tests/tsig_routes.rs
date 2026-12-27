@@ -309,9 +309,10 @@ fn rows_of(
                 }
             }
         }
+        // A timer writes the row of `audit_clock` some time after a start, with no request at all.
         if table == "commands"
             || table.starts_with("command_")
-            || table.contains("audit")
+            || (table.contains("audit") && table != "audit_clock")
             || table.starts_with("record_change")
             || table == "keyed"
         {
