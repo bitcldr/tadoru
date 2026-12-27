@@ -91,6 +91,12 @@ pub enum OverrideError {
     /// Its row says that it was not carried out.
     #[error("the override {command} was not carried out: {problem}")]
     Failed { command: CommandId, problem: String },
+    /// Its row came with a restore, and nothing of the archive says how it ended. That does not change.
+    #[error(
+        "a restore ended the override {0}, and it is not known if it was carried out. Ask for the \
+         preview again, because it says what stands now"
+    )]
+    NotKnown(CommandId),
     #[error("the command {0} is one of another change. Send this with an id of its own")]
     OtherCommand(CommandId),
 }

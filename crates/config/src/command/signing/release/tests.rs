@@ -994,6 +994,42 @@ fn a_command_belongs_to_one_override() {
     }
 }
 
+/// An override that a restore ended as unknown gives that answer to a repeat, each time, and does not
+/// act. A new preview goes on from there.
+/// Break: a repeat hears that the override is not at its end, so it asks again without an end.
+#[test]
+fn a_repeat_of_an_override_with_an_unknown_end_says_so() {
+    let (fixture, files) = held();
+    let server = Server::of(&fixture, &files, Clock::Synchronized);
+    let ask = server.ask();
+    let key = apex_key(&name(APEX));
+    let new = NewOverride {
+        audit: [1; 16],
+        command: &command("r1"),
+        apex: &key,
+        asked: OverrideWay::Serve,
+        actor: "a",
+        by: &Acting::socket("a"),
+        shown: "",
+        said: "",
+    };
+    let control = &server.manager.control;
+    let now = UnixSeconds::new(NOW + 60);
+    control.record_override(&new, now).unwrap();
+    let runs = OverrideError::NotSettled(String::from("the override r1"));
+    assert_eq!(server.release("r1", &ask), Err(runs));
+    control
+        .end_override(&new, OverrideEnd::Unknown, now)
+        .unwrap();
+    for _ in 0..2 {
+        let says = server.release("r1", &ask);
+        assert_eq!(says, Err(OverrideError::NotKnown(command("r1"))));
+    }
+    assert!(server.serves().is_err());
+    server.release("r2", &server.ask()).unwrap();
+    assert_eq!(server.serves(), Ok(fixture.serial()));
+}
+
 /// The same request sent again acts once, also where the first answer got lost and the server started
 /// again: the audit has the answer. An answer to a preview that no request used is gone after a start,
 /// so the request is refused and the hold stands.

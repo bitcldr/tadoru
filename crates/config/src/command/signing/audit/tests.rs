@@ -244,21 +244,24 @@ fn no_receipt_from_before_a_restore_stays() {
 
 /// The ledger of an archive has an override with no end. Where the witness of the archive has its
 /// receipt, the start after the restore says that it was carried out. Where this node carried it out
-/// after the backup, nothing of the archive says so, and it ends unknown. Where the archive has no
+/// after the backup, nothing of the archive says so, and the restore itself ends it as unknown, also for
+/// an archive with no witness. Where the archive has no
 /// ledger, the one of this node stays, and its receipt counts. The zone is held again in each case, and
 /// no receipt stays.
 /// Breaks: the restore leaves the row to the start, which says that nothing was carried out. The receipt
 /// of this node counts beside the ledger of an archive. The ledger of this node counts as one of an
-/// archive.
+/// archive. An archive with no witness ends nothing.
 #[test]
 fn an_override_that_came_with_a_restore_ends_by_its_archive() {
-    for (carried_out, keeps_ledger, expected) in [
-        ("before the backup", false, AuditState::Applied),
-        ("after the backup", false, AuditState::Unknown),
-        ("after the backup", true, AuditState::Applied),
+    let (before, after) = ("before the backup", "after the backup");
+    for (carried_out, keeps_ledger, has_witness, expected) in [
+        (before, false, true, AuditState::Applied),
+        (after, false, true, AuditState::Unknown),
+        (after, false, false, AuditState::Unknown),
+        (after, true, true, AuditState::Applied),
     ] {
-        let case = format!("{carried_out}, {keeps_ledger}");
-        let is_in_archive = carried_out == "before the backup";
+        let case = format!("{carried_out}, {keeps_ledger}, {has_witness}");
+        let is_in_archive = carried_out == before;
         let cut = Cut::after_the_row();
         if is_in_archive {
             cut.releases(AUDIT);
@@ -277,7 +280,14 @@ fn an_override_that_came_with_a_restore_ends_by_its_archive() {
             ..RESTORE
         };
         let dir = &cut.fixture.dir;
-        built_with(restore, dir, staged.path(), Some(&copy), NOW + 5, kept);
+        let copy = has_witness.then_some(&copy);
+        built_with(restore, dir, staged.path(), copy, NOW + 5, kept);
+        // The restore writes an unknown end itself, and a start gives each other one.
+        let published = match expected {
+            AuditState::Unknown => AuditState::Unknown,
+            _ => AuditState::Received,
+        };
+        assert_eq!(cut.row().state, published, "{case}");
         for _ in 0..2 {
             cut.start();
             assert_eq!(cut.row().state, expected, "{case}");

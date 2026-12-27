@@ -2358,7 +2358,8 @@ is not what the preview showed.
 The audit keeps what the person saw. A request sent again as it was gets `not-settled` while the
 first one runs, and the first outcome after it, also after a restart. With no `Idempotency-Key` the
 `ask` names the command. An `ask` that no request used is gone after a restart, and the request is
-refused.
+refused. An override that a restore ended with no proof of its outcome answers `signing-unknown`, also
+each later time. Ask for the preview again, because it says what stands now.
 
 In this version `serve` alone can be taken. `leave` and `delete` are closed and answer
 `signing-refused`. `answer` is text for a person.
@@ -2382,7 +2383,7 @@ Role: `admin`, or the server's own uid or root on the socket.
 | 403 | [`Problem`](#schema-problem) as `application/problem+json` | An account that is not an admin, or a session cookie without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
 | 404 | [`Problem`](#schema-problem) as `application/problem+json` | The name is not held and was not served signed (`nothing-held`) |
 | 408 | [`Problem`](#schema-problem) as `application/problem+json` | The body was not whole 10 seconds after the head (`body-too-slow`). |
-| 409 | [`Problem`](#schema-problem) as `application/problem+json` | The `ask` is unknown, used, too old, or of another caller, name or action, or something moved since the preview (`signing-changed`). A change of the name is not at its end (`not-settled`). Or the way cannot be taken (`signing-refused`), and the detail says why |
+| 409 | [`Problem`](#schema-problem) as `application/problem+json` | The `ask` is unknown, used, too old, or of another caller, name or action, or something moved since the preview (`signing-changed`). A change of the name is not at its end (`not-settled`). A restore ended this override, and nothing says if it was carried out (`signing-unknown`). Or the way cannot be taken (`signing-refused`), and the detail says why |
 | 413 | [`Problem`](#schema-problem) as `application/problem+json` | The body passes the limit of this route, 16 KiB (`body-too-large`). |
 | 415 | [`Problem`](#schema-problem) as `application/problem+json` | The body is not `application/json` |
 | 422 | [`Problem`](#schema-problem) as `application/problem+json` | The body is JSON and not one that this route can use (`unreadable-body`) |

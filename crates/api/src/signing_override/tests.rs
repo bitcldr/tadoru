@@ -170,6 +170,21 @@ async fn a_body_that_says_no_way_does_nothing() {
     assert_eq!(code(&text), "signing-refused");
 }
 
+/// An override with an unknown end has a kind of its own, so a client does not send it again as one that
+/// runs. Break: it is `not-settled`.
+#[test]
+fn an_unknown_end_is_no_change_that_runs() {
+    let command = config::CommandId::new("api:override:one").unwrap();
+    let unknown = refusal(&OverrideError::NotKnown(command));
+    let open = refusal(&OverrideError::NotSettled(String::from("the override one")));
+    let kinds = [unknown, open].map(|problem| {
+        let text = serde_json::to_value(&problem).unwrap();
+        (text["type"].clone(), text["status"].clone())
+    });
+    let kind = |word: &str| (json!(format!("/problems/{word}")), json!(409));
+    assert_eq!(kinds, [kind("signing-unknown"), kind("not-settled")]);
+}
+
 /// The answer of an override that takes too long names its command and says that the same request can go
 /// again. Break: it says that a request with no key is a command of its own.
 #[tokio::test]

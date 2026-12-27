@@ -270,7 +270,8 @@ pub async fn check(
 /// The audit keeps what the person saw. A request sent again as it was gets `not-settled` while the
 /// first one runs, and the first outcome after it, also after a restart. With no `Idempotency-Key` the
 /// `ask` names the command. An `ask` that no request used is gone after a restart, and the request is
-/// refused.
+/// refused. An override that a restore ended with no proof of its outcome answers `signing-unknown`, also
+/// each later time. Ask for the preview again, because it says what stands now.
 ///
 /// In this version `serve` alone can be taken. `leave` and `delete` are closed and answer
 /// `signing-refused`. `answer` is text for a person.
@@ -298,7 +299,7 @@ pub async fn check(
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows, and not the server's own uid or root on the socket"),
         (status = 403, body = Problem, content_type = "application/problem+json", description = "An account that is not an admin, or a session cookie without its forgery token"),
         (status = 404, body = Problem, content_type = "application/problem+json", description = "The name is not held and was not served signed (`nothing-held`)"),
-        (status = 409, body = Problem, content_type = "application/problem+json", description = "The `ask` is unknown, used, too old, or of another caller, name or action, or something moved since the preview (`signing-changed`). A change of the name is not at its end (`not-settled`). Or the way cannot be taken (`signing-refused`), and the detail says why"),
+        (status = 409, body = Problem, content_type = "application/problem+json", description = "The `ask` is unknown, used, too old, or of another caller, name or action, or something moved since the preview (`signing-changed`). A change of the name is not at its end (`not-settled`). A restore ended this override, and nothing says if it was carried out (`signing-unknown`). Or the way cannot be taken (`signing-refused`), and the detail says why"),
         (status = 415, body = Problem, content_type = "application/problem+json", description = "The body is not `application/json`"),
         (status = 422, body = Problem, content_type = "application/problem+json", description = "The body is JSON and not one that this route can use (`unreadable-body`)"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
@@ -426,6 +427,12 @@ fn refusal(error: &OverrideError) -> Problem {
             StatusCode::CONFLICT,
             "signing-changed",
             "This is not what stands now",
+            error.to_string(),
+        ),
+        OverrideError::NotKnown(_) => Problem::new(
+            StatusCode::CONFLICT,
+            "signing-unknown",
+            "It is not known how this override ended",
             error.to_string(),
         ),
         OverrideError::Lost

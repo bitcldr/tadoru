@@ -360,9 +360,10 @@ impl Locked<'_> {
                 command: command.clone(),
                 problem: result,
             }),
-            AuditState::Received | AuditState::Unknown => {
+            AuditState::Received => {
                 Err(OverrideError::NotSettled(format!("the override {command}")))
             }
+            AuditState::Unknown => Err(OverrideError::NotKnown(command.clone())),
         }
     }
 

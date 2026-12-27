@@ -505,9 +505,12 @@ fn a_receipt_comes_in_only_with_its_row_in_the_ledger() {
 /// Breaks: leave one of the four parts of the row out. Ask the witness of this node. End each row.
 #[test]
 fn an_override_of_an_archive_that_nothing_proves_ends_unknown() {
-    let of_archive = |ends: bool| {
+    let of_archive = |ends: bool, audit: [u8; 16]| {
         let (dir, copy) = store();
-        let target = leaves("b.test", None, None);
+        let target = SigningTarget {
+            permission: Some(Permission::asked(audit)),
+            ..leaves("b.test", None, None)
+        };
         let at = target.apex.clone();
         copy.decides(&decision("c", DecisionKind::Leave, vec![target]), AT)
             .unwrap();
@@ -526,9 +529,9 @@ fn an_override_of_an_archive_that_nothing_proves_ends_unknown() {
     ] {
         for ends in [Some(true), Some(false), None] {
             let case = format!("{name} {at} {asked:?} {audit:?} {ends:?}");
-            // This node has the receipt in each case.
-            let (_dir, local) = of_archive(true);
-            let copy = ends.map(of_archive);
+            // This node has a receipt of its own in each case.
+            let (_dir, local) = of_archive(true, [9; 16]);
+            let copy = ends.map(|ends| of_archive(ends, [b'b'; 16]));
             let copy = copy.as_ref().map(|(_dir, copy)| copy);
             let (_ledger_dir, ledger) = ledger();
             asks(&ledger, "done", &apex("z.test"), asked, [1; 16]);
@@ -554,9 +557,16 @@ fn an_override_of_an_archive_that_nothing_proves_ends_unknown() {
                 merged_with(&local, copy, &ledger, &restore, LATER);
                 let receipt = local.decision(&command("c")).unwrap().unwrap();
                 // The one of the archive took the place of the one here, or that one is void.
-                let result = receipt.head.end.unwrap().result;
-                let is_applied = result == DecisionResult::Applied;
-                assert_eq!(is_applied, comes && ends == Some(true), "{case}");
+                let row = ledger.signing_override(&command(name)).unwrap().unwrap();
+                assert_eq!(receipt.carried_out(&row).is_some(), comes, "{case}");
+                let end = receipt.head.end.unwrap();
+                if comes {
+                    let is_whole = end.result == DecisionResult::Applied;
+                    assert_eq!(is_whole, ends == Some(true), "{case}");
+                    assert!(is_whole || end.made == Some(true), "{case}: {end:?}");
+                } else {
+                    assert_eq!(end.result, DecisionResult::Void, "{case}");
+                }
             }
         }
     }

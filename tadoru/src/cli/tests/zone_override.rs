@@ -245,6 +245,7 @@ fn a_lost_answer_is_asked_for_again() {
     let writes = || problem("503 Service Unavailable", "still-writing", "it goes on");
     let open = || problem("409 Conflict", "not-settled", "it runs");
     let changed = || problem("409 Conflict", "signing-changed", "it moved");
+    let unknown = || problem("409 Conflict", "signing-unknown", "a restore ended it");
     let full = || problem("503 Service Unavailable", "too-many-changes", "it is full");
     let limited = || problem("429 Too Many Requests", "too-many-requests", "it is fast");
     let not_known = Err("it is not known if this was done");
@@ -254,6 +255,7 @@ fn a_lost_answer_is_asked_for_again() {
         (vec![open(), done()], 1, Err("it runs")),
         (vec![changed(), done()], 1, Err("it moved")),
         (vec![writes(), changed(), done()], 2, Err("it moved")),
+        (vec![writes(), unknown(), done()], 2, Err("a restore ended")),
         (vec![writes(), full(), done()], 3, Ok("the hold ended")),
         (
             vec![String::new(), limited(), done()],
