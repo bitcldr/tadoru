@@ -9,11 +9,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use super::check::unsigned_form as stripped;
 use super::tests::{FREE, NOW, TestKey, at, base, check, days, rules_of};
 use dns_proto::{HashedName, Nsec3};
 
 use super::*;
-use crate::digest::wire_form;
 use crate::testing::Draw;
 use crate::{Found, ZoneId};
 
@@ -386,36 +386,6 @@ fn keys(draw: &mut Draw) -> Vec<TestKey> {
             return keys;
         }
     }
-}
-
-/// What a zone serves, with no time and no signature, and with no serial.
-fn stripped(zone: &Zone) -> Vec<Vec<u8>> {
-    let mut forms: Vec<Vec<u8>> = zone
-        .served_records()
-        .cloned()
-        .map(|mut record| {
-            match &mut record.rdata {
-                RData::Rrsig(rrsig) => {
-                    *rrsig = Rrsig::new(
-                        rrsig.type_covered(),
-                        rrsig.algorithm(),
-                        rrsig.labels(),
-                        rrsig.original_ttl(),
-                        0,
-                        0,
-                        rrsig.key_tag(),
-                        rrsig.signer_name().clone(),
-                        Vec::new(),
-                    );
-                }
-                RData::Soa(soa) => soa.serial = Serial::new(0),
-                _ => {}
-            }
-            wire_form(&record)
-        })
-        .collect();
-    forms.sort();
-    forms
 }
 
 /// The signature sets of the type `rtype` at `owner`.

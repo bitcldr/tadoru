@@ -23,6 +23,8 @@ use crate::signed::CHAIN;
 use crate::signed_file::Denial;
 use crate::{ContentDigest, RowState, SignedError, Witnessed, Zone, key_of};
 
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+pub mod check;
 mod nsec;
 pub(crate) mod nsec3;
 mod room;

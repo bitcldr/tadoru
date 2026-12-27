@@ -2,11 +2,11 @@
 //! one input differ, as with ECDSA, and a second signature that nobody asked for shows.
 
 use std::cell::Cell;
-use std::collections::BTreeSet;
 use std::time::Duration;
 
 use dns_proto::{Algorithm, DnskeyFlags};
 
+use super::check::{self, octets, rrsigs};
 use super::*;
 use crate::digest::wire_form;
 use crate::signed::Signed;
@@ -247,18 +247,6 @@ pub(super) fn same(judged: Judged) -> Version {
     }
 }
 
-fn rrsigs(zone: &Zone) -> impl Iterator<Item = (&Record<'static>, &Rrsig<'static>)> {
-    zone.signed()
-        .unwrap()
-        .owners
-        .values()
-        .flatten()
-        .filter_map(|record| match &record.rdata {
-            RData::Rrsig(rrsig) => Some((record, rrsig)),
-            _ => None,
-        })
-}
-
 fn rrsig<'z>(zone: &'z Zone, owner: &str, rtype: RecordType) -> &'z Rrsig<'static> {
     let found: Vec<_> = rrsigs(zone)
         .filter(|(record, rrsig)| record.name == name(owner) && rrsig.type_covered() == rtype)
@@ -279,89 +267,9 @@ fn list(zone: &Zone) -> Vec<(String, u16)> {
     list
 }
 
-/// What `rrsig` covers over `records`, by RFC 4034 section 3.1.8.1, for a zone with no name under
-/// a wildcard. The fields and the order are written here by hand. The canonical form of the data
-/// comes from `dns-proto`, as in the signer, so this is no check of that form.
-fn octets(rrsig: &Rrsig<'_>, records: &[&Record<'static>]) -> Vec<u8> {
-    let mut out = Vec::new();
-    out.extend(rrsig.type_covered().value().to_be_bytes());
-    out.extend([rrsig.algorithm().value(), rrsig.labels()]);
-    out.extend(rrsig.original_ttl().to_be_bytes());
-    out.extend(rrsig.signature_expiration().to_be_bytes());
-    out.extend(rrsig.signature_inception().to_be_bytes());
-    out.extend(rrsig.key_tag().to_be_bytes());
-    out.extend(rrsig.signer_name().wire().to_ascii_lowercase());
-    let data: BTreeSet<Vec<u8>> = records
-        .iter()
-        .map(|record| {
-            let mut data = Vec::new();
-            record.rdata.write_canonical(&mut data).unwrap();
-            data
-        })
-        .collect();
-    for data in data {
-        out.extend(records[0].name.wire().to_ascii_lowercase());
-        out.extend(rrsig.type_covered().value().to_be_bytes());
-        out.extend([0, 1]);
-        out.extend(rrsig.original_ttl().to_be_bytes());
-        out.extend(u16::try_from(data.len()).unwrap().to_be_bytes());
-        out.extend(data);
-    }
-    out
-}
-
-/// Every set that must have a signature has one good one by each key that signs it, whose fields
-/// are right at `now`, and there is no other. The sets come from the records that the zone serves
-/// and its cuts, and not from the list of the signer.
+/// [`check::signatures`] with the keys of these tests, which counts no check.
 pub(super) fn check(zone: &Zone, keys: &[TestKey], now: u64) {
-    let mut sets: std::collections::BTreeMap<(Vec<u8>, u16), Vec<&Record<'static>>> =
-        std::collections::BTreeMap::new();
-    for record in zone.served_records() {
-        let rtype = record.record_type();
-        let signed = match zone.cut_at_or_above(&record.name) {
-            Some(cut) => {
-                cut.ns()[0].name == record.name
-                    && [RecordType::DS, RecordType::NSEC].contains(&rtype)
-            }
-            None => rtype != RecordType::RRSIG,
-        };
-        if signed {
-            let key = (record.name.wire().to_ascii_lowercase(), rtype.value());
-            sets.entry(key).or_default().push(record);
-        }
-    }
-    let mut good = 0;
-    for ((owner, rtype), records) in &sets {
-        let signers = keys.iter().filter(|key| match *rtype {
-            48 => key.keys,
-            _ => key.rest,
-        });
-        for key in signers {
-            let found = rrsigs(zone)
-                .filter(|(record, rrsig)| {
-                    record.name.wire().to_ascii_lowercase() == *owner
-                        && rrsig.type_covered().value() == *rtype
-                        && rrsig.key_tag() == key.dnskey.key_tag()
-                        && key.wrote(&octets(rrsig, records), rrsig.signature())
-                })
-                .collect::<Vec<_>>();
-            assert_eq!(found.len(), 1, "{} {rtype}", records[0].name);
-            let (record, rrsig) = found[0];
-            assert_eq!(record.name.wire(), records[0].name.wire());
-            assert_eq!(record.ttl, records[0].ttl);
-            assert_eq!(rrsig.original_ttl(), records[0].ttl.seconds());
-            assert_eq!(rrsig.signer_name().wire(), zone.apex().wire());
-            // A wildcard label counts, but for the first one of the owner (RFC 4034 section 3.1.3).
-            let owner = records[0].name.to_string();
-            let owner = owner.trim_end_matches('.');
-            let labels = owner.strip_prefix("*.").unwrap_or(owner).split('.').count();
-            assert_eq!(usize::from(rrsig.labels()), labels);
-            assert!(u64::from(rrsig.signature_inception()) <= now);
-            assert!(u64::from(rrsig.signature_expiration()) > now);
-            good += 1;
-        }
-    }
-    assert_eq!(rrsigs(zone).count(), good, "no other signature");
+    check::signatures(zone, keys, now, TestKey::wrote);
 }
 
 /// `zone` with each signature changed by `change`, by hand and past the gate.
