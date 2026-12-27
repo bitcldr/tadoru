@@ -9,9 +9,12 @@
 //!    zone there with no signing policy is stopped, and so is a name with no zone.
 //! 2. A generation gives a signed zone a new version or a thaw, or ends its signing, only by a
 //!    decision ([`Locked::guard_signing`]).
-//! 3. No other writer of a journal and no end of an old command runs for a signed zone
-//!    ([`ConfigManager::signing_bar`]). A start asks once for each zone ([`StartBars`]), and each
-//!    of its steps that writes for a zone takes that answer.
+//! 3. Nothing else writes to the journal of a signed zone or ends an old command of it
+//!    ([`ConfigManager::signing_bar`]). Only an update, a freeze and a thaw of a running server do, and
+//!    each has a gate of its own (`takes_an_update`, [`ConfigManager::frozen_refusal`]). A start asks once for
+//!    each zone ([`StartBars`]), and each of its steps that writes for a zone takes that answer.
+//!
+//! A zone whose signing ended is an unsigned one for each part, also while its old files are there.
 //!
 //! On a server that signs nothing the store protects no name, and each part ends at its first look.
 

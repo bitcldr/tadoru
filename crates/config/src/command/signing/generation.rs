@@ -1660,7 +1660,9 @@ impl Locked<'_> {
                 continue;
             };
             // The renewal of a version that nobody serves any more has nothing left to do. Each other
-            // entry has an end of its own, such as a frame of the journal, and only that end clears it.
+            // entry has an end of its own, such as the frame of an update or of a freeze, and only that
+            // end clears it. A freeze never comes to a zone here: it is refused while a change of signed
+            // zones is open, and an open freeze refuses the end of the signing.
             let open = self.unsettled().of(&id);
             if matches!(open, Some(Open::Row(_) | Open::Rename(_))) {
                 self.owe(&id, None);

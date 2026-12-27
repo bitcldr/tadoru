@@ -4,13 +4,12 @@
 use zone::journal::Kind;
 use zone_store::journal::{FAIL_NEXT_APPEND, FAIL_NEXT_SYNC, KEEP_NEXT_TAIL, TEAR_NEXT_APPEND};
 
-use super::faults::held;
+use super::faults::{held, let_proofs, stop_proofs};
 use super::keys::Store;
 use super::keys::leaves::{Permitted, facts, plain_serial};
 use super::starts::pass;
-use super::thaws::{Frozen, freeze, thaw};
+use super::thaws::{Frozen, freeze, thaw, try_freeze};
 use super::*;
-use crate::command::signing::guard::hooks::with_later_build;
 use crate::command::{Thaw, ThawSerial};
 
 /// The `zone.toml` of the zone once its signing ends, with a policy for updates.
@@ -271,10 +270,41 @@ fn foreign(journal: &[u8]) -> Vec<u8> {
 fn a_frozen_zone_does_not_leave() {
     let (disk, serial) = Disk::signed();
     let server = disk.start(T0);
-    with_later_build(|| freeze(&server));
+    freeze(&server);
     let _permitted = Permitted::new();
     let refused = server.save("leave", replace(META, OPEN)).unwrap_err();
     let says = refused.to_string();
     assert!(says.contains("tadoru zone thaw example-test"), "{says}");
     assert_eq!(server.serves(), Ok(serial));
+}
+
+/// A freeze while an end of the signing is open is refused, and it leaves no frame, no entry and no
+/// command. Once the change is at its end, the same freeze is made.
+/// Break: a freeze does not ask for an open change.
+#[test]
+fn a_freeze_waits_for_an_open_end_of_the_signing() {
+    let marked = Marked::new();
+    let server = marked.start();
+    let before = marked.journal();
+    let permitted = Permitted::new();
+    stop_proofs(&marked.disk, None);
+    server.save("leave", replace(META, OPEN)).unwrap_err();
+    drop(permitted);
+    let refused = try_freeze(&server, "freeze").unwrap_err();
+    assert!(
+        matches!(refused, CommandError::NotSettled { .. }),
+        "{refused:?}"
+    );
+    assert!(marked.journal() == before);
+    let manager = &server.manager;
+    assert!(manager.locked_for_tests(|locked| locked.unsettled().of(&id()).is_none()));
+    let name = CommandId::new("freeze").unwrap();
+    assert!(manager.control.get(&name).unwrap().is_none());
+
+    let_proofs(&marked.disk);
+    pass(&server, 40);
+    marked.has_left(&server, "after");
+    freeze(&server);
+    assert_eq!(marked.frames().last(), Some(&Kind::Freeze));
+    assert_eq!(plain_serial(&server), Ok(marked.serial + 1));
 }

@@ -46,15 +46,18 @@ pub(super) struct Frozen {
     text: String,
 }
 
-fn freeze_as(server: &Server, name: &str) -> Freeze {
+pub(super) fn try_freeze(server: &Server, name: &str) -> Result<Freeze, CommandError> {
     let by = (
         crate::command::tests::by_hand(),
         Authority::Socket,
         tadoru_core::Acting::server(),
     );
     let name = CommandId::new(name).unwrap();
-    let made = server.manager.zones().freeze(&id(), name, by, at(15));
-    made.unwrap()
+    server.manager.zones().freeze(&id(), name, by, at(15))
+}
+
+fn freeze_as(server: &Server, name: &str) -> Freeze {
+    try_freeze(server, name).unwrap()
 }
 
 pub(super) fn freeze(server: &Server) {

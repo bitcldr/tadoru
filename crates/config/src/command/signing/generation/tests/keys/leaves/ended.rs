@@ -254,7 +254,10 @@ fn a_new_key_that_never_served_is_not_the_one_of_the_ended_signing() {
             });
             let saved = server.save_keys_as_asked("fresh", table(), asked, &mut makes);
             BEFORE_POINTER.with(|hook| hook.borrow_mut().take());
-            assert!(saved.unwrap().keys.is_none(), "{case:?}");
+            // The answer names the new key, and no version that it signed.
+            let keys = saved.unwrap().keys.unwrap();
+            assert_eq!(Some(keys.key), zoned.keys.identity(CURRENT), "{case:?}");
+            assert_eq!(keys.serial, None, "{case:?}");
             server
         } else {
             drop(server);
@@ -724,5 +727,50 @@ fn a_name_that_left_is_not_withheld_after_the_repair() {
                 over.is_some_and(|zone| zone.id().as_str() == "wide" && zone.stopped().is_none());
             assert_eq!(is_wide, is_below, "{case}");
         }
+    }
+}
+
+/// A freeze right after the end of a signing is one of an unsigned zone, also while the old files of the
+/// zone are there. Where the disk does not say whether it has the freeze, the zone waits as an unsigned one
+/// does, with no entry of the signing, so the old files go all the same. A start then finds the freeze.
+/// Break: the freeze is written as one of a signed zone.
+#[test]
+fn a_freeze_after_an_ended_signing_is_one_of_an_unsigned_zone() {
+    use super::super::super::thaws::try_freeze;
+    use zone_store::journal::{FAIL_NEXT_SYNC, KEEP_NEXT_TAIL};
+    for fails in [false, true] {
+        let zoned = Zoned::new();
+        let server = zoned.start();
+        let permitted = Permitted::new();
+        zoned.cut(Cut::Key);
+        server.save("leave", replace(META, PLAIN)).unwrap();
+        drop(permitted);
+        let served = plain_serial(&server).unwrap();
+        FAIL_NEXT_SYNC.set(fails);
+        KEEP_NEXT_TAIL.set(fails);
+        let made = try_freeze(&server, "freeze");
+        KEEP_NEXT_TAIL.set(false);
+        assert_eq!(made.is_err(), fails, "{made:?}");
+        assert!(zoned.disk.is_open(), "{fails}: the key file is still there");
+        let manager = &server.manager;
+        let has_entry = manager.locked_for_tests(|locked| locked.unsettled().of(&id()).is_some());
+        assert!(!has_entry, "{fails}");
+        let head = manager.head(&id());
+        let waits = matches!(
+            head,
+            Some(crate::command::journal::updates::Head::Unsettled { .. })
+        );
+        assert_eq!(waits, fails, "{head:?}");
+
+        zoned.keys.heal();
+        manager.settle_signing(at(95));
+        assert!(!zoned.disk.is_open(), "{fails}: the old files went");
+        assert_eq!(server.row("leave").problem, Some(sentence()), "{fails}");
+        assert_eq!(plain_serial(&server), Ok(served), "{fails}");
+        drop(server);
+        let server = zoned.start();
+        assert_eq!(server.state("freeze"), CommandState::Activated, "{fails}");
+        assert!(server.manager.files_held(&id()).waits(), "{fails}");
+        assert_eq!(plain_serial(&server), Ok(served), "{fails}");
     }
 }

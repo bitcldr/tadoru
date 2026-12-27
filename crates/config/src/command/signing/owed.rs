@@ -1028,7 +1028,7 @@ pub(super) fn failed_with(problem: &str, brings_a_key: bool) -> String {
 /// Whether the new key file of the zone `id` came into place by a change that runs, where `problem` has
 /// its words. `None` where a restore ended the change, because nothing says it then.
 pub(super) fn has_key_of(problem: Option<&str>, id: &ZoneId) -> Option<bool> {
-    if problem == Some(RESTORED) {
+    if problem.is_some_and(|problem| problem.starts_with(RESTORED)) {
         return None;
     }
     let own = format!("zone {id}: {KEY_STAYS}");

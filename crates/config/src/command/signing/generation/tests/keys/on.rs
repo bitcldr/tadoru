@@ -612,6 +612,13 @@ fn the_words_of_a_change_say_whether_its_key_came() {
     for (problem, came) in [
         (None, Some(true)),
         (Some("a restore ended the rest of the change"), None),
+        (
+            Some(
+                "a restore ended the rest of the change; zone other-test ended its signing. Its key \
+                 file has a new name",
+            ),
+            None,
+        ),
         (Some("zone other-test: no"), Some(true)),
         (Some(&*own), Some(true)),
         (Some(&*format!("zone other-test: no; {own}")), Some(true)),

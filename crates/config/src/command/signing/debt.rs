@@ -161,7 +161,8 @@ pub(super) fn sentence_of(decision: &SigningDecision) -> Option<String> {
 impl Locked<'_> {
     /// Take away the old files of each name whose signing ended, and give the ledger each result that
     /// it does not have yet. A change that an owner still brings to its end is left to that owner.
-    /// What fails is tried again later, and no other zone waits for it.
+    /// What fails is tried again later, and no other zone waits for it. It returns no error, so a file that
+    /// stays never keeps an open write of a zone, such as a freeze, from its end.
     pub(super) fn pay_debts(&self, now: UnixSeconds) {
         let owed = || Some(self.protected_names()?.owed().clone());
         let is_told = |command: &CommandId| self.renewal_marks.is_told(command);

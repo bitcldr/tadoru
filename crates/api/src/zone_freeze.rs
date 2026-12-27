@@ -1577,6 +1577,48 @@ mod tests {
         }
     }
 
+    /// While a thaw waits, a freeze of the zone is refused, and why the thaw waits can name a file of any
+    /// zone. A caller who can view everything gets these words. A caller with a right on this zone alone
+    /// gets fixed words of the same status, for the first try of a key and for its repeat.
+    /// Break: the refusal says that its words are about the file of the zone alone.
+    #[cfg(debug_assertions)]
+    #[tokio::test]
+    async fn a_freeze_before_a_waiting_thaw_says_why_to_who_views_everything() {
+        use tadoru_core::rights::{Level, Rights};
+        let (_dir, state, manager) = crate::zones::tests::four_zones_state(Role::Operator);
+        let zone = zone::ZoneId::new("frozen-zone").unwrap();
+        config::fail_next_thaw_append_for_tests();
+        let asked = |key: &str| super::Asked {
+            command: config::CommandId::new(key).unwrap(),
+            keyed: true,
+            deadline: tokio::time::Instant::now() + crate::WRITE_TIMEOUT,
+        };
+        let serial = config::ThawSerial::AsWritten;
+        let thawed = super::thawed(&state, &zone, asked("k-thaw"), &kernel(), serial).await;
+        assert_eq!(
+            thawed.status(),
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "the thaw waits"
+        );
+        assert!(manager.zones().thaw_waits().unwrap().is_some());
+        let apex = dns_proto::Name::from_text("frozen.test").unwrap();
+        let of_the_zone = crate::auth::Caller {
+            rights: Rights::on_zone(apex, Level::Modify),
+            how: crate::auth::How::Token,
+            role: Role::Limited,
+            ..kernel()
+        };
+        for (caller, key, hears) in [(&kernel(), "k-all", true), (&of_the_zone, "k-own", false)] {
+            for _ in 0..2 {
+                let answer = super::froze(&state, &zone, asked(key), caller).await;
+                assert_eq!(answer.status(), StatusCode::UNPROCESSABLE_ENTITY, "{key}");
+                let body = axum::body::to_bytes(answer.into_body(), usize::MAX).await;
+                let body = String::from_utf8(body.unwrap().to_vec()).unwrap();
+                assert_eq!(body.contains("a thaw of the zone waits"), hears, "{body}");
+            }
+        }
+    }
+
     /// The read of what the next start does has the time that the request has left. Where it is late,
     /// fails or ends in a panic, the answer says that this is not known, and it sends nobody to a restart
     /// that helps. A thaw of another zone says nothing of this one.
