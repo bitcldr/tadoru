@@ -4,7 +4,7 @@ name: Scheduled Checks
 # advisories of the dependencies, the published blocklists and the public forwarders, the three
 # tests that need root, a minute of fuzz for each target, and the long fuzz as a rotation. Each
 # Sunday adds the benchmark harness, the comparison with BIND, the test at the bound of a config
-# root and the test of the lookups of a named forwarder.
+# root, the long walk of a signed zone and the test of the lookups of a named forwarder.
 #
 # Every job runs on a hosted runner of its own, so the jobs run side by side, and a failure of one
 # hides no other. No job reads a file of another. Each job of this file runs only for `main`. That
@@ -15,7 +15,7 @@ name: Scheduled Checks
 # (cargo-deny builds cold, then reads each lock), the lists about 10, the forwarders 8, the root
 # tests 45, the smoke fuzz one job for each crate with a fuzz workspace, 4 to 8 minutes each where
 # the cache holds the build, and the rotation 4 jobs of 45 to 120. On Sunday the harness 15, the
-# comparison 20, the bound 10 and the lookups 10. Most nights the builds of the fuzz start cold,
+# comparison 20, the bound 10, the walk 30 and the lookups 10. Most nights the builds of the fuzz start cold,
 # because nightly moves each day, so the smoke fuzz can take longer.
 on:
   schedule:
@@ -39,6 +39,7 @@ on:
           - blocklists
           - forwarders
           - bounds
+          - signed-walk
           - lookups
           - smoke-fuzz
           - fuzz-rotation
@@ -1259,6 +1260,34 @@ jobs:
       # `cargo test`.
       - name: A list near the bound of the set survives a stop
         run: cargo test -p config --lib watcher::tests::owed::a_list_near_the_bound_of_the_set_survives_a_stop -- --ignored --exact --nocapture
+
+  signed-walk:
+    if: ${{ github.ref == 'refs/heads/main' && (github.event.schedule == '0 3 * * 0' || inputs.suite == 'all' || inputs.suite == 'signed-walk') }}
+    name: the long walk of a signed zone
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the toolchain
+        run: |
+          set -euo pipefail
+          channel=$(sed -n 's/^channel *= *"\(.*\)"$/\1/p' rust-toolchain.toml)
+          [ -n "$channel" ] || { echo "::error::no channel in rust-toolchain.toml"; exit 1; }
+          rustup toolchain install "$channel" --profile minimal
+          echo "RUSTUP_TOOLCHAIN=$channel" >> "$GITHUB_ENV"
+
+      # Drawn writes, renewals, faults and restarts over one signed zone, for 300 seeds. `cargo test`
+      # runs a few seeds, so this one is left out of it. A failure names its seed.
+      # The output must say that the one test ran, so a name that matches nothing cannot pass.
+      - name: A signed zone keeps what it answered
+        run: |
+          set -o pipefail
+          cargo test -p config --lib walk::a_long_walk_of_writes_faults_and_restarts -- \
+            --ignored --nocapture | tee walk.log
+          grep -q "1 passed" walk.log
 
   lookups:
     if: ${{ github.ref == 'refs/heads/main' && (github.event.schedule == '0 3 * * 0' || inputs.suite == 'all' || inputs.suite == 'lookups') }}

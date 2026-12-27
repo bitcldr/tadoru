@@ -19,6 +19,7 @@ use crate::command::tests::replace;
 use crate::command::{Client, DoubtShare, UpdatesWaiting, ZoneState};
 
 mod freezes;
+mod walk;
 mod writers;
 
 /// The shares in the doubt of the one zone of these tests.
