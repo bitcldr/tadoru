@@ -105,6 +105,11 @@ pub(super) struct Noted {
     pub(super) revision: Revision,
     /// The zone that the configuration has at the apex.
     zone: Option<ZoneId>,
+    /// Whether that zone asks for a signature.
+    is_signed: bool,
+    /// The directory of the key file. For a zone that asks for a signature it is its own one. For another
+    /// name it is the one that [`Locked::zone_with_files`] proves, whose files go with the signing.
+    pub(super) keys_of: Option<ZoneId>,
     /// The stops of the zone that serves.
     stops: Option<String>,
     head: Option<Head>,
@@ -124,14 +129,11 @@ pub(super) struct Noted {
 
 /// What stands at one apex.
 pub(super) struct Stands {
-    apex: Name<'static>,
+    pub(super) apex: Name<'static>,
     pub(super) noted: Noted,
     /// The stop that the row gives, with its way out.
     row_stop: Option<String>,
     pub(super) named: Option<NamedZone>,
-    /// The directory of the key file: the one of the zone at the apex, else the one that the row
-    /// names.
-    keys_of: Option<ZoneId>,
     pub(super) key: Option<KeyFile>,
     ends: Option<OpenEnds>,
     pub(super) records: Records,
@@ -169,8 +171,11 @@ impl SigningHandle<'_> {
                 Ok(named) => (named, None),
                 Err(reason) => (None, Some(reason)),
             };
+            // With no answer of the configuration, no other directory is looked for.
+            let is_signed = failed.is_some() || asks_for_a_signature(named.as_ref());
             let id = named.as_ref().map(|(id, _)| id);
-            let before = self.hold_to_read()?.locked().note(&apex, id, None)?;
+            let at = (id, is_signed);
+            let before = self.hold_to_read()?.locked().note(&apex, at, None)?;
             if before.noted.revision != revision {
                 continue;
             }
@@ -195,9 +200,8 @@ impl SigningHandle<'_> {
                 }
             }
             let applying = self.hold_to_read()?;
-            let again = applying
-                .locked()
-                .note(&apex, stands.id(), stands.records.zone())?;
+            let at = (stands.id(), is_signed);
+            let again = applying.locked().note(&apex, at, stands.records.zone())?;
             if again.noted != stands.noted {
                 continue;
             }
@@ -246,12 +250,13 @@ impl ConfigManager {
 }
 
 impl Locked<'_> {
-    /// What stands at `apex`, where the configuration has the zone `id`, or none. The records are not
-    /// read. With no server, `source` is the zone that the words of a stop of the row are for.
+    /// What stands at `apex`, where the configuration has the zone `id`, or none, and says if it asks for a
+    /// signature. The records are not read. With no server, `source` is the zone that the words of a stop
+    /// of the row are for.
     fn note(
         &self,
         apex: &Name<'static>,
-        id: Option<&ZoneId>,
+        (id, is_signed): (Option<&ZoneId>, bool),
         source: Option<&Zone>,
     ) -> Result<Stands, OverrideError> {
         if let Some(command) = self.owner().bar() {
@@ -302,13 +307,18 @@ impl Locked<'_> {
             }
             return Err(OverrideError::NothingToEnd { apex: apex.clone() });
         }
-        let of_row = || ZoneId::new(row.as_ref()?.zone_id.as_deref()?).ok();
-        let keys_of = id.cloned().or_else(of_row);
-        let owes = keys_of
-            .as_ref()
-            .is_some_and(|id| self.unsettled().of(id).is_some());
-        if owes || protected.is_changing(apex) {
-            return Err(OverrideError::NotSettled(format!("a step of {apex}")));
+        let of_row = row.as_ref().and_then(zone_of);
+        let owes = |id: Option<&ZoneId>| id.is_some_and(|id| self.unsettled().of(id).is_some());
+        let not_settled = || OverrideError::NotSettled(format!("a step of {apex}"));
+        if owes(id.or(of_row.as_ref())) || protected.is_changing(apex) {
+            return Err(not_settled());
+        }
+        let keys_of = match is_signed {
+            true => id.cloned().or(of_row),
+            false => self.zone_with_files(apex, (of_row, id.cloned()))?,
+        };
+        if owes(keys_of.as_ref()) {
+            return Err(not_settled());
         }
         let ends = self.control.open_ends(&key);
         let ends = ends.map_err(|error| unknown(&error))?;
@@ -337,6 +347,8 @@ impl Locked<'_> {
             noted: Noted {
                 revision,
                 zone: id.cloned(),
+                is_signed,
+                keys_of,
                 stops,
                 head: id.and_then(|id| self.head(id)),
                 files: id.map(|id| self.marks_of(id)),
@@ -350,7 +362,6 @@ impl Locked<'_> {
             },
             row_stop,
             named: None,
-            keys_of,
             key,
             ends,
             records: Records::Off,
@@ -417,7 +428,8 @@ impl Locked<'_> {
         apex: &Name<'static>,
         taken: &Ask,
     ) -> Result<Stands, OverrideError> {
-        let noted = self.note(apex, taken.noted.zone.as_ref(), None);
+        let at = (taken.noted.zone.as_ref(), taken.noted.is_signed);
+        let noted = self.note(apex, at, None);
         let now = system_time(self.wall_now());
         if taken.times.is_some_and(|times| !times.hold_at(now)) {
             return Err(OverrideError::Changed);
@@ -440,6 +452,16 @@ pub(super) fn other_stop(stops: &str) -> Option<&str> {
     })
 }
 
+/// The zone that `row` names.
+fn zone_of(row: &WitnessRow) -> Option<ZoneId> {
+    ZoneId::new(row.zone_id.as_deref()?).ok()
+}
+
+/// Whether the zone `named` is one that this server signs.
+fn asks_for_a_signature(named: Option<&NamedZone>) -> bool {
+    named.is_some_and(|(_, zone)| zone.kind == Kind::Primary && zone.policy.is_some())
+}
+
 impl Stands {
     fn id(&self) -> Option<&ZoneId> {
         self.named.as_ref().map(|(id, _)| id)
@@ -447,9 +469,25 @@ impl Stands {
 
     /// Whether a zone that asks for a signature is there.
     pub(super) fn is_signed(&self) -> bool {
-        self.named
-            .as_ref()
-            .is_some_and(|(_, zone)| zone.kind == Kind::Primary && zone.policy.is_some())
+        asks_for_a_signature(self.named.as_ref())
+    }
+
+    /// Whether the way `leave` is open for a name with no signed zone, where the zone at the name is still
+    /// the one of [`Noted`].
+    pub(super) fn leaves_unsigned(&self) -> Result<(), OverrideError> {
+        if self.id() != self.noted.zone.as_ref() || self.is_signed() != self.noted.is_signed {
+            return Err(OverrideError::Changed);
+        }
+        if self.is_signed() {
+            return Err(OverrideError::Refused(format!(
+                "a zone that asks for a signature is at {}, so its signing ends with a change of the \
+                 zone alone",
+                self.apex
+            )));
+        }
+        self.judge(OverrideWay::Leave)
+            .map(drop)
+            .map_err(OverrideError::Refused)
     }
 
     /// The preview for `actor`, where `asks` keeps what each open way shows.
@@ -645,7 +683,7 @@ impl Stands {
     }
 
     fn key_place(&self) -> String {
-        match &self.keys_of {
+        match &self.noted.keys_of {
             Some(id) => format!("{KEYS_DIR}/{id}/keys.toml"),
             None => format!("{KEYS_DIR}/"),
         }
@@ -707,7 +745,7 @@ impl Stands {
         });
         let place = self.key_place();
         match (&self.key, self.noted.key_fault) {
-            _ if self.keys_of.is_none() => {
+            _ if self.noted.keys_of.is_none() => {
                 lines.push(String::from("Nothing names the directory of the key file."));
             }
             (None, Some(fault)) => {

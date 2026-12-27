@@ -49,6 +49,54 @@ impl Granted<'_> {
             ..self
         }
     }
+
+    /// Whether `key` is the key file that the person saw, where this is a permission for one alone.
+    fn is_for_key(&self, key: &KeyEnd) -> bool {
+        let seen = self.key.as_ref();
+        seen.is_none_or(|seen| *seen == key.found().map(Ok))
+    }
+
+    pub(super) fn command(&self) -> &CommandId {
+        &self.command
+    }
+
+    /// The target that ends the signing of `apex` with no zone that changes, over the row `base`, where
+    /// this is the permission for that name, the hold `hold` and the generation `active`. `files` is the
+    /// zone whose old files go, and what becomes of its key file. `None` where it is not.
+    pub(super) fn leaves_held(
+        self,
+        apex: &Name<'_>,
+        (hold, active): (Option<&SigningHold>, Revision),
+        base: Option<BaseRow>,
+        files: Option<(ZoneId, KeyEnd)>,
+    ) -> Option<SigningTarget> {
+        if self.apex != *apex || self.hold.as_ref() != hold || self.active != active {
+            return None;
+        }
+        let (zone, key) = files.unzip();
+        let key = key.unwrap_or(KeyEnd::NoFile);
+        if !self.is_for_key(&key) {
+            return None;
+        }
+        let (key_before, retired_name, key_note) = key.parts();
+        Some(SigningTarget {
+            apex: apex_key(apex),
+            zone_id: zone.map(|id| id.as_str().to_owned()),
+            base,
+            row: TargetRow::Stays,
+            fact: SignedFact::End,
+            ends_hold: hold.map(|hold| hold.restore),
+            source: None,
+            key_before,
+            key_after: None,
+            frames: None,
+            end: None,
+            permission: Some(self.permission),
+            retired_name,
+            key_note,
+            rollover: None,
+        })
+    }
 }
 
 /// A name that a generation takes out of the signed state.
@@ -101,6 +149,19 @@ impl KeyEnd {
             Self::NoFile => None,
         }
     }
+
+    /// The identity of the key file, its retired name, and why it stays.
+    fn parts(self) -> (Option<[u8; 32]>, Option<String>, Option<String>) {
+        match self {
+            Self::Retire(identity, name) => (
+                Some(*identity.octets()),
+                Some(name.as_str().to_owned()),
+                None,
+            ),
+            Self::NoFile => (None, None, None),
+            Self::Stays(_, why) => (None, None, Some(why)),
+        }
+    }
 }
 
 impl<'a> Leaving<'a> {
@@ -136,30 +197,22 @@ impl<'a> Leaving<'a> {
         unsigned: Option<&Unsigned>,
         key: KeyEnd,
     ) -> Option<SigningTarget> {
+        if !self.granted.is_for_key(&key) {
+            return None;
+        }
         let Granted {
             command: of,
             apex,
             hold: held,
             active: ran,
             permission,
-            key: seen,
+            key: _,
             lock: _,
         } = self.granted;
-        if seen.is_some_and(|seen| seen != key.found().map(Ok)) {
-            return None;
-        }
         if of != *command || apex != self.apex || held.as_ref() != hold || Some(ran) != active {
             return None;
         }
-        let (key_before, retired_name, key_note) = match key {
-            KeyEnd::Retire(identity, name) => (
-                Some(*identity.octets()),
-                Some(name.as_str().to_owned()),
-                None,
-            ),
-            KeyEnd::NoFile => (None, None, None),
-            KeyEnd::Stays(_, why) => (None, None, Some(why)),
-        };
+        let (key_before, retired_name, key_note) = key.parts();
         let (frames, end) = unsigned.and_then(|one| one.added.clone()).unzip();
         Some(SigningTarget {
             apex: apex_key(&self.apex),

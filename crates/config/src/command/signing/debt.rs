@@ -214,7 +214,12 @@ impl Locked<'_> {
             return;
         };
         let held = self.owner().held();
-        let is_free = |command: &CommandId| !held.iter().any(|(own, _)| own == command);
+        // The end of a hold first gives the clients what stands there, and it needs its record for that.
+        let leaves = self.unsettled().leaves();
+        let is_free = |command: &CommandId| {
+            !held.iter().any(|(own, _)| own == command)
+                && !leaves.iter().any(|(_, own)| own == command)
+        };
         for (apex, Left { command, .. }) in files.iter().filter(|(_, left)| is_free(&left.command))
         {
             if let Err(Waits(problem)) = self.pay(apex, command, now) {

@@ -561,6 +561,7 @@ impl Locked<'_> {
         for (command, state) in self.owner().held() {
             self.retry_one(&command, state, now);
         }
+        self.retry_leaves(now);
         self.pay_debts(now);
     }
 

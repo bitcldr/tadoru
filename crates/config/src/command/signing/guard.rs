@@ -308,6 +308,15 @@ impl Protected {
         self
     }
 
+    /// These names, and each of `apexes` as one that is held and whose signing changes.
+    pub(in crate::command) fn with_leaving(
+        mut self,
+        apexes: impl IntoIterator<Item = Vec<u8>> + Clone,
+    ) -> Self {
+        self.changing.extend(apexes.clone());
+        self.with_held(apexes)
+    }
+
     /// Why names can be missing here, or `None`.
     pub(in crate::command) fn open(&self) -> Option<Arc<str>> {
         self.open.clone()

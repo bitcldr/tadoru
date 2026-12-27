@@ -43,8 +43,8 @@ use zone_store::secondary_copies::{CopyUnread, PlaceError, Stored};
 
 use super::hooks;
 use super::{
-    HeldCopy, LoadRefused, STOP_EXPIRED, STOP_SETTINGS_UNREAD, STOP_WITNESS_BEHIND, expire_of,
-    seconds_until, served_zone,
+    Copy, HeldCopy, LoadRefused, STOP_EXPIRED, STOP_SETTINGS_UNREAD, STOP_WITNESS_BEHIND,
+    expire_of, seconds_until, served_zone,
 };
 use crate::command::witness::copies::{CopyJudged, CopyRow};
 use crate::command::{CommandError, Locked};
@@ -539,6 +539,59 @@ impl Locked<'_> {
             )),
             Err(error) => Err(unread_settings(id, &error.to_string())),
         }
+    }
+
+    /// The zone of the copy that the book holds of the secondary `id` of `snapshot`, judged once more
+    /// after a stop of its name went, with its row written. A copy that does not serve comes stopped.
+    /// `None` where the book holds none.
+    ///
+    /// # Errors
+    ///
+    /// The write of the row that failed.
+    pub(in crate::command) fn copy_again(
+        &self,
+        snapshot: &Snapshot,
+        id: &ZoneId,
+        now: i64,
+    ) -> Result<Option<Arc<zone::Zone>>, state::StoreError> {
+        let Some(held) = self.held_copy(id) else {
+            return Ok(None);
+        };
+        let copy = Copy::clone(&held.copy);
+        let copy =
+            served_zone(snapshot, id).map_or(copy.clone(), |served| copy.with_values_of(served));
+        let zone = copy.shared_zone();
+        let fate = match self.secondary_settings(snapshot, id) {
+            _ if held
+                .deadline
+                .expired(crate::command::witness::system_time(now)) =>
+            {
+                Fate::Stopped(Arc::from(STOP_EXPIRED))
+            }
+            Err(reason) => Fate::Stopped(Arc::from(reason)),
+            Ok(secondary) => {
+                let lasts = seconds_until(held.stamp.checked(), held.deadline.at());
+                self.judged_copy(
+                    zone,
+                    held.digest,
+                    expire_of(&secondary, zone).max(lasts),
+                    now,
+                )
+            }
+        };
+        let zone = match fate {
+            Fate::Stopped(reason) => Arc::new(zone.stopped_from(reason)),
+            Fate::Serves(row) => {
+                if let Some(row) = row {
+                    self.write_copy_row(id, &row)?;
+                }
+                let zone = Arc::clone(zone);
+                self.zone_book()
+                    .keep_copy(id, held.with_copy(Arc::new(copy)));
+                zone
+            }
+        };
+        Ok(Some(zone))
     }
 
     /// The fate of a copy that the gate judges, with its expire after the clamps.

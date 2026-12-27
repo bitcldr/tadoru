@@ -153,6 +153,7 @@ impl ConfigManager {
             // No start ran here, so no hold of one waits for its write.
             run_holds: std::collections::BTreeSet::new(),
             unproven: std::collections::BTreeMap::new(),
+            leaving: std::collections::BTreeSet::new(),
             serials: Arc::clone(&self.witness_serials),
             hooks: hooks::seed(),
         };

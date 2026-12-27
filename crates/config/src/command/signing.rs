@@ -24,6 +24,7 @@ pub(in crate::command) mod looks;
 #[allow(dead_code)]
 pub(in crate::command) mod keys;
 pub(in crate::command) mod leave;
+mod leave_held;
 pub(super) mod lost;
 pub(in crate::command) mod next_keys;
 mod offline;

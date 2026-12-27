@@ -139,7 +139,10 @@ pub(super) struct Held {
     /// command of that change. The rows say already that the name can serve with no signature, and a
     /// power cut can take them back. So the name serves nothing until the proof passes.
     unproven: BTreeMap<CommandId, Vec<Vec<u8>>>,
-    /// The names as the last read of the store gave them, without the two sets above.
+    /// Each name whose hold a person ends in this process, from before that write until the clients
+    /// have what stands at the name then. It counts as held, whatever a read of the store shows.
+    leaving: std::collections::BTreeSet<Vec<u8>>,
+    /// The names as the last read of the store gave them, without the three sets above.
     stored: Arc<Protected>,
     /// The copy of the first and the last serial of every row, past the bound included, with the
     /// row as the judgment reads it, that a reader takes with no lock of the witness
@@ -603,10 +606,20 @@ impl Held {
         self.unproven.get(command).map_or(&[], Vec::as_slice)
     }
 
+    /// Say whether a person ends the hold of `apex` now and the clients do not have the end yet.
+    pub(super) fn set_leaving(&mut self, apex: &[u8], is_leaving: bool) {
+        match is_leaving {
+            true => self.leaving.insert(apex.to_vec()),
+            false => self.leaving.remove(apex),
+        };
+        self.protect_again();
+    }
+
     /// Bring the names that the store gave together with those that this process holds back.
     fn protect_again(&mut self) {
         let signing = Protected::clone(&self.stored).with_held(self.run_holds.iter().cloned());
-        self.signing = Arc::new(signing.with_unproven(self.unproven.values().flatten()));
+        let signing = signing.with_unproven(self.unproven.values().flatten());
+        self.signing = Arc::new(signing.with_leaving(self.leaving.iter().cloned()));
     }
 
     /// Run `call` on the store, with the restore and the loss that the last read of it gave and the
@@ -983,6 +996,7 @@ impl WitnessHandle<'_> {
             behind: false,
             run_holds: std::collections::BTreeSet::new(),
             unproven: BTreeMap::new(),
+            leaving: std::collections::BTreeSet::new(),
             serials: Arc::clone(&self.manager.witness_serials),
             hooks: hooks::seed(),
         };

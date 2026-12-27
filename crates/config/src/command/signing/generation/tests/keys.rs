@@ -380,7 +380,10 @@ impl KeyFiles for Store {
     }
 
     fn zones(&self) -> Result<Vec<ZoneId>, KeyFileFault> {
-        Ok(vec![id()])
+        let mut zones = self.1.zones()?;
+        zones.retain(|zone| *zone != id());
+        zones.push(id());
+        Ok(zones)
     }
 }
 

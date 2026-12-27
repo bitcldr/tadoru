@@ -1871,6 +1871,7 @@ impl Locked<'_> {
                 self.retry_one(&command, state, now);
             }
         }
+        self.retry_leaves(now);
     }
 
     /// Whether the change `command` of this process is still to be decided, walked or published. It is
@@ -1984,7 +1985,7 @@ fn state_of(targets: &[StoredTarget], zone: &Zone) -> Option<TargetState> {
     targets.iter().find(own).map(|stored| stored.state)
 }
 
-fn base_of(row: &WitnessRow) -> BaseRow {
+pub(super) fn base_of(row: &WitnessRow) -> BaseRow {
     BaseRow {
         serial: row.serial,
         digest: row.digest,

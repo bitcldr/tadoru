@@ -169,6 +169,9 @@ fn adds(version: &Zone, source: &Zone) -> usize {
 #[derive(Debug, Default)]
 pub(in crate::command) struct Unsettled {
     open: Mutex<BTreeMap<ZoneId, Open>>,
+    /// The command of each end of a hold with no signed zone that is not at its end, by the apex in
+    /// lowercased wire form. No zone has to be there.
+    leaves: Mutex<BTreeMap<Vec<u8>, CommandId>>,
     /// What the replay of the start proved of the journal of each zone with a signing policy, and the
     /// last frame of each update since then.
     start: Mutex<Option<Arc<Replayed>>>,
@@ -443,7 +446,29 @@ impl Unsettled {
 
     /// Whether a later try has something to end here.
     pub(in crate::command) fn owes(&self) -> bool {
-        self.has_ends() || !self.held().is_empty()
+        self.has_ends() || !self.held().is_empty() || !self.leaves_held().is_empty()
+    }
+
+    /// Say which command ends the hold of the name `apex` now, or that none does.
+    pub(super) fn put_leave(&self, apex: &[u8], command: Option<&CommandId>) {
+        let mut leaves = self.leaves_held();
+        match command {
+            Some(command) => leaves.insert(apex.to_vec(), command.clone()),
+            None => leaves.remove(apex),
+        };
+    }
+
+    /// Each name whose hold a command ends, with that command.
+    pub(super) fn leaves(&self) -> Vec<(Vec<u8>, CommandId)> {
+        let leaves = self.leaves_held();
+        let leaves = leaves.iter();
+        leaves
+            .map(|(apex, command)| (apex.clone(), command.clone()))
+            .collect()
+    }
+
+    fn leaves_held(&self) -> std::sync::MutexGuard<'_, BTreeMap<Vec<u8>, CommandId>> {
+        self.leaves.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Whether one more version can wait in memory for its row.

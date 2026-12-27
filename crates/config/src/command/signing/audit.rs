@@ -174,11 +174,14 @@ impl Locked<'_> {
         }
         self.forget_voided();
         let mut commands: BTreeSet<String> = BTreeSet::new();
+        // The end of a hold that waits for its publication needs its receipt for that.
+        let leaves = self.unsettled().leaves();
+        let waits = |command: &CommandId| leaves.iter().any(|(_, own)| own == command);
         let received = self.received_overrides().into_iter();
         let commands = received
             .map(|row| row.command)
             .chain(self.receipts())
-            .filter(|command| commands.insert(command.to_string()));
+            .filter(|command| !waits(command) && commands.insert(command.to_string()));
         for command in commands {
             self.end_by_receipt(&command, now);
         }
