@@ -117,7 +117,8 @@ pub struct ParentMissing {
     pub has_answered: bool,
 }
 
-/// One server of the parent, and who names it.
+/// One server of the parent, and who names it. An address that answers for the parent and that no lookup
+/// and no glue gave for its name has an entry of its own, which nobody names.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ListedServer {
     pub name: Name<'static>,
@@ -138,21 +139,28 @@ pub struct ParentServers {
 }
 
 impl ParentServers {
-    /// The addresses that are asked of the server that lacks `gap`, a gap of the parent. A server that
-    /// no NS set names, such as a hint, is each named server that has its address. A name of an NS set
-    /// alone says that two addresses are of one server.
+    /// The addresses that are asked of the server that lacks `gap`, a gap of the parent. An address of an
+    /// entry that nobody names, such as a hint, is of each named server that has it, and never of one
+    /// that has only its name. A name of an NS set alone says that two addresses are of one server.
     pub fn beside(&self, gap: &ParentMissing) -> BTreeSet<IpAddr> {
-        let named = || (self.servers.iter()).filter(|one| one.delegated || one.at_apex);
-        let is_named = named().any(|one| one.name == gap.server);
+        let is_real = |one: &&ListedServer| one.delegated || one.at_apex;
+        let named = || self.servers.iter().filter(is_real);
+        let is_stray = |one: &ListedServer| {
+            let has_it = |address| one.addresses.contains(&address);
+            !is_real(&one) && one.name == gap.server && gap.address.is_some_and(has_it)
+        };
+        let is_named =
+            named().any(|one| one.name == gap.server) && !self.servers.iter().any(is_stray);
         let lacks = |server: &Name<'static>| {
             let mut lacks = self.missing.iter();
             lacks.any(|one| !one.is_above && one.server == *server && one.address == gap.address)
         };
-        let has = |one: &&ListedServer| match is_named {
-            true => one.name == gap.server,
-            false => {
-                let is_asked = |address| one.addresses.contains(&address);
-                gap.address.is_some_and(is_asked) || lacks(&one.name)
+        let has = |one: &&ListedServer| {
+            let is_it = one.name == gap.server;
+            let is_asked = |address| one.addresses.contains(&address);
+            match is_named {
+                true => is_it,
+                false => !is_it && (gap.address.is_some_and(is_asked) || lacks(&one.name)),
             }
         };
         let addresses = |one: &ListedServer| one.addresses.clone();
@@ -319,13 +327,8 @@ impl Wire {
             dropped |= sends.dropped();
             match exchange.reply {
                 Ok(reply) => return Ok(reply),
-                Err(UpstreamError::Socket { source, .. })
-                    if matches!(
-                        source.kind(),
-                        ErrorKind::NetworkUnreachable | ErrorKind::HostUnreachable
-                    ) =>
-                {
-                    return Err(NoReply::NoRoute);
+                Err(UpstreamError::Socket { source, .. }) if is_no_route(&source) => {
+                    return Err(no_route(exchange.replied || dropped));
                 }
                 Err(UpstreamError::Bounded {
                     ceiling: Ceiling::Resolution,
@@ -348,6 +351,22 @@ impl Wire {
             (false, true, false) => NoReply::Silent,
             (false, false, _) => NoReply::Untried,
         })
+    }
+}
+
+fn is_no_route(error: &std::io::Error) -> bool {
+    matches!(
+        error.kind(),
+        ErrorKind::NetworkUnreachable | ErrorKind::HostUnreachable
+    )
+}
+
+/// Why a question ended where this host has no route. `has_heard` is that a datagram came back first,
+/// such as a reply that is cut, whose stream then had no route. That address said something.
+fn no_route(has_heard: bool) -> NoReply {
+    match has_heard {
+        true => NoReply::Useless,
+        false => NoReply::NoRoute,
     }
 }
 
@@ -1007,10 +1026,13 @@ impl List {
     fn end_above(&mut self, before: Vec<ParentMissing>, said: &BTreeSet<IpAddr>) {
         self.drop_old_hints();
         let named = std::mem::take(&mut self.named);
-        // A name has the answers of its own addresses alone. A hint has no name, so it has those of each
-        // name with its address.
+        // A name has the answers of its own addresses alone. An address that no lookup and no glue gave
+        // for the name of its gap, such as a hint, has those of each name that has it.
         let answered = |one: &ParentMissing| {
-            let is_named = named.iter().any(|(name, _)| *name == one.server);
+            let is_of = |(name, of): &(Name<'static>, BTreeSet<IpAddr>)| {
+                *name == one.server && one.address.is_some_and(|address| of.contains(&address))
+            };
+            let is_named = named.iter().any(is_of);
             let has = |(name, of): &&(Name<'static>, BTreeSet<IpAddr>)| match is_named {
                 true => *name == one.server,
                 false => one.address.is_some_and(|address| of.contains(&address)),
@@ -1165,6 +1187,34 @@ impl List {
         new
     }
 
+    /// Put each address of a named server that no lookup and no glue gave for the name into an entry of
+    /// its own. It answers for the parent, and the name of its zone stands in for its own, so it can be
+    /// another machine than the server with that name.
+    fn part_strays(&mut self) {
+        let mut strays = Vec::new();
+        let named = &self.named;
+        for server in &mut self.servers {
+            if !server.delegated && !server.at_apex {
+                continue;
+            }
+            let of_name = |address: &IpAddr| {
+                let mut named = named.iter().filter(|(name, _)| *name == server.name);
+                named.any(|(_, of)| of.contains(address))
+            };
+            let (own, stray) = server.addresses.iter().partition(|one| of_name(one));
+            server.addresses = own;
+            if !Vec::is_empty(&stray) {
+                strays.push(ListedServer {
+                    name: server.name.clone(),
+                    delegated: false,
+                    at_apex: false,
+                    addresses: stray,
+                });
+            }
+        }
+        self.servers.extend(strays);
+    }
+
     /// Give what each silent address lacks to the servers that have it: each address that was
     /// asked is in one of them.
     fn settle(&mut self) {
@@ -1271,6 +1321,7 @@ impl Iteration {
         if zone.is_root() {
             list.drop_old_hints();
         }
+        list.part_strays();
         Ok(ParentServers {
             zone,
             servers: list.servers,

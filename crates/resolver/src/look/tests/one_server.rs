@@ -111,12 +111,12 @@ fn an_asked_address_lacks_for_each_name_that_has_it() {
 
 /// A set of addresses above the bound is cut before the family of this host leaves its addresses out. So
 /// the list says that a bound cut it, and no hint goes, because a cut set can have it.
-/// Breaks: count only the addresses that are asked. Take the hint away beside a cut set.
+/// Breaks: count only the addresses that are asked. Count each family apart. Take the hint away beside a cut set.
 #[tokio::test]
 async fn a_set_that_a_bound_cut_is_never_whole() {
     let over = |server: &str| (server.to_owned(), None, Unasked::OverBound);
     let hint = (String::new(), Some(v6(9)), Unasked::Family);
-    for (count, is_cut) in [(7, false), (9, true)] {
+    for (count, is_cut) in [(7, false), (8, true), (9, true)] {
         let of = |server: &str| -> Vec<_> {
             (0..count)
                 .map(|at| address(server, v6(0x100 + at)))
@@ -182,4 +182,60 @@ fn only_a_name_of_an_ns_set_joins_addresses() {
         let is_joined = !found.beside(&found.missing[0]).is_empty();
         assert_eq!(is_joined, delegated || at_apex);
     }
+}
+
+/// An address answers for `test` with no name of its own, so the name of the zone stands in. The zone has
+/// a server with that very name, at another address. The two can be two machines, so what one says is
+/// nothing that the other one said, in the parent and in the zone above.
+/// Breaks: the address stays under the name. A gap goes by its name alone, in the parent or above it.
+#[test]
+fn a_name_that_stands_in_joins_no_address() {
+    let zone = name("test");
+    let mut list = List {
+        named: vec![(zone.clone(), [v4(2), v6(2)].into())],
+        ..List::default()
+    };
+    assert!(list.holder(&zone, &zone, v4(1)));
+    assert!(list.address(&zone, &zone, v4(2)));
+    list.servers[0].at_apex = true;
+    list.lacks(&zone, Some(v4(1)), Unasked::NoRoute);
+    list.lacks(&zone, Some(v6(2)), Unasked::Family);
+    list.part_strays();
+    let found = ParentServers {
+        zone: zone.clone(),
+        servers: list.servers,
+        missing: list.missing,
+    };
+    assert_eq!(found.addresses(), [v4(1), v4(2)].into());
+    assert!(found.beside(parent_gap(&found, "test", v4(1))).is_empty());
+    assert_eq!(
+        found.beside(parent_gap(&found, "test", v6(2))),
+        [v4(2)].into()
+    );
+
+    let mut above = List {
+        is_above: true,
+        named: vec![(zone.clone(), [v4(2), v6(2)].into())],
+        ..List::default()
+    };
+    above.lacks_at(&zone, v4(1), Unasked::NoRoute);
+    above.lacks(&zone, Some(v6(2)), Unasked::Family);
+    above.end_above(Vec::new(), &[v4(2)].into());
+    let answered: Vec<_> = above.missing.iter().map(|one| one.has_answered).collect();
+    assert_eq!(answered, [false, true]);
+}
+
+/// The reply of a server was cut, and the stream that follows it has no route. The server said something.
+/// Break: each question with no route says that the address was never reached.
+#[test]
+fn a_cut_reply_before_a_stream_with_no_route_was_heard() {
+    for kind in [
+        std::io::ErrorKind::NetworkUnreachable,
+        std::io::ErrorKind::HostUnreachable,
+    ] {
+        assert!(is_no_route(&kind.into()));
+    }
+    assert!(!is_no_route(&std::io::ErrorKind::ConnectionRefused.into()));
+    assert_eq!(no_route(true), NoReply::Useless);
+    assert_eq!(no_route(false), NoReply::NoRoute);
 }
