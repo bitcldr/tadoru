@@ -1,10 +1,13 @@
 //! The end of a hold on a running server, from the answer of a person to what a start finds after it.
 
-use tadoru_core::{Acting, Clock, WayIn};
+use tadoru_core::rights::Authority;
+use tadoru_core::{Acting, Clock, CommandState, WayIn};
+use zone_store::journal::{FAIL_NEXT_SYNC, RETRACT_FAILS_AT};
 use zone_store::signed_zones::{SettleError, Which};
 use zone_store::zone_clock::Sample;
 
 use super::*;
+use crate::command::Freeze;
 use crate::command::applying::owner::State;
 use crate::command::journal::updates::tests::generation_of_files;
 use crate::command::signing::guard::tests::{at as answers, hold, id, name, word};
@@ -110,6 +113,11 @@ impl Server {
             Ok(())
         });
         done.unwrap();
+    }
+
+    fn is_frozen(&self) -> bool {
+        let zones = self.live.snapshot().zones.clone();
+        zones.iter().any(|zone| zone.frozen().is_some())
     }
 
     fn owes(&self) -> bool {
@@ -568,6 +576,92 @@ fn a_publication_that_fails_is_tried_again() {
         assert_eq!(server.facts("r1"), (false, false), "{by}");
         assert!(!server.owes());
     }
+}
+
+/// Freeze the zone, with `name` as the key of the request.
+fn freeze(server: &Server, name: &str) -> Result<Freeze, CommandError> {
+    let by = (
+        crate::command::tests::by_hand(),
+        Authority::Socket,
+        Acting::server(),
+    );
+    let zones = server.manager.zones();
+    zones.freeze_keyed(&id(), command(name), by, UnixSeconds::new(NOW + 70))
+}
+
+/// The end of a hold is open, and the disk still fails. A freeze of the zone then names its command
+/// and keeps no key. Once the disk works, the same freeze first ends the open work, so the zone serves
+/// signed and is frozen.
+/// Breaks: the freeze takes the place of the open work. The refusal does not name the command.
+#[test]
+fn a_freeze_waits_for_the_end_of_a_hold() {
+    let (fixture, files) = held();
+    let server = Server::of(&fixture, &files, Clock::Synchronized);
+    let ask = server.ask();
+    hooks::after_the_hold(|| fail_pointer_sync_for_tests(true));
+    let says = server.release("r1", &ask);
+    assert!(
+        matches!(says, Err(OverrideError::NotSettled(_))),
+        "{says:?}"
+    );
+    let refused = freeze(&server, "f1");
+    assert!(
+        matches!(&refused, Err(CommandError::NotSettled { command: by }) if *by == command("r1")),
+        "{refused:?}"
+    );
+    assert!(server.owes());
+    assert_eq!(server.manager.control.get(&command("f1")).unwrap(), None);
+    assert_eq!(server.state("r1"), Some(AuditState::Received));
+
+    fail_pointer_sync_for_tests(false);
+    let made = freeze(&server, "f1");
+    assert!(matches!(made, Ok(Freeze::Made(_))), "{made:?}");
+    assert_eq!(server.state("r1"), Some(AuditState::Applied));
+    assert_eq!(server.serves(), Ok(fixture.serial()));
+    assert!(server.is_frozen() && !server.owes());
+}
+
+/// Nobody knows whether the frame of a freeze is on the disk. The end of the hold is then refused and
+/// leaves no row, also for a person who saw the zone before the freeze. The frame stays the open work.
+/// Once it is taken back, a new answer ends the hold, and the zone is not frozen.
+/// Break: the end of a hold does not ask for the open work, so it takes the place of the freeze.
+#[test]
+fn the_end_of_a_hold_waits_for_a_freeze() {
+    let (fixture, files) = held();
+    let server = Server::of(&fixture, &files, Clock::Synchronized);
+    let ask = server.ask();
+    FAIL_NEXT_SYNC.set(true);
+    RETRACT_FAILS_AT.set(Some(0));
+    assert!(freeze(&server, "f1").is_err());
+    assert!(server.owes());
+    let state = |name: &str| {
+        let row = server.manager.control.get(&command(name)).unwrap();
+        row.map(|row| row.state)
+    };
+    assert_eq!(state("f1"), Some(CommandState::Received));
+
+    let says = server.release("r1", &ask);
+    assert!(
+        matches!(says, Err(OverrideError::NotSettled(_))),
+        "{says:?}"
+    );
+    let signing = server.manager.zones().signing();
+    let shown = signing.preview_override("a", &name(APEX));
+    assert!(
+        matches!(shown, Err(OverrideError::NotSettled(_))),
+        "{shown:?}"
+    );
+    assert_eq!(server.state("r1"), None);
+    assert_eq!(server.facts("r1"), (true, false));
+
+    RETRACT_FAILS_AT.set(None);
+    signing.settle_open(UnixSeconds::new(NOW + 71));
+    assert!(!server.owes());
+    assert_eq!(state("f1"), Some(CommandState::Failed));
+    let done = server.release("r2", &server.ask());
+    assert!(done.is_ok(), "{done:?}");
+    assert_eq!(server.serves(), Ok(fixture.serial()));
+    assert!(!server.is_frozen());
 }
 
 /// The version is lost after the hold ended. The zone then waits for its signature and is not held, the
