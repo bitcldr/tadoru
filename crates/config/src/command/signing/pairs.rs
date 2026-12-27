@@ -18,7 +18,7 @@ use super::guard::{
     kind_of, meta_of, metas, same_meta,
 };
 use super::leave::Leaving;
-use super::transition::{self, Pair, Place, Refusal, Side, Way};
+use super::transition::{self, Pair, Place, Refusal, Side};
 use super::turn::Turn;
 use crate::command::witness::apex_key;
 use crate::command::zone_files::freeze;
@@ -288,7 +288,7 @@ impl Locked<'_> {
         let permitted = || {
             let own = by_override
                 .as_ref()
-                .map(|(permission, _)| permission.clone());
+                .map(|(permission, ..)| permission.clone());
             own.or_else(|| {
                 asks?;
                 hooks::permitted(name).or_else(|| {
@@ -335,8 +335,8 @@ impl Locked<'_> {
                 let (Some(before), Some(((command, _), active))) = (pair.before, asks) else {
                     return refused(&Refusal::Leaves(way));
                 };
-                // The person was told that the zone goes on without a signature.
-                if by_override.is_some() && way != Way::Off {
+                // The person was told what becomes of the zone.
+                if by_override.as_ref().is_some_and(|(_, _, own)| *own != way) {
                     return refused(&Refusal::Leaves(way));
                 }
                 // Its key file is not retired before the change is made, and the name has one target.
@@ -349,7 +349,7 @@ impl Locked<'_> {
                 }
                 let granted = self.grant(name, (command, active), hold, permission);
                 let granted = match (by_override, looked.take()) {
-                    (Some((_, key)), _) => granted.on_key(key),
+                    (Some((_, key, _)), _) => granted.on_key(key),
                     (None, Some((key, judged))) => granted.on_key(Some(Ok(key))).on_judged(judged),
                     (None, None) => granted,
                 };

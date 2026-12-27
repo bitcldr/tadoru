@@ -1381,7 +1381,7 @@ the lines of one.
 | --------------- | ------------ |
 | `--serve`       | It ends the hold. The zone serves its last signed version, where that one is whole and in its time. If not, the server signs the zone again with the key file |
 | `--leave`       | It ends the signing. The zone then serves with no signature, and its `zone.toml` has `enabled = false` in `[signing]`. This needs a running server. Where no zone at the held name asks for a signature, it ends the hold and changes no zone. The name then answers with what stands there: a zone with no signature, or nothing. If no zone that is turned on stands at the name and a wider zone of this server is above it, that zone answers for the name |
-| `--delete-zone` | It is for a signed zone whose records do not read. This version shows the lines and does not take this way |
+| `--delete-zone` | It is for a signed zone whose records do not read. It ends the signing and deletes the zone, with each of its files and its journal, as a new revision. This needs a running server. Copy the files of the zone first. It is not known if such a zone was frozen, so edits that a person made in its files during a freeze are deleted too |
 
 Before you take `--leave`, remove the DS record from the parent zone, and wait until each cache dropped
 it. While a resolver that checks signatures still has that record, it refuses the zone. An edit of

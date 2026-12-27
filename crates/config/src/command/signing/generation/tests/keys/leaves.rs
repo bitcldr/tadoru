@@ -12,6 +12,7 @@ use crate::command::signing::guard::hooks::permit;
 use state::CLEANUP_CANCELLED;
 
 mod asked;
+mod deleted;
 mod ended;
 mod held;
 mod receipt;

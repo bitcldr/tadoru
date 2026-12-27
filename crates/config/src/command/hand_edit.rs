@@ -53,11 +53,16 @@ impl ConfigManager {
     /// A stub zone that runs takes the rule of a stub first ([`ConfigManager::stub_rule`]): its
     /// deletion passes, and a change of its settings alone passes where no journal left a trace
     /// under its id and is refused where one did.
+    ///
+    /// `goes` is the zone that an override of its signing deletes. The person of it was told that a
+    /// freeze can be lost, so a freeze state in doubt does not refuse the deletion of that zone. A
+    /// zone that is frozen for certain is refused as in each other command.
     pub(super) fn check_frozen(
         &self,
         payload: &Payload,
         current: Option<Revision>,
         files: &FileSet,
+        goes: Option<&zone::ZoneId>,
     ) -> Result<(), CommandError> {
         #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
         if HAND_EDITS_UNCHECKED.with(std::cell::Cell::get) {
@@ -145,6 +150,7 @@ impl ConfigManager {
                         ),
                     ));
                 }
+                Held::Doubted(_) if !stays && goes == Some(&id) => {}
                 // A zone whose freeze state is in doubt can be frozen, so a command meets the hold
                 // of its files as it meets a freeze, before and after the replay.
                 Held::Doubted(way_out) => {
@@ -220,7 +226,7 @@ impl ConfigManager {
         }
         let mut files = self.files_of(base)?;
         super::apply_payload(payload, &mut files, &self.roots)?;
-        self.check_frozen(payload, current, &files)?;
+        self.check_frozen(payload, current, &files, None)?;
         let parent = self.recorded_generation(base)?;
         applying
             .locked()

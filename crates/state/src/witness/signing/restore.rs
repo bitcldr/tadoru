@@ -337,7 +337,8 @@ fn carries_out(head: &DecisionHead, stored: &StoredTarget, row: &OverrideRow) ->
         DecisionKind::Release => row.asked == OverrideWay::Serve,
         DecisionKind::Leave => row.asked == OverrideWay::Leave,
         DecisionKind::Generation { .. } => {
-            row.asked == OverrideWay::Leave && stored.target.fact == SignedFact::End
+            matches!(row.asked, OverrideWay::Leave | OverrideWay::Delete)
+                && stored.target.fact == SignedFact::End
         }
         // The receipt does not keep which of them a person said. The id of the row does.
         DecisionKind::Said => matches!(

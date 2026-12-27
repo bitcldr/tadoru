@@ -21,6 +21,7 @@ use super::run::{
     SourceKey, TurnBudget, Turned, Work,
 };
 pub(in crate::command) use super::run::{Hands, NotRun};
+use super::transition::Way;
 pub(in crate::command) use super::unsettled::InRuns;
 use crate::command::applying::Books;
 use crate::command::journal::updates::GenerationReplay;
@@ -51,6 +52,8 @@ pub(super) struct Permit {
     pub(super) hold: Option<SigningHold>,
     /// The key file that the person saw at the place of the zone.
     pub(super) key: KeySeen,
+    /// The zone that goes with its signing. With none, the zone at the name goes on with no signature.
+    pub(super) deletes: Option<ZoneId>,
     /// The id of the audit row of the override.
     pub(super) audit: [u8; 16],
 }
@@ -74,19 +77,35 @@ impl<'h> Turn<'h> {
         *self.permit.borrow_mut() = Some(permit);
     }
 
-    /// The permission of `command` to end the signing of `apex` while `hold` stands, with the key file for
-    /// which it is, or `None` where the override of this turn is about something else.
+    /// The permission of `command` to end the signing of `apex` while `hold` stands, or `None` where the
+    /// override of this turn is about something else. It is for one key file and one way out alone,
+    /// because the person was told what becomes of the zone.
     pub(super) fn permission(
         &self,
         command: &CommandId,
         apex: &Name<'_>,
         hold: Option<&SigningHold>,
-    ) -> Option<(Permission, KeySeen)> {
+    ) -> Option<(Permission, KeySeen, Way)> {
         let permit = self.permit.borrow();
         let permit = permit.as_ref().filter(|permit| {
             permit.command == *command && permit.apex == *apex && permit.hold.as_ref() == hold
         });
-        permit.map(|permit| (Permission::asked(permit.audit), permit.key))
+        permit.map(|permit| {
+            let way = if permit.deletes.is_some() {
+                Way::Gone
+            } else {
+                Way::Off
+            };
+            (Permission::asked(permit.audit), permit.key, way)
+        })
+    }
+
+    /// The zone that `command` deletes by an override, whose person was told that a freeze of it can be
+    /// lost. No other change has this permission.
+    pub(in crate::command) fn deletes(&self, command: &CommandId) -> Option<ZoneId> {
+        let permit = self.permit.borrow();
+        let permit = permit.as_ref().filter(|permit| permit.command == *command);
+        permit.and_then(|permit| permit.deletes.clone())
     }
 
     /// The keys that the change brings for one of its zones.

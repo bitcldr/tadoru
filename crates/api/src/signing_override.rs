@@ -30,9 +30,6 @@ pub const PATH: &str = "/api/zone-signing/override";
 /// The path of the request that shows the ways.
 pub const CHECK_PATH: &str = "/api/zone-signing/override/check";
 
-/// Why a way is closed that this build cannot carry out.
-const NOT_HERE: &str = "this server cannot do this yet";
-
 /// The name to look at.
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
@@ -131,9 +128,6 @@ impl OverrideShown {
             };
             Some(match offered {
                 OfferedWay::Closed { reason } => closed(reason),
-                OfferedWay::Open { .. } if action == OverrideAction::Delete => {
-                    closed(NOT_HERE.to_owned())
-                }
                 OfferedWay::Open { ask, words } => OverrideWayShown {
                     action,
                     ask: Some(ask.to_string()),
@@ -203,7 +197,7 @@ fn name_of(text: &str) -> Result<Name<'static>, Problem> {
 ///
 /// A program can rely on `action`, on whether a way has `ask` or `reason`, and on the `ask` itself.
 /// `lines`, `words` and `reason` are text for a person, which another version can write in another way.
-/// In this version `serve` and `leave` can be open, and `delete` is closed.
+/// `delete` is open only for a signed zone whose records do not read, and `leave` is closed for such a one.
 ///
 /// Role: `admin`, or the server's own uid or root on the socket.
 #[utoipa::path(
@@ -221,7 +215,7 @@ fn name_of(text: &str) -> Result<Name<'static>, Problem> {
             body = OverrideShown,
             description = "What stands, and each way. A key that does not apply is absent, never null",
             headers(("cache-control" = String, description = "`no-store`, because the answer holds for this caller and this moment")),
-            example = json!({"apex": "example.org.", "lines": ["the name is held"], "ways": [{"action": "serve", "ask": "000102030405060708090a0b0c0d0e0f", "words": "This key file is the one that this node signed with last."}, {"action": "delete", "reason": "this server cannot do this yet"}]}),
+            example = json!({"apex": "example.org.", "lines": ["the name is held"], "ways": [{"action": "serve", "ask": "000102030405060708090a0b0c0d0e0f", "words": "This key file is the one that this node signed with last."}, {"action": "delete", "reason": "this way is only for a signed zone whose records do not read"}]}),
         ),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "The body is not JSON, or `apex` is no name"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows, and not the server's own uid or root on the socket"),
@@ -289,8 +283,9 @@ pub async fn check(
 /// `leave` ends the signing of a zone as a new revision that turns its `[signing]` table off, under the
 /// same command. Where no zone at the held name asks for a signature, it ends the hold and makes no
 /// revision, and the name then answers with what stands there. If no zone that is turned on stands there,
-/// a wider zone of this server answers for the name. In this version `delete` is closed and
-/// answers `signing-refused`. `answer` is text for a person.
+/// a wider zone of this server answers for the name. `delete` takes a signed zone whose records do not
+/// read out of the configuration, as a new revision under the same command, with each file of the zone. A
+/// way that is closed answers `signing-refused`. `answer` is text for a person.
 ///
 /// Role: `admin`, or the server's own uid or root on the socket.
 #[utoipa::path(
@@ -344,9 +339,6 @@ pub async fn decide(
         Ok(command) => command,
         Err(problem) => return problem.into_response(),
     };
-    if action == OverrideAction::Delete {
-        return refused(NOT_HERE).into_response();
-    }
     let done = {
         let (own, apex) = (command.clone(), apex.clone());
         let (actor, by) = (caller.id.clone(), caller.by());
@@ -356,7 +348,7 @@ pub async fn decide(
             match action {
                 OverrideAction::Serve => signing.release_hold(&own, (&actor, &by.2), &apex, &ask),
                 OverrideAction::Leave => signing.end_signing(&own, (&actor, &by), &apex, &ask),
-                OverrideAction::Delete => Err(OverrideError::Refused(NOT_HERE.to_owned())),
+                OverrideAction::Delete => signing.delete_signed(&own, (&actor, &by), &apex, &ask),
             }
         })
         .await

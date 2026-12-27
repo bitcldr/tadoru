@@ -237,8 +237,8 @@ const NOT_DELETED: Result<&str, &str> = Err("whose records do not read");
 fn the_records_decide_the_ways_with_and_with_no_server() {
     let doubt = |why| [[Err(why); 3]; 2];
     let damaged = |why| {
-        let ways = [Err("--delete-zone"), Err("--delete-zone"), Ok(why)];
-        [ways; 2]
+        let closed = Err("--delete-zone");
+        [[closed, closed, Ok(why)], [closed, closed, NEEDS_START]]
     };
     let whole = [OPEN_SERVE, OPEN_LEAVE, NOT_DELETED];
     let cases: [Case; 15] = [
@@ -377,6 +377,10 @@ fn the_records_decide_the_ways_with_and_with_no_server() {
                 assert!(restore < again && again < words.find("This way deletes").unwrap());
                 assert!(!words.contains("no record is lost"), "{words}");
                 assert!(words.contains("each change in its journal"));
+                assert!(
+                    words.contains("not known if the zone was frozen"),
+                    "{words}"
+                );
                 assert!(words.contains("zones/example-test/"));
                 let line = shown.lines.iter().find(|line| line.contains("do not read"));
                 assert!(
@@ -479,7 +483,7 @@ fn a_read_that_fails_offers_nothing() {
     }
     damage(&fixture.dir);
     let (server, _live) = running(&fixture.dir, &files);
-    for manager in [server, stopped(&fixture.dir, &files)] {
+    for (manager, runs) in [(server, true), (stopped(&fixture.dir, &files), false)] {
         hooks::NO_PROOF.set(true);
         let failed = preview_at(&manager, APEX);
         hooks::NO_PROOF.set(false);
@@ -487,7 +491,11 @@ fn a_read_that_fails_offers_nothing() {
             Err(OverrideError::Unknown(why)) => assert!(why.contains("memory"), "{why}"),
             other => panic!("{other:?}"),
         }
-        assert!(says(&preview(&manager), DELETE).is_ok());
+        let shown = preview(&manager);
+        match says(&shown, DELETE) {
+            Ok(_) => assert!(runs),
+            Err(why) => assert!(!runs && why.contains("Start the server first"), "{why}"),
+        }
     }
 }
 

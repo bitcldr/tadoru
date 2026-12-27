@@ -35,8 +35,7 @@ pub struct Way {
     /// signature, the server has to run.
     #[arg(long)]
     leave: bool,
-    /// Delete a signed zone whose records do not read, and end its signing. This version shows the
-    /// way and cannot take it yet.
+    /// Delete a signed zone whose records do not read, and end its signing. The server has to run.
     #[arg(long)]
     delete_zone: bool,
 }

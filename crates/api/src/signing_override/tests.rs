@@ -165,15 +165,12 @@ async fn a_body_that_says_no_way_does_nothing() {
         but("ask", "x"),
         but("ask", ""),
         but("action", "leave"),
+        but("action", "delete"),
     ] {
         let (status, _, text) = call(&router, asks(PATH, &body, None, Some(0))).await;
         assert_eq!(status, StatusCode::CONFLICT, "{body}: {text}");
         assert_eq!(code(&text), "signing-changed", "{body}");
     }
-    let (status, _, text) =
-        call(&router, asks(PATH, &but("action", "delete"), None, Some(0))).await;
-    assert_eq!(status, StatusCode::CONFLICT, "{text}");
-    assert_eq!(code(&text), "signing-refused");
 }
 
 /// An override with an unknown end has a kind of its own, so a client does not send it again as one that
@@ -217,20 +214,25 @@ async fn an_answer_that_comes_late_names_the_command() {
     assert!(text.contains("Send the same request again"), "{text}");
 }
 
-/// A way that this build cannot carry out shows as closed and gives no `ask`, and each open one keeps
-/// its own. Breaks: the end of a signing shows as closed. The deletion of a zone shows as open.
+/// A closed way shows why and gives no `ask`, and each open one keeps its own.
+/// Break: the end of a signing or the deletion of a zone shows as closed.
 #[test]
-fn a_way_that_nobody_carries_out_is_closed() {
+fn each_way_shows_as_the_preview_has_it() {
     let ask = AskId::from_text(ASK).unwrap();
     let open = || OfferedWay::Open {
         ask,
         words: String::from("the risk"),
     };
+    let closed = OfferedWay::Closed {
+        reason: String::from("why"),
+    };
     let shown = OverrideShown::of(Preview {
         apex: Name::from_text("a.test").unwrap(),
-        ways: [OverrideWay::Serve, OverrideWay::Leave, OverrideWay::Delete]
-            .map(|way| (way, open()))
-            .into(),
+        ways: vec![
+            (OverrideWay::Serve, closed),
+            (OverrideWay::Leave, open()),
+            (OverrideWay::Delete, open()),
+        ],
         lines: vec![String::from("the name is held")],
     });
     assert_eq!(
@@ -239,9 +241,9 @@ fn a_way_that_nobody_carries_out_is_closed() {
             "apex": "a.test.",
             "lines": ["the name is held"],
             "ways": [
-                {"action": "serve", "ask": ASK, "words": "the risk"},
+                {"action": "serve", "reason": "why"},
                 {"action": "leave", "ask": ASK, "words": "the risk"},
-                {"action": "delete", "reason": NOT_HERE},
+                {"action": "delete", "ask": ASK, "words": "the risk"},
             ],
         })
     );

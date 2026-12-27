@@ -17,7 +17,7 @@ use crate::watcher::Reconciler;
 
 const ENDED: &str = "the signing ended";
 
-fn by_admin() -> crate::command::By {
+pub(super) fn by_admin() -> crate::command::By {
     let origin = ChangeOrigin::Api {
         user: String::from("ann"),
     };
@@ -54,11 +54,12 @@ impl Server {
             actor,
             by: &by_admin(),
             apex,
+            way: OverrideWay::Leave,
             ask,
         })
     }
 
-    fn end(&self, ask: &AskId) -> Result<String, OverrideError> {
+    pub(super) fn end(&self, ask: &AskId) -> Result<String, OverrideError> {
         self.end_by(("leave", "a-1", &name(APEX)), ask)
     }
 
@@ -280,6 +281,7 @@ fn a_permission_is_for_one_change() {
         apex: name(apex),
         hold: None,
         key: seen.map(Ok),
+        deletes: None,
         audit: [7; 16],
     };
     let mut cases = vec![
@@ -297,6 +299,15 @@ fn a_permission_is_for_one_change() {
         ..permit("leave", APEX)
     };
     cases.push(("another hold", with_hold, 0));
+    let of_deletion = |way| {
+        let permit = Permit {
+            deletes: Some(id()),
+            ..permit("leave", APEX)
+        };
+        ("a permission to delete the zone", permit, way)
+    };
+    // The zone goes on, or another one takes the name.
+    cases.extend([0, 1, 4].map(of_deletion));
     // The table goes, or it is off. The last five ways are no end of a zone that stays.
     cases.extend((2..ways().len()).map(|way| ("another way", permit("leave", APEX), way)));
     for (what, permit, way) in cases {

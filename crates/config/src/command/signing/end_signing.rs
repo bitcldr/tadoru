@@ -3,8 +3,9 @@
 //!
 //! Where a signed zone stands at the name, that is a change of its `zone.toml`, and the guard of the
 //! signed names refuses such a change with no permission. So the turn makes it with a [`Permit`] that
-//! this turn alone has. Where no such zone stands, no zone changes, and one write of the serial witness
-//! ends the hold of the name.
+//! this turn alone has. Where the records of that zone do not read, no unsigned zone can answer in its
+//! place, so the change deletes the zone, by a way of its own. Where no such zone stands, no zone
+//! changes, and one write of the serial witness ends the hold of the name.
 //!
 //! The decision of the one or the other names the audit row, and it is the receipt of the override:
 //! after a cut, the row gets its end from it, or fails where no decision is there.
@@ -13,7 +14,7 @@ use dns_proto::Name;
 use signer::KeyFile;
 use state::{AuditState, NewOverride, OverrideWay, Permission, StoreError};
 use tadoru_core::rights::Authority;
-use tadoru_core::{Acting, Again, ChangeOrigin, CommandId, UnixSeconds};
+use tadoru_core::{Acting, Again, ChangeOrigin, CommandId, Revision, UnixSeconds};
 use zone::signed_file::Denial;
 use zone::{SigningPolicy, ZoneId};
 
@@ -40,12 +41,14 @@ pub(in crate::command) struct NewEnd<'a> {
     /// Who makes the change, for the audit and for its rights.
     pub(in crate::command) by: &'a By,
     pub(in crate::command) apex: &'a Name<'a>,
+    /// The way that the person took: the zone goes on with no signature, or it goes.
+    pub(in crate::command) way: OverrideWay,
     pub(in crate::command) ask: &'a AskId,
 }
 
 impl<'a> NewEnd<'a> {
     fn asked(&self) -> Asked<'a> {
-        (self.command, self.actor, self.apex, OverrideWay::Leave)
+        (self.command, self.actor, self.apex, self.way)
     }
 
     fn is_open(&self) -> OverrideError {
@@ -53,18 +56,22 @@ impl<'a> NewEnd<'a> {
     }
 
     /// The change of the zone file. Each comment and each other setting of the file stays.
-    fn change(&self, id: &ZoneId) -> Command {
+    fn turns_off(&self, id: &ZoneId) -> Command {
+        self.change(Payload::Set {
+            path: meta_of(id),
+            setting: String::from("signing.enabled"),
+            value: String::from("false"),
+        })
+    }
+
+    fn change(&self, payload: Payload) -> Command {
         Command {
             id: self.command.clone(),
             origin: self.by.0.clone(),
             authority: self.by.1.clone(),
             acting: self.by.2.clone(),
             revision: None,
-            payload: Payload::Set {
-                path: meta_of(id),
-                setting: String::from("signing.enabled"),
-                value: String::from("false"),
-            },
+            payload,
         }
     }
 }
@@ -106,6 +113,30 @@ impl SigningHandle<'_> {
             actor,
             by,
             apex,
+            way: OverrideWay::Leave,
+            ask,
+        })
+    }
+
+    /// [`Self::end_signing`] of a signed zone whose records do not read, which goes with each of its
+    /// files.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Self::end_signing`].
+    pub fn delete_signed(
+        &self,
+        command: &CommandId,
+        (actor, by): (&str, &By),
+        apex: &Name<'_>,
+        ask: &AskId,
+    ) -> Result<String, OverrideError> {
+        self.manager.end_signing(&NewEnd {
+            command,
+            actor,
+            by,
+            apex,
+            way: OverrideWay::Delete,
             ask,
         })
     }
@@ -134,6 +165,7 @@ impl StoppedHandle<'_> {
             actor,
             by: &(origin, Authority::Socket, by.clone()),
             apex,
+            way: OverrideWay::Leave,
             ask,
         })
     }
@@ -185,10 +217,9 @@ impl ConfigManager {
                 // A request sent again while this one asks for work with no lock finds no row yet.
                 let who = (ask.command, ask.actor, &*apex_key(ask.apex));
                 let runs = locked.override_asks().begins(who)?;
-                let way = OverrideWay::Leave;
                 kept.insert(Kept {
                     _runs: runs,
-                    taken: locked.take_kept(ask.actor, ask.apex, way, ask.ask)?,
+                    taken: locked.take_kept(ask.actor, ask.apex, ask.way, ask.ask)?,
                     audit: rand::random(),
                 })
             }
@@ -201,7 +232,10 @@ impl ConfigManager {
         };
         let ends = match &stands.named {
             Some((id, _)) if stands.is_signed() => {
-                let change = ask.change(id);
+                let change = match ask.way {
+                    OverrideWay::Delete => ask.change(self.deletes(id, stands.noted.revision)?),
+                    _ => ask.turns_off(id),
+                };
                 self.ask_names(&change).map_err(refused)?;
                 Ends::Change(Box::new(change))
             }
@@ -215,13 +249,15 @@ impl ConfigManager {
             audit: kept.audit,
             command: ask.command,
             apex: &key,
-            asked: OverrideWay::Leave,
+            asked: ask.way,
             actor: ask.actor,
             by: &ask.by.2,
             shown: &shown,
             said: &said,
         };
         locked.record_release(&row, now)?;
+        let named = stands.named.filter(|_| ask.way == OverrideWay::Delete);
+        let deletes = named.map(|(id, _)| id);
         let (apex, hold, key) = (stands.apex, stands.noted.hold, stands.noted.key);
         let change = match ends {
             Ends::Change(change) => *change,
@@ -241,12 +277,27 @@ impl ConfigManager {
             apex,
             hold,
             key,
+            deletes,
             audit: kept.audit,
         });
         let applied = self.apply_turn(tried, change, Again::Never, now.value(), turn);
         // The work of the change goes on without a new judgment, so no later turn takes it up.
         turn.asks_no_more();
         locked.answer_after(ask, &row, applied.err(), now).map(Some)
+    }
+
+    /// The change that takes the zone `id` out of the generation `active`, with each of its files.
+    fn deletes(&self, id: &ZoneId, active: Revision) -> Result<Payload, OverrideError> {
+        let files = self.recorded_files(active).map_err(refused)?;
+        let files = files.ok_or_else(|| {
+            OverrideError::Unknown(format!("the ledger has no record of revision {active}"))
+        })?;
+        let meta = meta_of(id);
+        let own = files
+            .into_iter()
+            .filter(|path| path.parent() == meta.parent());
+        let own = own.map(|path| Payload::DeleteFile { path });
+        Ok(Payload::Batch(own.collect()))
     }
 }
 
@@ -271,6 +322,12 @@ impl Locked<'_> {
         turn: &Turn<'_>,
     ) -> Result<Option<Stands>, OverrideError> {
         let stands = self.judged_again(apex, taken)?;
+        // The person agreed to lose the records for this fault, and not for another one.
+        if let Found::Damaged(_) = &taken.found
+            && stands.records.found() != taken.found
+        {
+            return Err(OverrideError::Changed);
+        }
         if let (Records::Read { zone, key, .. }, Found::Read(digest)) =
             (&stands.records, &taken.found)
         {

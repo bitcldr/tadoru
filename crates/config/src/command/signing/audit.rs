@@ -332,7 +332,7 @@ impl Locked<'_> {
         let Some(row) = row else {
             return Ok(receipt.is_some());
         };
-        if !matches!(row.asked, OverrideWay::Serve | OverrideWay::Leave) {
+        if row.asked == OverrideWay::Resume {
             tracing::error!(
                 %command,
                 asked = row.asked.word(),

@@ -323,14 +323,16 @@ fn a_path_out_of_a_zone_reads_no_journal() {
     let files = manager.files_of(revision.unwrap()).unwrap();
     let reads = crate::command::JOURNAL_READS.with(std::cell::Cell::get);
     let escape = crate::command::tests::replace("zones/example-test/..", "x\n");
-    manager.check_frozen(&escape, revision, &files).unwrap();
+    manager
+        .check_frozen(&escape, revision, &files, None)
+        .unwrap();
     assert_eq!(
         crate::command::JOURNAL_READS.with(std::cell::Cell::get),
         reads
     );
     // The same check of a file of the zone reads its journal.
     let edit = crate::command::tests::replace("zones/example-test/records.zone", "x\n");
-    manager.check_frozen(&edit, revision, &files).unwrap();
+    manager.check_frozen(&edit, revision, &files, None).unwrap();
     assert_eq!(
         crate::command::JOURNAL_READS.with(std::cell::Cell::get),
         reads + 1

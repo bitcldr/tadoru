@@ -429,6 +429,7 @@ fn a_receipt_goes_with_its_ledger() {
 /// an audit row with another command, id, apex or way, are of another change. So is a command with no
 /// revision beside an override. A generation that ended a signing by an override also comes in where the
 /// row of the command has no such revision.
+/// The generation can keep the zone or delete it.
 /// Breaks: take each receipt of the archive. Leave one of the four parts of the audit row out. Ask a
 /// generation for its revision alone.
 #[test]
@@ -461,6 +462,7 @@ fn a_receipt_comes_in_only_with_its_row_in_the_ledger() {
     let ends_it = |asked, comes| (GENERATION, leave.clone(), Some(Some(10)), asked, comes);
     let of_a_generation = [
         ends_it(asked("c", "b.test", OverrideWay::Leave, [b'b'; 16]), true),
+        ends_it(asked("c", "b.test", OverrideWay::Delete, [b'b'; 16]), true),
         ends_it(asked("c", "b.test", OverrideWay::Serve, [b'b'; 16]), false),
         ends_it(asked("c", "b.test", OverrideWay::Leave, [7; 16]), false),
         ends_it(None, false),
@@ -594,12 +596,14 @@ fn an_override_of_an_archive_that_nothing_proves_ends_unknown() {
         ("d", "b.test", OverrideWay::Leave, [b'b'; 16], false),
         ("c", "c.test", OverrideWay::Leave, [b'b'; 16], false),
         ("c", "b.test", OverrideWay::Serve, [b'b'; 16], false),
-        ("c", "b.test", OverrideWay::Delete, [b'b'; 16], false),
+        ("c", "b.test", OverrideWay::Delete, [b'b'; 16], true),
         ("c", "b.test", OverrideWay::Leave, [7; 16], false),
     ];
     let cases = kinds.iter().flat_map(|kind| rows.map(|row| (*kind, row)));
     for ((kind, fact), (name, at, asked, audit, fits)) in cases {
-        let fits = fits && fact == SignedFact::End;
+        // A deletion is a generation alone.
+        let is_kind = asked != OverrideWay::Delete || kind == GENERATION;
+        let fits = fits && fact == SignedFact::End && is_kind;
         for ends in [Some(true), Some(false), None] {
             let case = format!("{kind:?} {fact:?} {name} {at} {asked:?} {audit:?} {ends:?}");
             // This node has a receipt of its own in each case.

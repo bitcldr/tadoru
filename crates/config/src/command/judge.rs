@@ -94,7 +94,8 @@ impl crate::command::Locked<'_> {
         // revision and the reported one disagreed.
         // A command that changes a file of a frozen zone, and a rollback over one, are refused
         // before the files are checked, so a broken edit of a frozen zone meets the freeze first.
-        self.check_frozen(&command.payload, current, files)?;
+        let goes = turn.deletes(&command.id);
+        self.check_frozen(&command.payload, current, files, goes.as_ref())?;
         // A backslash right before a line end, a CRLF or an LF, or at the very end, of a new text
         // of a `.zone` file. Before the reader, which takes a CRLF case of an earlier line with a
         // warning and refuses an LF case of a later one, so the first such line is the one named.

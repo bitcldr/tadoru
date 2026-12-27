@@ -667,11 +667,18 @@ impl Stands {
                 PrintedCommand::Leave { apex: &name }
             ));
         };
+        if !self.runs {
+            return Err(String::from(
+                "this way deletes the zone, and only a running server does that. Start the server \
+                 first, and ask again",
+            ));
+        }
         Ok(format!(
             "The records of the zone do not read: {reason}. If a backup has the journal of the zone, \
              stop the server, restore the file from there first, and ask again. The next preview shows \
              if that journal has the changes that this server knows. This way deletes the zone {name} from the configuration, with each record of its file and \
-             each change in its journal. The server then does not answer for it. The files in {}/{id}/ \
+             each change in its journal. It is not known if the zone was frozen, so edits that a person \
+             made in its files during a freeze are deleted too. The server then does not answer for it. The files in {}/{id}/ \
              go, so copy them first. {LEAVES} If another zone of this server is above the name, that \
              zone answers for it from then on. {CACHES}",
             crate::ZONES_DIR
