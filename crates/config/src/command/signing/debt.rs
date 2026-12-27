@@ -144,12 +144,20 @@ fn said_of(
 
 /// The last sentence of `decision`, which was made, as the row of its command holds it: a zone that
 /// failed comes before each cleanup, and what the ledger has no room for is cut off.
+///
+/// A zone that is cut off reads as done. So of those that failed, the one that gets a new key file comes
+/// first: a change has one at most, and `has_key_of` and `is_done_for` are asked for that zone alone. For
+/// any other zone the text of a cut list is not enough.
 pub(super) fn sentence_of(decision: &SigningDecision) -> Option<String> {
     let end = decision.head.end.as_ref();
     let is_void = end.is_some_and(|end| end.result == DecisionResult::Void);
     let first = is_void.then(|| String::from(RESTORED));
-    let (failed, others): (Vec<_>, Vec<_>) =
+    let (mut failed, others): (Vec<_>, Vec<_>) =
         (decision.targets.iter()).partition(|stored| stored.state == TargetState::Failed);
+    let has_new_key = |target: &SigningTarget| {
+        target.key_after.is_some() && target.key_after != target.key_before
+    };
+    failed.sort_by_key(|stored| !has_new_key(&stored.target));
     let said = failed.into_iter().chain(others);
     let said = said.filter_map(|stored| said_of(stored, is_void));
     let said: Vec<String> = first.into_iter().chain(said).collect();

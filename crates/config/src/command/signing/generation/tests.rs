@@ -71,6 +71,8 @@ thread_local! {
     /// Why each open of the key files fails, where it does.
     static NOT_OPENED: std::cell::Cell<Option<crate::command::KeyFileFault>> =
         const { std::cell::Cell::new(None) };
+    /// The words of the machine check that refuses each change of the next server, where it does.
+    static REFUSED_PORT: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
 }
 
 /// Run `call` on the store of `manager`.
@@ -179,6 +181,13 @@ impl Disk {
                 None => Ok(Box::new(files.clone())),
             }
         });
+        let manager = match REFUSED_PORT.with(|port| port.borrow().clone()) {
+            None => manager,
+            Some(words) => manager.with_preflight(Box::new(move |_: &Snapshot| {
+                let refused = crate::command::SettingRefusal::new("listen", &words);
+                Err(crate::MachineRefusal::Bind(refused))
+            })),
+        };
         let hands = Arc::new(Hands {
             wall: AtomicU64::new(wall),
             steps: AtomicU64::new(0),

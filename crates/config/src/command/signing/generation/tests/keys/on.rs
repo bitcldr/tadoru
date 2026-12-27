@@ -601,6 +601,87 @@ fn a_key_that_came_with_no_version_is_named() {
     assert_eq!(zone.keys.identity(CURRENT), key);
 }
 
+/// The ledger cuts a long list of failed zones. The zone with the new key comes first in it, so the answer
+/// has the key also then, and each other part of the answer is the same.
+/// Break: the list goes by the names of the zones.
+#[test]
+fn a_long_list_of_failed_zones_names_the_key() {
+    let zone = Bare::new(false);
+    let server = zone.start();
+    let next = zone.disk.path(Which::Next);
+    let ledger = state_root(&zone.disk.dir).join(state::STATE_FILE);
+    BEFORE_POINTER.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(move |_| {
+            std::fs::remove_file(&next).unwrap();
+            // The row of the command waits for its end, so the record of the change stays.
+            let connection = rusqlite::Connection::open(&ledger).unwrap();
+            let stops = "CREATE TRIGGER no_end BEFORE UPDATE ON commands
+                         BEGIN SELECT RAISE(ABORT, 'the ledger takes no write, for a test'); END";
+            connection.execute_batch(stops).unwrap();
+        }));
+    });
+    let done = server.on("k", &on());
+    BEFORE_POINTER.with(|hook| hook.borrow_mut().take());
+    assert!(done.is_err(), "{done:?}");
+    drop(server);
+    for number in 1..=5 {
+        zone.disk.outside(&format!(
+            "CREATE TEMP TABLE one AS SELECT * FROM signing_targets WHERE zone_id = 'example-test';
+             UPDATE one SET apex = x'02613{number}047465737400', name = 'a{number}.test.',
+                 zone_id = 'a{number}-test', key_before = key_after,
+                 problem = printf('%.1000c', 'x');
+             INSERT INTO signing_targets SELECT * FROM one;
+             DROP TABLE one;"
+        ));
+    }
+    zone.disk.outside("DROP TRIGGER no_end");
+    let server = zone.start();
+    let done = server.on("k", &on()).unwrap();
+    let problem = done.problem.as_ref().unwrap();
+    assert_eq!(problem.len(), state::MAX_TEXT, "{problem}");
+    assert!(problem.contains("zone a1-test") && !problem.contains("zone a5-test"));
+    assert!(matches!(done.key, KeyOutcome::Made { .. }), "{done:?}");
+    assert!(
+        problem.contains("its new key file is in place"),
+        "{problem}"
+    );
+}
+
+/// A change that fails whole after its new key file came says that the file is there, also where the
+/// reason is longer than the store keeps.
+/// Break: the reason comes first.
+#[test]
+fn a_long_reason_leaves_the_key_in_the_refusal() {
+    let zone = Bare::new(false);
+    let server = zone.start();
+    BEFORE_POINTER.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(|_| panic!("the crash of the test")));
+    });
+    let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| server.on("k", &on())));
+    BEFORE_POINTER.with(|hook| {
+        if let Ok(mut hook) = hook.try_borrow_mut() {
+            hook.take();
+        }
+    });
+    assert!(done.is_err());
+    drop(server);
+    let key = zone.keys.identity(CURRENT);
+    assert!(key.is_some());
+    REFUSED_PORT.with(|port| *port.borrow_mut() = Some("x".repeat(2000)));
+    let server = zone.start();
+    REFUSED_PORT.with(|port| port.borrow_mut().take());
+    let refused = server.on("k", &on()).unwrap_err();
+    let SignOnError::Command(CommandError::AlreadyFailed { problem, .. }) = &refused else {
+        panic!("{refused:?}");
+    };
+    assert!(problem.ends_with("xxx"), "{problem}");
+    assert!(
+        problem.contains("the new key file is in place all the same, and it stays: example-test"),
+        "{problem}"
+    );
+    assert_eq!(zone.keys.identity(CURRENT), key);
+}
+
 /// The words of a change that runs say whether the new key file of a zone came, and nothing says it where
 /// a restore ended the change.
 /// Break: a restore reads as each other end.
@@ -634,6 +715,13 @@ fn the_words_of_a_change_say_whether_its_key_came() {
     ] {
         assert_eq!(has_key_of(problem, &id()), came, "{problem:?}");
     }
+    let zone = Bare::new(false);
+    let server = zone.start();
+    server.on("k", &on()).unwrap();
+    zone.disk.outside(
+        "UPDATE commands SET problem = 'a restore ended the rest of the change' WHERE id = 'k'",
+    );
+    assert_eq!(server.on("k", &on()).unwrap().key, KeyOutcome::NotKnown);
 }
 
 /// A setting that another client changes while the first version is signed stays, where this change does
@@ -903,7 +991,8 @@ fn a_run_past_the_age_of_the_rights_changes_no_key() {
     let (_hooked, runs) = outside(|_, _| std::thread::sleep(std::time::Duration::from_secs(4)));
     let refused = server.on_by("k", &with_new_key(), account(on_all_zones(), 17));
     let is_late = matches!(refused, Err(SignOnError::Command(CommandError::TooLate)));
-    assert!(is_late, "{}: {refused:?}", runs.get());
+    assert!(is_late, "{refused:?}");
+    assert!(runs.get() > 0, "the rights were too old before the run");
     assert!(first.keys.octets(CURRENT) == Some(old));
     assert_eq!(first.keys.names(), [CURRENT]);
 }

@@ -313,10 +313,11 @@ impl Locked<'_> {
                 .filter(|target| stood.contains(&(target.apex.clone(), KeyStood::After)))
                 .map(|target| target.zone_or_empty())
                 .collect();
+            // The key first, because the store cuts a long text at its end.
             let problem = match new.is_empty() {
                 true => problem.to_owned(),
                 false => format!(
-                    "{problem}. The new key file is in place all the same, and it stays: {}",
+                    "the new key file is in place all the same, and it stays: {}. {problem}",
                     new.join(", ")
                 ),
             };
