@@ -13,7 +13,7 @@ use crate::crypto;
 use crate::error::DsError;
 use crate::evidence::{Finding, Missing, ParentServerSeen, SeenServers, Word, ZoneAnswers};
 use crate::key::KeyRole;
-use crate::key_file::KeyFile;
+use crate::key_file::{KeyFile, RolloverState};
 use crate::rollover::{ClockSays, StepIdentity, WaitKind, Waited};
 
 /// How long the wait before the first DS is, for each zone: 4 days for the largest TTL that a signed
@@ -125,6 +125,7 @@ fn named(file: &KeyFile) -> Result<&Dnskey<'static>, FirstDsError> {
     }
 }
 
+/// The SHA-256 digest of the DNSKEY data of `key`.
 fn digest(key: &Dnskey<'static>) -> Result<[u8; 32], FirstDsError> {
     let mut data = Vec::new();
     RData::Dnskey(key.clone())
@@ -140,6 +141,15 @@ fn digest(key: &Dnskey<'static>) -> Result<[u8; 32], FirstDsError> {
 /// [`FirstDsError`] where a rollover of such a key runs.
 pub fn first_ds_key(file: &KeyFile) -> Result<[u8; 32], FirstDsError> {
     digest(named(file)?)
+}
+
+/// The ZSK of `file` that signs the zone, as the SHA-256 digest of its DNSKEY data. `None` for a file
+/// with one key for all.
+pub fn active_zsk(file: &KeyFile) -> Option<[u8; 32]> {
+    let mut keys = file.keys().iter();
+    let active =
+        keys.find(|key| key.key().role() == KeyRole::Zsk && key.state() == RolloverState::Active)?;
+    digest(active.key().dnskey()).ok()
 }
 
 /// Judge one look for the first DS of a zone. Each look is judged, also after the wait is over: a

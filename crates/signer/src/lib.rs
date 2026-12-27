@@ -42,8 +42,8 @@ pub use evidence::{
     ParentServerSeen, SeenServers, SoaSeen, Word, ZoneAnswers,
 };
 pub use first_ds::{
-    FIRST_DS_WAIT, FirstDs, FirstDsError, FirstDsFacts, FirstDsWait, ZoneSeen, first_ds_key,
-    judge_first_ds,
+    FIRST_DS_WAIT, FirstDs, FirstDsError, FirstDsFacts, FirstDsWait, ZoneSeen, active_zsk,
+    first_ds_key, judge_first_ds,
 };
 pub use import::Import;
 pub use key::{KeyRole, NewKeyAlgorithm, SigningAlgorithm, SigningKey};
