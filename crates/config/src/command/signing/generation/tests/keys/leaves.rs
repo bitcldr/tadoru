@@ -364,8 +364,9 @@ fn a_way_out_that_stops_ends_later() {
 /// lets the name answer then, nor a name below it, with each thing that can stand there, and a pass or a
 /// writer that fails too changes nothing. Each other zone serves. Once the disk works, the next writer,
 /// the next pass or the next start brings the end, with no restart where one is not asked for.
-/// Breaks: the rows alone say what the name serves. The name goes with the first try that fails, or it
-/// stays after the proof. A name with no zone counts as one that this server does not have.
+/// Breaks: the rows alone say what the name serves. A read of the store drops the name. The name goes
+/// with the first try that fails, or it stays after the proof. A name with no zone counts as one that
+/// this server does not have.
 #[test]
 fn a_start_withholds_a_name_until_its_end_is_proven() {
     for (cut, is_held) in [
@@ -407,6 +408,15 @@ fn a_start_withholds_a_name_until_its_end_is_proven() {
                     withheld(&server, "after a pass");
                     server.update("u0", 6).unwrap_err();
                     withheld(&server, "after a writer");
+                    server.manager.locked_for_tests(|locked| {
+                        let mut held = locked.witness_lock();
+                        held.as_mut().unwrap().reload().unwrap();
+                    });
+                    withheld(&server, "after a read of the store");
+                    let facts = server
+                        .manager
+                        .locked_for_tests(|locked| locked.protected_names());
+                    assert!(facts.unwrap().protects(&name(APEX)), "{case}, {start}");
                 }
                 zoned.repair(cut);
                 match by {
