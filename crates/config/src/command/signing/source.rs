@@ -119,6 +119,16 @@ fn checksum_at(reading: &Outline, sequence: u64) -> Option<[u8; 32]> {
         .map(|frame| frame.checksum)
 }
 
+/// The last frame of the journal of `reading`, or its base where it has none.
+fn end_of(reading: &Outline) -> Option<JournalEnd> {
+    let sequence = reading.sequence();
+    Some(JournalEnd {
+        journal: reading.header.id.octets(),
+        sequence,
+        checksum: checksum_at(reading, sequence)?,
+    })
+}
+
 /// The journal of a zone as the change leaves it.
 struct Whole {
     /// The place of the frame before the one of the change, or of the last one where it has none.
@@ -477,19 +487,13 @@ impl ConfigManager {
             }
         }
         let read = self.read_source(files, recorded, revision, Some(&octets))?;
-        let journal = reading.header.id.octets();
-        let sequence = reading.sequence();
-        let checksum = checksum_at(&reading, sequence);
         let is_placed = recorded.marks.is_some() && !read.is_at_files();
-        let (true, Some(checksum)) = (is_placed && read.read_journal() == Some(journal), checksum)
-        else {
-            return another("nothing places its journal against its files");
-        };
-        let end = JournalEnd {
-            journal,
-            sequence,
-            checksum,
-        };
+        let end = end_of(&reading)
+            .filter(|end| is_placed && read.read_journal() == Some(end.journal))
+            .ok_or_else(|| NoSource::Wrong {
+                problem: String::from("nothing places its journal against its files"),
+                journal: true,
+            })?;
         let frozen = read.frozen();
         let zone = read.into_replayed().unwrap_or_else(|| files.clone());
         Ok((zone.with_frozen(frozen), end))
@@ -499,6 +503,26 @@ impl ConfigManager {
     /// pointer names, and its journal. For a zone that this process stopped, whose records are in no
     /// memory.
     pub(super) fn source_again(&self, id: &ZoneId) -> Result<Again, NoSource> {
+        self.again_with(id, None)
+    }
+
+    /// [`Self::source_again`], and the last frame of the journal in that same read, where the zone has a
+    /// place in it.
+    pub(super) fn source_with_end(
+        &self,
+        id: &ZoneId,
+    ) -> Result<(Again, Option<JournalEnd>), NoSource> {
+        let zones = self.roots.state.path.join(crate::ZONES_DIR);
+        let there = Journal::open_octets(&zones, id)?;
+        let octets = there.as_ref().map(|(_, octets, _)| octets.as_slice());
+        let again = self.again_with(id, octets)?;
+        let end = there.and_then(|(_, _, reading)| end_of(&reading));
+        let end = end.filter(|_| again.head.is_some());
+        Ok((again, end))
+    }
+
+    /// [`Self::source_again`], where `octets` is the journal if it is there.
+    fn again_with(&self, id: &ZoneId, octets: Option<&[u8]>) -> Result<Again, NoSource> {
         let unknown = |Waits(problem)| NoSource::Unknown(format!("zone {id}: {problem}"));
         let active = self.generations.current();
         let active = active.map_err(|error| unknown(error.into()))?;
@@ -518,7 +542,7 @@ impl ConfigManager {
             .map_err(|error| unknown(error.into()))?;
         let recorded = recorded.ok_or_else(gone)?;
         let recorded = ZoneRecord::in_generation(&recorded, id);
-        let read = self.read_source(files, recorded, active, None)?;
+        let read = self.read_source(files, recorded, active, octets)?;
         let frozen = read.frozen();
         let (zone, head) = match read.into_headed() {
             Some((zone, head)) => (zone, Some(head)),

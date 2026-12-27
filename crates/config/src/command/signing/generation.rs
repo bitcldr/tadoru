@@ -44,7 +44,7 @@ use super::version::{NamedFile, NewVersion, NotMade, Sources};
 use super::walk::{OwnProof, Waits, is_settled, zone_of};
 use crate::command::applying::owner::State;
 use crate::command::copies::STOP_EXPIRED;
-use crate::command::journal::updates::{GenerationReplay, Head};
+use crate::command::journal::updates::GenerationReplay;
 use crate::command::witness::{CatalogMove, GenerationGate, apex_key, system_time};
 use crate::command::{
     Carried, CommandError, ConfigManager, Flipped, Locked, MovedSerial, Overwrite, Payload,
@@ -1780,11 +1780,8 @@ impl Locked<'_> {
     /// The zone `id` as its files and its journal give it now, where they are still the ones that
     /// `target` was proven with.
     fn source_of(&self, id: &ZoneId, target: &SigningTarget) -> Result<Again, String> {
-        let again = self.source_again(id).map_err(|why| Waits::from(why).0)?;
-        let is_at_end = target.end.is_none_or(|end| {
-            matches!(again.head, Some(Head::At { place, .. })
-                if (place.journal, place.sequence) == (end.journal, end.sequence))
-        });
+        let (again, end) = self.source_with_end(id).map_err(|why| Waits::from(why).0)?;
+        let is_at_end = target.end.is_none() || target.end == end;
         if !is_at_end || target.source != Some(again.zone.source_digest().octets()) {
             return Err(String::from("its journal changed after its proof"));
         }

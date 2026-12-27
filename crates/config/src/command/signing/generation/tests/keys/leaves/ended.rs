@@ -175,6 +175,206 @@ fn a_change_of_keys_frees_a_zone_after_a_restore() {
     }
 }
 
+/// The id of a change that each side of a restore uses for another operation.
+const BOTH: &str = "both";
+
+impl Zoned {
+    /// Restore the archive with the witness `copy` and the ledger of this node after `changes` to it.
+    fn restores(&self, copy: &state::SerialWitness, changes: impl FnOnce(&std::path::Path)) {
+        use crate::command::witness::tests::RESTORE;
+        use crate::command::witness::tests::restores::{built_with, staged_ledger};
+        let staged = tempfile::tempdir().unwrap();
+        staged_ledger(&self.disk.dir, staged.path())
+            .close()
+            .unwrap();
+        changes(staged.path());
+        let kept = state::state_file::RestoreWitness::Kept;
+        let dir = &self.disk.dir;
+        built_with(RESTORE, dir, staged.path(), Some(copy), NOW + 50, kept);
+    }
+
+    /// The key file of the ended signing signs no more, by one record that is not the one of [`BOTH`].
+    fn is_barred(&self, server: &Server, case: &str) {
+        let refused = server.save(case, replace(META, &signed_for(14)));
+        let says = refused.unwrap_err().to_string();
+        assert!(says.contains("a signing that ended"), "{case}: {says}");
+        let store = state::testing::witness(&state_root(&self.disk.dir)).unwrap();
+        let decisions = store.read_all().unwrap().signing.decisions;
+        let names: Vec<&str> = (decisions.iter().map(|head| head.command.as_str())).collect();
+        assert_eq!(names.len(), 1, "{case}: {names:?}");
+        assert_ne!(names[0], BOTH, "{case}");
+    }
+
+    /// A new key of this server lets the zone sign, and the record goes at the next start at the latest.
+    fn signs_with_a_new_key(&self, server: Server) {
+        let table = replace(META, &signed_for(14));
+        let asked = ("k", Some(self.from));
+        let saved = server.save_keys_as_asked("fresh", table, asked, &mut |base| {
+            Ok(new_file(APEX, base.revision))
+        });
+        let serial = saved.unwrap().keys.unwrap().serial;
+        assert_eq!(server.serves().ok(), serial);
+        server.manager.settle_signing(at(95));
+        drop(server);
+        let server = self.start();
+        assert_eq!(server.serves().ok(), serial);
+        assert!(!self.disk.is_open());
+    }
+}
+
+/// A target of `zone` with no row of the witness, in the store of an archive.
+fn of_archive(apex: &str, zone: &str, fact: SignedFact) -> SigningTarget {
+    SigningTarget {
+        apex: wire(apex),
+        zone_id: Some(String::from(zone)),
+        base: None,
+        row: TargetRow::Stays,
+        fact,
+        ends_hold: None,
+        source: None,
+        key_before: Some([1; 32]),
+        key_after: None,
+        frames: None,
+        end: None,
+        permission: None,
+        retired_name: Some(String::from("keys.retired-3.toml")),
+        key_note: None,
+    }
+}
+
+/// The archive has a change of the keys of another zone with the id of the end of signing of this node.
+/// The start ends that change and lets its record go, and the key of the ended signing stays out of use.
+/// Break: the word of this node goes into the record of the archive.
+#[test]
+fn a_change_of_keys_of_an_archive_does_not_free_an_ended_key() {
+    let zoned = Zoned::new();
+    let server = zoned.start();
+    zoned.leave_with_its_key(&server);
+    drop(server);
+    zoned.disk.outside(&format!(
+        "PRAGMA foreign_keys = OFF;
+         UPDATE signing_decisions SET command = '{BOTH}';
+         UPDATE signing_targets SET command = '{BOTH}'"
+    ));
+    let folder = tempfile::tempdir().unwrap();
+    let copy = state::testing::witness(folder.path()).unwrap();
+    let target = SigningTarget {
+        key_after: Some([2; 32]),
+        ..of_archive("lab.test", "lab-test", SignedFact::Keep)
+    };
+    let new = state::NewDecision {
+        command: CommandId::new(BOTH).unwrap(),
+        kind: DecisionKind::Keys,
+        targets: vec![target],
+    };
+    let basis = state::SigningBasis::default();
+    copy.decide(&new, &basis, at(1)).unwrap();
+    zoned.restores(&copy, |ledger| {
+        let file = rusqlite::Connection::open(ledger.join(state::STATE_FILE)).unwrap();
+        let row = "INSERT INTO commands (id, origin, summary, state, received_at)
+                   VALUES (?1, 'filesystem', 's', 'received', 1)";
+        assert_eq!(file.execute(row, [BOTH]).unwrap(), 1);
+    });
+    let mut server = zoned.start();
+    for start in ["first", "second"] {
+        assert_eq!(server.state(BOTH), CommandState::Failed, "{start}");
+        zoned.is_barred(&server, start);
+        drop(server);
+        server = zoned.start();
+    }
+    zoned.signs_with_a_new_key(server);
+}
+
+/// The archive has an override that ended the signing and that was carried out, with the id of another
+/// one of this node. The audit says that it was applied, and the key of this node stays out of use. No
+/// row of the ledger is about that record, and the log does not say so at each start.
+/// Breaks: the word of this node goes into the receipt of the archive. The receipts with no row all go.
+/// The record outlives the new key.
+#[test]
+fn an_override_of_an_archive_does_not_free_an_ended_key() {
+    let zoned = Zoned::new();
+    let server = zoned.start();
+    zoned.leave_with_its_key(&server);
+    drop(server);
+    let command = CommandId::new(BOTH).unwrap();
+    let leave = |audit, key: [u8; 32], base| state::NewDecision {
+        command: command.clone(),
+        kind: DecisionKind::Leave,
+        targets: vec![SigningTarget {
+            base,
+            key_before: Some(key),
+            permission: Some(Permission::asked(audit)),
+            ..of_archive(APEX, "example-test", SignedFact::End)
+        }],
+    };
+    let basis = state::SigningBasis::default();
+    let node = state::testing::witness(&state_root(&zoned.disk.dir)).unwrap();
+    let ended = CommandId::new("leave").unwrap();
+    let kept = node.decision(&ended).unwrap().unwrap();
+    let base = zoned.disk.row(APEX);
+    let base = state::BaseRow {
+        serial: base.serial,
+        digest: base.digest,
+        digest_version: base.digest_version,
+    };
+    node.forget_decision(&ended, &basis).unwrap();
+    let new = leave(
+        [6; 16],
+        kept.targets[0].target.key_before.unwrap(),
+        Some(base),
+    );
+    node.decide(&new, &basis, at(41)).unwrap();
+    let why = state::DebtEnd::Stays(KeyFileFault::NameTaken.to_string());
+    node.clean(&command, &wire(APEX), &why, &basis, at(42))
+        .unwrap();
+    drop(node);
+
+    let folder = tempfile::tempdir().unwrap();
+    let copy = state::testing::witness(folder.path()).unwrap();
+    copy.decide(&leave([7; 16], [3; 32], None), &basis, at(1))
+        .unwrap();
+    let why = state::DebtEnd::Retired([3; 32]);
+    copy.clean(&command, &wire(APEX), &why, &basis, at(2))
+        .unwrap();
+    let (apex, by) = (wire(APEX), tadoru_core::Acting::socket("uid:0"));
+    let resumed = CommandId::new("resumed").unwrap();
+    let asks = |command, audit, asked| state::NewOverride {
+        audit,
+        command,
+        apex: &apex,
+        asked,
+        actor: "admin",
+        by: &by,
+        shown: "held",
+        said: "it leaves",
+    };
+    zoned.restores(&copy, |ledger| {
+        let ledger = state::ControlStore::open(ledger).unwrap();
+        let new = asks(&command, [7; 16], state::OverrideWay::Leave);
+        ledger.record_override(&new, at(1)).unwrap();
+        ledger.close().unwrap();
+    });
+    for start in ["first", "second"] {
+        let mut server = None;
+        let log = crate::testing::logged(|| server = Some(zoned.start()));
+        let server = server.unwrap();
+        assert!(!log.contains("no row that fits it"), "{log}");
+        let control = &server.manager.control;
+        let row = control.signing_override(&command).unwrap().unwrap();
+        assert_eq!(row.state, state::AuditState::Applied);
+        // A person says that the old DS record left, so the key alone is in the way.
+        if let Some(ends) = control.open_ends(&apex).unwrap() {
+            assert_eq!(start, "first");
+            let new = asks(&resumed, [8; 16], state::OverrideWay::Resume);
+            control.record_resume(&new, ends.mark, at(60)).unwrap();
+            let applied = state::OverrideEnd::Applied("it left");
+            control.end_override(&new, applied, at(60)).unwrap();
+        }
+        zoned.is_barred(&server, start);
+    }
+    zoned.signs_with_a_new_key(zoned.start());
+}
+
 /// A policy that came with the server stopped waits for its first signature with the key file of the ended
 /// signing in place. No renewal signs with that key, and no change of the keys goes on with it. A change
 /// that retires it signs the zone.

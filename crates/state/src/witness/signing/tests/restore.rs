@@ -1060,11 +1060,26 @@ fn a_restore_keeps_the_key_file_of_an_ended_signing_out_of_use() {
     }
 }
 
+/// The one record of `store` that a restore made of what this node says of the key file of `at`, beside
+/// the receipt `name` of the archive.
+fn own_record(store: &SerialWitness, name: &str, at: &[u8]) -> SigningDecision {
+    let own = (rows(store).decisions.into_iter()).filter(|head| head.command != command(name));
+    let own: Vec<DecisionHead> = own.collect();
+    let [head] = own.as_slice() else {
+        panic!("{own:?}");
+    };
+    let own = store.decision(&head.command).unwrap().unwrap();
+    assert!(own.targets.iter().all(|stored| stored.target.apex == at));
+    assert_eq!(own.targets.len(), 1);
+    assert_eq!(own.head.end.as_ref().unwrap().result, DecisionResult::Void);
+    own
+}
+
 /// A backup from the middle of an end of signing has the target as owed, and the node carried it out
-/// after that. The restore takes the receipt of the archive for the same command, and the key file stays
-/// out of use all the same, with the cleanup left or with a key file that stays. The other target of the
-/// command is the one of the archive.
-/// Break: the receipt of the archive takes the place of each target of the node.
+/// after that. The restore takes the receipt of the archive for the same command as it is, and the key
+/// file stays out of use by a record of its own, with the cleanup left or with a key file that stays.
+/// Breaks: the receipt of the archive takes the place of each target of the node. The target of the
+/// node goes into that receipt.
 #[test]
 fn a_receipt_of_an_archive_does_not_free_the_key_file_of_this_node() {
     let g = command("g");
@@ -1093,13 +1108,15 @@ fn a_receipt_of_an_archive_does_not_free_the_key_file_of_this_node() {
         merged_with(&node, &copy, &ledger, &restore, LATER);
 
         let found = node.decision(&g).unwrap().unwrap();
-        let end = found.head.end.unwrap();
-        assert_eq!(end.result, DecisionResult::Void);
-        let at = |apex: &Vec<u8>| {
-            let own = found.targets.iter().find(|own| own.target.apex == *apex);
-            own.unwrap().clone()
-        };
-        let kept = at(&gone);
+        assert_eq!(found.head.end.unwrap().result, DecisionResult::Void);
+        let of_archive = |own: &StoredTarget| (own.state, own.cleanup);
+        let failed = (TargetState::Failed, Cleanup::None);
+        let there: Vec<_> = found.targets.iter().map(of_archive).collect();
+        assert_eq!(there, [failed, failed]);
+
+        let own = own_record(&node, "g", &gone);
+        assert_eq!(own.head.kind, GENERATION);
+        let kept = &own.targets[0];
         assert_eq!(
             (kept.state, kept.cleanup),
             (TargetState::Done, Cleanup::Stays)
@@ -1107,7 +1124,100 @@ fn a_receipt_of_an_archive_does_not_free_the_key_file_of_this_node() {
         assert_eq!(kept.target.key_before, Some([5; 32]));
         let note = note.unwrap_or(crate::witness::CLEANUP_CANCELLED);
         assert_eq!(kept.target.key_note.as_deref(), Some(note));
-        assert_eq!(at(&other).state, TargetState::Failed);
-        assert_eq!(found.targets.len(), 2);
+
+        // A second run of the same restore, and then another one, make no second record.
+        merged_with(&node, &copy, &ledger, &restore, LATER);
+        assert_eq!(own_record(&node, "g", &gone), own);
+        let next = RestoreId::new([0x77; 16]);
+        let restore = restore_of(next, false, &|_, _| HoldWord::None);
+        merged_with(&node, &copy, &ledger, &restore, LATER);
+        assert_eq!(own_record(&node, "g", &gone).targets, own.targets);
     }
+}
+
+/// An end of the signing of `gone.test` in `store`, whose key file `key` stays at its place.
+fn stays_with(store: &SerialWitness, name: &str, audit: u8, key: [u8; 32]) {
+    let mut target = leaves("gone.test", None, None);
+    target.permission = Some(Permission::asked([audit; 16]));
+    target.key_before = Some(key);
+    let new = decision(name, DecisionKind::Leave, vec![target]);
+    store.decides(&new, AT).unwrap();
+    let why = DebtEnd::Stays(String::from("its name is taken"));
+    let basis = basis(store, AFTER);
+    store
+        .clean(&command(name), &apex("gone.test"), &why, &basis, AT)
+        .unwrap();
+}
+
+/// Both sides say under one command that a key file of an ended signing stays. For the same key the
+/// archive says it alone. For another key each side keeps its record, and that of this node outlives the
+/// clean-up of the receipts with no row, also where its command has the full length of an id.
+/// Breaks: the record of the archive counts for each key of the apex. The clean-up takes the record. The
+/// new id holds the old one.
+#[test]
+fn a_record_of_another_key_file_stays_beside_the_one_of_the_archive() {
+    let long = "a".repeat(CommandId::MAX_LEN);
+    for (key, count) in [([5; 32], 1), ([4; 32], 2)] {
+        let (_dir, node) = store();
+        let (_copy_dir, copy) = store();
+        stays_with(&node, &long, 6, key);
+        stays_with(&copy, &long, 7, [5; 32]);
+        let (_ledger_dir, ledger) = ledger();
+        let gone = apex("gone.test");
+        asks(&ledger, &long, &gone, OverrideWay::Leave, [7; 16]);
+        let restore = restore_of(ID, false, &|_, _| HoldWord::None);
+        merged_with(&node, &copy, &ledger, &restore, LATER);
+        assert_eq!(rows(&node).decisions.len(), count);
+        let of_archive = node.decision(&command(&long)).unwrap().unwrap();
+        assert_eq!(of_archive.targets[0].target.key_before, Some([5; 32]));
+
+        let now = basis(&node, AFTER);
+        assert_eq!(node.forget_voided(&ledger, &now).unwrap(), 0);
+        assert_eq!(rows(&node).decisions.len(), count);
+        if count == 2 {
+            let own = own_record(&node, &long, &gone);
+            assert_eq!(own.head.kind, DecisionKind::Leave);
+            assert_eq!(own.targets[0].target.key_before, Some(key));
+        }
+    }
+}
+
+/// The record of its own counts for the limit of the decisions. A restore past it changes nothing.
+/// Break: the limit is asked before the record goes in.
+#[test]
+fn a_restore_with_no_room_for_a_record_of_its_own_is_refused() {
+    let (dir, node) = store();
+    let (_copy_dir, copy) = store();
+    stays_with(&node, "g", 6, [4; 32]);
+    stays_with(&copy, "g", 7, [5; 32]);
+    let (_ledger_dir, ledger) = ledger();
+    asks(
+        &ledger,
+        "g",
+        &apex("gone.test"),
+        OverrideWay::Leave,
+        [7; 16],
+    );
+    by_hand(&dir)
+        .execute_batch(
+            "WITH RECURSIVE n (i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 999)
+             INSERT INTO signing_decisions (command, kind, decided_at, result, ended_at)
+             SELECT 'c' || i, 'keys', 1, 'applied', 1 FROM n",
+        )
+        .unwrap();
+    let before = dump(&node.lock());
+    let restore = restore_of(ID, false, &|_, _| HoldWord::None);
+    let refused = node.merge(&copy, &ledger, &restore, LATER);
+    assert!(
+        matches!(
+            refused,
+            Err(StoreError::SigningFull {
+                what: "decisions",
+                count: 1_001,
+                limit: MAX_DECISIONS
+            })
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(dump(&node.lock()), before);
 }

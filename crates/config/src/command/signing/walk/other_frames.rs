@@ -94,8 +94,16 @@ impl Locked<'_> {
         let revision = side.generation.revision;
         let recorded = (ZoneRecord::in_generation(&side.generation, &id), revision);
         // The transactions alone are compared here. What else is wrong, the proof of the target says.
+        super::super::run::hooks::read("others");
         let proven = self.target_source(target, (&id, Records::Judged(None)), recorded, How::Prove);
-        if !matches!(proven, Err(NoSource::Wrong { journal: true, .. })) || !self.row_fits(target) {
+        super::super::run::hooks::read("compared");
+        let is_other = match proven {
+            Ok(()) => false,
+            Err(NoSource::Wrong { journal, .. }) => journal,
+            // A later read of this pass can work, and nothing was compared then.
+            Err(NoSource::Unknown(why)) => return Err(Stays::Later(format!("zone {id}: {why}"))),
+        };
+        if !is_other || !self.row_fits(target) {
             return Ok(false);
         }
         let Some(files) = side.at_files.iter().find(|zone| *zone.id() == id) else {

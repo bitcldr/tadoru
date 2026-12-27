@@ -46,6 +46,12 @@ fn is_receipt(kind: DecisionKind) -> bool {
     matches!(kind, DecisionKind::Release | DecisionKind::Leave)
 }
 
+/// Whether a restore ended the decision of `head`.
+fn is_void(head: &DecisionHead) -> bool {
+    let end = head.end.as_ref();
+    end.is_some_and(|end| end.result == DecisionResult::Void)
+}
+
 /// How `row` ends by `receipt`, the decision of its command. No receipt that fits means that nothing
 /// was carried out, because the write that carries it out leaves one.
 fn judge(row: &OverrideRow, receipt: Option<&SigningDecision>) -> Verdict {
@@ -156,10 +162,7 @@ impl Locked<'_> {
     /// for it. The restore put another ledger in place, and each such receipt would keep its place in
     /// the store for ever. A failure leaves them to the next start.
     fn forget_voided(&self) {
-        let is_void = |head: &DecisionHead| {
-            let end = head.end.as_ref();
-            is_receipt(head.kind) && end.is_some_and(|end| end.result == DecisionResult::Void)
-        };
+        let is_void = |head: &DecisionHead| is_receipt(head.kind) && is_void(head);
         let names = self.protected_names();
         if !names.is_some_and(|names| names.decisions().iter().any(is_void)) {
             return;
@@ -220,7 +223,14 @@ impl Locked<'_> {
         let receipt = receipt.filter(|receipt| is_receipt(receipt.head.kind));
         let fits = row.as_ref().zip(receipt.as_ref());
         let fits = fits.is_some_and(|(row, receipt)| receipt.carried_out(row).is_some());
-        if receipt.is_some() && !fits {
+        let unfit = receipt.as_ref().filter(|_| !fits);
+        if let Some(receipt) = unfit.filter(|receipt| is_void(&receipt.head)) {
+            // A restore brought another ledger. The receipt then only says which key file is the one of
+            // an ended signing, and it goes once a new key is in its place.
+            if !self.is_kept(receipt) {
+                self.forget(command)?;
+            }
+        } else if unfit.is_some() {
             // No write of this server leaves a receipt without its audit row.
             tracing::error!(
                 %command,
@@ -259,10 +269,16 @@ impl Locked<'_> {
             "the ledger has the end of an override of a signed zone"
         );
         if fits {
-            let active = self.generations.current()?;
-            self.on_store(active, |store, basis| store.forget_decision(command, basis))?;
+            self.forget(command)?;
         }
         Ok(true)
+    }
+
+    /// Let the receipt `command` go.
+    fn forget(&self, command: &CommandId) -> Result<(), Waits> {
+        let active = self.generations.current()?;
+        self.on_store(active, |store, basis| store.forget_decision(command, basis))?;
+        Ok(())
     }
 }
 

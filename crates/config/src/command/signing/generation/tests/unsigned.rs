@@ -624,6 +624,82 @@ fn a_transaction_after_the_last_proof_is_not_served() {
     assert_eq!(plain_serial(&cut.marked.start()), Ok(last.get()));
 }
 
+/// The last transaction, a freeze, gets another time after the last proof. Its place and the records of
+/// the zone are the same, and the frame is not the one of the target. The zone stops, and the next start
+/// serves it.
+/// Break: the place of the last frame is compared, and not its checksum.
+#[test]
+fn a_last_frame_with_another_checksum_is_not_served() {
+    let (cut, server) = Cut::new(Place::After);
+    let serial = cut.adds(Other::Freeze);
+    let octets = cut.marked.journal();
+    let reading = zone::journal::outline(&octets).unwrap();
+    let last = reading.frames.last().unwrap().sequence;
+    let own = std::rc::Rc::new(cut);
+    let cut = std::rc::Rc::clone(&own);
+    let is_done = std::rc::Rc::new(std::cell::Cell::new(false));
+    let set = std::rc::Rc::clone(&is_done);
+    at_each_read(move |name| {
+        if name != "again" || set.replace(true) {
+            return;
+        }
+        let octets = own.marked.journal();
+        let mut start = Vec::new();
+        let zone = dns_proto::Serial::new(serial);
+        let freeze = |time| zone::journal::Transaction::freeze(last, zone, time, [9; 16]);
+        freeze(9).write(&mut start).unwrap();
+        assert!(octets.ends_with(&start));
+        let mut octets = octets[..octets.len() - start.len()].to_vec();
+        freeze(10).write(&mut octets).unwrap();
+        own.marked.put(&octets);
+    });
+    pass(&server, 40);
+    at_each_read(|_| {});
+    assert!(is_done.get());
+    let why = plain_serial(&server).unwrap_err();
+    assert!(why.contains("its journal changed after its proof"), "{why}");
+    assert!(server.has_lab());
+    drop(server);
+    assert_eq!(plain_serial(&cut.marked.start()), Ok(serial));
+}
+
+/// The first read of the journal in a walk fails, and each later one works. Nothing was compared, so this
+/// pass writes no transaction and tells nobody to put the journal back. The next one ends the change.
+/// Break: a read that failed counts as a journal with no other transactions.
+#[test]
+fn a_first_read_that_fails_waits_for_the_next_pass() {
+    use std::os::unix::fs::PermissionsExt;
+    for others in [0, 1] {
+        let (cut, server) = Cut::new(Place::First);
+        let serial = cut.adds(Other::Changes(others));
+        let (journal, first) = (cut.marked.journal(), cut.marked.decision());
+        let zone = state_root(&cut.marked.disk.dir).join("zones/example-test");
+        let file = zone.join(zone_store::journal::FILE);
+        let is_there = std::rc::Rc::new(std::cell::Cell::new(false));
+        let set = std::rc::Rc::clone(&is_there);
+        at_each_read(move |name| {
+            let mode = match name {
+                "others" => 0o000,
+                "compared" => 0o600,
+                _ => return,
+            };
+            set.set(true);
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(mode)).unwrap();
+        });
+        let log = crate::testing::logged(|| pass(&server, 40));
+        at_each_read(|_| {});
+        assert!(is_there.get(), "{others}");
+        cut.waits(&server, "the read failed");
+        assert!(cut.marked.journal() == journal, "{others}");
+        assert_eq!(cut.marked.decision(), first, "{others}");
+        assert!(!log.contains("put the journal"), "{log}");
+        assert!(!log.contains("restore an archive"), "{log}");
+        pass(&server, 41);
+        let serial = cut.serves(serial);
+        cut.has_left_at(server, serial, "the next pass");
+    }
+}
+
 /// Two zones whose journals took other transactions, where a mail host of the first is an alias until
 /// the second one changes it. They go into the set together.
 /// Break: each zone goes into the set alone, so the first one stops.

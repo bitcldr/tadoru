@@ -23,6 +23,9 @@ use crate::{ControlStore, OverrideEnd, OverrideRow, OverrideWay};
 /// Why a decision that a restore ended did not go on.
 const ENDED: &str = "a restore ended it";
 
+/// The context of the id of [`own_record`].
+const OWN_RECORD: &str = "tadoru 2026-12-27 record of a key file that stays after a restore";
+
 /// Which key file the zone of an apex gets: see [`RestoreSigning::word`].
 pub(super) type KeyFileWord<'a> = dyn Fn(&[u8], Option<&[u8; 32]>) -> HoldWord + 'a;
 
@@ -209,7 +212,8 @@ impl SerialWitness {
     /// Delete each void decision of the kinds [`DecisionKind::Release`] and [`DecisionKind::Leave`]
     /// for which `ledger` has no audit row, and say how many went. A restore that brought another
     /// ledger left them, no row waits for their result, and each one keeps a place of
-    /// [`MAX_DECISIONS`].
+    /// [`MAX_DECISIONS`]. One that says that a key file of an ended signing stays is kept: nothing else
+    /// says it.
     ///
     /// `ledger` is the one that stands, durable in its place. Before that, a second run of the
     /// restore can still keep the ledger of this node, which has their rows. The ledger is read
@@ -229,8 +233,12 @@ impl SerialWitness {
             (read::voided(&connection)?, read::receipts(&connection)?)
         };
         let overrides = overrides_of(&receipts);
+        let stays: BTreeSet<&str> = (receipts.iter())
+            .filter(|(_, stored)| stored.cleanup == Cleanup::Stays)
+            .map(|(command, _)| command.as_str())
+            .collect();
         let mut gone = Vec::new();
-        for head in &heads {
+        for head in (heads.iter()).filter(|head| !stays.contains(head.command.as_str())) {
             let waits = waits_for(head, overrides.get(head.command.as_str()), ledger)?;
             if waits == Waits::No {
                 gone.push(head.command.as_str());
@@ -514,7 +522,7 @@ pub(in crate::witness) fn restored(
             )
             .map_err(failed)?;
         if let Some(archive) = archive {
-            ended.extend(put_receipts(transaction, archive, now)?);
+            ended.extend(put_receipts(transaction, restore.id, archive, now)?);
         }
     }
     for (what, limit, count) in [
@@ -564,54 +572,73 @@ fn void(now: UnixSeconds, made: Option<bool>) -> DecisionEnd {
     }
 }
 
+/// The id of the record of this node's own that goes on beside the receipt of `restore` for `command`:
+/// a hash of both, because `command` can have the full length of an id.
+fn own_record(restore: RestoreId, command: &CommandId) -> Result<CommandId, StoreError> {
+    let mut hasher = blake3::Hasher::new_derive_key(OWN_RECORD);
+    hasher.update(&restore.octets());
+    hasher.update(command.as_str().as_bytes());
+    CommandId::new(format!("kept:{}", hasher.finalize().to_hex()))
+        .ok_or_else(|| StoreError::failed("naming a record that a restore keeps", &"no such id"))
+}
+
 /// Write each decision of `archive` that the ledger of the archive has as its receipt, and give the
 /// open ones, which end void at `now`. A receipt of this node with the same command goes: it can be
-/// about another revision or another audit row. Only a target of it that says that the key file of an
-/// ended signing stays goes on, where the archive does not say that: the backup can be from before
-/// that end.
+/// about another operation. What it says of a key file of an ended signing that stays goes on in a
+/// record of its own, which no row of a ledger has. That record is left out where the archive says the
+/// same of the same key: the backup can be from before that end, or from another node.
 fn put_receipts(
     transaction: &Transaction<'_>,
+    restore: RestoreId,
     archive: &ArchivedSigning,
     now: UnixSeconds,
 ) -> Result<Vec<EndedDecision>, StoreError> {
     let mut open = Vec::new();
     let has_row = |command: &str| archive.in_ledger.contains(command);
-    let mut kept = BTreeMap::new();
+    let stays: BTreeSet<_> = (archive.receipts.iter())
+        .filter(|(_, stored)| stored.cleanup == Cleanup::Stays)
+        .map(|(command, stored)| (command.as_str(), key_file_of(stored)))
+        .collect();
     for head in &archive.rows.decisions {
-        if !has_row(head.command.as_str()) {
+        let command = head.command.as_str();
+        if !has_row(command) {
             continue;
         }
-        for stored in read::kept(transaction, &head.command)? {
-            kept.insert((head.command.as_str(), stored.target.apex.clone()), stored);
-        }
+        let own = read::head(transaction, &head.command)?;
+        let mut kept = read::kept(transaction, &head.command)?;
+        kept.retain(|stored| !stays.contains(&(command, key_file_of(stored))));
         transaction
             .execute(
                 "DELETE FROM signing_decisions WHERE command = ?1",
-                [head.command.as_str()],
+                [command],
             )
             .map_err(|error| StoreError::failed("replacing a receipt", &error))?;
+        if let Some(mut own) = own.filter(|_| !kept.is_empty()) {
+            own.command = own_record(restore, &head.command)?;
+            insert_head(transaction, &own, own.end.as_ref())?;
+            for stored in &kept {
+                insert_target(transaction, own.command.as_str(), stored)?;
+            }
+        }
         let end = head.end.clone().unwrap_or_else(|| {
             open.push(EndedDecision {
                 side: DecisionSide::Archive,
                 command: head.command.clone(),
             });
-            void(
-                now,
-                archive.made.get(head.command.as_str()).copied().flatten(),
-            )
+            void(now, archive.made.get(command).copied().flatten())
         });
         insert_head(transaction, head, Some(&end))?;
     }
     for (command, target) in &archive.receipts {
-        if !has_row(command) {
-            continue;
+        if has_row(command) {
+            insert_target(transaction, command, target)?;
         }
-        let own = kept.remove(&(command.as_str(), target.target.apex.clone()));
-        let own = own.filter(|_| target.cleanup != Cleanup::Stays);
-        insert_target(transaction, command, own.as_ref().unwrap_or(target))?;
-    }
-    for ((command, _), own) in &kept {
-        insert_target(transaction, command, own)?;
     }
     Ok(open)
+}
+
+/// What a record that a key file stays is about: the apex, the id of the zone and the key.
+fn key_file_of(stored: &StoredTarget) -> (&[u8], Option<&str>, Option<[u8; 32]>) {
+    let target = &stored.target;
+    (&target.apex, target.zone_id.as_deref(), target.key_before)
 }

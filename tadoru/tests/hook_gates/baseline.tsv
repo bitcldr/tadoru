@@ -1391,6 +1391,8 @@ call	crates/config/src/command/signing/walk.rs	inputs	command::signing::run::hoo
 call	crates/config/src/command/signing/walk.rs	side	command::signing::run::hooks::read	not(test)
 call	crates/config/src/command/signing/walk.rs	side	command::signing::run::hooks::read	not(test)
 call	crates/config/src/command/signing/walk/keys.rs	inputs_of_keys	command::signing::turn::hooks::digested	not(test)
+call	crates/config/src/command/signing/walk/other_frames.rs	goes_after	command::signing::run::hooks::read	not(test)
+call	crates/config/src/command/signing/walk/other_frames.rs	goes_after	command::signing::run::hooks::read	not(test)
 call	crates/config/src/command/signing/walk/other_frames.rs	goes_after	command::signing::walk::other_frames::hooks::takes_the_end	not(all(test, debug_assertions))
 call	crates/config/src/command/signing/write.rs	write_signed	command::signing::write::hooks::after	not(test)
 call	crates/config/src/command/signing/write.rs	write_signed	command::signing::write::hooks::after	not(test)
