@@ -490,7 +490,7 @@ fn the_clock_of_a_server_that_goes_counts() {
 }
 
 /// A server that the history alone names is gone where it says nothing or refuses. Each other server
-/// stays, and so does one that gives another reply or that was not asked.
+/// stays, and so does one that gives another reply, that was not asked, or whose port is closed.
 /// Breaks: SERVFAIL counts as gone. A server that another source names goes too.
 #[test]
 fn a_server_of_the_history_goes_where_it_is_silent() {
@@ -501,6 +501,7 @@ fn a_server_of_the_history_goes_where_it_is_silent() {
         (Heard::Other, false),
         (Heard::NotAsked, false),
         (Heard::NoRoute, false),
+        (Heard::Closed, false),
     ] {
         let silent = ServerReply {
             heard,
@@ -512,6 +513,9 @@ fn a_server_of_the_history_goes_where_it_is_silent() {
         let seen = |only_history| list(only_history).seen(vec![silent.clone()], &file);
         assert_eq!(seen(true).servers.servers.is_empty(), is_gone, "{heard:?}");
         assert_eq!(seen(false).servers.servers.len(), 1, "{heard:?}");
+        if !is_gone {
+            assert_eq!(words(&seen(true), &file), SILENT, "{heard:?}");
+        }
     }
 }
 

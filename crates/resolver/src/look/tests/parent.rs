@@ -572,12 +572,12 @@ async fn a_ds_set_whose_signature_ended_is_silent() {
 
 /// Break: take a reply with no AA.
 #[tokio::test]
-async fn a_ds_reply_with_no_aa_is_silent() {
+async fn a_ds_reply_with_no_aa_is_not_judged() {
     let chain = Chain::new();
     let signed = chain.parent.sign(vec![child_ds()]);
     let mut parent = chain.parent_server(signed, Vec::new());
     parent.lame.push((APEX, RecordType::DS));
-    each_says(&chain, true, parent, &DsAnswer::Silent).await;
+    each_says(&chain, true, parent, &DsAnswer::Unjudged).await;
 }
 
 /// Break: take an NXDOMAIN with no proof for a proof, or one with a proof for silence.
@@ -596,7 +596,7 @@ async fn an_nxdomain_says_absent_only_with_its_proof() {
 
 /// Break: take an answer with a CNAME for a DS answer.
 #[tokio::test]
-async fn a_cname_in_the_answer_is_silent() {
+async fn a_cname_in_the_answer_is_not_judged() {
     let chain = Chain::new();
     let alias = record(APEX, RData::Cname(name("other.parent.test")));
     let mut signed = chain.parent.sign(vec![alias]);
@@ -604,7 +604,7 @@ async fn a_cname_in_the_answer_is_silent() {
     // The server gives the CNAME to the DS question.
     let mut parent = chain.parent_server(signed, Vec::new());
     parent.aliased.push(APEX);
-    each_says(&chain, true, parent, &DsAnswer::Silent).await;
+    each_says(&chain, true, parent, &DsAnswer::Unjudged).await;
 }
 
 /// Break: take the answer of the child for the answer of the parent.
@@ -671,6 +671,15 @@ fn signed_with(chain: &Chain, ds: &Record<'static>, ttls: &[u32]) -> Vec<Record<
             .map(|&ttl| chain.parent.signature(vec![ds.clone()], ttl)),
     );
     records
+}
+
+/// Signatures over another set than `ds`, so each one fails under the tag of the key of the parent.
+fn failing(chain: &Chain, ds: &Record<'static>, count: u32) -> Vec<Record<'static>> {
+    let mut wrong = ds.clone();
+    wrong.rdata = Signed::around_now("parent.test").ds().rdata;
+    (0..count)
+        .map(|at| chain.parent.signature(vec![wrong.clone()], 3_600 + at))
+        .collect()
 }
 
 /// Break: take the TTL of the first signature that verifies, or give no word where a bound ends
@@ -754,6 +763,45 @@ async fn a_reply_to_another_question_is_not_judged() {
     for reply in &all {
         assert_eq!(reply.ds, DsAnswer::Unjudged, "{reply:?}");
         assert!(reply.all_asked, "{reply:?}");
+    }
+}
+
+/// A server that fails says nothing of what it has.
+/// Break: such a reply reads as silence.
+#[tokio::test]
+async fn a_failure_code_is_not_judged() {
+    let chain = Chain::new();
+    let signed = chain.parent.sign(vec![child_ds()]);
+    let mut failing = chain.parent_server(signed, Vec::new());
+    failing.failing.push((APEX, RecordType::DS));
+    each_says(&chain, true, failing, &DsAnswer::Unjudged).await;
+}
+
+/// A server that refuses the DS question gives no resolver a DS set.
+/// Break: a refusal reads as a reply that was not judged.
+#[tokio::test]
+async fn a_refusal_of_the_ds_question_is_silent() {
+    let chain = Chain::new();
+    let signed = chain.parent.sign(vec![child_ds()]);
+    let mut parent = chain.parent_server(signed, Vec::new());
+    parent.refusing.push((APEX, RecordType::DS));
+    each_says(&chain, true, parent, &DsAnswer::Silent).await;
+}
+
+/// The check of one set takes eight calls, and here eight signatures fail before the good one.
+/// Break: a check that stopped reads as silence.
+#[tokio::test]
+async fn a_set_that_spends_the_budget_is_not_judged() {
+    let chain = Chain::new();
+    let ds = child_ds();
+    for (count, expected) in [
+        (7, DsAnswer::Names(vec![ds_of(&ds)])),
+        (8, DsAnswer::Unjudged),
+    ] {
+        let mut signed = failing(&chain, &ds, count);
+        signed.extend(chain.parent.sign(vec![ds.clone()]));
+        let parent = chain.parent_server(signed, Vec::new());
+        each_says(&chain, true, parent, &expected).await;
     }
 }
 
@@ -907,18 +955,9 @@ async fn an_answer_with_only_a_wildcard_signature_is_no_absence() {
 async fn the_ttl_pass_goes_on_with_what_the_chase_left() {
     let chain = Chain::new();
     let ds = child_ds();
-    // Each signature of another set fails, under the tag of the key of the parent.
-    let failing = |records: &Record<'static>, count: u32| -> Vec<Record<'static>> {
-        let other = Signed::around_now("parent.test");
-        let mut wrong = records.clone();
-        wrong.rdata = other.ds().rdata;
-        (0..count)
-            .map(|at| chain.parent.signature(vec![wrong.clone()], 3_600 + at))
-            .collect()
-    };
     // Seven failures in the chase and seven in the pass stay under the limit of 16. The two of the
     // key set reach it.
-    let mut signed = failing(&ds, 7);
+    let mut signed = failing(&chain, &ds, 7);
     signed.push(ds.clone());
     signed.push(chain.parent.signature(vec![ds.clone()], 3_600));
     let mut parent = chain.parent_server(signed, Vec::new());

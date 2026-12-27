@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::{Instant, SystemTime};
 
 use dns_proto::{Class, Ds, Message, Name, Question, RData, Rcode, Record, RecordType, Ttl};
-use tadoru_core::{RecordSet, Unsigned, Validation};
+use tadoru_core::{Fault, RecordSet, Unsigned, Validation};
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 
@@ -45,11 +45,11 @@ pub enum DsAnswer {
     Absent,
     /// The parent is proved to be unsigned, and this server says that no DS set exists.
     AbsentUnsigned,
-    /// Something came, and this look cannot say what it holds: it is no reply to the question, it has
-    /// more records or its parent more keys than a look judges, or the chain to the parent was not
-    /// there in time or under a confirmed clock. It can name a key.
+    /// Something came, and this look cannot say what it holds: it does not have the shape of an
+    /// answer, it has more records, more signatures or a parent with more keys than a look judges, or
+    /// the chain to the parent was not there in time or under a confirmed clock. It can name a key.
     Unjudged,
-    /// No reply, or one that does not prove what it says.
+    /// No reply, REFUSED or NOTAUTH, or a reply that does not prove what it says.
     Silent,
 }
 
@@ -247,8 +247,12 @@ impl Iteration {
                     Ok(message) if plain(&message, apex) => {
                         judge.judge(&message, &mut reply.ttl).await
                     }
-                    Err(NoReply::Useless) => DsAnswer::Unjudged,
-                    Ok(_) | Err(_) => DsAnswer::Silent,
+                    // It answers for no zone here, so no resolver gets a DS set there.
+                    Ok(message) if matches!(message.rcode(), Rcode::REFUSED | Rcode::NOTAUTH) => {
+                        DsAnswer::Silent
+                    }
+                    Ok(_) | Err(NoReply::Useless) => DsAnswer::Unjudged,
+                    Err(_) => DsAnswer::Silent,
                 };
                 continue;
             }
@@ -454,6 +458,10 @@ impl Judge {
                 None,
             ) if parent.is_subdomain_of(name) && empty && soa_of(reply, parent) => {
                 DsAnswer::AbsentUnsigned
+            }
+            // The check stopped before it knew.
+            (Validation::Bogus(Fault::Budget(_)) | Validation::Indeterminate(_), _, _) => {
+                DsAnswer::Unjudged
             }
             _ => DsAnswer::Silent,
         }

@@ -87,6 +87,9 @@ pub enum Heard {
     NotAsked,
     /// This host has no route to the server.
     NoRoute,
+    /// Nothing listens at the port, and each other try had its full time with nothing back. A server that
+    /// starts again can look so for a moment, so this does not say that it is gone.
+    Closed,
     /// REFUSED or NOTAUTH, so no resolver gets data of the zone there.
     Refused,
     /// Each question went out as often as it can, with its full time, and nothing came back.
@@ -498,6 +501,7 @@ pub(super) fn heard(reply: &Result<Message<'static>, NoReply>) -> Heard {
         Err(NoReply::Useless) => Heard::Other,
         Err(NoReply::Spent | NoReply::Untried) => Heard::NotAsked,
         Err(NoReply::NoRoute) => Heard::NoRoute,
+        Err(NoReply::Closed) => Heard::Closed,
         Err(NoReply::Silent) => Heard::NoReply,
     }
 }

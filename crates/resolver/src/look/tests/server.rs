@@ -564,6 +564,7 @@ fn no_route_is_not_the_end_of_the_look() {
     for (reply, expected, is_whole) in [
         (NoReply::NoRoute, Heard::NoRoute, true),
         (NoReply::Silent, Heard::NoReply, true),
+        (NoReply::Closed, Heard::Closed, true),
         (NoReply::Useless, Heard::Other, true),
         (NoReply::Spent, Heard::NotAsked, false),
         (NoReply::Untried, Heard::NotAsked, false),

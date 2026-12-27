@@ -64,6 +64,8 @@ struct Server {
     referrals: Vec<(&'static str, Vec<String>, Vec<Record<'static>>)>,
     /// The questions that get SERVFAIL.
     failing: Vec<(&'static str, RecordType)>,
+    /// The questions that get REFUSED.
+    refusing: Vec<(&'static str, RecordType)>,
     /// The answer of the first NS question for a name, where the later ones differ.
     first: Option<(&'static str, Vec<Record<'static>>, Arc<AtomicBool>)>,
     /// What a referral to a cut carries in its authority section beside the NS set.
@@ -107,13 +109,16 @@ impl Server {
         let question = &query.questions[0];
         let mut reply = Message::response_to(query, 1232).into_owned();
         let asked = question.name.clone().into_owned();
-        if self
-            .failing
-            .iter()
-            .any(|(failing, qtype)| asked == name(failing) && question.qtype == *qtype)
-        {
-            reply.set_rcode(Rcode::SERVFAIL);
-            return reply;
+        for (names, rcode) in [
+            (&self.failing, Rcode::SERVFAIL),
+            (&self.refusing, Rcode::REFUSED),
+        ] {
+            let is_it =
+                |(of, qtype): &(&str, RecordType)| asked == name(of) && question.qtype == *qtype;
+            if names.iter().any(is_it) {
+                reply.set_rcode(rcode);
+                return reply;
+            }
         }
         if self
             .astray
@@ -1158,6 +1163,7 @@ fn an_address_that_was_not_tried_in_full_lacks_for_the_end_of_the_look() {
         (NoReply::NoRoute, Unasked::NoRoute),
         (NoReply::Spent, Unasked::Spent),
         (NoReply::Untried, Unasked::Spent),
+        (NoReply::Closed, Unasked::NoApexSet),
         (NoReply::Useless, Unasked::NoApexSet),
         (NoReply::Silent, Unasked::NoApexSet),
     ] {
@@ -1167,8 +1173,7 @@ fn an_address_that_was_not_tried_in_full_lacks_for_the_end_of_the_look() {
     }
 }
 
-/// Break: say that three full tries got nothing where a try was cut or refused, or where
-/// something came back.
+/// Break: say that three full tries got nothing where a try was cut, or where something came back.
 #[tokio::test]
 async fn a_question_says_why_it_got_no_reply() {
     let namespace = Namespace::serve(vec![(vec![v4(1)], None)]).await;
@@ -1184,14 +1189,7 @@ async fn a_question_says_why_it_got_no_reply() {
     let cut = wire.ask(&zone, RecordType::NS, v4(1)).await.unwrap_err();
     assert!(matches!(cut, NoReply::Untried | NoReply::Spent), "{cut:?}");
 
-    // Nothing listens at the port, so each try is refused at once.
-    let closed = std::net::UdpSocket::bind("127.0.0.1:0").expect("a port");
-    let at = closed.local_addr().expect("an address");
-    drop(closed);
     let wire = wire_of(&namespace, Duration::from_secs(20));
-    let refused = wire.ask_at(&zone, RecordType::NS, at).await;
-    assert_eq!(refused.unwrap_err(), NoReply::Untried);
-
     // A cut datagram, and no server for the stream that follows.
     let socket = tokio::net::UdpSocket::bind("127.0.0.1:0")
         .await
@@ -1211,6 +1209,46 @@ async fn a_question_says_why_it_got_no_reply() {
     let useless = wire.ask_at(&zone, RecordType::NS, at).await;
     server.abort();
     assert_eq!(useless.unwrap_err(), NoReply::Useless);
+}
+
+/// The host of an address refuses each try, or it refuses some and the others had their full time.
+/// Breaks: a refusal is a try that this host did not make. Only a refusal of each try counts. A refusal
+/// counts where the budget ended before the last try. Each error of a socket counts as a refusal.
+#[tokio::test]
+async fn a_closed_port_is_apart_from_a_question_that_was_not_tried() {
+    let namespace = Namespace::serve(vec![(vec![v4(1)], None)]).await;
+    let zone = name("test");
+    let socket = tokio::net::UdpSocket::bind("127.0.0.1:0")
+        .await
+        .expect("a port");
+    let at = socket.local_addr().expect("an address");
+
+    // The first try is heard and gets nothing, and then the port is closed.
+    let hears_one = tokio::spawn(async move {
+        let mut buffer = vec![0u8; 4096];
+        socket.recv_from(&mut buffer).await.expect("a question");
+    });
+    let wire = wire_of(&namespace, Duration::from_secs(20));
+    let partly = wire.ask_at(&zone, RecordType::NS, at).await;
+    hears_one.await.expect("an end");
+    assert_eq!(partly.unwrap_err(), NoReply::Closed);
+
+    let before = wire.budget.left();
+    let closed = wire.ask_at(&zone, RecordType::NS, at).await;
+    assert_eq!(closed.unwrap_err(), NoReply::Closed);
+    assert_eq!(before - wire.budget.left(), TRIES);
+
+    // Two tries are refused, and the budget has none for the third.
+    let mut wire = wire_of(&namespace, Duration::from_secs(20));
+    wire.budget = LookBudget::new(TRIES - 1);
+    let cut = wire.ask_at(&zone, RecordType::NS, at).await;
+    assert_eq!(cut.unwrap_err(), NoReply::Spent);
+
+    // The system lets no socket of this kind send to the broadcast address.
+    let wire = wire_of(&namespace, Duration::from_secs(20));
+    let broadcast = SocketAddr::from(([255, 255, 255, 255], 53));
+    let local = wire.ask_at(&zone, RecordType::NS, broadcast).await;
+    assert_eq!(local.unwrap_err(), NoReply::Untried);
 }
 
 /// Break: read a server that sends something of no use as one that says nothing.

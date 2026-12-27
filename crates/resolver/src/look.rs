@@ -181,7 +181,12 @@ enum NoReply {
     Useless,
     /// Each of the [`TRIES`] went out, had its full time, and nothing came back.
     Silent,
-    /// Nothing came back, and at least one try was not sent, or was not given its full time.
+    /// Each of the [`TRIES`] went out and nothing came back, as for [`Self::Silent`], but the host of
+    /// the address refused at least one of them: nothing listens at the port. That takes no time, so a
+    /// server that starts again can look so.
+    Closed,
+    /// Nothing came back, and at least one try was not sent, or was not given its full time. The cause
+    /// is at this host.
     Untried,
 }
 
@@ -191,7 +196,7 @@ impl NoReply {
         match self {
             Self::NoRoute => Unasked::NoRoute,
             Self::Spent | Self::Untried => Unasked::Spent,
-            Self::Useless | Self::Silent => asked,
+            Self::Useless | Self::Silent | Self::Closed => asked,
         }
     }
 }
@@ -240,6 +245,7 @@ impl Wire {
         let target = UpstreamAddress::plain(server);
         let client = self.walk.client.clone().with_dnssec(true);
         let mut in_full = true;
+        let mut closed = false;
         let mut dropped = false;
         for _ in 0..TRIES {
             let now = Instant::now();
@@ -283,14 +289,18 @@ impl Wire {
                 Err(error) => {
                     let sent = exchange.used != Used::default();
                     let timed_out = matches!(error, UpstreamError::TimedOut { .. });
-                    in_full &= sent && timed_out && full <= self.deadline;
+                    let is_refused = matches!(&error, UpstreamError::Socket { source, .. }
+                        if source.kind() == ErrorKind::ConnectionRefused);
+                    closed |= is_refused;
+                    in_full &= sent && (is_refused || timed_out && full <= self.deadline);
                 }
             }
         }
-        Err(match (dropped, in_full) {
-            (true, _) => NoReply::Useless,
-            (false, true) => NoReply::Silent,
-            (false, false) => NoReply::Untried,
+        Err(match (dropped, in_full, closed) {
+            (true, _, _) => NoReply::Useless,
+            (false, true, true) => NoReply::Closed,
+            (false, true, false) => NoReply::Silent,
+            (false, false, _) => NoReply::Untried,
         })
     }
 }
@@ -501,7 +511,11 @@ impl Descent {
                     }
                     Err(NoReply::Spent) => return Err(NoParent::Spent),
                     Err(
-                        NoReply::Useless | NoReply::Silent | NoReply::Untried | NoReply::NoRoute,
+                        NoReply::Useless
+                        | NoReply::Silent
+                        | NoReply::Closed
+                        | NoReply::Untried
+                        | NoReply::NoRoute,
                     ) => {
                         self.silent.insert(address);
                     }
