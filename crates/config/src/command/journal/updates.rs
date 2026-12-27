@@ -2588,12 +2588,20 @@ impl ConfigManager {
             .iter()
             .filter_map(|id| Some((*id, self.owed_barrier(id)?.1)))
             .collect();
+        // A freeze can wait for its end in a zone that a hold stops, and a later turn ends it there too.
+        let uncertain = self.renewal_marks.uncertain();
         let mut named: BTreeMap<ZoneId, (ZoneState, Arc<str>)> = BTreeMap::new();
         let mut name = |id: &ZoneId, state: ZoneState, reason: Arc<str>| {
             if held.contains(id) && !named.contains_key(id) {
                 let reason = match owed.get(id) {
                     Some(owes) if reason.as_ref() != owes.as_str() => {
                         Arc::from(format!("{reason}, and {owes}"))
+                    }
+                    _ => reason,
+                };
+                let reason = match uncertain.get(id) {
+                    Some(true) if state != ZoneState::Unsettled => {
+                        Arc::from(format!("{reason}, and {UNCERTAIN}"))
                     }
                     _ => reason,
                 };
@@ -2629,7 +2637,7 @@ impl ConfigManager {
         for (id, owes) in &owed {
             name(id, ZoneState::Unsettled, Arc::from(owes.as_str()));
         }
-        for id in &self.renewal_marks.uncertain() {
+        for id in uncertain.keys() {
             name(id, ZoneState::Unsettled, Arc::from(UNCERTAIN));
         }
         let mut earlier: Vec<(ZoneId, state::JournalPlace)> = Vec::new();

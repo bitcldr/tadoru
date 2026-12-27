@@ -883,7 +883,7 @@ impl Locked<'_> {
                 "the result of its last update or freeze is not known, and the server tries again \
                  each minute: "
             }
-            (true, true) => "the result of its last update is not known: ",
+            (true, true) => "the result of its last update or freeze is not known: ",
             (false, _) => "",
         };
         CommandError::Storage(StoreError::Failed {

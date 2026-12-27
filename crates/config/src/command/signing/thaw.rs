@@ -26,18 +26,22 @@ impl ConfigManager {
     ///
     /// # Errors
     ///
-    /// As [`ConfigManager::signing_refusal`]. With the server stopped, the words say to start it.
+    /// As [`ConfigManager::signing_refusal`]. With the server stopped, the words say to start it, where
+    /// the running server takes the zone.
     pub(in crate::command) fn frozen_refusal(&self, zone: &ZoneId) -> Result<(), CommandError> {
         if !self.serves_a_set() {
-            return self.signing_refusal(zone).map_err(|refused| match self.signing_bar(zone) {
-                Some(reason) => CommandError::Invalid(ConfigError::invalid(
-                    &self.roots.config.path,
-                    "signing",
-                    format!(
-                        "{reason} with the server stopped. Start the server, then run this again"
-                    ),
-                )),
-                None => refused,
+            return self.signing_refusal(zone).map_err(|refused| {
+                match self.has_policy_on_disk(zone) || self.is_held(zone) {
+                    true => CommandError::Invalid(ConfigError::invalid(
+                        &self.roots.config.path,
+                        "signing",
+                        format!(
+                            "zone {zone} is signed or held, and only a running server freezes or \
+                             thaws it. Start the server, then run this again"
+                        ),
+                    )),
+                    false => refused,
+                }
             });
         }
         let served = self.served_zone(zone);

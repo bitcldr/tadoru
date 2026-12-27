@@ -161,6 +161,9 @@ impl ConfigManager {
             self.ask_stored(&by.1, row, false)
         })?;
         self.frozen_refusal(zone)?;
+        // A freeze that is not at its end can still be taken back, so nothing says yet whether the zone
+        // is frozen. No key keeps this refusal.
+        tried.locked().settle_for_freeze(zone)?;
         self.owed_refusal(zone)?;
         let (origin, acting) = (by.0.clone(), by.2.clone());
         let summary = format!("zone thaw {zone}, refused");
@@ -222,9 +225,7 @@ impl ConfigManager {
                 "a thaw of the zone waits for the start to append it. Start the server first";
             return Err(refused(self, zone, waits.left.as_deref().unwrap_or(first)));
         }
-        if let Some(problem) = self.waiting_command(zone, None)? {
-            return Err(refused(self, zone, &problem));
-        }
+        locked.no_unfinished_command(zone)?;
         if self.control.get(&id)?.is_some() {
             return Err(refused(
                 self,

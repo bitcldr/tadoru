@@ -866,6 +866,11 @@ impl ConfigManager {
         named.is_some_and(|named| self.protected().is_held(&named.apex))
     }
 
+    /// Whether the last generation that ran the zone `id` gives it a signing policy.
+    pub(super) fn has_policy_on_disk(&self, id: &ZoneId) -> bool {
+        (self.last_said(id).named).is_ok_and(|named| named.policy.is_some())
+    }
+
     /// Each zone of `zones` whose journal the replay of a start at most proves, with why: the bar of
     /// [`ConfigManager::signing_bar`], from the zones that the start is about to serve. The start
     /// works it out before the first write of the replay, and each step takes it.

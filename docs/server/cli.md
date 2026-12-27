@@ -1468,7 +1468,8 @@ copy the file of the running revision there or to remove the older one, and thaw
 you want the older text, change it in one place, and thaw the zone again. If a file is not there and
 you want it gone, copy it there, thaw the zone, and then remove it.
 
-For a zone with no signing policy, the thaw keeps the serial ahead of the serial witness too. The
+For a zone that has no signing policy and is not held, the thaw keeps the serial ahead of the serial
+witness too. The
 witness holds the last serial that the apex of the zone served. An update or a move of the zone
 while it was frozen can put that serial ahead of the serial of the freeze. So can an earlier zone at
 that apex. A thaw with no `--serial-bump` whose serial is not ahead of it is refused, and the
@@ -1482,9 +1483,9 @@ serial inside that bound, the way out is a reset and a bump. Stop the server, ru
 run `tadoru zone thaw --serial-bump` with the server stopped. Where the zone is frozen out of reach
 of the witness, the way out is a bump. Stop the server, and run `tadoru zone thaw --serial-bump`
 with the server stopped. In both of the last two cases, the next start moves the serial past the
-witness in more than one step. These rules and ways out are not for a signed zone. There the witness
-holds the serial of the signed version, and the serial of `records.zone` counts from the serial of
-the freeze alone. A `records.zone` that ends in a backslash that escapes nothing takes no bump
+witness in more than one step. These rules and ways out are not for a signed or a held zone. There the
+witness holds the serial of the signed version, and the serial of `records.zone` counts from the serial
+of the freeze alone. A `records.zone` that ends in a backslash that escapes nothing takes no bump
 either, and the command names its line. A thaw refuses a `.zone` file of the zone that you changed
 and that holds a backslash right before a CRLF line end. It does so with the bump and without it,
 and names its line. It refuses a file that does not read, and names the line. It refuses a zone that

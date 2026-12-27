@@ -31,7 +31,7 @@ pub(in crate::command) struct Marks {
     is_open: AtomicBool,
     lost: Mutex<BTreeSet<ZoneId>>,
     /// Counted, so a change builds a new view of the zones.
-    uncertain: Counted<BTreeSet<ZoneId>>,
+    uncertain: Counted<BTreeMap<ZoneId, bool>>,
     /// Which looks saw the old keys of a zone again. A step of a rollover reads it with the gate held.
     pub(super) old_seen: OldSeen,
 }
@@ -43,9 +43,9 @@ impl Marks {
         self.is_open.store(is_open, Ordering::Release);
     }
 
-    /// Say which zones have an update whose result is not known. Each hold of the applier says it at
-    /// its end, before it publishes the view of the zones.
-    pub(in crate::command) fn set_uncertain(&self, zones: BTreeSet<ZoneId>) {
+    /// Say which zones have an update or a freeze whose result is not known, each with whether it is a
+    /// freeze. Each hold of the applier says it at its end, before it publishes the view of the zones.
+    pub(in crate::command) fn set_uncertain(&self, zones: BTreeMap<ZoneId, bool>) {
         let mut held = (self.uncertain.lock()).unwrap_or_else(PoisonError::into_inner);
         if *held != zones {
             *held = zones;
@@ -53,7 +53,7 @@ impl Marks {
     }
 
     /// What [`Self::set_uncertain`] said last.
-    pub(in crate::command) fn uncertain(&self) -> BTreeSet<ZoneId> {
+    pub(in crate::command) fn uncertain(&self) -> BTreeMap<ZoneId, bool> {
         let held = self.uncertain.lock();
         held.unwrap_or_else(PoisonError::into_inner).clone()
     }

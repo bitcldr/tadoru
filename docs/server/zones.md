@@ -821,9 +821,11 @@ The thaw reads the files, checks them, and makes them the zone in one new revisi
 records changed, the serial in the SOA record must be ahead of the serial of the freeze. Then a
 secondary takes the change. `tadoru zone thaw --serial-bump` raises it for you and keeps the rest of
 the file as you wrote it. A file that does not read is refused with its line, and the zone stays
-frozen until a thaw goes through. The serial must also be ahead of the last serial that the zone
-served, which [The serial](#the-serial) says more of. [`tadoru zone`](cli.md#tadoru-zone) has both
-commands, and [Troubleshooting](troubleshooting.md) has each refusal.
+frozen until a thaw goes through. In a zone that is not signed and not held, the serial must also be
+ahead of the last serial that the zone served, which [The serial](#the-serial) says more of. In a
+signed or a held zone, only the serial of the freeze counts. Queries can show a higher serial there,
+because each new signature moves it. [`tadoru zone`](cli.md#tadoru-zone) has both commands, and
+[Troubleshooting](troubleshooting.md) has each refusal.
 
 A freeze lives in the journal of the zone. The freeze can be lost with the journal. That happens
 where the journal is lost or does not read to its end. It happens also where the journal was

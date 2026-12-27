@@ -93,10 +93,10 @@ pub struct ThawAsked {
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows, and not the server's own uid or root on the socket"),
         (status = 403, body = Problem, content_type = "application/problem+json", description = "The account lacks the right that the route needs (`forbidden`, or `not-permitted` with what is missing), or a session cookie came without its forgery token"),
         (status = 404, body = Problem, content_type = "application/problem+json", description = "The running revision holds no zone of an operator with this id, or the id is that of a stub zone, which this route does not serve. A zone that the account cannot view answers the same"),
-        (status = 409, body = Problem, content_type = "application/problem+json", description = "The zone is frozen already (`zone-frozen`): a retry without a key of a freeze whose answer was lost gets this, so the freeze can have landed. Or the zone is a catalog zone, whose records the server builds, or a secondary zone, whose records come from its primaries, or the local root, a copy of the root zone (`zone-kind`, with `setting` `kind`). Or a key whose first try was refused (`already-refused`) or has not settled (`unfinished`). Or the disk did not take what the thaw reads, the files of the zone in the configuration root or the pointer of the running revision (`zone-state`): no key keeps this refusal, so freeze it again once the disk works. Or an earlier change of signed zones has not settled (`not-settled`): nothing was recorded, so send the freeze again with the same key"),
+        (status = 409, body = Problem, content_type = "application/problem+json", description = "The zone is frozen already (`zone-frozen`): a retry without a key of a freeze whose answer was lost gets this, so the freeze can have landed. Or the zone is a catalog zone, whose records the server builds, or a secondary zone, whose records come from its primaries, or the local root, a copy of the root zone (`zone-kind`, with `setting` `kind`). Or a key whose first try was refused (`already-refused`) or has not settled (`unfinished`). Or the disk did not take what the thaw reads, the files of the zone in the configuration root or the pointer of the running revision (`zone-state`): no key keeps this refusal, so freeze it again once the disk works. Or an earlier change of signed zones, or an earlier command of this signed zone, has not settled (`not-settled`), and the problem names it: nothing was recorded, so send the freeze again with the same key"),
         (status = 422, body = Problem, content_type = "application/problem+json", description = "The zone takes no freeze now, and the problem says why: it is stopped, its last update did not settle, a command waits for the next start"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
-        (status = 500, body = Problem, content_type = "application/problem+json", description = "Recording the freeze failed, the last change of a signed zone is not at its end (`storage`), which the server tries again each minute, or reading the credential failed"),
+        (status = 500, body = Problem, content_type = "application/problem+json", description = "Recording the freeze failed, the last change of a signed or held zone is not at its end (`storage`), or reading the credential failed. The server tries that end again each minute, or a restart ends it where the zone is stopped, or a start ends it after the hold of the zone. The problem says which, and no key keeps this answer"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "The zones are not published yet or do not read, other changes landed each time this one was checked, too many changes wait, the freeze did not settle inside the write timeout, or the server is stopping. Or the request ran out of time with nothing of it recorded (`out-of-time`), which is safe to send again, or the ledger did not answer for its key in time (`ledger-unread`), so send it again with the same key"),
     ),
 )]
@@ -201,11 +201,11 @@ async fn froze(
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows, and not the server's own uid or root on the socket"),
         (status = 403, body = Problem, content_type = "application/problem+json", description = "The account lacks the right that the route needs (`forbidden`, or `not-permitted` with what is missing), or a session cookie came without its forgery token"),
         (status = 404, body = Problem, content_type = "application/problem+json", description = "The running revision holds no zone of an operator with this id, or the id is that of a stub zone, which this route does not serve. A zone that the account cannot view answers the same"),
-        (status = 409, body = Problem, content_type = "application/problem+json", description = "The zone is not frozen (`zone-not-frozen`): a retry without a key of a thaw whose answer was lost gets this, so the thaw can have landed. Or the zone is a catalog zone, whose records the server builds, or a secondary zone, whose records come from its primaries, or the local root, a copy of the root zone (`zone-kind`, with `setting` `kind`). Or a key whose first try was refused (`already-refused`) or has not settled (`unfinished`). Or a file of the zone in the configuration root holds an older text of the server itself (`zone-state`): no key keeps this refusal, so do what the problem says, which is to copy a file there or to remove it, and thaw the zone again"),
+        (status = 409, body = Problem, content_type = "application/problem+json", description = "The zone is not frozen (`zone-not-frozen`): a retry without a key of a thaw whose answer was lost gets this, so the thaw can have landed. Or the zone is a catalog zone, whose records the server builds, or a secondary zone, whose records come from its primaries, or the local root, a copy of the root zone (`zone-kind`, with `setting` `kind`). Or a key whose first try was refused (`already-refused`) or has not settled (`unfinished`). Or a file of the zone in the configuration root holds an older text of the server itself (`zone-state`): no key keeps this refusal, so do what the problem says, which is to copy a file there or to remove it, and thaw the zone again. Or an earlier change of signed zones, or an earlier command of this signed zone, has not settled (`not-settled`), and the problem names it: nothing was recorded, so send the thaw again with the same key"),
         (status = 415, body = Problem, content_type = "application/problem+json", description = "A body that is not `application/json`"),
         (status = 422, body = Problem, content_type = "application/problem+json", description = "A body with a key this route does not take (`unreadable-body`), files of the zone that do not make a zone that can serve, or a serial that did not pass the serial of the freeze. The zone stays frozen, and the problem names the file and the line. Files of a zone with `record_expiry` that leave no NS record of the apex without an expiry time are `apex-ns-expiry`, with `setting` `zones` and no line"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
-        (status = 500, body = Problem, content_type = "application/problem+json", description = "Recording the thaw failed, reading the credential failed, or the revision of the thaw runs and its journal did not take the thaw (`thaw-unfinished`): the zone does not serve until the next start writes it"),
+        (status = 500, body = Problem, content_type = "application/problem+json", description = "Recording the thaw failed, reading the credential failed, or the last change of a signed or held zone, such as a freeze whose write failed, is not at its end (`storage`): the problem says what ends it, and no key keeps this answer. Or the revision of the thaw runs and its journal did not take the thaw (`thaw-unfinished`): the zone does not serve until the next start writes it"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "The zones are not published yet or do not read, other changes landed each time this one was checked, too many changes wait, the thaw did not settle inside the write timeout, or the server is stopping. Or the request ran out of time with nothing of it recorded (`out-of-time`), which is safe to send again, or the ledger did not answer for its key in time (`ledger-unread`), so send it again with the same key"),
     ),
 )]
@@ -530,9 +530,11 @@ fn refused_by_view(
     else {
         return Some(crate::zones::no_zone(snapshot, id));
     };
-    let unsettled = statuses
-        .get(id)
-        .is_some_and(|status| status.head == config::command::view::ZoneHead::Unsettled);
+    // The state names a freeze of a signed zone that is not at its end, which moves no head.
+    let unsettled = statuses.get(id).is_some_and(|status| {
+        status.head == config::command::view::ZoneHead::Unsettled
+            || matches!(status.serving, Some((config::ZoneState::Unsettled, _)))
+    });
     if zone.stopped().is_some() || unsettled {
         return None;
     }
@@ -1456,6 +1458,24 @@ mod tests {
             .await,
         )
         .await;
+    }
+
+    /// The state `unsettled` of a zone can be a freeze that is not at its end, so the view alone does not
+    /// say that the zone is not frozen. The head of the journal does not move for it.
+    /// Break: the head alone is asked.
+    #[tokio::test]
+    async fn the_view_refuses_no_thaw_of_an_unsettled_zone() {
+        let (_dir, _state, manager) = crate::zones::tests::four_zones_state(Role::Operator);
+        let zone = zone::ZoneId::new("static-zone").unwrap();
+        let view = manager.zones().zone_view().unwrap();
+        let mut statuses = view.zones().unwrap().clone();
+        let refused = |statuses: &_| {
+            super::refused_by_view(&view.snapshot, statuses, super::Verb::Thaw, &zone).is_some()
+        };
+        assert!(refused(&statuses));
+        let reason = std::sync::Arc::from("a freeze that is not at its end");
+        statuses.get_mut(&zone).unwrap().serving = Some((config::ZoneState::Unsettled, reason));
+        assert!(!refused(&statuses));
     }
 
     /// Two requests without a key in the same nanosecond are two commands. Review found them one.

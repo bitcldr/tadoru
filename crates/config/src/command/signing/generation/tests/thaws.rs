@@ -705,6 +705,31 @@ fn a_held_zone_with_no_policy_can_be_frozen() {
     assert!(text.contains("192.0.2.7"), "{text}");
 }
 
+/// A running server refuses a name that was served signed and has no policy and no hold, so with the
+/// server stopped, the refusal does not say to start it.
+/// Break: each protected name gets the words of a signed zone.
+#[test]
+fn no_start_is_promised_for_a_name_that_a_server_refuses_too() {
+    let (disk, _) = Disk::signed();
+    crate::command::signing::guard::tests::serve_signed(&disk.dir, "lab.test");
+    let manager = ConfigManager::open(&roots_of(&disk.dir)).unwrap();
+    let refused = |zone: &str| {
+        let by = (
+            crate::command::tests::by_hand(),
+            Authority::Socket,
+            tadoru_core::Acting::server(),
+        );
+        let (zone, name) = (ZoneId::new(zone).unwrap(), CommandId::new("f").unwrap());
+        let made = manager.zones().freeze(&zone, name, by, at(15));
+        made.unwrap_err().to_string()
+    };
+    let words = refused("lab-test");
+    assert!(words.contains("cannot change a signed zone"), "{words}");
+    assert!(!words.contains("Start the server"), "{words}");
+    let words = refused(id().as_str());
+    assert!(words.contains("Start the server"), "{words}");
+}
+
 /// The serial and the state of the row of `example.test`, where it has one.
 fn serial_of(disk: &Disk) -> Option<(u32, state::WitnessState)> {
     let store = state::testing::witness(&state_root(&disk.dir)).unwrap();

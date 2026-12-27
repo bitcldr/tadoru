@@ -17,6 +17,12 @@ impl Updated {
     }
 
     fn thaw(&self, name: &str) {
+        let made = self.try_thaw(name);
+        assert!(matches!(made, Ok(Thaw::Made(_))), "{made:?}");
+    }
+
+    /// Thaw the zone, with `name` as the key of the request.
+    fn try_thaw(&self, name: &str) -> Result<Thaw, CommandError> {
         let by = (
             crate::command::tests::by_hand(),
             Authority::Socket,
@@ -24,8 +30,23 @@ impl Updated {
         );
         let (name, at) = (CommandId::new(name).unwrap(), UnixSeconds::new(NOW + 95));
         let zones = self.run.manager.zones();
-        let made = zones.thaw(&id(), name, by, at, ThawSerial::AsWritten);
-        assert!(matches!(made, Ok(Thaw::Made(_))), "{made:?}");
+        zones.thaw_keyed(&id(), name, by, at, ThawSerial::AsWritten)
+    }
+
+    /// Freeze the zone on a disk that keeps the frame and takes no part of it back.
+    fn freeze_with_no_end(&self, name: &str) {
+        FAIL_NEXT_SYNC.set(true);
+        RETRACT_FAILS_AT.set(Some(0));
+        let refused = self.freeze(name).unwrap_err().to_string();
+        assert!(refused.contains("again each minute"), "{refused}");
+        assert_eq!(self.state(name), CommandState::Received);
+    }
+
+    /// What the server says of the zone where it does not serve as usual.
+    fn says(&self) -> Option<(ZoneState, String)> {
+        let view = self.run.manager.zones().zone_view().unwrap();
+        let says = view.zones().unwrap()[&id()].serving.clone();
+        says.map(|(state, reason)| (state, reason.to_string()))
     }
 
     fn is_frozen(&self) -> bool {
@@ -319,10 +340,10 @@ fn a_stop_in_a_freeze_loses_nothing() {
 /// A freeze waits for each earlier write of the zone that is not at its end. It writes no command
 /// and no revision then, so the same key freezes the zone later.
 /// Breaks: a step is not tried first. The look comes only under the second lock, or only under the
-/// first. The doubt of the zone is not asked.
+/// first. The doubt of the zone is not asked. A step that leaves other work counts as ended.
 #[test]
 fn a_freeze_waits_for_the_write_before_it() {
-    for case in ["renewal", "name", "row", "append", "ledger"] {
+    for case in ["renewal", "unnamed", "name", "row", "append", "ledger"] {
         for is_late in [false, true] {
             let says = (case, is_late);
             let (fixture, keys, _) = signed();
@@ -338,11 +359,14 @@ fn a_freeze_waits_for_the_write_before_it() {
                         // The next proof of the row fails too.
                         server.run.store(state::SerialWitness::fail_next_read);
                     }
-                    "name" => {
+                    // The turn of the freeze ends the row, and then the file has no name.
+                    "unnamed" | "name" => {
                         left_open(&server.run, T0 + 20 * DAY, true);
                         std::fs::remove_file(&path).unwrap();
                         std::fs::create_dir(&path).unwrap();
-                        assert!(server.run.settle().is_empty());
+                        if case == "name" {
+                            assert!(server.run.settle().is_empty());
+                        }
                     }
                     "row" => {
                         let done = server.send_by("b", 9, &|| {
@@ -380,7 +404,7 @@ fn a_freeze_waits_for_the_write_before_it() {
             assert!(!server.is_frozen(), "{says:?}");
             match case {
                 "renewal" => {}
-                "name" => std::fs::remove_dir(fixture.path(Which::Committed)).unwrap(),
+                "unnamed" | "name" => std::fs::remove_dir(fixture.path(Which::Committed)).unwrap(),
                 "row" => state(&fixture, "DROP TRIGGER no_row"),
                 "append" => RETRACT_FAILS_AT.set(None),
                 _ => server.ledger("DROP TRIGGER stops_b"),
@@ -394,6 +418,98 @@ fn a_freeze_waits_for_the_write_before_it() {
             assert_eq!(server.run.serves(), Ok(fixture.serial()), "{says:?}");
         }
     }
+}
+
+/// The frame of a freeze is taken back, and the ledger does not take the end of its command, so only a
+/// start ends it. A freeze and a thaw wait for that, and no key keeps their refusal.
+/// Break: the key keeps it.
+#[test]
+fn no_key_keeps_the_wait_for_a_command_that_a_start_ends() {
+    let (fixture, keys, _) = signed();
+    let server = Updated::of(&fixture, &keys);
+    STOP_AFTER.set(Some(Step::Append));
+    catch_unwind(AssertUnwindSafe(|| server.freeze("f"))).unwrap_err();
+    server.ledger(&stops("UPDATE OF state", "TRUE"));
+    server.settle();
+    server.ledger("DROP TRIGGER stops_b");
+    assert_eq!(server.state("f"), CommandState::Received);
+    let waits = |refused: CommandError| {
+        let CommandError::NotSettled { command } = &refused else {
+            panic!("{refused:?}");
+        };
+        assert_eq!(command.as_str(), "f");
+    };
+    waits(server.freeze("g").unwrap_err());
+    waits(server.try_thaw("t").unwrap_err());
+    assert!(!server.has_row("g") && !server.has_row("t"));
+    drop(server);
+    let server = Updated::of(&fixture, &keys);
+    assert_eq!(server.state("f"), CommandState::Failed);
+    let thawed = server.try_thaw("t");
+    assert!(matches!(thawed, Ok(Thaw::NotFrozen)), "{thawed:?}");
+    let frozen = server.freeze("g");
+    assert!(is_made(&frozen), "{frozen:?}");
+}
+
+/// While a freeze is not at its end, nothing says whether the zone is frozen, so a thaw waits and no key
+/// keeps that. The view of the zones says it too, because the API answers a thaw from it.
+/// Breaks: the thaw does not try the freeze. The view says nothing.
+#[test]
+fn a_thaw_waits_for_the_end_of_a_freeze() {
+    let (fixture, keys, _) = signed();
+    let server = Updated::of(&fixture, &keys);
+    server.freeze_with_no_end("f");
+    let state = server.says().map(|(state, _)| state);
+    assert_eq!(state, Some(ZoneState::Unsettled));
+    RETRACT_FAILS_AT.set(Some(0));
+    let refused = server.try_thaw("t").unwrap_err();
+    assert!(!matches!(refused, CommandError::Invalid(_)), "{refused}");
+    assert!(!server.has_row("t"));
+    RETRACT_FAILS_AT.set(None);
+    let thawed = server.try_thaw("t");
+    assert!(matches!(thawed, Ok(Thaw::NotFrozen)), "{thawed:?}");
+    assert_eq!(server.state("f"), CommandState::Failed);
+    assert_eq!(server.says(), None);
+}
+
+/// A start leaves an update of a held zone as it is, and no later turn ends it. The refusal of a freeze
+/// says what does.
+/// Break: the words of a doubt that a later turn ends.
+#[test]
+fn a_freeze_of_a_held_zone_says_that_its_update_waits_for_the_hold() {
+    let (fixture, keys, _) = signed();
+    let server = Updated::of(&fixture, &keys);
+    FAIL_NEXT_SYNC.set(true);
+    RETRACT_FAILS_AT.set(Some(0));
+    assert!(is_not_known(&server.send("b", 9)));
+    drop(server);
+    hold(&fixture.dir, APEX);
+    let server = Updated::of(&fixture, &keys);
+    assert!(server.shares.is_in_doubt());
+    let refused = server.freeze("f").unwrap_err();
+    assert!(!matches!(refused, CommandError::Invalid(_)), "{refused}");
+    let words = refused.to_string();
+    assert!(words.contains("after the hold of the zone ends"), "{words}");
+    assert!(!server.has_row("f"));
+}
+
+/// A held zone whose freeze is not at its end says both, and the hold alone once the freeze ended.
+/// Break: the state of the hold hides the freeze.
+#[test]
+fn a_held_zone_says_that_its_freeze_is_not_at_its_end() {
+    let (fixture, keys, _) = signed();
+    hold(&fixture.dir, APEX);
+    let server = Updated::of(&fixture, &keys);
+    let before = server.says().unwrap();
+    assert_eq!(before.0, ZoneState::Stopped);
+    server.freeze_with_no_end("f");
+    let (state, reason) = server.says().unwrap();
+    assert_eq!(state, ZoneState::Stopped);
+    assert!(reason.starts_with(&before.1), "{reason}");
+    assert!(reason.contains("last update or freeze"), "{reason}");
+    server.settle();
+    assert_eq!(server.says(), Some(before));
+    assert_eq!(server.state("f"), CommandState::Failed);
 }
 
 /// A freeze that comes while a renewal makes its signatures stays, and the renewal ends.
@@ -433,6 +549,7 @@ fn a_freeze_with_the_server_stopped_says_to_start_it() {
         let manager = ConfigManager::open(&roots).unwrap();
         let refused = freeze(&manager, "f").unwrap_err().to_string();
         assert!(refused.contains("Start the server"), "{is_held}: {refused}");
+        assert!(!refused.contains("cannot change"), "{is_held}: {refused}");
         assert_eq!(frames(&fixture), earlier, "{is_held}");
     }
 }

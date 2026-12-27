@@ -14,28 +14,74 @@ use zone::ZoneId;
 use super::renew::End;
 use super::unsettled::{FreezeWork, Open, Written};
 use crate::command::journal::updates::{Append, OpenJournal};
+use crate::command::zone_files::freeze::refused;
 use crate::command::{CommandError, Locked};
 
 /// Why a freeze whose frame was taken back is `failed`.
 const TAKEN_BACK: &str = "the disk failed at the write of the freeze, so the zone is not frozen";
 
 impl Locked<'_> {
-    /// End what an earlier change of the zone `id` left, before a freeze of it.
+    /// End what an earlier change of the zone `id` left, before a freeze or a thaw of it.
     ///
     /// # Errors
     ///
-    /// The change that is not at its end. Nothing is recorded for the freeze then, so the same one
-    /// goes through later.
+    /// The change that is not at its end. Nothing is recorded for the freeze or the thaw then, so the
+    /// same one goes through later.
     pub(in crate::command) fn settle_for_freeze(&self, id: &ZoneId) -> Result<(), CommandError> {
         self.end_again();
-        // A zone that stopped has a refusal of its own.
-        if let Err(End::Waits(why)) = self.settle_open(id) {
-            return Err(self.still_owes(id, &why));
+        match self.settle_open(id) {
+            Err(End::Waits(why)) => return Err(self.still_owes(id, &why)),
+            // The row of a version can end while its file still waits for its name. The entry of the
+            // freeze would take the place of that work.
+            Ok(()) if self.unsettled().of(id).is_some() => {
+                let why = "the file of its last version waits for its name";
+                return Err(self.still_owes(id, why));
+            }
+            Ok(()) => {}
+            // A zone that stopped has a refusal of its own.
+            Err(End::Refused(why)) if self.unsettled().of(id).is_some() => {
+                return Err(self.still_owes(id, &why.to_string()));
+            }
+            Err(End::Refused(_)) => {}
         }
-        match self.is_in_doubt(id) {
-            true => Err(self.still_owes(id, "the ledger did not take the end of its last update")),
-            false => Ok(()),
+        if !self.is_in_doubt(id) {
+            return Ok(());
         }
+        // No later turn ends an update of a held zone that a start left.
+        let waits = match self.is_held(id) {
+            true => self.waiting_command(id, None)?,
+            false => None,
+        };
+        let why = "the ledger did not take the end of its last update";
+        Err(self.still_owes(id, waits.as_deref().unwrap_or(why)))
+    }
+
+    /// Refuse a freeze or a thaw of `zone` while the ledger holds an unfinished command of a revision,
+    /// or of the zone: a start settles it first, and a frame before it can append against a revision
+    /// that the recovery replaces.
+    ///
+    /// # Errors
+    ///
+    /// The refusal, or an error of the ledger. For a zone that is signed or held it is no
+    /// [`CommandError::Invalid`], so no key keeps it: such a command can be a freeze whose frame was
+    /// taken back, and the same request goes through once the command ended.
+    pub(in crate::command) fn no_unfinished_command(
+        &self,
+        zone: &ZoneId,
+    ) -> Result<(), CommandError> {
+        let Some(command) = self.waiting_row(zone, None)? else {
+            return Ok(());
+        };
+        let words = || self.waiting_words(zone, &command);
+        if self.signing_bar(zone).is_none() {
+            return Err(refused(self, zone, &words()));
+        }
+        Err(match self.is_held(zone) {
+            true => self.still_owes(zone, &words()),
+            false => CommandError::NotSettled {
+                command: command.id,
+            },
+        })
     }
 
     /// Append the freeze that `command` makes at `serial` to `journal`, the one of the zone `id`.

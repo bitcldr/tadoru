@@ -3,7 +3,7 @@
 //! The disk is the truth. A stop of the server loses only what is here, and the next start judges
 //! the same files and rows again.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -216,12 +216,15 @@ impl Unsettled {
         )
     }
 
-    /// Each zone with an update or a freeze whose result is not known.
-    pub(in crate::command) fn uncertain(&self) -> BTreeSet<ZoneId> {
+    /// Each zone with an update or a freeze whose result is not known, and whether it is a freeze.
+    pub(in crate::command) fn uncertain(&self) -> BTreeMap<ZoneId, bool> {
         let held = self.held();
-        let journal =
-            (held.iter()).filter(|(_, open)| matches!(open, Open::Journal(_) | Open::Freeze(_)));
-        journal.map(|(id, _)| id.clone()).collect()
+        let each = held.iter().filter_map(|(id, open)| match open {
+            Open::Journal(_) => Some((id.clone(), false)),
+            Open::Freeze(_) => Some((id.clone(), true)),
+            Open::Row(_) | Open::Rename(_) | Open::Keys(_) | Open::Release(_) => None,
+        });
+        each.collect()
     }
 
     /// The version of each update whose result is not known, but the one of the zone `but`. Its

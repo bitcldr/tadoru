@@ -631,16 +631,6 @@ impl ConfigManager {
             .insert((zone.clone(), key))
     }
 
-    /// Refuse a freeze while the ledger holds an unfinished command of a revision, or of `zone`:
-    /// a start settles it first, and a freeze before it can append against a revision that the
-    /// recovery replaces.
-    fn no_unfinished_command(&self, zone: &zone::ZoneId) -> Result<(), CommandError> {
-        match self.waiting_command(zone, None)? {
-            Some(problem) => Err(refused(self, zone, &problem)),
-            None => Ok(()),
-        }
-    }
-
     /// Why an unfinished command of the ledger comes before a freeze or a thaw of `zone`: a
     /// command of a revision, or one without a revision that names `zone` or no zone, which waits
     /// for every zone. The command `except`, which asks, is none of them. `None` where
@@ -650,18 +640,26 @@ impl ConfigManager {
         zone: &zone::ZoneId,
         except: Option<&CommandId>,
     ) -> Result<Option<String>, CommandError> {
-        Ok(self.waiting_row(zone, except)?.map(|command| {
-            // No start ends the change of a zone that nothing can sign.
-            let when = match command.revision.is_none() && self.is_held(zone) {
-                true => "after the hold of the zone ends",
-                false => "first",
-            };
-            format!(
-                "command {} is {}, and a start settles it {when}",
-                command.id,
-                command.state.label()
-            )
-        }))
+        let waits = self.waiting_row(zone, except)?;
+        Ok(waits.map(|command| self.waiting_words(zone, &command)))
+    }
+
+    /// Why `command`, a row of [`ConfigManager::waiting_row`], comes before a change of `zone`.
+    pub(in crate::command) fn waiting_words(
+        &self,
+        zone: &zone::ZoneId,
+        command: &state::Recorded,
+    ) -> String {
+        // No start ends the change of a zone that nothing can sign.
+        let when = match command.revision.is_none() && self.is_held(zone) {
+            true => "after the hold of the zone ends",
+            false => "first",
+        };
+        format!(
+            "command {} is {}, and a start settles it {when}",
+            command.id,
+            command.state.label()
+        )
     }
 
     /// The row of the unfinished command that [`ConfigManager::waiting_command`] names.
@@ -901,7 +899,11 @@ fn at_files_refusal(
     )
 }
 
-fn refused(manager: &ConfigManager, zone: &zone::ZoneId, problem: &str) -> CommandError {
+pub(in crate::command) fn refused(
+    manager: &ConfigManager,
+    zone: &zone::ZoneId,
+    problem: &str,
+) -> CommandError {
     CommandError::Invalid(ConfigError::invalid(
         &manager
             .roots
