@@ -398,6 +398,75 @@ fn a_key_file_that_the_person_did_not_see_stays() {
     }
 }
 
+/// A key file whose content gives no key of the zone is one that a person saw too: the override ends the
+/// signing, and the file goes or stays as in each other end. Where another file with the same fault comes
+/// to the place, the override fails, and that file stays.
+/// Break: the fault of the content stands for the file, so the permission is for no file that is there.
+#[test]
+fn an_override_ends_a_signing_whose_key_file_gives_no_key() {
+    use crate::command::signing::turn::hooks;
+    let later = |file: Vec<u8>| {
+        let text = String::from_utf8(file).unwrap();
+        text.replacen("version = 1", "version = 99", 1).into_bytes()
+    };
+    let own = || octets_of(&new_file(APEX, 2));
+    for (what, there, other, stays) in [
+        ("none", None, None, false),
+        (
+            "another zone",
+            Some(key("other.test").0),
+            Some(key("other.test").0),
+            true,
+        ),
+        (
+            "damaged",
+            Some(b"no key".to_vec()),
+            Some(b"no key either".to_vec()),
+            false,
+        ),
+        ("later", Some(later(key(APEX).0)), Some(later(own())), true),
+    ] {
+        for is_held in [false, true] {
+            for is_replaced in [false, true] {
+                if is_replaced && other.is_none() {
+                    continue;
+                }
+                let case = format!("{what}, held: {is_held}, replaced: {is_replaced}");
+                let zoned = Zoned::new();
+                if is_held {
+                    hold(&zoned.disk.dir, APEX);
+                }
+                let server = zoned.start();
+                zoned.keys.take(CURRENT).unwrap();
+                if let Some(octets) = there.clone() {
+                    zoned.keys.put(CURRENT, octets);
+                }
+                let ask = server.offers().unwrap();
+                if is_replaced && let Some(octets) = other.clone() {
+                    assert_ne!(Some(&octets), there.as_ref(), "{case}");
+                    let keys = zoned.keys.clone();
+                    hooks::after_each_look(move |_, _| keys.put(CURRENT, octets.clone()));
+                }
+                let ended = server.end(&ask);
+                hooks::clear();
+                if is_replaced {
+                    let failed = matches!(ended, Err(OverrideError::Failed { .. }));
+                    assert!(failed, "{case}: {ended:?}");
+                    assert!(plain_serial(&server).is_err(), "{case}");
+                    assert_eq!(zoned.keys.names(), [CURRENT], "{case}");
+                    continue;
+                }
+                assert_eq!(ended.as_deref(), Ok(ENDED), "{case}");
+                assert_eq!(server.audit("leave"), applied(), "{case}");
+                zoned.serves_after(&server, After::Zone, &case);
+                assert_eq!(zoned.keys.octets(CURRENT).is_some(), stays, "{case}");
+                assert_eq!(zoned.disk.is_open(), stays, "{case}");
+                assert!(held(&server).is_empty(), "{case}");
+            }
+        }
+    }
+}
+
 /// Nothing says whether the store took the decision, because its proof fails too. The audit row then
 /// waits. Once the disk works, the next writer, the next pass or the next start ends it by what the store
 /// has, also where the row of the change first does not take its end. A repeat hears that, and after a
@@ -475,9 +544,10 @@ fn an_override_with_no_known_decision_gets_its_end_later() {
     }
 }
 
-/// A rollback to the signed revision and an edit by hand of the same table wait for the lock while the
-/// override has it. Both are judged on what the override left, so neither signs the zone again, and
-/// neither uses its permission.
+/// A rollback to the signed revision and a pass of the watcher wait for the lock while the override has
+/// it. An edit by hand that signs the zone again is in the root before the pass has its turn. Both changes
+/// are judged on what the override left, so neither signs the zone again, and neither uses its
+/// permission.
 /// Break: a change is judged by what stood when it came.
 #[test]
 fn the_writers_that_wait_for_the_override_are_judged_after_it() {
@@ -493,29 +563,40 @@ fn the_writers_that_wait_for_the_override_are_judged_after_it() {
         if !writers.is_empty() {
             return;
         }
-        let file = manager.roots.config.path.join(META);
-        std::fs::write(file, signed_for(20)).unwrap();
-        let own = Arc::clone(&manager);
-        writers.push(std::thread::spawn(move || {
-            let back = Payload::Rollback { to: before };
-            own.submit(command("back", back), at(21)).map(drop)
-        }));
-        let own = Arc::clone(&manager);
-        writers.push(std::thread::spawn(move || {
-            Reconciler::new(own).reconcile_on_timer(at(22)).map(drop)
-        }));
         let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
-        while manager.applier.waiting() < 2 {
-            assert!(std::time::Instant::now() < end, "a writer does not wait");
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
+        let waits = |count: usize| {
+            while manager.applier.waiting() < count {
+                assert!(std::time::Instant::now() < end, "a writer does not wait");
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        };
+        let own = Arc::clone(&manager);
+        writers.push(std::thread::spawn(move || {
+            // The override writes its own text into the root, so the edit comes after that. This runs
+            // with the lock held, and the pass has the next turn.
+            let file = own.roots.config.path.join(META);
+            hooks::after_each_look(move |_, _| std::fs::write(&file, signed_for(20)).unwrap());
+            let back = Payload::Rollback { to: before };
+            own.submit(command("back", back), at(21))
+                .map_or_else(|error| error.to_string(), |_| String::from("made"))
+        }));
+        waits(1);
+        let own = Arc::clone(&manager);
+        writers.push(std::thread::spawn(move || {
+            let pass = Reconciler::new(own).reconcile_on_timer(at(22)).unwrap();
+            let refused: Vec<String> = pass.refused.into_iter().map(|(_, why)| why).collect();
+            assert!(pass.applied.is_empty(), "{:?}", pass.applied);
+            refused.join("; ")
+        }));
+        waits(2);
     });
     assert_eq!(server.end(&ask).as_deref(), Ok(ENDED));
     hooks::clear();
     let mut writers = std::mem::take(&mut *writers.lock().unwrap()).into_iter();
-    let back = writers.next().unwrap().join().unwrap().unwrap_err();
-    assert!(back.to_string().contains("signing"), "{back}");
-    let _ = writers.next().unwrap().join().unwrap();
+    for who in ["the rollback", "the edit"] {
+        let says = writers.next().unwrap().join().unwrap();
+        assert!(says.contains("signing"), "{who}: {says}");
+    }
     assert_eq!(server.audit("leave"), applied());
     let left = server.row("leave").revision;
     assert_eq!(server.manager.generations.current().unwrap(), left);
@@ -569,11 +650,12 @@ fn a_change_after_the_override_is_judged_on_its_own() {
 /// Breaks: the row stays open. The row comes before the look at what the person saw.
 #[test]
 fn a_refused_change_fails_the_override() {
+    use crate::command::signing::turn::hooks;
     let zoned = Zoned::new();
     let server = zoned.start();
     let ask = server.offers().unwrap();
     let serial = server.serves();
-    zoned.keys.fail("read", STEP, usize::MAX);
+    zoned.keys.fail("look", STEP, usize::MAX);
     let refused = server.end(&ask);
     zoned.keys.heal();
     let Err(OverrideError::Changed) = refused else {
@@ -586,8 +668,10 @@ fn a_refused_change_fails_the_override() {
     assert_eq!(used, Err(OverrideError::Changed), "an answer counts once");
 
     let ask = server.offers().unwrap();
-    zoned.keys.fail("current", STEP, usize::MAX);
+    let keys = zoned.keys.clone();
+    hooks::after_each_look(move |_, _| keys.fail("look", STEP, usize::MAX));
     let refused = server.end_by(("second", "a-1", &name(APEX)), &ask);
+    hooks::clear();
     zoned.keys.heal();
     let Err(OverrideError::Failed { problem, .. }) = &refused else {
         panic!("{refused:?}");

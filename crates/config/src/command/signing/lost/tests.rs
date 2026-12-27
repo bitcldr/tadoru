@@ -13,7 +13,9 @@ use crate::command::signing::guard::tests::{META, adopted, at, id, name, wide, w
 use crate::command::signing::guard::{STOP_HELD, STOP_LOST};
 use crate::command::tests::{ZONE_META, ZONE_RECORDS, replace, roots_of};
 use crate::command::witness::tests::{NOW, add_zone, offline, replay, state_root, wire};
-use crate::command::{KeyCommit, KeyFiles, KeyRetirement, KeyStand, RetiredFiles, RetiredName};
+use crate::command::{
+    KeyCommit, KeyFileLook, KeyFiles, KeyRetirement, KeyStand, RetiredFiles, RetiredName,
+};
 
 /// The key files of a test: what the head of each `keys.toml` says, or why the list failed.
 #[derive(Debug, Clone, Default)]
@@ -102,6 +104,9 @@ impl KeyFiles for Keys {
             return Ok(None);
         };
         Ok(Some(KeyFile::read_from(apex, &mut octets.as_slice())?))
+    }
+    fn look(&self, _: &ZoneId, _: &Name<'_>) -> Result<Option<KeyFileLook>, KeyFileFault> {
+        panic!("the rule of the lost facts asks for no whole look")
     }
     /// The start asks it for the retired files, once the facts are known again.
     fn current(&self, zone: &ZoneId) -> Result<Option<KeyFileId>, KeyFileFault> {

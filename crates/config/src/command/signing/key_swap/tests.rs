@@ -9,7 +9,7 @@ use signer::KeyFile;
 
 use super::*;
 use crate::command::signing::key_look::{KeyConflict, KeyLook, look};
-use crate::command::{KeyStand, RetiredFiles};
+use crate::command::{KeyFileLook, KeyStand, RetiredFiles};
 
 pub(in crate::command::signing) const KEYS: &str = "keys.toml";
 pub(in crate::command::signing) const NEXT: &str = "keys.toml.next";
@@ -117,6 +117,9 @@ impl Disk {
 impl KeyFiles for Disk {
     fn read(&self, _: &ZoneId, _: &Name<'_>) -> Result<Option<KeyFile>, KeyFileFault> {
         Ok(None)
+    }
+    fn look(&self, _: &ZoneId, _: &Name<'_>) -> Result<Option<KeyFileLook>, KeyFileFault> {
+        panic!("a change asks for no whole look")
     }
     fn current(&self, _: &ZoneId) -> Result<Option<KeyFileId>, KeyFileFault> {
         self.at(KEYS)

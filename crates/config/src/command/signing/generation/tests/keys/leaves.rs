@@ -548,7 +548,7 @@ fn a_key_file_that_does_not_read_keeps_the_zone_signed() {
         let zoned = Zoned::new();
         let server = zoned.start();
         let _permitted = Permitted::new();
-        zoned.keys.fail("current", fault, usize::MAX);
+        zoned.keys.fail("look", fault, usize::MAX);
         let refused = server.save("leave", replace(META, PLAIN)).unwrap_err();
         let says = refused.to_string();
         assert!(

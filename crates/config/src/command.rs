@@ -613,8 +613,8 @@ pub use prune::prune_rounds::{
 };
 pub use prune::record_prune::WINDOW_BATCH;
 pub use seams::{
-    Check, Committed, DoubtShare, KeyCommit, KeyFileFault, KeyFiles, KeyRetirement, KeyStand,
-    MachineRefusal, OpenKeyFiles, Preflight, RetiredFiles, RetiredName, SettingRefusal,
+    Check, Committed, DoubtShare, KeyCommit, KeyFileFault, KeyFileLook, KeyFiles, KeyRetirement,
+    KeyStand, MachineRefusal, OpenKeyFiles, Preflight, RetiredFiles, RetiredName, SettingRefusal,
     UpdatesWaiting,
 };
 pub use set_names::check_set_names;

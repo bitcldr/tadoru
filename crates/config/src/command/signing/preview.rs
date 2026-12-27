@@ -27,7 +27,7 @@ use crate::command::handles::SigningHandle;
 use crate::command::journal::updates::Head;
 use crate::command::witness::system_time;
 use crate::command::witness::{AtApex, apex_key, stops_in};
-use crate::command::{ConfigManager, KeyFileFault};
+use crate::command::{ConfigManager, KeyFileFault, KeyFileLook};
 
 /// The most octets of each text that the audit of an override keeps.
 const MOST_TEXT: usize = 4096;
@@ -93,7 +93,8 @@ pub enum OverrideError {
     OtherCommand(CommandId),
 }
 
-/// The key file at the place of a zone: which one it is, none, or why nothing says it.
+/// The key file at the place of a zone: which one it is, none, or why nothing says it. A file whose
+/// content gives no key is one too.
 pub(super) type KeySeen = Option<Result<KeyFileId, KeyFileFault>>;
 
 /// What the applier can see of one apex without a read of its records. Where it is the same before and
@@ -114,6 +115,8 @@ pub(super) struct Noted {
     pub(super) hold: Option<SigningHold>,
     pub(super) served: Option<ServedKey>,
     pub(super) key: KeySeen,
+    /// Why that key file gives no key.
+    key_fault: Option<KeyFileFault>,
     /// Why nothing signs with that key file again, where a signing ended with it.
     ended_key: Option<String>,
     ends: Option<EndsMark>,
@@ -279,8 +282,8 @@ impl Locked<'_> {
         let received = received.map_err(|error| unknown(&error))?;
         if let Some(open) = received.iter().find(|row| row.apex == key) {
             return Err(OverrideError::NotSettled(format!(
-                "the override {} of {apex} has no end yet. The next start of the server ends it, so \
-                 start the server again",
+                "the override {} of {apex} has no end yet. A running server ends it by itself, so ask \
+                 again in a moment. If the server is stopped, start it",
                 open.command
             )));
         }
@@ -310,16 +313,17 @@ impl Locked<'_> {
         let ends = self.control.open_ends(&key);
         let ends = ends.map_err(|error| unknown(&error))?;
         let open = self.key_files.as_ref().ok_or(OverrideError::NoKeyFiles)?;
-        let read = keys_of
+        let look = keys_of
             .as_ref()
-            .map(|id| open().and_then(|files| files.read(id, apex)));
-        let (key, mark) = match read {
-            None | Some(Ok(None)) => (None, None),
-            Some(Ok(Some(keys))) => {
-                let identity = keys.identity();
-                (Some(keys), Some(Ok(identity)))
-            }
-            Some(Err(fault)) => (None, Some(Err(fault))),
+            .map(|id| open().and_then(|files| files.look(id, apex)));
+        let (key, mark, key_fault) = match look {
+            None | Some(Ok(None)) => (None, None, None),
+            Some(Ok(Some(KeyFileLook { identity, keys, .. }))) => match keys {
+                Ok(keys) => (Some(keys), Some(Ok(identity)), None),
+                // An override can end the signing with this file, so its identity counts.
+                Err(error) => (None, Some(Ok(identity)), Some(error.into())),
+            },
+            Some(Err(fault)) => (None, Some(Err(fault)), Some(fault)),
         };
         let ended_key = match (&keys_of, &key) {
             (Some(id), Some(keys)) => {
@@ -340,6 +344,7 @@ impl Locked<'_> {
                 hold,
                 served: Some(served),
                 key: mark,
+                key_fault,
                 ended_key,
                 ends: ends.as_ref().map(|ends| ends.mark),
             },
@@ -649,9 +654,9 @@ impl Stands {
     /// The key file that can sign, or why there is none.
     fn keys(&self) -> Result<&KeyFile, String> {
         let place = self.key_place();
-        let fault = match (&self.key, self.noted.key) {
+        let fault = match (&self.key, self.noted.key_fault) {
             (Some(keys), _) => return Ok(keys),
-            (None, Some(Err(fault))) => fault,
+            (None, Some(fault)) => fault,
             (None, _) => {
                 return Err(format!(
                     "no key file is at {place}. Import a key or make a new one first, or use \
@@ -701,11 +706,11 @@ impl Stands {
             None => String::from("Nothing says which serial the name served last."),
         });
         let place = self.key_place();
-        match (&self.key, self.noted.key) {
+        match (&self.key, self.noted.key_fault) {
             _ if self.keys_of.is_none() => {
                 lines.push(String::from("Nothing names the directory of the key file."));
             }
-            (None, Some(Err(fault))) => {
+            (None, Some(fault)) => {
                 lines.push(format!("The key file at {place} gives no key: {fault}."));
             }
             (None, _) => lines.push(format!("No key file is at {place}.")),

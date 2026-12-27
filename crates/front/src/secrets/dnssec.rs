@@ -17,7 +17,8 @@ use std::os::unix::fs::MetadataExt as _;
 use std::sync::Arc;
 
 use config::command::{
-    KeyCommit, KeyFileFault, KeyFiles, KeyRetirement, KeyStand, RetiredFiles, RetiredName,
+    KeyCommit, KeyFileFault, KeyFileLook, KeyFiles, KeyRetirement, KeyStand, RetiredFiles,
+    RetiredName,
 };
 use dns_proto::Name;
 use rustix::fs::{AtFlags, FileType, Mode, OFlags, RenameFlags, Stat};
@@ -278,6 +279,15 @@ impl DnssecFiles {
         Ok(Some(KeyFile::read_from(&apex, &mut file)?))
     }
 
+    /// Open `keys.toml` of `zone`, or `None` where no file is there.
+    fn open_keys(&self, zone: &ZoneId) -> Result<Option<File>, KeyFileFault> {
+        let walk = self.walk(Some(zone), false)?;
+        match walk.zone() {
+            Some(directory) => self.open(directory, KEYS),
+            None => Ok(None),
+        }
+    }
+
     /// Open the file `name` and read its identity.
     fn identify(&self, zone: &File, name: &str) -> Result<Option<Kept>, KeyFileFault> {
         let Some(mut file) = self.open(zone, name)? else {
@@ -485,13 +495,24 @@ impl DnssecFiles {
 
 impl KeyFiles for DnssecFiles {
     fn read(&self, zone: &ZoneId, apex: &Name<'_>) -> Result<Option<KeyFile>, KeyFileFault> {
-        let walk = self.walk(Some(zone), false)?;
-        let file = match walk.zone() {
-            Some(directory) => self.open(directory, KEYS)?,
-            None => None,
-        };
-        file.map(|mut file| KeyFile::read_from(apex, &mut file).map_err(KeyFileFault::Content))
+        self.open_keys(zone)?
+            .map(|mut file| KeyFile::read_from(apex, &mut file).map_err(KeyFileFault::Content))
             .transpose()
+    }
+
+    fn look(&self, zone: &ZoneId, apex: &Name<'_>) -> Result<Option<KeyFileLook>, KeyFileFault> {
+        let Some(mut file) = self.open_keys(zone)? else {
+            return Ok(None);
+        };
+        let identity = KeyFileId::read_from(&mut file)?;
+        self.step(Step::Read, || file.rewind())?;
+        let keys = KeyFile::read_from(apex, &mut file);
+        self.step(Step::Read, || file.rewind())?;
+        Ok(Some(KeyFileLook {
+            identity,
+            keys,
+            apex: KeyFile::apex_of(&mut file).ok(),
+        }))
     }
 
     fn current(&self, zone: &ZoneId) -> Result<Option<KeyFileId>, KeyFileFault> {

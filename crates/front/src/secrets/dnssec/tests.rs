@@ -1032,6 +1032,64 @@ fn a_file_that_is_too_long_is_damaged() {
     assert_eq!(case.retire(identity, &retired(1, 1)), refused);
 }
 
+/// A look gives the identity also where the content gives no key, from one open. A file that is refused
+/// or too long gives its fault alone, and no fault has an octet of the file.
+/// Breaks: a fault of the content hides the identity. The content comes from a second open.
+#[test]
+fn a_look_names_the_file_that_gives_no_key() {
+    let look = |case: &Case| KeyFiles::look(&case.files, &case.zone, &apex());
+    let case = Case::new();
+    assert!(matches!(look(&case), Ok(None)));
+    let (case, identity) = Case::with(3);
+    case.clear();
+    let found = look(&case).unwrap().unwrap();
+    // One open, and the file is read again from its start for the keys and for the apex.
+    let once = [&FILE[..], &[Step::Read, Step::Read]].concat();
+    assert_eq!(case.seen(), [case.walk(), once].concat());
+    assert_eq!((found.identity, found.apex), (identity, Some(apex())));
+    assert_eq!(found.keys.unwrap().identity(), identity);
+
+    let good = std::fs::read_to_string(case.at(KEYS)).unwrap();
+    let other: Name<'static> = Name::from_text("other.test").unwrap();
+    let of_other = keys_of(&other, 1);
+    for (text, error, apex) in [
+        (String::from("SECRET"), KeyFileError::NotTheForm, None),
+        (
+            good.replacen("version = 1", "version = 2", 1),
+            KeyFileError::Version,
+            None,
+        ),
+        (
+            format!("{good}SECRET"),
+            KeyFileError::NotTheForm,
+            Some(apex()),
+        ),
+    ] {
+        case.place(KEYS, text.as_bytes());
+        let found = look(&case).unwrap().unwrap();
+        assert_eq!(Some(found.identity), case.current());
+        let given = found.keys.err().unwrap();
+        assert!(!format!("{given} {given:?}").contains("SECRET"), "{given}");
+        assert_eq!((given, found.apex), (error, apex));
+    }
+    std::fs::remove_file(case.at(KEYS)).unwrap();
+    let made = tempfile::NamedTempFile::new().unwrap();
+    of_other.write_to(made.as_file()).unwrap();
+    case.place(KEYS, &std::fs::read(made.path()).unwrap());
+    let found = look(&case).unwrap().unwrap();
+    assert_eq!(found.keys.err(), Some(KeyFileError::OtherApex));
+    assert_eq!(
+        (found.identity, found.apex),
+        (of_other.identity(), Some(other))
+    );
+
+    set_mode(&case.at(KEYS), 0o640);
+    let refused = KeyFileFault::Refused(SecretFault::WrongMode);
+    assert_eq!(look(&case).err(), Some(refused));
+    case.place(KEYS, &vec![b'x'; KeyFile::MAX_OCTETS + 1]);
+    assert_eq!(look(&case).err(), case.files.current(&case.zone).err());
+}
+
 /// A link, a FIFO, a socket, a directory, a hard link and a wrong mode are refused at each level,
 /// and nothing changes. What is no file is refused before it is opened, because the open of a device
 /// can wait. Break: follow a link, open before the look, or leave out a check.

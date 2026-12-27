@@ -696,7 +696,7 @@ fn an_override_with_no_end_comes_first() {
         match preview_at(&manager, APEX) {
             Err(OverrideError::NotSettled(why)) => {
                 assert!(
-                    why.contains("end:2") && why.contains("start the server again"),
+                    why.contains("end:2") && why.contains("A running server ends it by itself"),
                     "{why}"
                 );
             }

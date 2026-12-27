@@ -14,8 +14,10 @@ use super::faults::{held, let_proofs, stop_proofs};
 use super::*;
 use crate::command::signing::keys::{KeyBase, KeysChanged, NewKeys};
 use crate::command::signing::renew::hooks::BEFORE_SETTLE;
+use crate::command::witness::restore_keys::tests::look_at;
 use crate::command::{
-    KeyCommit, KeyFileFault, KeyFiles, KeyRetirement, KeyStand, RetiredFiles, RetiredName,
+    KeyCommit, KeyFileFault, KeyFileLook, KeyFiles, KeyRetirement, KeyStand, RetiredFiles,
+    RetiredName,
 };
 
 mod alone;
@@ -160,6 +162,15 @@ impl KeyFiles for Store {
             Some(octets) => Ok(Some(KeyFile::read_from(apex, &mut octets.as_slice())?)),
             None => Ok(None),
         }
+    }
+
+    fn look(&self, zone: &ZoneId, apex: &Name<'_>) -> Result<Option<KeyFileLook>, KeyFileFault> {
+        if *zone != id() {
+            return self.1.look(zone, apex);
+        }
+        self.call("look")?;
+        let octets = self.octets(CURRENT);
+        octets.map(|octets| look_at(&octets, apex)).transpose()
     }
 
     fn current(&self, zone: &ZoneId) -> Result<Option<KeyFileId>, KeyFileFault> {

@@ -6,7 +6,7 @@ use std::sync::Mutex;
 use signer::{KeyFile, KeyRole, NewKeyAlgorithm, RolloverState, SigningAlgorithm, StoredKey};
 
 use super::*;
-use crate::command::{KeyCommit, KeyRetirement, RetiredFiles, RetiredName};
+use crate::command::{KeyCommit, KeyFileLook, KeyRetirement, RetiredFiles, RetiredName};
 
 pub(in crate::command::signing) type Look<T> = Result<Option<T>, KeyFileFault>;
 
@@ -104,6 +104,9 @@ impl KeyFiles for Answers {
             return Err(fault);
         }
         Ok(Some(new_file(apex)))
+    }
+    fn look(&self, _: &ZoneId, _: &Name<'_>) -> Look<KeyFileLook> {
+        panic!("a look at a prepared file asks for no whole one")
     }
     fn current(&self, _: &ZoneId) -> Look<KeyFileId> {
         self.current

@@ -6,7 +6,7 @@ use state::{RestoreId, ServedSigned, SigningHold, WitnessRow, WitnessState};
 use tadoru_core::UnixSeconds;
 
 use super::*;
-use crate::command::{KeyRetirement, RetiredFiles, RetiredName};
+use crate::command::{KeyFileLook, KeyRetirement, RetiredFiles, RetiredName};
 
 /// Key files in a directory of a test, with the calls that a plan makes. A clone is the same directory.
 #[derive(Clone)]
@@ -66,6 +66,18 @@ impl Files {
     }
 }
 
+/// What [`KeyFiles::look`] gives of a file with `octets`.
+pub(in crate::command) fn look_at(
+    octets: &[u8],
+    apex: &Name<'_>,
+) -> Result<KeyFileLook, KeyFileFault> {
+    Ok(KeyFileLook {
+        identity: KeyFileId::read_from(&mut &*octets)?,
+        keys: KeyFile::read_from(apex, &mut &*octets),
+        apex: KeyFile::apex_of(&mut &*octets).ok(),
+    })
+}
+
 impl KeyFiles for Files {
     fn read(&self, zone: &ZoneId, apex: &Name<'_>) -> Result<Option<KeyFile>, KeyFileFault> {
         self.call("read", zone)?;
@@ -73,6 +85,12 @@ impl KeyFiles for Files {
             Ok(mut file) => Ok(Some(KeyFile::read_from(apex, &mut file)?)),
             Err(_) => Ok(None),
         }
+    }
+
+    fn look(&self, zone: &ZoneId, apex: &Name<'_>) -> Result<Option<KeyFileLook>, KeyFileFault> {
+        self.call("look", zone)?;
+        let octets = self.octets(zone);
+        octets.map(|octets| look_at(&octets, apex)).transpose()
     }
 
     fn current(&self, zone: &ZoneId) -> Result<Option<KeyFileId>, KeyFileFault> {

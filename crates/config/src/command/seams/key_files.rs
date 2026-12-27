@@ -23,6 +23,13 @@ pub trait KeyFiles: Send + Sync {
     /// what an error allows.
     fn read(&self, zone: &ZoneId, apex: &Name<'_>) -> Result<Option<KeyFile>, KeyFileFault>;
 
+    /// What `keys.toml` is, from one open of it, or `None` where no file is there. So the identity is
+    /// the one of the file that gave the keys or the fault, also where another file comes to the place.
+    ///
+    /// An error is of the file or of the way to it, and then nothing says which file it is. A content
+    /// that gives no key is in [`KeyFileLook::keys`].
+    fn look(&self, zone: &ZoneId, apex: &Name<'_>) -> Result<Option<KeyFileLook>, KeyFileFault>;
+
     /// The identity of `keys.toml`. It loads no key, so it works where a key does not load.
     fn current(&self, zone: &ZoneId) -> Result<Option<KeyFileId>, KeyFileFault>;
 
@@ -142,6 +149,15 @@ pub trait KeyFiles: Send + Sync {
 
 /// Opens the key files, for a caller that needs them seldom. An error says nothing of the files.
 pub type OpenKeyFiles = dyn Fn() -> Result<Box<dyn KeyFiles>, KeyFileFault> + Send + Sync;
+
+/// What [`KeyFiles::look`] found at `keys.toml`.
+pub struct KeyFileLook {
+    pub identity: KeyFileId,
+    /// The keys, or why the content gives none for the zone that was asked for.
+    pub keys: Result<KeyFile, KeyFileError>,
+    /// The apex that the file names, where it names one.
+    pub apex: Option<Name<'static>>,
+}
 
 /// How [`KeyFiles::commit`] ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -239,26 +239,25 @@ impl Locked<'_> {
         };
         let refused = |fault| self.key_file_stops(id, apex, fault);
         let files = open().map_err(refused)?;
-        let Some(identity) = files.current(id).map_err(refused)? else {
+        let Some(look) = files.look(id, apex).map_err(refused)? else {
             return Ok(KeyEnd::NoFile);
         };
-        match files.read(id, apex) {
-            Ok(Some(_)) => {}
-            // It went between the two looks.
-            Ok(None) => return Err(refused(KeyFileFault::Other)),
-            Err(KeyFileFault::Content(KeyFileError::Version)) => {
+        let identity = look.identity;
+        match look.keys {
+            Ok(_) => {}
+            Err(KeyFileError::Version) => {
                 return Ok(KeyEnd::Stays(identity, String::from(LATER_FORM)));
             }
-            Err(KeyFileFault::Content(KeyFileError::OtherApex)) => {
-                let of = files.apex(id).map_err(refused)?;
-                let of = of.map_or_else(|| String::from("another zone"), |of| of.to_string());
+            Err(KeyFileError::OtherApex) => {
+                let of = look.apex.map(|of| of.to_string());
+                let of = of.unwrap_or_else(|| String::from("another zone"));
                 return Ok(KeyEnd::Stays(identity, format!("it is a key of {of}")));
             }
             // No build reads it as a key, or this one cannot load it. The new name loses nothing.
-            Err(KeyFileFault::Content(error))
+            Err(error)
                 if matches!(error, KeyFileError::Key(_))
                     || KeyFileVerdict::of(&Err(error)) == KeyFileVerdict::Damaged => {}
-            Err(fault) => return Err(refused(fault)),
+            Err(error) => return Err(refused(error.into())),
         }
         match files.retired_name(id, apex, identity) {
             Ok(name) => Ok(KeyEnd::Retire(identity, name)),
