@@ -15,7 +15,8 @@ use super::row_changes::rewritten_paths;
 use super::{Command, CommandError, ConfigManager, withheld};
 use crate::generation::{FileEntry, FileSet, digest_of};
 
-#[cfg(test)]
+// The tests read the table through a hook that a release build does not have.
+#[cfg(all(test, debug_assertions))]
 mod tests;
 
 /// The most bytes whose lines are counted for one change, on both sides of all its files, because the
