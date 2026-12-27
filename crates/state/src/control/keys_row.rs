@@ -12,7 +12,14 @@ use super::{
 use crate::error::StoreError;
 use crate::witness::apex_text;
 
-/// What a person asked for, of the changes that bring a key file.
+/// Migration 32 of the ledger. It changes no table. It says that a row can have the kind
+/// [`KeysKind::ZskRollover`], which an older build takes for the row of another change, so that build
+/// refuses the ledger.
+pub(super) const MIGRATION_32: &str = "
+    -- A change of the keys can be a step of a rollover of the zone signing key.
+";
+
+/// Why a change brought a key file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum KeysKind {
@@ -20,14 +27,18 @@ pub enum KeysKind {
     Import,
     /// A key that this server made.
     NewKey,
+    /// One step of a rollover of the zone signing key, which the server takes on its own.
+    ZskRollover,
 }
 
 impl KeysKind {
-    /// The word of the column `signing_act`, which is also the one of the text.
-    pub(super) const fn label(self) -> &'static str {
+    /// The word of the column `signing_act`, which is also the one of the text. `None` for a step of
+    /// the server: that column finds what a person did.
+    pub(super) const fn act(self) -> Option<&'static str> {
         match self {
-            Self::Import => "import",
-            Self::NewKey => "new-key",
+            Self::Import => Some("import"),
+            Self::NewKey => Some("new-key"),
+            Self::ZskRollover => None,
         }
     }
 }
@@ -221,8 +232,8 @@ impl ControlStore {
         row: &KeysRow,
     ) -> Result<(), StoreError> {
         let own = row.text()?;
-        let act = (row.kind.label(), row.apex.as_str());
-        self.set_changes_and(id, &format!("{text}\n{own}"), Some(act))
+        let act = row.kind.act().map(|act| (act, row.apex.as_str()));
+        self.set_changes_and(id, &format!("{text}\n{own}"), act)
     }
 }
 
@@ -262,9 +273,10 @@ mod tests {
     /// The row of a change of keys has its zone and each fact from the first moment. A repeat of the
     /// id gives that row and writes nothing, and nothing is written later. A text over the limit and
     /// a change with no zone write no row.
-    /// Its act and its apex have columns of their own, by which a list finds it.
+    /// The act of a person and its apex have columns of their own, by which a list finds it. A step
+    /// that the server takes has none, so that list does not show it.
     /// Breaks: the text comes in a second write; the repeat takes the new text; a fact is left out;
-    /// a column has no value.
+    /// a column has no value; a step of the server has an act.
     #[test]
     fn a_change_of_keys_lands_with_what_it_changes() {
         let dir = tempfile::tempdir().unwrap();
@@ -308,7 +320,17 @@ mod tests {
             retired: None,
             ..row()
         };
-        for (name, first) in [("import", row()), ("new-key", made)] {
+        let rolled = KeysRow {
+            kind: KeysKind::ZskRollover,
+            what: String::from("step 2"),
+            ..row()
+        };
+        let (a_person, the_server) = (Some("a.test."), None);
+        for (name, first, apex) in [
+            ("import", row(), a_person),
+            ("new-key", made, a_person),
+            ("zsk-rollover", rolled, the_server),
+        ] {
             let recorded = record(name, &first).unwrap();
             assert!(matches!(recorded, Outcome::Recorded(())), "{name}");
             let kept = store.get(&id(name)).unwrap().unwrap();
@@ -317,12 +339,12 @@ mod tests {
             assert_eq!(store.zones_of(&id(name)).unwrap(), ["a-test"]);
             let text = kept.changes.clone().unwrap();
             assert!(text.contains(&format!("kind = \"{name}\"")), "{text}");
-            let columns = || -> (String, String) {
+            let columns = || -> (Option<String>, Option<String>) {
                 let sql = "SELECT signing_act, signing_apex FROM commands WHERE id = ?1";
                 let read = |row: &rusqlite::Row<'_>| Ok((row.get(0)?, row.get(1)?));
                 store.lock().query_row(sql, [name], read).unwrap()
             };
-            let expected = (String::from(name), String::from("a.test."));
+            let expected = (apex.map(|_| String::from(name)), apex.map(String::from));
             assert_eq!(columns(), expected);
             let Outcome::AlreadyRecorded(again) = record(name, &other).unwrap() else {
                 panic!("a repeat");

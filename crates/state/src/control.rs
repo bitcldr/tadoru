@@ -534,6 +534,11 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         version: 31,
         statements: signing_overrides::MIGRATION_31,
     },
+    // A row of a change of the keys has one kind more.
+    Migration {
+        version: 32,
+        statements: keys_row::MIGRATION_32,
+    },
 ];
 
 /// The query of [`ControlStore::last_failure`]. It names the condition of the index
@@ -1059,7 +1064,8 @@ impl ControlStore {
             }
             let (changes, act, apex) = match beside {
                 Beside::Keys(row, text) => {
-                    (Some(text), Some(row.kind.label()), Some(row.apex.as_str()))
+                    let act = row.kind.act();
+                    (Some(text), act, act.map(|_| row.apex.as_str()))
                 }
                 Beside::Nothing | Beside::Acme(..) => (None, None, None),
             };

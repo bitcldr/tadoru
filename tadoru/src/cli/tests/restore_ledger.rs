@@ -214,11 +214,11 @@ fn archives_before_15_come_in_as_they_were() {
                 .contains("the test stops the publication here")
         );
         let installed = state::ControlStore::open_read_only(root)
-            .unwrap_or_else(|error| panic!("the ledger in place is at 31 ({version}): {error}"));
+            .unwrap_or_else(|error| panic!("the ledger in place is at 32 ({version}): {error}"));
         assert_eq!(stamps_in(&installed, "old"), [Some(stamp); 3], "{version}");
         drop(installed);
         restore(&roots, &archive, None, true, "0.1.0").unwrap();
-        assert_eq!(version_of(root), 31, "{version}");
+        assert_eq!(version_of(root), 32, "{version}");
         assert_eq!(stamps(root, "old"), [Some(stamp); 3], "{version}");
         let first = first_process(root, &["old"]);
         let expected = if stamp.is_some() { (0, 3) } else { (3, 0) };
@@ -380,7 +380,7 @@ fn an_archive_at_12_comes_in_and_the_ticks_take_its_old_rows_after_the_hold() {
     let root = &roots.state.path;
     let archive = archive_at(dir.path(), &roots, 12, None, AT_12);
     restore(&roots, &archive, None, true, "0.1.0").unwrap();
-    assert_eq!(version_of(root), 31);
+    assert_eq!(version_of(root), 32);
     let revisions = count(root, "revision IS NOT NULL");
     assert!(revisions > 1, "the adoption and the sweep with a revision");
     let prune = "revision IS NULL AND origin IN ('dynamic-update', 'acme', 'aging')";
@@ -555,7 +555,7 @@ fn an_archive_of_a_ledger_with_no_facts_restores() {
     assert!(before.how.is_some(), "the control: {before:?}");
     let archive = archive_at(dir.path(), &roots, 26, None, "");
     restore(&roots, &archive, None, true, "0.1.0").unwrap();
-    assert_eq!(version_of(root), 31);
+    assert_eq!(version_of(root), 32);
     let control = state::ControlStore::open(root).unwrap();
     // By its id, because the list of the audit does not read the short rows that the archive holds.
     let kept = control
