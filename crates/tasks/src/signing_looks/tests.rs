@@ -12,8 +12,9 @@ use dns_proto::{Dnskey, Name, Serial};
 use pipeline::{NoLook, ParentAsked};
 use resolver::Family;
 use resolver::look::{
-    Delegated, Delivery, DsAnswer, DsTtl, Heard, KeysReply, ListedServer, NamedServer, ParentReply,
-    ParentServers, ServerQuestion, ServerReply, SignedBy, ZoneAddresses,
+    Delegated, Delivery, DsAnswer, DsTtl, Heard, KeysReply, ListedServer, NamedServer,
+    ParentMissing, ParentReply, ParentServers, ServerQuestion, ServerReply, SignedBy, Unasked,
+    ZoneAddresses,
 };
 use signer::{
     KeyFile, KeyMode, KeyRole, NewKeyAlgorithm, RolloverState, SigningAlgorithm, StoredKey,
@@ -490,6 +491,8 @@ enum Shows {
 struct Net {
     parent: Mutex<Vec<ParentReply>>,
     parent_delivery: Delivery,
+    /// What the list of the servers of the parent lacks.
+    parent_lacks: Mutex<Vec<ParentMissing>>,
     /// The servers of the zone by their address, with what each one shows.
     shows: Mutex<Vec<(SocketAddr, Shows)>>,
     keys: Vec<Dnskey<'static>>,
@@ -526,6 +529,7 @@ impl Net {
         Arc::new(Self {
             parent: Mutex::new(vec![parent]),
             parent_delivery: Delivery::Whole,
+            parent_lacks: Mutex::default(),
             family: Mutex::default(),
             released: Notify::new(),
             parent_fails: AtomicBool::default(),
@@ -643,7 +647,7 @@ impl Network for Net {
                     at_apex: true,
                     addresses: vec![ip(100)],
                 }],
-                missing: Vec::new(),
+                missing: self.parent_lacks.lock().unwrap().clone(),
             },
             delivery: self.parent_delivery,
         })
@@ -1352,6 +1356,49 @@ async fn a_look_that_did_not_end_at_a_server_cuts_the_time_for_the_next_one() {
         }
         let grew = store.wait().unwrap().proved_ms - before;
         assert_eq!(grew < 60_000, is_cut, "{middle:?} {grew}");
+    }
+}
+
+/// On a host with IPv4 alone, the wait runs where each server of the parent and of the zone above it
+/// answers at IPv4, and the mark of a list that lost a server runs out. Neither happens where one of them
+/// has IPv6 alone.
+/// Breaks: an address that this host cannot ask holds each wait. It holds none. It holds the mark.
+#[tokio::test]
+async fn a_host_with_ipv4_alone_runs_the_wait() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::new();
+    let clock = host.clock(dir.path());
+    let lacks = |server: &str, has_answered, is_above| ParentMissing {
+        server: name(server),
+        address: Some(
+            format!("2001:db8::{:x}", server.as_bytes()[0])
+                .parse()
+                .unwrap(),
+        ),
+        why: Unasked::Family,
+        is_above,
+        has_answered,
+    };
+    let known = vec![lacks("a.test", false, false), lacks("r.test", true, true)];
+    for (more, runs) in [
+        (None, true),
+        (Some(lacks("b.test", false, false)), false),
+        (Some(lacks("s.test", false, true)), false),
+    ] {
+        let file = csk();
+        let network = Net::new(&file, &[(1, Shows::Keys)]);
+        network.parent_lacks.lock().unwrap().extend(known.clone());
+        network.parent_lacks.lock().unwrap().extend(more);
+        let store = Disk::new(Some(held(copy(&file))));
+        let found = look_once(&network, &store, &host, &clock, Duration::ZERO).await;
+        assert_eq!((found.report.whole, store.wait().is_some()), (runs, runs));
+
+        let mut begun = held(file);
+        begun.lost = Some(running(WEEK));
+        let store = Disk::new(Some(begun));
+        look_once(&network, &store, &host, &clock, Duration::ZERO).await;
+        let wrote = store.wrote();
+        assert_eq!(wrote.contains(&Wrote::Lost(None)), runs, "{wrote:?}");
     }
 }
 

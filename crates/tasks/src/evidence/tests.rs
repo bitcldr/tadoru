@@ -2,8 +2,10 @@
 
 use std::net::IpAddr;
 
-use dns_proto::{Algorithm, DigestType, Ds, Ttl};
-use resolver::look::{Delegated, DsAnswer, DsTtl, ParentReply};
+use dns_proto::{Algorithm, DigestType, Ds, Name, Ttl};
+use resolver::look::{
+    Delegated, DsAnswer, DsTtl, ParentMissing, ParentReply, ParentServers, Unasked,
+};
 use signer::{DsSet, ParentServerSeen};
 
 use super::parent_shown;
@@ -156,4 +158,32 @@ fn the_largest_ttl_of_all_replies_counts() {
     assert_eq!((shown.largest_ttl, shown.ttl_unknown), (Some(60), true));
     let shown = parent_shown(&[], false, false);
     assert_eq!((shown.largest_ttl, shown.ttl_unknown), (None, false));
+}
+
+/// An address of the parent that this host cannot ask is a silent server, so a reader can name it. One
+/// that gave a reply stays as it is, and so does the list with an address of the zone above.
+/// Breaks: the address is left out. It stands beside its own reply.
+#[test]
+fn an_address_that_nobody_here_can_ask_is_silent() {
+    let lacks = |last, why, is_above| ParentMissing {
+        server: Name::from_text("a.test").unwrap(),
+        address: Some(address(last)),
+        why,
+        is_above,
+        has_answered: false,
+    };
+    let parent = ParentServers {
+        zone: Name::from_text("test").unwrap(),
+        servers: Vec::new(),
+        missing: vec![
+            lacks(1, Unasked::NoRoute, false),
+            lacks(2, Unasked::Family, false),
+            lacks(3, Unasked::Family, true),
+            lacks(4, Unasked::NoApexSet, false),
+        ],
+    };
+    let shown = parent_shown(&[reply(1, DsAnswer::Absent, None)], false, true);
+    let shown = shown.with_unasked(&parent);
+    let expected = [(1, ParentServerSeen::Absent), (2, ParentServerSeen::Silent)];
+    assert_eq!(of(&shown), expected);
 }

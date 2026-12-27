@@ -32,6 +32,10 @@ pub struct ZoneSeen {
     /// under a confirmed clock. Such a server can have shown the old thing with nobody to see it, so it
     /// confirmed nothing, also where each answer that was judged is right.
     pub not_ended: Vec<SocketAddr>,
+    /// The list of the servers is not whole, and the one reason is a server of the parent, or of the
+    /// zone above it, that said nothing here or that this host cannot ask. Nobody else can know what it
+    /// names, so a person who speaks for the parent speaks for it too.
+    pub lacks_parent_alone: bool,
 }
 
 impl ZoneSeen {
@@ -45,6 +49,18 @@ impl ZoneSeen {
             let old = Missing::OtherKeys(server);
             if !found.missing.contains(&old) {
                 found.missing.push(old);
+            }
+        }
+        found
+    }
+
+    /// [`Self::against`] where a person said that the parent names the key that stays, and it alone.
+    pub(crate) fn against_with_parent(&self, found: Finding) -> Finding {
+        let mut found = self.against(found);
+        if self.lacks_parent_alone && !self.servers.servers.is_empty() {
+            found.missing.retain(|one| *one != Missing::Servers);
+            if found.missing.is_empty() {
+                found.word = Word::Confirms;
             }
         }
         found

@@ -295,6 +295,7 @@ pub fn judge_rollover(facts: &RolloverFacts<'_>) -> Result<JudgedRollover, Rollo
             brought,
             goal: facts.goal,
         },
+        names_parent: matches!(stage, RolloverStage::KskDoubled | RolloverStage::CskDoubled),
     };
     let (leaving, staying) = match choice {
         RolloverChoice::Finish => (rolling.old, rolling.new),
@@ -349,6 +350,8 @@ pub fn judge_rollover(facts: &RolloverFacts<'_>) -> Result<JudgedRollover, Rollo
 struct Look<'a> {
     facts: &'a RolloverFacts<'a>,
     about: StepIdentity,
+    /// Whether the parent names a key that this rollover changes.
+    names_parent: bool,
 }
 
 impl Look<'_> {
@@ -380,17 +383,26 @@ impl Look<'_> {
             .any(|fact| fact == StatedFact::ParentNamesStayingKeyAlone)
     }
 
+    /// `found`, which is of the servers of the zone, with what a person stated about the parent. That
+    /// counts in a rollover of the key that the parent names, and in no other one.
+    fn of_zone(&self, found: Finding) -> Finding {
+        match self.names_parent && self.parent_is_stated() {
+            true => self.facts.zone.against_with_parent(found),
+            false => self.facts.zone.against(found),
+        }
+    }
+
     fn dnskey(&self) -> Need {
         let RolloverFacts { file, zone, .. } = self.facts;
         let found = (zone.servers).shows_keys(file, self.about.brought, &self.current());
-        let found = zone.against(found);
+        let found = self.of_zone(found);
         self.need(WaitKind::Dnskey, self.facts.lengths.dnskey, found)
     }
 
     fn signature(&self) -> Need {
         let RolloverFacts { file, zone, .. } = self.facts;
         let found = (zone.servers).shows_signatures(file, self.about.brought, &self.current());
-        let found = zone.against(found);
+        let found = self.of_zone(found);
         self.need(WaitKind::Signature, self.facts.lengths.signature, found)
     }
 

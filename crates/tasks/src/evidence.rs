@@ -3,7 +3,7 @@
 use std::net::SocketAddr;
 
 use dns_proto::Ds;
-use resolver::look::{DsAnswer, ParentReply};
+use resolver::look::{DsAnswer, ParentReply, ParentServers};
 use signer::{DsSet, ParentServerSeen, SeenServers};
 
 const DNS_PORT: u16 = 53;
@@ -21,6 +21,22 @@ pub(crate) struct ParentShown {
 }
 
 impl ParentShown {
+    /// Put each address of `parent` that this host cannot ask in the list as one that says nothing, so a
+    /// reader can name it.
+    pub(crate) fn with_unasked(mut self, parent: &ParentServers) -> Self {
+        let unasked = (parent.missing.iter())
+            .filter(|one| !one.is_above && one.why.is_of_this_host())
+            .filter_map(|one| one.address)
+            .map(|address| SocketAddr::new(address, DNS_PORT));
+        for address in unasked {
+            let servers = &mut self.servers.servers;
+            if !servers.iter().any(|(at, _)| *at == address) {
+                servers.push((address, ParentServerSeen::Silent));
+            }
+        }
+        self
+    }
+
     /// Whether a server showed a DS set with more records than any zone has. That starts each wait
     /// for the DS again.
     pub(crate) fn has_too_many(&self) -> bool {

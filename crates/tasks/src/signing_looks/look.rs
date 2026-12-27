@@ -9,8 +9,8 @@ use config::SignedZone;
 use dns_proto::{Dnskey, Name, Serial};
 use pipeline::{NoLook, ParentAsked};
 use resolver::look::{
-    ApexDenial, Delegated, Delivery, Heard, LOOK_SENDS, LookBudget, Missing, ParentMissing,
-    ParentReply, ServerQuestion, ServerReply, Unasked, ZoneAddresses,
+    ApexDenial, Delivery, Heard, LOOK_SENDS, LookBudget, Missing, ParentMissing, ParentReply,
+    ServerQuestion, ServerReply, Unasked, ZoneAddresses,
 };
 use signer::{FirstDs, first_ds_key};
 use tadoru_core::{ServerOrigin, UnixSeconds, ZoneLook};
@@ -23,7 +23,7 @@ use super::report::{server_of, unconfirmed};
 use super::rows::{ListWrites, Rows, Writer, wait_look};
 use super::{Network, Store};
 use crate::evidence::{ParentShown, parent_shown};
-use crate::zone_seen::{ParentSource, ServerList, ServerSources};
+use crate::zone_seen::{Naming, ParentSource, ServerList, ServerSources, naming};
 
 /// The target of the log events of this module: its path in the crate `tadoru`.
 const TARGET: &str = "tadoru::signing_looks::look";
@@ -114,25 +114,25 @@ pub(super) async fn look<N: Network, S: Store>(
         Ok(_) => &replies,
         Err(_) => &[],
     };
-    let parent = match asked {
-        Err(NoLook::LocalUse) => ParentSource::NoneByRule,
-        _ => ParentSource::Asked {
-            replies: source_replies,
-            is_listed,
-            is_ended,
-        },
-    };
-    let knows_parent = match &parent {
-        ParentSource::Asked { replies, .. } => {
-            is_listed
-                && is_ended
-                && !replies
-                    .iter()
-                    .any(|one| one.delegated == Delegated::Unknown)
-        }
-        ParentSource::NoneByRule => true,
-    };
     let shown = parent_shown(source_replies, is_listed, is_ended);
+    let (shown, naming) = match &asked {
+        Ok(asked) => (
+            shown.with_unasked(&asked.servers),
+            naming(&asked.servers, source_replies),
+        ),
+        Err(_) => (shown, Naming::Open),
+    };
+    let (parent, knows_parent) = match asked {
+        Err(NoLook::LocalUse) => (ParentSource::NoneByRule, true),
+        _ => {
+            let asked = ParentSource::Asked {
+                replies: source_replies,
+                naming,
+                is_ended,
+            };
+            (asked, naming == Naming::Whole && is_ended)
+        }
+    };
     let history: Vec<SocketAddr> = rows.servers.iter().map(|row| row.server).collect();
     let sources = ServerSources {
         parent,

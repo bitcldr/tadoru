@@ -133,6 +133,7 @@ impl World {
                 servers: current(file),
                 without_key: Vec::new(),
                 not_ended: Vec::new(),
+                lacks_parent_alone: false,
             },
             parent: parent(file, named),
             stated: Vec::new(),
@@ -601,6 +602,38 @@ fn a_zone_with_no_parent_ends_with_the_word_of_a_person() {
         }
         let is_step = matches!(world.next(&file), NextStep::Step { .. });
         assert_eq!(is_step, !short, "{goal:?}");
+    }
+}
+
+/// Nobody here reached one server of the parent, so it can name one more server of the zone. A person
+/// speaks for it in a rollover of the key that the parent names, and for no other gap.
+/// Breaks: the statement counts for each gap of the list. It counts for a rollover of a ZSK. It counts
+/// for no gap.
+#[test]
+fn a_person_speaks_for_a_server_of_the_parent_that_nobody_reached() {
+    let zsk = [zsk_published(), zsk_replaced()].map(|file| (file, None, false));
+    let of_parent = [ksk(), csk()].map(|file| (file, FINISH, true));
+    for (file, goal, can_be_stated) in zsk.into_iter().chain(of_parent) {
+        for (is_listed, lacks_parent_alone) in [(true, false), (false, false), (false, true)] {
+            // The parent names the key that stays: the KSK, or the new key of the parent.
+            let mut world = World::good(&file, goal, &[usize::from(can_be_stated)]);
+            world.zone.servers.is_listed = is_listed;
+            world.zone.lacks_parent_alone = lacks_parent_alone;
+            for is_stated in [false, true] {
+                let about = world.judge(&file).unwrap().needs()[0].about();
+                let fact = StatedFact::ParentNamesStayingKeyAlone;
+                world.stated = match is_stated {
+                    true => vec![RolloverStatement { about, fact }],
+                    false => Vec::new(),
+                };
+                let judged = world.judge(&file).unwrap();
+                let words = judged.needs().iter().filter(|need| need.kind() != DS);
+                let confirms = is_listed || is_stated && can_be_stated && lacks_parent_alone;
+                for need in words {
+                    assert_eq!(need.word() == Word::Confirms, confirms, "{need:?}");
+                }
+            }
+        }
     }
 }
 

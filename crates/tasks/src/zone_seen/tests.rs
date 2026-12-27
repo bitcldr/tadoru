@@ -1,5 +1,5 @@
 use dns_proto::Serial;
-use resolver::look::{DsAnswer, DsTtl, Missing};
+use resolver::look::{DsTtl, ListedServer, ParentMissing};
 use signer::KeyRole::{Csk, Ksk, Zsk};
 use signer::RolloverState::{Active, Incoming};
 use signer::{
@@ -66,7 +66,7 @@ fn sources<'a>(version: &'a Zone, replies: &'a [ParentReply]) -> ServerSources<'
     ServerSources {
         parent: ParentSource::Asked {
             replies,
-            is_listed: true,
+            naming: naming(&parent_of(Vec::new()), replies),
             is_ended: true,
         },
         version,
@@ -188,7 +188,6 @@ fn the_list_joins_each_source() {
 fn what_a_source_cannot_say_makes_the_list_not_whole() {
     let version = version();
     let good = [refers(100, &["ns.test"], &[])];
-    let unknown = [good[0].clone(), says(101, Delegated::Unknown)];
     let one = found(&[&[1]]);
     let lacks = |why| ZoneAddresses {
         missing: vec![Missing {
@@ -199,9 +198,9 @@ fn what_a_source_cannot_say_makes_the_list_not_whole() {
         ..one.clone()
     };
     let usual = || sources(&version, &good);
-    let part = |is_listed, is_ended| ParentSource::Asked {
+    let part = |naming, is_ended| ParentSource::Asked {
         replies: &good,
-        is_listed,
+        naming,
         is_ended,
     };
     let mut cut = good.clone();
@@ -222,13 +221,13 @@ fn what_a_source_cannot_say_makes_the_list_not_whole() {
         ),
         (
             "part of the parent",
-            of_parent(part(false, true)),
+            of_parent(part(Naming::Open, true)),
             &one,
             (false, true, false),
         ),
         (
             "a cut look",
-            of_parent(part(true, false)),
+            of_parent(part(Naming::Whole, false)),
             &one,
             (true, false, false),
         ),
@@ -237,18 +236,6 @@ fn what_a_source_cannot_say_makes_the_list_not_whole() {
             sources(&version, &cut),
             &one,
             (true, false, false),
-        ),
-        (
-            "no reply",
-            sources(&version, &[]),
-            &one,
-            (false, true, false),
-        ),
-        (
-            "no referral",
-            sources(&version, &unknown),
-            &one,
-            (false, true, false),
         ),
         ("lost before", lost, &one, (false, true, false)),
         (
@@ -285,6 +272,132 @@ fn what_a_source_cannot_say_makes_the_list_not_whole() {
         );
         assert_eq!(list.servers.len(), 1, "{what}");
         assert!(list.not_to_ask.is_empty(), "{what}");
+    }
+}
+
+fn parent_lacks(server: &str, address: Option<IpAddr>, why: Unasked) -> ParentMissing {
+    ParentMissing {
+        server: name(server),
+        address,
+        why,
+        is_above: false,
+        has_answered: false,
+    }
+}
+
+/// The servers `a.test`, at 192.0.2.100, and `b.test`, at 192.0.2.101, with `missing`.
+fn parent_of(missing: Vec<ParentMissing>) -> ParentServers {
+    let of = |(text, last)| ListedServer {
+        name: name(text),
+        delegated: true,
+        at_apex: true,
+        addresses: vec![ip(last)],
+    };
+    ParentServers {
+        zone: name("test"),
+        servers: [("a.test", 100), ("b.test", 101)].map(of).into(),
+        missing,
+    }
+}
+
+/// An address that this host cannot ask leaves nothing open where the same server said the same at
+/// another one. A person can speak for a server that nobody here reached, and for no other gap.
+/// Breaks: any server that gave a referral is enough. An answer of the zone above counts always. A
+/// lookup that failed is one that nobody reached. A look with no referral is one for a person.
+#[test]
+fn a_server_of_the_parent_is_known_at_one_of_its_addresses() {
+    let six = Some(six(1).ip());
+    let both = [100, 101].map(|from| refers(from, &["ns.test"], &[]));
+    let silent = |from| ParentReply {
+        ds: DsAnswer::Silent,
+        ..says(from, Delegated::Unknown)
+    };
+    let one_silent = [both[0].clone(), silent(101)];
+    let above = |has_answered, why| ParentMissing {
+        is_above: true,
+        has_answered,
+        ..parent_lacks("r.test", six, why)
+    };
+    let mut rows = vec![
+        ("nothing lacks", &both[..], vec![], Naming::Whole),
+        ("no reply", &[], vec![], Naming::Open),
+        ("a silent server", &one_silent, vec![], Naming::Unreached),
+        (
+            "a silent address",
+            &one_silent,
+            vec![parent_lacks("b.test", Some(ip(101)), Unasked::NoReply)],
+            Naming::Unreached,
+        ),
+    ];
+    let none = [silent(100), silent(101)];
+    rows.push(("no referral", &none, vec![], Naming::Open));
+    let other = [both[0].clone(), says(101, Delegated::Unknown)];
+    rows.push(("an answer with no referral", &other, vec![], Naming::Open));
+    for why in [Unasked::Family, Unasked::NoRoute, Unasked::Unsendable] {
+        let lacks = |server| vec![parent_lacks(server, six, why)];
+        rows.extend([
+            ("the same server", &both[..], lacks("a.test"), Naming::Whole),
+            ("another server", &both, lacks("c.test"), Naming::Unreached),
+            (
+                "silent there",
+                &one_silent,
+                lacks("b.test"),
+                Naming::Unreached,
+            ),
+            ("above", &both, vec![above(true, why)], Naming::Whole),
+            (
+                "not above",
+                &both,
+                vec![above(false, why)],
+                Naming::Unreached,
+            ),
+        ]);
+    }
+    for why in [
+        Unasked::Lookup,
+        Unasked::NoAddress,
+        Unasked::Elsewhere,
+        Unasked::OverBound,
+        Unasked::Spent,
+        Unasked::NoApexSet,
+        Unasked::Unclear,
+        Unasked::Differs,
+    ] {
+        let lacks = vec![parent_lacks("a.test", six, why)];
+        rows.push(("another gap", &both, lacks, Naming::Open));
+        rows.push(("above", &both, vec![above(true, why)], Naming::Open));
+    }
+    for (what, replies, missing, expected) in rows {
+        let parent = parent_of(missing);
+        assert_eq!(naming(&parent, replies), expected, "{what} {parent:?}");
+    }
+}
+
+/// Only where nothing else lacks can a person fill the list by a word about the parent.
+/// Break: a server that the store lost does not count.
+#[test]
+fn a_gap_of_the_parent_alone_is_told_apart() {
+    let version = version();
+    let good = [refers(100, &["ns.test"], &[])];
+    let file = csk();
+    for (naming, lost, expected) in [
+        (Naming::Whole, false, (true, false)),
+        (Naming::Unreached, false, (false, true)),
+        (Naming::Unreached, true, (false, false)),
+        (Naming::Open, false, (false, false)),
+    ] {
+        let sources = ServerSources {
+            parent: ParentSource::Asked {
+                replies: &good,
+                naming,
+                is_ended: true,
+            },
+            lost,
+            ..sources(&version, &good)
+        };
+        let seen = (sources.listed(&names(1, 1), &found(&[&[1]]))).seen(Vec::new(), &file);
+        let found = (seen.servers.is_listed, seen.lacks_parent_alone);
+        assert_eq!(found, expected, "{naming:?} {lost}");
     }
 }
 

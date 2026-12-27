@@ -151,6 +151,7 @@ fn zone_of(servers: Vec<(SocketAddr, ZoneAnswers)>) -> ZoneSeen {
         },
         without_key: Vec::new(),
         not_ended: Vec::new(),
+        lacks_parent_alone: false,
     }
 }
 

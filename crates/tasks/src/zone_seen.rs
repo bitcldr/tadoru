@@ -10,8 +10,8 @@ use std::net::{IpAddr, SocketAddr};
 use dns_proto::{Dnskey, Name, RData, RecordType};
 use resolver::Family;
 use resolver::look::{
-    Delegated, Heard, KeysReply, Missing, NamedServer, ParentReply, ServerReply, SignedBy, Unasked,
-    ZoneAddresses,
+    Delegated, DsAnswer, Heard, KeysReply, Missing, NamedServer, ParentReply, ParentServers,
+    ServerReply, SignedBy, Unasked, ZoneAddresses,
 };
 use signer::{KeyFile, KeysSeen, SeenServers, SoaSeen, StoredKey, ZoneAnswers, ZoneSeen};
 use zone::sign::{Covered, ZoneKey as _};
@@ -28,14 +28,64 @@ pub(crate) enum ParentSource<'a> {
         /// The reply of each server of the parent, as the look gave it. A filter of the glue
         /// hides that a reply had more addresses than its reader keeps.
         replies: &'a [ParentReply],
-        /// Whether these are all servers of the parent.
-        is_listed: bool,
+        /// Whether they name each server of the zone.
+        naming: Naming,
         /// Whether the look came to its end: each address of the list has its reply here.
         is_ended: bool,
     },
     /// The zone is at or below a name of local use, and no route covers its parent. So no parent
     /// names a server, and the list can be whole without one.
     NoneByRule,
+}
+
+/// Whether the servers of a parent name each server of a zone. A server says the same at each of its
+/// addresses, so one of them is enough.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Naming {
+    Whole,
+    /// Only a server lacks that said nothing, or that this host cannot ask at any address: of the parent,
+    /// or of the zone above it. A person who speaks for the parent speaks for it.
+    Unreached,
+    /// A server can be named with nobody to see it.
+    Open,
+}
+
+/// What `replies`, all replies of one look at the servers of `parent`, say about their own list.
+pub(crate) fn naming(parent: &ParentServers, replies: &[ParentReply]) -> Naming {
+    let refers = |reply: &ParentReply| reply.delegated != Delegated::Unknown;
+    if !replies.iter().any(refers) {
+        return Naming::Open;
+    }
+    let refers_at = |address| {
+        let mut replies = replies.iter();
+        replies.any(|reply| reply.address == address && refers(reply))
+    };
+    let mut naming = Naming::Whole;
+    for one in &parent.missing {
+        let is_said = match one.address {
+            Some(address) if one.why.is_of_this_host() => match one.is_above {
+                true => one.has_answered,
+                false => parent.beside(address).into_iter().any(refers_at),
+            },
+            _ if one.why == Unasked::NoReply => false,
+            _ => return Naming::Open,
+        };
+        if !is_said {
+            naming = Naming::Unreached;
+        }
+    }
+    for reply in replies.iter().filter(|reply| !refers(reply)) {
+        if reply.ds != DsAnswer::Silent || reply.referred.is_some() {
+            return Naming::Open;
+        }
+        let is_judged = (parent.missing.iter()).any(|one| {
+            !one.is_above && one.why.is_of_this_host() && one.address == Some(reply.address)
+        });
+        if !is_judged {
+            naming = Naming::Unreached;
+        }
+    }
+    naming
 }
 
 /// Where the servers of one zone are named.
@@ -67,8 +117,10 @@ pub(crate) struct ServerList {
     /// The servers that this host cannot ask, by its settings or because nobody can. A person can say
     /// what they have.
     not_to_ask: BTreeSet<SocketAddr>,
-    /// Whether these are all servers of the zone.
+    /// Whether these are all servers of the zone, besides what [`Self::lacks_parent`] says.
     is_listed: bool,
+    /// Whether a server of the parent that nobody here reached can name one more.
+    lacks_parent: bool,
     /// Whether no bound and no end of the time cut the list.
     is_ended: bool,
     /// The servers that the parent names, for the history. One that the family setting leaves out is
@@ -131,19 +183,16 @@ impl ServerSources<'_> {
     /// The servers to ask, where `found` has the addresses of `names`. The history comes last, so it
     /// is what the bound leaves out first.
     pub(crate) fn listed(&self, names: &ServerNames, found: &ZoneAddresses) -> ServerList {
-        let (is_listed, is_ended) = match &self.parent {
+        let (naming, is_ended) = match &self.parent {
             ParentSource::Asked {
                 replies,
-                is_listed,
+                naming,
                 is_ended,
-            } => {
-                let says_nothing = |reply: &ParentReply| reply.delegated == Delegated::Unknown;
-                (
-                    *is_listed && !replies.is_empty() && !replies.iter().any(says_nothing),
-                    *is_ended && replies.iter().all(|reply| reply.all_asked),
-                )
-            }
-            ParentSource::NoneByRule => (true, true),
+            } => (
+                *naming,
+                *is_ended && replies.iter().all(|reply| reply.all_asked),
+            ),
+            ParentSource::NoneByRule => (Naming::Whole, true),
         };
         let named = &names.names[..names.delegated];
         let is_named = |one: &Missing| named.iter().any(|server| server.name == one.server);
@@ -157,7 +206,8 @@ impl ServerSources<'_> {
             is_cut && is_named(one)
         };
         let mut list = ServerList {
-            is_listed: is_listed && !self.lost,
+            is_listed: naming != Naming::Open && !self.lost,
+            lacks_parent: naming == Naming::Unreached,
             is_ended,
             lost: found.missing.iter().any(loses),
             ..ServerList::default()
@@ -249,12 +299,13 @@ impl ServerList {
         }
         let mut seen = ZoneSeen {
             servers: SeenServers {
-                is_listed: self.is_listed,
+                is_listed: self.is_listed && !self.lacks_parent,
                 is_ended: self.is_ended,
                 servers: Vec::new(),
             },
             without_key: Vec::new(),
             not_ended: Vec::new(),
+            lacks_parent_alone: self.is_listed && self.lacks_parent,
         };
         for (&server, &only_history) in &self.servers {
             let Some(reply) = of_server.remove(&server) else {

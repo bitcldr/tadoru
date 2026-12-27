@@ -71,6 +71,7 @@ fn zone(servers: Vec<ZoneAnswers>, without_key: &[u8]) -> ZoneSeen {
         },
         without_key: without_key.iter().map(|number| at(*number)).collect(),
         not_ended: Vec::new(),
+        lacks_parent_alone: false,
     }
 }
 
