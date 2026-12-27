@@ -173,10 +173,13 @@ impl SigningHandle<'_> {
             let is_signed = failed.is_some() || asks_for_a_signature(named.as_ref());
             let id = named.as_ref().map(|(id, _)| id);
             let at = (id, is_signed);
-            let before = self.hold_to_read()?.locked().note(&apex, at, None)?;
-            if before.noted.revision != revision {
+            hooks::looks();
+            let locked = self.hold_to_read()?;
+            let before = locked.locked().note(revision, &apex, at, None)?;
+            drop(locked);
+            let Some(before) = before else {
                 continue;
-            }
+            };
             let records = named.as_ref().map_or(Records::Off, |named| {
                 let records = manager.records_of(named, revision);
                 hooks::records_read();
@@ -197,12 +200,14 @@ impl SigningHandle<'_> {
                     Err(reason) => failed = Some(reason),
                 }
             }
+            hooks::looks();
             let applying = self.hold_to_read()?;
             let at = (stands.id(), is_signed);
-            let again = applying.locked().note(&apex, at, stands.records.zone())?;
-            if again.noted != stands.noted {
+            let source = stands.records.zone();
+            let again = applying.locked().note(revision, &apex, at, source)?;
+            let Some(again) = again.filter(|again| again.noted == stands.noted) else {
                 continue;
-            }
+            };
             if let Some(reason) = failed {
                 return Err(OverrideError::Unknown(reason));
             }
@@ -251,12 +256,16 @@ impl Locked<'_> {
     /// What stands at `apex`, where the configuration has the zone `id`, or none, and says if it asks for a
     /// signature. The records are not read. With no server, `source` is the zone that the words of a stop
     /// of the row are for.
+    ///
+    /// The zone comes from the revision `of`, and it gives `None` where another one runs. A search for the
+    /// key file with the zone of an older one can fail on a directory that is of no concern.
     fn note(
         &self,
+        of: Revision,
         apex: &Name<'static>,
         (id, is_signed): (Option<&ZoneId>, bool),
         source: Option<&Zone>,
-    ) -> Result<Stands, OverrideError> {
+    ) -> Result<Option<Stands>, OverrideError> {
         if let Some(command) = self.owner().bar() {
             return Err(OverrideError::NotSettled(format!("the command {command}")));
         }
@@ -311,6 +320,9 @@ impl Locked<'_> {
         if owes(id.or(of_row.as_ref())) || protected.is_changing(apex) {
             return Err(not_settled());
         }
+        if revision != of {
+            return Ok(None);
+        }
         let keys_of = match is_signed {
             true => id.cloned().or(of_row),
             false => self.zone_with_files(apex, (of_row, id.cloned()))?,
@@ -340,7 +352,7 @@ impl Locked<'_> {
             _ => None,
         };
         let stops = served_zone.and_then(|zone| zone.explicit_stop().map(str::to_owned));
-        Ok(Stands {
+        Ok(Some(Stands {
             apex: apex.clone(),
             noted: Noted {
                 revision,
@@ -366,7 +378,7 @@ impl Locked<'_> {
             found: Found::Nothing,
             runs: self.live.is_some(),
             times: None,
-        })
+        }))
     }
 
     /// Why nothing signs with the key file `key` of the zone `id` again, with each way on for a name that
@@ -427,13 +439,13 @@ impl Locked<'_> {
         taken: &Ask,
     ) -> Result<Stands, OverrideError> {
         let at = (taken.noted.zone.as_ref(), taken.noted.is_signed);
-        let noted = self.note(apex, at, None);
+        let noted = self.note(taken.noted.revision, apex, at, None);
         let now = system_time(self.wall_now());
         if taken.times.is_some_and(|times| !times.hold_at(now)) {
             return Err(OverrideError::Changed);
         }
         match noted {
-            Ok(stands) if stands.noted == taken.noted => Ok(stands),
+            Ok(Some(stands)) if stands.noted == taken.noted => Ok(stands),
             Ok(_) | Err(OverrideError::NothingToEnd { .. }) => Err(OverrideError::Changed),
             Err(error) => Err(error),
         }
@@ -891,6 +903,9 @@ pub(super) mod hooks;
 pub(super) mod hooks {
     use zone::ZoneId;
     use zone_store::journal::held::Unread;
+
+    #[inline(always)]
+    pub(in crate::command::signing) fn looks() {}
 
     #[inline(always)]
     pub(in crate::command::signing) fn records_read() {}

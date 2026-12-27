@@ -6,6 +6,9 @@ use zone::ZoneId;
 use zone_store::journal::held::Unread;
 
 thread_local! {
+    /// What comes right before each look at the name under the lock, until it gives `false`.
+    pub(in crate::command::signing) static LOOKS: RefCell<Option<Box<dyn FnMut() -> bool>>> =
+        const { RefCell::new(None) };
     /// What comes after each read of the records, until it gives `false`.
     pub(in crate::command::signing) static RECORDS_READ: RefCell<Option<Box<dyn FnMut() -> bool>>> =
         const { RefCell::new(None) };
@@ -20,6 +23,16 @@ pub(in crate::command::signing) fn records_read() {
         && hook()
     {
         RECORDS_READ.with(|again| *again.borrow_mut() = Some(hook));
+    }
+}
+
+/// Run [`LOOKS`].
+pub(in crate::command::signing) fn looks() {
+    let hook = LOOKS.with(|hook| hook.borrow_mut().take());
+    if let Some(mut hook) = hook
+        && hook()
+    {
+        LOOKS.with(|again| *again.borrow_mut() = Some(hook));
     }
 }
 

@@ -11,6 +11,7 @@ use crate::command::signing::ask::AskId;
 use crate::command::signing::guard::tests::wide;
 use crate::command::signing::leave_held::Left;
 use crate::command::signing::lost::KEYS_DIR;
+use crate::command::signing::preview::hooks::LOOKS;
 use crate::command::signing::preview::{KeySeen, OfferedWay, OverrideError};
 
 /// A name inside the zone of [`wide`].
@@ -513,6 +514,54 @@ fn a_directory_that_says_nothing_is_named() {
     let left = leave(&server.manager, ("child", CHILD), 60);
     assert!(matches!(left, Ok(Left::Done)), "{left:?}");
     assert_eq!(answers(&server.live, CHILD), "serves");
+}
+
+/// A save brings a zone to the held name between the read of the configuration and a look of the preview.
+/// The old revision has no zone there, so its search meets a directory that says nothing. The preview looks
+/// again with the new revision, where the key file of the zone answers.
+/// Breaks: the revision is compared after the first search. It is compared after the second one.
+#[test]
+fn a_preview_searches_with_the_zone_of_the_running_revision() {
+    for at_look in [1, 2] {
+        let zoned = Zoned::wide_with_a_held_child();
+        let server = Arc::new(zoned.start());
+        let of_child = octets_of(&new_file(CHILD, 1));
+        zoned
+            .keys
+            .1
+            .put(&ZoneId::new("child-wide-test").unwrap(), &of_child);
+        let mode = tadoru_core::node_secret::SecretFault::DirectoryWrongMode;
+        let fault = KeyFileFault::Refused(mode);
+        let (saves, keys) = (Arc::clone(&server), zoned.keys.clone());
+        let mut look = 0;
+        LOOKS.set(Some(Box::new(move || {
+            look += 1;
+            if look < at_look {
+                return true;
+            }
+            let zone = Payload::Batch(vec![
+                create(
+                    "zones/child-wide-test/zone.toml",
+                    &PLAIN.replace(APEX, CHILD),
+                ),
+                create(
+                    "zones/child-wide-test/records.zone",
+                    &records_at(CHILD, 9, 9),
+                ),
+            ]);
+            saves.save("child-zone", zone).unwrap();
+            keys.fail("apex", fault, usize::MAX);
+            false
+        })));
+        let shown = offered(&server.manager, CHILD);
+        LOOKS.set(None);
+        let (_, lines) = shown.unwrap_or_else(|error| panic!("look {at_look}: {error}"));
+        let shows = format!("The key file at {KEYS_DIR}/child-wide-test/keys.toml reads.");
+        assert!(
+            lines.iter().any(|line| line.starts_with(&shows)),
+            "look {at_look}: {lines:?}"
+        );
+    }
 }
 
 /// The end of a hold waits for its publication, and its record is over, because it has no old files. A
