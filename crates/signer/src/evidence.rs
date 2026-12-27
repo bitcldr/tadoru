@@ -586,6 +586,12 @@ impl ParentSeen {
                 | ParentServerSeen::Names(_) => {}
             }
         }
+        // Each server has to show the given DS before the first one of `withdraw` goes, and one that
+        // names the key that stays by another digest alone does not show it.
+        lacks |= !withdraw.is_empty()
+            && self.now.servers.iter().any(|(_, seen)| {
+                matches!(seen, ParentServerSeen::Names(set) if !set.records().contains(&keys.given))
+            });
         // Two servers can show the same one.
         let mut withdraw = DsSet::new(withdraw).map_or_else(Vec::new, |set| set.0);
         // While a DS of the key that goes is there, its digest type names a key of the zone. So the

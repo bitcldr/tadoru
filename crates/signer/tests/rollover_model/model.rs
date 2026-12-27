@@ -193,6 +193,7 @@ impl World {
         let zone = ZoneSeen {
             servers: self.zone(),
             without_key: Vec::new(),
+            not_ended: Vec::new(),
         };
         let parent = self.parent();
         // The model writes no wait for the first DS: each server had the old key long before.

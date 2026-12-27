@@ -9,8 +9,8 @@ use config::SignedZone;
 use dns_proto::{Dnskey, Name, Serial};
 use pipeline::{NoLook, ParentAsked};
 use resolver::look::{
-    ApexDenial, Delegated, Delivery, LOOK_SENDS, LookBudget, Missing, ParentReply, ServerQuestion,
-    ServerReply, Unasked, ZoneAddresses,
+    ApexDenial, Delegated, Delivery, Heard, LOOK_SENDS, LookBudget, Missing, ParentReply,
+    ServerQuestion, ServerReply, Unasked, ZoneAddresses,
 };
 use signer::{FirstDs, first_ds_key};
 use tadoru_core::{ServerOrigin, UnixSeconds, ZoneLook};
@@ -181,9 +181,12 @@ pub(super) async fn look<N: Network, S: Store>(
         Ok((answered, wall)) => (answered, wall.ok()),
         Err(_) => (None, None),
     };
+    // A person can speak for such a server, and this host still did not ask it.
+    let is_reached = (server_replies.iter()).all(|reply| reply.heard != Heard::NoRoute);
     let mut seen = list.seen(server_replies, &zone.file);
     seen.servers.is_ended &= delivery == Some(Delivery::Whole);
-    let whole = list.can_ask_all() && seen.servers.is_listed && seen.servers.is_ended;
+    let is_asked = list.can_ask_all() && is_reached;
+    let whole = is_asked && seen.servers.is_listed && seen.servers.is_ended;
     let judged = writer.judged(&rows, &seen, &shown.servers);
     let missing = match &judged {
         Ok(FirstDs::Waits(wait) | FirstDs::GoesBack(wait)) => wait.missing().to_vec(),
@@ -221,6 +224,7 @@ pub(super) async fn look<N: Network, S: Store>(
     let unshown: BTreeSet<SocketAddr> = (not_shown.iter())
         .filter_map(server_of)
         .chain(seen.without_key.iter().copied())
+        .chain(seen.not_ended.iter().copied())
         .collect();
     let taken = || seen.servers.servers.iter().map(|&(server, _)| server);
     let confirmed: BTreeSet<SocketAddr> =

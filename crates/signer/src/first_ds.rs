@@ -28,6 +28,10 @@ pub struct ZoneSeen {
     /// no key of the key file signed. Nobody can vouch for that, and a cache can take it, so it can
     /// only make a wait longer.
     pub without_key: Vec<SocketAddr>,
+    /// The servers that this look did not ask in full, or whose answers it did not judge to their end
+    /// under a confirmed clock. Such a server can have shown the old thing with nobody to see it, so it
+    /// confirmed nothing, also where each answer that was judged is right.
+    pub not_ended: Vec<SocketAddr>,
 }
 
 impl ZoneSeen {

@@ -254,6 +254,7 @@ impl ServerList {
                 servers: Vec::new(),
             },
             without_key: Vec::new(),
+            not_ended: Vec::new(),
         };
         for (&server, &only_history) in &self.servers {
             let Some(reply) = of_server.remove(&server) else {
@@ -264,16 +265,21 @@ impl ServerList {
             // Also for a server that goes: the clock counts for the whole look.
             seen.servers.is_ended &= reply.clock;
             let is_gone = matches!(reply.heard, Heard::NoReply | Heard::Refused);
-            if only_history && reply.last && is_gone {
+            // One that this host cannot ask is not gone, because the parent or the zone names it now.
+            let is_named = self.not_to_ask.contains(&server);
+            if only_history && !is_named && reply.last && is_gone {
                 continue;
             }
             // A cache can take "no DNSKEY set" from it, or the set of an older copy.
             if matches!(reply.keys, KeysReply::NoSet | KeysReply::Foreign) {
                 seen.without_key.push(server);
             }
-            let is_asked = reply.last && reply.all_asked;
+            let is_asked = reply.last && reply.all_asked && reply.clock;
             let (answers, ended) = answers(reply, file);
-            seen.servers.is_ended &= is_asked && ended;
+            if !(is_asked && ended) {
+                seen.servers.is_ended = false;
+                seen.not_ended.push(server);
+            }
             seen.servers.servers.push((server, answers));
         }
         for &server in &self.not_to_ask {

@@ -70,6 +70,7 @@ fn zone(servers: Vec<ZoneAnswers>, without_key: &[u8]) -> ZoneSeen {
             servers: (1..).map(at).zip(servers).collect(),
         },
         without_key: without_key.iter().map(|number| at(*number)).collect(),
+        not_ended: Vec::new(),
     }
 }
 

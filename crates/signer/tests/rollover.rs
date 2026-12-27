@@ -132,6 +132,7 @@ impl World {
             zone: ZoneSeen {
                 servers: current(file),
                 without_key: Vec::new(),
+                not_ended: Vec::new(),
             },
             parent: parent(file, named),
             stated: Vec::new(),
@@ -617,6 +618,33 @@ fn a_withdraw_names_the_ds_that_has_to_be_there_first() {
     };
     let wanted = Notice {
         add: None,
+        withdraw: vec![ds(&file, 0)],
+        first: Some(ds(&file, 1)),
+        unseen: false,
+    };
+    assert_eq!(notice, wanted);
+}
+
+/// One server of the parent shows the old DS and the new one. The other one shows the new key by
+/// another digest alone. The old DS goes only after each server shows the one that the notice names, so
+/// the person hears that it is not there yet.
+/// Break: only a server that has something to withdraw can lack the DS.
+#[test]
+fn a_withdraw_adds_the_ds_that_another_server_shows_by_another_digest() {
+    let file = csk();
+    let mut world = World::good(&file, FINISH, &[0, 1]);
+    let other = ds_of_each_type(&file, 1)
+        .into_iter()
+        .find(|one| *one != ds(&file, 1))
+        .unwrap();
+    let set = DsSet::new(vec![other]).unwrap();
+    let second = (at(8), ParentServerSeen::Names(set));
+    world.parent.now.servers.push(second);
+    let NextStep::AskPerson { notice, .. } = world.next(&file) else {
+        panic!("the old DS is there");
+    };
+    let wanted = Notice {
+        add: Some(ds(&file, 1)),
         withdraw: vec![ds(&file, 0)],
         first: Some(ds(&file, 1)),
         unseen: false,

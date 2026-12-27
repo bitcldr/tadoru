@@ -630,6 +630,41 @@ fn a_server_of_the_history_goes_where_it_is_silent() {
     }
 }
 
+/// The parent names a server at an address that no question goes to, and the history has it from the
+/// time when the zone named it. It says nothing, and it is not gone.
+/// Break: a server of the history goes, whoever names it now.
+#[test]
+fn a_server_that_the_parent_names_does_not_go_with_the_history() {
+    let file = csk();
+    let own = keys(&file);
+    let version = version();
+    let good = [refers(100, &["ns0.test"], &[])];
+    let local = [SocketAddr::from(([169, 254, 0, 1], 53))];
+    let found = ZoneAddresses {
+        missing: vec![Missing {
+            server: name("ns0.test"),
+            address: Some(local[0].ip()),
+            why: Unasked::Unsendable,
+        }],
+        ..found(&[&[1]])
+    };
+    let sources = ServerSources {
+        history: &local,
+        ..sources(&version, &good)
+    };
+    let list = sources.listed(&names(1, 1), &found);
+    let silent = ServerReply {
+        server: local[0],
+        heard: Heard::NoReply,
+        soa: [None, None],
+        keys: KeysReply::Missing,
+        denial: None,
+        ..reply(&[], 20, &[])
+    };
+    let seen = list.seen(vec![reply(&own, 20, &own), silent], &file);
+    assert_eq!(words(&seen, &file), SILENT);
+}
+
 /// The last reply of a look that failed in between has nothing, and the earlier ones count. Only the
 /// last one knows whether each question went out.
 /// Breaks: only the last reply counts. The first one says that a question did not go out.

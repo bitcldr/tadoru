@@ -470,7 +470,7 @@ impl Disk {
 }
 
 /// What a server of the zone shows.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 enum Shows {
     /// The keys of the file, each set signed by them.
     Keys,
@@ -480,6 +480,10 @@ enum Shows {
     Behind(u32),
     /// Nothing comes back to any question.
     Silent,
+    /// The keys of the file, where the time ended before each signature over the SOA was tried.
+    NotEnded,
+    /// Nothing, because this host has no route to the server.
+    NoRoute,
 }
 
 /// The network of one zone: one server of the parent, and one address for each name.
@@ -562,20 +566,29 @@ impl Net {
         };
         let serial = match shows {
             Shows::Behind(serial) => serial,
-            Shows::Keys | Shows::NoKeys => SERIAL,
             Shows::Silent => return Net::silence(server),
+            Shows::NoRoute => {
+                return ServerReply {
+                    heard: Heard::NoRoute,
+                    ..Net::silence(server)
+                };
+            }
+            _ => SERIAL,
         };
-        let soa = Some(by(Serial::new(serial)));
+        let soa = Some(SignedBy {
+            ended: shows != Shows::NotEnded,
+            ..by(Serial::new(serial))
+        });
         // The set of the keys has the signature of the KSK or the CSK alone, as a server gives it.
         let of_the_set = keys.iter().filter(|key| key.flags().secure_entry_point());
         let set = match shows {
-            Shows::Keys | Shows::Behind(_) => KeysReply::Set(SignedBy {
+            Shows::Keys | Shows::Behind(_) | Shows::NotEnded => KeysReply::Set(SignedBy {
                 what: keys.to_vec(),
                 keys: of_the_set.cloned().collect(),
                 ended: true,
             }),
             Shows::NoKeys => KeysReply::NoSet,
-            Shows::Silent => unreachable!("a silent server has no set"),
+            Shows::Silent | Shows::NoRoute => unreachable!("such a server has no set"),
         };
         ServerReply {
             server,
@@ -1294,6 +1307,52 @@ async fn a_look_sends_to_the_families_of_the_walk_alone() {
     let named: Vec<SocketAddr> = (found.report.unconfirmed.iter().map(|one| one.server)).collect();
     assert_eq!(named, [six]);
     assert!(!network.asked_servers.lock().unwrap().contains(&six));
+}
+
+/// The report does not say that all servers were asked where this host has no route to one of them.
+/// Break: only a server that the settings leave out counts.
+#[tokio::test]
+async fn a_look_with_no_route_to_a_server_is_not_whole() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::new();
+    let clock = host.clock(dir.path());
+    let file = csk();
+    let network = Net::new(&file, &[(1, Shows::Keys), (2, Shows::NoRoute)]);
+    let store = Disk::new(Some(held(file)));
+    let found = look_once(&network, &store, &host, &clock, Duration::ZERO).await;
+    assert!(!found.report.whole);
+    let named: Vec<SocketAddr> = (found.report.unconfirmed.iter().map(|one| one.server)).collect();
+    assert_eq!(named, [at(2)]);
+}
+
+/// The time of a look ended before each signature of a server was tried, and nothing that was tried is
+/// old. That server confirmed nothing, so the next look counts no time from before it.
+/// Break: a server with no old answer confirms, also where its judgment did not end.
+#[tokio::test]
+async fn a_look_that_did_not_end_at_a_server_cuts_the_time_for_the_next_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::new();
+    let clock = host.clock(dir.path());
+    let hour = Duration::from_secs(60 * 60);
+    for (middle, is_cut) in [(Shows::Keys, false), (Shows::NotEnded, true)] {
+        let file = csk();
+        let network = Net::new(&file, &[(1, Shows::Keys)]);
+        let mut begun = held(file);
+        begun.waits = vec![first_wait(&begun.file, hour)];
+        let store = Disk::new(Some(begun));
+        look_once(&network, &store, &host, &clock, Duration::ZERO).await;
+        let before = store.wait().unwrap().proved_ms;
+
+        for shows in [middle, Shows::Keys] {
+            store.age(4 * hour);
+            network.shows.lock().unwrap()[0].1 = shows;
+            look_once(&network, &store, &host, &clock, 4 * hour).await;
+            let confirmed = store.confirmed.lock().unwrap().contains(&at(1));
+            assert_eq!(confirmed, shows == Shows::Keys);
+        }
+        let grew = store.wait().unwrap().proved_ms - before;
+        assert_eq!(grew < 60_000, is_cut, "{middle:?} {grew}");
+    }
 }
 
 /// The mark of a list that lost a server does not run out while the parent does not say which
