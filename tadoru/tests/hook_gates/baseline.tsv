@@ -1102,10 +1102,10 @@ finding	b	tadoru/src/logging/pipe.rs	start	a statement under cfg(debug_assertion
 finding	b	tadoru/src/main.rs	check_for_command	a statement under cfg(test): CHECKS.with
 finding	b	tadoru/src/main.rs	commit	a statement under cfg(test): tests::update_check::around_routes
 finding	b	tadoru/src/main.rs	commit	a statement under cfg(test): tests::update_check::around_routes
-finding	b	tadoru/src/main.rs	observed_for_tests	a statement under cfg(all(debug_assertions, unix)): -
 finding	b	tadoru/src/main.rs	owned_and_whole	a statement under cfg(test): BEFORE_THE_CLAIM.with
 finding	b	tadoru/src/main.rs	owned_and_whole	a statement under cfg(test): UNDER_THE_CLAIM.with
 finding	b	tadoru/src/main.rs	start	a statement under cfg(debug_assertions): if std::env::var_os
+finding	b	tadoru/src/signals.rs	observed_for_tests	a statement under cfg(all(debug_assertions, unix)): -
 finding	b	tadoru/src/socket/held.rs	pid	a statement under cfg(test): if let Some
 finding	b	tadoru/src/socket/held.rs	uid	a statement under cfg(test): if let Some
 finding	b	tadoru/src/test_holds.rs	held_for_tests_async	a statement under cfg(debug_assertions): -

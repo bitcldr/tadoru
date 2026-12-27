@@ -53,7 +53,7 @@ const PRODUCTION: &[(&str, usize)] = &[
     ("crates/pipeline/src/lib.rs", 3020),
     ("crates/resolver/src/iterate.rs", 4022),
     ("crates/zone/src/lib.rs", 4389),
-    ("tadoru/src/main.rs", 4540),
+    ("tadoru/src/main.rs", 4132),
 ];
 
 /// The files of library crates with an inline test module over the test bar, each with the lines
