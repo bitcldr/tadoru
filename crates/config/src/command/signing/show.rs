@@ -40,6 +40,8 @@ pub struct SigningShown {
     /// The retired key files, or why nothing lists them.
     pub retired: Result<RetiredFiles, KeyFileFault>,
     pub warnings: Vec<SignWarning>,
+    /// The identity of the key file, to compare it with what a look was about. No answer has it.
+    pub key_file: Option<[u8; 32]>,
 }
 
 /// The public part of a key and its place in a rollover.
@@ -374,6 +376,7 @@ impl SigningHandle<'_> {
                 .chain(differs.then_some(SignWarning::OtherPolicy))
                 .collect(),
             apex: facts.apex,
+            key_file: file.as_ref().map(|file| *file.identity().octets()),
             state,
             key_fault,
             ds,

@@ -36,6 +36,7 @@ impl Rig {
             zone_clock: None,
             expiry: None,
             signing: None,
+            signing_looks: None,
             lifted: Arc::default(),
             anchors: None,
             debug_report: None,

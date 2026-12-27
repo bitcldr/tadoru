@@ -3832,6 +3832,7 @@ async fn run(
         zone_clock: Some(Arc::clone(&zone_clock.shared)),
         expiry: Some(api::Published::new(Arc::clone(&expiry_report))),
         signing: Some(api::Published::new(Arc::clone(&signing_report))),
+        signing_looks: Some(api::Published::new(Arc::clone(&looks_report))),
         lifted: Arc::clone(lifted),
         anchors: Some(Arc::clone(anchors)),
         certificates: Some(certificates),

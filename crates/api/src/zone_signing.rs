@@ -26,6 +26,10 @@ use crate::problem::Problem;
 use crate::routes::now_seconds;
 use crate::{ApiState, auth};
 
+mod last_look;
+
+pub use last_look::{LastLookRow, ServerDoubtCode, ServerOriginCode, UnconfirmedRow};
+
 /// The signing of one zone.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 pub struct ZoneSigning {
@@ -197,6 +201,11 @@ pub struct DsWaitRow {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub needed_seconds: Option<u64>,
+    /// The last look at the servers of the zone. Present with `servers` and `server_list` alone, where
+    /// a look ended since the start of the server.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub last_look: Option<LastLookRow>,
 }
 
 /// Why a DS record must wait. A later server can add a value, so a client accepts one that it does
@@ -439,6 +448,7 @@ fn wait_row(wait: DsWait) -> DsWaitRow {
         reason,
         proved_seconds: times.map(|times| times.proved),
         needed_seconds: times.map(|times| times.needed),
+        last_look: None,
     }
 }
 
@@ -526,15 +536,29 @@ pub async fn show(
     };
     match shown_to(&state, &caller, &id, read).await {
         Ok(shown) => {
-            let answer = ZoneSigning::of(&id, &shown);
-            let answer = match &state.signing {
-                Some(report) => answer.with_renewal(&report.load()),
-                None => answer,
+            let answer = match answered(&state, &caller, &id, &shown) {
+                Ok(answer) => answer,
+                Err(refused) => return refused.into_response(),
             };
             ([(header::CACHE_CONTROL, "no-store")], Json(answer)).into_response()
         }
         Err(refused) => refused.into_response(),
     }
+}
+
+/// The answer of `shown` for `caller`, with what the two tasks of the signing last knew.
+fn answered(
+    state: &ApiState,
+    caller: &auth::Caller,
+    id: &zone::ZoneId,
+    shown: &SigningShown,
+) -> Result<ZoneSigning, Problem> {
+    let answer = ZoneSigning::of(id, shown);
+    let answer = match &state.signing {
+        Some(report) => answer.with_renewal(&report.load()),
+        None => answer,
+    };
+    answer.with_last_look(state, caller, id, shown.key_file)
 }
 
 /// The signing of the zone `id` for `caller`, as `read` gives it on a blocking thread, or the answer that

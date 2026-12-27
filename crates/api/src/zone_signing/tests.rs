@@ -42,7 +42,7 @@ async fn a_request_with_no_credential_is_refused() {
 }
 
 /// The signing of a zone at `apex` in `state`, with nothing else to tell.
-fn bare(apex: &str, state: ShownState) -> SigningShown {
+pub(super) fn bare(apex: &str, state: ShownState) -> SigningShown {
     SigningShown {
         apex: dns_proto::Name::from_text(apex).unwrap(),
         state,
@@ -53,6 +53,7 @@ fn bare(apex: &str, state: ShownState) -> SigningShown {
         serials: None,
         retired: Err(config::command::KeyFileFault::Linked),
         warnings: Vec::new(),
+        key_file: None,
     }
 }
 

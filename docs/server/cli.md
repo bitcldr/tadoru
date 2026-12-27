@@ -1296,6 +1296,13 @@ The line `missing` says what the record waits for:
 | `other_key`      | What was proved is about another key of the zone | Wait. The wait for this key did not begin yet |
 | `facts_unknown`  | The server cannot read how far the record is | Read the log of the server |
 
+With `servers` and `server_list`, the command also shows the last look at the servers of the zone. Each
+line names a server that did not confirm, what names that server, and what it answered. After a start of
+the server, the lines come with the first look. Not each account sees each address. An address that only a
+`notify` list names is there if the `zone.toml` of the zone has it. If only the `[zones]` table of
+`server.toml` has it, the account must also have the right to view `resolver`. In each other case, a line
+says how many servers are left out.
+
 A name that no parent zone delegates, such as `corp.lan`, keeps the reason `servers`. The server cannot
 know all servers of such a zone.
 

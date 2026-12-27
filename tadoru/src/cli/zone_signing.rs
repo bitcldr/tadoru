@@ -153,6 +153,9 @@ fn lines(answer: &Value) -> Option<Vec<String>> {
         lines.push(format!("  {apex} IN DS {}", text(ds, "record")?));
         if let Some(wait) = ds.get("wait").filter(|_| !is_ready) {
             lines.push(format!("  missing: {}", wait_words(wait)?));
+            if let Some(look) = wait.get("last_look") {
+                lines.extend(look_lines(look)?);
+            }
         }
     }
     if !records.is_empty() {
@@ -235,6 +238,59 @@ fn wait_words(wait: &Value) -> Option<String> {
         }
         other => other,
     }))
+}
+
+/// The servers that did not confirm at the last look, one on each line.
+fn look_lines(look: &Value) -> Option<Vec<String>> {
+    let at = super::when(look.get("at")?.as_i64()?);
+    let mut lines = vec![format!("  last look at {at}:")];
+    for one in look.get("unconfirmed")?.as_array()? {
+        let text = |key: &str| one.get(key)?.as_str();
+        lines.push(format!(
+            "    {}, {}: {}",
+            text("server")?,
+            origin_words(text("origin")?),
+            doubt_words(text("reason")?)
+        ));
+    }
+    if let Some(withheld) = look.get("withheld") {
+        lines.push(format!(
+            "    {withheld} more did not confirm. Their addresses are left out, because your account \
+             cannot view the setting that names them, or because no setting names them now"
+        ));
+    }
+    if look.get("more")?.as_bool()? {
+        lines.push(String::from(
+            "    more servers did not confirm than this list can hold",
+        ));
+    }
+    if !look.get("whole")?.as_bool()? {
+        lines.push(String::from(
+            "    the server does not know each server of the zone, or it did not ask each one",
+        ));
+    }
+    Some(lines)
+}
+
+fn origin_words(code: &str) -> &str {
+    match code {
+        "delegation" => "named by the parent zone",
+        "ns" => "named by an NS record of the zone",
+        "notify" => "named by a notify list",
+        "history" => "named by the parent zone in the last days",
+        other => other,
+    }
+}
+
+fn doubt_words(code: &str) -> &str {
+    match code {
+        "silent" => "no answer, or one that does not validate (silent)",
+        "changing" => "two versions of the zone in one look (changing)",
+        "behind" => "an older version of the zone (behind)",
+        "other_signer" => "signatures of another key (other_signer)",
+        "other_keys" => "other keys than the zone has, or none (other_keys)",
+        other => other,
+    }
 }
 
 /// `seconds` as whole days and hours, rounded down.

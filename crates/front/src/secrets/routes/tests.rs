@@ -100,6 +100,7 @@ fn admin_state(dir: &Path, control: SecretControl) -> (api::ApiState, String) {
         zone_clock: None,
         expiry: None,
         signing: None,
+        signing_looks: None,
         lifted: Arc::default(),
         anchors: None,
         debug_report: None,

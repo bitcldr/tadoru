@@ -212,6 +212,40 @@ fn the_text_says_what_a_record_waits_for() {
     }
 }
 
+/// The text names each server that the answer names, and says where some are left out.
+/// Breaks: a server that is left out is not said. A list that is not whole is not said.
+#[test]
+fn the_text_names_the_servers_that_did_not_confirm() {
+    let text = |look: Value| {
+        let wait = serde_json::json!({"reason": "servers", "last_look": look});
+        let ds =
+            serde_json::json!([{"tag": 2, "record": "2 13 2 CD", "state": "wait", "wait": wait}]);
+        let answer = serde_json::json!({"zone": "a-test", "name": "a.test.", "state": "signed",
+            "keys": [], "ds": ds, "warnings": []});
+        let lines = lines(&answer).unwrap();
+        let from = lines
+            .iter()
+            .position(|line| line.starts_with("  last look at "));
+        let to = lines.iter().position(|line| line == WAIT).unwrap();
+        lines[from.unwrap() + 1..to].to_vec()
+    };
+    let one = serde_json::json!({"server": "192.0.2.1:53", "reason": "behind", "origin": "ns"});
+    let known = "    192.0.2.1:53, named by an NS record of the zone: an older version of the zone \
+                 (behind)";
+    let whole = serde_json::json!({"at": 500, "whole": true, "unconfirmed": [one], "more": false});
+    assert_eq!(text(whole), [known]);
+    let short = serde_json::json!({"at": 500, "whole": false, "unconfirmed": [], "more": true,
+                                   "withheld": 2});
+    let said = text(short);
+    assert_eq!(said.len(), 3, "{said:?}");
+    assert!(
+        said[0].starts_with("    2 more did not confirm."),
+        "{said:?}"
+    );
+    assert!(said[1].contains("than this list can hold"), "{said:?}");
+    assert!(said[2].contains("does not know each server"), "{said:?}");
+}
+
 /// A running server is asked over the socket. A code that this build does not know prints as it is, but
 /// for the state of a DS record, which is `wait` in the text and stays in the JSON. A refusal gives the
 /// words of the server. Breaks: an unknown code ends the command; the text gives the state as it is.

@@ -7624,6 +7624,7 @@ What is missing before a DS record can go to the parent zone.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
+| `last_look` | [`LastLookRow`](#schema-lastlookrow) | no | The last look at the servers of the zone. Present with `servers` and `server_list` alone, where a look ended since the start of the server. |
 | `needed_seconds` | integer | no | How long the whole wait is, in seconds. Present where `proved_seconds` is. |
 | `proved_seconds` | integer | no | How much of the wait is over, in seconds, as the last look at the servers of the zone wrote it. Present with `caches`, and with `servers` where the wait is begun. It counts only while each server shows the signed zone. |
 | `reason` | [`DsWaitCode`](#schema-dswaitcode) | yes |  |
@@ -8304,6 +8305,20 @@ What the last pass over one source did.
 | `stored` | boolean | no | Whether the content that pass made current also reached the disk. False is a full disk or a permission: the set is serving and a restart will not have it. |
 | `succeeded_at` | integer | no | When the source itself last answered, in seconds since the epoch. A 304 counts, because the origin answered. A recompile of the stored body does not: nothing was asked of the source, and counting it would report a host that has been down for a week as fresh. |
 | `unreached` | [`UnreachedKind`](#schema-unreachedkind) | no | Why that pass reached no body, by kind, for a viewer too: `inside` (an address inside this network, which a source reaches only with `private = true`), `redirected_inside`, `forbidden` (an address no source reaches), `unresolved`, `unconnected`, `proxy`, `status`, `redirects`, `answer`, `file` or `defect`. Absent where the pass kept a body, where a gate refused it, and for a record of a build before the kinds. The set of words is closed. |
+
+<a id="schema-lastlookrow"></a>
+
+### LastLookRow
+
+The last look at the servers of a zone.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `at` | integer | yes | When the look ended, in seconds since 1970. |
+| `more` | boolean | yes | More servers did not confirm than the server keeps, so some are in no list and in no count. |
+| `unconfirmed` | array of [`UnconfirmedRow`](#schema-unconfirmedrow) | yes | Each server that did not confirm and that the account can see, the worst first. At most 16. |
+| `whole` | boolean | yes | Whether the look asked each server of the zone. Where it did not, a server can be missing in `unconfirmed`. |
+| `withheld` | integer | no | How many servers are left out of `unconfirmed`, because a setting that the account cannot view names them, or because no setting names them any more. Absent where none is left out. |
 
 <a id="schema-lastsyncrow"></a>
 
@@ -10268,6 +10283,23 @@ One of `increment`, `unixtime`, `date`.
 | `upstream_timeout_ms` | integer | no | How long to wait for one upstream before trying elsewhere, in milliseconds. 100 to 10000, and 2000 by default. It must not outlive `resolution_deadline_ms`. The walk of the recursive mode waits this long for each name server, and a forwarder waits this long where `forwarder_timeout_ms` is absent. |
 | `zones` | [`ZoneDefaults`](#schema-zonedefaults) | no | The values a zone gets where nobody wrote one: the lifetime of a record that the API adds, the SOA of a zone that the API creates, the scheme of the serial, and who may ask a zone. A `[zones]` table, after every setting above it. In a PATCH, one key at a time by its dotted name, such as `zones.default_ttl`. Every key acts with no restart. `serial` acts on each change that the server makes to a zone, `query_from` on each query, `transfer` on each zone transfer and `notify` on each change of a serial. `default_ttl` and `ns_ttl` act on each record change and on `POST /api/zones`. `min_refresh`, `max_refresh`, `min_retry` and `max_retry` bound the timers of a secondary zone, and `zonemd` says what its copy needs of its ZONEMD record. The rest act on `POST /api/zones`. |
 
+<a id="schema-serverdoubtcode"></a>
+
+### ServerDoubtCode
+
+Why a server did not confirm. A later server can add a value, so a client accepts one that it does
+not know.
+
+One of `silent`, `changing`, `behind`, `other_signer`, `other_keys`.
+
+<a id="schema-serverorigincode"></a>
+
+### ServerOriginCode
+
+What names a server. A later server can add a value, so a client accepts one that it does not know.
+
+One of `delegation`, `ns`, `notify`, `history`.
+
 <a id="schema-serverpatch"></a>
 
 ### ServerPatch
@@ -11178,6 +11210,18 @@ One record type at a name, and its state.
 | --- | --- | --- | --- |
 | `state` | [`NameState`](#schema-namestate) | yes |  |
 | `type` | string | yes | The record type, such as `A` or `TYPE65280`. |
+
+<a id="schema-unconfirmedrow"></a>
+
+### UnconfirmedRow
+
+One server that did not confirm.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `origin` | [`ServerOriginCode`](#schema-serverorigincode) | yes |  |
+| `reason` | [`ServerDoubtCode`](#schema-serverdoubtcode) | yes |  |
+| `server` | string | yes | The address and the port, such as `192.0.2.53:53` or `[2001:db8::53]:53`. |
 
 <a id="schema-uncountedbound"></a>
 
