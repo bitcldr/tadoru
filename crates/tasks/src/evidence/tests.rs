@@ -30,6 +30,7 @@ fn reply(last: u8, answer: DsAnswer, referred: Option<DsAnswer>) -> ParentReply 
         referred,
         delegated: Delegated::Unknown,
         ttl: DsTtl::default(),
+        has_spoken: true,
         all_asked: true,
     }
 }

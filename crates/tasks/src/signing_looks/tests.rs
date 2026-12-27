@@ -524,6 +524,7 @@ impl Net {
                 glue: Vec::new(),
             },
             ttl: DsTtl::default(),
+            has_spoken: true,
             all_asked: true,
         };
         Arc::new(Self {

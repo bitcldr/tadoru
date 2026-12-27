@@ -70,7 +70,8 @@ zone-store = { workspace = true, features = ["test-support"] }
 config = { workspace = true, features = ["test-support"] }
 state = { workspace = true, features = ["test-support"] }
 # The signed root of `resolver::testing`, for the tests of the anchor task.
-resolver = { workspace = true, features = ["test-signing"] }
+# The routes of the walk, so a test serves a root on loopback (`crates/resolver/src/iterate.rs`).
+resolver = { workspace = true, features = ["test-routes", "test-signing"] }
 # The chain of a signed zone that the tests of NOTIFY build.
 zone = { workspace = true, features = ["test-support"] }
 # The rows and the health that the API shows, which the tests of the expiry sweep hold its report

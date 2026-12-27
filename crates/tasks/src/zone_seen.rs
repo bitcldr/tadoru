@@ -10,8 +10,8 @@ use std::net::{IpAddr, SocketAddr};
 use dns_proto::{Dnskey, Name, RData, RecordType};
 use resolver::Family;
 use resolver::look::{
-    Delegated, DsAnswer, Heard, KeysReply, Missing, NamedServer, ParentReply, ParentServers,
-    ServerReply, SignedBy, Unasked, ZoneAddresses,
+    Delegated, Heard, KeysReply, Missing, NamedServer, ParentReply, ParentServers, ServerReply,
+    SignedBy, Unasked, ZoneAddresses,
 };
 use signer::{KeyFile, KeysSeen, SeenServers, SoaSeen, StoredKey, ZoneAnswers, ZoneSeen};
 use zone::sign::{Covered, ZoneKey as _};
@@ -63,9 +63,9 @@ pub(crate) fn naming(parent: &ParentServers, replies: &[ParentReply]) -> Naming 
     let mut naming = Naming::Whole;
     for one in &parent.missing {
         let is_said = match one.address {
-            Some(address) if one.why.is_of_this_host() => match one.is_above {
+            Some(_) if one.why.is_of_this_host() => match one.is_above {
                 true => one.has_answered,
-                false => parent.beside(address).into_iter().any(refers_at),
+                false => parent.beside(one).into_iter().any(refers_at),
             },
             _ if one.why == Unasked::NoReply => false,
             _ => return Naming::Open,
@@ -75,7 +75,7 @@ pub(crate) fn naming(parent: &ParentServers, replies: &[ParentReply]) -> Naming 
         }
     }
     for reply in replies.iter().filter(|reply| !refers(reply)) {
-        if reply.ds != DsAnswer::Silent || reply.referred.is_some() {
+        if reply.has_spoken {
             return Naming::Open;
         }
         let is_judged = (parent.missing.iter()).any(|one| {

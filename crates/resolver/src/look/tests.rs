@@ -10,6 +10,7 @@ use super::*;
 use crate::{Delegations, Limits, UpstreamClient};
 
 mod addresses;
+mod one_server;
 mod parent;
 mod server;
 
@@ -433,6 +434,14 @@ fn lacking(found: &ParentServers) -> Vec<(String, Option<IpAddr>, Unasked)> {
     found.missing.iter().map(text).collect()
 }
 
+/// What the parent lacks at `address` of `server`.
+fn parent_gap<'a>(found: &'a ParentServers, server: &str, address: IpAddr) -> &'a ParentMissing {
+    let is_it = |one: &&ParentMissing| {
+        !one.is_above && one.server == name(server) && one.address == Some(address)
+    };
+    found.missing.iter().find(is_it).expect("a gap")
+}
+
 #[tokio::test]
 async fn the_list_holds_each_server_at_each_address() {
     let namespace = usual(parent()).await;
@@ -699,8 +708,8 @@ async fn a_server_that_answers_at_another_address_is_known() {
         let others = [(v6(6), false), (v6(8), false)];
         assert_eq!(above[..2], hint_and_name, "{found:?}");
         assert_eq!(above[2..], others[..count - 1], "{found:?}");
-        assert_eq!(found.beside(v6(2)), [v4(2)].into());
-        assert!(found.beside(v6(6)).is_empty());
+        let of = |address| parent_gap(&found, "ns.test", address);
+        assert_eq!(found.beside(of(v6(2))), [v4(2)].into());
     }
 }
 

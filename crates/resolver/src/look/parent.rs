@@ -76,6 +76,10 @@ pub struct ParentReply {
     /// The DS set of a referral, where the reply to the NS question held one.
     pub referred: Option<DsAnswer>,
     pub delegated: Delegated,
+    /// Whether the DS or the NS question got a reply other than REFUSED and NOTAUTH, also one that is of
+    /// no use here. Such an address is a server that said something, so it is not one that nobody
+    /// reached.
+    pub has_spoken: bool,
     /// The TTL of the DS sets of this address, the referral included.
     pub ttl: DsTtl,
     /// Whether each question went out as often as it can, with its full time. An address that this
@@ -91,6 +95,7 @@ impl ParentReply {
             ds: DsAnswer::Silent,
             referred: None,
             delegated: Delegated::Unknown,
+            has_spoken: false,
             ttl: DsTtl::default(),
             all_asked: false,
         }
@@ -163,6 +168,14 @@ async fn asked(
 /// Whether the question of `reply` went out as often as it can, with its full time.
 pub(super) fn is_in_full(reply: &Result<Message<'static>, NoReply>) -> bool {
     !matches!(reply, Err(NoReply::Spent | NoReply::Untried))
+}
+
+/// Whether `reply` is what a server says that answers for a zone here, also where it is of no use.
+fn has_spoken(reply: &Result<Message<'static>, NoReply>) -> bool {
+    match reply {
+        Ok(message) => !matches!(message.rcode(), Rcode::REFUSED | Rcode::NOTAUTH),
+        Err(failed) => *failed == NoReply::Useless,
+    }
 }
 
 /// Whether `reply` went out before `deadline`.
@@ -243,6 +256,7 @@ impl Iteration {
                 // Asked before the judgment, so a slow chain does not hold the second question.
                 asking.spawn(asked(wire.clone(), apex.clone(), address, RecordType::NS));
                 reply.all_asked = is_in_full(&message);
+                reply.has_spoken = has_spoken(&message);
                 reply.ds = match message {
                     Ok(message) if plain(&message, apex) => {
                         judge.judge(&message, &mut reply.ttl).await
@@ -257,6 +271,7 @@ impl Iteration {
                 continue;
             }
             reply.all_asked &= is_in_full(&message);
+            reply.has_spoken |= has_spoken(&message);
             if let Ok(message) = message {
                 judge.delegation(&message, reply).await;
             }

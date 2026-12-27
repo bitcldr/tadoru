@@ -76,7 +76,7 @@ pub enum Unasked {
     /// The address did not give the NS set at the apex of its zone: the parent, or the zone above
     /// it.
     NoApexSet,
-    /// The name has no address that a question can go to.
+    /// The name has no address at all.
     NoAddress,
     /// The address of the zone above did not say who serves the parent.
     Unclear,
@@ -138,18 +138,25 @@ pub struct ParentServers {
 }
 
 impl ParentServers {
-    /// The addresses that are asked of each server of the parent that has `address`, that one too. A
-    /// hint alone names no server.
-    pub fn beside(&self, address: IpAddr) -> BTreeSet<IpAddr> {
-        let is_there = |name: &Name<'static>| {
+    /// The addresses that are asked of the server that lacks `gap`, a gap of the parent. A server that
+    /// no NS set names, such as a hint, is each named server that has its address. A name of an NS set
+    /// alone says that two addresses are of one server.
+    pub fn beside(&self, gap: &ParentMissing) -> BTreeSet<IpAddr> {
+        let named = || (self.servers.iter()).filter(|one| one.delegated || one.at_apex);
+        let is_named = named().any(|one| one.name == gap.server);
+        let lacks = |server: &Name<'static>| {
             let mut lacks = self.missing.iter();
-            lacks.any(|one| !one.is_above && one.server == *name && one.address == Some(address))
+            lacks.any(|one| !one.is_above && one.server == *server && one.address == gap.address)
         };
-        (self.servers.iter())
-            .filter(|server| !server.name.is_root())
-            .filter(|server| server.addresses.contains(&address) || is_there(&server.name))
-            .flat_map(|server| server.addresses.iter().copied())
-            .collect()
+        let has = |one: &&ListedServer| match is_named {
+            true => one.name == gap.server,
+            false => {
+                let is_asked = |address| one.addresses.contains(&address);
+                gap.address.is_some_and(is_asked) || lacks(&one.name)
+            }
+        };
+        let addresses = |one: &ListedServer| one.addresses.clone();
+        named().filter(has).flat_map(addresses).collect()
     }
 
     /// Each address once, in order.
@@ -752,7 +759,7 @@ impl Descent {
                     Ok(names) => join_names(&mut named, names),
                     Err(why) => {
                         let server = servers.get(&address).cloned().unwrap_or_else(Name::root);
-                        list.lacks(&server, Some(address), why);
+                        list.lacks_at(&server, address, why);
                     }
                 }
             }
@@ -802,7 +809,7 @@ impl Descent {
                 },
                 Err(failed) => failed.lacks(Unasked::Unclear),
             };
-            list.lacks(&server, Some(address), why);
+            list.lacks_at(&server, address, why);
         }
         // Where no address shows a zone, a denial says that the parent is the zone above.
         let said = match joined.shows() {
@@ -982,18 +989,37 @@ impl List {
         }
     }
 
+    /// [`Self::lacks`] for `address`, which was asked, under each name that has it. One that no name has
+    /// is a hint, or it answers for both zones, and it lacks under `server`.
+    fn lacks_at(&mut self, server: &Name<'static>, address: IpAddr, why: Unasked) {
+        let named = self.named.iter().filter(|(_, of)| of.contains(&address));
+        let names: Vec<Name<'static>> = named.map(|(name, _)| name.clone()).collect();
+        if names.is_empty() {
+            self.lacks(server, Some(address), why);
+        }
+        for name in names {
+            self.lacks(&name, Some(address), why);
+        }
+    }
+
     /// The end of the questions to one zone above, where the addresses `said` said who serves the
     /// parent. `before` is what the list lacked before them.
     fn end_above(&mut self, before: Vec<ParentMissing>, said: &BTreeSet<IpAddr>) {
         self.drop_old_hints();
         let named = std::mem::take(&mut self.named);
-        let answered = |address: IpAddr| {
-            let mut of = named.iter().filter(|(_, of)| of.contains(&address));
-            of.any(|(_, of)| !of.is_disjoint(said))
+        // A name has the answers of its own addresses alone. A hint has no name, so it has those of each
+        // name with its address.
+        let answered = |one: &ParentMissing| {
+            let is_named = named.iter().any(|(name, _)| *name == one.server);
+            let has = |(name, of): &&(Name<'static>, BTreeSet<IpAddr>)| match is_named {
+                true => *name == one.server,
+                false => one.address.is_some_and(|address| of.contains(&address)),
+            };
+            (named.iter().filter(has)).any(|(_, of)| !of.is_disjoint(said))
         };
         let missing = std::mem::replace(&mut self.missing, before);
         for mut one in missing {
-            one.has_answered = one.address.is_some_and(answered);
+            one.has_answered = one.address.is_some() && answered(&one);
             // A server of two zones above says who serves the parent only where it says both parts.
             match (self.missing.iter_mut()).find(|had| {
                 (&had.server, had.address, had.why) == (&one.server, one.address, one.why)
@@ -1013,10 +1039,19 @@ impl List {
             return;
         }
         let named = &self.named;
+        let mut gone = BTreeSet::new();
         self.missing.retain(|one| {
             let is_named = |address| named.iter().any(|(_, of)| of.contains(&address));
-            !one.server.is_root() || !one.why.is_of_this_host() || one.address.is_none_or(is_named)
+            let is_old = |address: &IpAddr| !is_named(*address);
+            let is_hint = one.server.is_root() && one.why.is_of_this_host();
+            let old = one.address.filter(|address| is_hint && is_old(address));
+            gone.extend(old);
+            old.is_none()
         });
+        // No question goes to it at the next look either.
+        if let Some(hints) = self.server(&Name::root()) {
+            hints.addresses.retain(|address| !gone.contains(address));
+        }
     }
 
     fn server(&mut self, name: &Name<'_>) -> Option<&mut ListedServer> {
@@ -1110,6 +1145,13 @@ impl List {
         // A resolver can use the glue, so the look asks it too.
         found.addresses.extend(glue);
         self.named.push((name.clone(), found.addresses.clone()));
+        // Counted before the rules of this host, which can leave out each address that shows a bound.
+        if found.over || found.addresses.len() > MOST_OF_ONE_NAME {
+            self.lacks(name, None, Unasked::OverBound);
+        }
+        if found.addresses.is_empty() {
+            self.lacks(name, None, Unasked::NoAddress);
+        }
         let mut new = Vec::new();
         for address in found.addresses {
             if let Err(why) = askable(address, descent.wire.walk.family) {
@@ -1119,12 +1161,6 @@ impl List {
             if self.address(parent, name, address) {
                 new.push(address);
             }
-        }
-        if self
-            .server(name)
-            .is_some_and(|server| server.addresses.is_empty())
-        {
-            self.lacks(name, None, Unasked::NoAddress);
         }
         new
     }

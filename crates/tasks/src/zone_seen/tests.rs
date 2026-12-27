@@ -1,5 +1,5 @@
 use dns_proto::Serial;
-use resolver::look::{DsTtl, ListedServer, ParentMissing};
+use resolver::look::{DsAnswer, DsTtl, ListedServer, ParentMissing};
 use signer::KeyRole::{Csk, Ksk, Zsk};
 use signer::RolloverState::{Active, Incoming};
 use signer::{
@@ -10,6 +10,10 @@ use signer::{
 use zone::ZoneId;
 
 use super::*;
+
+// Only a build with debug assertions has the routes of a walk to loopback.
+#[cfg(debug_assertions)]
+mod real_parent;
 
 const TEXT: &str = "\
 $TTL 300
@@ -49,6 +53,7 @@ fn says(from: u8, delegated: Delegated) -> ParentReply {
         ds: DsAnswer::Absent,
         referred: None,
         delegated,
+        has_spoken: true,
         ttl: DsTtl::default(),
         all_asked: true,
     }
@@ -310,6 +315,7 @@ fn a_server_of_the_parent_is_known_at_one_of_its_addresses() {
     let both = [100, 101].map(|from| refers(from, &["ns.test"], &[]));
     let silent = |from| ParentReply {
         ds: DsAnswer::Silent,
+        has_spoken: false,
         ..says(from, Delegated::Unknown)
     };
     let one_silent = [both[0].clone(), silent(101)];
@@ -333,6 +339,15 @@ fn a_server_of_the_parent_is_known_at_one_of_its_addresses() {
     rows.push(("no referral", &none, vec![], Naming::Open));
     let other = [both[0].clone(), says(101, Delegated::Unknown)];
     rows.push(("an answer with no referral", &other, vec![], Naming::Open));
+    // It said something, and nothing about the DS or the servers of the zone.
+    let spoke = [
+        both[0].clone(),
+        ParentReply {
+            has_spoken: true,
+            ..silent(101)
+        },
+    ];
+    rows.push(("an answer of no use", &spoke, vec![], Naming::Open));
     for why in [Unasked::Family, Unasked::NoRoute, Unasked::Unsendable] {
         let lacks = |server| vec![parent_lacks(server, six, why)];
         rows.extend([

@@ -987,3 +987,72 @@ async fn the_ttl_pass_goes_on_with_what_the_chase_left() {
     let spent = |reply: &&ParentReply| reply.ttl.not_known;
     assert_eq!(all.iter().filter(spent).count(), 1, "{all:?}");
 }
+
+/// An address that said something says so, also where nothing of it counts. One that said nothing, or
+/// that serves no zone here, does not.
+/// Breaks: only the DS question counts, or only the NS question. REFUSED counts. A reply of no use does
+/// not.
+#[tokio::test]
+async fn an_address_that_said_anything_has_spoken() {
+    let chain = Chain::new();
+    let bogus = Signed::around_now("parent.test").sign(vec![child_ds()]);
+    let ds = (APEX, RecordType::DS);
+    let ns = (APEX, RecordType::NS);
+    // No referral, so the NS question gets a denial.
+    let denies = |set: Vec<Record<'static>>| {
+        let mut server = chain.parent_server(set, Vec::new());
+        server.referrals.clear();
+        server
+    };
+    type Edit = fn(&mut Server, (&'static str, RecordType), (&'static str, RecordType));
+    let rows: [(&str, Vec<Record<'static>>, Edit, bool); 7] = [
+        (
+            "a denial",
+            vec![],
+            |server, ds, _| server.mute = vec![ds],
+            true,
+        ),
+        (
+            "SERVFAIL",
+            vec![],
+            |server, ds, ns| (server.mute, server.failing) = (vec![ds], vec![ns]),
+            true,
+        ),
+        (
+            "of no use",
+            vec![],
+            |server, ds, ns| (server.mute, server.astray) = (vec![ds], vec![ns]),
+            true,
+        ),
+        (
+            "bogus",
+            bogus.clone(),
+            |server, _, ns| server.mute = vec![ns],
+            true,
+        ),
+        ("bogus and a denial", bogus, |_, _, _| {}, true),
+        (
+            "silent",
+            vec![],
+            |server, ds, ns| server.mute = vec![ds, ns],
+            false,
+        ),
+        (
+            "refused",
+            vec![],
+            |server, ds, ns| server.refusing = vec![ds, ns],
+            false,
+        ),
+    ];
+    for (what, set, edit, expected) in rows {
+        let mut parent = denies(set);
+        edit(&mut parent, ds, ns);
+        let (all, _) = replies(&chain, true, parent).await;
+        assert!(!all.is_empty());
+        for reply in &all {
+            assert_eq!(reply.ds, DsAnswer::Silent, "{what}");
+            assert_eq!(reply.delegated, Delegated::Unknown, "{what}");
+            assert_eq!(reply.has_spoken, expected, "{what}: {reply:?}");
+        }
+    }
+}
