@@ -6,6 +6,7 @@
 //! that name, and nothing for a name of local use.
 
 use dns_proto::Name;
+use resolver::Family;
 use resolver::Iteration;
 use resolver::look::{Delivery, LookBudget, NoParent, ParentReply, ParentServers};
 use tokio::sync::mpsc;
@@ -99,6 +100,12 @@ pub struct ParentAsked {
 }
 
 impl DnsService {
+    /// The families that a look sends to, as the walk in force has them. Each family where no look
+    /// can go out.
+    pub fn look_family(&self) -> Family {
+        base_walk(&self.inner.policy.load_full()).map_or(Family::default(), |walk| walk.family())
+    }
+
     /// Look at the parent of the zone at `apex`: list its servers on the wire from the root, and
     /// ask each address of them for the DS and NS sets of the apex. Each judged reply goes to
     /// `replies` as soon as it is judged. The sends of the look count in `budget`, and the look

@@ -20,6 +20,8 @@ pub struct SigningLooks {
     pub task: SigningTask,
     /// Each signed zone that had a look in this run, by its id.
     pub zones: BTreeMap<String, ZoneLook>,
+    /// The task stopped while a write of a look had not ended: the stop waited as long as it may.
+    pub writing: bool,
 }
 
 /// The last look at one signed zone.

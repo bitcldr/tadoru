@@ -118,6 +118,7 @@ them goes on only when each of them showed the new data, and then more time pass
 - If a server of the zone above gives no clear answer, the server cannot list the servers, so no step goes on.
 - The server does not see at once that the address of a name server changed, where that name is outside the zone, or
   where only the zone above holds the address. The next look sees it.
+- What a look saw is kept in memory until it is stored. If the server ends by a crash before that, it is lost.
 - A DS record that comes and goes between two looks is not seen. A TTL that you lowered shortly before you signed the
   zone is not seen either.
 

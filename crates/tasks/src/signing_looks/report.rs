@@ -46,9 +46,12 @@ impl Watch {
         self.report.store(Arc::new(report));
     }
 
-    /// Say that the task ends by a stop.
-    pub(super) fn stop(mut self) {
+    /// Say that the task ends by a stop, and whether a write had not ended at its bound.
+    pub(super) fn stop(mut self, writing: bool) {
         self.ended = Some(SigningTask::Stopped);
+        let mut report = SigningLooks::clone(&self.report.load());
+        report.writing = writing;
+        self.report.store(Arc::new(report));
     }
 }
 
@@ -60,6 +63,34 @@ impl Drop for Watch {
     }
 }
 
+/// The server of the zone that `missing` names, `None` where it is of the list or of a parent.
+pub(super) fn server_of(missing: &Missing) -> Option<SocketAddr> {
+    match *missing {
+        Missing::Silent(server)
+        | Missing::Changing(server)
+        | Missing::Behind(server)
+        | Missing::OtherSigner(server)
+        | Missing::OtherKeys(server) => Some(server),
+        Missing::Servers
+        | Missing::ParentServers
+        | Missing::ParentSilent(_)
+        | Missing::ParentNamesLeaving(_)
+        | Missing::ParentNamesNeither(_)
+        | Missing::ParentUnreadDigest(_) => None,
+    }
+}
+
+fn doubt_of(missing: &Missing) -> Option<ServerDoubt> {
+    match missing {
+        Missing::Silent(_) => Some(ServerDoubt::Silent),
+        Missing::Changing(_) => Some(ServerDoubt::Changing),
+        Missing::Behind(_) => Some(ServerDoubt::Behind),
+        Missing::OtherSigner(_) => Some(ServerDoubt::OtherSigner),
+        Missing::OtherKeys(_) => Some(ServerDoubt::OtherKeys),
+        _ => None,
+    }
+}
+
 /// Each server of `missing` once, with what says the most about it, the worst first and bounded. The
 /// second value says whether the bound left a server out.
 pub(super) fn unconfirmed(
@@ -68,19 +99,8 @@ pub(super) fn unconfirmed(
 ) -> (Vec<UnconfirmedServer>, bool) {
     let mut of_server: BTreeMap<SocketAddr, ServerDoubt> = BTreeMap::new();
     for one in missing {
-        let (server, doubt) = match *one {
-            Missing::Silent(server) => (server, ServerDoubt::Silent),
-            Missing::Changing(server) => (server, ServerDoubt::Changing),
-            Missing::Behind(server) => (server, ServerDoubt::Behind),
-            Missing::OtherSigner(server) => (server, ServerDoubt::OtherSigner),
-            Missing::OtherKeys(server) => (server, ServerDoubt::OtherKeys),
-            // The list and the parent have no server of the zone.
-            Missing::Servers
-            | Missing::ParentServers
-            | Missing::ParentSilent(_)
-            | Missing::ParentNamesLeaving(_)
-            | Missing::ParentNamesNeither(_)
-            | Missing::ParentUnreadDigest(_) => continue,
+        let (Some(server), Some(doubt)) = (server_of(one), doubt_of(one)) else {
+            continue;
         };
         let worst = of_server.entry(server).or_insert(doubt);
         *worst = (*worst).max(doubt);

@@ -7,11 +7,12 @@
 //!
 //! The task publishes what its last look at each zone found, in memory alone.
 
+mod debt;
 mod look;
 mod report;
 mod rows;
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -19,15 +20,18 @@ use std::time::Duration;
 
 use arc_swap::ArcSwap;
 use config::{
-    ConfigManager, LookKeyFault, LookNotWritten, LookRead, LookUnread, LookWrite, SignedZone,
+    ConfigManager, LookKeyFault, LookNotWritten, LookRead, LookUnread, LookWrite, OldMark,
+    SignedZone,
 };
 use dns_proto::Name;
 use pipeline::{DnsService, NoLook, ParentAsked};
+use resolver::Family;
 use resolver::look::{
     Delivery, LookBudget, NamedServer, ParentReply, ServerQuestion, ServerReply, ServersToAsk,
     ZoneAddresses,
 };
 use signer::KeyFileId;
+use state::SigningWait;
 use tadoru_core::SigningLooks;
 use tokio::sync::{mpsc, watch};
 use tokio::task::{Id, JoinSet};
@@ -35,6 +39,7 @@ use tokio::time::Instant;
 use zone::ZoneId;
 use zone_store::zone_clock::SharedClock;
 
+use debt::Debts;
 use report::Watch;
 
 /// The target of the log events of this module: its path in the crate `tadoru`.
@@ -48,11 +53,16 @@ const TICK: Duration = Duration::from_secs(10 * 60);
 const HOUR: Duration = Duration::from_secs(60 * 60);
 /// How long after a look the next one comes where no wait runs.
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+/// How long the stop waits for a write of a look that began.
+const STOP_BOUND: Duration = Duration::from_secs(5);
 /// The most looks that run at once.
 const MOST_AT_ONCE: usize = 4;
 
 /// What a look asks of the network.
 trait Network: Send + Sync + 'static {
+    /// The families that a look sends to, as the walk in force has them.
+    fn family(&self) -> Family;
+
     fn parent(
         &self,
         apex: Name<'static>,
@@ -83,6 +93,10 @@ trait Network: Send + Sync + 'static {
 }
 
 impl Network for DnsService {
+    fn family(&self) -> Family {
+        self.look_family()
+    }
+
     async fn parent(
         &self,
         apex: Name<'static>,
@@ -126,12 +140,37 @@ impl Network for DnsService {
 /// What the task reads and writes of the signed zones. Each call can wait, so it runs on the
 /// blocking pool.
 trait Store: Send + Sync + 'static {
+    /// The mark that a look saw the old keys of a zone, which no step of a rollover passes.
+    type Mark: Send + 'static;
+
+    fn saw_old(&self, wait: &SigningWait) -> Self::Mark;
+    fn old_written(&self, mark: &Self::Mark);
+    fn old_marks(&self, apex: &[u8], waits: &[SigningWait]) -> Vec<Self::Mark>;
+    fn is_about(mark: &Self::Mark, wait: &SigningWait) -> bool;
     fn zones(&self) -> Result<LookRead, LookUnread>;
     fn write(&self, seen: &SignedZone, write: LookWrite<'_>)
     -> Result<Option<u64>, LookNotWritten>;
 }
 
 impl Store for ConfigManager {
+    type Mark = OldMark;
+
+    fn saw_old(&self, wait: &SigningWait) -> OldMark {
+        self.zones().signing().saw_old(wait)
+    }
+
+    fn old_written(&self, mark: &OldMark) {
+        self.zones().signing().old_written(mark);
+    }
+
+    fn old_marks(&self, apex: &[u8], waits: &[SigningWait]) -> Vec<OldMark> {
+        self.zones().signing().old_marks(apex, waits)
+    }
+
+    fn is_about(mark: &OldMark, wait: &SigningWait) -> bool {
+        mark.is_about(wait)
+    }
+
     fn zones(&self) -> Result<LookRead, LookUnread> {
         self.zones().signing().zones_to_look_at()
     }
@@ -171,15 +210,16 @@ fn started<N: Network, S: Store>(
     // Made before the spawn, so an abort before the first poll of the task still publishes its end.
     let mut watch = Watch::new(report);
     let task = tokio::spawn(async move {
-        run(network, store, clock, stopped, &mut watch).await;
-        watch.stop();
+        let writing = run(network, store, clock, stopped, &mut watch).await;
+        watch.stop(writing);
     });
     SigningLooking { stop, task }
 }
 
 impl SigningLooking {
-    /// Start no other look and drop those that run. A write that one of them began still ends. The
-    /// caller stops the zone clock later.
+    /// Start no other look, drop the network part of those that run, and wait for each write that
+    /// began, up to 5 seconds. The report says where one had not ended then. The caller stops the
+    /// zone clock later.
     pub async fn stop(self) {
         let _ = self.stop.send(true);
         if let Err(error) = self.task.await {
@@ -194,28 +234,34 @@ impl SigningLooking {
 
 /// What the task keeps from one read to the next.
 #[derive(Default)]
-struct Kept {
+struct Memory {
     /// When the next look at each zone comes. A zone whose key file is another one is due at once.
     due: HashMap<ZoneId, (KeyFileId, Instant)>,
-    /// Each zone of which a write of the last look did not end.
-    owes_cut: HashSet<ZoneId>,
+    /// Each address that the last look of a zone asked and that confirmed.
+    confirmed: HashMap<ZoneId, BTreeSet<SocketAddr>>,
+    debts: Debts,
     /// The fault of each zone that the last read said.
     faults: HashMap<ZoneId, LookKeyFault>,
     /// Whether the last read failed.
     unread: bool,
 }
 
-impl Kept {
-    /// Take what a read gave, and give the zones that are due now.
+impl Memory {
+    /// Take what a read gave, and give the zones that are due now, those that waited longest first.
     fn read(
         &mut self,
         found: Result<LookRead, LookUnread>,
         busy: &HashSet<ZoneId>,
         watch: &mut Watch,
     ) -> VecDeque<SignedZone> {
+        let known: HashSet<ZoneId> = self.due.keys().chain(busy).cloned().collect();
         let found = match found {
             Ok(found) => found,
             Err(error) => {
+                // Each zone can have been away for all of this time.
+                for zone in &known {
+                    self.debts.unread(zone);
+                }
                 if !std::mem::replace(&mut self.unread, true) {
                     tracing::warn!(
                         target: TARGET,
@@ -239,7 +285,11 @@ impl Kept {
         }
         self.faults = found.faults.into_iter().collect();
         let signed: HashSet<&ZoneId> = found.zones.iter().map(|zone| &zone.zone).collect();
+        for zone in known.iter().filter(|zone| !signed.contains(zone)) {
+            self.debts.unread(zone);
+        }
         self.due.retain(|zone, _| signed.contains(zone));
+        self.confirmed.retain(|zone, _| signed.contains(zone));
         watch.keep(&signed);
         let now = Instant::now();
         let is_due = |zone: &SignedZone| {
@@ -247,22 +297,28 @@ impl Kept {
             !busy.contains(&zone.zone)
                 && next.is_none_or(|&(file, next)| file != zone.file.identity() || next <= now)
         };
-        found.zones.into_iter().filter(is_due).collect()
+        let mut due: Vec<SignedZone> = found.zones.into_iter().filter(is_due).collect();
+        // A zone with no look yet is first: `None` is before each time.
+        due.sort_by_key(|zone| self.due.get(&zone.zone).map(|&(_, next)| next));
+        due.into()
     }
 }
 
+/// Run the looks until the stop. Gives whether a write of a look had not ended at its bound.
 async fn run<N: Network, S: Store>(
     network: Arc<N>,
     store: Arc<S>,
     clock: Arc<SharedClock>,
     mut stop: watch::Receiver<bool>,
     watch: &mut Watch,
-) {
-    let mut kept = Kept::default();
+) -> bool {
+    let mut memory = Memory::default();
     let mut waiting: VecDeque<SignedZone> = VecDeque::new();
     let mut looks = JoinSet::new();
     let mut looked: HashMap<Id, (ZoneId, KeyFileId)> = HashMap::new();
     let mut tick = Instant::now() + SOON;
+    // Each look holds a sender while a write of it can run.
+    let (writes, mut written) = mpsc::channel::<()>(1);
     loop {
         while looks.len() < MOST_AT_ONCE
             && let Some(zone) = waiting.pop_front()
@@ -270,18 +326,25 @@ async fn run<N: Network, S: Store>(
             let of = (zone.zone.clone(), zone.file.identity());
             let (network, store, clock) =
                 (Arc::clone(&network), Arc::clone(&store), Arc::clone(&clock));
-            // A zone with no next look is new to this run, or it was out of the read, such as
-            // while it was held, stopped or off. Its rows can hold a last look from before, and
-            // that time does not count.
-            let owes_cut = kept.owes_cut.contains(&zone.zone) || !kept.due.contains_key(&zone.zone);
-            let handle = looks.spawn(look::look(network, store, clock, zone, owes_cut));
+            // A zone with no next look is new to this run, or it was out of the read. Its rows can
+            // hold a last look from before, and that time does not count.
+            if !memory.due.contains_key(&zone.zone) {
+                memory.debts.cut(&zone.zone);
+            }
+            let kept = look::Kept {
+                debts: memory.debts.clone(),
+                began: memory.debts.last(),
+                writes: writes.clone(),
+                confirmed: memory.confirmed.remove(&zone.zone).unwrap_or_default(),
+            };
+            let handle = looks.spawn(look::look(network, store, clock, zone, kept));
             looked.insert(handle.id(), of);
         }
         tokio::select! {
             biased;
             changed = stop.changed() => {
                 if changed.is_err() || *stop.borrow() {
-                    return;
+                    break;
                 }
             }
             Some(ended) = looks.join_next_with_id() => {
@@ -302,14 +365,17 @@ async fn run<N: Network, S: Store>(
                 };
                 let waits = found.as_ref().is_none_or(|found| found.waits_run);
                 let next = Instant::now() + if waits { HOUR } else { DAY };
-                kept.due.insert(zone.clone(), (file, next));
-                // A look that panicked can have left a write out.
-                match found.as_ref().is_some_and(|found| !found.owes_cut) {
-                    true => kept.owes_cut.remove(&zone),
-                    false => kept.owes_cut.insert(zone.clone()),
-                };
-                if let Some(found) = found {
-                    watch.publish(zone, found.report);
+                memory.due.insert(zone.clone(), (file, next));
+                match found {
+                    Some(found) => {
+                        memory.confirmed.insert(zone.clone(), found.confirmed);
+                        watch.publish(zone, found.report);
+                    }
+                    // Nobody knows what it saw.
+                    None => {
+                        let _ = memory.debts.again(&zone);
+                        memory.debts.cut(&zone);
+                    }
                 }
             }
             () = tokio::time::sleep_until(tick) => {
@@ -318,7 +384,7 @@ async fn run<N: Network, S: Store>(
                 match tokio::task::spawn_blocking(move || own.zones()).await {
                     Ok(found) => {
                         let busy = looked.values().map(|(zone, _)| zone.clone()).collect();
-                        waiting = kept.read(found, &busy, watch);
+                        waiting = memory.read(found, &busy, watch);
                     }
                     Err(error) => tracing::error!(
                         target: TARGET,
@@ -329,6 +395,12 @@ async fn run<N: Network, S: Store>(
             }
         }
     }
+    // The network part of each look is dropped at once. A write that began goes on, on its thread.
+    looks.shutdown().await;
+    drop(writes);
+    tokio::time::timeout(STOP_BOUND, written.recv())
+        .await
+        .is_err()
 }
 
 #[cfg(test)]

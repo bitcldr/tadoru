@@ -11,14 +11,17 @@ use std::time::Duration;
 use config::{LookNotWritten, LookWrite, SignedZone};
 use dns_proto::Serial;
 use signer::{
-    FirstDs, FirstDsError, FirstDsFacts, FirstDsWait, KeyRole, ParentServerSeen, SeenServers,
-    StepIdentity, Waited, Word, ZoneSeen, first_ds_key, judge_first_ds,
+    FirstDs, FirstDsError, FirstDsFacts, FirstDsWait, KeyRole, Lengths, ParentSeen,
+    ParentServerSeen, RolloverFacts, SeenServers, StepIdentity, Waited, Word, ZoneSeen,
+    first_ds_key, judge_first_ds, judge_rollover,
 };
 use state::{RestoreId, RunningWait, SigningServer, SigningWait, WaitKind};
 use tadoru_core::UnixSeconds;
+use tokio::sync::mpsc;
 use zone_store::zone_clock::{Ask, Evidence, SharedClock, StoredWait, Wait, WaitLook};
 
 use super::Store;
+use super::debt::{Debts, Number};
 
 /// The target of the log events of this module: its path in the crate `tadoru`.
 const TARGET: &str = "tadoru::signing_looks::rows";
@@ -34,8 +37,6 @@ pub(super) struct Rows {
     pub(super) waits: Vec<SigningWait>,
     pub(super) lost: Option<RunningWait>,
     pub(super) servers: Vec<SigningServer>,
-    /// A write of this look did not end, so the next look first cuts each wait.
-    pub(super) owes_cut: bool,
 }
 
 impl Rows {
@@ -45,7 +46,6 @@ impl Rows {
             waits: zone.waits.clone(),
             lost: zone.lost,
             servers: zone.servers.clone(),
-            owes_cut: false,
         }
     }
 }
@@ -55,6 +55,11 @@ pub(super) struct Writer<S> {
     pub(super) store: Arc<S>,
     pub(super) clock: Arc<SharedClock>,
     pub(super) zone: Arc<SignedZone>,
+    pub(super) debts: Debts,
+    /// The last debt that was made when this look began.
+    pub(super) began: Number,
+    /// Held while a write of this look can run, so the stop of the task waits for it.
+    pub(super) writes: mpsc::Sender<()>,
 }
 
 impl<S> Clone for Writer<S> {
@@ -63,6 +68,9 @@ impl<S> Clone for Writer<S> {
             store: Arc::clone(&self.store),
             clock: Arc::clone(&self.clock),
             zone: Arc::clone(&self.zone),
+            debts: self.debts.clone(),
+            began: self.began,
+            writes: self.writes.clone(),
         }
     }
 }
@@ -82,36 +90,84 @@ pub(super) struct ListWrites {
 impl<S: Store> Writer<S> {
     /// Make `write`, and give what it gave where it ended. Each write is judged on its own: one that
     /// the zone refuses now says nothing of the next one, which can take time away and still pass.
-    fn write(&self, rows: &mut Rows, write: LookWrite<'_>) -> Option<Option<u64>> {
-        match self.store.write(&self.zone, write) {
-            Ok(revision) => Some(revision),
-            Err(LookNotWritten::Changed) => {
-                rows.owes_cut = true;
-                None
+    /// The debts of the zone are kept here, as their type says.
+    fn write(&self, write: LookWrite<'_>) -> Option<Option<u64>> {
+        let zone = &self.zone.zone;
+        if adds_time(&write) && self.debts.is_open(zone) {
+            return None;
+        }
+        let owed = match &write {
+            LookWrite::WithdrawReady { key, .. } | LookWrite::DropReady { key } => {
+                self.debts.key(zone, *key)
             }
-            Err(LookNotWritten::Store(error)) => {
-                tracing::warn!(
-                    target: TARGET,
-                    zone = self.zone.zone.as_str(),
-                    error = &error as &(dyn std::error::Error + 'static),
-                    "a look at a signed zone could not write what it saw"
-                );
-                rows.owes_cut = true;
+            LookWrite::PutWait {
+                wait,
+                expect: Some(old),
+                ..
+            } if starts_again(wait, old) => self.debts.again(zone),
+            _ => None,
+        };
+        match self.store.write(&self.zone, write) {
+            Ok(revision) => {
+                if let Some(owed) = owed {
+                    self.debts.paid(zone, owed);
+                }
+                Some(revision)
+            }
+            Err(error) => {
+                if let LookNotWritten::Store(error) = error {
+                    tracing::warn!(
+                        target: TARGET,
+                        zone = zone.as_str(),
+                        error = &error as &(dyn std::error::Error + 'static),
+                        "a look at a signed zone could not write what it saw"
+                    );
+                }
+                self.debts.cut(zone);
                 None
             }
         }
     }
 
-    /// Count no time from an earlier look, for each wait of the zone: a write of an earlier look did
-    /// not end, so a server can have shown something old that no row holds. It takes time away only,
-    /// so a zone that changed does not refuse it.
-    pub(super) fn cut(&self, rows: &mut Rows) {
+    /// Write what the zone owes, before the look counts anything.
+    pub(super) fn pay(&self, rows: &mut Rows) {
+        let zone = &self.zone.zone;
+        let debt = self.debts.of(zone);
+        if let Some((key, number)) = debt.key
+            && self.write(LookWrite::DropReady { key }).is_some()
+        {
+            rows.ready = rows.ready.filter(|ready| *ready != key);
+            self.debts.paid(zone, number);
+        }
+        if let Some(number) = debt.again {
+            let mut all = true;
+            for at in 0..rows.waits.len() {
+                let next = started_again(&rows.waits[at]);
+                all &= self.put(rows, next, Some(at), None);
+            }
+            if all {
+                self.debts.paid(zone, number);
+            }
+        }
+        // What a read set after this look began stays for a later one.
+        let unread = debt.unread.filter(|&number| number <= self.began);
+        if (debt.cut.is_some() || unread.is_some()) && self.cut(rows) {
+            for number in [debt.cut, unread].into_iter().flatten() {
+                self.debts.paid(zone, number);
+            }
+        }
+    }
+
+    /// Count no time from an earlier look, for each wait of the zone, and say whether that is on the
+    /// disk. It takes time away only, so a zone that changed does not refuse it.
+    fn cut(&self, rows: &mut Rows) -> bool {
+        let mut all = true;
         for at in 0..rows.waits.len() {
             let next = SigningWait {
                 boot_id: [0; 16],
                 ..rows.waits[at].clone()
             };
-            self.put(rows, next, Some(at), None);
+            all &= self.put(rows, next, Some(at), None);
         }
         for at in 0..rows.servers.len() {
             let row = rows.servers[at].clone();
@@ -121,8 +177,9 @@ impl<S: Store> Writer<S> {
                 read: row.wait,
                 wait: Some(wait),
             };
-            if self.write(rows, write).is_some() {
-                rows.servers[at].wait = wait;
+            match self.write(write) {
+                Some(_) => rows.servers[at].wait = wait,
+                None => all = false,
             }
         }
         if let Some(read) = rows.lost {
@@ -131,10 +188,12 @@ impl<S: Store> Writer<S> {
                 read,
                 wait: Some(wait),
             };
-            if self.write(rows, write).is_some() {
-                rows.lost = Some(wait);
+            match self.write(write) {
+                Some(_) => rows.lost = Some(wait),
+                None => all = false,
             }
         }
+        all
     }
 
     /// What the clock says now for a wait, `None` where it stopped.
@@ -146,19 +205,100 @@ impl<S: Store> Writer<S> {
         self.clock.with_signing_time(ask, |moment| moment.wait).ok()
     }
 
-    /// Put `next` in place of the wait `old` of `rows`.
-    fn put(&self, rows: &mut Rows, next: SigningWait, old: Option<usize>, ds_ttl: Option<u32>) {
+    /// Put `next` in place of the wait `old` of `rows`, and say whether it is written.
+    fn put(
+        &self,
+        rows: &mut Rows,
+        next: SigningWait,
+        old: Option<usize>,
+        ds_ttl: Option<u32>,
+    ) -> bool {
         let expect = old.map(|at| rows.waits[at].clone());
-        let written = self.write(
-            rows,
-            LookWrite::PutWait {
-                wait: &next,
-                expect: expect.as_ref(),
-                ds_ttl,
+        let written = self.write(LookWrite::PutWait {
+            wait: &next,
+            expect: expect.as_ref(),
+            ds_ttl,
+        });
+        let Some(Some(revision)) = written else {
+            return false;
+        };
+        keep(rows, SigningWait { revision, ..next }, old);
+        true
+    }
+
+    /// The waits of a change of the zone signing key that `seen` starts again: a server showed
+    /// what the step waits for the end of, or a DNSKEY set that no key of the zone signed.
+    pub(super) fn old_of_rollover(&self, rows: &Rows, seen: &ZoneSeen) -> Vec<SigningWait> {
+        let Some(brought) = self.zone.brought.filter(|_| self.rolls_zsk()) else {
+            return Vec::new();
+        };
+        // No server of a parent takes part in such a change.
+        let parent = ParentSeen {
+            now: SeenServers {
+                whole: false,
+                servers: Vec::new(),
             },
-        );
-        if let Some(Some(revision)) = written {
-            keep(rows, SigningWait { revision, ..next }, old);
+            largest_ttl: None,
+        };
+        let facts = RolloverFacts {
+            file: &self.zone.file,
+            brought: Some(brought),
+            goal: None,
+            zone: &seen.servers,
+            parent: &parent,
+            stated: &[],
+            lengths: Lengths::default(),
+        };
+        let Ok(judged) = judge_rollover(&facts) else {
+            return Vec::new();
+        };
+        let file = *self.zone.file.identity().octets();
+        let restore = self.zone.restore;
+        let is_old = |row: &SigningWait| {
+            judged.needs().iter().any(|need| {
+                let kind = match need.kind() {
+                    signer::WaitKind::Dnskey => WaitKind::Dnskey,
+                    signer::WaitKind::Signature => WaitKind::Signature,
+                    signer::WaitKind::Ds => WaitKind::Ds,
+                };
+                kind == row.kind && (need.word() == Word::OldAgain || !seen.without_key.is_empty())
+            })
+        };
+        let has_time = |row: &&SigningWait| row.proved_ms > 0 || row.boot_id != [0; 16];
+        (rows.waits.iter())
+            .filter(|row| row.key_identity == Some(file) && row.goal == 0)
+            .filter(|row| row.serial == Some(brought.value()))
+            .filter(|row| row.restore.map(RestoreId::octets) == restore)
+            .filter(has_time)
+            .filter(|row| is_old(row))
+            .cloned()
+            .collect()
+    }
+
+    /// Start each wait of `old` again. The mark goes first, so no step rests on the row while its
+    /// write runs, and the mark stays where the write does not end.
+    pub(super) fn start_again_marked(&self, rows: &mut Rows, old: &[SigningWait]) {
+        for wait in old {
+            let mark = self.store.saw_old(wait);
+            self.start_marked(rows, &mark);
+        }
+    }
+
+    /// Start again each wait that a mark stands for, from a look whose write of that did not end.
+    pub(super) fn marked(&self, rows: &mut Rows) {
+        let apex = self.zone.witness_apex();
+        for mark in self.store.old_marks(&apex, &rows.waits) {
+            self.start_marked(rows, &mark);
+        }
+    }
+
+    fn start_marked(&self, rows: &mut Rows, mark: &S::Mark) {
+        let Some(at) = rows.waits.iter().position(|row| S::is_about(mark, row)) else {
+            return;
+        };
+        let next = started_again(&rows.waits[at]);
+        if self.put(rows, next, Some(at), None) {
+            self.store.old_written(mark);
         }
     }
 
@@ -191,42 +331,36 @@ impl<S: Store> Writer<S> {
             |look| running(Wait::begin(self.zone.restore, &look)),
         );
         if seen.ds_ttl.is_some() || !named.is_empty() || seen.lost {
-            self.write(
-                rows,
-                LookWrite::SawParent {
-                    ds_ttl: seen.ds_ttl,
-                    named: &named,
-                    begun,
-                    cut: seen.lost,
-                },
-            );
+            self.write(LookWrite::SawParent {
+                ds_ttl: seen.ds_ttl,
+                named: &named,
+                begun,
+                cut: seen.lost,
+            });
         }
+        let evidence = match seen.knows_named {
+            true => Evidence::Confirms,
+            false => Evidence::Silent,
+        };
         let gone: Vec<SigningServer> = (rows.servers.iter())
             .filter(|row| !seen.named.contains(&row.server))
             .cloned()
             .collect();
         for row in gone {
-            let evidence = match seen.knows_named {
-                true => Evidence::Confirms,
-                false => Evidence::Silent,
-            };
             let Some(wait) = self.advanced(row.wait, evidence, look) else {
                 continue;
             };
-            self.write(
-                rows,
-                LookWrite::KeepServer {
-                    server: row.server,
-                    read: row.wait,
-                    wait,
-                },
-            );
+            self.write(LookWrite::KeepServer {
+                server: row.server,
+                read: row.wait,
+                wait,
+            });
         }
         // A loss in this look made the mark again, so its wait begins anew.
         if let (Some(read), false) = (rows.lost, seen.lost)
-            && let Some(wait) = self.advanced(read, Evidence::Confirms, look)
+            && let Some(wait) = self.advanced(read, evidence, look)
         {
-            self.write(rows, LookWrite::KeepLost { read, wait });
+            self.write(LookWrite::KeepLost { read, wait });
         }
     }
 
@@ -354,7 +488,7 @@ impl<S: Store> Writer<S> {
         }
         // The row of a change of the zone signing key keeps its time, so only the key goes.
         if self.rolls_zsk() {
-            if self.write(rows, LookWrite::DropReady { key }).is_some() {
+            if self.write(LookWrite::DropReady { key }).is_some() {
                 rows.ready = None;
             }
             return;
@@ -362,14 +496,11 @@ impl<S: Store> Writer<S> {
         let next = self.new_row(wait);
         let old = first_row(rows);
         let expect = old.map(|at| rows.waits[at].clone());
-        let written = self.write(
-            rows,
-            LookWrite::WithdrawReady {
-                key,
-                wait: &next,
-                expect: expect.as_ref(),
-            },
-        );
+        let written = self.write(LookWrite::WithdrawReady {
+            key,
+            wait: &next,
+            expect: expect.as_ref(),
+        });
         if let Some(Some(revision)) = written {
             rows.ready = None;
             keep(rows, SigningWait { revision, ..next }, old);
@@ -414,7 +545,10 @@ impl<S: Store> Writer<S> {
                 Evidence::OldAgain => run.start_again(),
                 Evidence::Confirms | Evidence::Silent => run.cut(),
             }
-            return self.put(rows, with_time(row, running(run)), Some(at), None);
+            {
+                self.put(rows, with_time(row, running(run)), Some(at), None);
+                return;
+            }
         };
         run.look(self.zone.restore, &look, evidence);
         let waited = Waited {
@@ -428,21 +562,41 @@ impl<S: Store> Writer<S> {
             },
         };
         let Some(key) = wait.ends(&waited) else {
-            return self.put(rows, with_time(row, running(run)), Some(at), None);
+            {
+                self.put(rows, with_time(row, running(run)), Some(at), None);
+                return;
+            }
         };
-        let ended = self.write(
-            rows,
-            LookWrite::EndWait {
-                expect: &row,
-                ready: Some(key),
-                at: now,
-            },
-        );
+        let ended = self.write(LookWrite::EndWait {
+            expect: &row,
+            ready: Some(key),
+            at: now,
+        });
         if ended.is_some() {
             rows.waits.remove(at);
             rows.ready = Some(key);
         }
     }
+}
+
+/// Whether `write` adds time to a wait, begins one or ends one. A wait that keeps no boot of a
+/// last look counts nothing at the next one, so it takes time away or keeps it as it is.
+fn adds_time(write: &LookWrite<'_>) -> bool {
+    match *write {
+        LookWrite::EndWait { .. } | LookWrite::KeepZsk { .. } => true,
+        LookWrite::PutWait { wait, .. } => wait.boot_id != [0; 16],
+        LookWrite::KeepServer { wait, .. } | LookWrite::KeepLost { wait, .. } => {
+            wait.is_none_or(|wait| wait.boot_id != [0; 16])
+        }
+        LookWrite::SawParent { .. }
+        | LookWrite::WithdrawReady { .. }
+        | LookWrite::DropReady { .. } => false,
+    }
+}
+
+/// Whether `wait` takes away what `old` proved.
+fn starts_again(wait: &SigningWait, old: &SigningWait) -> bool {
+    wait.proved_ms == 0 && wait.boot_id == [0; 16] && (old.proved_ms > 0 || old.boot_id != [0; 16])
 }
 
 /// The row of the wait for the first DS, which a change of the zone signing key uses too.

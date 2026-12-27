@@ -16,6 +16,7 @@ use signer::KeyFile;
 use state::{ApexSeen, LookWrite, RunningWait, SigningServer, SigningWait, StoreError};
 use tadoru_core::{Revision, UnixSeconds};
 use zone::{Found, Zone, ZoneId};
+use zone_store::zone_clock::Ask;
 
 use super::guard::Candidate;
 use crate::command::applying::Purpose;
@@ -261,23 +262,50 @@ impl SigningHandle<'_> {
         }
         let active = manager.generations.current();
         let active = active.map_err(|_| LookNotWritten::Changed)?;
-        let held = manager.witness_lock();
-        let held = held.as_ref().filter(|held| !held.is_behind());
-        let held = held.ok_or(LookNotWritten::Changed)?;
+        let clock = match ends_a_wait(&write) {
+            true => Some(manager.signing_clock.get().ok_or(LookNotWritten::Changed)?),
+            false => None,
+        };
         let asked = ApexSeen {
             since: seen.since,
             unheld: adds,
         };
-        let written = held.on_signing(active.map(Revision::value), |store, basis| {
-            if basis.restore.map(state::RestoreId::octets) != seen.restore {
-                return Err(StoreError::SigningStale {
-                    what: "last restore",
-                });
-            }
-            store.look_write(basis, &apex, asked, &write)
-        })?;
-        Ok(written)
+        let store_write = || {
+            let held = manager.witness_lock();
+            let held = held.as_ref().filter(|held| !held.is_behind());
+            let held = held.ok_or(LookNotWritten::Changed)?;
+            let written = held.on_signing(active.map(Revision::value), |store, basis| {
+                if basis.restore.map(state::RestoreId::octets) != seen.restore {
+                    return Err(StoreError::SigningStale {
+                        what: "last restore",
+                    });
+                }
+                store.look_write(basis, &apex, asked, &write)
+            })?;
+            Ok(written)
+        };
+        // A write that ends a wait asks the clock again here, and holds its verdict to the commit,
+        // as the decision of a step does: a hold of the clock can have come since the look read it.
+        match clock {
+            None => store_write(),
+            Some(clock) => clock
+                .with_signing_time(Ask::default(), |moment| match moment.wait.end() {
+                    Ok(()) => store_write(),
+                    Err(_) => Err(LookNotWritten::Changed),
+                })
+                .map_err(|_| LookNotWritten::Changed)?,
+        }
     }
+}
+
+/// Whether `write` ends a wait, which only a clock that lets one end can do.
+fn ends_a_wait(write: &LookWrite<'_>) -> bool {
+    matches!(
+        write,
+        LookWrite::EndWait { .. }
+            | LookWrite::KeepServer { wait: None, .. }
+            | LookWrite::KeepLost { wait: None, .. }
+    )
 }
 
 /// Whether each wait that `write` carries is of `apex`. The other writes carry no apex.

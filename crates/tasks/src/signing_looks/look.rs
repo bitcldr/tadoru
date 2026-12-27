@@ -8,18 +8,18 @@ use std::time::{Duration, SystemTime};
 use config::SignedZone;
 use dns_proto::{Dnskey, Name};
 use pipeline::{NoLook, ParentAsked};
-use resolver::Family;
 use resolver::look::{
     ApexDenial, Delegated, Delivery, LOOK_SENDS, LookBudget, Missing, ParentReply, ServerQuestion,
     ServerReply, Unasked, ZoneAddresses,
 };
-use signer::{FirstDs, FirstDsError};
+use signer::{FirstDs, FirstDsError, first_ds_key};
 use tadoru_core::{ServerOrigin, UnixSeconds, ZoneLook};
 use tokio::sync::mpsc;
 use zone::signed_file::Denial;
 use zone_store::zone_clock::SharedClock;
 
-use super::report::unconfirmed;
+use super::debt::{Debts, Number};
+use super::report::{server_of, unconfirmed};
 use super::rows::{ListWrites, Rows, Writer};
 use super::{Network, Store};
 use crate::evidence::{ParentShown, parent_shown};
@@ -39,8 +39,18 @@ pub(super) struct Looked {
     pub(super) report: ZoneLook,
     /// Whether a wait of the zone runs, or has to begin.
     pub(super) waits_run: bool,
-    /// Whether a write did not end, so the next look first cuts each wait.
-    pub(super) owes_cut: bool,
+    /// Each address that this look asked and that confirmed.
+    pub(super) confirmed: BTreeSet<SocketAddr>,
+}
+
+/// What a look takes from the task.
+pub(super) struct Kept {
+    pub(super) debts: Debts,
+    /// The last debt that was made when this look began.
+    pub(super) began: Number,
+    pub(super) writes: mpsc::Sender<()>,
+    /// Each address that the look before asked and that confirmed.
+    pub(super) confirmed: BTreeSet<SocketAddr>,
 }
 
 /// Run `work` on the rows of the zone on the blocking pool.
@@ -49,18 +59,23 @@ async fn blocking<S: Store>(
     rows: &mut Rows,
     work: impl FnOnce(&Writer<S>, &mut Rows) + Send + 'static,
 ) {
-    let (writer, mut own) = (writer.clone(), rows.clone());
+    let (own_writer, mut own) = (writer.clone(), rows.clone());
     let done = tokio::task::spawn_blocking(move || {
-        work(&writer, &mut own);
+        work(&own_writer, &mut own);
         own
     });
     match done.await {
         Ok(own) => *rows = own,
-        Err(error) => tracing::error!(
-            target: TARGET,
-            error = &crate::ended(&error) as &(dyn std::error::Error + 'static),
-            "a write of a look at a signed zone panicked"
-        ),
+        Err(error) => {
+            // Nobody knows what was written, or what it was about.
+            let _ = writer.debts.again(&writer.zone.zone);
+            writer.debts.cut(&writer.zone.zone);
+            tracing::error!(
+                target: TARGET,
+                error = &crate::ended(&error) as &(dyn std::error::Error + 'static),
+                "a write of a look at a signed zone panicked"
+            );
+        }
     }
 }
 
@@ -69,18 +84,26 @@ pub(super) async fn look<N: Network, S: Store>(
     store: Arc<S>,
     clock: Arc<SharedClock>,
     zone: SignedZone,
-    owes_cut: bool,
+    kept: Kept,
 ) -> Looked {
     let zone = Arc::new(zone);
     let writer = Writer {
         store,
         clock: Arc::clone(&clock),
         zone: Arc::clone(&zone),
+        debts: kept.debts,
+        began: kept.began,
+        writes: kept.writes,
     };
     let mut rows = Rows::of(&zone);
-    if owes_cut {
-        blocking(&writer, &mut rows, |writer, rows| writer.cut(rows)).await;
-    }
+    // Before this look counts anything.
+    blocking(&writer, &mut rows, |writer, rows| {
+        writer.pay(rows);
+        writer.marked(rows);
+    })
+    .await;
+    // One setting of the family for the whole look.
+    let family = network.family();
     let budget = LookBudget::new(LOOK_SENDS);
     let deadline = std::time::Instant::now() + LOOK_TIME;
 
@@ -116,7 +139,7 @@ pub(super) async fn look<N: Network, S: Store>(
         notify: &zone.targets,
         history: &history,
         lost: rows.lost.is_some(),
-        family: Family::default(),
+        family,
     };
     let names = sources.names();
     // A write that adds time also asks that the addresses of these names are what they are now.
@@ -127,6 +150,12 @@ pub(super) async fn look<N: Network, S: Store>(
         .await
         .unwrap_or_else(|_| nothing_found(&zone.apex, names.names.len()));
     let list = sources.listed(&names, &found);
+    // A server that did not confirm before, or that was not asked, can have shown the old thing
+    // until now, so no wait counts the time since the last look.
+    if list.servers().any(|one| !kept.confirmed.contains(&one)) {
+        writer.debts.cut(&zone.zone);
+        blocking(&writer, &mut rows, |writer, rows| writer.pay(rows)).await;
+    }
 
     // A server that the family setting leaves out has its address and is in `delegated`.
     let is_left_out = |one: &Missing| one.why == Unasked::Family && one.address.is_some();
@@ -142,6 +171,7 @@ pub(super) async fn look<N: Network, S: Store>(
     .await;
 
     let origin = origins(&list, &found, &zone.targets);
+    let asked_servers: BTreeSet<SocketAddr> = list.servers().collect();
     let (server_replies, delivery) = ask_servers(
         &*network, &writer, &mut rows, &list, &shown, &budget, deadline,
     )
@@ -182,11 +212,21 @@ pub(super) async fn look<N: Network, S: Store>(
         })
         .await;
     }
+    let mut confirmed = asked_servers;
+    for one in &missing {
+        if let Some(server) = server_of(one) {
+            confirmed.remove(&server);
+        }
+    }
     let (unconfirmed, cut) = unconfirmed(&missing, origin);
     Looked {
-        // A change of the zone signing key has no row until its next look confirms.
-        waits_run: rows.ready.is_none() || !rows.waits.is_empty() || writer.rolls_zsk(),
-        owes_cut: rows.owes_cut,
+        // A change of the zone signing key has no row until its next look confirms. A key that was
+        // ready for another key file is not ready for this one.
+        waits_run: rows.ready.is_none()
+            || rows.ready != first_ds_key(&zone.file).ok()
+            || !rows.waits.is_empty()
+            || writer.rolls_zsk(),
+        confirmed,
         report: ZoneLook {
             apex: zone.apex.to_string(),
             key_file: *zone.file.identity().octets(),
@@ -257,10 +297,17 @@ async fn ask_servers<N: Network, S: Store>(
             reply = reader.recv() => {
                 let Some(reply) = reply else { break };
                 replies.push(reply);
+                let seen = list.seen(replies.clone(), &writer.zone.file);
+                let old = writer.old_of_rollover(rows, &seen);
+                if !old.is_empty() {
+                    blocking(writer, rows, move |writer, rows| {
+                        writer.start_again_marked(rows, &old);
+                    })
+                    .await;
+                }
                 if is_stored {
                     continue;
                 }
-                let seen = list.seen(replies.clone(), &writer.zone.file);
                 let Ok(judged) = writer.judged(rows, &seen, &shown.servers) else {
                     continue;
                 };

@@ -547,3 +547,19 @@ fn a_read_that_fails_says_so() {
     NOT_OPENED.set(None);
     assert!(matches!(found, Err(LookUnread::KeyFiles)), "{found:?}");
 }
+
+/// A hold of the clock that came after the look read it stops the end of a wait.
+/// Break: end the wait on the verdict that the look had.
+#[test]
+fn a_clock_that_stepped_since_the_look_ends_no_wait() {
+    let (disk, _) = Disk::signed();
+    let server = disk.start(T0);
+    let seen = waiting(&server);
+    server
+        .hands
+        .wall
+        .store(T0 - 86_400, std::sync::atomic::Ordering::SeqCst);
+    let written = end(&server, &seen);
+    assert!(is_changed(&written), "{written:?}");
+    assert_eq!(rows(&disk).waits.len(), 1);
+}

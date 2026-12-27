@@ -1,6 +1,7 @@
 //! A look and the task of the looks, with a network and a store that the test makes, and a real zone
 //! clock on a host that the test moves.
 
+use std::collections::BTreeSet;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -9,6 +10,7 @@ use std::time::{Duration, SystemTime};
 use config::{LookNotWritten, LookRead, LookUnread, LookWrite, SignedZone};
 use dns_proto::{Dnskey, Name, Serial};
 use pipeline::{NoLook, ParentAsked};
+use resolver::Family;
 use resolver::look::{
     Delegated, Delivery, DsAnswer, Heard, KeysReply, LargestTtl, ListedServer, NamedServer,
     ParentReply, ParentServers, ServerQuestion, ServerReply, SignedBy, ZoneAddresses,
@@ -25,6 +27,7 @@ use tokio::sync::{Notify, mpsc};
 use zone::{Zone, ZoneId};
 use zone_store::zone_clock::{Reading, Reliance, Sample, SharedClock, ZoneClock};
 
+use super::debt::Debts;
 use super::report::unconfirmed;
 use super::rows::HISTORY_WAIT;
 use super::*;
@@ -115,6 +118,8 @@ struct Held {
     waits: Vec<SigningWait>,
     lost: Option<RunningWait>,
     servers: Vec<SigningServer>,
+    /// The NOTIFY targets of the zone.
+    targets: Vec<SocketAddr>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -134,6 +139,8 @@ enum Wrote {
     End(Option<[u8; 32]>),
     Withdraw,
     Drop,
+    Saw(WaitKind),
+    Written,
 }
 
 /// Which writes the store refuses.
@@ -144,6 +151,10 @@ enum Refuses {
     /// Each write that adds time, begins a wait or ends one, as where a save changed the servers.
     Adds,
     All,
+    /// The first write alone.
+    First,
+    /// The first write panics.
+    Panics,
 }
 
 /// Whether `write` takes time away from a wait, or keeps what a parent showed.
@@ -181,6 +192,16 @@ struct Disk {
     written: Notify,
     /// The read leaves the zone out, as while it is held, stopped or off.
     away: AtomicBool,
+    /// The number of the last mark, and each mark that stands.
+    marks: Mutex<(u64, Vec<(u64, SigningWait)>)>,
+    /// What the task keeps of the zone between two looks.
+    debts: Debts,
+    /// The read of the zones fails.
+    fails: AtomicBool,
+    /// Where set, the next write waits here.
+    barrier: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+    at_barrier: AtomicBool,
+    confirmed: Mutex<BTreeSet<SocketAddr>>,
 }
 
 impl Disk {
@@ -191,6 +212,12 @@ impl Disk {
             wrote: Mutex::default(),
             written: Notify::new(),
             away: AtomicBool::default(),
+            marks: Mutex::default(),
+            debts: Debts::default(),
+            fails: AtomicBool::default(),
+            barrier: Mutex::default(),
+            at_barrier: AtomicBool::default(),
+            confirmed: Mutex::default(),
         })
     }
 
@@ -205,7 +232,7 @@ impl Disk {
             since: UnixSeconds::new(1),
             brought: Some(Serial::new(SERIAL)),
             largest_ds_ttl: None,
-            targets: Vec::new(),
+            targets: held.targets.clone(),
             restore: None,
             ready: held.ready,
             waits: held.waits.clone(),
@@ -247,7 +274,34 @@ impl Disk {
 }
 
 impl Store for Disk {
+    type Mark = (u64, SigningWait);
+
+    fn saw_old(&self, wait: &SigningWait) -> Self::Mark {
+        let mut marks = self.marks.lock().unwrap();
+        let mark = (marks.0 + 1, wait.clone());
+        marks.0 = mark.0;
+        marks.1.push(mark.clone());
+        self.wrote.lock().unwrap().push(Wrote::Saw(wait.kind));
+        mark
+    }
+
+    fn old_written(&self, mark: &Self::Mark) {
+        self.marks.lock().unwrap().1.retain(|one| one.0 != mark.0);
+        self.wrote.lock().unwrap().push(Wrote::Written);
+    }
+
+    fn old_marks(&self, _: &[u8], _: &[SigningWait]) -> Vec<Self::Mark> {
+        self.marks.lock().unwrap().1.clone()
+    }
+
+    fn is_about(mark: &Self::Mark, wait: &SigningWait) -> bool {
+        mark.1.kind == wait.kind && mark.1.serial == wait.serial
+    }
+
     fn zones(&self) -> Result<LookRead, LookUnread> {
+        if self.fails.load(Ordering::SeqCst) {
+            return Err(LookUnread::Shut);
+        }
         let held = self.held.lock().unwrap();
         let here = held.as_ref().filter(|_| !self.away.load(Ordering::SeqCst));
         Ok(LookRead {
@@ -257,7 +311,17 @@ impl Store for Disk {
     }
 
     fn write(&self, _: &SignedZone, write: LookWrite<'_>) -> Result<Option<u64>, LookNotWritten> {
+        let barrier = self.barrier.lock().unwrap().take();
+        if let Some(barrier) = barrier {
+            self.at_barrier.store(true, Ordering::SeqCst);
+            let _ = barrier.recv();
+        }
         let refuses = *self.refuses.lock().unwrap();
+        if matches!(refuses, Refuses::First | Refuses::Panics) {
+            *self.refuses.lock().unwrap() = Refuses::Nothing;
+            assert!(refuses != Refuses::Panics, "the write of the test");
+            return Err(LookNotWritten::Changed);
+        }
         if refuses == Refuses::All || refuses == Refuses::Adds && !takes_away(&write) {
             return Err(LookNotWritten::Changed);
         }
@@ -336,7 +400,12 @@ struct Net {
     written_first: AtomicBool,
     /// Whether the look of the parent never ends.
     hangs: AtomicBool,
+    /// Ends a look of the parent that hangs.
+    released: Notify,
+    /// Each server of the zone that was asked.
+    asked_servers: Mutex<Vec<SocketAddr>>,
     asked: AtomicUsize,
+    family: Mutex<Family>,
 }
 
 impl Net {
@@ -355,6 +424,9 @@ impl Net {
         Arc::new(Self {
             parent: Mutex::new(vec![parent]),
             parent_delivery: Delivery::Whole,
+            family: Mutex::default(),
+            released: Notify::new(),
+            asked_servers: Mutex::default(),
             shows: Mutex::new(
                 shows
                     .iter()
@@ -402,6 +474,10 @@ impl Net {
 }
 
 impl Network for Net {
+    fn family(&self) -> Family {
+        *self.family.lock().unwrap()
+    }
+
     async fn parent(
         &self,
         _: Name<'static>,
@@ -411,7 +487,7 @@ impl Network for Net {
     ) -> Result<ParentAsked, NoLook> {
         self.asked.fetch_add(1, Ordering::SeqCst);
         if self.hangs.load(Ordering::SeqCst) {
-            std::future::pending::<()>().await;
+            self.released.notified().await;
         }
         let sent = self.parent.lock().unwrap().clone();
         for reply in sent {
@@ -460,6 +536,7 @@ impl Network for Net {
         mpsc::Receiver<ServerReply>,
         impl Future<Output = Result<Delivery, NoLook>> + Send,
     ) {
+        self.asked_servers.lock().unwrap().extend(&servers);
         let (sender, replies) = mpsc::channel(64);
         let shows = self.shows.lock().unwrap().clone();
         let store = self.store.lock().unwrap().clone();
@@ -491,6 +568,26 @@ impl Network for Net {
     }
 }
 
+/// A look with what `store` keeps of the looks before, as the task keeps it.
+async fn looked(
+    network: Arc<Net>,
+    store: Arc<Disk>,
+    clock: Arc<SharedClock>,
+    zone: SignedZone,
+) -> look::Looked {
+    let (writes, _written) = mpsc::channel(1);
+    let kept = look::Kept {
+        debts: store.debts.clone(),
+        began: store.debts.last(),
+        writes,
+        confirmed: store.confirmed.lock().unwrap().clone(),
+    };
+    let of = Arc::clone(&store);
+    let found = look::look(network, store, clock, zone, kept).await;
+    *of.confirmed.lock().unwrap() = found.confirmed.clone();
+    found
+}
+
 /// One look with `network` at the zone of `store`, on a host that has run `by` more.
 async fn look_once(
     network: &Arc<Net>,
@@ -502,7 +599,7 @@ async fn look_once(
     host.pass(by);
     let zone = store.look();
     let (network, store, clock) = (Arc::clone(network), Arc::clone(store), Arc::clone(clock));
-    look::look(network, store, clock, zone, false).await
+    looked(network, store, clock, zone).await
 }
 
 fn held(file: KeyFile) -> Held {
@@ -512,6 +609,7 @@ fn held(file: KeyFile) -> Held {
         waits: Vec::new(),
         lost: None,
         servers: Vec::new(),
+        targets: Vec::new(),
     }
 }
 
@@ -619,9 +717,10 @@ async fn a_wait_does_not_count_over_an_old_thing_that_a_save_met() {
 
         *store.refuses.lock().unwrap() = refuses;
         network.shows.lock().unwrap()[0].1 = Shows::NoKeys;
-        let old = look_once(&network, &store, &host, &clock, hour).await;
+        look_once(&network, &store, &host, &clock, hour).await;
         // A start again takes time away, so a save refuses none of the writes of this look.
-        assert_eq!(old.owes_cut, refuses == Refuses::All);
+        let id = ZoneId::new("own").unwrap();
+        assert_eq!(store.debts.is_open(&id), refuses == Refuses::All);
 
         *store.refuses.lock().unwrap() = Refuses::Nothing;
         network.shows.lock().unwrap()[0].1 = Shows::Keys;
@@ -629,7 +728,7 @@ async fn a_wait_does_not_count_over_an_old_thing_that_a_save_met() {
         host.pass(4 * hour);
         let zone = store.look();
         let (network_of, store_of) = (Arc::clone(&network), Arc::clone(&store));
-        look::look(network_of, store_of, Arc::clone(&clock), zone, old.owes_cut).await;
+        looked(network_of, store_of, Arc::clone(&clock), zone).await;
         assert!(!store.wrote().contains(&Wrote::End(Some(key))));
         let proved = store.wait().unwrap().proved_ms;
         match refuses {
@@ -660,6 +759,7 @@ async fn a_server_that_goes_back_takes_the_key_back() {
         }
         let before = ended.waits.clone();
         let store = Disk::new(Some(ended));
+        *store.confirmed.lock().unwrap() = [at(1)].into();
         look_once(&network, &store, &host, &clock, Duration::ZERO).await;
         let wrote = store.wrote();
         let taken = match is_rolling {
@@ -773,6 +873,56 @@ async fn a_zone_whose_keys_change_has_a_wait_that_runs() {
 
     let found = look_once(&network, &store, &host, &clock, Duration::ZERO).await;
     assert!(store.wait().is_none() && found.waits_run);
+}
+
+/// While a change of the zone signing key runs, a server that shows the old keys starts its wait
+/// again. The mark stands before the write of that, and it goes once the row is written.
+/// Breaks: no mark. The mark goes although the write did not end. No later look takes it up.
+#[tokio::test]
+async fn an_old_key_set_marks_the_wait_of_a_change_and_starts_it_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::new();
+    let clock = host.clock(dir.path());
+    let hour = Duration::from_secs(60 * 60);
+    for refused in [false, true] {
+        let file = rolling();
+        let network = Net::new(&file, &[(1, Shows::NoKeys)]);
+        let mut begun = held(file);
+        begun.ready = Some(first_ds_key(&begun.file).unwrap());
+        begun.waits = vec![first_wait(&begun.file, 2 * hour)];
+        let store = Disk::new(Some(begun));
+        *store.confirmed.lock().unwrap() = [at(1)].into();
+        if refused {
+            *store.refuses.lock().unwrap() = Refuses::All;
+        }
+
+        look_once(&network, &store, &host, &clock, Duration::ZERO).await;
+        // Each start again can be more than one write, so doubles in a row count once.
+        let marks = || {
+            let wrote = store.wrote().into_iter();
+            let marks = wrote
+                .filter(|one| matches!(one, Wrote::Saw(_) | Wrote::Written | Wrote::Put { .. }))
+                .map(|one| match one {
+                    Wrote::Put { wait, .. } if wait.proved_ms == 0 => "start",
+                    Wrote::Saw(WaitKind::Dnskey) => "saw",
+                    Wrote::Written => "written",
+                    _ => "other",
+                })
+                .collect::<Vec<_>>();
+            let mut marks = marks;
+            marks.dedup();
+            marks
+        };
+        if refused {
+            assert_eq!(marks(), ["saw"]);
+            *store.refuses.lock().unwrap() = Refuses::Nothing;
+            network.shows.lock().unwrap()[0].1 = Shows::Keys;
+            look_once(&network, &store, &host, &clock, hour).await;
+        }
+        let marks = marks();
+        assert!(marks.starts_with(&["saw", "start", "written"]), "{marks:?}");
+        assert_eq!(store.wait().unwrap().proved_ms, 0, "{refused}");
+    }
 }
 
 /// Each server is named once, with what says the most about it, and the list is bounded.
@@ -915,4 +1065,282 @@ async fn no_wait_counts_the_time_of_a_zone_that_was_away() {
     assert_eq!(network.asked.load(Ordering::SeqCst), 3);
     assert!(store.wait().unwrap().proved_ms < hour, "start");
     looking.stop().await;
+}
+
+fn own() -> ZoneId {
+    ZoneId::new("own").unwrap()
+}
+
+/// A start again or a key that goes back, whose write did not end, is written by the next look,
+/// although every server confirms then.
+/// Breaks: a failed write owes a cut alone. A write that panics owes nothing.
+#[tokio::test]
+async fn a_take_away_that_did_not_end_is_written_by_the_next_look() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::new();
+    let clock = host.clock(dir.path());
+    let hour = Duration::from_secs(60 * 60);
+    for (refuses, is_ready) in [
+        (Refuses::All, false),
+        (Refuses::Panics, false),
+        (Refuses::All, true),
+    ] {
+        let file = csk();
+        let network = Net::new(&file, &[(1, Shows::NoKeys)]);
+        let mut begun = held(file);
+        match is_ready {
+            true => begun.ready = Some(first_ds_key(&begun.file).unwrap()),
+            false => begun.waits = vec![first_wait(&begun.file, hour)],
+        }
+        let store = Disk::new(Some(begun));
+        *store.confirmed.lock().unwrap() = [at(1)].into();
+        *store.refuses.lock().unwrap() = refuses;
+        look_once(&network, &store, &host, &clock, Duration::ZERO).await;
+        assert!(store.debts.is_open(&own()), "{is_ready}");
+
+        *store.refuses.lock().unwrap() = Refuses::Nothing;
+        network.shows.lock().unwrap()[0].1 = Shows::Keys;
+        look_once(&network, &store, &host, &clock, hour).await;
+        assert!(!store.debts.is_open(&own()), "{is_ready}");
+        match is_ready {
+            true => assert_eq!(store.look().ready, None),
+            false => assert_eq!(store.wait().unwrap().proved_ms, 0),
+        }
+    }
+}
+
+/// Where the write of a cut does not end, the look adds no time and ends no wait.
+/// Break: a debt does not stop a write that adds.
+#[tokio::test]
+async fn a_look_that_owes_a_cut_it_cannot_write_adds_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::new();
+    let clock = host.clock(dir.path());
+    let hour = Duration::from_secs(60 * 60);
+    let file = csk();
+    let key = first_ds_key(&file).unwrap();
+    let network = Net::new(&file, &[(1, Shows::Keys)]);
+    let mut almost = held(file);
+    almost.waits = vec![first_wait(&almost.file, WEEK - 2 * hour)];
+    let store = Disk::new(Some(almost));
+    look_once(&network, &store, &host, &clock, Duration::ZERO).await;
+
+    store.age(4 * hour);
+    store.debts.cut(&own());
+    *store.refuses.lock().unwrap() = Refuses::First;
+    look_once(&network, &store, &host, &clock, 4 * hour).await;
+    assert!(!store.wrote().contains(&Wrote::End(Some(key))));
+    let proved = u64::try_from((WEEK - 2 * hour).as_millis()).unwrap();
+    assert_eq!(store.wait().unwrap().proved_ms, proved);
+}
+
+/// With IPv6 off, an IPv6 server of the history is not asked, and the list is not whole.
+/// Break: look with each family.
+#[tokio::test]
+async fn a_look_sends_to_the_families_of_the_walk_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::new();
+    let clock = host.clock(dir.path());
+    let file = csk();
+    let network = Net::new(&file, &[(1, Shows::Keys)]);
+    *network.family.lock().unwrap() = Family::Disabled;
+    let six: SocketAddr = "[2001:db8::1]:53".parse().unwrap();
+    let mut begun = held(file);
+    begun.servers = vec![SigningServer {
+        apex: b"\x07example\x04test\x00".to_vec(),
+        server: six,
+        wait: running(Duration::ZERO),
+    }];
+    let store = Disk::new(Some(begun));
+
+    let found = look_once(&network, &store, &host, &clock, Duration::ZERO).await;
+    assert!(!found.report.whole);
+    assert!(!network.asked_servers.lock().unwrap().contains(&six));
+}
+
+/// The mark of a list that lost a server does not run out while the parent does not say which
+/// servers it names.
+/// Break: count the time of the mark at each look.
+#[tokio::test]
+async fn the_mark_of_a_lost_server_waits_for_the_parent() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::new();
+    let clock = host.clock(dir.path());
+    let file = csk();
+    for what in ["unknown", "part"] {
+        let mut network = Net::new(&file, &[(1, Shows::Keys)]);
+        match what {
+            "unknown" => network.parent.lock().unwrap()[0].delegated = Delegated::Unknown,
+            _ => Arc::get_mut(&mut network).unwrap().parent_delivery = Delivery::Part,
+        }
+        let mut begun = held(copy(&file));
+        begun.lost = Some(running(WEEK));
+        let store = Disk::new(Some(begun));
+
+        look_once(&network, &store, &host, &clock, Duration::ZERO).await;
+        let wrote = store.wrote();
+        assert!(!wrote.contains(&Wrote::Lost(None)), "{what}: {wrote:?}");
+    }
+}
+
+/// A look that asks an address which did not confirm at the look before counts no time since then:
+/// an address that the parent names now, and a NOTIFY target that a save added.
+/// Break: compare nothing with the look before.
+#[tokio::test]
+async fn a_server_that_is_new_to_the_looks_cuts_the_time_since_the_last_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::new();
+    let clock = host.clock(dir.path());
+    let hour = Duration::from_secs(60 * 60);
+    for is_target in [false, true] {
+        let file = csk();
+        let network = Net::new(&file, &[(1, Shows::Keys)]);
+        let mut begun = held(file);
+        begun.waits = vec![first_wait(&begun.file, hour)];
+        let store = Disk::new(Some(begun));
+        look_once(&network, &store, &host, &clock, Duration::ZERO).await;
+
+        store.age(4 * hour);
+        let added = match is_target {
+            true => SocketAddr::new(at(1).ip(), 5353),
+            false => at(2),
+        };
+        network.shows.lock().unwrap().push((added, Shows::Keys));
+        if is_target {
+            store.held.lock().unwrap().as_mut().unwrap().targets = vec![added];
+        }
+        look_once(&network, &store, &host, &clock, 4 * hour).await;
+        assert!(network.asked_servers.lock().unwrap().contains(&added));
+        let proved = u64::try_from((2 * hour).as_millis()).unwrap();
+        assert!(store.wait().unwrap().proved_ms < proved, "{is_target}");
+    }
+}
+
+/// A read that failed, and a read that did not give a zone while its look ran, leave a cut that the
+/// end of that look does not take away.
+/// Breaks: a failed read owes nothing. The end of a look clears what a later read set.
+#[tokio::test(start_paused = true)]
+async fn what_a_read_owes_stands_until_a_later_look_writes_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::new();
+    let clock = host.clock(dir.path());
+    let four_hours = Duration::from_secs(4 * 60 * 60);
+    let hour = u64::try_from(HOUR.as_millis()).unwrap();
+    for what in ["failed", "away"] {
+        let file = csk();
+        let network = Net::new(&file, &[(1, Shows::Keys)]);
+        network.hangs.store(what == "away", Ordering::SeqCst);
+        let mut begun = held(file);
+        begun.waits = vec![first_wait(&begun.file, Duration::ZERO)];
+        let store = Disk::new(Some(begun));
+        let report = Arc::new(ArcSwap::<SigningLooks>::default());
+        let looking = started(
+            Arc::clone(&network),
+            Arc::clone(&store),
+            Arc::clone(&clock),
+            report,
+        );
+        pass(&host, MINUTE).await;
+        let flag = match what {
+            "failed" => &store.fails,
+            _ => &store.away,
+        };
+        flag.store(true, Ordering::SeqCst);
+        pass(&host, TICK).await;
+        network.hangs.store(false, Ordering::SeqCst);
+        network.released.notify_one();
+        pass(&host, MINUTE).await;
+        store.age(four_hours);
+        flag.store(false, Ordering::SeqCst);
+        pass(&host, HOUR + TICK).await;
+        assert_eq!(network.asked.load(Ordering::SeqCst), 2, "{what}");
+        assert!(store.wait().unwrap().proved_ms < hour, "{what}");
+        looking.stop().await;
+    }
+}
+
+/// The stop waits for a write that began, up to its bound, and the report says where one had not
+/// ended then.
+/// Breaks: the stop does not wait. It waits for ever. It does not say.
+#[tokio::test(start_paused = true)]
+async fn the_stop_waits_for_a_write_that_began() {
+    let dir = tempfile::tempdir().unwrap();
+    for ends in [true, false] {
+        let host = Host::new();
+        let file = csk();
+        let network = Net::new(&file, &[(1, Shows::Keys)]);
+        let store = Disk::new(Some(held(file)));
+        let (release, barrier) = std::sync::mpsc::channel();
+        *store.barrier.lock().unwrap() = Some(barrier);
+        let report = Arc::new(ArcSwap::<SigningLooks>::default());
+        let looking = started(
+            network,
+            Arc::clone(&store),
+            host.clock(dir.path()),
+            Arc::clone(&report),
+        );
+        while !store.at_barrier.load(Ordering::SeqCst) {
+            tokio::time::advance(Duration::from_secs(1)).await;
+            tokio::task::spawn_blocking(|| {}).await.unwrap();
+        }
+        let stopping = tokio::spawn(looking.stop());
+        for _ in 0..20 {
+            tokio::task::spawn_blocking(|| {}).await.unwrap();
+        }
+        assert!(!stopping.is_finished(), "{ends}");
+        match ends {
+            true => release.send(()).unwrap(),
+            false => tokio::time::advance(STOP_BOUND + Duration::from_secs(1)).await,
+        }
+        stopping.await.unwrap();
+        assert_eq!(report.load().task, SigningTask::Stopped, "{ends}");
+        assert_eq!(report.load().writing, !ends, "{ends}");
+        let _ = release.send(());
+    }
+}
+
+/// A key that was ready for another key file is not ready for this one, so the zone is looked at
+/// each hour.
+/// Break: take any ready key for this one.
+#[tokio::test]
+async fn a_ready_key_of_another_file_leaves_the_wait_to_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::new();
+    let clock = host.clock(dir.path());
+    let file = csk();
+    let network = Net::new(&file, &[(1, Shows::NoKeys)]);
+    let mut begun = held(file);
+    begun.ready = Some([1; 32]);
+    let store = Disk::new(Some(begun));
+
+    let found = look_once(&network, &store, &host, &clock, Duration::ZERO).await;
+    assert!(found.waits_run && store.wait().is_none());
+}
+
+/// The zones that are due come in the order of their due time, one with no look yet first.
+/// Break: take the order of the read, so the last zones of a long read never get a turn.
+#[tokio::test(start_paused = true)]
+async fn the_zone_that_waited_longest_is_looked_at_first() {
+    let held = held(csk());
+    let zone = |id: &str| SignedZone {
+        zone: ZoneId::new(id).unwrap(),
+        ..Disk::zone(&held)
+    };
+    let mut memory = Memory::default();
+    let now = Instant::now();
+    tokio::time::advance(2 * HOUR).await;
+    let file = held.file.identity();
+    for (id, after) in [("later", HOUR), ("sooner", MINUTE)] {
+        memory
+            .due
+            .insert(ZoneId::new(id).unwrap(), (file, now + after));
+    }
+    let found = LookRead {
+        zones: vec![zone("later"), zone("sooner"), zone("new")],
+        faults: Vec::new(),
+    };
+    let mut watch = Watch::new(Arc::default());
+    let due = memory.read(Ok(found), &HashSet::new(), &mut watch);
+    let order: Vec<&str> = due.iter().map(|zone| zone.zone.as_str()).collect();
+    assert_eq!(order, ["new", "sooner", "later"]);
 }
