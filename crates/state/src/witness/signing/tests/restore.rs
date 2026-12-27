@@ -647,6 +647,71 @@ fn an_override_of_an_archive_that_nothing_proves_ends_unknown() {
     }
 }
 
+/// The receipt of a goal or of a statement comes in with its row in the ledger of the archive, so the next
+/// start ends that row as applied. A row of another way, id, apex or command is of another act: it ends as
+/// unknown, and the receipt stays out. The goal and the statement themselves never come in.
+/// Breaks: no row of the ledger fits such a receipt. Each way fits it.
+#[test]
+fn the_receipt_of_what_a_person_said_comes_in_with_its_row() {
+    use OverrideWay::{CancelRollover, Delete, Finish, Leave, Serve, StateParent, StateServer};
+    let server = SaidFact::Server(std::net::SocketAddr::from(([192, 0, 2, 1], 53)));
+    let says: [(OverrideWay, Result<GoalChoice, SaidFact>); 4] = [
+        (Finish, Ok(GoalChoice::Finish)),
+        (CancelRollover, Ok(GoalChoice::Cancel)),
+        (StateServer, Err(server)),
+        (StateParent, Err(SaidFact::Parent)),
+    ];
+    let own = |way| ("c", "a.test", way, [3; 16]);
+    for (way, says) in says {
+        for (name, at, asked, audit) in [
+            own(way),
+            own(Serve),
+            own(Leave),
+            own(Delete),
+            ("c", "a.test", way, [7; 16]),
+            ("c", "b.test", way, [3; 16]),
+            ("d", "a.test", way, [3; 16]),
+        ] {
+            let case = format!("{way:?}: {name} {at} {asked:?} {audit:?}");
+            let fits = (name, at, asked, audit) == own(way);
+            let (_dir, local) = store();
+            let (_copy_dir, copy) = store();
+            sign(&copy, "a.test");
+            let (command, name_of, now) = (command("c"), apex("a.test"), basis(&copy, AFTER));
+            let said = SaidStep {
+                command: &command,
+                audit: [3; 16],
+                apex: &name_of,
+                zone_id: "zone",
+                key_identity: [5; 32],
+                serial: Some(Serial::new(6)),
+                goal: 0,
+            };
+            match says {
+                Ok(choice) => copy.choose_goal(&said, choice, &now, AT).unwrap(),
+                Err(fact) => copy.state_fact(&said, fact, &now, AT).unwrap(),
+            };
+            let (_ledger_dir, ledger) = ledger();
+            asks(&ledger, name, &apex(at), asked, audit);
+            let unknown = settle_restored_overrides(&ledger, Some(&copy), LATER).unwrap();
+            assert_eq!(unknown, usize::from(!fits), "{case}");
+            let restore = restore_of(ID, false, &|_, _| HoldWord::None);
+            merged_with(&local, &copy, &ledger, &restore, LATER);
+            let held = rows(&local);
+            assert_eq!((held.rollovers, held.facts), (vec![], vec![]), "{case}");
+            let receipt = local.decision(&command).unwrap();
+            assert_eq!(receipt.is_some(), fits, "{case}");
+            if let Some(receipt) = receipt {
+                let row = ledger.signing_override(&command).unwrap().unwrap();
+                assert_eq!(row.state, AuditState::Received, "{case}");
+                assert!(receipt.carried_out(&row).is_some(), "{case}");
+                assert_eq!(receipt.head.kind, DecisionKind::Said, "{case}");
+                assert_eq!(receipt.head.end.unwrap().result, DecisionResult::Applied);
+            }
+        }
+    }
+}
+
 /// The merge of a restore moves a row that an open decision of this node owes, and fences it, because
 /// the restore ends that decision. The same row through a write of the writer is refused. Break: the
 /// merge writes its rows as the writer does, and no restore goes over an open decision.

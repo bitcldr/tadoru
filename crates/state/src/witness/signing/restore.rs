@@ -339,8 +339,15 @@ fn carries_out(head: &DecisionHead, stored: &StoredTarget, row: &OverrideRow) ->
         DecisionKind::Generation { .. } => {
             row.asked == OverrideWay::Leave && stored.target.fact == SignedFact::End
         }
-        // No row of the ledger asks for a statement yet.
-        DecisionKind::Keys | DecisionKind::Said => false,
+        // The receipt does not keep which of them a person said. The id of the row does.
+        DecisionKind::Said => matches!(
+            row.asked,
+            OverrideWay::Finish
+                | OverrideWay::CancelRollover
+                | OverrideWay::StateServer
+                | OverrideWay::StateParent
+        ),
+        DecisionKind::Keys => false,
     };
     is_way
         && head.command == row.command
