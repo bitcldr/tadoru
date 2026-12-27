@@ -241,6 +241,22 @@ fn only_what_takes_time_away_is_written_over_another_list() {
     for what in ["target", "stop", "hold"] {
         let (disk, _) = Disk::signed();
         let server = disk.start(T0);
+        // The first DS wait ended, so a withdraw and a drop have a row to take away.
+        let seen = looked_at(&server);
+        let first = first_wait(&seen);
+        let revision = put(&server, &seen, &first, None).unwrap().unwrap();
+        let first = SigningWait { revision, ..first };
+        let end = LookWrite::EndWait {
+            expect: &first,
+            ready: Some([3; 32]),
+            at: at(10),
+        };
+        server
+            .manager
+            .zones()
+            .signing()
+            .write_look(&seen, end)
+            .unwrap();
         let seen = looked_at(&server);
         let proved = SigningWait {
             proved_ms: 500,
@@ -298,6 +314,20 @@ fn only_what_takes_time_away_is_written_over_another_list() {
             needed_ms: old.needed_ms - 1,
             ..cut.clone()
         };
+        let booted = SigningWait {
+            proved_ms: 0,
+            boot_id: [7; 16],
+            ..old.clone()
+        };
+        let timed = SigningWait {
+            proved_ms: 1,
+            ..cut.clone()
+        };
+        let withdraw = |wait, expect| LookWrite::WithdrawReady {
+            key: [3; 32],
+            wait,
+            expect: Some(expect),
+        };
         let server_of = |wait| LookWrite::KeepServer {
             server: server_at,
             read: of_list,
@@ -322,6 +352,8 @@ fn only_what_takes_time_away_is_written_over_another_list() {
             server_of(Some(of_list)),
             lost_of(None),
             lost_of(Some(lost)),
+            withdraw(&booted, old),
+            withdraw(&timed, old),
         ];
         for one in adds {
             let written = write(one);
@@ -345,12 +377,33 @@ fn only_what_takes_time_away_is_written_over_another_list() {
             expect: Some(&cut),
             ds_ttl: None,
         };
-        write(again).unwrap();
+        let revision = write(again).unwrap().unwrap();
+        let zero = SigningWait {
+            proved_ms: 0,
+            revision,
+            ..cut.clone()
+        };
+        let drop_ready = LookWrite::DropReady { key: [3; 32] };
+        if what == "stop" {
+            write(drop_ready).unwrap();
+            assert!(looked_ready(&disk).is_none(), "{what}");
+            assert_eq!(write(withdraw(&zero, &zero)).unwrap(), None, "{what}");
+        } else {
+            assert!(write(withdraw(&zero, &zero)).unwrap().is_some(), "{what}");
+            assert!(looked_ready(&disk).is_none(), "{what}");
+            write(drop_ready).unwrap();
+        }
         let rows = rows(&disk);
         assert_eq!(rows.waits[0].proved_ms, 0, "{what}");
         assert_eq!(rows.servers[0].wait.boot_id, [0; 16], "{what}");
         assert_eq!(rows.parents[0].lost.unwrap().boot_id, [0; 16], "{what}");
     }
+}
+
+/// The key with which the first DS wait of the zone ended, as the store holds it.
+fn looked_ready(disk: &Disk) -> Option<[u8; 32]> {
+    let row = rows(disk).served_signed.into_iter().next().unwrap();
+    row.ds_ready.map(|ready| ready.key)
 }
 
 /// Break: take the wait of another apex than the one that was checked.

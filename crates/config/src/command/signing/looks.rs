@@ -292,9 +292,9 @@ fn is_of_apex(write: &LookWrite<'_>, apex: &[u8]) -> bool {
 /// no later look counts time over what was seen.
 fn takes_time_away(write: &LookWrite<'_>) -> bool {
     match *write {
-        LookWrite::SawParent { .. }
-        | LookWrite::WithdrawReady { .. }
-        | LookWrite::DropReady { .. } => true,
+        LookWrite::SawParent { .. } | LookWrite::DropReady { .. } => true,
+        // The wait that a withdraw begins has no time and no last look to count from.
+        LookWrite::WithdrawReady { wait, .. } => wait.proved_ms == 0 && wait.boot_id == [0; 16],
         LookWrite::PutWait { wait, expect, .. } => expect.is_some_and(|old| no_more(wait, old)),
         LookWrite::KeepServer { read, wait, .. } | LookWrite::KeepLost { read, wait } => {
             wait.is_some_and(|wait| is_cut(wait, read))
