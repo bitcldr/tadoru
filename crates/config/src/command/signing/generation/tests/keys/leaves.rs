@@ -7,7 +7,7 @@ use state::{Permission, SigningRows, TargetState};
 
 use super::*;
 use crate::command::applying::owner::State;
-use crate::command::signing::generation::tests::looks::{ds_wait, looked_at, put};
+use crate::command::signing::generation::tests::looks::{ds_wait, forward, looked_at, put};
 use crate::command::signing::guard::STOP_OWED;
 use crate::command::signing::guard::hooks::permit;
 use state::CLEANUP_CANCELLED;
@@ -166,6 +166,7 @@ const RETIRED: &str = "keys.retired-1.toml";
 fn the_whole_wait_for_the_ds_lets_the_signing_end() {
     let zoned = Zoned::new();
     let server = zoned.start();
+    forward(&server, "route", "test");
     let seen = looked_at(&server);
     put(&server, &seen, &ds_wait(&seen), None).unwrap();
     server.save("leave", replace(META, PLAIN)).unwrap();

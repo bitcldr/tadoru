@@ -9,13 +9,17 @@
 //! All that the row has to be is asked here: of the last restore, of the key file that signed last and
 //! is still in place, whole for the length that the largest DS TTL asks, and a clock that lets a wait
 //! end.
+//!
+//! A name of local use with no route over its parent has no DS record that a look can see, so no wait
+//! runs for it. A person says in the command that ends its signing what this server cannot see.
 
 use std::time::Duration;
 
 use dns_proto::Name;
-use signer::Lengths;
+use signer::{KeyFileId, Lengths};
 use state::{Permission, PermissionEvidence, SigningWait, WaitKind};
 use tadoru_core::UnixSeconds;
+use tadoru_core::local_use::is_local_use;
 use zone::ZoneId;
 use zone_store::zone_clock::Ask;
 
@@ -28,6 +32,18 @@ mod tests;
 
 const HOUR: u64 = 60 * 60;
 const DAY: u64 = 24 * HOUR;
+
+/// What a person says that this server cannot see of a name with no parent zone.
+const NO_PARENT: &str = "no parent zone has a DS record of this zone, and no resolver has its key \
+                         as a trust anchor";
+
+/// The confirmation of [`NO_PARENT`] in the command that ends the signing of a name of local use. It
+/// is of one zone and of the key file that was in place for it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct NoParentSaid {
+    pub apex: Name<'static>,
+    pub key: KeyFileId,
+}
 
 /// Why the looks do not yet permit a name to leave the signed state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,6 +58,8 @@ pub(super) enum NotYet {
     Clock,
     /// The store of the facts of the signing gives nothing now.
     NotRead,
+    /// A name of local use, and the command has no confirmation of this zone and its key file.
+    Unconfirmed,
 }
 
 impl NotYet {
@@ -68,6 +86,11 @@ impl NotYet {
             Self::NotRead => String::from(
                 "The server cannot read the facts of the signing now. Send the change again later",
             ),
+            Self::Unconfirmed => format!(
+                "The zone is a name of local use, so the server can see no parent of it. The end \
+                 of signing needs a confirmation in the same command: {NO_PARENT}. Make sure that \
+                 this is true, and send the change again with the confirmation"
+            ),
         }
     }
 }
@@ -88,13 +111,28 @@ fn words(left: Duration) -> String {
 }
 
 impl Locked<'_> {
-    /// The permission of the looks for the signed name `apex` of the zone `id` to leave the signed
-    /// state.
+    /// The permission for the signed name `apex` of the zone `id` to leave the signed state with no
+    /// override: that of the looks, or that of `said` for a name of local use.
     ///
     /// # Errors
     ///
     /// [`NotYet`] with what is missing.
-    pub(super) fn ds_gone(&self, id: &ZoneId, apex: &Name<'_>) -> Result<Permission, NotYet> {
+    pub(super) fn ds_gone(
+        &self,
+        id: &ZoneId,
+        apex: &Name<'_>,
+        said: Option<&NoParentSaid>,
+    ) -> Result<Permission, NotYet> {
+        let files = self.key_files.as_ref().and_then(|open| open().ok());
+        let current = files.and_then(|files| files.current(id).ok().flatten());
+        if self.has_no_parent_to_ask(apex) {
+            let is_of_this = |said: &&NoParentSaid| {
+                apex_key(&said.apex) == apex_key(apex) && current == Some(said.key)
+            };
+            said.filter(is_of_this).ok_or(NotYet::Unconfirmed)?;
+            let text = format!("a person confirmed that {NO_PARENT}");
+            return self.shown_now(text).ok_or(NotYet::NotRead);
+        }
         let apex = apex_key(apex);
         let rows = {
             let held = self.witness_lock();
@@ -108,8 +146,6 @@ impl Locked<'_> {
         }
         let served = rows.served_signed.iter().find(|row| row.apex == apex);
         let key = served.and_then(|row| row.key).ok_or(NotYet::NotSeen)?;
-        let files = self.key_files.as_ref().and_then(|open| open().ok());
-        let current = files.and_then(|files| files.current(id).ok().flatten());
         if current.map(|current| *current.octets()) != Some(key) {
             return Err(NotYet::NotSeen);
         }
@@ -139,14 +175,33 @@ impl Locked<'_> {
         if !matches!(ends, Ok(true)) {
             return Err(NotYet::Clock);
         }
+        let text = format!(
+            "no server of the parent showed a DS record for {} days",
+            proved.as_secs() / DAY
+        );
+        self.shown_now(text).ok_or(NotYet::Clock)
+    }
+
+    /// Whether `apex` is a name of local use and the served configuration has no `[[forward]]` and
+    /// no stub over its parent, so that no look asks about it and no route says who holds the zone
+    /// above.
+    pub(super) fn has_no_parent_to_ask(&self, apex: &Name<'_>) -> bool {
+        let Some(served) = self.live.as_ref().map(|live| live.snapshot()) else {
+            return false;
+        };
+        let routed = apex.parent().is_some_and(|parent| {
+            let mut forwards = served.server.forwards().iter();
+            forwards.any(|forward| parent.is_subdomain_of(forward.suffix()))
+                || served.stubs.covering(&parent).is_some()
+        });
+        is_local_use(apex) && !routed
+    }
+
+    /// The permission of `text`, at the wall time of the server now.
+    fn shown_now(&self, text: String) -> Option<Permission> {
+        let clock = self.signing_clock.get()?;
         let wall = clock.with_limit_and_wall(|_, wall| wall);
-        let now = UnixSeconds::of(wall.map_err(|_| NotYet::Clock)?);
-        Ok(Permission::shown(PermissionEvidence {
-            text: format!(
-                "no server of the parent showed a DS record for {} days",
-                proved.as_secs() / DAY
-            ),
-            at: now,
-        }))
+        let at = UnixSeconds::of(wall.ok()?);
+        Some(Permission::shown(PermissionEvidence { text, at }))
     }
 }

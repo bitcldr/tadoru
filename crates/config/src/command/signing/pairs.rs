@@ -291,7 +291,7 @@ impl Locked<'_> {
                 asks?;
                 hooks::permitted(name).or_else(|| {
                     let id = pair.before?.id;
-                    let shown = self.ds_gone(id, name);
+                    let shown = self.ds_gone(id, name, None);
                     shown.map_err(|why| not_yet.set(Some(why))).ok()
                 })
             })

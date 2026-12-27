@@ -1,8 +1,11 @@
 //! What the looks at the servers of a signed zone read and write, with real keys and the real store.
 
+use dns_proto::Name;
+use signer::KeyFileId;
 use state::{DsTtlSeen, RunningWait, SigningWait, WaitKind};
 
 use super::*;
+use crate::command::signing::ds_gone::{NoParentSaid, NotYet};
 use crate::command::{
     KeyFileFault, LookKeyFault, LookNotWritten, LookRead, LookUnread, LookWrite, SignedZone,
 };
@@ -695,6 +698,13 @@ pub(super) fn ds_wait(seen: &SignedZone) -> SigningWait {
     }
 }
 
+/// Forward the names under `suffix`, in a save with the name `command`. A route over `test.` makes
+/// the zone of these tests one whose DS record the looks wait for.
+pub(super) fn forward(server: &Server, command: &str, suffix: &str) {
+    let text = format!("[[forward]]\nsuffix = \"{suffix}\"\nto = [\"192.0.2.53\"]\n");
+    server.save(command, replace("server.toml", &text)).unwrap();
+}
+
 /// What the save `name`, which takes the signing table of the zone away, is answered.
 fn signing_off(server: &Server, name: &str) -> Result<(), String> {
     let saved = server.save(name, replace(META, PLAIN));
@@ -710,6 +720,7 @@ fn a_wait_that_is_not_whole_keeps_the_zone_signed() {
     let refused = |change: &dyn Fn(&mut SigningWait), ttl_days: u32, says: &str| {
         let (disk, _) = Disk::signed();
         let server = disk.start(T0);
+        forward(&server, "route", "test");
         let seen = looked_at(&server);
         let mut wait = ds_wait(&seen);
         change(&mut wait);
@@ -756,6 +767,7 @@ fn a_wait_that_is_not_whole_keeps_the_zone_signed() {
 fn a_ds_that_shows_again_or_a_held_clock_keeps_the_zone_signed() {
     let (disk, _) = Disk::signed();
     let server = disk.start(T0);
+    forward(&server, "route", "test");
     let seen = looked_at(&server);
     put(&server, &seen, &ds_wait(&seen), None).unwrap();
     let wait = looked_at(&server).waits.remove(0);
@@ -774,4 +786,99 @@ fn a_ds_that_shows_again_or_a_held_clock_keeps_the_zone_signed() {
     let refused = signing_off(&server, "held").unwrap_err();
     assert!(refused.contains("lets no wait end"), "{refused}");
     assert_eq!(rows(&disk).served_signed.len(), 1);
+}
+
+/// What the judge says of the end of the signing of the zone with `said`.
+fn judged(server: &Server, said: Option<&NoParentSaid>) -> Result<state::Permission, NotYet> {
+    let applying = server.manager.hold_applying().unwrap();
+    applying.locked().ds_gone(&id(), &name(APEX), said)
+}
+
+fn name(text: &str) -> Name<'static> {
+    Name::from_text(text).unwrap()
+}
+
+/// A name of local use with no route over its parent leaves only with the confirmation of this zone
+/// and its key file. No wait of the looks counts for it, and the refusal says what to confirm.
+/// Breaks: no confirmation is asked. A whole wait is enough. The key file or the zone of the
+/// confirmation is not read.
+#[test]
+fn a_name_of_local_use_leaves_only_with_the_confirmation() {
+    let (disk, _) = Disk::signed();
+    let server = disk.start(T0);
+    let seen = looked_at(&server);
+    put(&server, &seen, &ds_wait(&seen), None).unwrap();
+    // A route beside the parent says nothing about it.
+    forward(&server, "beside", "other.test");
+
+    let refused = signing_off(&server, "off").unwrap_err();
+    let confirm = "no parent zone has a DS record of this zone, and no resolver has its key as a \
+                   trust anchor";
+    assert!(refused.contains(confirm), "{refused}");
+    assert!(refused.contains("with the confirmation"), "{refused}");
+    assert_eq!(rows(&disk).served_signed.len(), 1);
+    assert_eq!(judged(&server, None), Err(NotYet::Unconfirmed));
+
+    let said = NoParentSaid {
+        apex: name(APEX),
+        key: seen.file.identity(),
+    };
+    let permitted = judged(&server, Some(&said)).unwrap();
+    let text = format!("{permitted:?}");
+    assert!(text.contains("a person confirmed that no parent"), "{text}");
+
+    let other_key = NoParentSaid {
+        key: KeyFileId::from_octets([3; 32]),
+        ..said.clone()
+    };
+    let other_zone = NoParentSaid {
+        apex: name("other.test"),
+        ..said
+    };
+    for said in [other_key, other_zone] {
+        assert_eq!(judged(&server, Some(&said)), Err(NotYet::Unconfirmed));
+    }
+}
+
+/// A route over the parent that comes after the person confirmed asks the wait of the looks again.
+/// Breaks: the routes are not read.
+#[test]
+fn a_route_over_the_parent_ends_what_the_confirmation_is_for() {
+    let stub = Payload::CreateFile {
+        path: "zones/test/zone.toml".into(),
+        content: String::from("name = \"test\"\nkind = \"stub\"\nprimaries = [\"192.0.2.53\"]\n"),
+    };
+    for is_stub in [false, true] {
+        let (disk, _) = Disk::signed();
+        let server = disk.start(T0);
+        let said = NoParentSaid {
+            apex: name(APEX),
+            key: looked_at(&server).file.identity(),
+        };
+        assert!(judged(&server, Some(&said)).is_ok());
+        match is_stub {
+            true => drop(server.save("route", stub.clone()).unwrap()),
+            false => forward(&server, "route", "test"),
+        }
+        assert_eq!(judged(&server, Some(&said)), Err(NotYet::NotSeen));
+    }
+}
+
+/// Only a name of local use has no parent to ask.
+/// Breaks: each name with no route over its parent counts.
+#[test]
+fn only_a_name_of_local_use_has_no_parent_to_ask() {
+    let (disk, _) = Disk::signed();
+    let server = disk.start(T0);
+    let applying = server.manager.hold_applying().unwrap();
+    for (apex, none) in [
+        (APEX, true),
+        ("corp.internal", true),
+        ("corp.lan", false),
+        ("example.org", false),
+        (".", false),
+    ] {
+        let found = applying.locked().has_no_parent_to_ask(&name(apex));
+        assert_eq!(found, none, "{apex}");
+    }
 }
