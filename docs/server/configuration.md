@@ -4776,8 +4776,13 @@ record of the zone:
 
 A change that comes before the end of the wait is refused, and the refusal says what is missing. A DS record
 that a look sees again starts the wait again. A look without an answer from each server of the parent counts
-no time. The change is also refused until the last look showed that no DS record is there. No look asks the
-parent of a name that a `[[forward]]` or a stub covers, so no wait begins for such a zone.
+no time. No look asks the parent of a name that a `[[forward]]` or a stub covers, so no wait begins for such a
+zone.
+
+The server takes the change only where its last look showed that no DS record is there and is less than 1
+hour old. Where the server refuses a change for what its looks showed, it looks at the parent of the zone
+again soon, so send the change again after about 10 minutes. While the wait runs, the server looks once an
+hour.
 
 The looks ask no parent of a name of local use: a name under `internal`, `home.arpa`, `test` or `local`, and
 the reverse zones of private and link-local addresses. Where no `[[forward]]` and no stub covers the parent,

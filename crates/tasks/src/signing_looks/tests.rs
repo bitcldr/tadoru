@@ -219,6 +219,8 @@ struct Disk {
     read_panics: AtomicBool,
     holds_the_worker: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
     confirmed: Mutex<BTreeSet<SocketAddr>>,
+    /// The zones that ask for a look now.
+    asked: Mutex<Vec<(ZoneId, u64)>>,
 }
 
 impl Disk {
@@ -239,6 +241,7 @@ impl Disk {
             read_panics: AtomicBool::default(),
             holds_the_worker: Mutex::default(),
             confirmed: Mutex::default(),
+            asked: Mutex::default(),
         })
     }
 
@@ -329,6 +332,20 @@ impl Store for Disk {
     fn old_written(&self, mark: &Self::Mark) {
         self.marks.lock().unwrap().1.retain(|one| one.0 != mark.0);
         self.wrote.lock().unwrap().push(Wrote::Written);
+    }
+
+    fn asked_looks(&self) -> Vec<(ZoneId, u64)> {
+        self.asked.lock().unwrap().clone()
+    }
+
+    fn look_ended(&self, zone: &ZoneId, number: u64) {
+        let mut asked = self.asked.lock().unwrap();
+        asked.retain(|one| !(one.0 == *zone && one.1 == number));
+    }
+
+    fn keep_asked_looks(&self, signed: &HashSet<&ZoneId>) {
+        let mut asked = self.asked.lock().unwrap();
+        asked.retain(|one| signed.contains(&one.0));
     }
 
     fn old_marks(&self, _: &[u8], _: &[SigningWait]) -> Vec<Self::Mark> {
@@ -818,7 +835,9 @@ async fn the_looks_run_the_wait_of_the_first_ds() {
     store.prove(WEEK);
     let found = look_once(&network, &store, &host, &clock, hour).await;
     assert!(store.wrote().contains(&Wrote::End(Some(key))));
-    assert!(!found.waits_run && store.wait().is_none());
+    // The parent has no DS record, so the wait before an end of signing runs and keeps the looks
+    // soon.
+    assert!(found.waits_run && store.wait().is_none());
 }
 
 /// A server that shows the zone with no DNSKEY set starts the wait again, and the write is stored
@@ -1961,4 +1980,82 @@ async fn a_large_ds_ttl_makes_the_wait_longer() {
     }
     look_once(&network, &store, &host, &clock, Duration::ZERO).await;
     assert_eq!(gone_wait(&store).unwrap().needed_ms, days(33));
+}
+
+/// The next look comes at the short interval while the wait before an end of signing runs, also
+/// where one server of the parent already shows no DS record and another still shows one, and in the
+/// look that takes the time away. A whole wait, and a DS record that stays, ask for no look.
+/// Breaks: the wait asks for no look. A whole wait asks for one. A change at the parent asks for
+/// none.
+#[tokio::test]
+async fn a_running_wait_before_unsigned_keeps_the_looks_soon() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::new();
+    let clock = host.clock(dir.path());
+    let file = csk();
+    let network = Net::new(&file, &[(1, Shows::Keys)]);
+    let mut settled = held(file);
+    settled.ready = Some(first_ds_key(&settled.file).unwrap());
+    let store = Disk::new(Some(settled));
+    let hour = Duration::from_secs(60 * 60);
+    let answers = |ds: DsAnswer, referred: Option<DsAnswer>| {
+        let mut parent = network.parent.lock().unwrap();
+        (parent[0].ds, parent[0].referred) = (ds, referred);
+    };
+    let looks = async || {
+        let found = look_once(&network, &store, &host, &clock, hour).await;
+        found.waits_run
+    };
+
+    answers(DsAnswer::TooMany, None);
+    assert!(!looks().await);
+    // One answer of the server still shows a DS record.
+    answers(DsAnswer::Absent, Some(DsAnswer::TooMany));
+    assert!(looks().await);
+    answers(DsAnswer::Absent, None);
+    assert!(looks().await);
+    store.prove(11 * 24 * hour);
+    assert!(!looks().await);
+    answers(DsAnswer::TooMany, None);
+    assert!(looks().await);
+    assert!(!looks().await);
+}
+
+/// A zone that asked for a look gets it at the next tick, before its own time. The ask stays until
+/// that look ended, and the ask of a zone that is gone goes.
+/// Breaks: the tick does not read the asks. The ask goes when the look begins. A gone zone keeps
+/// its ask.
+#[tokio::test(start_paused = true)]
+async fn a_zone_that_asked_is_looked_at_at_the_next_tick() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::new();
+    let clock = host.clock(dir.path());
+    let file = csk();
+    let network = Net::new(&file, &[(1, Shows::Keys)]);
+    let mut settled = held(file);
+    settled.ready = Some(first_ds_key(&settled.file).unwrap());
+    let store = Disk::new(Some(settled));
+    network.parent.lock().unwrap()[0].ds = DsAnswer::TooMany;
+    let report = Arc::new(ArcSwap::default());
+    let looking = started(Arc::clone(&network), Arc::clone(&store), clock, report);
+
+    pass(&host, MINUTE).await;
+    assert_eq!(network.asked.load(Ordering::SeqCst), 1);
+    pass(&host, 20 * MINUTE).await;
+    assert_eq!(network.asked.load(Ordering::SeqCst), 1);
+
+    network.hangs.store(true, Ordering::SeqCst);
+    let id = ZoneId::new("own").unwrap();
+    let gone = ZoneId::new("gone").unwrap();
+    *store.asked.lock().unwrap() = vec![(id.clone(), 1), (gone, 2)];
+    pass(&host, 11 * MINUTE).await;
+    assert_eq!(network.asked.load(Ordering::SeqCst), 2);
+    assert_eq!(*store.asked.lock().unwrap(), [(id, 1)]);
+    network.hangs.store(false, Ordering::SeqCst);
+    network.released.notify_one();
+    pass(&host, MINUTE).await;
+    assert!(store.asked.lock().unwrap().is_empty());
+    pass(&host, 20 * MINUTE).await;
+    assert_eq!(network.asked.load(Ordering::SeqCst), 2);
+    looking.stop().await;
 }

@@ -7,8 +7,9 @@
 //! memory that such a write comes, and that stops the name too.
 //!
 //! All that the row has to be is asked here: of the last restore, of the key file that signed last and
-//! is still in place, whole for the length that the largest DS TTL asks, and a clock that lets a wait
-//! end.
+//! is still in place, whole for the length that the largest DS TTL asks, a clock that lets a wait end,
+//! and a last look that showed no DS record and is as young as a step of a rollover asks. A refusal
+//! asks for a look at the zone now.
 //!
 //! A name of local use with no route over its parent has no DS record that a look can see, so no wait
 //! runs for it. A person says in the command that ends its signing what this server cannot see.
@@ -21,8 +22,9 @@ use state::{Permission, PermissionEvidence, SigningWait, WaitKind};
 use tadoru_core::UnixSeconds;
 use tadoru_core::local_use::is_local_use;
 use zone::ZoneId;
-use zone_store::zone_clock::Ask;
+use zone_store::zone_clock::{Ask, Evidence, Looked, StoredWait, Wait, WaitLook};
 
+use super::rollover::is_fresh;
 use crate::command::Locked;
 use crate::command::witness::apex_key;
 
@@ -54,6 +56,8 @@ pub(super) enum NotYet {
     Runs(Duration),
     /// The wait is whole, and the last look did not show that no DS is there.
     NotLast,
+    /// The wait is whole, and the last look is too old, or of another boot.
+    Old,
     /// A look saw a DS again, and the wait has not begun again on the disk yet.
     SeenAgain,
     /// The wait is whole, and the clock of the server lets no wait end now.
@@ -68,20 +72,21 @@ impl NotYet {
     /// What a refusal says to the person, as whole sentences.
     pub(super) fn says(self) -> String {
         const REMOVE: &str = "Remove each DS record of the zone at its parent";
+        const AGAIN: &str = "The server looks at the parent again now, so send the change again in about 10 minutes";
         match self {
             Self::NotSeen => format!(
                 "{REMOVE}. A look then sees that no DS is there, and the end of signing is allowed \
-                 after a wait of at least 7 days"
+                 after a wait of at least 7 days. The server looks at the parent again now"
             ),
             Self::Runs(left) => format!(
                 "The server saw no DS record at the parent, and the wait for it has {} left. Send \
                  the change again after that",
                 words(left)
             ),
-            Self::NotLast => String::from(
-                "The last look at the parent did not show that no DS record is there. Send the \
-                 change again after a look that does",
+            Self::NotLast => format!(
+                "The last look at the parent did not show that no DS record is there. {AGAIN}"
             ),
+            Self::Old => format!("The last look at the parent is more than 1 hour old. {AGAIN}"),
             Self::SeenAgain => format!(
                 "A look saw a DS record at the parent again, so the wait begins again. {REMOVE}"
             ),
@@ -98,6 +103,22 @@ impl NotYet {
                  this is true, and send the change again with the confirmation"
             ),
         }
+    }
+}
+
+/// The time since the last look that wrote `wait`, `None` where that look was in another boot.
+fn age_of_last_look(wait: &SigningWait, now: &WaitLook) -> Option<Duration> {
+    let row = StoredWait {
+        proved_ms: wait.proved_ms,
+        restore_id: wait.restore.map(state::RestoreId::octets),
+        boot_id: wait.boot_id,
+        boot_ms: wait.boot_ms,
+    };
+    // A look on a copy of the wait counts the time since the last one, and writes nothing.
+    let mut copy = Wait::from_stored(&row).ok()?;
+    match copy.look(row.restore_id, now, Evidence::Confirms) {
+        Looked::Counted(age) => Some(age),
+        _ => None,
     }
 }
 
@@ -139,6 +160,16 @@ impl Locked<'_> {
             let text = format!("a person confirmed that {NO_PARENT}");
             return self.shown_now(text).ok_or(NotYet::NotRead);
         }
+        let judged = self.ds_waited(apex, current);
+        // A look can show what is missing, or show it sooner than at its own time.
+        if !matches!(judged, Ok(_) | Err(NotYet::Clock | NotYet::NotRead)) {
+            self.renewal_marks.asked.ask(id);
+        }
+        judged
+    }
+
+    /// The permission of the wait of the looks, where the zone `id` has the key file `current`.
+    fn ds_waited(&self, apex: &Name<'_>, current: Option<KeyFileId>) -> Result<Permission, NotYet> {
         let apex = apex_key(apex);
         let rows = {
             let held = self.witness_lock();
@@ -181,9 +212,11 @@ impl Locked<'_> {
             return Err(NotYet::NotLast);
         }
         let clock = self.signing_clock.get().ok_or(NotYet::Clock)?;
-        let ends = clock.with_signing_time(Ask::default(), |moment| moment.wait.end().is_ok());
-        if !matches!(ends, Ok(true)) {
-            return Err(NotYet::Clock);
+        let now = clock.with_signing_time(Ask::default(), |moment| moment.wait);
+        let now = now.ok().filter(|now| now.end().is_ok());
+        let now = now.ok_or(NotYet::Clock)?;
+        if !is_fresh(age_of_last_look(wait, &now)) {
+            return Err(NotYet::Old);
         }
         let text = format!(
             "no server of the parent showed a DS record for {} days",

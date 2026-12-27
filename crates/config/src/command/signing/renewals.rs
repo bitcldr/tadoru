@@ -13,6 +13,7 @@ use zone::sign::{SignatureDays, SignatureTimes};
 use zone::{MAX_SET_RECORDS, Zone, ZoneId};
 
 use super::admission::Until;
+use super::asked::Asked;
 use super::guard::{Candidate, Protected};
 use super::next_keys::is_temporary;
 use super::renew::NotRenewed;
@@ -34,6 +35,8 @@ pub(in crate::command) struct Marks {
     uncertain: Counted<BTreeMap<ZoneId, bool>>,
     /// Which looks saw the old keys of a zone again. A step of a rollover reads it with the gate held.
     pub(super) old_seen: OldSeen,
+    /// The zones that ask for a look at their parent now.
+    pub(super) asked: Asked,
     /// Each ended change whose result is told, and whose record stays for a key file alone. A start
     /// looks at each record again, so a restart loses nothing with the list.
     told: Mutex<BTreeSet<CommandId>>,

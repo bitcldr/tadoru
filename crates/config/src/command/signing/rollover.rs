@@ -287,7 +287,7 @@ impl Rests {
 
 /// Whether a step can rest on a look of the age `age`, the raw time since it in the same boot. `None`
 /// is a look of another boot.
-fn is_fresh(age: Option<Duration>) -> bool {
+pub(super) fn is_fresh(age: Option<Duration>) -> bool {
     age.is_some_and(|age| age <= hooks::look_lasts(LOOK_LASTS))
 }
 

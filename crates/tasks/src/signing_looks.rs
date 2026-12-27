@@ -155,6 +155,12 @@ trait Store: Send + Sync + 'static {
     fn old_marks(&self, apex: &[u8], waits: &[SigningWait]) -> Vec<Self::Mark>;
     fn is_about(mark: &Self::Mark, wait: &SigningWait) -> bool;
     fn old_coming(&self, wait: &SigningWait);
+    /// The zones that ask for a look now, each with the number of its ask.
+    fn asked_looks(&self) -> Vec<(ZoneId, u64)>;
+    /// A look that began while the ask of `zone` had `number` ended.
+    fn look_ended(&self, zone: &ZoneId, number: u64);
+    /// Drop each ask of a zone that is not in `signed`.
+    fn keep_asked_looks(&self, signed: &HashSet<&ZoneId>);
     /// Read the signed zones, and call `told` with what was read before a write of a look can come.
     fn zones(&self, told: &dyn Fn(Option<&LookRead>)) -> Result<LookRead, LookUnread>;
     /// Write what a look saw, through the gate that asks `owes`.
@@ -187,6 +193,18 @@ impl Store for ConfigManager {
 
     fn old_coming(&self, wait: &SigningWait) {
         self.zones().signing().old_coming(wait);
+    }
+
+    fn asked_looks(&self) -> Vec<(ZoneId, u64)> {
+        self.zones().signing().asked_looks()
+    }
+
+    fn look_ended(&self, zone: &ZoneId, number: u64) {
+        self.zones().signing().look_ended(zone, number);
+    }
+
+    fn keep_asked_looks(&self, signed: &HashSet<&ZoneId>) {
+        self.zones().signing().keep_asked_looks(signed);
     }
 
     fn zones(&self, told: &dyn Fn(Option<&LookRead>)) -> Result<LookRead, LookUnread> {
@@ -327,6 +345,8 @@ async fn run<N: Network, S: Store>(
     let mut waiting: VecDeque<SignedZone> = VecDeque::new();
     let mut looks = JoinSet::new();
     let mut looked: HashMap<Id, (ZoneId, KeyFileId)> = HashMap::new();
+    // The number of the ask that each running look answers.
+    let mut answers: HashMap<ZoneId, u64> = HashMap::new();
     let mut tick = Instant::now() + SOON;
     let mut reading: Option<Reading> = None;
     // Each look holds a sender while a write of it can run.
@@ -336,6 +356,10 @@ async fn run<N: Network, S: Store>(
             && let Some(zone) = waiting.pop_front()
         {
             let of = (zone.zone.clone(), zone.file.identity());
+            let asked = store.asked_looks();
+            if let Some((_, number)) = asked.into_iter().find(|(one, _)| *one == zone.zone) {
+                answers.insert(zone.zone.clone(), number);
+            }
             let (network, store, clock) =
                 (Arc::clone(&network), Arc::clone(&store), Arc::clone(&clock));
             // A zone with no next look is new to this run, or it was out of the read. Its rows can
@@ -375,6 +399,9 @@ async fn run<N: Network, S: Store>(
                 let Some((zone, file)) = looked.remove(&id) else {
                     continue;
                 };
+                if let Some(number) = answers.remove(&zone) {
+                    store.look_ended(&zone, number);
+                }
                 let waits = found.as_ref().is_none_or(|found| found.waits_run);
                 let next = Instant::now() + if waits { HOUR } else { DAY };
                 memory.due.insert(zone.clone(), (file, next));
@@ -393,6 +420,10 @@ async fn run<N: Network, S: Store>(
             Some((ended, known)) = read_ended(&mut reading) => match ended {
                 Ok(found) => {
                     let busy = looked.values().map(|(zone, _)| zone.clone()).collect();
+                    if let Ok(found) = &found {
+                        let signed = found.zones.iter().map(|zone| &zone.zone).collect();
+                        store.keep_asked_looks(&signed);
+                    }
                     waiting = memory.read(found, &busy, watch);
                 }
                 Err(error) => {
@@ -408,6 +439,13 @@ async fn run<N: Network, S: Store>(
             },
             () = tokio::time::sleep_until(tick), if reading.is_none() => {
                 tick = Instant::now() + TICK;
+                // The read that starts here gives each zone that asked as one that is due.
+                let now = Instant::now();
+                for (zone, _) in store.asked_looks() {
+                    if let Some((_, next)) = memory.due.get_mut(&zone) {
+                        *next = now;
+                    }
+                }
                 // Each zone that a look runs or ran at, which the read can give or not.
                 let busy = looked.values().map(|(zone, _)| zone);
                 let queued = waiting.iter().map(|zone| &zone.zone);

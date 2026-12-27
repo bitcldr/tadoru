@@ -60,6 +60,34 @@ impl Rows {
     }
 }
 
+impl Rows {
+    /// Whether the wait before the zone can go unsigned has time, or ran at its last look.
+    pub(super) fn has_unsigned_time(&self) -> bool {
+        let mut waits = self.waits.iter();
+        waits.any(|row| {
+            row.kind == WaitKind::Unsigned && (row.proved_ms > 0 || row.boot_id != [0; 16])
+        })
+    }
+
+    /// Whether the next look of the wait before an end of signing comes soon, as for a rollover:
+    /// the wait runs, a server of the parent already shows no DS record while the wait is not
+    /// whole, or this look took away what the wait had.
+    pub(super) fn unsigned_runs(&self, parent: &ParentShown, had_time: bool) -> bool {
+        let mut waits = self.waits.iter();
+        let is_whole =
+            waits.any(|row| row.kind == WaitKind::Unsigned && row.proved_ms >= row.needed_ms);
+        let is_absent = |(_, seen): &(SocketAddr, ParentServerSeen)| {
+            matches!(
+                seen,
+                ParentServerSeen::Absent | ParentServerSeen::AbsentUnsigned
+            )
+        };
+        let has_time = self.has_unsigned_time();
+        !is_whole && (has_time || parent.servers.servers.iter().any(is_absent))
+            || had_time && !has_time
+    }
+}
+
 /// The store, the clock and the zone of one look.
 pub(super) struct Writer<S> {
     pub(super) store: Arc<S>,

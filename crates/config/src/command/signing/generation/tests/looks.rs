@@ -3,6 +3,7 @@
 use dns_proto::Name;
 use signer::KeyFileId;
 use state::{DsTtlSeen, RunningWait, SigningWait, WaitKind};
+use zone_store::zone_clock::{Ask, Wait};
 
 use super::*;
 use crate::command::signing::ds_gone::{NoParentSaid, NotYet};
@@ -689,12 +690,18 @@ fn a_read_that_panics_tells_that_it_gave_nothing() {
 const DAY_MS: u64 = 24 * 60 * 60 * 1000;
 
 /// The whole wait of the looks for the DS record of `seen`.
-pub(super) fn ds_wait(seen: &SignedZone) -> SigningWait {
+pub(super) fn ds_wait(server: &Server, seen: &SignedZone) -> SigningWait {
+    // The last look of the wait is one of now.
+    let clock = server.manager.signing_clock.get().unwrap();
+    let now = clock.with_signing_time(Ask::default(), |moment| moment.wait);
+    let last = Wait::begin(None, &now.unwrap()).stored();
     SigningWait {
         kind: WaitKind::Unsigned,
         serial: None,
         needed_ms: TEN_DAYS_MS,
         proved_ms: TEN_DAYS_MS,
+        boot_id: last.boot_id,
+        boot_ms: last.boot_ms,
         ..first_wait(seen)
     }
 }
@@ -723,7 +730,7 @@ fn a_wait_that_is_not_whole_keeps_the_zone_signed() {
         let server = disk.start(T0);
         forward(&server, "route", "test");
         let seen = looked_at(&server);
-        let mut wait = ds_wait(&seen);
+        let mut wait = ds_wait(&server, &seen);
         change(&mut wait);
         put(&server, &seen, &wait, None).unwrap();
         if ttl_days > 0 {
@@ -772,7 +779,7 @@ fn a_ds_that_shows_again_or_a_held_clock_keeps_the_zone_signed() {
     let server = disk.start(T0);
     forward(&server, "route", "test");
     let seen = looked_at(&server);
-    put(&server, &seen, &ds_wait(&seen), None).unwrap();
+    put(&server, &seen, &ds_wait(&server, &seen), None).unwrap();
     let wait = looked_at(&server).waits.remove(0);
 
     server.manager.zones().signing().old_coming(&wait);
@@ -810,7 +817,7 @@ fn a_name_of_local_use_leaves_only_with_the_confirmation() {
     let (disk, _) = Disk::signed();
     let server = disk.start(T0);
     let seen = looked_at(&server);
-    put(&server, &seen, &ds_wait(&seen), None).unwrap();
+    put(&server, &seen, &ds_wait(&server, &seen), None).unwrap();
     // A route beside the parent says nothing about it.
     forward(&server, "beside", "other.test");
 
@@ -821,6 +828,7 @@ fn a_name_of_local_use_leaves_only_with_the_confirmation() {
     assert!(refused.contains("with the confirmation"), "{refused}");
     assert_eq!(rows(&disk).served_signed.len(), 1);
     assert_eq!(judged(&server, None), Err(NotYet::Unconfirmed));
+    assert_eq!(server.manager.zones().signing().asked_looks(), []);
 
     let said = NoParentSaid {
         apex: name(APEX),
@@ -884,4 +892,59 @@ fn only_a_name_of_local_use_has_no_parent_to_ask() {
         let found = applying.locked().has_no_parent_to_ask(&name(apex));
         assert_eq!(found, none, "{apex}");
     }
+}
+
+/// A whole wait whose last look is too old, or of another boot, ends nothing. The refusal asks for a
+/// look at the zone, and says so. A refusal of a caller with no right to change the zone asks for
+/// none, and neither does one of a name of local use.
+/// Breaks: the age is not asked. The refusal asks for no look, or each refusal does. The caller
+/// with no right reaches it.
+#[test]
+fn a_look_that_is_too_old_ends_nothing_and_asks_for_another() {
+    let (disk, _) = Disk::signed();
+    let server = disk.start(T0);
+    forward(&server, "route", "test");
+    let seen = looked_at(&server);
+    let wait = ds_wait(&server, &seen);
+    put(&server, &seen, &wait, None).unwrap();
+    let signing = || server.manager.zones().signing();
+
+    let mut beside = command("beside", replace(META, PLAIN));
+    let rights = tadoru_core::rights::Rights::default();
+    beside.authority = crate::Authority::Account {
+        rights,
+        proved: false,
+        read: std::time::Instant::now(),
+    };
+    let refused = server.manager.submit(beside, at(20)).unwrap_err();
+    assert!(
+        matches!(refused, CommandError::NotAllowed { .. }),
+        "{refused}"
+    );
+    assert_eq!(signing().asked_looks(), []);
+
+    crate::command::signing::rollover::hooks::OLD_AT.set(1);
+    let refused = signing_off(&server, "old").unwrap_err();
+    let says = "more than 1 hour old. The server looks at the parent again now";
+    assert!(refused.contains(says), "{refused}");
+    let asked = signing().asked_looks();
+    assert_eq!((asked.len(), &asked[0].0), (1, &id()));
+    // An ask of another number stays.
+    signing().look_ended(&id(), asked[0].1 + 1);
+    assert_eq!(signing().asked_looks(), asked);
+    signing().look_ended(&id(), asked[0].1);
+    assert_eq!(signing().asked_looks(), []);
+
+    let other_boot = SigningWait {
+        boot_id: [7; 16],
+        ..wait.clone()
+    };
+    let stored = looked_at(&server).waits.remove(0);
+    put(&server, &seen, &other_boot, Some(&stored)).unwrap();
+    let refused = signing_off(&server, "boot").unwrap_err();
+    assert!(refused.contains("more than 1 hour old"), "{refused}");
+    assert_eq!(signing().asked_looks().len(), 1);
+    assert_eq!(rows(&disk).served_signed.len(), 1);
+    signing().keep_asked_looks(&Default::default());
+    assert_eq!(signing().asked_looks(), []);
 }

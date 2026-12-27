@@ -99,6 +99,7 @@ pub(super) async fn look<N: Network, S: Store>(
         writes: kept.writes,
     };
     let mut rows = Rows::of(&zone);
+    let had_time = rows.has_unsigned_time();
     // Before this look counts anything.
     blocking(&writer, &mut rows, |writer, rows| {
         writer.pay(rows);
@@ -244,6 +245,7 @@ pub(super) async fn look<N: Network, S: Store>(
         })
         .await;
     }
+    let parent = shown.clone();
     blocking(&writer, &mut rows, move |writer, rows| {
         writer.run_unsigned(rows, &shown, answered);
     })
@@ -254,9 +256,8 @@ pub(super) async fn look<N: Network, S: Store>(
         // ready for another key file is not ready for this one.
         waits_run: rows.ready.is_none()
             || rows.ready != first_ds_key(&zone.file).ok()
-            // The wait before an end of signing counts the time between any two looks, so it asks
-            // for none of its own.
             || rows.waits.iter().any(|row| row.kind != WaitKind::Unsigned)
+            || rows.unsigned_runs(&parent, had_time)
             || writer.rolls_a_key(),
         confirmed,
         report: ZoneLook {

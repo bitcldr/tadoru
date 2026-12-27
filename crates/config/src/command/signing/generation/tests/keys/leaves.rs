@@ -168,7 +168,7 @@ fn the_whole_wait_for_the_ds_lets_the_signing_end() {
     let server = zoned.start();
     forward(&server, "route", "test");
     let seen = looked_at(&server);
-    put(&server, &seen, &ds_wait(&seen), None).unwrap();
+    put(&server, &seen, &ds_wait(&server, &seen), None).unwrap();
     server.save("leave", replace(META, PLAIN)).unwrap();
     zoned.has_left(&server, ("leave", &sentence()), "by the looks");
 }
