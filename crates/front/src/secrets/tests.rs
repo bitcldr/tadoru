@@ -619,6 +619,7 @@ pub(super) fn dropping() -> (Secrets, tokio::task::JoinHandle<usize>) {
     let secrets = Secrets {
         asks,
         book: SecretBook::unset(),
+        files: Files::new(std::path::PathBuf::from("/nonexistent")),
     };
     let reader = tokio::spawn(async move {
         let mut count = 0;

@@ -3538,8 +3538,8 @@ WARN tadoru::secrets: a secret of the node is unreadable, so it counts as unread
 ```
 
 The health report, for a caller with a credential, names it in `secrets`, with the same word in
-`reason`. The server never changes the mode or the owner of a file or a directory of the secrets
-itself. Fix it, then restart the server:
+`reason`. `GET /api/secrets` shows the word too. The server never changes the mode or the owner of a
+file or a directory of the secrets itself. Fix it, then restart the server:
 
 | `reason`                                                            | What to change                                                                                                  |
 | ------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
@@ -3575,6 +3575,19 @@ The table above has what to change for each `reason`. For the value, the reasons
 `too_large`, `not_utf8` and `bad_character`. A file with a second name, a hard link, has the reason
 `hard_link`. The health report names a shared secret in `secrets`, as it names a secret of the node.
 
+### A key in the list of the secrets that is unreadable
+
+`GET /api/secrets` has an entry for the keys of the server too, such as `acme_account_key` and
+`self_signed_key`. The server looks at the files of a key and does not read them, so `readable` does not say that the key inside is good. Two reasons stand only in this list:
+
+| `reason`     | Means                                                                    | What to do                                                                  |
+| ------------ | ------------------------------------------------------------------------ | --------------------------------------------------------------------------- |
+| `missing`    | An entry names the key in force, and the file of the key is not there    | Restore the state root from a backup, or make the key again                 |
+| `unfinished` | The look did not end in 4 seconds, or it met more than 20,000 files. Whether the secret is set is not known | Ask again. If it stays, look at the disk of the state root |
+
+A zone that is signed and has no key directory does not show as `missing`: the look does not know
+which zones are signed.
+
 ## A secret of the node in a core dump
 
 The server holds each secret of the node in its memory while it runs. It wipes a value when it lets
@@ -3591,8 +3604,8 @@ does not reach a shell. Run `ulimit -c 0` in the shell before the command.
 
 The same holds for a shared secret. Both `PUT /api/node/secrets/{name}` and `PUT
 /api/secrets/{name}` carry a value, so the memory of the server holds it while it takes the request.
-The files that hold a secret on the disk are under `secrets/` and `pki/` of the state root, and
-`setup-token` holds the setup token.
+`GET /api/secrets` reads no key, so a list puts none in the memory. The files that hold a secret on
+the disk are under `secrets/` and `pki/` of the state root, and `setup-token` holds the setup token.
 
 A core dump that the system already wrote, such as under `/var/lib/systemd/coredump/`, can hold a
 secret too. Delete it, or keep it as you keep the secret.

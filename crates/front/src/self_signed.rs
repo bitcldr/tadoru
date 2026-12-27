@@ -248,7 +248,7 @@ impl Pointer {
     }
 
     /// Read `current`: one or two lines, each a serial ended by `\n`, and two lines that differ.
-    fn read(bytes: &[u8]) -> Result<Self, &'static str> {
+    pub(crate) fn read(bytes: &[u8]) -> Result<Self, &'static str> {
         let text = std::str::from_utf8(bytes).map_err(|_| "is not text")?;
         let Some(body) = text.strip_suffix('\n') else {
             return Err("does not end with a new line");

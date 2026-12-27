@@ -1731,6 +1731,55 @@ curl -s -X POST --unix-socket $S -H "$A" \
 }
 ```
 
+### GET /api/secrets
+
+Every secret of the server that no account holds, set or not. No value: no route returns one.
+The secrets of an account, such as its password, are with the account.
+
+This takes no parameters and no body.
+
+| Answer | Body | Means |
+| --- | --- | --- |
+| 200 | [`SecretList`](#schema-secretlist) as `application/json` | Every kind of secret, set or not. A look at the files that did not end in time says `unfinished` for the kinds that it did not reach |
+| 400 | [`Problem`](#schema-problem) as `application/problem+json` | On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 403 | [`Problem`](#schema-problem) as `application/problem+json` | A caller who is not an admin. An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | Nothing answers the routes of the secrets, or the list did not come within its wait. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
+
+```bash
+curl -s --unix-socket $S -H "$A" \
+  http://localhost/api/secrets
+```
+
+```json
+{
+  "secrets": [
+    {
+      "changed_at": 1763100000,
+      "command": "tadoru secret set oidc_client_secret",
+      "name": "oidc_client_secret",
+      "readable": true,
+      "scope": "cluster",
+      "set": true
+    },
+    {
+      "name": "self_signed_key",
+      "readable": false,
+      "reason": "missing",
+      "scope": "node",
+      "set": true
+    },
+    {
+      "name": "setup_token",
+      "readable": true,
+      "scope": "node",
+      "set": false
+    }
+  ]
+}
+```
+
 ### DELETE /api/secrets/{name}
 
 Clear a secret that all nodes share. A clear of a secret that is not set succeeds too, so a
@@ -8575,6 +8624,39 @@ ends after the answer, and `GET /api/blocking/sources` says whether it published
 | `source` | string | yes | The id of the source. |
 | `unchanged` | boolean | no | True where the request had no key and the revision that runs holds this text for this source. Absent otherwise. |
 
+<a id="schema-listedentry"></a>
+
+### ListedEntry
+
+One kind of secret. It holds no value, and no path, length, count or hash of one.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `changed_at` | integer | no | The time of the last change of the file, in Unix seconds, and of the newest one where the kind has several. A restore gives a file a new time. Absent where nothing is set, or where the time does not read. |
+| `command` | string | no | The command that changes it. Absent where no one command does, such as for the key of a certificate that the server renews itself. |
+| `name` | [`ListedSecret`](#schema-listedsecret) | yes |  |
+| `readable` | boolean | yes | Whether the server can use it. For the two passwords and the client secret, the server read the value. For each other kind, the server looked at the files and read none: they pass its checks of the type, and of the owner and the mode where it checks them. That does not say that the key inside is good. `false` comes with `reason`. |
+| `reason` | [`ListedReason`](#schema-listedreason) | no | Why it is unreadable. Absent where it reads. |
+| `scope` | [`SecretScope`](#schema-secretscope) | yes |  |
+| `set` | boolean | yes | Whether one is set. `true` with `readable: false` means that a file is there or may be there. |
+
+<a id="schema-listedreason"></a>
+
+### ListedReason
+
+Why a secret of the list is unreadable. The words that start with `directory_` are about a
+directory above the file.
+
+One of `link`, `hard_link`, `not_a_file`, `wrong_owner`, `wrong_mode`, `empty`, `too_large`, `not_utf8`, `bad_character`, `unread`, `directory_link`, `directory_not_a_directory`, `directory_wrong_owner`, `directory_wrong_mode`, `directory_unread`, `unsettled`, `missing`, `unfinished`.
+
+<a id="schema-listedsecret"></a>
+
+### ListedSecret
+
+A kind of secret that the list has a row for. The set is closed.
+
+One of `tls_pkcs12_password`, `outbound_proxy_password`, `oidc_client_secret`, `tsig_keys`, `acme_account_key`, `acme_certificate_key`, `self_signed_key`, `transfer_identity_key`, `zone_signing_keys`, `setup_token`.
+
 <a id="schema-listensetting"></a>
 
 ### ListenSetting
@@ -10203,6 +10285,16 @@ directory of the file below it, and then every secret of that directory has the 
 
 One of `link`, `hard_link`, `not_a_file`, `wrong_owner`, `wrong_mode`, `empty`, `too_large`, `not_utf8`, `bad_character`, `unread`, `directory_link`, `directory_not_a_directory`, `directory_wrong_owner`, `directory_wrong_mode`, `directory_unread`, `unsettled`.
 
+<a id="schema-secretlist"></a>
+
+### SecretList
+
+What `GET /api/secrets` answers: every kind, in one order, set or not.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `secrets` | array of [`ListedEntry`](#schema-listedentry) | yes |  |
+
 <a id="schema-secretname"></a>
 
 ### SecretName
@@ -10226,6 +10318,14 @@ One of `served`, `failed`, `next_request`, `none`.
 Why the reload after a change failed.
 
 One of `does_not_open`, `refused`, `moved`.
+
+<a id="schema-secretscope"></a>
+
+### SecretScope
+
+Which nodes have a secret.
+
+One of `node`, `cluster`.
 
 <a id="schema-secretvalue"></a>
 

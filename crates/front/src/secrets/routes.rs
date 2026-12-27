@@ -1,25 +1,29 @@
 //! The task that hands the asks of the routes of the secrets of the node to the secret task.
 //!
 //! The API holds one end of a channel, `api::node_secrets::SecretControl`, and this task the other,
-//! as for the cache routes. A list is answered at once from the book, never behind a change. A
-//! change runs as a task of its own in a [`JoinSet`], which awaits the secret task, writes the one
-//! log line of the change with its actor, drops the permit, and answers. So the line is written
-//! also where the client went away, and no second change starts before the first is logged.
+//! as for the cache routes. A list is answered at once from the book, never behind a change. The
+//! list of all secrets also looks at files, so it runs as a task of its own on a blocking thread,
+//! one look at a time and with a bound: a disk that hangs delays no change and no stop. A change
+//! runs as a task of its own in a [`JoinSet`], which awaits the secret task, writes the one log
+//! line of the change with its actor, drops the permit, and answers. So the line is written also
+//! where the client went away, and no second change starts before the first is logged.
 //!
 //! The stop closes the intake, answers each ask that waits, a list from the book and a change with
 //! `Stopping`, and joins each change that it took, so none ends unlogged at the stop of the runtime.
 
-use std::time::UNIX_EPOCH;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use api::node_secrets::{
     ChangeAnswer, ChangeAsk, ChangeDone, ChangeFailed, Pkcs12Answer, Pkcs12Ask, Pkcs12Failed,
     SecretAsk, SecretChange, SecretListing, SecretState,
 };
-use tadoru_core::{NodeSecret, ServerSecret, UnixSeconds};
-use tokio::sync::{mpsc, oneshot};
+use api::secrets::Listed;
+use tadoru_core::{NodeSecret, ServerSecret};
+use tokio::sync::{Semaphore, mpsc, oneshot};
 use tokio::task::{JoinError, JoinSet};
 
-use super::{Answer, Book, Done, Failure, Held, Secrets, noun};
+use super::{Answer, Book, Done, Failure, Held, Secrets, list, noun};
 
 /// The target of the log events of this module: its path in the crate `tadoru`.
 const TARGET: &str = "tadoru::secrets::routes";
@@ -58,14 +62,24 @@ async fn run(
     mut stopped: oneshot::Receiver<()>,
 ) {
     let mut changes = JoinSet::new();
+    // Dropped at the stop, which waits for no look. A look changes nothing.
+    let mut lists = JoinSet::new();
+    let looking = Arc::new(Semaphore::new(1));
     loop {
         tokio::select! {
             biased;
             _ = &mut stopped => break,
             Some(joined) = changes.join_next() => ended(joined),
+            Some(_) = lists.join_next() => {}
             ask = asks.recv() => match ask {
                 Some(SecretAsk::List(reply)) => {
                     let _ = reply.send(listing(&secrets.book().load()));
+                }
+                Some(SecretAsk::Every(reply)) => {
+                    let (secrets, looking) = (secrets.clone(), Arc::clone(&looking));
+                    lists.spawn(async move {
+                        let _ = reply.send(every(&secrets, looking).await);
+                    });
                 }
                 Some(SecretAsk::Change(ask)) => {
                     changes.spawn(change(secrets.clone(), ask));
@@ -82,6 +96,10 @@ async fn run(
         match ask {
             SecretAsk::List(reply) => {
                 let _ = reply.send(listing(&secrets.book().load()));
+            }
+            SecretAsk::Every(reply) => {
+                let book = secrets.book().load();
+                let _ = reply.send(list::of_book(&book, list::unfinished()));
             }
             SecretAsk::Change(ask) => {
                 let ChangeAsk {
@@ -117,6 +135,27 @@ async fn run(
     while let Some(joined) = changes.join_next().await {
         ended(joined);
     }
+}
+
+/// How much longer than its own bound the list waits for the end of a look, or for the one before.
+const GRACE: Duration = Duration::from_secs(1);
+
+/// The list of all secrets. The look at the files holds `looking` until its thread ends, so a disk
+/// that hangs holds one thread, and each list after it says that its look did not finish.
+async fn every(secrets: &Secrets, looking: Arc<Semaphore>) -> Vec<Listed> {
+    let until = Instant::now() + list::BOUND;
+    let files = secrets.files.clone();
+    let look = async {
+        let permit = looking.acquire_owned().await.ok()?;
+        let looked = tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            list::keys(&files, until)
+        });
+        looked.await.ok()
+    };
+    let looked = tokio::time::timeout_at((until + GRACE).into(), look).await;
+    let keys = looked.ok().flatten().unwrap_or_else(list::unfinished);
+    list::of_book(&secrets.book().load(), keys)
 }
 
 /// A change that ended without its answer. Its permit went with it, and its reply too, which the
@@ -353,10 +392,7 @@ fn listing(book: &Book) -> Vec<SecretListing> {
             let state = match &book.entry(secret).held {
                 Held::Unset => SecretState::Unset,
                 Held::Set { changed_at, .. } => SecretState::Set {
-                    changed_at: changed_at.and_then(|time| {
-                        let since = time.duration_since(UNIX_EPOCH).ok()?;
-                        i64::try_from(since.as_secs()).ok().map(UnixSeconds::new)
-                    }),
+                    changed_at: changed_at.and_then(list::seconds),
                 },
                 Held::Unreadable(fault) => SecretState::Unreadable(*fault),
             };

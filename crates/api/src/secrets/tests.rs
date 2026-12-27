@@ -1,4 +1,4 @@
-//! The two routes of the shared secrets, against the scripted task of the tests
+//! The three routes of the shared secrets and of the list, against the scripted task of the tests
 //! of the node secrets: who may ask, on each door, with the guard and with none, the names of the
 //! two sets, the bounds of a value, the order of the refusals, the rows of the audit, and no value
 //! in any answer or line of the log.
@@ -19,24 +19,27 @@ use crate::testing::router;
 use crate::{Door, guard};
 use state::control::ActOutcome;
 
+const LIST: &str = "/api/secrets";
 const PATH: &str = "/api/secrets/oidc_client_secret";
 const PASS: &[u8] = br#"{"value":"pass"}"#;
 
-/// The two requests of a caller: a write and a clear.
-fn asks(proof: Proof<'_>) -> [Request<Body>; 2] {
+/// The four requests of a caller: the list by `GET` and by `HEAD`, a write and a clear.
+fn asks(proof: Proof<'_>) -> [Request<Body>; 4] {
     [
+        request("GET", LIST, proof, None),
+        request("HEAD", LIST, proof, None),
         request("PUT", PATH, proof, Some(PASS)),
         request("DELETE", PATH, proof, None),
     ]
 }
 
-/// The statuses of the two requests of `proof`, each changed by `with`.
+/// The statuses of the four requests of `proof`, each changed by `with`.
 async fn asked(
     router: &axum::Router,
     proof: Proof<'_>,
     with: impl Fn(Request<Body>) -> Request<Body>,
-) -> [u16; 2] {
-    let mut statuses = [0; 2];
+) -> [u16; 4] {
+    let mut statuses = [0; 4];
     for (status, request) in statuses.iter_mut().zip(asks(proof)) {
         *status = call(router, with(request)).await.0.as_u16();
     }
@@ -44,15 +47,15 @@ async fn asked(
 }
 
 /// Each role on the three doors, through the guard and with none before the handler: nobody is 401,
-/// a role under admin is 403, and an admin does both. On the socket, a
+/// a role under admin is 403 also on the list, and an admin does all of it. On the socket, a
 /// credential decides also where the kernel gave its word.
 /// Break: give a row or a handler the need of an operator, or let the word win over a credential.
 #[tokio::test]
-async fn an_admin_alone_changes() {
+async fn an_admin_alone_reads_and_changes() {
     for (role, expected) in [
-        (Role::Viewer, [403; 2]),
-        (Role::Operator, [403; 2]),
-        (Role::Admin, [200; 2]),
+        (Role::Viewer, [403; 4]),
+        (Role::Operator, [403; 4]),
+        (Role::Admin, [200; 4]),
     ] {
         for door in [Door::Api, Door::Console, Door::Socket] {
             for guarded in [true, false] {
@@ -65,7 +68,7 @@ async fn an_admin_alone_changes() {
                 let same = |request| request;
                 assert_eq!(
                     asked(&router, Proof::Nobody, same).await,
-                    [401; 2],
+                    [401; 4],
                     "{shown}"
                 );
                 let own = asked(&router, Proof::Token(&token), same).await;
@@ -73,7 +76,7 @@ async fn an_admin_alone_changes() {
                 let own = asked(&router, Proof::Token(&token), local).await;
                 assert_eq!(own, expected, "{shown}, with the word of the kernel");
                 let guess = asked(&router, Proof::Token("guess.wrong"), local).await;
-                assert_eq!(guess, [401; 2], "{shown}");
+                assert_eq!(guess, [401; 4], "{shown}");
                 let changes = if role == Role::Admin { 4 } else { 0 };
                 assert_eq!(script.seen().len(), changes, "{shown}");
             }
@@ -82,14 +85,15 @@ async fn an_admin_alone_changes() {
 }
 
 /// The word of the kernel counts on the socket alone, where no credential came, and the change
-/// names the user. On a TCP door it is nothing. Break: ask for the word with no look at the door.
+/// names the user. On a TCP door it is nothing. Break: ask for the word with no look at the door,
+/// or give the list the right of the operator that the word has elsewhere.
 #[tokio::test]
 async fn the_word_of_the_kernel_counts_on_the_socket_alone() {
     for guarded in [true, false] {
         for (door, expected) in [
-            (Door::Socket, [200; 2]),
-            (Door::Api, [401; 2]),
-            (Door::Console, [401; 2]),
+            (Door::Socket, [200; 4]),
+            (Door::Api, [401; 4]),
+            (Door::Console, [401; 4]),
         ] {
             let (_dir, state, _token, script) = served(Role::Viewer);
             let router = match guarded {
@@ -108,7 +112,7 @@ async fn the_word_of_the_kernel_counts_on_the_socket_alone() {
     }
 }
 
-/// A session of an admin changes with its forgery token alone, on each door and
+/// A session of an admin reads the list alone, and changes with its forgery token, on each door and
 /// in each handler. On the socket, a session in a second `Cookie` header beside the word of the
 /// kernel needs the token too. Break: read the session with no token in `changer`, or look at the
 /// first `Cookie` header alone.
@@ -123,9 +127,9 @@ async fn a_session_needs_its_forgery_token_for_a_change() {
                 false => unguarded_at(state, door),
             };
             for (csrf, expected) in [
-                (None, [403; 2]),
-                (Some("another-token"), [403; 2]),
-                (Some("the-forgery-token"), [200; 2]),
+                (None, [200, 200, 403, 403]),
+                (Some("another-token"), [200, 200, 403, 403]),
+                (Some("the-forgery-token"), [200; 4]),
             ] {
                 let proof = Proof::Session {
                     cookie: &cookie,
@@ -141,7 +145,7 @@ async fn a_session_needs_its_forgery_token_for_a_change() {
             if door == Door::Socket {
                 let beside = |request| local(second_cookie(request, &cookie));
                 let statuses = asked(&router, Proof::Nobody, beside).await;
-                assert_eq!(statuses, [403; 2]);
+                assert_eq!(statuses, [200, 200, 403, 403]);
                 assert_eq!(script.seen().len(), 2);
             }
         }
@@ -149,11 +153,13 @@ async fn a_session_needs_its_forgery_token_for_a_change() {
 }
 
 /// The rows of the guard: an admin, the word of the socket, a wiped body with the limit of a small
-/// one for the write, and no body for the clear. Break: any field of a row.
+/// one for the write, and no body for the clear and the list. Break: any field of a row.
 #[test]
 fn the_rows_of_the_guard() {
     use axum::http::Method;
     for (method, path, body, wiped) in [
+        (Method::GET, LIST, 0, false),
+        (Method::HEAD, LIST, 0, false),
         (Method::PUT, "/api/secrets/{name}", guard::SMALL_BODY, true),
         (Method::DELETE, "/api/secrets/{name}", 0, false),
     ] {
@@ -166,8 +172,8 @@ fn the_rows_of_the_guard() {
     }
 }
 
-/// A name of one set does not exist in the other, in both directions, and neither does another
-/// name. A caller who may not change gets the same 403 for each name.
+/// A name of one set does not exist in the other, in both directions, and neither does a name of
+/// the list that no route changes. A caller who may not change gets the same 403 for each name.
 /// Break: take a name of either set in one route, or look at the name before the caller.
 #[tokio::test]
 async fn a_name_of_the_other_set_is_404() {
@@ -300,6 +306,10 @@ async fn one_change_of_either_set_at_a_time() {
         let (status, headers, answer) = call(&router, request_of("DELETE", second)).await;
         assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{answer}");
         assert!(headers.contains(r#""retry-after": "1""#), "{headers}");
+        assert_eq!(
+            call(&router, request_of("GET", LIST)).await.0,
+            StatusCode::OK
+        );
         let done = ChangeDone {
             reload: Reload::None,
             durable: true,
@@ -354,14 +364,14 @@ fn the_name_of_the_document_is_the_name_of_the_route() {
     assert!(NodeSecret::from_name(SharedSecret::ALL[0].name()).is_none());
 }
 
-/// With nothing behind the routes, both are 503. Break: take a change that nobody answers for one in place.
+/// With nothing behind the routes, each of the three is 503. Break: an empty list in place of it.
 #[tokio::test]
 async fn with_no_task_each_route_is_unavailable() {
     let (_dir, state, _manager, token) = crate::testing::served_as(Role::Admin);
     let router = router(state, Door::Api);
     assert_eq!(
         asked(&router, Proof::Token(&token), |request| request).await,
-        [503; 2]
+        [503; 4]
     );
 }
 
@@ -430,7 +440,7 @@ async fn over(path: &std::path::Path, request: Request<Body>) -> u16 {
 }
 
 /// Over a real socket, where the accept loop asks the kernel who the peer is: the user of the
-/// server does both requests with no credential. The same user with the token of an operator is
+/// server does all four requests with no credential. The same user with the token of an operator is
 /// 403, and with a request that a page of a browser sends, 401. Where the socket is of another
 /// user, the peer is not trusted, and each request is 401. Root counts on each socket, so a run as
 /// root sees no refusal of the last kind. Break: insert the word for each peer, or leave out the

@@ -1,11 +1,13 @@
-//! The shared secret over the socket of the API, with the real secret task: a write and a clear to
-//! the file, and a change that came to the writer too late.
+//! The shared secret and the list of all secrets over the socket of the API, with the real secret
+//! task: a write and a clear to the file, a change that came to the writer too late, and a look at
+//! the files that a disk holds.
 
 use state::ActOutcome;
 
 use super::*;
 
 const CLIENT: &str = "/api/secrets/oidc_client_secret";
+const LIST: &str = "/api/secrets";
 const FILE: &str = "secrets/shared/oidc_client_secret";
 
 fn body_of(value: &str) -> Option<String> {
@@ -13,6 +15,16 @@ fn body_of(value: &str) -> Option<String> {
 }
 
 impl Rig {
+    /// The row of `name` in the list of all secrets.
+    async fn listed(&self, name: &str) -> serde_json::Value {
+        let (status, body) = self.send("GET", LIST, None).await;
+        assert_eq!(status, 200, "{body}");
+        assert!(!body.contains(MARKER), "{body}");
+        let list: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let mut rows = list["secrets"].as_array().unwrap().iter();
+        rows.find(|row| row["name"] == name).unwrap().clone()
+    }
+
     /// The last act, once it has its end.
     async fn ended_act(&self) -> state::Act {
         tokio::time::timeout(DEADLINE, async {
@@ -29,9 +41,10 @@ impl Rig {
     }
 }
 
-/// A write and a clear of the client secret, through the route to the file, the act and the
-/// log, which calls it a shared secret. No line holds a value. Break: name the secret of the node
-/// in the log.
+/// A write and a clear of the client secret, through the route to the file, the list, the act and
+/// the log, which calls it a shared secret. A key file of the root is in the list too. No line and
+/// no answer holds a value. Break: name the secret of the node in the log, or answer the list from
+/// the book alone.
 #[test]
 fn a_write_and_a_clear_of_the_client_secret_reach_its_file() {
     let mut actor = String::new();
@@ -39,16 +52,26 @@ fn a_write_and_a_clear_of_the_client_secret_reach_its_file() {
     let text = traced(false, |_| async move {
         let rig = rig(DEADLINE).await;
         *kept = rig.actor.clone();
+        assert_eq!(rig.listed("oidc_client_secret").await["set"], false);
         let sent = rig.send("PUT", CLIENT, body_of(MARKER)).await;
         assert_eq!(sent, (200, String::from(r#"{"reload":"none"}"#)));
         let file = rig.root.path().join(FILE);
         assert_eq!(std::fs::read_to_string(&file).unwrap(), MARKER);
+        let row = rig.listed("oidc_client_secret").await;
+        assert_eq!(
+            (&row["set"], &row["readable"]),
+            (&true.into(), &true.into())
+        );
+        assert!(row["changed_at"].as_i64().unwrap() > 1_700_000_000, "{row}");
         let act = rig.ended_act().await;
         assert_eq!(
             (&*act.action, act.object.as_deref()),
             ("secret-set", Some("oidc_client_secret"))
         );
         assert!(matches!(act.outcome, ActOutcome::Done { .. }), "{act:?}");
+
+        std::fs::write(rig.root.path().join("setup-token"), MARKER).unwrap();
+        assert_eq!(rig.listed("setup_token").await["reason"], "wrong_mode");
 
         let sent = rig.send("DELETE", CLIENT, None).await;
         assert_eq!(sent, (200, String::from(r#"{"reload":"none"}"#)));
@@ -128,4 +151,73 @@ fn a_change_that_waited_past_its_end_does_not_start() {
         );
         assert!(line.contains("result=\"expired\""), "{line}");
     }
+}
+
+/// A look at the files that a disk holds delays no change, no list of the node and no stop. The
+/// list itself comes at its bound: the client secret from the book, and `unfinished` for each kind
+/// that the look did not answer. A second list does not start a second look. Break: await the look
+/// in the loop of the task, or join it at the stop.
+#[tokio::test]
+async fn a_look_that_hangs_delays_no_change() {
+    let rig = Arc::new(rig(DEADLINE).await);
+    std::fs::create_dir_all(rig.root.path().join("pki/acme/accounts")).unwrap();
+    let (reached, release) = rig.running.files.faults.hold(Step::ListKeys);
+    let listing = tokio::spawn({
+        let rig = Arc::clone(&rig);
+        async move { rig.listed("acme_account_key").await }
+    });
+    tokio::time::timeout(DEADLINE, reached)
+        .await
+        .unwrap()
+        .unwrap();
+    let start = std::time::Instant::now();
+    assert_eq!(rig.send("PUT", CLIENT, body_of("during")).await.0, 200);
+    assert_eq!(rig.put("during").await.0, 200);
+    assert_eq!(rig.list().await["set"], true);
+    assert!(!listing.is_finished(), "the list answered before its bound");
+    assert!(
+        start.elapsed() < list::BOUND,
+        "a change waited for the look"
+    );
+    let (_, second) = rig.send("GET", LIST, None).await;
+    let second: serde_json::Value = serde_json::from_str(&second).unwrap();
+    assert_eq!(second["secrets"][2]["readable"], true, "{second}");
+    assert_eq!(second["secrets"][9]["reason"], "unfinished", "{second}");
+    assert_eq!(listing.await.unwrap()["reason"], "unfinished");
+    let looks = rig.running.files.faults.seen();
+    assert_eq!(
+        looks.iter().filter(|step| **step == Step::ListKeys).count(),
+        1
+    );
+
+    // The look still hangs, and the stop does not wait for it.
+    let waiting = tokio::spawn({
+        let socket = rig.socket.clone();
+        async move { sent(&socket, "GET", LIST, None).await.0 }
+    });
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let start = std::time::Instant::now();
+    Arc::into_inner(rig).unwrap().stop().await;
+    assert!(start.elapsed() < Duration::from_secs(2), "the stop waited");
+    waiting.abort();
+    drop(release);
+}
+
+/// An ask for the list that waits when the task stops is answered from the book, with no look.
+/// Break: drop it.
+#[tokio::test]
+async fn the_stop_answers_a_list_that_waits() {
+    let root = tempfile::tempdir().unwrap();
+    let running = started(root.path());
+    let (asks, waiting) = mpsc::channel(2);
+    let (reply, answer) = oneshot::channel();
+    asks.send(SecretAsk::Every(reply)).await.unwrap();
+    let (stop, stopped) = oneshot::channel();
+    stop.send(()).unwrap();
+    run(running.secrets.clone(), waiting, stopped).await;
+    let listed = answer.await.unwrap();
+    let states: Vec<_> = listed.iter().map(|row| row.state).collect();
+    assert_eq!(states[0], api::secrets::ListedState::Unset);
+    assert_eq!(listed[3..], list::unfinished());
+    running.stopper.stop().await;
 }

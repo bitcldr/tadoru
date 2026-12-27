@@ -143,6 +143,7 @@ fn guarded(state: crate::ApiState, door: Door) -> axum::Router {
             "/api/node/secrets/{name}",
             axum::routing::put(ran).delete(ran),
         )
+        .route("/api/secrets", axum::routing::get(ran))
         .route("/api/secrets/{name}", axum::routing::put(ran).delete(ran))
         .route(
             "/api/node/transfer-identity",
@@ -374,6 +375,7 @@ async fn the_guard_admits_the_socket_for_the_secrets_alone() {
         ("GET", "/api/node/secrets"),
         ("PUT", "/api/node/secrets/tls_pkcs12_password"),
         ("DELETE", "/api/node/secrets/tls_pkcs12_password"),
+        ("GET", "/api/secrets"),
         ("PUT", "/api/secrets/oidc_client_secret"),
         ("DELETE", "/api/secrets/oidc_client_secret"),
         ("GET", "/api/tsig-keys"),
@@ -1294,8 +1296,8 @@ fn a_read_takes_no_body_and_a_change_has_a_limit() {
     }
 }
 
-/// The socket's word counts for a route that needs a right, and for the ten rows of an admin: the
-/// five that change a secret of the node or a TSIG key, the two of the shared secrets, the make of
+/// The socket's word counts for a route that needs a right, and for the eleven rows of an admin: the
+/// five that change a secret of the node or a TSIG key, the three of the shared secrets, the make of
 /// the client identity of transfers, and the two of the override of the signing. Never for another
 /// row of an admin, an open route or one of an account's own credentials. Break: give
 /// `POST /api/accounts` the socket, or take it from a row of the TSIG keys, or take it from the
@@ -1321,6 +1323,7 @@ fn the_socket_counts_for_the_rows_of_a_right_and_the_secret_changes() {
             (Method::PUT, "/api/node/secrets/{name}"),
             (Method::DELETE, "/api/node/secrets/{name}"),
             (Method::PUT, "/api/node/pkcs12"),
+            (Method::GET, "/api/secrets"),
             (Method::PUT, "/api/secrets/{name}"),
             (Method::DELETE, "/api/secrets/{name}"),
             (Method::POST, "/api/tsig-keys"),

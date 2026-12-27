@@ -898,11 +898,11 @@ pub const ROUTES: &[Route] = &[
     ),
     // The secrets of the node, the ones that all nodes share, and the TSIG keys. The socket's word
     // counts for all of them: its two uids can write `secrets/` on the disk already. The two
-    // changes of a secret of the node, the change of the PKCS #12 file, the two changes of a shared
-    // secret, the two changes of a TSIG key and the make of the client identity of transfers are
-    // the only rows of an admin that take it, and a test holds the table to that. The `DELETE` of a
-    // shared secret reads no body. Each other `DELETE` keeps a limit, and the guard reads and drops
-    // what it sends.
+    // changes of a secret of the node, the change of the PKCS #12 file, the list and the two
+    // changes at `/api/secrets`, the two changes of a TSIG key and the make of the client identity
+    // of transfers are the only rows of an admin that take it, and a test holds the table to that.
+    // The `DELETE` of a shared secret reads no body. Each other `DELETE` keeps a limit, and the
+    // guard reads and drops what it sends.
     read("/api/node/secrets", Needs::modify(Section::Node), true),
     change(
         Method::PUT,
@@ -928,6 +928,7 @@ pub const ROUTES: &[Route] = &[
         SMALL_BODY,
         Ledger::Commands,
     ),
+    read("/api/secrets", Needs::Admin, true),
     secret_change(
         Method::PUT,
         "/api/secrets/{name}",

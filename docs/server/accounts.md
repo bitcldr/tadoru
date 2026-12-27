@@ -24,11 +24,10 @@ connected and treats that caller as an operator. That holds for the configuratio
 routes, the blocking routes, the two cache routes, `GET /api/cache` and `POST /api/cache/flush`,
 and the zone routes: the list, a zone, its records and its export, making, changing and deleting a
 zone, its import, its freeze, its thaw, its checkpoint, and a change of its records. It holds for
-the three routes of the secrets of the node and the two changes of `/api/secrets/{name}` too, below.
-Every other route wants a token or a session. Only an administrator reads the account list, so a
-viewer does not learn who exists. Whoever reads the recent lines of the log sees the names of
-accounts there, such as in the line of a failed login or of a change, so an operator can learn who
-exists.
+the three routes of the secrets of the node and the three routes of `/api/secrets` too, below. Every
+other route wants a token or a session. Only an administrator reads the account list, so a viewer
+does not learn who exists. Whoever reads the recent lines of the log sees the names of accounts
+there, such as in the line of a failed login or of a change, so an operator can learn who exists.
 
 The server takes the word of the operating system only for a request that a browser cannot have
 sent. Such a request has these three properties:
@@ -50,7 +49,7 @@ right `modify` on `node`, which an operator and an admin have.
 `PUT` and `DELETE /api/node/secrets/{name}` write and clear one, and need an admin. On the
 management socket, root and the user of the server use all three with no account, because they can
 write the files of the secrets on the disk already. The socket does what an admin does in six
-places: the changes of a secret of the node, the changes of `/api/secrets/{name}`, the
+places: the changes of a secret of the node, the list and the changes of `/api/secrets`, the
 changes of a TSIG key (`POST /api/tsig-keys` and `DELETE /api/tsig-keys/{name}`), the make of the
 client identity of transfers, the override of the signing of a name, and the grants of a list, the
 last three below. It gives no other power of an admin. A caller on the socket that sends a token or
@@ -58,10 +57,15 @@ a session is judged by that credential instead, so an operator's token there can
 `tadoru secret` uses the socket this way. No route returns a value. The log names the account of
 each change, or `uid:N` for a caller on the socket, never the value.
 
+`GET /api/secrets` lists each kind of secret that no account holds: the passwords of the node, the
+secret that all nodes share, and the keys that the server made or keeps, such as the key of its
+certificate. Each entry says whether the secret is set and readable, which nodes have it, when it
+last changed, and which command changes it. For a key, the server looks at the owner, the mode and
+the time of the file. It does not open the file. No entry holds a value, a path or a count.
 `PUT` and `DELETE /api/secrets/{name}` write and clear a secret that all nodes share. There is one:
 `oidc_client_secret`, the secret of this server as a client of an OpenID Connect provider. The
-server stores it and does not try it. Both routes need an admin, and a session also sends its
-forgery token. An operator or a viewer gets 403.
+server stores it and does not try it. All three routes need an admin, the list too, and a session
+also sends its forgery token with a change. An operator or a viewer gets 403.
 
 A change of a secret starts only within 20 seconds of the check of its caller. At the end of that
 time, the request gets 503 `secret-uncertain`. A change that waits longer behind another one does
@@ -310,18 +314,19 @@ proxy that changes `Host` to `localhost` or `127.0.0.1` lets a page that makes i
 act as an operator with no login. A bridge can run as the user of the server, or as root. Then each
 program that reaches the bridge and sends none of these headers acts as an operator too. So bind
 such a bridge to `127.0.0.1`, or run it as another user. On a bridge at `127.0.0.1`, each program
-and each user of that machine can still write a secret. On a machine with other users, do not run
-the bridge as root or as the user of the server. If you put a TLS proxy in front of `api.sock`, make
-the proxy add `Secure` to the cookie, or the browser sends it to any plain HTTP port of the same
-host name. With nginx 1.19.3 or later, that is `proxy_cookie_flags tadoru_session secure;`. With
-Caddy, it is `header_down Set-Cookie "^(tadoru_session=.*)$" "$1; Secure"` inside the
-`reverse_proxy` block. Such a cookie still has no `__Host-` prefix, so a page of another port of the
-same host name can set a `tadoru_session` cookie that the browser sends first. Where other services
-share the host name or its parent domain, put the proxy in front of `api_listen` or `console_listen`
-instead. A proxy there needs neither line, because a TCP door sets `Secure` itself. It must pass the
-cookie on as the server wrote it: a browser refuses a `__Host-` cookie with a `Domain` or a path
-other than `/`. So add no `proxy_cookie_path` or `proxy_cookie_domain` for it in nginx, and no
-`header_down Set-Cookie` rewrite of `__Host-tadoru_session` in Caddy.
+and each user of that machine can still write a secret and read the list of the secrets. On a
+machine with other users, do not run the bridge as root or as the user of the server. If you put a
+TLS proxy in front of `api.sock`, make the proxy add `Secure` to the cookie, or the browser sends it
+to any plain HTTP port of the same host name. With nginx 1.19.3 or later, that is
+`proxy_cookie_flags tadoru_session secure;`. With Caddy, it is `header_down Set-Cookie
+"^(tadoru_session=.*)$" "$1; Secure"` inside the `reverse_proxy` block. Such a cookie still has no
+`__Host-` prefix, so a page of another port of the same host name can set a `tadoru_session` cookie
+that the browser sends first. Where other services share the host name or its parent domain, put the
+proxy in front of `api_listen` or `console_listen` instead. A proxy there needs neither line,
+because a TCP door sets `Secure` itself. It must pass the cookie on as the server wrote it: a
+browser refuses a `__Host-` cookie with a `Domain` or a path other than `/`. So add no
+`proxy_cookie_path` or `proxy_cookie_domain` for it in nginx, and no `header_down Set-Cookie`
+rewrite of `__Host-tadoru_session` in Caddy.
 
 A session stays on the server that issued it. A restore ends the sessions the archive
 carried, and a failover in a later release asks for the password again.

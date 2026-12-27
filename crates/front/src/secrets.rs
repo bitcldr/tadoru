@@ -18,6 +18,7 @@ mod dnssec;
 mod files;
 mod hold;
 mod holds;
+pub mod list;
 mod pair;
 pub mod routes;
 mod stage;
@@ -1113,6 +1114,8 @@ fn offline_kept(kept: &stage::Kept) -> String {
 pub struct Secrets {
     asks: mpsc::Sender<Ask>,
     book: Arc<SecretBook>,
+    /// For the list, which looks at the files of the keys and changes none.
+    files: Files,
 }
 
 impl Secrets {
@@ -1314,6 +1317,7 @@ fn spawn_with(
     shape: impl FnOnce(&mut Inner),
 ) -> (Secrets, Stopper, Arc<ArcSwap<Vec<SecretProblem>>>) {
     let health = Arc::new(ArcSwap::from_pointee(book.load().problems()));
+    let listed = files.clone();
     let mut inner = Inner {
         tsig: (files.tsig(), tsig::TsigServed::of(tsig::Held::Unset)),
         files,
@@ -1334,7 +1338,12 @@ fn spawn_with(
     let (asks, waiting) = mpsc::channel(WAITING);
     let (stop, stopped) = oneshot::channel();
     let task = runtime.spawn(run(Arc::new(inner), waiting, stopped));
-    (Secrets { asks, book }, Stopper { stop, task }, health)
+    let secrets = Secrets {
+        asks,
+        book,
+        files: listed,
+    };
+    (secrets, Stopper { stop, task }, health)
 }
 
 /// Take one change at a time until the stop, or until every handle is gone. A change runs to its

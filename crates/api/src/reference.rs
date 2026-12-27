@@ -1205,6 +1205,7 @@ mod tests {
         ("ZoneSigning", "signatures_end", SIGNED),
         ("RenewalRow", "due_at", SIGNED),
         ("NodeSecretEntry", "changed_at", MAYBE_SIGNED),
+        ("ListedEntry", "changed_at", MAYBE_SIGNED),
         ("ZoneClockResumed", "resumed_at", UNSIGNED),
         ("Frozen", "since", UNSIGNED),
         ("ZoneRow", "frozen_since", MAYBE_UNSIGNED),

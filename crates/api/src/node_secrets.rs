@@ -133,6 +133,9 @@ pub(crate) enum Asked<T> {
 pub enum SecretAsk {
     /// What each name holds, from the book of now.
     List(oneshot::Sender<Vec<SecretListing>>),
+    /// What each secret of the server holds that no account holds: the names of the book, and a
+    /// look at the files of the keys.
+    Every(oneshot::Sender<Vec<crate::secrets::Listed>>),
     Change(ChangeAsk),
     /// A new PKCS #12 file and its password, in one revision.
     Pkcs12(Box<Pkcs12Ask>),

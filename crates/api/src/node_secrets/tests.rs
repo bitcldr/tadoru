@@ -49,6 +49,7 @@ pub(crate) struct Script {
     steps: Mutex<VecDeque<Step>>,
     seen: Mutex<Vec<Seen>>,
     listing: Mutex<Vec<SecretListing>>,
+    pub(crate) every: Mutex<Vec<crate::secrets::Listed>>,
 }
 
 impl Script {
@@ -79,6 +80,10 @@ pub(crate) fn scripted(state: ApiState, wait: Duration) -> (ApiState, Arc<Script
             } = match ask {
                 SecretAsk::List(reply) => {
                     let _ = reply.send(answering.listing.lock().unwrap().clone());
+                    continue;
+                }
+                SecretAsk::Every(reply) => {
+                    let _ = reply.send(answering.every.lock().unwrap().clone());
                     continue;
                 }
                 SecretAsk::Change(ask) => ask,

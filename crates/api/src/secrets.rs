@@ -1,14 +1,17 @@
-//! The routes of the secrets that all nodes share: `PUT` and `DELETE /api/secrets/{name}`.
+//! The three routes of the secrets of the server as one set: `GET /api/secrets`, which lists every
+//! secret that no account holds, and `PUT` and `DELETE /api/secrets/{name}`, which change one that
+//! all nodes share.
 //!
-//! Both need an admin. On the socket, the kernel's word proves the caller where no credential
-//! arrived: root and the uid of the server can write `secrets/` on the disk already. A credential
-//! that arrives decides, as on every door. Each handler checks this itself, beside the guard.
+//! Each of the three needs an admin. On the socket, the kernel's word proves the caller where no
+//! credential arrived: root and the uid of the server can write `secrets/` on the disk already. A
+//! credential that arrives decides, as on every door. Each handler checks this itself, beside the
+//! guard.
 //!
-//! A change goes the way of the secrets of the node ([`crate::node_secrets`]): the same channel, the
-//! same permit, the same writer. A secret of the node has no route here, and a shared one has none
-//! there: the name of the other set is a name that does not exist.
+//! A change goes the way of the secrets of the node ([`crate::node_secrets`]): the same channel,
+//! the same permit, the same writer. A secret of the node has no route here, and a shared one has
+//! none there: the name of the other set is a name that does not exist.
 //!
-//! No route returns a value, a length, a hash or a path.
+//! No route returns a value, a length, a hash, a path or a count.
 
 use std::sync::Arc;
 
@@ -25,6 +28,13 @@ use crate::node_secrets::{
 };
 use crate::problem::Problem;
 use crate::{ApiState, auth};
+
+mod list;
+pub(crate) use list::{__path_read_secrets, read_secrets};
+pub use list::{
+    Listed, ListedEntry, ListedFault, ListedReason, ListedSecret, ListedState, SecretList,
+    SecretScope,
+};
 
 /// A secret that all nodes share, by its name. The set is closed.
 #[derive(Debug, Clone, Copy, Serialize, utoipa::ToSchema)]

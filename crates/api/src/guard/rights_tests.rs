@@ -125,6 +125,7 @@ const TABLE: &[Row] = &[
     ("PUT", "/api/node/secrets/{name}", Old::Admin, None, true),
     ("DELETE", "/api/node/secrets/{name}", Old::Admin, None, true),
     ("PUT", "/api/node/pkcs12", Old::Admin, None, true),
+    ("GET", "/api/secrets", Old::Admin, None, true),
     ("PUT", "/api/secrets/{name}", Old::Admin, None, true),
     ("DELETE", "/api/secrets/{name}", Old::Admin, None, true),
     ("GET", "/api/tsig-keys", Old::Operator, Some((Section::Node, Level::Modify)), true),
