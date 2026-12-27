@@ -6,6 +6,9 @@ pub mod aname;
 pub mod anchors;
 pub mod audit_clean;
 pub mod auth_log;
+// Its caller is the task of the waits, which comes later.
+#[allow(dead_code)]
+mod evidence;
 pub mod expiry_sweep;
 pub mod learned;
 pub mod negative;
