@@ -32,6 +32,7 @@ mod looks;
 mod read;
 mod release;
 mod restore;
+mod rests_on;
 mod serve;
 
 pub use decide::{NewSource, Settled};
@@ -48,6 +49,7 @@ pub(super) use restore::restored;
 pub use restore::{
     DecisionSide, EndedDecision, RanBefore, RanPointer, RestoreSigning, RestoredSigning,
 };
+pub use rests_on::RestsOn;
 pub use serve::SignedServe;
 
 /// How many apexes "served signed" holds, and how many holds stand: one for each row that the

@@ -10,8 +10,8 @@ use super::{
     BaseRow, Cleanup, DebtEnd, DecisionEnd, DecisionHead, DecisionKind, DecisionResult, Frames,
     FramesOf, JournalEnd, KeyStood, MAX_ALL_FRAMES, MAX_DECISIONS, MAX_EVIDENCE, MAX_FRAMES,
     MAX_KEY_NOTE, MAX_RETIRED_NAME, MAX_SIGNED_ROWS, MAX_TARGETS, MAX_ZONE_ID, NewDecision, NewRow,
-    Permission, SignedFact, SigningBasis, SigningDecision, SigningTarget, StoredTarget, TargetRow,
-    TargetState, cut, cut_to, in_use,
+    Permission, RestsOn, SignedFact, SigningBasis, SigningDecision, SigningTarget, StoredTarget,
+    TargetRow, TargetState, cut, cut_to, in_use,
 };
 use crate::error::StoreError;
 use crate::witness::{
@@ -87,9 +87,41 @@ impl SerialWitness {
         basis: &SigningBasis,
         now: UnixSeconds,
     ) -> Result<(), StoreError> {
+        self.decide_on(new, None, basis, now)
+    }
+
+    /// [`Self::decide`] for a change of keys that rests on a fact of the store. The transaction of the
+    /// decision reads that fact again, so a look that takes it back is before the decision, and then
+    /// there is none, or after it.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Self::decide`]. [`StoreError::SigningStale`] where the fact does not stand any more,
+    /// and [`StoreError::SigningRefused`] where it is about another apex or `new` is no change of
+    /// keys. Each writes nothing.
+    pub fn decide_resting(
+        &self,
+        new: &NewDecision,
+        rests_on: RestsOn<'_>,
+        basis: &SigningBasis,
+        now: UnixSeconds,
+    ) -> Result<(), StoreError> {
+        self.decide_on(new, Some(rests_on), basis, now)
+    }
+
+    fn decide_on(
+        &self,
+        new: &NewDecision,
+        rests_on: Option<RestsOn<'_>>,
+        basis: &SigningBasis,
+        now: UnixSeconds,
+    ) -> Result<(), StoreError> {
         whole(new)?;
         self.signing_write(length_of(new.targets.len()), |transaction| {
             stands(transaction, basis)?;
+            if let Some(fact) = rests_on {
+                fact.stands(transaction, new, basis)?;
+            }
             if let DecisionKind::Generation { before, .. } = new.kind
                 && basis.active != before
             {
@@ -466,7 +498,7 @@ pub(super) fn length_of(zones: usize) -> Length {
     }
 }
 
-fn refusal(command: &CommandId, apex: &[u8], problem: &str) -> StoreError {
+pub(super) fn refusal(command: &CommandId, apex: &[u8], problem: &str) -> StoreError {
     StoreError::SigningRefused {
         command: command.to_string(),
         apex: apex_text(apex).unwrap_or_default(),

@@ -82,10 +82,10 @@ pub use signing::{
     MAX_FRAMES, MAX_KEY_NOTE, MAX_PROBLEM, MAX_RETIRED_NAME, MAX_SERVER_ROWS, MAX_SERVERS_OF_APEX,
     MAX_SIGNED_ROWS, MAX_TARGETS, MAX_WAITS, MAX_ZONE_ID, NewDecision, NewHold, NewRow, NewSource,
     ParentLook, Permission, PermissionEvidence, RanBefore, RanPointer, RestoreId, RestoreSigning,
-    RestoredSigning, RunningWait, ServedKey, ServedSigned, Settled, SignedFact, SignedServe,
-    SigningBasis, SigningDecision, SigningHold, SigningParent, SigningRelease, SigningRows,
-    SigningServer, SigningTarget, SigningWait, StoredTarget, TargetLine, TargetRow, TargetState,
-    WaitKind,
+    RestoredSigning, RestsOn, RunningWait, ServedKey, ServedSigned, Settled, SignedFact,
+    SignedServe, SigningBasis, SigningDecision, SigningHold, SigningParent, SigningRelease,
+    SigningRows, SigningServer, SigningTarget, SigningWait, StoredTarget, TargetLine, TargetRow,
+    TargetState, WaitKind,
 };
 pub(crate) use start::schema_stands;
 pub use start::{WitnessFound, WitnessLook, WitnessStart};

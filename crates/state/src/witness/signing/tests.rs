@@ -14,6 +14,7 @@ mod looks;
 mod model;
 mod release;
 mod restore;
+mod rests_on;
 mod serve;
 
 const EXPIRE: u32 = 604_800;

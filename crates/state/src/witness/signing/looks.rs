@@ -674,7 +674,7 @@ type Held = (i64, i64, Option<Vec<u8>>, Option<u32>, Option<Vec<u8>>);
 
 /// Refuse where the row of the wait of `apex` and `kind` is not `expect`: another write of it,
 /// another goal, key, serial or restore, a row that is gone, or a row where none was read.
-fn standing(
+pub(super) fn standing(
     transaction: &Transaction<'_>,
     apex: &[u8],
     kind: WaitKind,
