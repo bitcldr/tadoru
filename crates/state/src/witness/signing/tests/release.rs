@@ -102,11 +102,26 @@ fn waits(dir: &tempfile::TempDir) {
         .unwrap();
 }
 
+/// The end of the first DS wait of each apex that is served signed.
+fn ready(dir: &tempfile::TempDir) -> DsReady {
+    by_hand(dir)
+        .execute(
+            "UPDATE served_signed SET ds_ready = zeroblob(32), ds_ready_at = 43",
+            [],
+        )
+        .unwrap();
+    DsReady {
+        key: [0; 32],
+        at: UnixSeconds::new(43),
+    }
+}
+
 /// A release moves the row, gives "served signed" its key and keeps its time, ends the hold, and
 /// writes a receipt that is ended and that holds each part of the change. A renewal with the key
-/// goes on after it. The waits go only where the key changes. With no hold, another key alone is a
-/// reason.
-/// Breaks: the key is left out. The hold stays. The waits stay, or go with the same key.
+/// goes on after it. The waits and the end of the first DS wait go only where the key changes. With no
+/// hold, another key alone is a reason.
+/// Breaks: the key is left out. The hold stays. The waits or the end of the first wait stay, or go with
+/// the same key.
 #[test]
 fn a_release_ends_the_hold_and_serves_the_version() {
     let is = ServedKey::Is;
@@ -121,6 +136,7 @@ fn a_release_ends_the_hold_and_serves_the_version() {
             let case = format!("{held:?} {key:?}");
             let (dir, store) = place(held, key);
             waits(&dir);
+            let ready = ready(&dir);
             let name = command("r");
             let release = release_of(&store, &name);
             assert_eq!(
@@ -147,7 +163,7 @@ fn a_release_ends_the_hold_and_serves_the_version() {
                 apex: apex("a.test"),
                 since,
                 key: Some(KEY),
-                ds_ready: None,
+                ds_ready: (key == is(KEY)).then_some(ready),
                 brought: Some(KeyBrought {
                     serial: Serial::new(8),
                     at: LATER,
@@ -213,6 +229,32 @@ fn a_release_ends_the_hold_and_serves_the_version() {
             assert_eq!(rows(&store).decisions, [], "{case}");
         }
     }
+}
+
+/// A key was ready for the parent. A person then serves the zone with another key file, and later with
+/// the first one again. A cache can still hold the DNSKEY set of the other file, so the key has to wait
+/// again.
+/// Break: the end of the first wait stays over the change.
+#[test]
+fn a_key_file_that_comes_back_is_not_ready() {
+    let (dir, store) = place(Held::No, ServedKey::Is(OTHER_KEY));
+    ready(&dir);
+    let names = [command("away"), command("back")];
+    let away = release_of(&store, &names[0]);
+    releases(&store, &away).unwrap();
+    let mut back = release_of(&store, &names[1]);
+    back.serve = SignedServe {
+        base: Some(BaseRow {
+            digest: Some([2; 32]),
+            ..base(8)
+        }),
+        row: new_row(9, 3),
+        key: OTHER_KEY,
+        ..back.serve
+    };
+    releases(&store, &back).unwrap();
+    let served = &rows(&store).served_signed[0];
+    assert_eq!((served.key, served.ds_ready), (Some(OTHER_KEY), None));
 }
 
 /// A release with the version of the row moves no row: each value of it stays. The hold ends and the

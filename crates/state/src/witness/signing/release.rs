@@ -52,7 +52,8 @@ pub struct SigningRelease<'a> {
 impl SerialWitness {
     /// Serve the version of `release` and end the hold of its apex, at `now`, in one transaction:
     /// the row moves where the version is not the one of the row, "served signed" gets the key file
-    /// of the version, the hold goes, and so do the waits of the apex where that key file changes.
+    /// of the version, the hold goes, and so do the waits of the apex and the end of its first DS wait
+    /// where that key file changes.
     /// The same transaction writes the receipt, a decision of the kind [`DecisionKind::Release`]
     /// that is ended as applied. It gives the row as it stands after the write.
     ///
@@ -103,20 +104,24 @@ impl SerialWitness {
                 return Err(refused(apex, problem));
             }
             moves(transaction, serve, decide::history_lost(transaction)?, now)?;
-            let deletes = [
+            let is_other = key_before != ServedKey::Is(serve.key);
+            let ends = [
                 (
                     release.hold.is_some(),
                     "DELETE FROM signing_holds WHERE apex = ?1",
                 ),
                 // They count for the key file from before.
+                (is_other, "DELETE FROM signing_waits WHERE apex = ?1"),
+                // From now on a cache takes the DNSKEY set of the other key file. So a key that was
+                // ready before has to wait again, also where its key file comes back.
                 (
-                    key_before != ServedKey::Is(serve.key),
-                    "DELETE FROM signing_waits WHERE apex = ?1",
+                    is_other,
+                    "UPDATE served_signed SET ds_ready = NULL, ds_ready_at = NULL WHERE apex = ?1",
                 ),
             ];
-            for (_, delete) in deletes.into_iter().filter(|(goes, _)| *goes) {
+            for (_, end) in ends.into_iter().filter(|(goes, _)| *goes) {
                 transaction
-                    .execute(delete, params![apex])
+                    .execute(end, params![apex])
                     .map_err(|error| StoreError::failed("ending a hold", &error))?;
             }
             receipt(transaction, release, basis, now)?;
