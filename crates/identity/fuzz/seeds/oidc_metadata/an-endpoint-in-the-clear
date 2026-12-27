@@ -1,0 +1,1 @@
+{"authorization_endpoint":"https://id.example/authorize","issuer":"https://id.example/o/tadoru/","jwks_uri":"https://id.example/keys","token_endpoint":"http://id.example/token"}

@@ -881,6 +881,7 @@ const CRATES: &[(&str, bool)] = &[
     ("crates/file-io", true),
     ("crates/front", false),
     ("crates/http3-quic", false),
+    ("crates/identity", true),
     ("crates/outbound", true),
     ("crates/pipeline", false),
     ("crates/query-log", false),

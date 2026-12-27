@@ -1,0 +1,24 @@
+[package]
+name = "identity"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Reads what an OpenID Connect provider sends: its metadata, its keys and the ID token of a login. It checks the signature and the claims of the token, and gives nothing of a token that fails. It opens no connection, reads no file and no clock, and stores nothing."
+
+[dependencies]
+base64.workspace = true
+# The signature checks. `src/signature.rs` is the one file that names it.
+ring.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# The clock gate, the time of the wall clock, and the rule of a host name.
+tadoru-core.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+# The manifest of this crate, in the test of what it depends on.
+toml.workspace = true
+
+[lints]
+workspace = true

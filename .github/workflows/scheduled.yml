@@ -435,6 +435,9 @@ jobs:
           - crate: core
             targets: >-
               presented_parse tsig_stream login_code_parse
+          - crate: identity
+            targets: >-
+              oidc_metadata oidc_keys oidc_token oidc_claims
           - crate: blocklist-sources
             targets: >-
               redirect_beside
@@ -572,9 +575,10 @@ jobs:
   # The long fuzz, the search. Each night takes the targets at the places i of the list ROTATION
   # where i mod 7 is the number of the day (Sunday 0), so each target has its turn once a week. The
   # day is the day on which GitHub made the run, not the day on which a job starts. So a run that
-  # waited for the runner past midnight, and the four parts of one run, all take the same night.
-  # The night splits into four parts, one job each, side by side. A part runs its targets side by
-  # side, 30 minutes each.
+  # waited for the runner past midnight, and the five parts of one run, all take the same night.
+  # The night splits into five parts, one job each, side by side. The first twelve targets of a night
+  # go to the parts 1 to 4 in turn, and each three after them to a part of their own. So a longer
+  # list moves no target to another part. A part runs its targets side by side, 30 minutes each.
   #
   # The corpus of each target is in ~/.cache/tadoru-fuzz-corpus/<target>, and the cache of GitHub
   # keeps it from one turn to the next, so each turn starts where the last one stopped. Each night
@@ -596,7 +600,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3, 4]
+        part: [1, 2, 3, 4, 5]
     # To read the day of the run from the API of the runs. A private repository needs the scope
     # `actions` for that read.
     permissions:
@@ -641,7 +645,8 @@ jobs:
         crates/front:feed_page crates/core:tsig_stream crates/api:pkcs12_body
         crates/dns-proto:signed_data crates/signer:key_file crates/signer:pkcs8_import
         crates/zone:signed_file crates/pipeline:signed_answer crates/zone:signed_copy
-        crates/core:login_code_parse
+        crates/core:login_code_parse crates/identity:oidc_metadata crates/identity:oidc_keys
+        crates/identity:oidc_token crates/identity:oidc_claims
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -672,7 +677,7 @@ jobs:
           FUZZ_SLOT: ${{ inputs.fuzz_slot || 'today' }}
           RUN_DAY: ${{ steps.day.outputs.day }}
           PART: ${{ matrix.part }}
-          # The number of jobs of the matrix, so the matrix and the split cannot drift apart.
+          # The number of jobs of the matrix, so a night with more targets than they hold fails.
           PARTS: ${{ strategy.job-total }}
         run: |
           set -eo pipefail
@@ -691,9 +696,14 @@ jobs:
               tonight+=("${all[$i]}")
             fi
           done
+          room=$(( 12 + 3 * (PARTS - 4) ))
+          if (( ${#tonight[@]} > room )); then
+            echo "::error::night $slot has ${#tonight[@]} targets, and $PARTS parts hold $room: add a part"; exit 1
+          fi
           mine=()
           for j in "${!tonight[@]}"; do
-            if (( j % PARTS == PART - 1 )); then
+            # Twelve targets for the first four parts, then three for each part after them.
+            if (( (j < 12 ? j % 4 : 4 + (j - 12) / 3) == PART - 1 )); then
               mine+=("${tonight[$j]}")
             fi
           done

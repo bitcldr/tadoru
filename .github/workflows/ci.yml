@@ -732,6 +732,9 @@ jobs:
           - crate: core
             targets: >-
               presented_parse tsig_stream login_code_parse
+          - crate: identity
+            targets: >-
+              oidc_metadata oidc_keys oidc_token oidc_claims
           - crate: blocklist-sources
             targets: >-
               redirect_beside

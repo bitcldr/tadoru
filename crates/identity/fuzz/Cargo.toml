@@ -1,0 +1,46 @@
+[package]
+name = "identity-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+# Its own workspace root: the fuzz crate needs nightly and a different profile
+# from the rest of the tree, so it stays out of the main workspace.
+[workspace]
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+
+[dependencies.identity]
+path = ".."
+
+[[bin]]
+name = "oidc_metadata"
+path = "fuzz_targets/oidc_metadata.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "oidc_keys"
+path = "fuzz_targets/oidc_keys.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "oidc_token"
+path = "fuzz_targets/oidc_token.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "oidc_claims"
+path = "fuzz_targets/oidc_claims.rs"
+test = false
+doc = false
+bench = false

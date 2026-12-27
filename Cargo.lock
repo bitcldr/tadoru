@@ -1524,6 +1524,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "identity"
+version = "0.1.0-alpha.6"
+dependencies = [
+ "base64",
+ "ring",
+ "serde",
+ "serde_json",
+ "tadoru-core",
+ "thiserror",
+ "toml",
+]
+
+[[package]]
 name = "indexmap"
 version = "2.14.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"

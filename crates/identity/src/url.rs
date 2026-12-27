@@ -1,0 +1,187 @@
+//! An address of the provider.
+
+use std::fmt;
+
+use tadoru_core::PeerName;
+
+/// Why a text is no address that this crate takes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum UrlProblem {
+    #[error("it is longer than 2,048 characters")]
+    TooLong,
+    #[error("it does not start with https://")]
+    NotHttps,
+    #[error("it holds a character that a URL cannot hold")]
+    Character,
+    #[error("it has a fragment, the part after a #")]
+    Fragment,
+    #[error("it has a query, the part after a ?")]
+    Query,
+    #[error("it names a user")]
+    User,
+    #[error("its host is no host name and no IP address, or it ends with a dot")]
+    Host,
+    #[error("its port is not a number from 1 to 65535")]
+    Port,
+    #[error("its path has a segment of one or two dots")]
+    DotSegment,
+}
+
+/// An `https` URL with a host, and with no user and no fragment. It keeps its text as it came.
+///
+/// The rules are strict, because a browser and this server read the same address, and must reach
+/// the same host.
+#[derive(Clone, PartialEq, Eq)]
+pub struct HttpsUrl {
+    text: String,
+    peer: PeerName,
+    port: u16,
+    /// Where the path, or a query with no path, starts in `text`.
+    path_at: usize,
+}
+
+impl HttpsUrl {
+    /// The most octets of an address.
+    pub const TEXT_MAX: usize = 2048;
+
+    const SCHEME: &str = "https://";
+
+    /// Read an address. The scheme is in lower case.
+    pub fn parse(text: &str) -> Result<Self, UrlProblem> {
+        if text.len() > Self::TEXT_MAX {
+            return Err(UrlProblem::TooLong);
+        }
+        let rest = text
+            .strip_prefix(Self::SCHEME)
+            .ok_or(UrlProblem::NotHttps)?;
+        // A browser reads `\` as `/`, so an address with one can have two hosts.
+        if !rest
+            .bytes()
+            .all(|octet| octet.is_ascii_graphic() && !matches!(octet, b'\\' | b'"' | b'<' | b'>'))
+        {
+            return Err(UrlProblem::Character);
+        }
+        if rest.contains('#') {
+            return Err(UrlProblem::Fragment);
+        }
+        let end = rest.find(['/', '?']).unwrap_or(rest.len());
+        let authority = &rest[..end];
+        if authority.contains('@') {
+            return Err(UrlProblem::User);
+        }
+        let (host, port) = match authority.strip_prefix('[') {
+            Some(inner) => {
+                let (host, after) = inner.split_once(']').ok_or(UrlProblem::Host)?;
+                let port = match after {
+                    "" => None,
+                    after => Some(after.strip_prefix(':').ok_or(UrlProblem::Host)?),
+                };
+                (host, port)
+            }
+            None => match authority.split_once(':') {
+                Some((host, port)) => (host, Some(port)),
+                None => (authority, None),
+            },
+        };
+        let peer = PeerName::parse(host).ok_or(UrlProblem::Host)?;
+        // An IPv6 address stands in brackets, and nothing else does.
+        let bracketed = authority.starts_with('[');
+        if bracketed != matches!(peer, PeerName::Address(address) if address.is_ipv6()) {
+            return Err(UrlProblem::Host);
+        }
+        // `PeerName` takes a dot at the end off, so the text and the peer have two spellings.
+        if host.ends_with('.') {
+            return Err(UrlProblem::Host);
+        }
+        // `PeerName` refuses a last label of digits alone, which a browser reads as a number too.
+        if ends_in_hexadecimal(host) {
+            return Err(UrlProblem::Host);
+        }
+        let path = rest[end..].split('?').next().unwrap_or_default();
+        if path.split('/').any(is_dot_segment) {
+            return Err(UrlProblem::DotSegment);
+        }
+        Ok(Self {
+            text: text.to_owned(),
+            peer,
+            port: port.map_or(Ok(443), read_port)?,
+            path_at: Self::SCHEME.len() + end,
+        })
+    }
+
+    /// The address as it came.
+    pub fn as_str(&self) -> &str {
+        &self.text
+    }
+
+    /// The host that the certificate has to name.
+    pub fn peer(&self) -> &PeerName {
+        &self.peer
+    }
+
+    /// The port, 443 where the address names none.
+    pub fn port(&self) -> u16 {
+        self.port
+    }
+
+    /// The path and the query for the line of a request. It always starts with `/`.
+    pub fn target(&self) -> String {
+        let rest = &self.text[self.path_at..];
+        match rest.starts_with('/') {
+            true => rest.to_owned(),
+            false => format!("/{rest}"),
+        }
+    }
+
+    pub(crate) fn has_query(&self) -> bool {
+        self.text.contains('?')
+    }
+
+    /// The address on the same host and port with `end` after its path, with one `/` at the end of
+    /// the path taken off first. The address has no query.
+    pub(crate) fn below(&self, end: &str) -> Self {
+        let (origin, path) = self.text.split_at(self.path_at);
+        let path = path.strip_suffix('/').unwrap_or(path);
+        Self {
+            text: format!("{origin}{path}{end}"),
+            ..self.clone()
+        }
+    }
+}
+
+/// The host alone: a query can hold a value that no log line may hold.
+impl fmt::Debug for HttpsUrl {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("HttpsUrl")
+            .field("peer", &self.peer)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Whether a browser reads a segment of a path as `.` or `..`. It takes the segment out before it
+/// sends the request, and this server sends the path as it stands. A dot can be written as `%2e`.
+fn is_dot_segment(segment: &str) -> bool {
+    let segment = segment.to_ascii_lowercase().replace("%2e", ".");
+    segment == "." || segment == ".."
+}
+
+/// Whether the last label of a host is `0x` with any count of hexadecimal digits. A browser reads
+/// such a host as an IPv4 address.
+fn ends_in_hexadecimal(host: &str) -> bool {
+    let last = host.rsplit('.').next().unwrap_or(host);
+    last.strip_prefix("0x")
+        .or_else(|| last.strip_prefix("0X"))
+        .is_some_and(|digits| digits.bytes().all(|octet| octet.is_ascii_hexdigit()))
+}
+
+/// A port of digits alone: `parse` of the standard library also takes a `+`.
+fn read_port(text: &str) -> Result<u16, UrlProblem> {
+    if !text.bytes().all(|octet| octet.is_ascii_digit()) {
+        return Err(UrlProblem::Port);
+    }
+    match text.parse() {
+        Ok(port) if port != 0 => Ok(port),
+        _ => Err(UrlProblem::Port),
+    }
+}
