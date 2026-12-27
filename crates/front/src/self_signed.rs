@@ -81,7 +81,7 @@ pub(crate) enum Kind {
 
 impl Kind {
     /// The directory of the store, in `pki/`. The names are those of `state`, which copies both.
-    fn directory(self) -> &'static str {
+    pub(crate) fn directory(self) -> &'static str {
         match self {
             Self::SelfSigned => state::backup::self_signed::DIRECTORY,
             Self::TransferClient => state::backup::self_signed::TRANSFER_CLIENT,
@@ -99,6 +99,23 @@ impl Kind {
     /// Whether `current` names one generation alone, with no line for the one before it.
     fn one_generation(self) -> bool {
         self == Self::TransferClient
+    }
+
+    /// What `bytes`, the content of `current` of this store, name: the one rule of every reader. The
+    /// error says why they name nothing.
+    pub(crate) fn pointer(self, bytes: &[u8]) -> Result<Pointer, &'static str> {
+        // Only the store of the client identity writes the mark, so only it reads it so.
+        if self.one_generation() && bytes == UNSETTLED.as_bytes() {
+            return Err(
+                "holds the mark of a replace that stopped before it settled, over an identity \
+                 that did not read. Only a replace makes a new one",
+            );
+        }
+        let pointer = Pointer::read(bytes)?;
+        if self.one_generation() && pointer.previous.is_some() {
+            return Err("names more than one generation");
+        }
+        Ok(pointer)
     }
 
     /// Whether a generation holds exactly one certificate, its leaf: a chain of more does not read.
@@ -152,10 +169,10 @@ const LOCK_POLL: Duration = Duration::from_millis(20);
 const KEY: &str = "key.pem";
 const CHAIN: &str = "chain.pem";
 /// The longest `current`: two lines of 40 digits each.
-const POINTER_BOUND: u64 = 82;
+pub(crate) const POINTER_BOUND: u64 = 82;
 /// The longest key or chain file. A key of P-256 in PEM is about 240 bytes, and its certificate
 /// about 800.
-const PEM_BOUND: u64 = 64 * 1024;
+pub(crate) const PEM_BOUND: u64 = 64 * 1024;
 
 /// The serial number of a generation, which names its directory: the content octets of the DER
 /// INTEGER of the leaf, in lowercase hexadecimal, 1 to 20 octets (RFC 5280 section 4.1.2.2).
@@ -248,7 +265,7 @@ impl Pointer {
     }
 
     /// Read `current`: one or two lines, each a serial ended by `\n`, and two lines that differ.
-    pub(crate) fn read(bytes: &[u8]) -> Result<Self, &'static str> {
+    fn read(bytes: &[u8]) -> Result<Self, &'static str> {
         let text = std::str::from_utf8(bytes).map_err(|_| "is not text")?;
         let Some(body) = text.strip_suffix('\n') else {
             return Err("does not end with a new line");
@@ -1486,23 +1503,10 @@ impl Shared {
                 let Some(bytes) = bytes else {
                     return Ok(None);
                 };
-                // Only the store of the client identity writes the mark, so only it reads it so.
-                if self.kind.one_generation() && bytes == UNSETTLED.as_bytes() {
-                    return Err(StoreError::damaged(
-                        &pointer_path,
-                        "holds the mark of a replace that stopped before it settled, over an \
-                         identity that did not read. Only a replace makes a new one",
-                    ));
-                }
-                let pointer = Pointer::read(&bytes)
-                    .map_err(|reason| StoreError::damaged(&pointer_path, reason))?;
-                if self.kind.one_generation() && pointer.previous.is_some() {
-                    return Err(StoreError::damaged(
-                        &pointer_path,
-                        "names more than one generation",
-                    ));
-                }
-                Ok(Some(pointer))
+                self.kind
+                    .pointer(&bytes)
+                    .map(Some)
+                    .map_err(|reason| StoreError::damaged(&pointer_path, reason))
             })
     }
 

@@ -334,3 +334,167 @@ fn the_list_of_a_stopped_server_removes_nothing() {
     assert!(root.path().join(temporary).exists());
     assert!(!format!("{rows:?}").contains(MARKER));
 }
+
+/// The reader of a key decides by its size and by the text of `current`, and so does the look, which
+/// opens no key for it. The largest file that a reader takes is set, and one byte more is
+/// `too_large`. The store of the identity takes one generation in `current`, and the self-signed
+/// one takes two.
+/// Break: leave out the bound of a kind, or read `current` of both stores by one rule.
+#[test]
+fn a_key_that_its_reader_refuses_is_not_readable() {
+    use ListedSecret as S;
+    let bounds = [
+        (S::TsigKeys, tsig::LARGEST as u64),
+        (S::SelfSignedKey, self_signed::PEM_BOUND),
+        (S::TransferIdentityKey, self_signed::PEM_BOUND),
+        (S::ZoneSigningKeys, KeyFile::MAX_OCTETS as u64),
+    ];
+    for (secret, most) in bounds {
+        let (_, key) = KEYS.into_iter().find(|(kind, _)| *kind == secret).unwrap();
+        let root = whole();
+        for (size, state) in [(most, at(1000)), (most + 1, fault(SecretFault::TooLarge))] {
+            let path = root.path().join(key);
+            let file = std::fs::File::options().write(true).open(path).unwrap();
+            file.set_len(size).unwrap();
+            file.set_modified(UNIX_EPOCH + Duration::from_secs(1000))
+                .unwrap();
+            assert_eq!(one(root.path(), secret), state, "{key}: {size}");
+        }
+    }
+
+    let root = whole();
+    let two = "0c2d\n0c2c\n";
+    put(root.path(), "pki/transfer-client/current", two, 1);
+    let files = Files::new(root.path().to_owned());
+    let rows = keys(&files, Instant::now() + BOUND);
+    let row = rows.iter().find(|row| row.secret == S::TransferIdentityKey);
+    assert_eq!(row.unwrap().state, fault(SecretFault::Unsettled));
+    let opened = |step: &&Step| **step == Step::Read;
+    assert_eq!(files.faults.seen().iter().filter(opened).count(), 3);
+    put(root.path(), "pki/self-signed/current", "0a1b\n0a1a\n", 1);
+    assert_eq!(
+        one(root.path(), S::TransferIdentityKey),
+        fault(SecretFault::Unsettled)
+    );
+}
+
+/// The three stores with an entry `current`, each with the key that it names.
+const NAMED: [(ListedSecret, &str, &str); 3] = [
+    (
+        ListedSecret::AcmeCertificateKey,
+        "pki/acme/current",
+        "pki/acme/certificates/03-ab/key.pem",
+    ),
+    (
+        ListedSecret::SelfSignedKey,
+        "pki/self-signed/current",
+        "pki/self-signed/0a1b/key.pem",
+    ),
+    (
+        ListedSecret::TransferIdentityKey,
+        "pki/transfer-client/current",
+        "pki/transfer-client/0c2d/key.pem",
+    ),
+];
+
+/// The state of `secret`, and how many entries the look read for it.
+fn read_for(files: &Files, secret: ListedSecret) -> (Seen, usize) {
+    files.faults.clear();
+    let mut look = Look {
+        files,
+        until: Instant::now() + BOUND,
+        names: MOST_NAMES,
+    };
+    let seen = look.at(secret);
+    let reads = files.faults.seen();
+    (
+        seen,
+        reads.iter().filter(|step| **step == Step::Read).count(),
+    )
+}
+
+/// A key that stands at the name of `current`, as a second name of its file, is not read: the row
+/// says `hard_link`. The same holds where it comes there between the look at the entry and the open,
+/// and there a file of another mode and a named pipe do not read either.
+/// Break: judge the entry before the open alone, or leave out the count of its names.
+#[test]
+fn a_key_at_the_name_of_the_pointer_is_not_read() {
+    for (secret, pointer, key) in NAMED {
+        let root = whole();
+        let (pointer, key) = (root.path().join(pointer), root.path().join(key));
+        let files = Files::new(root.path().to_owned());
+        assert_eq!(
+            read_for(&files, secret),
+            (Ok(Some(Some(UnixSeconds::new(1000)))), 1)
+        );
+        std::fs::remove_file(&pointer).unwrap();
+        std::fs::hard_link(&key, &pointer).unwrap();
+        let word = |fault| (Err(ListedFault::File(fault)), 0);
+        assert_eq!(read_for(&files, secret), word(SecretFault::HardLink));
+
+        let acme = secret == ListedSecret::AcmeCertificateKey;
+        type Swap = fn(&Path, &Path);
+        let swaps: [(Swap, SecretFault); 4] = [
+            (
+                |key, at| std::fs::hard_link(key, at).unwrap(),
+                SecretFault::HardLink,
+            ),
+            (|key, at| symlink(key, at).unwrap(), SecretFault::Link),
+            (
+                |_, at| {
+                    let made = std::process::Command::new("mkfifo").arg(at).status();
+                    assert!(made.unwrap().success());
+                    mode(at, 0o600);
+                },
+                SecretFault::NotAFile,
+            ),
+            (
+                |_, at| {
+                    std::fs::write(at, MARKER).unwrap();
+                    mode(at, 0o644);
+                },
+                SecretFault::WrongMode,
+            ),
+        ];
+        for (swap, fault) in swaps {
+            // The ACME store takes any mode, so that text is read, and names no key.
+            let read = acme && fault == SecretFault::WrongMode;
+            let _ = std::fs::remove_file(&pointer);
+            std::fs::write(&pointer, "0a\n").unwrap();
+            mode(&pointer, 0o600);
+            files.faults.clear();
+            let (key, at) = (key.clone(), pointer.clone());
+            files.faults.after_step(Step::LookKeys, move || {
+                std::fs::remove_file(&at).unwrap();
+                swap(&key, &at);
+            });
+            let expected = match read {
+                true => (Err(ListedFault::File(SecretFault::Unsettled)), 1),
+                false => word(fault),
+            };
+            assert_eq!(read_for(&files, secret), expected, "{fault:?}");
+        }
+    }
+}
+
+/// A `current` of more bytes than one that names a key can have names none, and the look reads one
+/// byte more than that at most. Break: take the part of the text that was read for the whole.
+#[test]
+fn a_pointer_that_is_too_long_names_no_key() {
+    for (secret, pointer, _) in NAMED {
+        let root = whole();
+        let text = std::fs::read_to_string(root.path().join(pointer)).unwrap();
+        let first = text.lines().next().unwrap().to_owned();
+        put(
+            root.path(),
+            pointer,
+            &format!("{first}{}", "\n".repeat(400)),
+            1,
+        );
+        assert_eq!(
+            one(root.path(), secret),
+            fault(SecretFault::Unsettled),
+            "{pointer}"
+        );
+    }
+}

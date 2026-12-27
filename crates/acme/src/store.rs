@@ -72,6 +72,13 @@ fn is_serial(serial: &str) -> bool {
             .all(|octet| octet.is_ascii_hexdigit() || octet == b'-')
 }
 
+/// The name of the certificate directory that `text`, the content of `current`, names, or `None`
+/// where it names none.
+pub fn pointed(text: &str) -> Option<&str> {
+    let serial = text.trim_end_matches('\n');
+    is_serial(serial).then_some(serial)
+}
+
 /// What `account.toml` holds.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AccountRecord {
@@ -583,15 +590,14 @@ impl Store {
         let Some(text) = read_optional(&pointer)? else {
             return Ok(None);
         };
-        let serial = text.trim_end_matches('\n');
         // The pointer is text of the state root, so a pointer at no certificate is named by its own
         // path, and its text stays out of the error.
-        if !is_serial(serial) {
+        let Some(serial) = pointed(&text) else {
             return Err(StoreError::Unreadable {
                 path: pointer,
                 detail: String::from("names no certificate"),
             });
-        }
+        };
         self.read_certificate(serial).map(Some)
     }
 

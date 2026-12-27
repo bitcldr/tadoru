@@ -3547,7 +3547,7 @@ server:
 | `wrong_mode`, `directory_wrong_mode`                                | `chmod 600` the file, or `chmod 700` the directory                                                              |
 | `wrong_owner`, `directory_wrong_owner`                              | `chown` it, as root, to the account that runs the server. A file of root is refused unless root runs the server |
 | `link`, `not_a_file`, `directory_link`, `directory_not_a_directory` | Put a regular file or a directory at the name                                                                   |
-| `hard_link`                                                         | Remove the other name of the file, or write the secret again. Only a shared secret has this reason              |
+| `hard_link`                                                         | Remove the other name of the file, or write the secret again. Of the files above, only a shared secret has this reason |
 | `empty`, `too_large`, `not_utf8`, `bad_character`                   | The value: 1 to 1024 bytes of UTF-8, with no NUL and no line break, at the end too                              |
 | `unread`, `directory_unread`                                        | The permissions of the state root, or the disk                                                                  |
 | `unsettled`                                                         | Nothing: the last change did not end in a known state, and the next change reads the file again                 |
@@ -3580,7 +3580,11 @@ The table above has what to change for each `reason`. For the value, the reasons
 
 `GET /api/secrets` and `tadoru secret list` have a line for the keys of the server too, such as
 `acme_account_key` and `self_signed_key`. The server looks at the files of a key and does not read
-them, so `readable` does not say that the key inside is good. Two reasons stand only in this list:
+them, so `readable` does not say that the key inside is good. It does check the size where the server
+has a bound: `too_large` says that the file is past 512 KiB for `tsig_keys`, and past 64 KiB for
+`self_signed_key`, `transfer_identity_key` and `zone_signing_keys`. `hard_link` says that a key of a
+zone, or the entry `current` that names a key in force, has a second name. Remove the other name. Two
+reasons stand only in this list:
 
 | `reason`     | Means                                                                    | What to do                                                                  |
 | ------------ | ------------------------------------------------------------------------ | --------------------------------------------------------------------------- |

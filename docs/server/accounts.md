@@ -60,8 +60,8 @@ each change, or `uid:N` for a caller on the socket, never the value.
 `GET /api/secrets` lists each kind of secret that no account holds: the passwords of the node, the
 secret that all nodes share, and the keys that the server made or keeps, such as the key of its
 certificate. Each entry says whether the secret is set and readable, which nodes have it, when it
-last changed, and which command changes it. For a key, the server looks at the owner, the mode and
-the time of the file. It does not open the file. No entry holds a value, a path or a count.
+last changed, and which command changes it. For a key, the server looks at the owner, the mode, the
+size and the time of the file. It does not open the file. No entry holds a value, a path or a count.
 `PUT` and `DELETE /api/secrets/{name}` write and clear a secret that all nodes share. There is one:
 `oidc_client_secret`, the secret of this server as a client of an OpenID Connect provider. The
 server stores it and does not try it. All three routes need an admin, the list too, and a session
