@@ -7,7 +7,7 @@
 //!   which is before schema 24 as well, so one build serves both.
 //! - `TADORU_OLD_BINARY_BEFORE_T24`: a build of schema 24 from before the merge of a zone file.
 //! - `TADORU_OLD_BINARY_BEFORE_SIGNING`: a build with the part `serials` at version 7, such as the
-//!   release v0.1.0-alpha.5.
+//!   releases v0.1.0-alpha.5 and v0.1.0-alpha.6.
 //!
 //! Build one with `git worktree add <dir> <commit>` and `cargo build -p tadoru` there. Each test
 //! runs one server at a time on a port that no other test holds, and kills it at its end, a failure
@@ -27,9 +27,14 @@ use std::time::{Duration, Instant};
 use tadoru_core::{Revision, UnixSeconds};
 
 use dns_proto::Serial;
+#[cfg(debug_assertions)]
+use dns_proto::{Class, Message, Name, Opcode, Question, RData, RecordType};
 
 /// This build.
 const NEW: &str = env!("CARGO_BIN_EXE_tadoru");
+
+/// The version of the part `serials` of the state file in this build.
+const SERIALS: i64 = 11;
 
 /// The records of the zone `home` of `home.arpa`.
 const RECORDS: &str = "$TTL 300\n@ IN SOA ns admin ( 1 3600 600 604800 300 )\n@ IN NS ns\n\
@@ -51,6 +56,8 @@ fn run(binary: &Path, dir: &Path, args: &[&str]) -> Output {
         .arg("--runtime-dir")
         .arg(dir.join("run"))
         .args(args)
+        // An older build reads no such variable, and only a debug build of this one does.
+        .env("TADORU_TEST_SIGNING", "1")
         .env_remove("TADORU_LOG_FORMAT")
         .env_remove("RUST_LOG")
         .output()
@@ -71,15 +78,19 @@ impl Server {
     /// Start `binary` on `dir`, with a `node.toml` that listens on a port of its own, and wait
     /// until `tadoru health` answers, for 60 seconds at most.
     fn start(binary: &Path, dir: &Path) -> Self {
+        Self::start_on(binary, dir, common::port(), "")
+    }
+
+    /// [`Server::start`] on `port`, with `lines` in `node.toml` too.
+    fn start_on(binary: &Path, dir: &Path, port: u16, lines: &str) -> Self {
         let config = dir.join("config");
         std::fs::create_dir_all(&config).unwrap();
         std::fs::create_dir_all(dir.join("run")).unwrap();
-        let port = common::port();
         std::fs::write(
             config.join("node.toml"),
             format!(
                 "listen = [\"127.0.0.1:{port}\"]\nmetrics_listen = \"\"\nconsole_listen = []\n\
-                 api_listen = []\n"
+                 api_listen = []\n{lines}"
             ),
         )
         .unwrap();
@@ -89,6 +100,7 @@ impl Server {
                 .arg(dir)
                 .arg("--runtime-dir")
                 .arg(dir.join("run"))
+                .env("TADORU_TEST_SIGNING", "1")
                 .env_remove("TADORU_LOG_FORMAT")
                 .env_remove("RUST_LOG")
                 .stdout(Stdio::null())
@@ -411,7 +423,7 @@ fn a_build_before_the_signing_refuses_the_part_that_this_build_moved() {
     copied(&older, &upgraded);
     let server = Server::start(Path::new(NEW), &upgraded);
     server.stop();
-    assert_eq!(serials(&upgraded, Some(&rows)), (11, rows));
+    assert_eq!(serials(&upgraded, Some(&rows)), (SERIALS, rows));
     let newer = dir.path().join("newer.tar.gz");
     let newer = newer.to_str().unwrap();
     let made = run(Path::new(NEW), &upgraded, &["backup", "--output", newer]);
@@ -441,9 +453,9 @@ fn a_build_before_the_signing_refuses_the_part_that_this_build_moved() {
     let said = String::from_utf8_lossy(&made.stderr);
     assert_eq!(made.status.code(), Some(3), "{said}");
     for (archive, why, with) in [
-        (newer, "version 11", &[][..]),
-        (lost, "parts/signing-lost", &with_passphrase),
-        (lost, "parts/signing-lost", &[]),
+        (newer, None, &[][..]),
+        (lost, Some("parts/signing-lost"), &with_passphrase),
+        (lost, Some("parts/signing-lost"), &[]),
     ] {
         let fresh = tempfile::tempdir().unwrap();
         let answer = run(
@@ -453,7 +465,8 @@ fn a_build_before_the_signing_refuses_the_part_that_this_build_moved() {
         );
         let said = String::from_utf8_lossy(&answer.stderr);
         assert!(!answer.status.success(), "{said}");
-        assert!(said.contains(why), "{said}");
+        let is_known = why.is_some_and(|why| said.contains(why));
+        assert!(is_known || names_a_later_part(&said), "{said}");
         let root = fresh.path().join("state");
         assert!(!root.join(state::STATE_FILE).exists(), "{said}");
         assert!(!root.join("generations").exists(), "{said}");
@@ -462,10 +475,7 @@ fn a_build_before_the_signing_refuses_the_part_that_this_build_moved() {
     let file = upgraded.join("state").join(state::STATE_FILE);
     let before = std::fs::read(&file).unwrap();
     let said = refused(&old, &upgraded);
-    assert!(
-        said.contains("version 11") && said.contains("knows 7"),
-        "{said}"
-    );
+    assert!(names_a_later_part(&said), "{said}");
     assert_eq!(std::fs::read(&file).unwrap(), before, "{said}");
 
     for binary in [Path::new(NEW), &old] {
@@ -478,10 +488,195 @@ fn a_build_before_the_signing_refuses_the_part_that_this_build_moved() {
             String::from_utf8_lossy(&restored.stderr)
         );
         let (version, rows) = serials(fresh.path(), None);
-        assert_eq!(version, if binary == old { 7 } else { 11 });
+        assert_eq!(version, if binary == old { 7 } else { SERIALS });
         assert_eq!(witness_rows(&rows), 2, "{rows:?}");
         Server::start(binary, fresh.path()).stop();
     }
+}
+
+/// Whether an older build says that a part of the state is from a later build. It names the first such
+/// part that it meets, and that is not always `serials`.
+fn names_a_later_part(said: &str) -> bool {
+    said.contains("is at schema version") && said.contains("this build knows")
+}
+
+/// [`run`] of a command that works, and what it says.
+#[cfg(debug_assertions)]
+fn runs(binary: &Path, dir: &Path, args: &[&str]) -> String {
+    let output = run(binary, dir, args);
+    let words = lists::said(&output);
+    assert!(output.status.success(), "{args:?}: {words}");
+    words
+}
+
+/// The one SOA serial and the number of DNSKEY and of RRSIG records that `port` gives at `home.arpa`.
+/// No serial where the zone does not answer.
+#[cfg(debug_assertions)]
+fn apex_at(port: u16) -> (Option<u32>, usize, usize) {
+    let ask = |qtype| {
+        let question = Question {
+            name: Name::from_text("home.arpa").unwrap(),
+            qtype,
+            qclass: Class::IN,
+        };
+        let mut wire = Vec::new();
+        Message::query(0x4a11, Opcode::QUERY, question)
+            .write(&mut wire)
+            .unwrap();
+        let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        socket.send_to(&wire, ("127.0.0.1", port)).unwrap();
+        let mut answer = vec![0; 65_535];
+        let read = socket.recv(&mut answer).expect("an answer");
+        Message::parse(&answer[..read])
+            .unwrap()
+            .into_owned()
+            .answers
+    };
+    let serial = ask(RecordType::SOA)
+        .iter()
+        .find_map(|record| match &record.rdata {
+            RData::Soa(soa) => Some(soa.serial.value()),
+            _ => None,
+        });
+    let count = |qtype| {
+        ask(qtype)
+            .iter()
+            .filter(|record| record.record_type() == qtype)
+            .count()
+    };
+    (serial, count(RecordType::DNSKEY), count(RecordType::RRSIG))
+}
+
+/// Wait until `port` answers as `wanted` says, for 20 seconds at most.
+#[cfg(debug_assertions)]
+fn comes(port: u16, wanted: impl Fn((Option<u32>, usize, usize)) -> bool) -> u32 {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let found = apex_at(port);
+        if wanted(found) {
+            return found.0.expect("a serial");
+        }
+        assert!(Instant::now() < deadline, "{found:?}");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// Add `lines` to the `zone.toml` of `home` under `dir`, as a hand edit before a start.
+#[cfg(debug_assertions)]
+fn edit_home(dir: &Path, lines: &str) {
+    let path = dir.join("config/zones/home/zone.toml");
+    let text = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(path, format!("{text}\n{lines}")).unwrap();
+}
+
+/// Let this build sign `home.arpa` on the node of `dir`: its table and its key file.
+#[cfg(debug_assertions)]
+fn signs_home(dir: &Path) {
+    use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
+    edit_home(dir, "[signing]\nenabled = true\n");
+    let (octets, _) = config::key_file_for_tests(&Name::from_text("home.arpa").unwrap());
+    let keys = dir.join("state/secrets/dnssec/home");
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&keys)
+        .unwrap();
+    std::fs::write(keys.join("keys.toml"), octets).unwrap();
+    let mode = std::fs::Permissions::from_mode(0o600);
+    std::fs::set_permissions(keys.join("keys.toml"), mode).unwrap();
+}
+
+/// The files of a node that signs a zone, and its archive, under a build from before the signing. The
+/// older build refuses the state root and changes no file of it, so the signed version and the key stay
+/// there. It refuses the archive, with the passphrase and without it, before it puts a file in place. It
+/// also refuses the config root on a new state root while the table `[signing]` is there. The page of the
+/// backup says the same.
+/// Breaks: the archive is the one of the older build. The table is taken out of `zone.toml`.
+#[cfg(debug_assertions)]
+#[test]
+#[ignore = "needs an older build, named by TADORU_OLD_BINARY_BEFORE_SIGNING"]
+fn a_build_before_the_signing_refuses_a_node_that_signs() {
+    let old = old_binary("TADORU_OLD_BINARY_BEFORE_SIGNING");
+    let dir = tempfile::tempdir().unwrap();
+    let node = dir.path().join("node");
+    node_with_a_zone(&old, &node);
+    signs_home(&node);
+    let clock = tempfile::NamedTempFile::new().unwrap();
+    let clock = format!("clock_synchronized_file = {:?}\n", clock.path());
+    let port = common::port();
+    let server = Server::start_on(Path::new(NEW), &node, port, &clock);
+    comes(port, |(_, keys, signatures)| keys == 1 && signatures > 0);
+    server.stop();
+    let passphrase = dir.path().join("passphrase");
+    std::fs::write(&passphrase, "a long enough passphrase\n").unwrap();
+    let sealed = ["--passphrase-file", passphrase.to_str().unwrap()];
+    let archive = dir.path().join("signed.tar.gz");
+    let archive = archive.to_str().unwrap();
+    let backup = [&["backup", "--output", archive], &sealed[..]].concat();
+    runs(Path::new(NEW), &node, &backup);
+
+    let state = node.join("state");
+    let before = digests(&state);
+    for name in ["zones/home/signed.zone", "secrets/dnssec/home/keys.toml"] {
+        assert!(
+            before.contains_key(&state.join(name)),
+            "no {name}: {:?}",
+            before.keys()
+        );
+    }
+    let said = refused(&old, &node);
+    assert!(names_a_later_part(&said), "{said}");
+    let after = digests(&state);
+    for (path, octets) in &before {
+        assert!(
+            after.get(path) == Some(octets),
+            "{} changed",
+            path.display()
+        );
+    }
+
+    for with in [&sealed[..], &[]] {
+        let fresh = tempfile::tempdir().unwrap();
+        let restore = [&["restore", "--yes", archive], with].concat();
+        let answer = run(&old, fresh.path(), &restore);
+        let said = lists::said(&answer);
+        assert!(!answer.status.success(), "{said}");
+        assert!(names_a_later_part(&said), "{said}");
+        let placed = digests(fresh.path());
+        let is_placed = |path: &PathBuf| {
+            let text = path.to_string_lossy();
+            [
+                "keys.toml",
+                "signed.zone",
+                "/generations/",
+                "/config/",
+                state::STATE_FILE,
+            ]
+            .iter()
+            .any(|name| text.contains(name))
+        };
+        let placed: Vec<_> = placed.keys().filter(|path| is_placed(path)).collect();
+        assert!(placed.is_empty(), "{placed:?}: {said}");
+    }
+
+    let fresh = dir.path().join("fresh");
+    std::fs::create_dir_all(&fresh).unwrap();
+    copied(&node.join("config"), &fresh.join("config"));
+    let said = refused(&old, &fresh);
+    assert!(said.contains("signing"), "{said}");
+
+    let page = include_str!("../../docs/server/backup.md");
+    let page = page.split_whitespace().collect::<Vec<_>>().join(" ");
+    let words = "Versions 0.1.0-alpha.5 and 0.1.0-alpha.6 keep the ledger in `state.sqlite` too. They refuse \
+                 the state root of this build and an archive of this build, also of a node that signed a \
+                 zone. They change and place no file.";
+    assert!(
+        page.contains(words),
+        "the page of the backup says something else"
+    );
 }
 
 /// The uid of this process, as the socket of a server tells it to the server.

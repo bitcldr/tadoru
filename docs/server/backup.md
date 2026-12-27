@@ -1651,12 +1651,19 @@ reason.
 
 ### Going back to an older build
 
+Before you upgrade, make a backup with the older build, because only an archive of the older build brings
+you back.
+
 Do not run an older build on the state root of this build. This build keeps the ledger in the part
 `control` of `state.sqlite`. The build before this one kept the ledger in a file of its own, which
-this build never opens and leaves as it was. No check makes the older build refuse the state root
+this build never opens and leaves as it was. No check makes such a build refuse the state root
 of this build, so it can start on its own old files and serve what they held. An older build also
 refuses the new settings of `zone.toml`, and reads a journal frame with notes as damage. So the way
-back takes the older binary and a fresh state root:
+back takes the older binary and a fresh state root.
+
+Versions 0.1.0-alpha.5 and 0.1.0-alpha.6 keep the ledger in `state.sqlite` too. They refuse the state root
+of this build and an archive of this build, also of a node that signed a zone. They change and place no
+file. Their way back is the same:
 
 1. Stop the server of this build. Move its state root aside, and keep it unchanged.
 2. Install the older binary.
