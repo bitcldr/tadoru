@@ -47,8 +47,9 @@ pub(super) fn setup_checked(
 }
 
 /// The refusal of a restore over a staged password of a change of the PKCS #12 file, readable or
-/// not, or over a `secrets/node/` that does not list.
-pub(super) fn stage_checked(pinned: &state::backup::PinnedRoot) -> Result<(), String> {
+/// not, or over a `secrets/node/` that does not list. With `again`, the caller asks a second time
+/// after its repair of the directories, so one that does not list under the mark of a restore passes.
+pub(super) fn stage_checked(pinned: &state::backup::PinnedRoot, again: bool) -> Result<(), String> {
     match front::secrets::stage_seen(pinned.descriptor()) {
         Ok(None) => Ok(()),
         // Under the mark of a restore, no start runs and `tadoru secret set` refuses, so neither
@@ -64,6 +65,7 @@ pub(super) fn stage_checked(pinned: &state::backup::PinnedRoot) -> Result<(), St
              file that waits for its settle. Start the server once, or run tadoru secret set \
              tls_pkcs12_password with the server stopped. {ROOTS_STAY}"
         )),
+        Err(_) if again && state::backup::unfinished(pinned.path()) => Ok(()),
         Err(error) => Err(format!(
             "this restore is refused: secrets/node does not list, so whether a staged password is \
              there is not known: {error}. {ROOTS_STAY}"

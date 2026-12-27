@@ -324,44 +324,33 @@ fn with_no_password_here_a_missing_file_gives_a_line_and_a_mismatch_needs_the_fl
     );
 }
 
-/// `secrets/node` at mode 02700 now: the placement leaves the set-group bit, so the start refuses
-/// the directory, and what the restore leaves of the password cannot be told, with that reason.
-/// The password here does not read either. The run asks, and with `--replace-pkcs12-password`
-/// alone it finishes: nothing proves that the password that the restore leaves does not open the
-/// file, so no line asks for repair. It skips where the volume drops the bit. Breaks: judge the
-/// directory by `found & 0o777`, and the run finishes with no word; count a consent as a proven
-/// mismatch.
+/// `secrets/node` at mode 02700 now, which a start refuses: the placement gives it the mode 0700, so
+/// the start reads the password of the archive. That one opens the file, so the run finishes and asks
+/// for nothing, and the directory has its mode. It skips where the volume drops the bit. Break: leave the bit, and the
+/// run asks for a flag, because what the start reads cannot be told.
 #[test]
-fn directories_of_the_secrets_that_a_start_refuses_ask_with_their_reason() {
+fn a_directory_of_the_secrets_with_a_set_group_bit_is_judged_as_the_restore_leaves_it() {
     let node = node_with(
         |base, _| bundle(&base.join("x/server.p12"), "p256-other.p12"),
-        Some("secret"),
+        Some("other"),
         |_| {},
     );
-    put(&node.roots, "other");
+    put(&node.roots, "secret");
     let directory = node.roots.state.path.join("secrets/node");
+    let mode = || std::fs::metadata(&directory).unwrap().permissions().mode() & 0o7777;
     std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o2700)).unwrap();
-    if std::fs::metadata(&directory).unwrap().permissions().mode() & 0o7777 != 0o2700 {
+    if mode() != 0o2700 {
         eprintln!("skipped: the volume drops the set-group bit of a directory");
         return;
     }
-    let (ran, _) = run(&node, true, Pkcs12Password::Keep);
-    let asked = ran.unwrap_err();
-    assert!(
-        asked.starts_with("this restore asks for --replace-pkcs12-password:")
-            && asked.contains(
-                "what the restore leaves of the password cannot be told (the directories of the \
-                 secrets, as the restore leaves them, fail a start: the mode of a directory of \
-                 the secrets is not 0700)"
-            ),
-        "{asked}"
-    );
-    let (ran, report) = run(&node, true, Pkcs12Password::Replace);
+    let (ran, report) = run(&node, true, Pkcs12Password::Keep);
     ran.unwrap();
     assert!(
         !report.contains("--restore-needs-pkcs12-password"),
         "{report}"
     );
+    assert_eq!(here(&node.roots).as_deref(), Some("other"));
+    assert_eq!(mode(), 0o700);
 }
 
 /// F in the state root, in a directory that the archive carries: the file of the archive is what

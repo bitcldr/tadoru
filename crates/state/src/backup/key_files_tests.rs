@@ -307,3 +307,27 @@ fn no_key_goes_in_without_the_witness() {
         assert!(staged.manifest.signing_lost() && staged.signing().lost);
     }
 }
+
+/// A link at `secrets` that comes after the walk of a backup leads to no key file outside the state
+/// root: none is judged or sealed, and the archive says what it lacks.
+/// Break: open `secrets/dnssec` by its path.
+#[test]
+fn a_link_at_the_secrets_gives_no_key_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let (root, outside) = (dir.path().join("state"), dir.path().join("outside"));
+    std::fs::create_dir(&root).unwrap();
+    put(&outside, "a-1/keys.toml", b"good MARKER");
+    std::os::unix::fs::symlink(outside.join("secrets"), root.join("secrets")).unwrap();
+    let held = opened(rustix::fs::CWD, &root).unwrap().unwrap();
+    let mut judge = Judge::default();
+    let left = carried(
+        (&held, &root),
+        (true, BTreeSet::new()),
+        &mut judge,
+        &mut |relative, _| panic!("sealed {}", relative.display()),
+    )
+    .unwrap();
+    assert!(judge.seen.is_empty());
+    assert_eq!(left.files.len(), 1, "{left:?}");
+    assert_eq!(left.files[0].0, root.join("secrets/dnssec"));
+}

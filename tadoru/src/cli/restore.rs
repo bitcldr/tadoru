@@ -9,8 +9,8 @@ use super::restore_lines::{
     END_OF_A_TAKEOVER_OVER_A_MARKER, END_OF_DRY_RUN, END_OVER_A_MARKER, MARK_STAYS, Previewed,
     ROOTS_STAY, blocked_restore, blocker_lines, deletion_lines, entry_blocker_lines,
     finished_first_said, finished_reported, listing, names_of, pending_refusal, query_log_lines,
-    refusal_with_yes, refused_or_named, refused_with_yes, reported, restored_storage, side_refusal,
-    times_lines, times_refusal, unread_refusal, unread_refusal_under, warned,
+    refusal_with_yes, refused_or_named, refused_with_yes, reported, restored_storage, shared_lines,
+    side_refusal, times_lines, times_refusal, unread_refusal, unread_refusal_under, warned,
 };
 use super::restore_pkcs12::{Pkcs12Checked, Pkcs12Password};
 use super::restore_query_log::{query_log_source, redactions_reported, tree_lines};
@@ -253,7 +253,9 @@ fn restore_watched(
     // can put in place, so the check of the password below cannot judge what the next start
     // reads. Refused before the passphrase, the stage of the archive, a kept list or a wait for
     // the lock of the prune. The claim keeps every writer of a stage out to the return.
-    stage_checked(&claimed.pinned)?;
+    // Under the mark of a restore, `secrets/node/` can be closed until the repair below, and this
+    // is asked again then.
+    stage_checked(&claimed.pinned, true)?;
     let mut staged = staged_archive(
         (archive, &claimed.pinned, yes, over.is_some()),
         &inputs,
@@ -280,6 +282,12 @@ fn restore_watched(
     }
     let (run, (line, pointer), mark) = mark_checked(&claimed.pinned, &staged, read_again)?;
     watching.runs_as(run);
+    // The directories of the secrets that the archive goes into, once the archive is the one of the
+    // mark: one that the restore would stop at refuses before the mark. A run under a mark gives them
+    // their mode, before anything looks below them. A first run and a preview change nothing here.
+    state::backup::places_checked(&staged, &claimed.pinned, yes && run != Run::First)
+        .map_err(|error| format!("this restore is refused: {error}. {ROOTS_STAY}"))?;
+    stage_checked(&claimed.pinned, false)?;
     // The refusals of a run that replaces the restore of another archive, before anything of it
     // is replaced, with the marker of a publication that it read.
     let taken = match &over {
@@ -303,6 +311,14 @@ fn restore_watched(
     let (query_log, query_log_lines) =
         query_log_planned(&mut staged, &claimed.pinned, roots, yes, report)?;
     warnings_reported(&staged, report)?;
+    // Each shared secret of this node that the archive does not replace has its line, in the preview
+    // and once the restore finished.
+    let shared = state::backup::shared_here(&staged, &claimed.pinned);
+    if !yes {
+        for line in shared_lines(&shared, false) {
+            reported(report, &line)?;
+        }
+    }
     // Whether the restore replaces the only password that opens the PKCS #12 file of the restored
     // revision: a preview says it, and a run with `--yes` stops here before the wait for the prune.
     let pkcs12_checked = Pkcs12Checked {
@@ -370,8 +386,14 @@ fn restore_watched(
         &staged,
         (query_log.as_ref(), &query_log_lines, keep),
         (yes, run, (line, pointer), pkcs12),
-        (taken, report),
-    )
+        (taken, &mut *report),
+    )?;
+    if yes {
+        for line in shared_lines(&shared, true) {
+            warned(report, &line);
+        }
+    }
+    Ok(())
 }
 
 /// The list of the redactions of a run: said already, with what the mark holds of it, or to read

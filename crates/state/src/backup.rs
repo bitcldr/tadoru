@@ -335,6 +335,11 @@ fn packed(
     (report, held): (&mut dyn Report, Option<&crate::prune_lock::PruneLock>),
 ) -> Result<Backed, StoreError> {
     let telemetry = what.telemetry && telemetry_left_out.is_none();
+    // With no passphrase, nothing of `secrets/` can go in: refused before anything is copied, and
+    // looked at again right before the archive gets its name.
+    if what.passphrase.is_none() {
+        server_secrets::none_kept(root.folder(), &what.state_root, Look::First)?;
+    }
     // The lock of the prune, shared, from before the first snapshot of the state file to after the
     // last copy into the staging directory. A prune that holds it finishes first, and a restore
     // that holds it keeps this waiting. The archive carries no journal today, so the hold only
@@ -478,8 +483,12 @@ fn packed(
     // as much as a zone signing key is. The setup token is deliberately left out of the archive
     // altogether: it lasts a day, it is spent once, and a restored server with nobody who can log
     // in writes a fresh one.
+    //
+    // With no passphrase, `secrets/` holds no file here: the first look refused one, and the last
+    // look refuses one that came since. The other directories refuse where they stand.
     let secret_roots: Vec<PathBuf> = SECRET_DIRECTORIES
         .iter()
+        .filter(|name| what.passphrase.is_some() || **name != "secrets")
         .map(|name| what.state_root.join(name))
         .filter(|path| path.exists())
         .collect();
@@ -499,11 +508,7 @@ fn packed(
         let Some((_, sealing)) = sealing.as_ref() else {
             return Err(StoreError::failed(
                 "encrypting the secrets",
-                &Message(String::from(
-                    "this state root holds secrets and no passphrase was given. An \
-                     archive with keys in the clear is a way to lose them by ordinary \
-                     carelessness",
-                )),
+                &Message(String::from(server_secrets::NO_PASSPHRASE)),
             ));
         };
         let key = &sealing.seal;
@@ -516,6 +521,9 @@ fn packed(
         for root in secret_roots.iter().filter(|root| **root != pki) {
             found.extend(walk_but(root, &what.state_root, &keys)?);
         }
+        // Not the temporary file of a write of a secret, which a writer beside this can hold: that
+        // write is not committed.
+        found.retain(|(relative, _)| !server_secrets::uncommitted(relative));
         // A name of the reserved form refuses: no name alone tells a leftover of a cut restore.
         last::refused_in_a_backup(&found)?;
         for (relative, full) in found {
@@ -531,7 +539,10 @@ fn packed(
             }
             // The path is the associated data, so a ciphertext cannot be moved to
             // another name inside the archive and still open. Found by review.
-            seal(&full, &sealed, key, &relative)?;
+            hooks::reading(&relative);
+            // The file is opened again below the held root, with no link followed.
+            let plain = secret_file::read(root.folder(), &relative, &full)?;
+            seal_bytes(&plain, &sealed, key, &relative)?;
             files.push((relative, sealed));
         }
         let sealed_as = |files: &mut Vec<_>, relative: &Path, plain: &[u8]| {
@@ -547,7 +558,7 @@ fn packed(
         };
         let witnessed = files.iter().any(|(path, _)| *path == witness_entry());
         keys_left_out = key_files::carried(
-            &what.state_root,
+            (root.folder(), &what.state_root),
             (witnessed, expected),
             report,
             &mut |relative, plain| sealed_as(&mut files, relative, plain),
@@ -733,7 +744,14 @@ fn packed(
         .take_file()
         .ok_or_else(|| StoreError::failed("writing the archive", &"its file is gone"))
         .and_then(|file| written::tarred(file, &text, mac.as_deref(), &files))
-        .and_then(|file| partial.publish(&file, (place, staging, root), (&mut *report, &manifest)));
+        .and_then(|file| {
+            let look = || match what.passphrase {
+                Some(_) => Ok(()),
+                None => server_secrets::none_kept(root.folder(), &what.state_root, Look::Last),
+            };
+            let reporting = (&mut *report, &manifest);
+            partial.publish(&file, (place, staging, root), reporting, look)
+        });
     if let Err(error) = tarred {
         let shown = partial.path().display().to_string();
         return Err(match partial.remove() {
@@ -1352,6 +1370,11 @@ pub fn put_in_place(staged: &Staged, root: &PinnedRoot) -> Result<Vec<PathBuf>, 
     // and the zones that are frozen. So the restore goes on only where the path still names the
     // root that it opened, and those checks were of the root that it changes.
     root.still_at_its_path()?;
+    // The directories of the secrets that this restore writes into get their mode before anything
+    // looks below them: a cut between a `mkdir` and its mode can leave one that nothing passes. It
+    // comes before the first removal, so what cannot be repaired stops the restore with each secret
+    // here still in place.
+    places_checked(staged, root, true)?;
     // Nothing goes where an entry that is neither a file nor a directory stands in a directory
     // that the archive does not carry, because that directory could not be removed: the restore
     // refuses before its first removal. The caller asks first, before its mark
@@ -1502,94 +1525,6 @@ fn put_file(staged: &Staged, root: &PinnedRoot, entry: &Entry) -> Result<(), Sto
         .map_err(|error| failed_at("putting a restored file in place", &shown, error))?;
     file_io::sync::full(&directory)
         .map_err(|error| failed_at("flushing a restored file", &shown, error))
-}
-
-/// The directory that holds `relative`, opened one component at a time from the handle of `root`,
-/// with no link followed. Each directory on the way gets its mode, 0700 for a directory of secrets
-/// and 0750 for any other, whether this run made it or found it, so a rerun repairs a directory
-/// that a run before made and did not finish. The mode is set relative to the parent before the
-/// directory is opened, so a umask that takes the bits of the owner away cannot stop the open. A
-/// component that is a link stops the restore, and so does one that is no directory. A plain join
-/// and `create_dir_all` follow whatever is on the disk, so a link planted inside a root sent the
-/// write outside the root. Found by review, and it was the worst defect in this file's third
-/// review.
-fn restored_directory(root: &PinnedRoot, relative: &Path) -> Result<OwnedFd, StoreError> {
-    use rustix::fs::{AtFlags, FileType, Mode, OFlags};
-    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-    let mode = if in_secret_directory(relative) || relative.starts_with(TREE) {
-        SECRET_DIRECTORY_MODE
-    } else {
-        RESTORED_DIRECTORY_MODE
-    };
-    let mut opened = rustix::fs::openat(root.handle(), ".", flags, Mode::empty())
-        .map_err(|error| failed_at("opening the state root", root.path(), error))?;
-    let mut at = root.path().to_path_buf();
-    let Some(parent) = relative.parent() else {
-        return Ok(opened);
-    };
-    let in_the_way = |at: &Path, link: bool| {
-        let why = if link {
-            "is a link, and a restore does not write through links"
-        } else {
-            "is in the way of a restored directory"
-        };
-        StoreError::failed(
-            "restoring a file",
-            &Message(format!("{} {why}", at.display())),
-        )
-    };
-    for component in parent.components() {
-        let component = component.as_os_str();
-        at.push(component);
-        let found = match rustix::fs::statat(&opened, component, AtFlags::SYMLINK_NOFOLLOW) {
-            Ok(found) => Some(FileType::from_raw_mode(found.st_mode)).zip(Some(found.st_mode)),
-            Err(rustix::io::Errno::NOENT) => None,
-            Err(error) => return Err(failed_at("reading a restore destination", &at, error)),
-        };
-        let changed = match found {
-            None => {
-                rustix::fs::mkdirat(&opened, component, crate::open::rustix_mode(mode)).map_err(
-                    |error| failed_at("making a directory for a restored file", &at, error),
-                )?;
-                true
-            }
-            Some((FileType::Symlink, _)) => return Err(in_the_way(&at, true)),
-            Some((FileType::Directory, found)) => {
-                let found = crate::open::std_mode(found);
-                left::directory_mode_left(found, mode) != found & 0o7777
-            }
-            Some(_) => return Err(in_the_way(&at, false)),
-        };
-        if changed {
-            // `mkdir` takes the umask off whatever it was asked for, and a run before can have
-            // stopped between its `mkdir` and this. A restore is not the place where a mode comes
-            // from the shell that ran it. Found by review.
-            rustix::fs::chmodat(
-                &opened,
-                component,
-                crate::open::rustix_mode(mode),
-                AtFlags::empty(),
-            )
-            .map_err(|error| failed_at("setting the mode of a restored directory", &at, error))?;
-            file_io::sync::full(&opened).map_err(|error| {
-                failed_at("flushing a directory for a restored file", &at, error)
-            })?;
-        }
-        let next =
-            rustix::fs::openat(&opened, component, flags, Mode::empty()).map_err(|error| {
-                match error {
-                    rustix::io::Errno::NOTDIR | rustix::io::Errno::LOOP => in_the_way(&at, true),
-                    error => failed_at("opening a restored directory", &at, error),
-                }
-            })?;
-        if changed {
-            file_io::sync::full(&next).map_err(|error| {
-                failed_at("flushing a directory for a restored file", &at, error)
-            })?;
-        }
-        opened = next;
-    }
-    Ok(opened)
 }
 
 /// Every path the archive carries, as it would land in the state root.
@@ -2687,6 +2622,7 @@ fn checksum(path: &Path) -> Result<String, StoreError> {
 /// not a secret. A new one per file, from the operating system's generator.
 fn seal(from: &Path, to: &Path, key: &[u8; 32], name: &Path) -> Result<(), StoreError> {
     let plain = std::fs::read(from)
+        .map(zeroize::Zeroizing::new)
         .map_err(|error| StoreError::failed("reading a secret to encrypt it", &error))?;
     seal_bytes(&plain, to, key, name)
 }
@@ -2763,6 +2699,7 @@ fn open_sealed(path: &Path, key: &[u8; 32], name: &Path) -> Result<(), StoreErro
             )
         })?;
     let plain = zeroize::Zeroizing::new(plain);
+    secret_file::opened_value_checked(name, &plain)?;
     // The file has the mode that the archive names, so its owner alone reads it before the secret
     // goes in.
     let failed = |error| StoreError::failed("writing a decrypted secret", &error);
@@ -2870,6 +2807,9 @@ mod acme_tests;
 
 pub mod acme;
 mod clock;
+mod directories;
+pub use directories::places_checked;
+use directories::restored_directory;
 mod hooks;
 pub mod inputs;
 mod key_files;
@@ -2920,9 +2860,13 @@ mod mount_walk;
 mod mounts;
 mod query_log;
 mod safe_path;
+mod secret_file;
+mod server_secrets;
 pub(crate) use safe_path::SafePathError;
 #[cfg(any(target_os = "macos", test))]
 pub(crate) use safe_path::{CHANGE_RIGHTS, kept_owner_and_mode, test_heirs};
+use server_secrets::Look;
+pub use server_secrets::{SharedHere, shared_here};
 pub mod self_signed;
 mod setup;
 #[cfg(all(debug_assertions, any(test, feature = "test-support")))]

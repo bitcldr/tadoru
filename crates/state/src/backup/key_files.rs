@@ -20,7 +20,7 @@ use crate::error::StoreError;
 pub const KEY_FILE_LIMIT: usize = 64 * 1024;
 
 /// What the seal adds to a file: the nonce and the tag of the cipher.
-const SEAL_OCTETS: u64 = 24 + 16;
+pub(super) const SEAL_OCTETS: u64 = 24 + 16;
 
 /// The longest id of a zone: `zone::ZoneId::MAX`, held equal by the same test.
 pub const ZONE_ID_LIMIT: usize = 40;
@@ -57,7 +57,7 @@ pub struct KeysLeftOut {
 /// What seals the octets of a file under its path in the archive.
 pub(super) type Seal<'a> = dyn FnMut(&Path, &[u8]) -> Result<(), StoreError> + 'a;
 
-/// Give each key file under `state_root` that reads to `seal`, with its path in the archive. The
+/// Give each key file under `state_root`, which `root` holds open, that reads to `seal`, with its path in the archive. The
 /// judge of the caller ([`Report::key_file`]) reads the same octets that `seal` gets, so the
 /// archive holds no octet that it did not see. `witnessed` says that the archive has a copy of the
 /// serial witness, and `expected` names the zones that had a key file before that copy
@@ -67,14 +67,14 @@ pub(super) type Seal<'a> = dyn FnMut(&Path, &[u8]) -> Result<(), StoreError> + '
 ///
 /// Those of `seal`. A file that does not read is no error: the archive says what it lacks.
 pub(super) fn carried(
-    state_root: &Path,
+    (root, state_root): (&OwnedFd, &Path),
     (witnessed, expected): (bool, BTreeSet<String>),
     report: &mut dyn Report,
     seal: &mut Seal<'_>,
 ) -> Result<KeysLeftOut, StoreError> {
     let mut left = KeysLeftOut::default();
     let directory = state_root.join(DIRECTORY);
-    let listed = match opened(rustix::fs::CWD, &directory) {
+    let listed = match super::secret_file::directory(root, Path::new(DIRECTORY)) {
         Ok(None) => Ok((None, BTreeSet::new())),
         Ok(Some(held)) => ids(&held).map(|ids| (Some(held), ids)),
         Err(errno) => Err(errno),
@@ -198,7 +198,7 @@ fn read(held: &OwnedFd, id: &str) -> Result<Option<Zeroizing<Vec<u8>>>, String> 
 }
 
 /// Open the directory `name` of `at`, with no link followed. `None` where nothing is there.
-fn opened(at: impl std::os::fd::AsFd, name: &Path) -> Result<Option<OwnedFd>, Errno> {
+pub(super) fn opened(at: impl std::os::fd::AsFd, name: &Path) -> Result<Option<OwnedFd>, Errno> {
     let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
     match rustix::fs::openat(at, name, flags, Mode::empty()) {
         Ok(held) => Ok(Some(held)),

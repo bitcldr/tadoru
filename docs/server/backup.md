@@ -695,15 +695,36 @@ A server that holds a secret of its own, or that makes its own certificate, has 
 that the backup seals:
 
 - `secrets/node/` holds the secrets of this node, such as the password of a PKCS #12 file.
+- `secrets/shared/` holds the secrets that are the same on every node, such as the client secret of
+  an outside login, `secrets/shared/oidc_client_secret`.
 - `pki/self-signed/` holds the key and the certificate that the node makes for itself.
 - `pki/transfer-client/` holds the key and the certificate of the client identity of zone
   transfers, which a primary that asks for mutual TLS allows by its pin.
 
-Once any of them exists, a backup without a passphrase is refused, as for `pki/acme/`. A restore puts
-them back only with the passphrase, as files of mode 0600 in directories of mode 0700. Without the
-passphrase, `secrets/node/`, `pki/self-signed/` and `pki/transfer-client/` stay sealed in the
-archive, and the restore writes none of them. No command carries them to another node, so an archive is the only way they
-travel.
+Without a passphrase, two rules decide whether a backup is refused. For `pki/` and `cluster/`, the
+directory alone refuses it, as for `pki/acme/`. For `secrets/`, anything there that is not a
+directory refuses it: a key of a signed zone, a temporary file, a link, or a file that the server
+does not know. The backup looks through `secrets/` two times: before it starts, and shortly before
+the archive gets its name. If either look finds such an entry, the backup is refused and writes no
+archive. A file that came and went between the two looks is not seen, and the archive does not hold
+it.
+
+A backup with a passphrase follows no link in `secrets/`. It is refused if the client secret in
+`secrets/shared/` has a second name (a hard link), or holds a value that the server does not take.
+The server takes 1 to 1024 bytes of printable ASCII. The message names the file and not the value.
+To repair it, write the secret again or remove the file. A start does not read a file in
+`secrets/shared/` that has a second name.
+
+A restore puts them back only with the passphrase, as files of mode 0600 in directories of mode
+0700. Without the passphrase, `secrets/node/`, `secrets/shared/`, `pki/self-signed/` and
+`pki/transfer-client/` stay sealed in the archive, and the restore writes none of them. No command
+carries them to another node, so an archive is the only way they travel.
+
+The server writes a secret to a temporary file first, such as
+`secrets/shared/.oidc_client_secret.tmp`. A backup with a passphrase leaves that file out, because
+the server does not use its value yet. A restore refuses an archive that holds such a file of
+`secrets/shared/`. It also refuses an archive where a name of the shared secrets is spelled in
+another case, or stands for something else, such as a file at the name `secrets/shared`.
 
 A server with TSIG keys ([TSIG keys](tsig.md)) has one more such place. `secrets/tsig/` holds the
 key file, `secrets/tsig/keys.toml`. Once it exists, a backup without a passphrase is refused. A
@@ -1224,6 +1245,45 @@ hour. It stamps the commands that have no stamp, up to 1,000 a batch from its fi
 command then waits 7 days and 1 hour from its own stamp. The start brings each stamp that is ahead
 of its own clock back to that clock. So a repeat of an id still gets its first answer for at least 7
 days. An archive with no ledger keeps the ledger here, with its stamps.
+
+### What a restore does with the client secret
+
+The client secret of an outside login is the file `secrets/shared/oidc_client_secret` of the state
+root. What a restore does with the file on this machine follows the archive:
+
+| The archive                                            | The client secret on this machine      |
+| ------------------------------------------------------ | -------------------------------------- |
+| Holds a client secret, and the passphrase opens it     | The one of the archive takes its place |
+| Holds other secrets in `secrets/` that the passphrase opens, and no client secret | The restore removes it |
+| Holds secrets, and you give no passphrase              | It stays as it is                      |
+| Holds nothing in `secrets/`, or keys of signed zones alone | It stays as it is                      |
+
+If the restore leaves the file or removes it, the preview says so with the path of the file. The run
+with `--yes` says so again when it finishes. No line holds the value. If a run stops and you run the
+same archive again, the second run says no line for a file that the first run removed.
+
+After a restore, make sure that the client secret is the one that your provider has now. An archive
+can hold an older one. If the restored configuration names another provider than before, the file
+that stayed is not the secret for it.
+
+A rollback of the configuration changes no secret. It does not bring back an older client secret,
+because no revision holds one.
+
+A restore looks at each directory of secrets that it writes into, and at each directory above it,
+before it changes anything. This is for `secrets/`, `pki/` and `cluster/`. The preview and the run
+are refused if one of these is true:
+
+- The directory belongs to another user than the user of the restore. Give the directory to that
+  user, and run the restore again.
+- A link or a file stands at the name of the directory. Remove it by hand, and run the restore again.
+- A link or a directory stands at the name of the client secret. Remove it by hand, and run the
+  restore again.
+
+The run gives these directories the mode 0700. It does not change the mode of another directory
+there. For example, if the archive holds no client secret that the passphrase opens,
+`secrets/shared/` keeps its mode, and a start still refuses it if that mode is wrong. If a restore
+stopped right after it made a directory, that directory can be closed to its owner. The same restore
+with `--yes` sets the mode and finishes.
 
 ### Replace a restore that cannot finish
 

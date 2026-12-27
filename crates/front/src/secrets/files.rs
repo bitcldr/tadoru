@@ -785,7 +785,9 @@ pub(crate) fn read_placed_as(
     let Ok(mut above) = rustix::fs::openat(root, ".", flags, Mode::empty()) else {
         return PlacedRead::Directory(SecretFault::DirectoryUnread);
     };
+    let mut relative = std::path::PathBuf::new();
     for name in ["secrets", Leaf::Node.name()] {
+        relative.push(name);
         let opened = match rustix::fs::openat(&above, name, flags, Mode::empty()) {
             Ok(opened) => opened,
             Err(Errno::NOENT) => break,
@@ -800,7 +802,7 @@ pub(crate) fn read_placed_as(
         // The mode is a `u16` on macOS and a `u32` on Linux.
         #[allow(clippy::useless_conversion)]
         let found_mode = u32::from(found.st_mode) & 0o7777;
-        let left = state::backup::directory_mode_left(found_mode, DIRECTORY_MODE);
+        let left = state::backup::directory_mode_left(&relative, found_mode, DIRECTORY_MODE);
         if let Err(fault) = judge_directory(found.st_uid, left, service) {
             return PlacedRead::Directory(fault);
         }

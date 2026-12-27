@@ -65,12 +65,13 @@ pub(super) fn placed_mode(path: &Path) -> u32 {
     }
 }
 
-/// The mode that a directory on the way to a placed file has after the restore, where it has the
-/// mode `found` now and the restore wants `wanted`. The restore sets the mode only where its low
-/// nine bits differ, and its `chmod` then clears the bits of set-user, set-group and sticky too.
-/// Where the low bits already match, the restore leaves the directory as it is, high bits and all.
-pub fn directory_mode_left(found: u32, wanted: u32) -> u32 {
-    match found & 0o777 == wanted {
+/// The mode that the directory `relative` on the way to a placed file has after the restore, where
+/// it has the mode `found` now and the restore wants `wanted`. `secrets/` and each directory below it
+/// get the exact mode, which a start wants of them. Elsewhere the restore sets the mode only where
+/// its low nine bits differ, and its `chmod` then clears the bits of set-user, set-group and sticky
+/// too. Where the low bits already match, it leaves the directory as it is, high bits and all.
+pub fn directory_mode_left(relative: &Path, found: u32, wanted: u32) -> u32 {
+    match found & 0o777 == wanted && !super::server_secrets::exact(relative) {
         true => found & 0o7777,
         false => wanted,
     }

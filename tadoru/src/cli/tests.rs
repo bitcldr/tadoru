@@ -275,6 +275,10 @@ mod restore_runs;
 /// again after a stop at the first publication.
 #[cfg(target_os = "linux")]
 mod restore_serials;
+/// The shared secrets of this node at a restore. Its stop exists only with debug assertions.
+#[cfg(debug_assertions)]
+#[cfg(target_os = "linux")]
+mod restore_shared;
 /// The side files of a database that an archive must not hold.
 #[cfg(target_os = "linux")]
 mod restore_side_files;

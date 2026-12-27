@@ -311,6 +311,13 @@ pub fn entries_checked(manifest: &Manifest) -> Result<(), StoreError> {
         // file of an older build under the tree of the query log is refused with those words.
         super::parts::written_part(&entry.path)?;
         check_path(&entry.path)?;
+        let too_long = super::secret_file::too_long(entry).then_some(super::secret_file::TOO_LONG);
+        if let Some(why) = super::server_secrets::refused_in_an_archive(&entry.path).or(too_long) {
+            return Err(StoreError::failed(
+                "checking the archive",
+                &Message(format!("{} {why}", entry.path.display())),
+            ));
+        }
         // The flag says how the file is held in the archive, and the layout says which files are
         // secrets. A secret marked as plain would be restored as it stands, and a plain file marked
         // as sealed would stay in the archive. The part `auth` is either, by whether the backup had

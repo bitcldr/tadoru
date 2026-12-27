@@ -869,19 +869,24 @@ impl Partial {
     /// the looks, and each look close to the rename:
     ///
     /// 1. The caller does its last reads ([`Report::ready`]).
-    /// 2. The folder of the archive and `staging`, the staging folder in `place`, are still outside
+    /// 2. The last look of the backup, `look`, which can refuse. It walks directories, so each look
+    ///    below comes after it.
+    /// 3. The folder of the archive and `staging`, the staging folder in `place`, are still outside
     ///    the state root `root`.
-    /// 3. The name of the file still names it.
-    /// 4. The caller looks whether the state root moved ([`Report::last`]).
-    /// 5. The rename onto the archive, and the sync of the folder of the archive.
+    /// 4. The name of the file still names it.
+    /// 5. The caller looks whether the state root moved ([`Report::last`]).
+    /// 6. The rename onto the archive, and the sync of the folder of the archive.
     pub fn publish(
         &mut self,
         file: &std::fs::File,
         (place, staging, root): (&Place, &Folder, &HeldRoot<'_>),
         (report, manifest): (&mut dyn Report, &super::Manifest),
+        look: impl FnOnce() -> Result<(), StoreError>,
     ) -> Result<(), StoreError> {
         hooks::publishing(&self.path)?;
         report.ready(manifest);
+        look()?;
+        hooks::looked();
         root.outside(&self.archive_folder, Within::Archive(&self.archive))?;
         root.outside(staging.descriptor(), place.holds(&self.archive))?;
         let opened = rustix::fs::fstat(file)
@@ -1006,13 +1011,6 @@ impl Within<'_> {
 /// server.
 #[derive(Debug)]
 pub struct HeldRoot<'a> {
-    #[cfg_attr(
-        not(target_os = "linux"),
-        allow(
-            dead_code,
-            reason = "held open, and only the mount table of Linux reads it"
-        )
-    )]
     folder: OwnedFd,
     path: &'a Path,
     identity: (u64, u64),
@@ -1048,6 +1046,11 @@ impl<'a> HeldRoot<'a> {
             path,
             identity,
         })
+    }
+
+    /// The directory that was opened, whatever the path names by now.
+    pub(super) fn folder(&self) -> &OwnedFd {
+        &self.folder
     }
 
     /// Refuse `folder`, a directory that the backup opened to write `within` in it, where it is the
@@ -1106,6 +1109,9 @@ pub(super) mod hooks {
 
     #[inline(always)]
     pub(super) fn placing() {}
+
+    #[inline(always)]
+    pub(super) fn looked() {}
 
     #[inline(always)]
     pub(super) fn walker() -> Option<u32> {
@@ -1190,6 +1196,15 @@ pub(super) mod hooks {
         pub(in crate::backup) static REMOVING: RefCell<Option<Run>> = RefCell::new(None);
         /// What runs before the rename of a partial archive onto the archive, with its path.
         pub(in crate::backup) static PUBLISHING: RefCell<Option<Run>> = RefCell::new(None);
+        /// What runs once after the last look of the backup, before the looks at the folders.
+        pub(in crate::backup) static LOOKED: RefCell<Option<Box<dyn FnOnce()>>> =
+            RefCell::new(None);
+    }
+
+    pub(super) fn looked() {
+        if let Some(run) = LOOKED.with(|run| run.borrow_mut().take()) {
+            run();
+        }
     }
 
     pub(super) fn placing() {

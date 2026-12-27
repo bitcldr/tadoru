@@ -874,6 +874,68 @@ fn a_bad_directory_of_one_set_leaves_the_other_readable() {
     }
 }
 
+/// A backup beside a write that is held after it made its temporary file carries the value in force
+/// and not that file. A restore of it over directories of another mode gives a file that a start
+/// reads, for each directory.
+/// Break: carry the temporary file, or leave a directory at 02700 as it is.
+#[test]
+fn a_backup_beside_a_held_write_restores_the_value_in_force() {
+    use state::backup::{Carry, PinnedRoot, What, put_in_place, stage, write};
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("state");
+    std::fs::create_dir_all(root.join("generations/1")).unwrap();
+    std::fs::write(root.join("generations/1/server.toml"), "max_retries = 4\n").unwrap();
+    std::fs::write(root.join("generations/current"), "1").unwrap();
+    drop(state::state_file::open_at_start(&root, &mut |_| {}).unwrap());
+    state::prune_lock::PruneLock::make(&root).unwrap();
+    for secret in BOTH {
+        put(&root, secret, b"in force", 0o600);
+    }
+    let what = What {
+        carry: Carry::Everything,
+        state_root: root.clone(),
+        telemetry: false,
+        passphrase: Some(Secret::new("a long enough passphrase")),
+        revision: tadoru_core::Revision::new(1),
+        version: String::from("0.1.0"),
+        witness: false,
+    };
+    for secret in BOTH {
+        let archive = dir.path().join(format!("{secret}.tar.gz"));
+        let files = std::sync::Arc::new(Files::new(root.clone()));
+        let (reached, release) = files.faults.hold(Step::Write);
+        let writer = std::sync::Arc::clone(&files);
+        let held = std::thread::spawn(move || writer.write(secret, &Secret::new("next")));
+        reached.blocking_recv().unwrap();
+        assert!(temporary(&root, secret).exists());
+        let backed = write(&what, &archive);
+        release.send(()).unwrap();
+        committed(held.join().unwrap()).1.unwrap();
+        let manifest = backed.unwrap().manifest;
+        let carried: Vec<_> = manifest.entries.iter().map(|entry| &entry.path).collect();
+        let relative = |path: PathBuf| path.strip_prefix(&root).unwrap().to_owned();
+        assert!(carried.contains(&&relative(file(&root, secret))));
+        assert!(!carried.contains(&&relative(temporary(&root, secret))));
+
+        for (directory, mode) in BOTH
+            .map(|at| directory(&root, at))
+            .iter()
+            .zip([0o2700, 0o755])
+        {
+            set_mode(directory, mode);
+        }
+        let staged = stage(&archive, "0.1.0", what.passphrase.as_ref()).unwrap();
+        put_in_place(&staged, &PinnedRoot::open(&root).unwrap()).unwrap();
+        for secret in BOTH {
+            assert_eq!(
+                value(&read_back(&files, secret)),
+                Some("in force"),
+                "{secret}"
+            );
+        }
+    }
+}
+
 fn root_handle(root: &Path) -> OwnedFd {
     rustix::fs::open(
         root,
@@ -929,10 +991,9 @@ fn a_staged_password_reads_with_the_mode_of_its_placement() {
 }
 
 /// The directories of the secrets are judged as the placement leaves them. `secrets/node` at mode
-/// 0755 reads, since the restore sets it to 0700, and so does a state root with no `secrets/`. At
-/// mode 02700 the low bits match, so the restore leaves the bit, and the start refuses the mode.
-/// A link at `secrets`, and a directory of another user, refuse. Break: judge the directory by
-/// `found & 0o777`, and the case of 02700 reads.
+/// 0755 or 02700 reads, since the restore sets it to 0700, and so does a state root with no
+/// `secrets/`. A link at `secrets`, and a directory of another user, refuse. Break: judge a directory
+/// by the mode that it has now.
 #[test]
 fn the_directories_of_a_staged_password_are_judged_as_the_placement_leaves_them() {
     let dir = tempfile::tempdir().unwrap();
@@ -948,10 +1009,8 @@ fn the_directories_of_a_staged_password_are_judged_as_the_placement_leaves_them(
     let read = read_placed(&root_handle(&root), &staged, 0o600, SECRET);
     assert_eq!(placed_value(&read), Some("secret"), "{read:?}");
     set_mode(&directory(&root, BOTH[0]), 0o2700);
-    if mode(&directory(&root, BOTH[0])) == 0o2700 {
-        let read = read_placed(&root_handle(&root), &staged, 0o600, SECRET);
-        assert_eq!(placed_fault(&read), Some(SecretFault::DirectoryWrongMode));
-    }
+    let read = read_placed(&root_handle(&root), &staged, 0o600, SECRET);
+    assert_eq!(placed_value(&read), Some("secret"), "{read:?}");
     set_mode(&directory(&root, BOTH[0]), 0o700);
     let read = read_placed_as(&root_handle(&root), &staged, (0o600, SECRET), service() + 1);
     assert_eq!(placed_fault(&read), Some(SecretFault::DirectoryWrongOwner));

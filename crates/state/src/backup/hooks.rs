@@ -16,6 +16,9 @@ pub(in crate::backup) mod sweep {
     pub(in crate::backup) fn judged(_: &Path) {}
 
     #[inline(always)]
+    pub(in crate::backup) fn reading(_: &Path) {}
+
+    #[inline(always)]
     pub(in crate::backup) fn removed(_: &Path) -> Result<(), crate::error::StoreError> {
         Ok(())
     }
@@ -174,6 +177,8 @@ pub(crate) mod sweep {
         pub(crate) static LISTED: RefCell<Option<Listed>> = RefCell::new(None);
         /// What a test does after a walk judged an entry by its name, before it opens it.
         pub(crate) static JUDGED: RefCell<Option<Listed>> = RefCell::new(None);
+        /// What a test does after the walk of a backup, before it opens a secret to read it.
+        pub(crate) static READING: RefCell<Option<Listed>> = RefCell::new(None);
         pub(crate) static WRITING: RefCell<Option<Listed>> = RefCell::new(None);
         pub(crate) static FAIL_AFTER: RefCell<Option<usize>> = const { RefCell::new(None) };
         pub(crate) static FLUSHED: RefCell<Vec<PathBuf>> = const { RefCell::new(Vec::new()) };
@@ -189,6 +194,14 @@ pub(crate) mod sweep {
 
     pub(in crate::backup) fn listed(relative: &Path) {
         LISTED.with(|hook| {
+            if let Some(hook) = hook.borrow_mut().as_mut() {
+                hook(relative);
+            }
+        });
+    }
+
+    pub(in crate::backup) fn reading(relative: &Path) {
+        READING.with(|hook| {
             if let Some(hook) = hook.borrow_mut().as_mut() {
                 hook(relative);
             }

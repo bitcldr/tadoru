@@ -32,6 +32,36 @@ pub(super) fn warned(report: &mut dyn std::io::Write, line: &str) {
     }
 }
 
+/// The line of each shared secret of this node that a restore does not replace, by its path: in a
+/// preview, and once the restore finished where `ended`. None of them holds a value.
+pub(super) fn shared_lines(here: &[state::backup::SharedHere], ended: bool) -> Vec<String> {
+    use state::backup::SharedHere;
+    let line = |here: &SharedHere| match here {
+        SharedHere::Stays { file, sealed } => {
+            let what = match ended {
+                true => "the restore left the shared secret of this node in place",
+                false => "this leaves the shared secret of this node in place",
+            };
+            let why = match sealed {
+                true => "no passphrase opened the secrets of the archive",
+                false => "the archive holds no secret that goes in its directory",
+            };
+            format!("{what}: {}, because {why}", file.display())
+        }
+        SharedHere::Goes { file } => {
+            let what = match ended {
+                true => "the restore removed the shared secret of this node",
+                false => "this removes the shared secret of this node",
+            };
+            format!(
+                "{what}: {}, because the archive holds other secrets and not this one",
+                file.display()
+            )
+        }
+    };
+    here.iter().map(line).collect()
+}
+
 /// What a refusal says of the disk after the run made the roots and took its locks, and before it
 /// puts a file in place.
 pub(super) const ROOTS_STAY: &str = "This run replaced nothing. A root or a lock file that it made \
