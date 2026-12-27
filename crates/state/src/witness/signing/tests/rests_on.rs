@@ -35,7 +35,7 @@ fn waits_for(store: &SerialWitness, kind: WaitKind, restore: Option<RestoreId>) 
         goal: 0,
         revision: 0,
     };
-    let revision = store.put_wait(&basis(store, AFTER), &wait, None, None);
+    let revision = store.put_wait(&basis(store, AFTER), &wait, None, DsTtlSeen::default());
     SigningWait {
         revision: revision.unwrap(),
         ..wait
@@ -71,7 +71,9 @@ fn a_step_rests_on_the_wait_that_was_read() {
         assert!(is_stale(&store, RestsOn::Wait(&elsewhere)));
 
         // A look wrote the same numbers again.
-        let revision = store.put_wait(&now, &read, Some(&read), None).unwrap();
+        let revision = store
+            .put_wait(&now, &read, Some(&read), DsTtlSeen::default())
+            .unwrap();
         assert!(is_stale(&store, RestsOn::Wait(&read)));
         let again = SigningWait { revision, ..read };
         store

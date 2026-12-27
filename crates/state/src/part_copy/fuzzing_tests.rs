@@ -155,9 +155,7 @@ fn rows_for(connection: &Connection, table: &str) {
     // The words, the pairs of columns and the references of these tables refuse a row of any values.
     // The last table of them brings the rows of all.
     if table == "served_signed" {
-        connection
-            .execute_batch(FULL_ROWS)
-            .expect("the rows of the signing hold every rule of their tables");
+        fill_signing(connection);
         return;
     }
     let Ok(mut info) = connection.prepare(&format!("PRAGMA table_info(\"{table}\")")) else {
@@ -452,8 +450,8 @@ pub fn copy_for_fuzzing(data: &[u8]) -> Outcome {
 /// A row in each table of the signing of the part `serials`, with a value in every column that can
 /// hold one: an open decision with a signed target and one that ends signing, a decision that
 /// ended, one that a restore ended with a key file that stays and an apex with no zone, a hold, two
-/// waits and an apex that is served signed.
-pub(crate) const FULL_ROWS: &str = "
+/// waits and an apex that is served signed. These are the columns of version 11.
+pub(crate) const ROWS_OF_11: &str = "
     UPDATE store SET last_restore = x'0102030405060708090a0b0c0d0e0f10', signing_lost = 41;
     INSERT INTO served_signed (apex, name, since, key)
         VALUES (x'046c65667400', 'left.', 42, zeroblob(32));
@@ -505,3 +503,34 @@ pub(crate) const FULL_ROWS: &str = "
                 zeroblob(32), zeroblob(16), 7, zeroblob(32), 'the parent has no DS', 47,
                 zeroblob(16), 'stays', 'done', 'it is a key of other.');
 ";
+
+/// [`ROWS_OF_11`] with what version 12 added: a goal with a fact of each kind, a DS set with no known TTL,
+/// a rollover that this node started, and a change of keys that ends one.
+const ROWS_OF_12: &str = "
+    UPDATE store SET rollover_goal = 13;
+    INSERT INTO signing_rollovers (apex, name, choice, goal, since)
+        VALUES (x'046c65667400', 'left.', 'cancel', 11, 48);
+    INSERT INTO signing_facts (apex, fact, address, port, key_identity, serial, goal, number,
+                               stated_at)
+        VALUES (x'046c65667400', 'server', x'c0000201', 53, zeroblob(32), 4294967295, 11, 12, 49),
+               (x'046c65667400', 'parent', x'', 0, zeroblob(32), 3, 0, 13, 50);
+    UPDATE signing_parent SET ttl_unknown = 1;
+    UPDATE served_signed SET started = zeroblob(32);
+    INSERT INTO signing_decisions (command, kind, restore_id, decided_at)
+        VALUES ('full-step', 'keys', x'0102030405060708090a0b0c0d0e0f10', 51);
+    INSERT INTO signing_targets (command, apex, name, zone_id, base_serial, base_digest, base_version,
+            row, serial, digest, digest_version, max_expire, fact, ends_hold, source, key_before,
+            key_after, journal, first_sequence, frames, cleanup, state, rollover, ready_key)
+        VALUES ('full-step', x'047374657000', 'step.', 'step', 3, zeroblob(32), 1, 'signed', 4,
+                zeroblob(32), 1, 3600, 'set', 0, zeroblob(32), zeroblob(32),
+                CAST('01234567890123456789012345678901' AS BLOB), zeroblob(16), 5, zeroblob(9), 'none', 'owed', 'end', zeroblob(32));
+";
+
+/// Write a row in each table of the signing, with a value in every column that can hold one.
+pub(crate) fn fill_signing(connection: &Connection) {
+    for rows in [ROWS_OF_11, ROWS_OF_12] {
+        connection
+            .execute_batch(rows)
+            .expect("the rows of the signing hold every rule of their tables");
+    }
+}

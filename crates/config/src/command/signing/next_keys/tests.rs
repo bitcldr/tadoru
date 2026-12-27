@@ -29,6 +29,7 @@ impl Facts {
             ds_ready: None,
             brought: None,
             zsk: None,
+            started: None,
         });
         self
     }

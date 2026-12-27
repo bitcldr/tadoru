@@ -154,7 +154,7 @@ pub(super) async fn look<N: Network, S: Store>(
     // A server that the family setting leaves out has its address and is in `delegated`.
     let is_left_out = |one: &Missing| one.why == Unasked::Family && one.address.is_some();
     let writes = ListWrites {
-        ds_ttl: shown.largest_ttl,
+        ds_ttl: shown.ds_ttl(),
         named: list.delegated.clone(),
         lost: list.lost,
         knows_named: knows_parent && !list.lost && found.missing.iter().all(is_left_out),
@@ -309,7 +309,7 @@ async fn ask_parent<N: Network, S: Store>(
                 let shown = parent_shown(std::slice::from_ref(&reply), false, false);
                 replies.push(reply);
                 if shown.has_too_many() {
-                    let ttl = shown.largest_ttl;
+                    let ttl = shown.ds_ttl();
                     // The look is not polled here, so it reads on only after the write.
                     blocking(writer, rows, move |writer, rows| writer.too_many(rows, ttl)).await;
                 }

@@ -33,6 +33,7 @@ mod read;
 mod release;
 mod restore;
 mod rests_on;
+mod rollovers;
 mod serve;
 
 pub use decide::{NewSource, Settled};
@@ -42,7 +43,9 @@ pub use holds::{HoldCause, NewHold};
 pub(super) use in_use::MIGRATION_11;
 pub use in_use::{ActiveZsk, KeyBrought};
 pub(super) use looks::MIGRATION_9;
-pub use looks::{ApexSeen, LookWrite, ParentLook, RunningWait, SigningParent, SigningServer};
+pub use looks::{
+    ApexSeen, DsTtlSeen, LookWrite, ParentLook, RunningWait, SigningParent, SigningServer,
+};
 pub(super) use read::{check, read};
 pub use release::{ServedKey, SigningRelease};
 pub(super) use restore::restored;
@@ -51,6 +54,8 @@ pub use restore::{
     DecisionSide, EndedDecision, RanBefore, RanPointer, RestoreSigning, RestoredSigning,
 };
 pub use rests_on::RestsOn;
+pub(super) use rollovers::MIGRATION_12;
+pub use rollovers::{GoalChoice, SaidFact, SigningFact, SigningRollover};
 pub use serve::SignedServe;
 
 /// How many apexes "served signed" holds, and how many holds stand: one for each row that the
@@ -61,6 +66,8 @@ pub const MAX_WAITS: usize = 4 * MAX_WITNESS_ROWS;
 /// How many addresses of the parent of one apex are kept, and of all of them together.
 pub const MAX_SERVERS_OF_APEX: usize = 64;
 pub const MAX_SERVER_ROWS: usize = MAX_WITNESS_ROWS;
+/// How many facts that a person stated are kept, of all apexes together.
+pub const MAX_FACTS: usize = MAX_WITNESS_ROWS;
 /// How many decisions stand, the ended ones that wait for their receipt included.
 pub const MAX_DECISIONS: usize = 1_000;
 /// How many targets all the decisions hold together: a generation can touch every zone.
@@ -219,13 +226,18 @@ pub(super) const MIGRATION_8: &str = "
 ";
 
 /// The tables of the signing with their columns, for the check of the schema at a start.
-pub(super) const SCHEMA: [(&str, &str); 8] = [
-    ("store", "last_restore, signing_lost, wait_revision"),
+pub(super) const SCHEMA: [(&str, &str); 10] = [
+    (
+        "store",
+        "last_restore, signing_lost, wait_revision, rollover_goal",
+    ),
     ("served_signed", read::SERVED),
     ("signing_holds", read::HOLDS),
     ("signing_waits", read::WAITS),
     ("signing_parent", read::PARENTS),
     ("signing_servers", read::SERVERS),
+    ("signing_rollovers", read::ROLLOVERS),
+    ("signing_facts", read::FACTS),
     ("signing_decisions", read::DECISIONS),
     ("signing_targets", read::TARGETS),
 ];
@@ -380,6 +392,9 @@ pub struct ServedSigned {
     /// an earlier key file, so a reader compares it first ([`ActiveZsk`]). A key file with one key for
     /// all has none.
     pub zsk: Option<ActiveZsk>,
+    /// The identity of the key file with which this node started a rollover of the ZSK, while `key` is
+    /// that file. It says that the new ZSK signed nothing yet.
+    pub started: Option<[u8; 32]>,
 }
 
 /// That the first DS wait of an apex ended.
@@ -757,6 +772,11 @@ pub struct SigningRows {
     pub parents: Vec<SigningParent>,
     /// Each address that a parent named, in the order of the apex, the address and the port.
     pub servers: Vec<SigningServer>,
+    /// The goal of each rollover that has one, in the order of the apex.
+    pub rollovers: Vec<SigningRollover>,
+    /// What a person stated for the step of a rollover, in the order of the apex, the fact, the address
+    /// and the port.
+    pub facts: Vec<SigningFact>,
     /// Each decision, open or ended, in the order of its command.
     pub decisions: Vec<DecisionHead>,
     /// Each target that is owed or whose cleanup is left, of which an apex has one at most, and the

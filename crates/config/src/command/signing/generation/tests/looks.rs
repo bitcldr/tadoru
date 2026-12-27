@@ -1,6 +1,6 @@
 //! What the looks at the servers of a signed zone read and write, with real keys and the real store.
 
-use state::{RunningWait, SigningWait, WaitKind};
+use state::{DsTtlSeen, RunningWait, SigningWait, WaitKind};
 
 use super::*;
 use crate::command::{
@@ -46,7 +46,7 @@ fn put(
     let write = LookWrite::PutWait {
         wait,
         expect,
-        ds_ttl: None,
+        ds_ttl: DsTtlSeen::default(),
     };
     server.manager.zones().signing().write_look(seen, write)
 }
@@ -107,7 +107,7 @@ fn a_look_writes_over_what_it_read() {
     assert!(ended.waits.is_empty());
 
     let at_server = LookWrite::SawParent {
-        ds_ttl: Some(60),
+        ds_ttl: known(60),
         named: &["192.0.2.9:53".parse().unwrap()],
         begun: RunningWait {
             restore: None,
@@ -270,7 +270,7 @@ fn only_what_takes_time_away_is_written_over_another_list() {
         put(&server, &seen, &proved, None).unwrap();
         let seen = looked_at(&server);
         let saw = LookWrite::SawParent {
-            ds_ttl: None,
+            ds_ttl: DsTtlSeen::default(),
             named: &[server_at],
             begun: RunningWait {
                 restore: None,
@@ -303,7 +303,7 @@ fn only_what_takes_time_away_is_written_over_another_list() {
         let put_over = |wait| LookWrite::PutWait {
             wait,
             expect: Some(old),
-            ds_ttl: None,
+            ds_ttl: DsTtlSeen::default(),
         };
         let more = SigningWait {
             proved_ms: old.proved_ms + 1,
@@ -380,7 +380,7 @@ fn only_what_takes_time_away_is_written_over_another_list() {
         let again = LookWrite::PutWait {
             wait: &again,
             expect: Some(&cut),
-            ds_ttl: None,
+            ds_ttl: DsTtlSeen::default(),
         };
         let revision = write(again).unwrap().unwrap();
         let zero = SigningWait {
@@ -492,13 +492,15 @@ fn a_read_gives_the_largest_ttl_of_a_ds_set() {
         cut: false,
     };
     let signing = server.manager.zones().signing();
-    signing.write_look(&seen, saw(Some(3_600))).unwrap();
+    signing.write_look(&seen, saw(known(3_600))).unwrap();
     drop(server);
     let server = disk.start(T0);
     let seen = looked_at(&server);
     assert_eq!(seen.largest_ds_ttl, Some(3_600));
     let signing = server.manager.zones().signing();
-    signing.write_look(&seen, saw(None)).unwrap();
+    signing
+        .write_look(&seen, saw(DsTtlSeen::default()))
+        .unwrap();
     assert_eq!(looked_at(&server).largest_ds_ttl, Some(3_600));
 }
 
@@ -606,7 +608,7 @@ fn a_write_that_waited_for_a_read_asks_what_is_owed_under_the_lock() {
 
     let named = ["192.0.2.9:53".parse().unwrap()];
     let saw = LookWrite::SawParent {
-        ds_ttl: None,
+        ds_ttl: DsTtlSeen::default(),
         named: &named,
         begun: RunningWait {
             restore: None,

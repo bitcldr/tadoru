@@ -1112,6 +1112,7 @@ fn a_reason_says_what_the_store_knows() {
         ds_ready: None,
         brought: None,
         zsk: None,
+        started: None,
     });
     let served = reason(&rows);
     assert_eq!(word(&served), STOP_UNSIGNED);

@@ -886,7 +886,7 @@ fn a_restore_keeps_what_either_side_saw_of_the_parents() {
             let name = apex(name);
             let look = ParentLook {
                 apex: &name,
-                ds_ttl: Some(ttl),
+                ds_ttl: known(ttl),
                 named: &at,
                 begun: begun(boot),
                 cut: false,
@@ -907,7 +907,7 @@ fn a_restore_keeps_what_either_side_saw_of_the_parents() {
             revision: 0,
         };
         store
-            .put_wait(&basis(store, AFTER), &wait, None, None)
+            .put_wait(&basis(store, AFTER), &wait, None, DsTtlSeen::default())
             .unwrap();
         let wait = rows(store).waits.remove(0);
         store
@@ -931,7 +931,7 @@ fn a_restore_keeps_what_either_side_saw_of_the_parents() {
         goal: 0,
         revision: 0,
     };
-    copy.put_wait(&basis(&copy, AFTER), &wait, None, None)
+    copy.put_wait(&basis(&copy, AFTER), &wait, None, DsTtlSeen::default())
         .unwrap();
     let wait = rows(&copy).waits.remove(0);
     copy.end_wait(&basis(&copy, AFTER), &wait, Some([3; 32]), AT)
@@ -939,7 +939,7 @@ fn a_restore_keeps_what_either_side_saw_of_the_parents() {
     let none = |_: &[u8], _: Option<&[u8; 32]>| HoldWord::None;
     merged(&local, &copy, &restore_of(ID, true, &none), LATER);
     let held = rows(&local);
-    let ttls: Vec<_> = held.parents.iter().map(|row| row.largest_ds_ttl).collect();
+    let ttls: Vec<_> = held.parents.iter().map(|row| row.ds_ttl.largest).collect();
     assert_eq!(ttls, [Some(3_600), Some(7_200)]);
     let marks: Vec<_> = held
         .parents
@@ -960,6 +960,84 @@ fn a_restore_keeps_what_either_side_saw_of_the_parents() {
         .map(|row| row.ds_ready.map(|ready| ready.key))
         .collect();
     assert_eq!(keys, [Some([1; 32]), None]);
+}
+
+/// A DS set whose TTL no look could read, on this node or in the archive, keeps its mark. A known TTL of
+/// the other side stands beside it.
+/// Breaks: the mark of the archive does not come in. The one of this node goes.
+#[test]
+fn a_restore_keeps_that_a_ttl_is_not_known() {
+    for (here, archived) in [(NO_TTL, known(60)), (known(60), NO_TTL)] {
+        let ((_dir, local), (_copy_dir, copy)) = (store(), store());
+        let name = apex("a.test");
+        for (store, ds_ttl) in [(&local, here), (&copy, archived)] {
+            sign(store, "a.test");
+            let look = ParentLook {
+                apex: &name,
+                ds_ttl,
+                named: &[],
+                begun: RunningWait {
+                    restore: None,
+                    proved_ms: 0,
+                    boot_id: [7; 16],
+                    boot_ms: 1,
+                },
+                cut: false,
+            };
+            store.saw_parent(&basis(store, AFTER), &look).unwrap();
+        }
+        let none = |_: &[u8], _: Option<&[u8; 32]>| HoldWord::None;
+        merged(&local, &copy, &restore_of(ID, true, &none), LATER);
+        let expected = DsTtlSeen {
+            is_unknown: true,
+            ..known(60)
+        };
+        assert_eq!(rows(&local).parents[0].ds_ttl, expected);
+    }
+}
+
+/// A restore ends the step of each rollover: no goal, no stated fact, no wait and no mark of a start
+/// stays, and none of the archive comes in. The counter of the goals stays, so no later goal has the
+/// number of one from before. The end of the first DS wait of this node stays.
+/// Breaks: a restore keeps the goals. It keeps the facts. It keeps the mark of the start. The counter
+/// begins again.
+#[test]
+fn a_restore_leaves_no_step_of_a_rollover() {
+    for with_archive in [false, true] {
+        let ((_dir, local), (_copy_dir, copy)) = (store(), store());
+        for store in [&local, &copy] {
+            sign(store, "a.test");
+            super::in_use::chosen(store, "a.test");
+            store
+                .lock()
+                .execute_batch(
+                    "INSERT INTO signing_waits (apex, name, kind, needed_ms, proved_ms, boot_id,
+                                                boot_ms)
+                         SELECT apex, name, 'ds', 9, 8, zeroblob(16), 7 FROM served_signed;
+                     UPDATE served_signed SET ds_ready = zeroblob(32), ds_ready_at = 43",
+                )
+                .unwrap();
+            assert_eq!(rows(store).facts.len(), 2);
+        }
+        let none = |_: &[u8], _: Option<&[u8; 32]>| HoldWord::None;
+        let restore = restore_of(ID, true, &none);
+        match with_archive {
+            false => drop(alone(&local, &restore)),
+            true => drop(merged(&local, &copy, &restore, LATER)),
+        }
+        let held = rows(&local);
+        assert_eq!(
+            (held.rollovers, held.facts, held.waits),
+            (vec![], vec![], vec![])
+        );
+        let served = &held.served_signed[0];
+        assert_eq!(served.started, None);
+        assert_eq!(served.ds_ready.map(|ready| ready.key), Some([0; 32]));
+        let goals: i64 = (local.lock())
+            .query_row("SELECT rollover_goal FROM store", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(goals, 3);
+    }
 }
 
 /// Mark the list of `apex` as not whole, as a look with one server too many leaves it.
@@ -990,7 +1068,7 @@ fn a_restore_past_the_servers_of_an_apex_marks_the_list() {
             .collect();
         let look = ParentLook {
             apex: &name,
-            ds_ttl: None,
+            ds_ttl: DsTtlSeen::default(),
             named: &named,
             begun,
             cut: false,

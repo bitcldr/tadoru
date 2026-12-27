@@ -1,7 +1,7 @@
 //! How far the DS record of a signed zone is, with real keys and the rows that a look writes.
 
 use signer::{KeyFile, KeyMode, KeyRole, NewKeyAlgorithm, RolloverState, StoredKey, first_ds_key};
-use state::{ParentLook, RunningWait, SigningBasis, SigningWait, StoreError, WaitKind};
+use state::{DsTtlSeen, ParentLook, RunningWait, SigningBasis, SigningWait, StoreError, WaitKind};
 
 use super::*;
 use crate::command::signing::show::{DsState, DsTimes, DsWait};
@@ -100,7 +100,7 @@ fn mark_a_lost_server(server: &Server) {
     };
     let look = ParentLook {
         apex: &wire(APEX),
-        ds_ttl: None,
+        ds_ttl: DsTtlSeen::default(),
         named: &[],
         begun,
         cut: true,
@@ -111,7 +111,7 @@ fn mark_a_lost_server(server: &Server) {
 /// Put `wait`, and end it with `ready`.
 fn end(server: &Server, wait: &SigningWait, ready: [u8; 32]) {
     write(server, |store, basis| {
-        let revision = store.put_wait(basis, wait, None, None)?;
+        let revision = store.put_wait(basis, wait, None, DsTtlSeen::default())?;
         let wait = SigningWait {
             revision,
             ..wait.clone()
@@ -133,7 +133,7 @@ fn the_record_can_go_to_the_parent_once_a_look_ended_the_wait() {
 
     let wait = wait_of(&disk, WEEK + 5);
     let revision = write(&server, |store, basis| {
-        store.put_wait(basis, &wait, None, None)
+        store.put_wait(basis, &wait, None, DsTtlSeen::default())
     });
     assert_eq!(state_of_ds(&server), caches(WEEK));
     let read = SigningWait { revision, ..wait };
@@ -162,7 +162,7 @@ fn a_proof_for_another_key_is_not_ready() {
     end(&server, &wait_of(&disk, WEEK), [9; 32]);
     assert_eq!(state_of_ds(&server), DsState::Wait(DsWait::OtherKey));
     write(&server, |store, basis| {
-        store.put_wait(basis, &wait_of(&disk, 60), None, None)
+        store.put_wait(basis, &wait_of(&disk, 60), None, DsTtlSeen::default())
     });
     assert_eq!(state_of_ds(&server), caches(60));
 }
@@ -181,7 +181,7 @@ fn a_wait_of_something_else_is_not_the_first_wait() {
         let (disk, _) = Disk::signed();
         let server = disk.start(T0);
         write(&server, |store, basis| {
-            store.put_wait(basis, &wait_of(&disk, 60), None, None)
+            store.put_wait(basis, &wait_of(&disk, 60), None, DsTtlSeen::default())
         });
         disk.outside(&format!("UPDATE signing_waits SET {column}"));
         assert_eq!(state_of_ds(&server), DsState::Wait(expected), "{column}");
@@ -257,7 +257,7 @@ fn a_route_over_the_parent_is_said() {
         assert_eq!(state_of_ds(&server), routed);
         let wait = wait_of(&disk, 60);
         let put = |store: &state::SerialWitness, basis: &SigningBasis| {
-            store.put_wait(basis, &wait, None, None)
+            store.put_wait(basis, &wait, None, DsTtlSeen::default())
         };
         let revision = write(&server, put);
         assert_eq!(state_of_ds(&server), routed);
@@ -312,7 +312,7 @@ fn a_change_of_the_zone_signing_key_is_said() {
             ..wait_of(&disk, 60)
         };
         write(&server, |store, basis| {
-            store.put_wait(basis, &wait, None, None)
+            store.put_wait(basis, &wait, None, DsTtlSeen::default())
         });
         assert_eq!(state_of_ds(&server), change, "{kind:?}");
     }
@@ -332,13 +332,13 @@ fn a_wait_that_stands_still_names_what_stops_it() {
     let server = disk.start(T0);
     let wait = wait_of(&disk, 3 * DAY);
     let revision = write(&server, |store, basis| {
-        store.put_wait(basis, &wait, None, None)
+        store.put_wait(basis, &wait, None, DsTtlSeen::default())
     });
     assert_eq!(state_of_ds(&server), caches(3 * DAY));
     let read = SigningWait { revision, ..wait };
     let silent = stopped(read.clone());
     write(&server, |store, basis| {
-        store.put_wait(basis, &silent, Some(&read), None)
+        store.put_wait(basis, &silent, Some(&read), DsTtlSeen::default())
     });
     assert_eq!(state_of_ds(&server), servers(3 * DAY));
     mark_a_lost_server(&server);
@@ -348,7 +348,7 @@ fn a_wait_that_stands_still_names_what_stops_it() {
     let (disk, _) = Disk::signed();
     let server = disk.start(T0);
     write(&server, |store, basis| {
-        store.put_wait(basis, &wait_of(&disk, 60), None, None)
+        store.put_wait(basis, &wait_of(&disk, 60), None, DsTtlSeen::default())
     });
     mark_a_lost_server(&server);
     assert_eq!(state_of_ds(&server), cut);

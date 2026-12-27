@@ -5,6 +5,7 @@ use std::net::SocketAddr;
 use dns_proto::Ds;
 use resolver::look::{DsAnswer, ParentReply, ParentServers};
 use signer::{DsSet, ParentServerSeen, SeenServers};
+use state::DsTtlSeen;
 
 const DNS_PORT: u16 = 53;
 
@@ -35,6 +36,14 @@ impl ParentShown {
             }
         }
         self
+    }
+
+    /// The TTL of the DS sets of this look, for the store.
+    pub(crate) fn ds_ttl(&self) -> DsTtlSeen {
+        DsTtlSeen {
+            largest: self.largest_ttl,
+            is_unknown: self.ttl_unknown,
+        }
     }
 
     /// Whether a server showed a DS set with more records than any zone has. That starts each wait

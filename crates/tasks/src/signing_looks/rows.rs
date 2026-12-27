@@ -15,7 +15,7 @@ use signer::{
     ParentServerSeen, RolloverFacts, SeenServers, StepIdentity, Waited, Word, ZoneSeen,
     first_ds_key, judge_first_ds, judge_rollover,
 };
-use state::{RestoreId, RunningWait, SigningServer, SigningWait, WaitKind};
+use state::{DsTtlSeen, RestoreId, RunningWait, SigningServer, SigningWait, WaitKind};
 use tadoru_core::UnixSeconds;
 use tokio::sync::mpsc;
 use zone_store::zone_clock::{Ask, Evidence, SharedClock, StoredWait, Wait, WaitLook};
@@ -86,8 +86,8 @@ impl<S> Clone for Writer<S> {
 
 /// What the parent said, for the writes of the list of the servers.
 pub(super) struct ListWrites {
-    /// The largest TTL of a DS set of this look.
-    pub(super) ds_ttl: Option<u32>,
+    /// The TTL of the DS sets of this look.
+    pub(super) ds_ttl: DsTtlSeen,
     /// The servers that the parent names.
     pub(super) named: BTreeSet<SocketAddr>,
     /// Whether a server that the parent names can be missing in `named`.
@@ -150,7 +150,7 @@ impl<S: Store> Writer<S> {
             let mut all = true;
             for at in 0..rows.waits.len() {
                 let next = started_again(&rows.waits[at]);
-                all &= self.put(rows, next, Some(at), None);
+                all &= self.put(rows, next, Some(at), DsTtlSeen::default());
             }
             if all {
                 self.debts.paid(zone, number);
@@ -174,7 +174,7 @@ impl<S: Store> Writer<S> {
                 boot_id: [0; 16],
                 ..rows.waits[at].clone()
             };
-            all &= self.put(rows, next, Some(at), None);
+            all &= self.put(rows, next, Some(at), DsTtlSeen::default());
         }
         all
     }
@@ -216,7 +216,7 @@ impl<S: Store> Writer<S> {
         rows: &mut Rows,
         next: SigningWait,
         old: Option<usize>,
-        ds_ttl: Option<u32>,
+        ds_ttl: DsTtlSeen,
     ) -> bool {
         let expect = old.map(|at| rows.waits[at].clone());
         let written = self.write(LookWrite::PutWait {
@@ -306,14 +306,14 @@ impl<S: Store> Writer<S> {
             return;
         };
         let next = started_again(&rows.waits[at]);
-        if self.put(rows, next, Some(at), None) {
+        if self.put(rows, next, Some(at), DsTtlSeen::default()) {
             self.store.old_written(mark);
         }
     }
 
     /// Begin again each wait for the old DS, because a server of the parent shows a DS set that is
     /// too large to judge.
-    pub(super) fn too_many(&self, rows: &mut Rows, ds_ttl: Option<u32>) {
+    pub(super) fn too_many(&self, rows: &mut Rows, ds_ttl: DsTtlSeen) {
         for at in 0..rows.waits.len() {
             let row = &rows.waits[at];
             if row.kind != WaitKind::Ds {
@@ -339,7 +339,7 @@ impl<S: Store> Writer<S> {
             },
             |look| running(Wait::begin(self.zone.restore, &look)),
         );
-        if seen.ds_ttl.is_some() || !named.is_empty() || seen.lost {
+        if seen.ds_ttl.is_seen() || !named.is_empty() || seen.lost {
             self.write(LookWrite::SawParent {
                 ds_ttl: seen.ds_ttl,
                 named: &named,
@@ -472,7 +472,7 @@ impl<S: Store> Writer<S> {
             FirstDs::Waits(wait) => {
                 if let Some(at) = self.row_of(rows, wait) {
                     let next = started_again(&rows.waits[at]);
-                    self.put(rows, next, Some(at), None);
+                    self.put(rows, next, Some(at), DsTtlSeen::default());
                 }
             }
             FirstDs::Stands => {}
@@ -551,7 +551,7 @@ impl<S: Store> Writer<S> {
                 let begun = running(Wait::begin(self.zone.restore, &look));
                 let next = with_time(self.new_row(wait), begun);
                 let old = first_row(rows);
-                self.put(rows, next, old, None);
+                self.put(rows, next, old, DsTtlSeen::default());
             }
             return;
         };
@@ -565,7 +565,12 @@ impl<S: Store> Writer<S> {
                 Evidence::Confirms | Evidence::Silent => run.cut(),
             }
             {
-                self.put(rows, with_time(row, running(run)), Some(at), None);
+                self.put(
+                    rows,
+                    with_time(row, running(run)),
+                    Some(at),
+                    DsTtlSeen::default(),
+                );
                 return;
             }
         };
@@ -582,7 +587,12 @@ impl<S: Store> Writer<S> {
         };
         let Some(key) = wait.ends(&waited) else {
             {
-                self.put(rows, with_time(row, running(run)), Some(at), None);
+                self.put(
+                    rows,
+                    with_time(row, running(run)),
+                    Some(at),
+                    DsTtlSeen::default(),
+                );
                 return;
             }
         };

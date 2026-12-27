@@ -16,10 +16,11 @@ use tadoru_core::{CommandId, UnixSeconds};
 use super::decide::{NO_PERMISSION, parts_fit};
 use super::{
     ActiveZsk, BaseRow, Cleanup, DecisionEnd, DecisionHead, DecisionKind, DecisionResult, DsReady,
-    Frames, FramesOf, HoldWord, JournalEnd, KeyBrought, MAX_ALL_FRAMES, MAX_DECISIONS,
-    MAX_EVIDENCE, MAX_FRAMES, MAX_KEY_NOTE, MAX_PROBLEM, MAX_RETIRED_NAME, MAX_SERVER_ROWS,
-    MAX_SIGNED_ROWS, MAX_TARGETS, MAX_WAITS, MAX_ZONE_ID, NewRow, Permission, PermissionEvidence,
-    RestoreId, RunningWait, ServedSigned, SignedFact, SigningDecision, SigningHold, SigningParent,
+    DsTtlSeen, Frames, FramesOf, GoalChoice, HoldWord, JournalEnd, KeyBrought, MAX_ALL_FRAMES,
+    MAX_DECISIONS, MAX_EVIDENCE, MAX_FACTS, MAX_FRAMES, MAX_KEY_NOTE, MAX_PROBLEM,
+    MAX_RETIRED_NAME, MAX_SERVER_ROWS, MAX_SIGNED_ROWS, MAX_TARGETS, MAX_WAITS, MAX_ZONE_ID,
+    NewRow, Permission, PermissionEvidence, RestoreId, RunningWait, SaidFact, ServedSigned,
+    SignedFact, SigningDecision, SigningFact, SigningHold, SigningParent, SigningRollover,
     SigningRows, SigningServer, SigningTarget, SigningWait, StoredTarget, TargetLine, TargetRow,
     TargetState, WaitKind,
 };
@@ -27,13 +28,16 @@ use crate::error::StoreError;
 use crate::witness::{apex_text, hex, read_failed};
 
 pub(super) const SERVED: &str = "apex, name, since, key, ds_ready, ds_ready_at, \
-                                 brought, brought_at, zsk, zsk_since";
+                                 brought, brought_at, zsk, zsk_since, started";
 pub(super) const HOLDS: &str = "apex, name, word, restore_id, since";
 pub(super) const WAITS: &str = "apex, name, kind, restore_id, key_identity, serial, needed_ms, \
                                 proved_ms, boot_id, boot_ms, goal, revision";
 pub(super) const PARENTS: &str = "apex, name, largest_ds_ttl, lost_restore_id, lost_proved_ms, \
-                                  lost_boot_id, lost_boot_ms";
+                                  lost_boot_id, lost_boot_ms, ttl_unknown";
 pub(super) const SERVERS: &str = "apex, address, port, restore_id, proved_ms, boot_id, boot_ms";
+pub(super) const ROLLOVERS: &str = "apex, name, choice, goal, since";
+pub(super) const FACTS: &str = "apex, fact, address, port, key_identity, serial, goal, number, \
+                                stated_at";
 pub(super) const DECISIONS: &str = "command, kind, restore_id, revision, revision_before, \
                                     decided_at, result, problem, ended_at, made";
 pub(super) const TARGETS: &str = "command, apex, name, zone_id, base_serial, base_digest, \
@@ -180,6 +184,25 @@ impl<'a, 'r> Cells<'a, 'r> {
         self.present(self.text(at, CommandId::MAX_LEN)?)
     }
 
+    /// The address in column `at` with the port in column `port`.
+    fn server(&self, at: usize, port: usize) -> Result<SocketAddr, StoreError> {
+        let address = self.present(self.blob(at, 16)?)?;
+        let address = match (<[u8; 4]>::try_from(address), <[u8; 16]>::try_from(address)) {
+            (Ok(octets), _) => IpAddr::from(octets),
+            (_, Ok(octets)) => IpAddr::from(octets),
+            _ => return Err(self.bad("an address of another size")),
+        };
+        Ok(SocketAddr::new(address, self.present(self.number(port)?)?))
+    }
+
+    fn flag(&self, at: usize) -> Result<bool, StoreError> {
+        match self.get::<i64>(at)? {
+            0 => Ok(false),
+            1 => Ok(true),
+            _ => Err(self.bad("a number that is no answer")),
+        }
+    }
+
     fn restore_id(&self, at: usize) -> Result<Option<RestoreId>, StoreError> {
         Ok(self.octets(at)?.map(RestoreId::new))
     }
@@ -254,29 +277,60 @@ fn parent_of(row: &Row<'_>) -> Result<SigningParent, StoreError> {
     };
     Ok(SigningParent {
         apex,
-        largest_ds_ttl: cells.number(2)?,
+        ds_ttl: DsTtlSeen {
+            largest: cells.number(2)?,
+            is_unknown: cells.flag(7)?,
+        },
         lost,
     })
 }
 
 fn server_of(row: &Row<'_>) -> Result<SigningServer, StoreError> {
     let (cells, apex) = Cells::of_apex(row, "signing_servers", 0)?;
-    let address = cells.present(cells.blob(1, 16)?)?;
-    let address = match (<[u8; 4]>::try_from(address), <[u8; 16]>::try_from(address)) {
-        (Ok(octets), _) => IpAddr::from(octets),
-        (_, Ok(octets)) => IpAddr::from(octets),
-        _ => return Err(cells.bad("an address of another size")),
-    };
-    let port = cells.present(cells.number::<u16>(2)?)?;
     Ok(SigningServer {
         apex,
-        server: SocketAddr::new(address, port),
+        server: cells.server(1, 2)?,
         wait: RunningWait {
             restore: cells.restore_id(3)?,
             proved_ms: cells.present(cells.number(4)?)?,
             boot_id: cells.present(cells.octets(5)?)?,
             boot_ms: cells.present(cells.number(6)?)?,
         },
+    })
+}
+
+fn rollover_of(row: &Row<'_>) -> Result<SigningRollover, StoreError> {
+    let (cells, apex) = Cells::of_apex(row, "signing_rollovers", 0)?;
+    let word = cells.present(cells.text(2, MAX_WORD)?)?;
+    let choice = match word.as_str() {
+        "finish" => GoalChoice::Finish,
+        "cancel" => GoalChoice::Cancel,
+        _ => return Err(cells.bad("an unknown choice")),
+    };
+    Ok(SigningRollover {
+        apex,
+        choice,
+        goal: cells.present(cells.number(3)?)?,
+        since: cells.time(4)?,
+    })
+}
+
+fn fact_of(row: &Row<'_>) -> Result<SigningFact, StoreError> {
+    let (cells, apex) = Cells::of_apex(row, "signing_facts", 0)?;
+    let word = cells.present(cells.text(1, MAX_WORD)?)?;
+    let fact = match word.as_str() {
+        "server" => SaidFact::Server(cells.server(2, 3)?),
+        "parent" => SaidFact::Parent,
+        _ => return Err(cells.bad("an unknown fact")),
+    };
+    Ok(SigningFact {
+        apex,
+        fact,
+        key_identity: cells.present(cells.octets(4)?)?,
+        serial: cells.present(cells.number(5)?)?,
+        goal: cells.present(cells.number(6)?)?,
+        number: cells.present(cells.number(7)?)?,
+        at: cells.time(8)?,
     })
 }
 
@@ -336,6 +390,7 @@ pub(in crate::witness) fn read(connection: &Connection) -> Result<SigningRows, S
                 zsk: cells
                     .with_time(cells.octets(8)?, 9)?
                     .map(|(key, since)| ActiveZsk { key, since }),
+                started: cells.octets(10)?,
             })
         },
     )?;
@@ -377,6 +432,18 @@ pub(in crate::witness) fn read(connection: &Connection) -> Result<SigningRows, S
         ("signing_servers", MAX_SERVER_ROWS),
         &format!("SELECT {SERVERS} FROM signing_servers ORDER BY apex, address, port"),
         server_of,
+    )?;
+    let rollovers = every(
+        connection,
+        ("signing_rollovers", MAX_SIGNED_ROWS),
+        &format!("SELECT {ROLLOVERS} FROM signing_rollovers ORDER BY apex"),
+        rollover_of,
+    )?;
+    let facts = every(
+        connection,
+        ("signing_facts", MAX_FACTS),
+        &format!("SELECT {FACTS} FROM signing_facts ORDER BY apex, fact, address, port"),
+        fact_of,
     )?;
     let decisions = every(
         connection,
@@ -441,6 +508,8 @@ pub(in crate::witness) fn read(connection: &Connection) -> Result<SigningRows, S
             waits,
             parents,
             servers,
+            rollovers,
+            facts,
             decisions,
             targets,
         }),

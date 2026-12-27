@@ -27,6 +27,20 @@ fn command(text: &str) -> CommandId {
     CommandId::new(text).unwrap()
 }
 
+/// A DS set that was seen with the TTL `ttl`.
+fn known(ttl: u32) -> DsTtlSeen {
+    DsTtlSeen {
+        largest: Some(ttl),
+        is_unknown: false,
+    }
+}
+
+/// A DS set that was seen with a TTL that no look could read.
+const NO_TTL: DsTtlSeen = DsTtlSeen {
+    largest: None,
+    is_unknown: true,
+};
+
 /// The base of a target: the serial and the digest of a row of [`served`] with version 1.
 fn base(serial: u32) -> BaseRow {
     BaseRow {
@@ -371,8 +385,13 @@ fn restore_of<'a>(
 
 /// Every row of every table of the signing, and the two columns of the store row.
 fn dump(connection: &Connection) -> Vec<String> {
+    dump_of(connection, &SCHEMA)
+}
+
+/// Every value of `columns` of each table.
+fn dump_of(connection: &Connection, tables: &[(&str, &str)]) -> Vec<String> {
     let mut lines = Vec::new();
-    for (table, columns) in SCHEMA {
+    for (table, columns) in tables {
         let mut statement = connection
             .prepare(&format!("SELECT {columns} FROM {table} ORDER BY 1, 2"))
             .unwrap();

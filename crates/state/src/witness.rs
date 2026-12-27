@@ -77,15 +77,16 @@ pub use quarantine::{MAX_QUARANTINE_ROWS, QuarantineRow, UNKNOWN_EXPIRE};
 pub use restore::WitnessHere;
 pub use signing::{
     ActiveZsk, ApexSeen, BaseRow, CLEANUP_CANCELLED, Cleanup, DebtEnd, DecisionEnd, DecisionHead,
-    DecisionKind, DecisionResult, DecisionSide, DsReady, EndedDecision, Frames, FramesOf,
-    HoldCause, HoldWord, JournalEnd, KeyBrought, KeyStood, LookWrite, MAX_ALL_FRAMES,
-    MAX_DECISIONS, MAX_EVIDENCE, MAX_FRAMES, MAX_KEY_NOTE, MAX_PROBLEM, MAX_RETIRED_NAME,
-    MAX_SERVER_ROWS, MAX_SERVERS_OF_APEX, MAX_SIGNED_ROWS, MAX_TARGETS, MAX_WAITS, MAX_ZONE_ID,
-    NewDecision, NewHold, NewRow, NewSource, ParentLook, Permission, PermissionEvidence, RanBefore,
-    RanPointer, RestoreId, RestoreSigning, RestoredSigning, RestsOn, RunningWait, ServedKey,
-    ServedSigned, Settled, SignedFact, SignedServe, SigningBasis, SigningDecision, SigningHold,
-    SigningParent, SigningRelease, SigningRows, SigningServer, SigningTarget, SigningWait,
-    StoredTarget, TargetLine, TargetRow, TargetState, WaitKind, settle_restored_overrides,
+    DecisionKind, DecisionResult, DecisionSide, DsReady, DsTtlSeen, EndedDecision, Frames,
+    FramesOf, GoalChoice, HoldCause, HoldWord, JournalEnd, KeyBrought, KeyStood, LookWrite,
+    MAX_ALL_FRAMES, MAX_DECISIONS, MAX_EVIDENCE, MAX_FACTS, MAX_FRAMES, MAX_KEY_NOTE, MAX_PROBLEM,
+    MAX_RETIRED_NAME, MAX_SERVER_ROWS, MAX_SERVERS_OF_APEX, MAX_SIGNED_ROWS, MAX_TARGETS,
+    MAX_WAITS, MAX_ZONE_ID, NewDecision, NewHold, NewRow, NewSource, ParentLook, Permission,
+    PermissionEvidence, RanBefore, RanPointer, RestoreId, RestoreSigning, RestoredSigning, RestsOn,
+    RunningWait, SaidFact, ServedKey, ServedSigned, Settled, SignedFact, SignedServe, SigningBasis,
+    SigningDecision, SigningFact, SigningHold, SigningParent, SigningRelease, SigningRollover,
+    SigningRows, SigningServer, SigningTarget, SigningWait, StoredTarget, TargetLine, TargetRow,
+    TargetState, WaitKind, settle_restored_overrides,
 };
 pub(crate) use start::schema_stands;
 pub use start::{WitnessFound, WitnessLook, WitnessStart};
@@ -205,6 +206,11 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
     Migration {
         version: 11,
         statements: signing::MIGRATION_11,
+    },
+    // The goal of a rollover, what a person stated for its step, and a DS set with no known TTL.
+    Migration {
+        version: 12,
+        statements: signing::MIGRATION_12,
     },
 ];
 

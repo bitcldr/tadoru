@@ -1,0 +1,169 @@
+//! What a rollover keeps beside its waits: the goal of the zone, and what a person stated for one step
+//! of it.
+//!
+//! A goal has a number that the store gives once, also after the row is gone. A wait and a fact name
+//! the number of their goal, so none of them counts for a later one. They all end together: at
+//! another key file, at the end of signing and at a restore ([`step_ended`]).
+
+use std::net::SocketAddr;
+
+use rusqlite::{Transaction, params};
+use tadoru_core::UnixSeconds;
+
+use crate::error::StoreError;
+
+/// The twelfth migration of the part `serials`: the goal of a rollover, what a person stated for a step
+/// of it, a DS set whose TTL is not known, and the word `said` of a decision. SQLite changes no CHECK
+/// in place, so the table of the decisions is made again with each of its rows.
+pub(in crate::witness) const MIGRATION_12: &str = "
+    -- The last number that a goal or a stated fact took, so no later one has it again.
+    ALTER TABLE store ADD COLUMN rollover_goal INTEGER NOT NULL DEFAULT 0
+        CHECK (rollover_goal >= 0);
+
+    -- Where the rollover of an apex goes. No row: nothing says it.
+    CREATE TABLE signing_rollovers (
+        apex   BLOB    PRIMARY KEY,
+        name   TEXT    NOT NULL,
+        choice TEXT    NOT NULL CHECK (choice IN ('finish', 'cancel')),
+        goal   INTEGER NOT NULL CHECK (goal >= 1),
+        -- When it was chosen, by the wall clock, for a person.
+        since  INTEGER NOT NULL
+    ) STRICT;
+
+    -- What a person stated for one step: that the server at an address is current, or that the
+    -- parent names the key that stays and no other one.
+    CREATE TABLE signing_facts (
+        apex         BLOB    NOT NULL,
+        fact         TEXT    NOT NULL CHECK (fact IN ('server', 'parent')),
+        -- The server. An empty address and the port 0 for the parent.
+        address      BLOB    NOT NULL,
+        port         INTEGER NOT NULL CHECK (port BETWEEN 0 AND 65535),
+        -- The step: the key file, the version that brought it, and the goal, or 0 for no goal.
+        key_identity BLOB    NOT NULL CHECK (length(key_identity) = 32),
+        serial       INTEGER NOT NULL CHECK (serial BETWEEN 0 AND 4294967295),
+        goal         INTEGER NOT NULL CHECK (goal >= 0),
+        -- The number of this fact, from the counter of the goals.
+        number       INTEGER NOT NULL CHECK (number >= 1),
+        -- When it was stated, by the wall clock, for a person.
+        stated_at    INTEGER NOT NULL,
+        PRIMARY KEY (apex, fact, address, port),
+        CHECK (fact <> 'server' OR (length(address) IN (4, 16) AND port >= 1)),
+        CHECK (fact <> 'parent' OR (length(address) = 0 AND port = 0))
+    ) STRICT;
+
+    -- Whether a DS set of the apex was seen whose TTL is not known. An older build kept no such
+    -- mark, so a row with no TTL gets it.
+    ALTER TABLE signing_parent ADD COLUMN ttl_unknown INTEGER NOT NULL DEFAULT 0
+        CHECK (ttl_unknown IN (0, 1));
+    UPDATE signing_parent SET ttl_unknown = 1 WHERE largest_ds_ttl IS NULL;
+
+    -- The identity of the key file with which this node started a rollover of the ZSK, while that
+    -- file is the one in `key`.
+    ALTER TABLE served_signed ADD COLUMN started BLOB
+        CHECK (started IS NULL OR length(started) = 32);
+
+    -- What the end of a target does to the rollover of its apex: it starts the one of a key that the
+    -- parent names, or the one of a ZSK, it cancels the one of a ZSK, or it ends the one of the key that
+    -- the parent names. The key whose first DS wait is over with that end.
+    ALTER TABLE signing_targets ADD COLUMN rollover TEXT
+        CHECK (rollover IS NULL OR rollover IN ('start', 'start-zsk', 'cancel-zsk', 'end'));
+    ALTER TABLE signing_targets ADD COLUMN ready_key BLOB
+        CHECK (ready_key IS NULL OR (length(ready_key) = 32 AND rollover IS 'end'));
+
+    CREATE TABLE signing_decisions_new (
+        command         TEXT    PRIMARY KEY CHECK (length(command) BETWEEN 1 AND 128),
+        kind            TEXT    NOT NULL
+            CHECK (kind IN ('generation', 'keys', 'leave', 'release', 'said')),
+        restore_id      BLOB    CHECK (restore_id IS NULL OR length(restore_id) = 16),
+        revision        INTEGER CHECK (revision IS NULL OR revision >= 0),
+        revision_before INTEGER CHECK (revision_before IS NULL OR revision_before >= 0),
+        decided_at      INTEGER NOT NULL,
+        result          TEXT    CHECK (result IS NULL OR result IN ('applied', 'failed', 'void')),
+        problem         TEXT    CHECK (problem IS NULL OR length(problem) <= 1024),
+        ended_at        INTEGER,
+        -- Whether the change of a decision that a restore ended was made. NULL: nothing says it.
+        made            INTEGER CHECK (made IS NULL OR (made IN (0, 1) AND result IS 'void')),
+        CHECK ((kind = 'generation') = (revision IS NOT NULL)),
+        CHECK (revision IS NOT NULL OR revision_before IS NULL),
+        CHECK ((result IS NULL) = (ended_at IS NULL)),
+        CHECK (result IS NOT NULL OR problem IS NULL)
+    ) STRICT;
+    INSERT INTO signing_decisions_new (
+        command, kind, restore_id, revision, revision_before, decided_at, result, problem,
+        ended_at, made
+    ) SELECT
+        command, kind, restore_id, revision, revision_before, decided_at, result, problem,
+        ended_at, made
+    FROM signing_decisions;
+    DROP TABLE signing_decisions;
+    ALTER TABLE signing_decisions_new RENAME TO signing_decisions;
+";
+
+/// Where a rollover goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GoalChoice {
+    /// The new key replaces the old one.
+    Finish,
+    /// The old key stays, and the new one goes.
+    Cancel,
+}
+
+/// The goal of the rollover of an apex.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SigningRollover {
+    /// The apex in lowercased wire form.
+    pub apex: Vec<u8>,
+    pub choice: GoalChoice,
+    /// The number of the goal, which the store gives. It gives no number twice.
+    pub goal: u64,
+    pub since: UnixSeconds,
+}
+
+/// What a person can state for one step of a rollover.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SaidFact {
+    /// The server at this address serves the version of the step.
+    Server(SocketAddr),
+    /// The parent names the key that stays and no other one.
+    Parent,
+}
+
+/// What a person stated for one step of the rollover of an apex.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SigningFact {
+    /// The apex in lowercased wire form.
+    pub apex: Vec<u8>,
+    pub fact: SaidFact,
+    /// The step: the key file, the serial of the version that brought it, and the goal, or 0 for no
+    /// goal.
+    pub key_identity: [u8; 32],
+    pub serial: u32,
+    pub goal: u64,
+    /// The number of this fact, from the counter of the goals.
+    pub number: u64,
+    pub at: UnixSeconds,
+}
+
+/// Delete each wait, the goal and each stated fact of `apex`, because the step that they are about is
+/// over. The counters of the store stay.
+pub(super) fn step_ended(transaction: &Transaction<'_>, apex: &[u8]) -> Result<(), StoreError> {
+    ended(transaction, " WHERE apex = ?1", params![apex])
+}
+
+/// [`step_ended`] for every apex.
+pub(super) fn every_step_ended(transaction: &Transaction<'_>) -> Result<(), StoreError> {
+    ended(transaction, "", [])
+}
+
+fn ended(
+    transaction: &Transaction<'_>,
+    of: &str,
+    values: impl rusqlite::Params + Copy,
+) -> Result<(), StoreError> {
+    for table in ["signing_waits", "signing_rollovers", "signing_facts"] {
+        transaction
+            .execute(&format!("DELETE FROM {table}{of}"), values)
+            .map_err(|error| StoreError::failed("ending a step of a rollover", &error))?;
+    }
+    Ok(())
+}

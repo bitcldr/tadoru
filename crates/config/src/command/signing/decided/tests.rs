@@ -205,7 +205,12 @@ fn a_stopped_checkpoint_goes_on_beside_a_witness_before_the_decisions() {
                  ALTER TABLE served_signed DROP COLUMN brought;
                  ALTER TABLE served_signed DROP COLUMN ds_ready_at;
                  ALTER TABLE served_signed DROP COLUMN ds_ready;
-                 ALTER TABLE store DROP COLUMN wait_revision",
+                 ALTER TABLE store DROP COLUMN wait_revision;
+                 DROP TABLE signing_rollovers; DROP TABLE signing_facts;
+                 ALTER TABLE served_signed DROP COLUMN started;
+                 ALTER TABLE signing_targets DROP COLUMN ready_key;
+                 ALTER TABLE signing_targets DROP COLUMN rollover;
+                 ALTER TABLE store DROP COLUMN rollover_goal",
             )
             .unwrap();
         }

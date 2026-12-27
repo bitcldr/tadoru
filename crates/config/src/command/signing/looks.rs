@@ -253,7 +253,7 @@ impl SigningHandle<'_> {
                 file,
                 since: served.since,
                 brought: served.brought.map(|brought| brought.serial),
-                largest_ds_ttl: parent.and_then(|row| row.largest_ds_ttl),
+                largest_ds_ttl: parent.and_then(|row| row.ds_ttl.largest),
                 targets: settings::notify::targets_of(&zone, defaults)
                     .targets()
                     .to_vec(),

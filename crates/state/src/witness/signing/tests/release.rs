@@ -168,6 +168,7 @@ fn a_release_ends_the_hold_and_serves_the_version() {
                     serial: Serial::new(8),
                     at: LATER,
                 }),
+                started: None,
                 zsk: None,
             };
             assert_eq!(after.served_signed, [served], "{case}");

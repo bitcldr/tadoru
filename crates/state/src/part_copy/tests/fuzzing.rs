@@ -8,7 +8,7 @@ use sqlite_base::part::Part;
 
 use super::{alone, copied, fill};
 use crate::part_copy::Source;
-use crate::part_copy::fuzzing::{FULL_ROWS, Outcome, copy_for_fuzzing, crafted, file};
+use crate::part_copy::fuzzing::{Outcome, copy_for_fuzzing, crafted, file, fill_signing};
 
 /// A view that calls the marker, on a table of the part.
 const VIEW: &str = "CREATE VIEW crafted AS SELECT $";
@@ -136,10 +136,7 @@ fn seeds_for_the_copy() {
         }
         // The rules of the tables of the signing refuse the rows of `fill`.
         if part == Part::Serials {
-            rusqlite::Connection::open(&path)
-                .unwrap()
-                .execute_batch(FULL_ROWS)
-                .unwrap();
+            fill_signing(&rusqlite::Connection::open(&path).unwrap());
         }
         let bytes = std::fs::read(&path).unwrap();
         written.push((format!("file-{part}"), file(part, Source::Alone, &bytes)));
@@ -189,8 +186,10 @@ fn the_seed_of_the_witness_brings_the_rows_of_the_signing() {
         ("signing_waits", 2),
         ("signing_parent", 2),
         ("signing_servers", 2),
-        ("signing_decisions", 3),
-        ("signing_targets", 5),
+        ("signing_rollovers", 1),
+        ("signing_facts", 2),
+        ("signing_decisions", 4),
+        ("signing_targets", 6),
     ] {
         assert_eq!(
             one(&format!("SELECT COUNT(*) FROM {table}")),
@@ -210,12 +209,12 @@ fn the_seed_of_the_witness_brings_the_rows_of_the_signing() {
         "{found:?}"
     );
     let (result, copy) = copied(dir.path(), &path, Part::Serials, Source::Alone);
-    assert_eq!(result.unwrap().rows, 18);
+    assert_eq!(result.unwrap().rows, 23);
     let (_, rows) = crate::state_file::witness_rows_read(&copy)
         .unwrap()
         .unwrap();
     assert_eq!(rows.rows.len(), 1);
-    assert_eq!(rows.signing.decisions.len(), 3);
+    assert_eq!(rows.signing.decisions.len(), 4);
 }
 
 /// A text cell that is not UTF-8 reads on both sides, so the rows are compared and equal. The

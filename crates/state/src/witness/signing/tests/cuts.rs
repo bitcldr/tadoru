@@ -7,7 +7,7 @@ use sqlite_base::part::{self, FILE, Part};
 
 use super::restore::raised;
 use super::*;
-use crate::part_copy::fuzzing::FULL_ROWS;
+use crate::part_copy::fuzzing::{ROWS_OF_11, fill_signing};
 use crate::state_file::{self, RestoreWitness, testing};
 use crate::witness::{MIGRATIONS, WitnessFound};
 
@@ -158,7 +158,7 @@ fn older_part(connection: &Connection, path: &Path, version: u32) {
     }
 }
 
-/// What a build of version 8, 9 or 10 left: an end of signing whose cleanup is left, one that ended with
+/// What a build of version 8, 9, 10 or 11 left: an end of signing whose cleanup is left, one that ended with
 /// its key file missing, and one with an ended decision that a restore ended.
 const OLD_DECISIONS: &str = "
     INSERT INTO signing_decisions (command, kind, decided_at, result, problem, ended_at)
@@ -268,7 +268,7 @@ fn is_migrated(store: &SerialWitness, version: u32) {
 /// the facts of the signing lost.
 #[test]
 fn every_older_version_migrates_with_its_rows_and_no_fact_of_a_signing() {
-    for version in 1..=10 {
+    for version in 1..=11 {
         let root = older_root(version);
         let mut opened = state_file::open_at_start(root.path(), &mut |_| {}).unwrap();
         let control = opened.control().unwrap();
@@ -338,6 +338,7 @@ fn a_cut_of_the_step_leaves_a_whole_version() {
     cut_of_the_steps(8);
     cut_of_the_steps(9);
     cut_of_the_steps(10);
+    cut_of_the_steps(11);
 }
 
 fn cut_of_the_steps(from: u32) {
@@ -369,6 +370,7 @@ fn cut_of_the_steps(from: u32) {
             8 => assert_eq!((objects, columns, of_keys), (6, 2, 0)),
             9 | 10 => assert_eq!((objects, columns, of_keys), (8, 2, 0)),
             11 => assert_eq!((objects, columns, of_keys), (8, 2, 4)),
+            12 => assert_eq!((objects, columns, of_keys), (10, 2, 4)),
             other => panic!("version {other}"),
         }
         let made = one("SELECT COUNT(*) FROM pragma_table_info('signing_targets')
@@ -391,17 +393,98 @@ fn cut_of_the_steps(from: u32) {
         assert_eq!(at(&store, "a.test"), Some((1, 5, 1)));
         is_migrated(&store, from);
     }
-    let expected: Vec<i64> = (i64::from(from)..=11).collect();
+    let expected: Vec<i64> = (i64::from(from)..=12).collect();
     assert_eq!(found.into_iter().collect::<Vec<_>>(), expected);
 }
 
-/// A build that knows the steps up to 8, 9 or 10 refuses the part and changes no octet of the file.
+/// Each column of version 11 with its values, of each table that the step after it changes. The rows are
+/// in the order of the first two columns.
+const OF_11: [(&str, &str); 5] = [
+    ("store", "last_restore, signing_lost, wait_revision"),
+    (
+        "served_signed",
+        "apex, name, since, key, ds_ready, ds_ready_at, brought, brought_at, zsk, zsk_since",
+    ),
+    (
+        "signing_parent",
+        "apex, name, largest_ds_ttl, lost_restore_id, lost_proved_ms, lost_boot_id, lost_boot_ms",
+    ),
+    (
+        "signing_decisions",
+        "command, kind, restore_id, revision, revision_before, decided_at, result, problem, \
+         ended_at, made",
+    ),
+    (
+        "signing_targets",
+        "command, apex, name, zone_id, base_serial, base_digest, base_version, row, serial, digest, \
+         digest_version, max_expire, fact, ends_hold, hold_restore, source, key_before, key_after, \
+         journal, first_sequence, frames, frame_checksum, evidence, evidence_at, audit, \
+         retired_name, cleanup, state, problem, key_note, end_sequence, end_checksum",
+    ),
+];
+
+/// A part of version 11 with a row in each table comes to this version with each value as it was, also in
+/// the decisions, whose table is made again. The new columns say nothing, but a DS set with no known TTL
+/// has the mark. A restore takes the copy of an archive of that version, and the same mark comes in.
+/// Breaks: the new table of the decisions misses a column. The targets go with the old table. Each row
+/// of the parent gets the mark. None gets it.
+#[test]
+fn a_part_of_version_11_keeps_each_value() {
+    let full_part = |connection: &Connection, path: &Path| {
+        part::migrate_part(connection, path, Part::Serials, &MIGRATIONS[..11]).unwrap();
+        connection.execute_batch(ROWS_OF_11).unwrap();
+        dump_of(connection, &OF_11)
+    };
+    let root = tempfile::tempdir().unwrap();
+    testing::state_file(root.path()).unwrap();
+    testing::witness_dropped(root.path()).unwrap();
+    let path = root.path().join(FILE);
+    let connection = Connection::open(&path).unwrap();
+    let before = full_part(&connection, &path);
+    assert_eq!(before.len(), 1 + 1 + 2 + 3 + 5);
+    connection.close().unwrap();
+
+    let kept = SerialWitness::open(root.path()).unwrap();
+    assert_eq!(dump_of(&kept.lock(), &OF_11), before);
+    let marks =
+        |of: &SerialWitness| -> Vec<_> { rows(of).parents.iter().map(|row| row.ds_ttl).collect() };
+    let expected = [known(3_600), NO_TTL];
+    assert_eq!(marks(&kept), expected);
+    let found = rows(&kept);
+    assert_eq!((found.rollovers, found.facts), (vec![], vec![]));
+    assert_eq!(found.served_signed[0].started, None);
+    let nothing: i64 = (kept.lock())
+        .query_row(
+            "SELECT (SELECT COUNT(rollover) + COUNT(ready_key) FROM signing_targets)
+                 + (SELECT rollover_goal FROM store)",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(nothing, 0);
+
+    let place = tempfile::tempdir().unwrap();
+    let archived = place.path().join("archived.sqlite");
+    let connection = part::make(&archived).unwrap();
+    full_part(&connection, &archived);
+    connection.close().unwrap();
+    let opened = place.path().join("opened");
+    std::fs::create_dir(&opened).unwrap();
+    let copy = SerialWitness::open_copy(&archived, &opened).unwrap();
+    assert_eq!(dump_of(&copy.lock(), &OF_11), before);
+    let (_dir, local) = store();
+    let none = |_: &[u8], _: Option<&[u8; 32]>| HoldWord::None;
+    super::restore::merged(&local, &copy, &restore_of(ID2, true, &none), AT);
+    assert_eq!(marks(&local), expected);
+}
+
+/// A build that knows the steps up to 8, 9, 10 or 11 refuses the part and changes no octet of the file.
 /// Break: put the tables into an older step, and the older build takes the file.
 #[test]
 fn an_older_build_refuses_the_part_and_changes_nothing() {
-    for known in [8, 9, 10] {
+    for known in [8, 9, 10, 11] {
         let (dir, store) = store();
-        store.lock().execute_batch(FULL_ROWS).unwrap();
+        fill_signing(&store.lock());
         folded(dir.path());
         drop(store);
         let before = std::fs::read(dir.path().join(FILE)).unwrap();
@@ -410,7 +493,7 @@ fn an_older_build_refuses_the_part_and_changes_nothing() {
         let open = part::open_part(dir.path(), Part::Serials, steps, part::Busy::Handled).err();
         for refused in [read_only, open] {
             let Some(StoreError::PartFromTheFuture {
-                found: 11,
+                found: 12,
                 known: says,
                 ..
             }) = refused
@@ -423,7 +506,7 @@ fn an_older_build_refuses_the_part_and_changes_nothing() {
     }
 }
 
-/// What the rules of the tables refuse, on any connection to a copy with [`FULL_ROWS`]: a target
+/// What the rules of the tables refuse, on any connection to a copy with [`fill_signing`]: a target
 /// with no decision, a second owed target of one apex, and a value past its limit.
 fn rules_hold(connection: &Connection, name: &str) {
     connection
@@ -458,6 +541,21 @@ fn rules_hold(connection: &Connection, name: &str) {
         "UPDATE signing_parent SET lost_boot_id = NULL WHERE lost_proved_ms IS NOT NULL",
         "UPDATE signing_servers SET address = zeroblob(5)",
         "UPDATE signing_servers SET port = 0",
+        "UPDATE store SET rollover_goal = -1",
+        "UPDATE served_signed SET started = zeroblob(31)",
+        "UPDATE signing_parent SET ttl_unknown = 2",
+        "UPDATE signing_rollovers SET choice = 'other'",
+        "UPDATE signing_rollovers SET goal = 0",
+        "UPDATE signing_facts SET fact = 'other'",
+        "UPDATE signing_facts SET address = x'c0000202' WHERE fact = 'parent'",
+        "UPDATE signing_facts SET address = x'' WHERE fact = 'server'",
+        "UPDATE signing_facts SET port = 0 WHERE fact = 'server'",
+        "UPDATE signing_facts SET key_identity = zeroblob(31)",
+        "UPDATE signing_facts SET number = 0",
+        "UPDATE signing_targets SET rollover = 'other'",
+        "UPDATE signing_targets SET ready_key = zeroblob(31) WHERE rollover = 'end'",
+        "UPDATE signing_targets SET rollover = 'start' WHERE rollover = 'end'",
+        "UPDATE signing_decisions SET kind = 'other'",
         "UPDATE signing_decisions SET made = 2 WHERE result = 'void'",
         "UPDATE signing_decisions SET made = 1 WHERE result IS NULL",
         "UPDATE signing_decisions SET made = 1 WHERE result = 'failed'",
@@ -499,9 +597,9 @@ fn rules_hold(connection: &Connection, name: &str) {
 fn every_copy_of_the_part_keeps_the_full_rows_and_their_rules() {
     let made = || {
         let (dir, store) = store();
-        store.lock().execute_batch(FULL_ROWS).unwrap();
+        fill_signing(&store.lock());
         let rows = dump(&store.lock());
-        assert_eq!(rows.len(), 1 + 1 + 1 + 2 + 2 + 3 + 3 + 4);
+        assert_eq!(rows.len(), 1 + 1 + 1 + 2 + 2 + 3 + 4 + 5 + 1 + 2);
         drop(store);
         (dir, rows)
     };
@@ -579,7 +677,7 @@ fn a_value_that_does_not_hold_loses_the_part_and_marks_the_facts_lost() {
         ),
         (
             "signing_decisions",
-            "UPDATE signing_decisions SET command = 'a b' WHERE kind = 'keys'",
+            "UPDATE signing_decisions SET command = 'a b' WHERE command = 'full-step'",
         ),
         (
             "signing_decisions",
@@ -696,11 +794,34 @@ fn a_value_that_does_not_hold_loses_the_part_and_marks_the_facts_lost() {
             "UPDATE signing_servers SET proved_ms = -1",
         ),
         ("store", "UPDATE store SET wait_revision = 0"),
+        (
+            "signing_parent",
+            "UPDATE signing_parent SET ttl_unknown = 2",
+        ),
+        (
+            "served_signed",
+            "UPDATE served_signed SET started = zeroblob(31)",
+        ),
+        (
+            "signing_rollovers",
+            "UPDATE signing_rollovers SET choice = 'other'",
+        ),
+        (
+            "signing_rollovers",
+            "UPDATE signing_rollovers SET goal = -1",
+        ),
+        ("signing_facts", "UPDATE signing_facts SET fact = 'other'"),
+        (
+            "signing_facts",
+            "UPDATE signing_facts SET address = x'01' WHERE fact = 'server'",
+        ),
+        ("signing_facts", "UPDATE signing_facts SET number = -1"),
+        ("signing_facts", "UPDATE signing_facts SET serial = -1"),
     ];
     for (table, damage) in damages {
         let (dir, store) = store();
         serve(&store, "a.test", 1, 5);
-        store.lock().execute_batch(FULL_ROWS).unwrap();
+        fill_signing(&store.lock());
         drop(store);
         by_hand(&dir)
             .execute_batch(&format!(
@@ -739,7 +860,7 @@ fn a_value_that_does_not_hold_loses_the_part_and_marks_the_facts_lost() {
 #[test]
 fn an_ordinary_read_takes_no_frames_and_no_evidence() {
     let (dir, store) = store();
-    store.lock().execute_batch(FULL_ROWS).unwrap();
+    fill_signing(&store.lock());
     by_hand(&dir)
         .execute_batch(
             "PRAGMA ignore_check_constraints = ON;
@@ -750,7 +871,7 @@ fn an_ordinary_read_takes_no_frames_and_no_evidence() {
     let read = rows(&store);
     assert_eq!(
         (read.holds.len(), read.waits.len(), read.decisions.len()),
-        (1, 2, 3)
+        (1, 2, 4)
     );
     let problem = crate::state_file::witness_rows_read(&store.lock())
         .unwrap()

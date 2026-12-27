@@ -75,8 +75,50 @@ fn wait_for_each(store: &SerialWitness) {
             revision: 0,
         };
         let now = basis(store, AFTER);
-        store.put_wait(&now, &wait, None, None).unwrap();
+        store
+            .put_wait(&now, &wait, None, DsTtlSeen::default())
+            .unwrap();
     }
+}
+
+/// Give `name` a goal, a fact of each kind and the mark that this node started its rollover.
+pub(super) fn chosen(store: &SerialWitness, name: &str) {
+    let one = apex(name)
+        .iter()
+        .map(|octet| format!("{octet:02x}"))
+        .collect::<String>();
+    store
+        .lock()
+        .execute_batch(&format!(
+            "UPDATE store SET rollover_goal = rollover_goal + 3;
+             INSERT INTO signing_rollovers (apex, name, choice, goal, since)
+                 SELECT x'{one}', '{name}.', 'cancel', rollover_goal - 2, 48 FROM store;
+             INSERT INTO signing_facts (apex, fact, address, port, key_identity, serial, goal,
+                                        number, stated_at)
+                 SELECT x'{one}', 'parent', x'', 0, zeroblob(32), 6, rollover_goal - 2,
+                        rollover_goal - 1, 49 FROM store
+                 UNION ALL
+                 SELECT x'{one}', 'server', x'c0000201', 53, zeroblob(32), 6, rollover_goal - 2,
+                        rollover_goal, 49 FROM store;
+             UPDATE served_signed SET started = key WHERE apex = x'{one}';"
+        ))
+        .unwrap();
+}
+
+/// Whether the only signed zone has all that [`chosen`] wrote.
+fn is_chosen(store: &SerialWitness) -> bool {
+    let rows = rows(store);
+    (rows.rollovers.len(), rows.facts.len()) == (1, 2) && fact(store).started == Some(FROM)
+}
+
+/// Whether nothing of [`chosen`] is left. The counter of the goals stays.
+fn is_over(store: &SerialWitness) -> bool {
+    let rows = rows(store);
+    let goals: i64 = (store.lock())
+        .query_row("SELECT rollover_goal FROM store", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(goals, 3);
+    rows.rollovers.is_empty() && rows.facts.is_empty() && fact(store).started.is_none()
 }
 
 fn waits(store: &SerialWitness) -> Vec<(WaitKind, u64)> {
@@ -95,14 +137,17 @@ const ALL: [(WaitKind, u64); 3] = [
 ];
 
 /// A renewal and an update between two steps of a rollover move no start of a wait: the version that
-/// brought the key file stays, and each wait keeps the time that it proved.
-/// Breaks: the last version is the one that brought the key file. Each version ends the waits.
+/// brought the key file stays, and each wait keeps the time that it proved. The goal, the facts and the
+/// mark of the start stay too.
+/// Breaks: the last version is the one that brought the key file. Each version ends the waits. Each
+/// version takes the mark of the start away.
 #[test]
 fn a_version_with_the_same_key_file_starts_no_wait_again() {
     let (_dir, store) = store();
     sign(&store, "a.test");
     assert_eq!(brought(&store), Some((6, AT)));
     wait_for_each(&store);
+    chosen(&store, "a.test");
     renew(&store, 7, FROM, later(10));
     changes(&store, "k", 8, FROM, later(20));
     store
@@ -111,12 +156,15 @@ fn a_version_with_the_same_key_file_starts_no_wait_again() {
     assert_eq!(at(&store, "a.test"), Some((6, 8, 2)));
     assert_eq!(brought(&store), Some((6, AT)));
     assert_eq!(waits(&store), ALL);
+    assert!(is_chosen(&store));
 }
 
 /// The first version with another key file is the one that brought it, and it ends the waits that count
-/// for the old one. The wait for the DS counts for what the parent shows, so it stays. The age of the
-/// ZSK stays too, because a change of the key file can keep that key.
-/// Breaks: the version of the old key file stays. No wait ends. The wait for the DS ends too.
+/// for the old one, the goal of its rollover, what a person stated for it, and that this node started it.
+/// The wait for the DS ends too, because it is of the goal. The age of the ZSK stays, because a change
+/// of the key file can keep that key.
+/// Breaks: the version of the old key file stays. No wait ends. The goal stays. The facts stay. The mark
+/// of the start stays.
 #[test]
 fn the_first_version_of_a_key_file_brings_it_and_ends_the_old_waits() {
     let (_dir, store) = store();
@@ -125,18 +173,21 @@ fn the_first_version_of_a_key_file_brings_it_and_ends_the_old_waits() {
     let noted = store.note_zsk(&basis(&store, AFTER), &apex("a.test"), FROM, ZSK, later(1));
     assert!(noted.unwrap());
     wait_for_each(&store);
+    chosen(&store, "a.test");
     changes(&store, "k", 7, TO, later(10));
     assert_eq!(
         (brought(&store), waits(&store)),
         (Some((6, AT)), ALL.to_vec())
     );
+    assert!(is_chosen(&store));
     store
         .settles(&command("k"), &[apex("a.test")], later(20))
         .unwrap();
     let after = fact(&store);
     assert_eq!((after.key, after.since), (Some(TO), AT));
     assert_eq!(brought(&store), Some((7, later(20))));
-    assert_eq!(waits(&store), [(WaitKind::Ds, 500)]);
+    assert_eq!(waits(&store), []);
+    assert!(is_over(&store));
     assert_eq!(zsk(&store), Some((ZSK, later(1))));
 }
 
@@ -156,6 +207,7 @@ fn a_key_file_that_no_version_has_is_brought_by_the_next_one() {
         let (_dir, store) = store();
         sign(&store, "a.test");
         wait_for_each(&store);
+        chosen(&store, "a.test");
         changes(&store, "k", 7, TO, later(10));
         let (k, is) = (command("k"), apex("a.test"));
         match alone {
@@ -170,11 +222,13 @@ fn a_key_file_that_no_version_has_is_brought_by_the_next_one() {
             assert_eq!(fact(&store).key, Some(FROM), "{case}");
             assert_eq!(brought(&store), Some((6, AT)), "{case}");
             assert_eq!(waits(&store), ALL, "{case}");
+            assert!(is_chosen(&store), "{case}");
             continue;
         }
         assert_eq!(fact(&store).key, Some(TO), "{case}");
         assert_eq!(brought(&store), None, "{case}");
-        assert_eq!(waits(&store), [(WaitKind::Ds, 500)], "{case}");
+        assert_eq!(waits(&store), [], "{case}");
+        assert!(is_over(&store), "{case}");
         renew(&store, 7, TO, later(30));
         assert_eq!(brought(&store), Some((7, later(30))), "{case}");
         renew(&store, 8, TO, later(40));

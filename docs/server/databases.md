@@ -179,8 +179,8 @@ and a salvage. Nothing in this build signs a zone, so they stay empty. An archiv
 [The serial witness](backup.md#the-serial-witness) says what a restore does with them.
 
 The tables for signing came with version 8 of the part. Version 9 adds the tables `signing_parent` and
-`signing_servers`, and columns to three of the older tables. Versions 10 and 11 change the tables for signing again.
-The first start of this build brings the part to version 11 and changes no row of another table. A build that knows
+`signing_servers`, and columns to three of the older tables. Versions 10, 11 and 12 change the tables for signing again.
+The first start of this build brings the part to version 12 and changes no row of another table. A build that knows
 only an older version of the part then refuses that state file. The way back to that build is an archive that it made,
 restored into an empty state root.
 

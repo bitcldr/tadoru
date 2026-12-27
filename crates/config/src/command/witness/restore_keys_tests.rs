@@ -685,6 +685,7 @@ fn rows(held: &[(&str, HoldWord)], served: &[(&str, Option<KeyFileId>)]) -> Sign
                 ds_ready: None,
                 brought: None,
                 zsk: None,
+                started: None,
             })
             .collect(),
         ..SigningRows::default()

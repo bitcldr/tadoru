@@ -48,6 +48,14 @@ const RECORDS: &str = "zones/example-test/records.zone";
 const DAY: u64 = 24 * 60 * 60;
 const T0: u64 = NOW as u64 + 60;
 
+/// A DS set that was seen with the TTL `ttl`.
+fn known(ttl: u32) -> state::DsTtlSeen {
+    state::DsTtlSeen {
+        largest: Some(ttl),
+        is_unknown: false,
+    }
+}
+
 /// The `zone.toml` of a primary with no update policy, so its files take an edit.
 const PLAIN: &str = "name = \"example.test\"\nkind = \"primary\"\n";
 

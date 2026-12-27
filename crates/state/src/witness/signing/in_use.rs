@@ -10,7 +10,7 @@ use dns_proto::Serial;
 use rusqlite::{OptionalExtension as _, Transaction, params};
 use tadoru_core::UnixSeconds;
 
-use super::{SigningBasis, WaitKind, decide};
+use super::{SigningBasis, decide, rollovers};
 use crate::error::StoreError;
 use crate::witness::{Length, SerialWitness, apex_text};
 
@@ -123,7 +123,7 @@ pub(super) fn committed(
     (key, serial): (Option<[u8; 32]>, Serial),
     now: UnixSeconds,
 ) -> Result<(), StoreError> {
-    end_waits_of_old_key(transaction, apex, key.as_ref().map(<[u8; 32]>::as_slice))?;
+    end_step_of_old_key(transaction, apex, key.as_ref().map(<[u8; 32]>::as_slice))?;
     transaction
         .execute(
             "INSERT INTO served_signed (apex, name, since, key, brought, brought_at)
@@ -133,7 +133,8 @@ pub(super) fn committed(
                  brought = CASE WHEN key IS NOT excluded.key OR brought IS NULL
                      THEN excluded.brought ELSE brought END,
                  brought_at = CASE WHEN key IS NOT excluded.key OR brought IS NULL
-                     THEN excluded.brought_at ELSE brought_at END",
+                     THEN excluded.brought_at ELSE brought_at END,
+                 started = CASE WHEN key IS NOT excluded.key THEN NULL ELSE started END",
             params![
                 apex,
                 apex_text(apex).unwrap_or_default(),
@@ -153,10 +154,11 @@ pub(super) fn replaced_alone(
     apex: &[u8],
     key: Option<&[u8]>,
 ) -> Result<(), StoreError> {
-    end_waits_of_old_key(transaction, apex, key)?;
+    end_step_of_old_key(transaction, apex, key)?;
     transaction
         .execute(
-            "UPDATE served_signed SET key = ?2, brought = NULL, brought_at = NULL
+            "UPDATE served_signed SET key = ?2, brought = NULL, brought_at = NULL,
+                 started = NULL
              WHERE apex = ?1 AND key IS NOT ?2",
             params![apex, key],
         )
@@ -164,36 +166,35 @@ pub(super) fn replaced_alone(
         .map_err(|error| StoreError::failed("writing the key file of a zone", &error))
 }
 
-/// Delete the waits of `apex` that count for its key file, where `key` is another one. The wait for the
-/// DS of the parent stays, because it counts from what the parent shows.
-fn end_waits_of_old_key(
+/// End the step of the rollover of `apex` where `key` is another key file than the one of the row: its
+/// waits, its goal and what a person stated are about the one from before.
+fn end_step_of_old_key(
     transaction: &Transaction<'_>,
     apex: &[u8],
     key: Option<&[u8]>,
 ) -> Result<(), StoreError> {
-    transaction
-        .execute(
-            "DELETE FROM signing_waits WHERE apex = ?1 AND kind IN (?3, ?4)
-                 AND EXISTS (SELECT 1 FROM served_signed WHERE apex = ?1 AND key IS NOT ?2)",
-            params![
-                apex,
-                key,
-                WaitKind::Dnskey.word(),
-                WaitKind::Signature.word()
-            ],
+    let is_other: bool = transaction
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM served_signed WHERE apex = ?1 AND key IS NOT ?2)",
+            params![apex, key],
+            |row| row.get(0),
         )
-        .map(drop)
-        .map_err(|error| StoreError::failed("ending the waits of a key file", &error))
+        .map_err(|error| StoreError::failed("reading what is served signed", &error))?;
+    match is_other {
+        true => rollovers::step_ended(transaction, apex),
+        false => Ok(()),
+    }
 }
 
 /// Forget the version that brought each key file, and each ZSK. A restore runs it: what is served after
-/// it can be older than what the rows say, so a wait from that version can be too short. That a first
-/// DS wait ended stays, because it is about the caches and one key.
+/// it can be older than what the rows say, so a wait from that version can be too short, and a new ZSK
+/// can have signed it. That a first DS wait ended stays, because it is about the caches and one key.
 pub(super) fn forgotten(transaction: &Transaction<'_>) -> Result<(), StoreError> {
     transaction
         .execute(
             "UPDATE served_signed
-             SET brought = NULL, brought_at = NULL, zsk = NULL, zsk_since = NULL",
+             SET brought = NULL, brought_at = NULL, zsk = NULL, zsk_since = NULL,
+                 started = NULL",
             [],
         )
         .map(drop)

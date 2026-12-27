@@ -114,11 +114,12 @@ pub use witness::{
 };
 pub use witness::{
     ActiveZsk, ApexSeen, BaseRow, Cleanup, DECISIONS_SINCE, DebtEnd, DecisionEnd, DecisionHead,
-    DecisionKind, DecisionResult, DecisionSide, DsReady, EndedDecision, Frames, FramesOf,
-    HoldCause, HoldWord, JournalEnd, KeyBrought, KeyStood, LookWrite, MAX_SERVER_ROWS,
-    MAX_SERVERS_OF_APEX, NewDecision, NewHold, NewRow, NewSource, ParentLook, Permission,
-    PermissionEvidence, RanBefore, RanPointer, RestoreId, RestoreSigning, RestoredSigning, RestsOn,
-    RunningWait, ServedKey, ServedSigned, Settled, SignedFact, SignedServe, SigningBasis,
-    SigningDecision, SigningHold, SigningParent, SigningRelease, SigningRows, SigningServer,
-    SigningTarget, SigningWait, StoredTarget, TargetLine, TargetRow, TargetState, WaitKind,
+    DecisionKind, DecisionResult, DecisionSide, DsReady, DsTtlSeen, EndedDecision, Frames,
+    FramesOf, GoalChoice, HoldCause, HoldWord, JournalEnd, KeyBrought, KeyStood, LookWrite,
+    MAX_SERVER_ROWS, MAX_SERVERS_OF_APEX, NewDecision, NewHold, NewRow, NewSource, ParentLook,
+    Permission, PermissionEvidence, RanBefore, RanPointer, RestoreId, RestoreSigning,
+    RestoredSigning, RestsOn, RunningWait, SaidFact, ServedKey, ServedSigned, Settled, SignedFact,
+    SignedServe, SigningBasis, SigningDecision, SigningFact, SigningHold, SigningParent,
+    SigningRelease, SigningRollover, SigningRows, SigningServer, SigningTarget, SigningWait,
+    StoredTarget, TargetLine, TargetRow, TargetState, WaitKind,
 };

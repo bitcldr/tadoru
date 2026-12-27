@@ -20,7 +20,7 @@ use signer::{
     KeyFile, KeyMode, KeyRole, NewKeyAlgorithm, RolloverState, SigningAlgorithm, StoredKey,
     first_ds_key,
 };
-use state::{RunningWait, SigningServer, SigningWait, WaitKind};
+use state::{DsTtlSeen, RunningWait, SigningServer, SigningWait, WaitKind};
 use tadoru_core::{
     MOST_UNCONFIRMED, ServerDoubt, ServerOrigin, SigningLooks, SigningTask, UnixSeconds,
 };
@@ -135,7 +135,7 @@ struct Held {
 #[derive(Debug, Clone, PartialEq)]
 enum Wrote {
     Parent {
-        ds_ttl: Option<u32>,
+        ds_ttl: DsTtlSeen,
         named: Vec<SocketAddr>,
         cut: bool,
     },
@@ -146,7 +146,7 @@ enum Wrote {
     Put {
         wait: SigningWait,
         replaces: bool,
-        ds_ttl: Option<u32>,
+        ds_ttl: DsTtlSeen,
     },
     End(Option<[u8; 32]>),
     Withdraw,
@@ -923,33 +923,45 @@ async fn a_server_that_goes_back_takes_the_key_back() {
 }
 
 /// A DS set with more records than a zone has starts each wait for the old DS again, with the TTL
-/// that signs it.
-/// Break: take such a set for silence.
+/// that signs it, and with the mark of one that nobody could read. The row of the parent gets both.
+/// Breaks: take such a set for silence. Drop the mark on the way to the store.
 #[tokio::test]
 async fn too_many_ds_records_start_each_wait_for_the_ds_again() {
     let dir = tempfile::tempdir().unwrap();
     let host = Host::new();
     let clock = host.clock(dir.path());
-    let file = csk();
-    let network = Net::new(&file, &[(1, Shows::Keys)]);
-    {
-        let mut parent = network.parent.lock().unwrap();
-        parent[0].ds = DsAnswer::TooMany;
-        parent[0].ttl.largest = dns_proto::Ttl::new(777);
+    for (largest, is_unknown) in [(Some(777), false), (Some(777), true), (None, true)] {
+        let file = csk();
+        let network = Net::new(&file, &[(1, Shows::Keys)]);
+        {
+            let mut parent = network.parent.lock().unwrap();
+            parent[0].ds = DsAnswer::TooMany;
+            parent[0].ttl = DsTtl {
+                largest: largest.and_then(dns_proto::Ttl::new),
+                not_known: is_unknown,
+            };
+        }
+        let mut old = held(file);
+        let wait = first_wait(&old.file, Duration::from_secs(3_600));
+        old.waits = vec![SigningWait {
+            kind: WaitKind::Ds,
+            ..wait
+        }];
+        let store = Disk::new(Some(old));
+        look_once(&network, &store, &host, &clock, Duration::ZERO).await;
+        let expected = DsTtlSeen {
+            largest,
+            is_unknown,
+        };
+        let wrote = store.wrote();
+        let again = wrote.iter().any(|one| {
+            matches!(one, Wrote::Put { wait, replaces: true, ds_ttl }
+                if wait.kind == WaitKind::Ds && wait.proved_ms == 0 && *ds_ttl == expected)
+        });
+        let is_kept = (wrote.iter())
+            .any(|one| matches!(one, Wrote::Parent { ds_ttl, .. } if *ds_ttl == expected));
+        assert!(again && is_kept, "{expected:?}: {wrote:?}");
     }
-    let mut old = held(file);
-    let wait = first_wait(&old.file, Duration::from_secs(3_600));
-    old.waits = vec![SigningWait {
-        kind: WaitKind::Ds,
-        ..wait
-    }];
-    let store = Disk::new(Some(old));
-    look_once(&network, &store, &host, &clock, Duration::ZERO).await;
-    let again = store.wrote().into_iter().any(|one| {
-        matches!(one, Wrote::Put { wait, replaces: true, ds_ttl: Some(777) }
-            if wait.kind == WaitKind::Ds && wait.proved_ms == 0)
-    });
-    assert!(again, "{:?}", store.wrote());
 }
 
 /// A parent look that did not give each reply to the reader confirms nothing.

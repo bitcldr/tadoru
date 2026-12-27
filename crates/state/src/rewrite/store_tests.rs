@@ -165,9 +165,7 @@ fn fixture(root: &Path, store: Store) {
     if store == Store::State {
         moved_parts(&connection);
         // A row in each table of the signing, with frames in overflow pages.
-        connection
-            .execute_batch(crate::part_copy::fuzzing::FULL_ROWS)
-            .unwrap();
+        crate::part_copy::fuzzing::fill_signing(&connection);
     }
     connection
         .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))

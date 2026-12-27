@@ -9,7 +9,7 @@ use signer::{
     KeysSeen, Lengths, ParentSeen, RolloverFacts, RolloverStage, RolloverStep, SeenServers,
     SoaSeen, ZoneAnswers, ZoneSeen,
 };
-use state::{SerialWitness, ServedSigned, SigningBasis, SigningWait, WaitKind};
+use state::{DsTtlSeen, SerialWitness, ServedSigned, SigningBasis, SigningWait, WaitKind};
 use zone::sign::{Covered, ZoneKey as _};
 use zone_store::zone_clock::{Ask, WaitLook};
 
@@ -175,8 +175,9 @@ impl Server {
     }
 
     fn put(&self, wait: &SigningWait, expect: Option<&SigningWait>) -> SigningWait {
-        let write =
-            |store: &SerialWitness, basis: &SigningBasis| store.put_wait(basis, wait, expect, None);
+        let write = |store: &SerialWitness, basis: &SigningBasis| {
+            store.put_wait(basis, wait, expect, DsTtlSeen::default())
+        };
         let revision = self.on_basis(write);
         SigningWait {
             revision,

@@ -76,13 +76,30 @@ pub struct RunningWait {
     pub boot_ms: u64,
 }
 
+/// The TTL of the DS sets of an apex that were seen. A known TTL and an unknown one can stand beside
+/// each other, and neither takes the other away.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DsTtlSeen {
+    /// The largest known TTL, in seconds, or `None` where none is known.
+    pub largest: Option<u32>,
+    /// Whether a DS set was seen whose TTL is not known.
+    pub is_unknown: bool,
+}
+
+impl DsTtlSeen {
+    /// Whether a DS set was seen, with a known TTL or with none.
+    pub const fn is_seen(self) -> bool {
+        self.largest.is_some() || self.is_unknown
+    }
+}
+
 /// What the parent of an apex showed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SigningParent {
     /// The apex in lowercased wire form.
     pub apex: Vec<u8>,
-    /// The largest TTL of a DS set of the apex, in seconds, or `None` where none was seen.
-    pub largest_ds_ttl: Option<u32>,
+    /// The TTL of each DS set of the apex that a look saw.
+    pub ds_ttl: DsTtlSeen,
     /// The wait since a server did not fit the list of the apex. While it runs, the list is not
     /// whole.
     pub lost: Option<RunningWait>,
@@ -110,7 +127,7 @@ pub struct ApexSeen {
 #[derive(Debug, Clone, Copy)]
 pub enum LookWrite<'a> {
     SawParent {
-        ds_ttl: Option<u32>,
+        ds_ttl: DsTtlSeen,
         named: &'a [SocketAddr],
         begun: RunningWait,
         cut: bool,
@@ -127,7 +144,7 @@ pub enum LookWrite<'a> {
     PutWait {
         wait: &'a SigningWait,
         expect: Option<&'a SigningWait>,
-        ds_ttl: Option<u32>,
+        ds_ttl: DsTtlSeen,
     },
     EndWait {
         expect: &'a SigningWait,
@@ -171,8 +188,8 @@ impl LookWrite<'_> {
 pub struct ParentLook<'a> {
     /// The apex in lowercased wire form.
     pub apex: &'a [u8],
-    /// The largest TTL of a DS set in this look.
-    pub ds_ttl: Option<u32>,
+    /// The TTL of the DS sets in this look.
+    pub ds_ttl: DsTtlSeen,
     /// Each address that the parent names for the apex.
     pub named: &'a [SocketAddr],
     /// The wait that each sighting starts, with no time proved.
@@ -191,8 +208,8 @@ pub(super) fn octets_of(address: IpAddr) -> Vec<u8> {
 impl SerialWitness {
     /// Write `wait` where its row is still `expect`, the row that the caller read, or where there
     /// is no row and `expect` is `None`, and give the revision of the row after the write. The
-    /// revision of `wait` is not read. With `ds_ttl`, the same transaction keeps the larger TTL of
-    /// a DS set of the apex, so a reset that a DS set causes is never kept without its TTL.
+    /// revision of `wait` is not read. The same transaction keeps `ds_ttl`, the larger TTL and that one
+    /// is not known, so a reset that a DS set causes is never kept without them.
     ///
     /// # Errors
     ///
@@ -205,7 +222,7 @@ impl SerialWitness {
         basis: &SigningBasis,
         wait: &SigningWait,
         expect: Option<&SigningWait>,
-        ds_ttl: Option<u32>,
+        ds_ttl: DsTtlSeen,
     ) -> Result<u64, StoreError> {
         self.signing_write(Length::Short, |transaction| {
             decide::stands(transaction, basis)?;
@@ -284,7 +301,7 @@ impl SerialWitness {
         })
     }
 
-    /// Keep what `look` saw: the larger TTL, and each address with a wait that begins again. Where
+    /// Keep what `look` saw: the TTL of the DS sets, and each address with a wait that begins again. Where
     /// the look says that a bound cut an address, the list of the apex is marked as not whole. An
     /// address past [`MAX_SERVERS_OF_APEX`], or past [`MAX_SERVER_ROWS`] for all, is not written,
     /// and the same transaction marks the list of the apex as not whole, with the wait of `look`.
@@ -438,15 +455,15 @@ fn put_in(
     transaction: &Transaction<'_>,
     wait: &SigningWait,
     expect: Option<&SigningWait>,
-    ds_ttl: Option<u32>,
+    ds_ttl: DsTtlSeen,
 ) -> Result<u64, StoreError> {
     standing(transaction, &wait.apex, wait.kind, expect)?;
     if expect.is_none() {
         keyed(transaction, wait)?;
     }
     let revision = write_wait(transaction, wait)?;
-    if let Some(ttl) = ds_ttl {
-        larger_ttl(transaction, &wait.apex, Some(ttl))?;
+    if ds_ttl.is_seen() {
+        saw_ttl(transaction, &wait.apex, ds_ttl)?;
         counted_parents(transaction)?;
     }
     Ok(revision)
@@ -501,7 +518,7 @@ fn withdraw_in(
 }
 
 fn saw_in(transaction: &Transaction<'_>, look: &ParentLook<'_>) -> Result<(), StoreError> {
-    larger_ttl(transaction, look.apex, look.ds_ttl)?;
+    saw_ttl(transaction, look.apex, look.ds_ttl)?;
     let mut total = server_rows(transaction)?;
     let mut lost = look.cut;
     for server in look.named {
@@ -739,20 +756,22 @@ pub(super) fn standing(
     }
 }
 
-/// Keep the larger TTL of a DS set of `apex`, in its row of the parent.
-pub(super) fn larger_ttl(
+/// Keep the larger TTL of the DS sets of `apex` in its row of the parent, and that a TTL is not known.
+/// Nothing takes that mark away before the end of signing.
+pub(super) fn saw_ttl(
     transaction: &Transaction<'_>,
     apex: &[u8],
-    ttl: Option<u32>,
+    ttl: DsTtlSeen,
 ) -> Result<(), StoreError> {
     parent_row(transaction, apex)?;
     transaction
         .prepare_cached(
             "UPDATE signing_parent SET largest_ds_ttl =
-                 MAX(COALESCE(largest_ds_ttl, ?2), COALESCE(?2, largest_ds_ttl))
+                 MAX(COALESCE(largest_ds_ttl, ?2), COALESCE(?2, largest_ds_ttl)),
+                 ttl_unknown = MAX(ttl_unknown, ?3)
              WHERE apex = ?1",
         )
-        .and_then(|mut statement| statement.execute(params![apex, ttl]))
+        .and_then(|mut statement| statement.execute(params![apex, ttl.largest, ttl.is_unknown]))
         .map(drop)
         .map_err(|error| StoreError::failed("keeping a look", &error))
 }

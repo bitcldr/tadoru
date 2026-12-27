@@ -7,7 +7,7 @@ use super::serve::{moves, refused};
 use super::{
     Cleanup, DecisionEnd, DecisionHead, DecisionKind, DecisionResult, Permission, SignedFact,
     SignedServe, SigningBasis, SigningHold, SigningTarget, StoredTarget, TargetRow, TargetState,
-    decide, read,
+    decide, read, rollovers,
 };
 use crate::error::StoreError;
 use crate::witness::{Length, SerialWitness, WitnessRow, hex, stored};
@@ -105,13 +105,15 @@ impl SerialWitness {
             }
             moves(transaction, serve, decide::history_lost(transaction)?, now)?;
             let is_other = key_before != ServedKey::Is(serve.key);
+            if is_other {
+                // It is about the key file from before.
+                rollovers::step_ended(transaction, apex)?;
+            }
             let ends = [
                 (
                     release.hold.is_some(),
                     "DELETE FROM signing_holds WHERE apex = ?1",
                 ),
-                // They count for the key file from before.
-                (is_other, "DELETE FROM signing_waits WHERE apex = ?1"),
                 // From now on a cache takes the DNSKEY set of the other key file. So a key that was
                 // ready before has to wait again, also where its key file comes back.
                 (

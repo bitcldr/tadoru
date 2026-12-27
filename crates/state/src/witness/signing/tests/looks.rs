@@ -35,7 +35,7 @@ fn a_wait(name: &str) -> SigningWait {
     }
 }
 
-fn look<'a>(apex: &'a [u8], ds_ttl: Option<u32>, named: &'a [SocketAddr]) -> ParentLook<'a> {
+fn look<'a>(apex: &'a [u8], ds_ttl: DsTtlSeen, named: &'a [SocketAddr]) -> ParentLook<'a> {
     ParentLook {
         apex,
         ds_ttl,
@@ -63,16 +63,30 @@ fn a_wait_is_written_only_over_the_row_that_was_read() {
     sign(&store, "a.test");
     let now = basis(&store, AFTER);
     let wait = a_wait("a.test");
-    let first = store.put_wait(&now, &wait, None, None).unwrap();
-    assert!(is_stale(store.put_wait(&now, &wait, None, None)));
+    let first = store
+        .put_wait(&now, &wait, None, DsTtlSeen::default())
+        .unwrap();
+    assert!(is_stale(store.put_wait(
+        &now,
+        &wait,
+        None,
+        DsTtlSeen::default()
+    )));
     let read = held_wait(&store);
     let later = SigningWait {
         proved_ms: 500,
         ..wait.clone()
     };
-    let second = store.put_wait(&now, &later, Some(&read), None).unwrap();
+    let second = store
+        .put_wait(&now, &later, Some(&read), DsTtlSeen::default())
+        .unwrap();
     assert!(second > first);
-    assert!(is_stale(store.put_wait(&now, &wait, Some(&read), None)));
+    assert!(is_stale(store.put_wait(
+        &now,
+        &wait,
+        Some(&read),
+        DsTtlSeen::default()
+    )));
     assert!(is_stale(store.end_wait(&now, &read, None, AT)));
     let read = held_wait(&store);
     assert_eq!((read.proved_ms, read.goal, read.revision), (500, 3, second));
@@ -87,11 +101,20 @@ fn a_row_that_replaces_another_is_not_the_one_that_was_read() {
     sign(&store, "a.test");
     let now = basis(&store, AFTER);
     let wait = a_wait("a.test");
-    store.put_wait(&now, &wait, None, None).unwrap();
+    store
+        .put_wait(&now, &wait, None, DsTtlSeen::default())
+        .unwrap();
     let read = held_wait(&store);
     store.end_wait(&now, &read, None, AT).unwrap();
-    store.put_wait(&now, &wait, None, None).unwrap();
-    assert!(is_stale(store.put_wait(&now, &wait, Some(&read), None)));
+    store
+        .put_wait(&now, &wait, None, DsTtlSeen::default())
+        .unwrap();
+    assert!(is_stale(store.put_wait(
+        &now,
+        &wait,
+        Some(&read),
+        DsTtlSeen::default()
+    )));
     assert!(is_stale(store.end_wait(&now, &read, None, AT)));
     let read = held_wait(&store);
     for other in [
@@ -124,15 +147,32 @@ fn a_row_that_replaces_another_is_not_the_one_that_was_read() {
     store.end_wait(&now, &read, None, AT).unwrap();
 }
 
-/// Break: keep the TTL in a write of its own, so a cut keeps the reset and loses the TTL.
+/// A reset and what the DS set of it showed are one write: a known TTL, or that it is not known.
+/// Breaks: keep the TTL in a write of its own, so a cut keeps the reset and loses the TTL. Keep nothing
+/// of a TTL that is not known.
 #[test]
 fn a_wait_and_the_ttl_that_reset_it_are_one_write() {
+    for (seen, expected) in [
+        (known(864_000), known(864_000)),
+        (
+            NO_TTL,
+            DsTtlSeen {
+                is_unknown: true,
+                ..known(60)
+            },
+        ),
+    ] {
+        reset_with(seen, expected);
+    }
+}
+
+fn reset_with(seen: DsTtlSeen, expected: DsTtlSeen) {
     let (dir, store) = store();
     sign(&store, "a.test");
     let now = basis(&store, AFTER);
     let wait = a_wait("a.test");
-    store.put_wait(&now, &wait, None, Some(60)).unwrap();
-    assert_eq!(rows(&store).parents[0].largest_ds_ttl, Some(60));
+    store.put_wait(&now, &wait, None, known(60)).unwrap();
+    assert_eq!(rows(&store).parents[0].ds_ttl, known(60));
     let before = dump(&store.lock());
     let read = held_wait(&store);
     // The TTL fails after the write of the wait. The trigger goes into the file, past the guard
@@ -147,16 +187,12 @@ fn a_wait_and_the_ttl_that_reset_it_are_one_write() {
         proved_ms: 500,
         ..wait.clone()
     };
-    store
-        .put_wait(&now, &later, Some(&read), Some(864_000))
-        .unwrap_err();
+    store.put_wait(&now, &later, Some(&read), seen).unwrap_err();
     file.execute_batch("DROP TRIGGER no_ttl").unwrap();
     assert_eq!(dump(&store.lock()), before);
     assert_eq!(held_wait(&store), read);
-    store
-        .put_wait(&now, &wait, Some(&read), Some(864_000))
-        .unwrap();
-    assert_eq!(rows(&store).parents[0].largest_ds_ttl, Some(864_000));
+    store.put_wait(&now, &wait, Some(&read), seen).unwrap();
+    assert_eq!(rows(&store).parents[0].ds_ttl, expected);
     assert!(held_wait(&store).revision > read.revision);
 }
 
@@ -169,7 +205,12 @@ fn a_look_after_a_restore_writes_nothing() {
     let at = [server("192.0.2.1:53")];
     let before_restore = basis(&store, AFTER);
     store
-        .put_wait(&before_restore, &a_wait("a.test"), None, None)
+        .put_wait(
+            &before_restore,
+            &a_wait("a.test"),
+            None,
+            DsTtlSeen::default(),
+        )
         .unwrap();
     let read = held_wait(&store);
     let none = |_: &[u8], _: Option<&[u8; 32]>| HoldWord::None;
@@ -192,11 +233,13 @@ fn each_write_is_stale(
         basis,
         &a_wait("a.test"),
         None,
-        None
+        DsTtlSeen::default()
     )));
-    assert!(is_stale(store.put_wait(basis, read, Some(read), Some(60))));
+    assert!(is_stale(store.put_wait(basis, read, Some(read), known(60))));
     assert!(is_stale(store.end_wait(basis, read, None, AT)));
-    assert!(is_stale(store.saw_parent(basis, &look(name, Some(60), at))));
+    assert!(is_stale(
+        store.saw_parent(basis, &look(name, known(60), at))
+    ));
     let held = begun(None);
     assert!(is_stale(store.keep_server(basis, name, at[0], held, None)));
     assert!(is_stale(store.keep_lost(basis, name, held, None)));
@@ -213,8 +256,12 @@ fn a_look_after_the_end_of_signing_writes_nothing() {
     let now = basis(&store, AFTER);
     let name = apex("a.test");
     let at = [server("192.0.2.1:53")];
-    store.saw_parent(&now, &look(&name, Some(60), &at)).unwrap();
-    store.put_wait(&now, &a_wait("a.test"), None, None).unwrap();
+    store
+        .saw_parent(&now, &look(&name, known(60), &at))
+        .unwrap();
+    store
+        .put_wait(&now, &a_wait("a.test"), None, DsTtlSeen::default())
+        .unwrap();
     let read = held_wait(&store);
     leave(&store, "a.test");
     assert!(rows(&store).parents.is_empty());
@@ -233,7 +280,9 @@ fn the_end_of_the_first_ds_wait_marks_the_key_of_a_signed_zone() {
             kind,
             ..a_wait("a.test")
         };
-        store.put_wait(&now, &wait, None, None).unwrap();
+        store
+            .put_wait(&now, &wait, None, DsTtlSeen::default())
+            .unwrap();
         let read = held_wait(&store);
         assert!(is_stale(store.end_wait(&now, &read, ready, AT)), "{kind:?}");
         store.end_wait(&now, &read, None, AT).unwrap();
@@ -243,14 +292,16 @@ fn the_end_of_the_first_ds_wait_marks_the_key_of_a_signed_zone() {
         kind: WaitKind::Dnskey,
         ..a_wait("a.test")
     };
-    store.put_wait(&now, &wait, None, None).unwrap();
+    store
+        .put_wait(&now, &wait, None, DsTtlSeen::default())
+        .unwrap();
     store.end_wait(&now, &held_wait(&store), ready, AT).unwrap();
     let marked = rows(&store).served_signed[0].ds_ready.unwrap();
     assert_eq!((marked.key, marked.at), ([8; 32], AT));
 }
 
-/// Break: take the smaller TTL, drop an address, or take a row away that another look sighted
-/// again.
+/// Break: take the smaller TTL, let a later look take the mark of a TTL that is not known away, drop an
+/// address, or take a row away that another look sighted again.
 #[test]
 fn a_look_keeps_the_largest_ttl_and_each_server() {
     let (_dir, store) = store();
@@ -258,12 +309,21 @@ fn a_look_keeps_the_largest_ttl_and_each_server() {
     let now = basis(&store, AFTER);
     let name = apex("a.test");
     let (one, two) = (server("192.0.2.1:53"), server("[2001:db8::1]:53"));
-    for (ttl, named) in [(Some(60), [one]), (Some(30), [two]), (None, [two])] {
+    for (ttl, named) in [
+        (known(60), [one]),
+        (NO_TTL, [two]),
+        (known(30), [two]),
+        (DsTtlSeen::default(), [two]),
+    ] {
         store.saw_parent(&now, &look(&name, ttl, &named)).unwrap();
     }
     let held = rows(&store);
     assert_eq!(held.parents.len(), 1);
-    assert_eq!(held.parents[0].largest_ds_ttl, Some(60));
+    let expected = DsTtlSeen {
+        is_unknown: true,
+        ..known(60)
+    };
+    assert_eq!(held.parents[0].ds_ttl, expected);
     assert_eq!(held.parents[0].lost, None);
     let listed: Vec<_> = held.servers.iter().map(|row| row.server).collect();
     // In the order of the octets of the address, and the first octet of `two` is the smaller one.
@@ -320,9 +380,13 @@ fn a_server_past_the_limit_marks_the_list_as_not_whole() {
         .map(|at| SocketAddr::from(([192, 0, 2, u8::try_from(at).unwrap()], 53)))
         .collect();
     let whole = &many[..MAX_SERVERS_OF_APEX];
-    store.saw_parent(&now, &look(&name, None, whole)).unwrap();
+    store
+        .saw_parent(&now, &look(&name, DsTtlSeen::default(), whole))
+        .unwrap();
     assert_eq!(rows(&store).parents[0].lost, None);
-    store.saw_parent(&now, &look(&name, None, &many)).unwrap();
+    store
+        .saw_parent(&now, &look(&name, DsTtlSeen::default(), &many))
+        .unwrap();
     let held = rows(&store);
     assert_eq!(held.servers.len(), MAX_SERVERS_OF_APEX);
     assert_eq!(held.parents[0].lost, Some(begun(None)));
@@ -345,7 +409,7 @@ fn a_look_that_a_bound_cut_marks_the_list_as_not_whole() {
     let name = apex("a.test");
     let cut = ParentLook {
         cut: true,
-        ..look(&name, None, &[])
+        ..look(&name, DsTtlSeen::default(), &[])
     };
     store.saw_parent(&now, &cut).unwrap();
     assert_eq!(rows(&store).parents[0].lost, Some(begun(None)));
@@ -362,7 +426,9 @@ fn an_ended_first_ds_wait_is_taken_back_with_its_new_wait() {
         kind: WaitKind::Dnskey,
         ..a_wait("a.test")
     };
-    store.put_wait(&now, &wait, None, None).unwrap();
+    store
+        .put_wait(&now, &wait, None, DsTtlSeen::default())
+        .unwrap();
     store
         .end_wait(&now, &held_wait(&store), Some([1; 32]), AT)
         .unwrap();
@@ -422,7 +488,9 @@ fn an_end_is_taken_back_without_a_wait() {
         kind: WaitKind::Dnskey,
         ..a_wait("a.test")
     };
-    store.put_wait(&now, &wait, None, None).unwrap();
+    store
+        .put_wait(&now, &wait, None, DsTtlSeen::default())
+        .unwrap();
     store
         .end_wait(&now, &held_wait(&store), Some([1; 32]), AT)
         .unwrap();
@@ -431,7 +499,9 @@ fn an_end_is_taken_back_without_a_wait() {
         goal: 7,
         ..wait
     };
-    store.put_wait(&now, &rollover, None, None).unwrap();
+    store
+        .put_wait(&now, &rollover, None, DsTtlSeen::default())
+        .unwrap();
     let held = held_wait(&store);
     let name = apex("a.test");
 
@@ -477,14 +547,21 @@ fn a_new_wait_for_a_key_file_that_is_gone_is_not_written() {
         kind: WaitKind::Dnskey,
         ..a_wait("a.test")
     };
-    store.put_wait(&now, &wait, None, None).unwrap();
+    store
+        .put_wait(&now, &wait, None, DsTtlSeen::default())
+        .unwrap();
     store
         .end_wait(&now, &held_wait(&store), Some([1; 32]), AT)
         .unwrap();
     replace_key(&store, "a.test");
     let now = basis(&store, AFTER);
     let before = dump(&store.lock());
-    assert!(is_stale(store.put_wait(&now, &wait, None, None)));
+    assert!(is_stale(store.put_wait(
+        &now,
+        &wait,
+        None,
+        DsTtlSeen::default()
+    )));
     assert!(is_stale(store.withdraw_ready(&now, [1; 32], &wait, None)));
     assert_eq!(dump(&store.lock()), before);
     let current = SigningWait {
@@ -539,7 +616,7 @@ fn the_end_of_signing_deletes_what_the_parent_showed() {
         let name = apex(name);
         let named = [server("192.0.2.1:53")];
         store
-            .saw_parent(&now, &look(&name, Some(60), &named))
+            .saw_parent(&now, &look(&name, known(60), &named))
             .unwrap();
     }
     leave(&store, "a.test");

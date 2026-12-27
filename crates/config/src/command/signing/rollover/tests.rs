@@ -33,6 +33,7 @@ fn served(file: &KeyFile, zsk: Option<[u8; 32]>, days: i64) -> ServedSigned {
             key,
             since: UnixSeconds::new(NOW - days * DAY),
         }),
+        started: None,
     }
 }
 

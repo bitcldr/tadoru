@@ -13,7 +13,7 @@ use super::{
     FramesOf, JournalEnd, KeyStood, MAX_ALL_FRAMES, MAX_DECISIONS, MAX_EVIDENCE, MAX_FRAMES,
     MAX_KEY_NOTE, MAX_RETIRED_NAME, MAX_SIGNED_ROWS, MAX_TARGETS, MAX_ZONE_ID, NewDecision, NewRow,
     Permission, RestsOn, SignedFact, SigningBasis, SigningDecision, SigningTarget, StoredTarget,
-    TargetRow, TargetState, cut, cut_to, in_use,
+    TargetRow, TargetState, cut, cut_to, in_use, rollovers,
 };
 use crate::error::StoreError;
 use crate::witness::{
@@ -1088,9 +1088,9 @@ fn settled(
                 params![target.apex],
             ))?;
             // The parent has no DS for a zone that ends its signing, so its history is over, and so is
-            // each wait. A later start of signing begins its own.
+            // each step of a rollover. A later start of signing begins its own.
+            rollovers::step_ended(transaction, &target.apex)?;
             for delete in [
-                "DELETE FROM signing_waits WHERE apex = ?1",
                 "DELETE FROM signing_parent WHERE apex = ?1",
                 "DELETE FROM signing_servers WHERE apex = ?1",
             ] {

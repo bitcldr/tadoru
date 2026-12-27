@@ -143,6 +143,8 @@ impl Part {
                 "signing_waits",
                 "signing_servers",
                 "signing_parent",
+                "signing_rollovers",
+                "signing_facts",
                 "signing_holds",
                 "served_signed",
             ],

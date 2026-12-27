@@ -14,7 +14,7 @@ use super::decide::{self, drop_what_is_left, end, insert_head, insert_target};
 use super::{
     Cleanup, DecisionEnd, DecisionHead, DecisionKind, DecisionResult, HoldWord, MAX_DECISIONS,
     MAX_SIGNED_ROWS, MAX_TARGETS, Permission, RestoreId, SigningBasis, SigningDecision,
-    SigningHold, SigningRows, StoredTarget, holds, in_use, looks, read,
+    SigningHold, SigningRows, StoredTarget, holds, in_use, looks, read, rollovers,
 };
 use crate::error::StoreError;
 use crate::witness::{Length, SerialWitness, rolled_back};
@@ -432,10 +432,10 @@ pub(in crate::witness) fn restored(
             })
             .map_err(failed)?;
     }
-    // The larger TTL and each address of either side stay. Their waits begin again, because they
-    // are of another restore.
+    // The larger TTL, the mark of one that is not known and each address of either side stay. The waits
+    // of the addresses begin again, because they are of another restore.
     for parent in archive.iter().flat_map(|archive| &archive.rows.parents) {
-        looks::larger_ttl(transaction, &parent.apex, parent.largest_ds_ttl)?;
+        looks::saw_ttl(transaction, &parent.apex, parent.ds_ttl)?;
         // The rows of this node are in the order of the apex.
         let marked_here = parent.lost.is_some()
             && here
@@ -497,10 +497,9 @@ pub(in crate::witness) fn restored(
     }
     holds::held_to_limit(transaction)?;
 
-    // Every wait begins again, and nothing that was decided before goes on.
-    transaction
-        .execute("DELETE FROM signing_waits", [])
-        .map_err(failed)?;
+    // Every wait begins again, a person chooses and states again, and nothing that was decided before
+    // goes on. None of the archive comes in.
+    rollovers::every_step_ended(transaction)?;
     let mut ended = Vec::new();
     for head in here.decisions.iter().filter(|head| head.end.is_none()) {
         let made = was_made(transaction, head, restore.ran.node)?;
