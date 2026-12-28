@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next"
 import { Empty, Failure, Loading, PanelSection, StaleProblem } from "@/components/feedback/states"
 import { HelpTip } from "@/components/forms/help-tip"
 import { Button } from "@/components/ui/button"
+import { useUnsaved } from "@/contexts/unsaved"
 import { PanelWord } from "@/features/zones/panel-parts"
 import type { SigningRead } from "@/features/zones/reads"
 import { DsRecord } from "@/features/zones/signing/ds-record"
@@ -15,6 +16,9 @@ import { type HeldSend, SignDrawer } from "@/features/zones/signing/sign-drawer"
 import { signingKeys, signingLines, signingSerials, signingWarnings, signingWord } from "@/features/zones/signing/view"
 import type { Problem } from "@/lib/api/problem"
 import { textOf } from "@/lib/phrase"
+
+// The question before a move away while nobody knows what became of the last send.
+const UNKNOWN_WORDS = { title: "unsaved.title", text: "zones.signing.sign.leaveText" }
 
 type SigningTabProps = {
   // The last read that worked, or null before the first one.
@@ -54,6 +58,7 @@ export function SigningTab({
   const [signs, setSigns] = useState(false)
   // The last send of "Sign zone", while nobody knows what became of it.
   const [held, setHeld] = useState<HeldSend | null>(null)
+  useUnsaved(held === null ? 0 : 1, UNKNOWN_WORDS)
   if (read === null) {
     return problem !== null && !busy ? (
       <Failure problem={problem} onRetry={onRetry} busy={busy} />
@@ -68,9 +73,9 @@ export function SigningTab({
   const records = signingDs(signing, at, i18n.language)
   const keys = signingKeys(signing, at)
   const offer = signOffer(signing, { changes, decides, frozen, enabled })
-  // The server shows what became of the send: the zone is past its start. A later "Sign zone" is a new change.
-  const canStart = signOffer(signing, { changes: true, decides: true, frozen: false, enabled: true }) !== null
-  if (held !== null && !signs && !canStart) {
+  // The server shows what became of the send. A later "Sign zone" is a new change. In each other state, also
+  // where the server stopped the zone, the send can still have made a key.
+  if (held !== null && !signs && (signing.state === "signed" || signing.state === "held")) {
     setHeld(null)
   }
   const action =

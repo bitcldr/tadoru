@@ -21,6 +21,7 @@ import {
   DEFAULT_FORM,
   denialChoices,
   type Gate,
+  isDamaged,
   keyInPlace,
   needsImport,
   nextSend,
@@ -106,12 +107,15 @@ function SignZone({ open, onClose, zone, name, signing, decides, reading, held, 
   // The rights and the state can change while the form is open, and the switch counts only while it shows.
   const offersKey = canMakeKey(signing, decides)
   const makesKey = form.newKey && offersKey
+  // The server refuses each start with a damaged key file and no new key.
+  const lacksKey = isDamaged(signing) && !makesKey
+  const isOff = sending || reading || ((waits || lacksKey) && !unsure)
 
   const change = (patch: Partial<SignForm>) => setForm((old) => ({ ...old, ...patch }))
 
   function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (!takesDone(open) || sending || reading || (waits && !unsure)) return
+    if (!takesDone(open) || isOff) return
     const days = daysOf(form.days)
     if (days === null) {
       setDaysWrong(true)
@@ -181,7 +185,7 @@ function SignZone({ open, onClose, zone, name, signing, decides, reading, held, 
       <FormDrawerBody>
         <Notice id={`${id}-top`} notice={notice} offersKey={offersKey} />
         <div className="flex flex-col gap-2 text-sm">
-          <p>{t(key === null ? "zones.signing.sign.makes" : "zones.signing.sign.uses")}</p>
+          {lacksKey ? null : <p>{t(key === null ? "zones.signing.sign.makes" : "zones.signing.sign.uses")}</p>}
           {key === null ? null : <p>{t("zones.signing.sign.keyInPlace", { tag: key.tag })}</p>}
           {signing.state === "waits" ? null : <p>{t("zones.signing.sign.asBefore")}</p>}
           <p>{t("zones.signing.sign.dsLater")}</p>
@@ -294,7 +298,7 @@ function SignZone({ open, onClose, zone, name, signing, decides, reading, held, 
       </FormDrawerBody>
       <FormDrawerFooter edited={edited} sending={sending}>
         <FormDrawerCancel />
-        <Button type="submit" disabled={sending || reading || (waits && !unsure)} aria-busy={sending}>
+        <Button type="submit" disabled={isOff} aria-busy={sending}>
           {sending ? t("zones.signing.sign.sending") : t("zones.signing.sign.open")}
         </Button>
       </FormDrawerFooter>

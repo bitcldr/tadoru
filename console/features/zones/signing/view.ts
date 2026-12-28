@@ -121,14 +121,19 @@ export function signingLines(
     lines.push(line({ key: "zones.signing.renewalAgain", values: {} }))
   }
   if (keyFault !== undefined) lines.push(line(wordOf("keyFault", KEY_FAULTS, keyFault), "ochre"))
-  if (keyFault === "damaged") lines.push(line({ key: damagedKey(state, decides), values: {} }))
+  if (keyFault === "damaged") lines.push(line({ key: damagedKey(signing, decides), values: {} }))
   return lines
 }
 
-// What to do about a damaged key file. The parent zone of a signed zone or of a held name can name that key, so
-// there the file must come back.
-function damagedKey(state: string, decides: boolean): string {
-  if (state === "signed" || state === "held") return "zones.signing.damaged.putBack"
+// Whether another key can take the place of a damaged key file: where the zone was never served signed. In each
+// other state, the parent zone can name the key of that file, and the server takes no other one.
+export function takesOtherKey({ state, stop }: ZoneSigning): boolean {
+  return state === "not_signed" || state === "key_ready" || (state === "waits" && stop === "waits_for_signature")
+}
+
+// What to do about a damaged key file. Where no other key can take its place, the file must come back.
+function damagedKey(signing: ZoneSigning, decides: boolean): string {
+  if (!takesOtherKey(signing)) return "zones.signing.damaged.putBack"
   return decides ? "zones.signing.damaged.you" : "zones.signing.damaged.admin"
 }
 

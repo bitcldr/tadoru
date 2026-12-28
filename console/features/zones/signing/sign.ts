@@ -21,6 +21,7 @@ import type { SentOutcome } from "../../../lib/drafts/save.ts"
 import { sameValue } from "../../../lib/drafts/values.ts"
 import { formatHourOfDate } from "../../../lib/format.ts"
 import type { Phrase } from "../../../lib/phrase.ts"
+import { takesOtherKey } from "./view.ts"
 
 export type SignForm = {
   algorithm: string
@@ -48,15 +49,22 @@ const isDenial = (value: string): value is Denial => (DENIALS as readonly string
 // The states that a signing can start from. A signed zone, a held name and a zone that the server stopped
 // each need something else first.
 const STARTS: readonly SigningState[] = ["not_signed", "key_ready", "waits"]
+// A zone that waits can be stopped too, and then the server refuses each start. These two are no such stop.
+const NO_STOPS: readonly string[] = ["waits_for_signature", "not_served"]
 
-// A damaged key file stops each start, and only an administrator can move it out of its place. A new key for
-// a signed zone is a change of its key, and a held name takes one on the server alone.
-const isDamaged = ({ state, key_fault: fault }: ZoneSigning) =>
-  fault === "damaged" && (STARTS.includes(state) || state === "stopped")
+// Whether a signing can start now. Of the faults of a key file, only a damaged one has a way out here, because
+// an administrator can move that file out of its place.
+function canStart({ state, stop, key_fault: fault }: ZoneSigning): boolean {
+  if (!STARTS.includes(state) || (fault !== undefined && fault !== "damaged")) return false
+  return state !== "waits" || stop === undefined || NO_STOPS.includes(stop)
+}
+
+// Whether the form needs a new key before it can sign.
+export const isDamaged = ({ key_fault: fault }: ZoneSigning) => fault === "damaged"
 
 // Whether the form has the switch "Make a new key": for an administrator alone.
 export const canMakeKey = (signing: ZoneSigning, decides: boolean) =>
-  decides && (signing.state === "key_ready" || isDamaged(signing))
+  decides && canStart(signing) && (signing.state === "key_ready" || (isDamaged(signing) && takesOtherKey(signing)))
 
 // What the tab shows in the place of "Sign zone": the button, what the zone needs before it, or nothing.
 export type SignOffer = "sign" | "thaw" | "turnOn" | null
@@ -65,10 +73,10 @@ export function signOffer(
   signing: ZoneSigning,
   { changes, decides, frozen, enabled }: { changes: boolean; decides: boolean; frozen: boolean; enabled: boolean },
 ): SignOffer {
-  const canStart = isDamaged(signing) ? decides : STARTS.includes(signing.state)
-  if (!changes || !canStart) return null
+  if (!changes || !canStart(signing) || (isDamaged(signing) && !decides)) return null
   if (frozen) return "thaw"
-  return enabled ? "sign" : "turnOn"
+  if (!enabled) return "turnOn"
+  return isDamaged(signing) && !takesOtherKey(signing) ? null : "sign"
 }
 
 // The key that is in place and that the zone signs with, or null.

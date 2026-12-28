@@ -1,5 +1,5 @@
 import { useBlocker } from "@tanstack/react-router"
-import { createContext, use, useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { createContext, use, useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import { Ask } from "@/components/feedback/ask"
@@ -10,8 +10,9 @@ import { asksBeforeMove, asksBeforeUnload, type Place, samePlace } from "@/lib/l
 export type LeaveWords = { title: string; text: string }
 
 type Unsaved = {
-  // A form tells the count of its changes, and the words of its question. 0 means no changes.
-  report: (count: number, words?: LeaveWords) => void
+  // A form tells the count of its changes, and the words of its question. 0 means no changes. `id` names the
+  // form, so one that closes takes only its own changes away.
+  report: (id: string, count: number, words?: LeaveWords) => void
   // Runs go at once with no changes. With changes, it asks first, and runs
   // go only after "Leave". It is for an action that is no move of the
   // router, such as "Log out".
@@ -62,10 +63,16 @@ export function UnsavedProvider({ children }: Readonly<{ children: React.ReactNo
     openHistoryMove.current = history ? blocker.proceed : null
   }, [blocker])
 
-  const report = useCallback((next: number, nextWords?: LeaveWords) => {
-    countRef.current = next
-    setCount(next)
-    setWords(nextWords ?? null)
+  // The forms of the page that hold a change.
+  const reports = useRef(new Map<string, { count: number; words: LeaveWords | null }>())
+  const report = useCallback((id: string, next: number, nextWords?: LeaveWords) => {
+    if (next === 0) reports.current.delete(id)
+    else reports.current.set(id, { count: next, words: nextWords ?? null })
+    const all = [...reports.current.values()]
+    countRef.current = all.reduce((sum, { count: each }) => sum + each, 0)
+    setCount(countRef.current)
+    // The words of one form do not speak for another, so more than one gives the count alone.
+    setWords(all.length === 1 ? (all[0]?.words ?? null) : null)
   }, [])
 
   const leave = useCallback((go: () => void) => {
@@ -117,15 +124,16 @@ function useUnsavedContext(): Unsaved {
 
 // A form calls this with the count of its changes, and the words of its
 // question where they are not the usual ones. The count goes back to 0 when
-// the form closes.
+// the form closes. More than one form of a page can hold changes at once.
 export function useUnsaved(count: number, words?: LeaveWords): void {
   const { report } = useUnsavedContext()
+  const id = useId()
   const title = words?.title
   const text = words?.text
   useEffect(() => {
-    report(count, title !== undefined && text !== undefined ? { title, text } : undefined)
-    return () => report(0)
-  }, [report, count, title, text])
+    report(id, count, title !== undefined && text !== undefined ? { title, text } : undefined)
+    return () => report(id, 0)
+  }, [report, id, count, title, text])
 }
 
 // "Log out" asks with this before it ends the session, because a log out is

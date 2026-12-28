@@ -362,6 +362,10 @@ export const ZONE_SIGNING_WORDS: readonly (readonly [string, string])[] = [
     "If the parent zone has a DS record for this name already, do not make a new key. Import the old key with tadoru zone signing import, or delete that record and wait first.",
   ],
   ["zones.signing.sign.unknown", "It is not known yet if the change came."],
+  [
+    "zones.signing.sign.leaveText",
+    'It is not known yet if the last change of the signing came. If you leave, the console can no longer send the same request again. If that change made a new key, a later "Sign zone" can make one more.',
+  ],
   ["zones.signing.sign.unknownHelp", '"Sign zone" sends the same request again, and it cannot apply twice.'],
   ["zones.signing.sign.busy", "The server signs other zones now. Try again."],
   ["zones.signing.sign.partly", "The server did not do all of this."],

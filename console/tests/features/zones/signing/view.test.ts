@@ -139,13 +139,21 @@ test("the server makes no new signatures with a key file that it cannot read, wh
   ])
 })
 
-test("a damaged key file must come back for a signed zone and a held name, and else an administrator can replace it", () => {
-  const last = (state: "held" | "not_signed" | "stopped", decides: boolean) =>
-    keysOf(unsigned(state, { keys: [], ds: [], key_fault: "damaged" }), decides).at(-1)
-  for (const decides of [true, false]) assert.equal(last("held", decides), "zones.signing.damaged.putBack")
-  assert.equal(last("not_signed", true), "zones.signing.damaged.you")
-  assert.equal(last("not_signed", false), "zones.signing.damaged.admin")
-  assert.equal(last("stopped", true), "zones.signing.damaged.you")
+test("an administrator can replace a damaged key file only where the zone was never served signed", () => {
+  const last = (state: "held" | "not_signed" | "key_ready" | "stopped" | "waits", decides: boolean, stop?: string) =>
+    keysOf(unsigned(state, { keys: [], ds: [], key_fault: "damaged", stop: stop as SigningStopCode }), decides).at(-1)
+  for (const decides of [true, false]) {
+    const replaces = decides ? "zones.signing.damaged.you" : "zones.signing.damaged.admin"
+    assert.equal(last("not_signed", decides), replaces)
+    assert.equal(last("key_ready", decides), replaces)
+    assert.equal(last("held", decides), "zones.signing.damaged.putBack")
+    assert.equal(last("waits", decides), "zones.signing.damaged.putBack")
+    for (const stop of [...codesOf<SigningStopCode>("SigningStopCode"), "moon"]) {
+      assert.equal(last("stopped", decides, stop), "zones.signing.damaged.putBack", stop)
+      const waits = stop === "waits_for_signature" ? replaces : "zones.signing.damaged.putBack"
+      assert.equal(last("waits", decides, stop), waits, stop)
+    }
+  }
 })
 
 test("a signature that ended is crimson, from the second of its end", () => {

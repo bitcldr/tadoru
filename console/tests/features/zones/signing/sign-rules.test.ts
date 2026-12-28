@@ -62,6 +62,21 @@ test("only an account that can change the zone gets the button, for a zone that 
   }
 })
 
+test("a key file with a fault and a zone that the server stopped give no button, because each start gets a refusal", () => {
+  const offer = (parts: object, enabled = true) => signOffer({ ...NONE, ...parts } as ZoneSigning, { ...ALL, enabled })
+  for (const key_fault of ["unreadable", "refused", "later_form", "other_zone", "moon"]) {
+    for (const state of ["not_signed", "key_ready", "waits"]) {
+      assert.equal(offer({ state, key_fault }), null, `${state} ${key_fault}`)
+      assert.equal(offer({ state, key_fault }, false), null, `${state} ${key_fault}`)
+    }
+  }
+  const stops = ["signing_held", "signed_before", "signing_lost", "signing_owed", "signing_files", "other", "moon"]
+  for (const stop of stops) assert.equal(offer({ state: "waits", stop }), null, stop)
+  assert.equal(offer({ state: "waits", stop: "waits_for_signature" }), "sign")
+  assert.equal(offer({ state: "waits", stop: "not_served" }), "sign")
+  assert.equal(offer({ state: "waits", stop: "not_served" }, false), "turnOn")
+})
+
 test("the form starts with the values of zone.toml, the defaults, or the algorithm of the key in place", () => {
   assert.deepEqual(startForm(NONE), FORM)
   const set = { ...NONE, algorithm: "ed25519", denial: "nsec3", signature_days: 40 }
@@ -273,26 +288,36 @@ test("only an administrator can make a new key, and never for a signed zone or a
   const can = (parts: object, decides = true) => canMakeKey({ ...NONE, ...parts } as ZoneSigning, decides)
   const keyed = { state: "key_ready", keys: [KEY] }
   assert.deepEqual([can(keyed), can(keyed, false)], [true, false])
+  const stop = "waits_for_signature"
   for (const state of ["not_signed", "key_ready", "waits", "stopped", "signed", "held", "moon"]) {
-    const isLate = state === "signed" || state === "held" || state === "moon"
-    assert.equal(can({ state, key_fault: "damaged" }), !isLate, state)
+    const isLate = !["not_signed", "key_ready", "waits"].includes(state)
+    assert.equal(can({ state, stop, key_fault: "damaged" }), !isLate, state)
     assert.equal(can({ state, key_fault: "damaged" }, false), false, state)
     if (state !== "key_ready") assert.equal(can({ state }), false, state)
     for (const key_fault of ["unreadable", "refused", "later_form", "other_zone", "moon"]) {
-      assert.equal(can({ state, key_fault }), state === "key_ready", `${state} ${key_fault}`)
+      assert.equal(can({ state, key_fault }), false, `${state} ${key_fault}`)
     }
+  }
+  // The server can have served such a zone signed, and then it takes no other key.
+  for (const other of ["not_served", "signed_before", "moon", undefined]) {
+    assert.equal(can({ state: "waits", stop: other, key_fault: "damaged" }), false, other)
   }
 })
 
 test("with a damaged key file, only an administrator gets the button", () => {
-  for (const state of ["not_signed", "waits", "stopped"] as const) {
-    const damaged = { ...NONE, state, key_fault: "damaged" as const }
+  for (const state of ["not_signed", "waits"] as const) {
+    const damaged = { ...NONE, state, stop: "waits_for_signature" as const, key_fault: "damaged" as const }
     assert.equal(signOffer(damaged, ALL), "sign", state)
     assert.equal(signOffer(damaged, { ...ALL, decides: false }), null, state)
     assert.equal(signOffer(damaged, { ...ALL, frozen: true }), "thaw", state)
   }
   assert.equal(signOffer({ ...NONE, state: "signed", key_fault: "damaged" }, ALL), null)
   assert.equal(signOffer({ ...NONE, state: "held", key_fault: "damaged" }, ALL), null)
+  assert.equal(signOffer({ ...NONE, state: "stopped", stop: "signed_before", key_fault: "damaged" }, ALL), null)
+  // The file must come back there, but first the zone is turned on.
+  const unserved = { ...NONE, state: "waits", stop: "not_served", key_fault: "damaged" } as const
+  assert.equal(signOffer(unserved, ALL), null)
+  assert.equal(signOffer(unserved, { ...ALL, enabled: false }), "turnOn")
 })
 
 test("the body asks for a new key only where the switch is on, and that is a changed value", () => {

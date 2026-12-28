@@ -4568,6 +4568,7 @@
         "clock": "The host needs a time client, a program that sets the clock from the internet.",
         "dsThere": "If the parent zone has a DS record for this name already, do not make a new key. Import the old key with tadoru zone signing import, or delete that record and wait first.",
         "unknown": "It is not known yet if the change came.",
+        "leaveText": "It is not known yet if the last change of the signing came. If you leave, the console can no longer send the same request again. If that change made a new key, a later \"Sign zone\" can make one more.",
         "unknownHelp": "\"Sign zone\" sends the same request again, and it cannot apply twice.",
         "busy": "The server signs other zones now. Try again.",
         "partly": "The server did not do all of this.",

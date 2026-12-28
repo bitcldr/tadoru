@@ -1516,7 +1516,9 @@ server has a key of a zone, and an EXPIRE of the SOA record can be too long for 
 ### Sign a zone
 
 "Sign zone" is there for a zone that is not signed, for one that has a key and asks for no signature, and for
-one that waits for its first signatures. If the zone is frozen or turned off, a line says what comes first.
+one that waits for its first signatures. If the zone is frozen or turned off, a line says what comes first. The
+button is not there where the server refuses each start: for a zone that the server stopped, and for a key file
+that it cannot use. Correct what the line under the state says first.
 
 1. Click "Sign zone". The form says what happens.
 2. To change a setting, open "Advanced". The form starts with the values of `zone.toml`, or with the defaults.
@@ -1537,7 +1539,7 @@ the form stays open and says what happened:
 - The server refuses the change: the form shows its words. Nothing changed.
 - "It is not known yet if the change came.": click "Sign zone" again. The console sends the same request, and it
   cannot apply twice. The fields are off until the server gives an answer. If you close the form, it opens again
-  in this state.
+  in this state. If you leave the page of the zone, the console asks first, because it then forgets the request.
 - "The server did not do all of this.": the line under it has the reason. The key can be in place with no
   signature, so look at the state of the tab.
 
@@ -1555,7 +1557,7 @@ signature, or where the key file is damaged. No other account has it. A damaged 
 another account reads that an administrator can put the file back or make a new key.
 
 If the key file is damaged, first look for a backup of it. A good copy is the safer way where the parent zone
-names that key. If you have none, turn on "Make a new key".
+names that key. If you have none, turn on "Make a new key". Until then, "Sign zone" is off in the form.
 
 The old key file stays on the server under another name, such as `keys.retired-1.toml` or `keys.toml.damaged-1`.
 After the change, the form shows that name once. No backup has that file. If the parent zone names its key, copy
@@ -1566,7 +1568,8 @@ second key. After an answer that says what happened, the switch is off, because 
 already.
 
 A signed zone has no such switch, because a new key there is a change of its key. With a damaged file, put the
-file back before the signatures end. A held name takes a new key with `tadoru zone signing on <zone-id> --new-key`
+file back before the signatures end. A stopped zone that was signed before has no switch either: the parent zone
+can still name its key, so put the file back. A held name takes a new key with `tadoru zone signing on <zone-id> --new-key`
 on the server. [Signed zones](../server/signing.md) describes it.
 
 ### The DS record

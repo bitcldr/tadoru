@@ -5,6 +5,7 @@ import assert from "node:assert/strict"
 
 import { screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
+import { useState } from "react"
 import { test } from "vitest"
 
 import { type LeaveWords, useUnsaved } from "@/contexts/unsaved"
@@ -61,4 +62,36 @@ test("a page with no change moves at once", async () => {
   await router.navigate({ to: "/there/" as never })
   assert.equal(router.state.location.pathname, "/there/")
   assert.equal(screen.queryAllByRole("alertdialog").length, 0)
+})
+
+test("a form that closes takes only its own changes away, and two forms ask with the count of both", async () => {
+  function Form({ count }: { count: number }) {
+    useUnsaved(count, SECRET_WORDS)
+    return null
+  }
+  function Page() {
+    const [open, setOpen] = useState(true)
+    useUnsaved(2)
+    return (
+      <>
+        <button type="button" onClick={() => setOpen(false)}>
+          Close the form
+        </button>
+        {open ? <Form count={1} /> : null}
+      </>
+    )
+  }
+  const user = userEvent.setup()
+  serve(() => undefined)
+  const { router } = renderPage(Page, { route: "here", at: "/here/" })
+  await screen.findByText("Close the form")
+  void router.navigate({ to: "/there/" as never })
+  const both = await screen.findByRole("alertdialog")
+  assert.equal(within(both).getAllByText(words("unsaved.description", { count: 3 })).length, 1)
+  await user.click(within(both).getByRole("button", { name: words("feedback.cancel") }))
+  await waitFor(() => assert.equal(screen.queryAllByRole("alertdialog").length, 0))
+  await user.click(screen.getByText("Close the form"))
+  void router.navigate({ to: "/there/" as never })
+  const one = await screen.findByRole("alertdialog")
+  assert.equal(within(one).getAllByText(words("unsaved.description", { count: 2 })).length, 1)
 })

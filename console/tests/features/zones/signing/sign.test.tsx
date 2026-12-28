@@ -2,7 +2,7 @@
 // assert compares a text, a count or a boolean, never an element.
 import assert from "node:assert/strict"
 
-import { screen, waitFor, within } from "@testing-library/react"
+import { fireEvent, screen, waitFor, within } from "@testing-library/react"
 import userEvent, { type UserEvent } from "@testing-library/user-event"
 import { afterEach, beforeEach, test, vi } from "vitest"
 
@@ -505,7 +505,7 @@ test("Make a new key is there for an administrator with a key in place or a dama
     [{ ...READY, state: "waits" }, ADMIN, 0],
     [READY, ADMIN, 1],
     [DAMAGED, ADMIN, 1],
-    [{ ...DAMAGED, state: "stopped" }, ADMIN, 1],
+    [{ ...DAMAGED, state: "waits", stop: "waits_for_signature" }, ADMIN, 1],
     [READY, MODIFIES, 0],
     [READY, { role: "operator" }, 0],
   ] as const) {
@@ -516,9 +516,80 @@ test("Make a new key is there for an administrator with a key in place or a dama
   }
 })
 
-test("a damaged key file of a signed zone or a held name asks to put it back, with no button", async () => {
-  for (const state of ["signed", "held"]) {
-    const page = open([], { reads: [{ ...SIGNED, state, keys: [], key_fault: "damaged" }] })
+test("with a damaged key file and the switch off, Sign zone is off and the form promises no key", async () => {
+  const user = userEvent.setup()
+  const page = open([refuses(500, "storage"), answers(RETIRED)], { reads: [DAMAGED, DAMAGED, SIGNED] })
+  const makes = () => drawer().queryAllByText("The server makes a key and signs each record of the zone.").length
+  await openForm(user)
+  assert.deepEqual([send().disabled, makes()], [true, 0])
+  fireEvent.submit(send().form as HTMLFormElement)
+  assert.equal(page.puts().length, 0)
+  await user.click(drawer().getByRole("switch", NEW_KEY))
+  assert.deepEqual([send().disabled, makes()], [false, 1])
+  await user.click(send())
+  await says("It is not known yet if the change came.")
+  // The repeat of a send with an unknown outcome stays on.
+  await settled()
+  await user.click(send())
+  await drawer().findAllByText(/^The old key file has the name/)
+  assert.deepEqual(page.bodies()[0], page.bodies()[1])
+})
+
+test("a repeat of a send with an unknown outcome is on, also where the key file is damaged by then", async () => {
+  const user = userEvent.setup()
+  const page = open([refuses(500, "storage"), answers(MADE)], { reads: [NONE, DAMAGED, SIGNED] })
+  await openForm(user)
+  await user.click(send())
+  await says("It is not known yet if the change came.")
+  await drawer().findByRole("switch", NEW_KEY)
+  await settled()
+  await user.click(send())
+  await waitFor(() => assert.equal(page.puts().length, 2))
+  assert.equal(page.keys()[0] === page.keys()[1], true)
+})
+
+test("a stopped zone between two opens keeps the send with the unknown outcome", async () => {
+  const user = userEvent.setup()
+  const stopped = { ...NONE, state: "stopped", stop: "other" }
+  const page = open([refuses(500, "storage"), answers(MADE)], { reads: [NONE, stopped, READY] })
+  await openForm(user)
+  await user.click(send())
+  await says("It is not known yet if the change came.")
+  await settled()
+  await user.click(drawer().getByRole("button", { name: "Cancel" }))
+  await waitFor(() => assert.equal(drawers(), 0))
+  await (await panel()).findByRole("heading", { name: "Stopped" })
+  await user.click(screen.getByRole("button", { name: "Read again" }))
+  await openForm(user)
+  assert.equal(await says("It is not known yet if the change came."), 1)
+  await user.click(send())
+  await waitFor(() => assert.equal(page.puts().length, 2))
+  assert.equal(page.keys()[0] === page.keys()[1], true)
+})
+
+test("a move away asks first while nobody knows what became of the send", async () => {
+  const user = userEvent.setup()
+  const page = open([refuses(500, "storage")], { reads: [NONE] })
+  await openForm(user)
+  await user.click(send())
+  await says("It is not known yet if the change came.")
+  await settled()
+  await user.click(drawer().getByRole("button", { name: "Cancel" }))
+  await waitFor(() => assert.equal(drawers(), 0))
+  void page.router.navigate({ to: "/zones/" as never })
+  const ask = within(await screen.findByRole("alertdialog"))
+  assert.equal(ask.getAllByText(/^It is not known yet if the last change of the signing came\./).length, 1)
+  assert.equal(page.router.state.location.pathname, "/zones/home/")
+})
+
+test("a damaged key file of a zone that was possibly signed before asks to put it back, with no button", async () => {
+  for (const [state, stop] of [
+    ["signed"],
+    ["held"],
+    ["stopped", "signed_before"],
+    ["waits", "signing_lost"],
+  ] as const) {
+    const page = open([], { reads: [{ ...SIGNED, state, stop, keys: [], key_fault: "damaged" }] })
     const tab = await panel()
     assert.equal((await tab.findAllByText("Put the key file back from a backup.")).length, 1, state)
     assert.equal(tab.queryAllByRole("button", { name: "Sign zone" }).length, 0, state)
