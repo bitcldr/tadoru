@@ -655,7 +655,7 @@ fn a_change_after_the_override_is_judged_on_its_own() {
     zoned.keys.put(CURRENT, key(APEX).0);
     let early = server.save("early", replace(META, &signed_for(14)));
     let early = early.unwrap_err().to_string();
-    assert!(early.contains("old DS record"), "{early}");
+    assert!(early.contains("the DS record of each old key"), "{early}");
     server.says_the_record_is_gone();
     server
         .save("signs", replace(META, &signed_for(14)))

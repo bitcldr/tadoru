@@ -13,7 +13,7 @@ const DECIDED: &str = "a decision, whose set the tables judged";
 const START: &str = "the holds of the start, and the stop of each name with no signed zone";
 
 /// Each file with how many such places it has, and the gate of them.
-const PLACES: [(&str, usize, &str); 16] = [
+const PLACES: [(&str, usize, &str); 17] = [
     ("crates/config/src/command.rs", 2, TABLES),
     ("crates/config/src/command/copies.rs", 1, FROM_THE_SERVED),
     (
@@ -35,6 +35,11 @@ const PLACES: [(&str, usize, &str); 16] = [
     ),
     (
         "crates/config/src/command/signing/leave_held.rs",
+        1,
+        FROM_THE_SERVED,
+    ),
+    (
+        "crates/config/src/command/signing/on.rs",
         1,
         FROM_THE_SERVED,
     ),
