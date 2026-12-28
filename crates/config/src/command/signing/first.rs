@@ -35,12 +35,15 @@ pub(super) fn says_old_ds(apex: &Name<'_>, ends: &OpenEnds) -> String {
 
 impl ConfigManager {
     /// Refuse a signature of the zone at `apex` where it is the first one, or the first one after an
-    /// end of its signing that nothing cleared.
+    /// end of its signing that nothing cleared, or where its serial leaves too few for a signed zone.
     ///
     /// The caller holds the lock of the applier.
     pub(super) fn may_sign_first(&self, apex: &Name<'_>) -> Result<(), End> {
         if self.protected().was_served_signed(apex) {
             return Ok(());
+        }
+        if let Some(short) = self.serials_short(apex) {
+            return refused(NotRenewed::NoSerials(short.says(apex)));
         }
         match self.control.open_ends(&apex_key(apex)) {
             Ok(None) => Ok(()),

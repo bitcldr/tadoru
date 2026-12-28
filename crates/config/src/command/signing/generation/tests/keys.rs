@@ -31,6 +31,7 @@ pub(super) mod leaves;
 mod offline;
 mod on;
 mod rolls;
+mod room;
 mod turns;
 
 pub(super) const CURRENT: &str = "keys.toml";

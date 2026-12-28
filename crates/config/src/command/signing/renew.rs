@@ -109,6 +109,9 @@ pub enum NotRenewed {
     /// The parent zone can have a DS record of an earlier signing.
     #[error("{0}")]
     OldDs(String),
+    /// The serial of a zone with no signature leaves too few for its later versions.
+    #[error("{0}")]
+    NoSerials(String),
     #[error("{0}")]
     File(String),
     /// The store holds something of the zone that does not allow the version. It wrote nothing.

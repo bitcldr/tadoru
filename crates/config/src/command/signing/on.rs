@@ -24,6 +24,7 @@ use super::guard::meta_of;
 use super::import::{says_in_place, says_no_import};
 use super::keys::brought::{BroughtKeys, is_answer_of, says_of};
 use super::keys::{KeyBase, NewKeys};
+use super::serial_room::SerialsShort;
 use super::show::word_of;
 use super::stands::{InPlace, Stands};
 use crate::command::StoppedHandle;
@@ -222,6 +223,13 @@ pub enum SignOnError {
     /// The signing of the name ended before, and the parent can still name the old key.
     #[error("{}", says_old_ds(.apex, .ends))]
     OldDs { apex: Name<'static>, ends: OpenEnds },
+    /// The zone has no signature, and its serial leaves too few for one.
+    #[error("the zone {zone} is not signed: {}", .short.says(.apex))]
+    NoSerialRoom {
+        zone: ZoneId,
+        apex: Name<'static>,
+        short: SerialsShort,
+    },
     #[error(transparent)]
     Command(#[from] CommandError),
 }
@@ -750,6 +758,10 @@ impl ConfigManager {
                 true => Way::Nothing,
                 false => Way::Settings(reads.identity),
             });
+        }
+        if let Some(short) = self.serials_short(apex) {
+            let (zone, apex) = (id.clone(), apex.clone());
+            return Err(SignOnError::NoSerialRoom { zone, apex, short });
         }
         self.has_no_open_end(apex)?;
         match &place {

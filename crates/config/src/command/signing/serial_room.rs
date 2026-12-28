@@ -4,16 +4,36 @@
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
-use dns_proto::Serial;
+use dns_proto::{Name, Serial};
 use zone::{SIGNED_ROOM, ZoneId};
 
 use super::renew::Read;
 use super::write::{NotWritten, SignedWrite};
 use crate::command::ConfigManager;
-use crate::command::witness::witnessed_of;
+use crate::command::witness::{apex_key, witnessed_of};
 
 /// The time between two lines of one zone. A client can send an update as often as it wants.
 const LINE_EVERY: Duration = Duration::from_secs(60);
+
+/// The serial of a zone that leaves too few for the later versions of a signed one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SerialsShort {
+    serial: Serial,
+    left: u32,
+}
+
+impl SerialsShort {
+    /// The words of a refusal to sign the zone at `apex`, with the way out.
+    pub(super) fn says(self, apex: &Name<'_>) -> String {
+        format!(
+            "{apex} serves serial {}, which leaves {} serials for later changes, and a signed zone needs \
+             {SIGNED_ROOM} for its signatures. Start its serial history again first: stop the server, run \
+             tadoru zone witness reset {apex}, which says what each secondary needs, and start the \
+             server. Then turn the signing on",
+            self.serial, self.left
+        )
+    }
+}
 
 /// The refusals of each zone since its last line in the log.
 #[derive(Debug, Default)]
@@ -51,6 +71,19 @@ impl Refusals {
 }
 
 impl ConfigManager {
+    /// The serial of the zone at `apex` where it leaves too few for the later versions of a signed
+    /// zone. An apex with no row begins its history with the first version, so it has them all.
+    pub(super) fn serials_short(&self, apex: &Name<'_>) -> Option<SerialsShort> {
+        let held = self.witness_lock();
+        let row = held.as_ref()?.row_at(&apex_key(apex));
+        let row = row.and_then(witnessed_of)?;
+        let serial = row.serial();
+        (!row.has_signed_room(serial)).then(|| SerialsShort {
+            serial,
+            left: row.room_after(serial),
+        })
+    }
+
     /// Refuse `write` where its SOA asks for a serial that leaves the zone of `read` too few serials for
     /// its later versions.
     pub(super) fn keeps_room(

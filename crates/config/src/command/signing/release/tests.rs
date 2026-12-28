@@ -1231,3 +1231,28 @@ fn a_long_text_is_cut_at_a_character() {
         assert!(cut.ends_with(" [cut]"));
     }
 }
+
+/// A held name whose serial leaves fewer serials than a zone needs for its first signature is signed all
+/// the same, and so are its next versions. Its parent can name the key, so a refusal would leave no way
+/// out of the hold.
+/// Break: the room is asked of a held name.
+#[test]
+fn a_held_name_with_few_serials_is_released() {
+    let (fixture, files) = held();
+    let row = fixture.row();
+    let first = dns_proto::Serial::new(row.serial.value().wrapping_sub((1 << 31) - 4));
+    let moved = state::WitnessRow { first, ..row };
+    fixture.store().write_row_as_is(&moved).unwrap();
+    let server = Server::of(&fixture, &files, Clock::Synchronized);
+    let before = fixture.serial();
+    server.release("r1", &server.ask()).unwrap();
+    assert_eq!(server.serves(), Ok(before + 1));
+    let later = u64::try_from(NOW + 20 * DAY).unwrap();
+    let (_dir, clock) = clock_with(later, Clock::Synchronized);
+    let renewed = server.manager.zones().renew_signatures(&id(), &clock);
+    assert!(
+        matches!(renewed, crate::command::Renewed::Moved { .. }),
+        "{renewed:?}"
+    );
+    assert_eq!(server.serves(), Ok(before + 2));
+}

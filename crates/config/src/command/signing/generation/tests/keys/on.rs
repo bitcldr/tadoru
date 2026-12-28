@@ -72,7 +72,7 @@ impl Server {
 
     /// A refusal of `ask` that leaves the zone, its settings, its key files and the ledger as they
     /// were.
-    fn refuses(&self, keys: &Store, ask: &SignOn, case: &str) -> SignOnError {
+    pub(super) fn refuses(&self, keys: &Store, ask: &SignOn, case: &str) -> SignOnError {
         let state = || {
             let names: Vec<_> = keys
                 .names()
