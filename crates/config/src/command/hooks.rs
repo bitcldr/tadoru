@@ -156,6 +156,7 @@ impl ConfigManager {
     }
 
     /// Take the settings of `table` for those with a wider word. Only in the tests of this crate.
+    #[cfg(debug_assertions)]
     pub(super) fn wider_for_tests(&self, table: &'static [Wider]) {
         assert!(
             self.hooks.wider.set(table).is_ok(),
