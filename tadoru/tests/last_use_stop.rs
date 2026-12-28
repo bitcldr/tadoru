@@ -231,7 +231,7 @@ fn a_stop_writes_the_last_use_that_waits() {
     let (status, _, body) = roots.request(
         "POST /api/tokens",
         &format!("cookie: {cookie}\r\nx-csrf-token: {csrf}\r\n"),
-        &format!(r#"{{"label":"a script","password":"{PASSWORD}"}}"#),
+        &format!(r#"{{"label":"a script","proof":{{"password":"{PASSWORD}"}}}}"#),
     );
     assert_eq!(status, 200, "{body}");
     let created = json(&body);

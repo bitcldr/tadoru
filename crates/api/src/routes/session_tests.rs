@@ -516,7 +516,7 @@ async fn a_viewer_can_log_out_and_keep_their_own_tokens() {
         .uri("/api/tokens")
         .header("content-type", "application/json")
         .body(Body::from(
-            r#"{"label":"a dashboard","password":"a long enough passphrase"}"#,
+            r#"{"label":"a dashboard","proof":{"password":"a long enough passphrase"}}"#,
         ))
         .unwrap();
     let (status, body) = call(&router, make).await;

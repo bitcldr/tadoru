@@ -66,7 +66,7 @@ async fn a_password_of_the_wrong_type_is_not_repeated_in_the_answer() {
         let current = serde_json::json!({"password": "a new long passphrase", "current": password});
         refused_without_the_value(&router, json("PUT", &change, &current, true), mark).await;
 
-        let mint = serde_json::json!({"label": "a script", "password": password});
+        let mint = serde_json::json!({"label": "a script", "proof": {"password": password}});
         let mint = super::tests::person(&person)
             .method("POST")
             .uri("/api/tokens")

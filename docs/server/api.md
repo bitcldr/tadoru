@@ -52,7 +52,7 @@ CSRF=$(printf '%s' "$BODY" | python3 -c 'import json,sys; print(json.load(sys.st
 # so keep it now.
 TOK=$(curl -s -X POST --unix-socket $S \
   -H "cookie: $JAR" -H "x-csrf-token: $CSRF" -H 'content-type: application/json' \
-  -d '{"label":"a dashboard","password":"a long enough passphrase"}' \
+  -d '{"label":"a dashboard","proof":{"password":"a long enough passphrase"}}' \
   http://localhost/api/tokens \
   | python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])')
 A="authorization: Bearer $TOK"
@@ -70,6 +70,11 @@ server runs as, or root, is accepted as an operator for the configuration routes
 revision routes, the blocking routes, the cache routes and the zone routes. That is what `tadoru config apply` and
 `tadoru blocklist status` use, and it is why those commands need no token. Every other
 route still wants a header or a cookie.
+
+A new token needs the current password of your account again, as `"proof": {"password": "..."}` in the body. With a
+session and no `proof` the answer is 403 `proof-needed`, with `setting` set to `proof`. An API token gets the same
+type with no `setting`, and other words, because no password helps it: log in and use the session. A wrong password is
+401 with `setting` set to `proof`, and the session goes on.
 
 Every failure is a problem document (RFC 9457), as `application/problem+json`. That
 includes a body this server cannot read: one that is not JSON, one whose JSON a route
@@ -275,7 +280,7 @@ A failure, with no good check yet:
 
 ```json
 {
-  "contract": "6",
+  "contract": "7",
   "started_at": 1789137416,
   "update": {
     "checked_at": 1789137716,
@@ -291,7 +296,7 @@ A failure after a good check that found a newer release, which it keeps:
 
 ```json
 {
-  "contract": "6",
+  "contract": "7",
   "started_at": 1789137416,
   "update": {
     "checked_at": 1789224116,
@@ -312,7 +317,7 @@ A failure after a good check that found no release:
 
 ```json
 {
-  "contract": "6",
+  "contract": "7",
   "started_at": 1789137416,
   "update": {
     "checked_at": 1789224116,
@@ -331,7 +336,7 @@ The update check is off, so `update` is absent:
 ```json
 {
   "build": "c1847881",
-  "contract": "6",
+  "contract": "7",
   "node": "dns1",
   "started_at": 1789137416,
   "uptime_seconds": 3600,
@@ -346,7 +351,7 @@ A good check that found a newer release:
 
 ```json
 {
-  "contract": "6",
+  "contract": "7",
   "started_at": 1789137416,
   "update": {
     "checked_at": 1789137716,
@@ -365,7 +370,7 @@ A good check that found no release:
 
 ```json
 {
-  "contract": "6",
+  "contract": "7",
   "started_at": 1789137416,
   "update": {
     "checked_at": 1789137716,
@@ -381,7 +386,7 @@ The update check is on, and no check has ended yet:
 
 ```json
 {
-  "contract": "6",
+  "contract": "7",
   "started_at": 1789137416,
   "update": {
     "state": "waiting"
@@ -4753,11 +4758,10 @@ curl -s --unix-socket $S -H "$A" \
 
 Make a token that acts for you.
 
-It needs a session and the current password of your account, as `password`. A session alone does
+It needs a session and the current password of your account, in `proof`. A session alone does
 not make one: a token never expires, and a session cookie that somebody stole must not become a
 token of its own account that outlives the session. An API token cannot make another one, even
-with the right password, so a script logs in first. A stolen cookie of an admin can still make
-an account, or set the password of another, and then make a token as that account. A wrong
+with the right password, so a script logs in first. A wrong
 password counts as a failed login, as a wrong current password on a change of your own
 password does.
 
@@ -4767,14 +4771,14 @@ Role: any role. The token acts as you, so it carries your role.
 | --- | --- | --- | --- | --- |
 | header | `x-csrf-token` | string | yes | The forgery token from the session, which this route always needs, because it takes a session alone |
 | body | `label` | string | no | What it is for, in your words, at most 200 characters. Shown in the list, so that revoking the right one does not need a guess. |
-| body | `password` | string | yes | The current password of your account. Required: a session alone cannot make a token, so a stolen cookie does not become a token of its own account that outlives the session. A wrong one counts as a failed login. |
+| body | `proof` | [`Proof`](#schema-proof) | yes | Required: a session alone cannot make a token, so a stolen cookie does not become a token that outlives the session. |
 
 | Answer | Body | Means |
 | --- | --- | --- |
 | 200 | [`Created`](#schema-created) as `application/json` | The token, shown this once only |
-| 400 | [`Problem`](#schema-problem) as `application/problem+json` | No body, or a body with no `password` (`password-needed`, with `setting` set to `password`), or a body that is not JSON (`unreadable-body`). Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
-| 401 | [`Problem`](#schema-problem) as `application/problem+json` | `password` is not the password of your account, which counts as a failed login, with `setting` set to `password`. Or: your account changed while the token was made, and no token was made. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
-| 403 | [`Problem`](#schema-problem) as `application/problem+json` | An API token asked (`proof-needed`), even with the right password. A session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
+| 400 | [`Problem`](#schema-problem) as `application/problem+json` | A body that is not JSON (`unreadable-body`). Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | The password in `proof` is not the one of your account, which counts as a failed login, with `setting` set to `proof`. Or: your account changed while the token was made, and no token was made. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
+| 403 | [`Problem`](#schema-problem) as `application/problem+json` | No body, or a body with no `proof` (`proof-needed`, with `setting` set to `proof`). Or an API token asked (`proof-needed`), even with the right password. A session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
 | 408 | [`Problem`](#schema-problem) as `application/problem+json` | The body was not whole 10 seconds after the head (`body-too-slow`). |
 | 413 | [`Problem`](#schema-problem) as `application/problem+json` | The body passes the limit of this route, 16 KiB (`body-too-large`). |
 | 415 | [`Problem`](#schema-problem) as `application/problem+json` | The content type is not one this route takes. A JSON body needs `application/json`, and a configuration file is sent as text |
@@ -4786,7 +4790,7 @@ Role: any role. The token acts as you, so it carries your role.
 ```bash
 curl -s -X POST --unix-socket $S -H "cookie: $JAR" -H "x-csrf-token: $CSRF" \
   -H 'content-type: application/json' \
-  -d '{"label":"a dashboard","password":"a long enough passphrase"}' \
+  -d '{"label":"a dashboard","proof":{"password":"a long enough passphrase"}}' \
   http://localhost/api/tokens
 ```
 
@@ -9226,7 +9230,7 @@ What a new token is asked for.
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `label` | string | no | What it is for, in your words, at most 200 characters. Shown in the list, so that revoking the right one does not need a guess. |
-| `password` | string | yes | The current password of your account. Required: a session alone cannot make a token, so a stolen cookie does not become a token of its own account that outlives the session. A wrong one counts as a failed login. |
+| `proof` | [`Proof`](#schema-proof) | yes | Required: a session alone cannot make a token, so a stolen cookie does not become a token that outlives the session. |
 
 <a id="schema-newtsigkey"></a>
 
@@ -9763,6 +9767,17 @@ it.
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `allow` | array of [`ProfileRuleRow`](#schema-profilerulerow) | yes | The `[[transfer.allow]]` rules of the profile, in the order of the file. An empty list where the table holds no rule, which closes each member that takes it. |
+
+<a id="schema-proof"></a>
+
+### Proof
+
+What you show again before a change that outlives your session: the current password of your own account.
+A wrong one counts as a failed login.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `password` | string | yes | The current password of the account that you are logged in with, not the one of the account that you change. |
 
 <a id="schema-queries"></a>
 

@@ -79,7 +79,7 @@ JAR=$(grep -i '^set-cookie:' headers.txt | sed 's/^[Ss]et-[Cc]ookie: //' | cut -
 CSRF=$(printf '%s' "$BODY" | python3 -c 'import json,sys; print(json.load(sys.stdin)["csrf"])')
 curl -s -X POST --unix-socket $S \
   -H "cookie: $JAR" -H "x-csrf-token: $CSRF" -H 'content-type: application/json' \
-  -d '{"label":"a script","password":"a long enough passphrase"}' \
+  -d '{"label":"a script","proof":{"password":"a long enough passphrase"}}' \
   http://localhost/api/tokens
 ```
 

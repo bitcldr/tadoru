@@ -202,7 +202,9 @@ async fn a_wrong_password_of_a_new_token_counts_once_on_each_count() {
             .uri("/api/tokens")
             .header("content-type", "application/json")
             .header("x-forwarded-for", "198.51.100.20")
-            .body(Body::from(r#"{"password": "not the right passphrase"}"#))
+            .body(Body::from(
+                r#"{"proof": {"password": "not the right passphrase"}}"#,
+            ))
             .unwrap();
         // The cookie of a TCP door has another name than the one of the socket.
         let cookie = request.headers()["cookie"].to_str().unwrap();

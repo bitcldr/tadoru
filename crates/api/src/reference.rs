@@ -796,7 +796,7 @@ CSRF=$(printf '%s' "$BODY" | python3 -c 'import json,sys; print(json.load(sys.st
 # so keep it now.
 TOK=$(curl -s -X POST --unix-socket $S \
   -H "cookie: $JAR" -H "x-csrf-token: $CSRF" -H 'content-type: application/json' \
-  -d '{"label":"a dashboard","password":"a long enough passphrase"}' \
+  -d '{"label":"a dashboard","proof":{"password":"a long enough passphrase"}}' \
   http://localhost/api/tokens \
   | python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])')
 A="authorization: Bearer $TOK"
@@ -814,6 +814,11 @@ server runs as, or root, is accepted as an operator for the configuration routes
 revision routes, the blocking routes, the cache routes and the zone routes. That is what `tadoru config apply` and
 `tadoru blocklist status` use, and it is why those commands need no token. Every other
 route still wants a header or a cookie.
+
+A new token needs the current password of your account again, as `"proof": {"password": "..."}` in the body. With a
+session and no `proof` the answer is 403 `proof-needed`, with `setting` set to `proof`. An API token gets the same
+type with no `setting`, and other words, because no password helps it: log in and use the session. A wrong password is
+401 with `setting` set to `proof`, and the session goes on.
 
 Every failure is a problem document (RFC 9457), as `application/problem+json`. That
 includes a body this server cannot read: one that is not JSON, one whose JSON a route

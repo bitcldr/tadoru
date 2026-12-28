@@ -551,13 +551,13 @@ async fn a_write_of_the_accounts_keeps_its_charge_past_its_answer() {
         (
             "POST",
             String::from("/api/tokens"),
-            r#"{"label": "held", "password": "a long enough passphrase"}"#,
+            r#"{"label": "held", "proof": {"password": "a long enough passphrase"}}"#,
             0,
         ),
         (
             "POST",
             String::from("/api/tokens"),
-            r#"{"label": "held", "password": "a long enough passphrase"}"#,
+            r#"{"label": "held", "proof": {"password": "a long enough passphrase"}}"#,
             1,
         ),
     ] {
@@ -592,7 +592,7 @@ async fn a_hash_keeps_its_place_past_its_answer() {
         .uri("/api/tokens")
         .header(JSON.0, JSON.1)
         .body(Body::from(
-            r#"{"label": "held", "password": "a long enough passphrase"}"#,
+            r#"{"label": "held", "proof": {"password": "a long enough passphrase"}}"#,
         ))
         .unwrap();
     let password = admin(

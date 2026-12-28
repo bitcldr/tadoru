@@ -11,7 +11,7 @@ use serde::Serialize;
 use tadoru_core::UnixSeconds;
 
 use super::accounts::actor;
-use super::proof::{self, PASSWORD_FIELD, Person, Proof};
+use super::proof::{self, Person, Proof};
 use super::{Held, LABEL_LENGTH, now_seconds};
 use crate::guard::Charge;
 use crate::problem::Problem;
@@ -34,32 +34,17 @@ pub struct TokenRow {
 }
 
 /// What a new token is asked for.
-// Its `Debug` shows no password.
-#[derive(serde::Deserialize, utoipa::ToSchema)]
+#[derive(Debug, serde::Deserialize, utoipa::ToSchema)]
 pub struct NewToken {
     /// What it is for, in your words, at most 200 characters. Shown in the list, so
     /// that revoking the right one does not need a guess.
     #[serde(default)]
     pub label: Option<String>,
-    /// The current password of your account. Required: a session alone cannot make a
-    /// token, so a stolen cookie does not become a token of its own account that outlives the
-    /// session. A wrong one counts as a failed login.
+    /// Required: a session alone cannot make a token, so a stolen cookie does not become a token that
+    /// outlives the session.
     #[serde(default)]
-    #[schema(
-        required = true,
-        nullable = false,
-        example = "a long enough passphrase"
-    )]
-    pub password: Option<String>,
-}
-
-impl std::fmt::Debug for NewToken {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("NewToken")
-            .field("label", &self.label)
-            .field("password", &self.password.as_ref().map(|_| "<redacted>"))
-            .finish()
-    }
+    #[schema(required = true, nullable = false)]
+    pub proof: Option<Proof>,
 }
 
 /// A new token, shown once.
@@ -125,11 +110,10 @@ pub(super) async fn list_tokens(
 
 /// Make a token that acts for you.
 ///
-/// It needs a session and the current password of your account, as `password`. A session alone does
+/// It needs a session and the current password of your account, in `proof`. A session alone does
 /// not make one: a token never expires, and a session cookie that somebody stole must not become a
 /// token of its own account that outlives the session. An API token cannot make another one, even
-/// with the right password, so a script logs in first. A stolen cookie of an admin can still make
-/// an account, or set the password of another, and then make a token as that account. A wrong
+/// with the right password, so a script logs in first. A wrong
 /// password counts as a failed login, as a wrong current password on a change of your own
 /// password does.
 ///
@@ -145,13 +129,13 @@ pub(super) async fn list_tokens(
     request_body(
         content = NewToken,
         description = "The current password of your account, and a label if you want one",
-        example = json!({"label": "a dashboard", "password": "a long enough passphrase"}),
+        example = json!({"label": "a dashboard", "proof": {"password": "a long enough passphrase"}}),
     ),
     responses(
         (status = 200, body = Created, description = "The token, shown this once only", example = json!({"id": "7a9282af6cc6", "token": "7a9282af6cc6.9c459c458bee553bf742646574ac3299e0d29315c25230cfbabc28950e8c0f3a"})),
-        (status = 400, body = Problem, content_type = "application/problem+json", description = "No body, or a body with no `password` (`password-needed`, with `setting` set to `password`), or a body that is not JSON (`unreadable-body`)"),
-        (status = 401, body = Problem, content_type = "application/problem+json", description = "`password` is not the password of your account, which counts as a failed login, with `setting` set to `password`. Or: your account changed while the token was made, and no token was made"),
-        (status = 403, body = Problem, content_type = "application/problem+json", description = "An API token asked (`proof-needed`), even with the right password"),
+        (status = 400, body = Problem, content_type = "application/problem+json", description = "A body that is not JSON (`unreadable-body`)"),
+        (status = 401, body = Problem, content_type = "application/problem+json", description = "The password in `proof` is not the one of your account, which counts as a failed login, with `setting` set to `proof`. Or: your account changed while the token was made, and no token was made"),
+        (status = 403, body = Problem, content_type = "application/problem+json", description = "No body, or a body with no `proof` (`proof-needed`, with `setting` set to `proof`). Or an API token asked (`proof-needed`), even with the right password"),
         (status = 415, body = Problem, content_type = "application/problem+json", description = "The content type is not one this route takes. A JSON body needs `application/json`, and a configuration file is sent as text"),
         (status = 422, body = Problem, content_type = "application/problem+json", description = "A label longer than 200 characters, or a field of the wrong type"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many wrong passwords from your address, for your account or for all accounts together. Each count is a fixed window, and the answer says how long to wait"),
@@ -177,14 +161,14 @@ pub(super) async fn create_token(
     }
     // No body is a body with no password, and gets the same answer.
     if body.is_empty() {
-        return password_needed().into_response();
+        return proof::needed().into_response();
     }
     let asked: NewToken = match crate::problem::secret_json_of(&headers, &body) {
         Ok(asked) => asked,
         Err(problem) => return problem.into_response(),
     };
-    let Some(password) = asked.password else {
-        return password_needed().into_response();
+    let Some(proof) = asked.proof else {
+        return proof::needed().into_response();
     };
     let label = asked.label;
     // Checked here, because past this the store refuses it and the caller sees a failure
@@ -202,9 +186,6 @@ pub(super) async fn create_token(
         .into_response();
     }
 
-    let proof = Proof::Password {
-        password: tadoru_core::Secret::new(password),
-    };
     let Person { proved, attempt } =
         match proof::proved(&state, &caller, client, charge.clone(), proof).await {
             Ok(person) => person,
@@ -257,20 +238,6 @@ pub(super) async fn create_token(
         Ok(Err(error)) => Problem::store("Writing the token failed", &error).into_response(),
         Err(error) => Problem::storage("Writing the token failed", crate::problem::ended(&error))
             .into_response(),
-    }
-}
-
-/// The 400 of a new token with no password. `setting` names the field, so a form shows the
-/// answer under it.
-fn password_needed() -> Problem {
-    Problem {
-        setting: Some(String::from(PASSWORD_FIELD)),
-        ..Problem::new(
-            StatusCode::BAD_REQUEST,
-            "password-needed",
-            "A new token needs your password",
-            "send the current password of your account as `password` in a JSON body",
-        )
     }
 }
 

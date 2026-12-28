@@ -16,10 +16,21 @@ use crate::auth::{self, Caller, How, Reservation};
 use crate::guard::{Charge, Client};
 use crate::problem::Problem;
 
-/// What a person shows.
-pub(super) enum Proof {
-    /// The password of the own account.
-    Password { password: tadoru_core::Secret },
+/// What you show again before a change that outlives your session: the current password of your own account.
+/// A wrong one counts as a failed login.
+// Its `Debug` shows no password.
+#[derive(serde::Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Proof {
+    /// The current password of the account that you are logged in with, not the one of the account that you change.
+    #[schema(example = "a long enough passphrase")]
+    password: String,
+}
+
+impl std::fmt::Debug for Proof {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Proof(..)")
+    }
 }
 
 /// A person who showed a right proof, before the write that it is for.
@@ -53,6 +64,19 @@ impl Attempt<'_> {
     }
 }
 
+/// The 403 of a session that showed no proof where the request needs one.
+pub(super) fn needed() -> Problem {
+    Problem {
+        setting: Some(String::from(PROOF_FIELD)),
+        ..Problem::new(
+            StatusCode::FORBIDDEN,
+            "proof-needed",
+            "This needs your password again",
+            "send the current password of your own account as `password` in the object `proof` of a JSON body",
+        )
+    }
+}
+
 /// Refuse a caller that is no session, before anything of the body is read. A bearer token proves a
 /// program and no person, so a token that somebody stole makes nothing that outlives it.
 pub(super) fn session_alone(caller: &Caller) -> Result<(), Problem> {
@@ -81,7 +105,7 @@ pub(super) async fn proved<'a>(
     let Some(credential) = caller.credential() else {
         return Err(moved());
     };
-    let Proof::Password { password } = proof;
+    let password = tadoru_core::Secret::new(proof.password);
 
     // It checks before the wait for the hash and reserves after it, as a login does.
     let keys = auth::Key::of(
@@ -155,14 +179,13 @@ fn wrong(state: &ApiState, attempt: Reservation<'_>, account: (&str, &str)) -> P
     not_your_password()
 }
 
-/// The field of the body that the refusals of a password name in `setting`, so a form shows the answer
-/// under it.
-pub(super) const PASSWORD_FIELD: &str = "password";
+/// The field of the body that the refusals of a proof name in `setting`, so a form shows the answer under it.
+pub(super) const PROOF_FIELD: &str = "proof";
 
 /// The 401 of a password that is not the one of the account.
 fn not_your_password() -> Problem {
     Problem {
-        setting: Some(String::from(PASSWORD_FIELD)),
+        setting: Some(String::from(PROOF_FIELD)),
         ..Problem::new(
             StatusCode::UNAUTHORIZED,
             "unauthenticated",

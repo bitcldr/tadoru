@@ -463,12 +463,12 @@ rather than recovered.
 Every account can make a token for itself and revoke its own. An administrator sees and
 revokes anybody's.
 
-A new token needs the current password of your account, as `password` in the body of
-`POST /api/tokens`, and the session of a login. A session alone does not make one. So somebody who
+A new token needs the current password of your account, as `"proof": {"password": "..."}` in the body
+of `POST /api/tokens`, and the session of a login. A session alone does not make one. So somebody who
 steals a session cookie cannot turn it into a token of that account that outlives the session. A
-body with no `password` gets 400.
+body with no `proof` gets 403 `proof-needed`, with `setting` set to `proof`.
 An API token cannot make another one, even with the right password. The answer is 403
-`proof-needed`. A script that makes tokens logs in first and sends the session cookie with its
+`proof-needed` with no `setting`. A script that makes tokens logs in first and sends the session cookie with its
 forgery token. If the account or the session changes while the server compares the password, the
 answer is 401, and no token is made.
 A wrong password gets 401, and counts as a failed login, as [Failed attempts](#failed-attempts)

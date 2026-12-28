@@ -107,6 +107,7 @@ pub use health::{
     QueryLogHealth, SecretHealth, SecretHealthReason, SecretName, TsigKeysReason, ZoneHealth,
     ZoneHealthState, ZoneState,
 };
+pub use proof::Proof;
 pub use queries::{Queries, Query, QueryTransport, Range, Redact, Redacted};
 pub use query_cursor::{QueryOrder, QuerySort};
 pub use query_filter::{QueryPolicy, QuerySource};
@@ -1476,6 +1477,7 @@ pub(crate) fn now_seconds() -> i64 {
         SessionRow,
         NewToken,
         Created,
+        Proof,
         NewPassword,
         PasswordSet,
         TopKind,
@@ -1713,7 +1715,9 @@ impl utoipa::Modify for HealthIsEither {
 ///   `rounded_to_days`, and `telemetry` of the health gains the health of the flow of the log.
 /// - 6: `POST /api/tokens` takes a session alone. A bearer token gets 403 `proof-needed`, even with the
 ///   right password.
-pub const CONTRACT_VERSION: &str = "6";
+/// - 7: `POST /api/tokens` takes the current password of the caller in the object `proof`, in place of
+///   `password`. With no `proof` a session gets 403 `proof-needed`, with `setting` set to `proof`.
+pub const CONTRACT_VERSION: &str = "7";
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]

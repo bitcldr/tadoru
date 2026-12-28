@@ -271,7 +271,7 @@ async fn the_lines_of_the_accounts_and_the_tokens_carry_the_target_of_routes() {
                 .uri("/api/tokens")
                 .header("content-type", "application/json")
                 .body(Body::from(
-                    r#"{"label":"a script","password":"a long enough passphrase"}"#,
+                    r#"{"label":"a script","proof":{"password":"a long enough passphrase"}}"#,
                 ))
                 .unwrap(),
             "an API token was created",

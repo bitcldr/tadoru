@@ -4407,9 +4407,9 @@ The new password also ends the sessions and the API tokens of the account.
 A request with an API token answers 401, and the password of its account changed a moment before.
 A new password ends every API token of the account, as it ends every session of it.
 `GET /api/accounts/history` holds a row `revoke-token` with the identifier of each token that
-ended. Make a new token with `POST /api/tokens`. It needs the current password of the account as
-`password`, and without it the answer is 400 `password-needed`. It also needs the session of a
-login. A request with an API token gets 403 `proof-needed`, even with the right password.
+ended. Make a new token with `POST /api/tokens`. It needs the session of a login and the current password
+of the account in `proof`, as [API tokens](accounts.md#api-tokens) says. Without them the answer is 403
+`proof-needed`.
 
 ## An account that many addresses guess at
 

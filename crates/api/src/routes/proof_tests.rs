@@ -38,7 +38,7 @@ fn with_body(
 
 /// A mint with this password.
 fn mint(builder: axum::http::request::Builder, password: &str) -> Request<Body> {
-    let body = serde_json::json!({"label": "late", "password": password}).to_string();
+    let body = serde_json::json!({"label": "late", "proof": {"password": password}}).to_string();
     with_body(builder, "POST", "/api/tokens", &body)
 }
 
@@ -173,6 +173,9 @@ async fn a_bearer_token_makes_no_token() {
         let (status, answer) = call(&router, request).await;
         assert_eq!(status, StatusCode::FORBIDDEN, "{answer}");
         assert!(kind(&answer).ends_with("proof-needed"), "{answer}");
+        // A session with no proof gets the same type with `setting`. No field of the body helps a token.
+        let problem: serde_json::Value = serde_json::from_str(&answer).unwrap();
+        assert!(problem.get("setting").is_none(), "{answer}");
     }
 
     let nobody =
