@@ -24,11 +24,14 @@ export function useOwnPassword(): OwnPasswordState {
   const [value, setValue] = useState("")
   const [error, setError] = useState<string | null>(null)
   // The field is enabled again only after the answer, and can come with the refusal itself, so an
-  // effect moves the focus.
+  // effect moves the focus. The words of the refusal are a new line under the input, and a focus
+  // alone does not scroll to them, so the whole field comes into view.
   const inputRef = useRef<HTMLInputElement>(null)
   const [refusals, setRefusals] = useState(0)
   useEffect(() => {
-    if (refusals > 0) inputRef.current?.focus()
+    if (refusals === 0) return
+    inputRef.current?.focus()
+    inputRef.current?.closest('[data-slot="field"]')?.scrollIntoView({ block: "nearest" })
   }, [refusals])
 
   function clear() {

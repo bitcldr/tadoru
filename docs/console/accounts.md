@@ -114,10 +114,6 @@ password of your account". Nothing changed, and your session goes on. Type the p
 password counts as a failed login. After too many wrong passwords, the server refuses for some time, and
 its message says how long to wait.
 
-"Edit" can also show the field after you click "Save", with "This needs your password again". For
-example, another administrator changed the role of the account while your panel was open. Type your
-password, and click "Save" again.
-
 ## Close a panel
 
 "Cancel" closes the panel of "New account", "Edit" or "Set password". Escape, a click outside the

@@ -65,8 +65,9 @@ function EditForm({ account, open, busy, setBusy, onClose }: EditFormProps) {
   const [role, setRole] = useState<string>(opened.role)
   const [problem, setProblem] = useState<Problem | null>(null)
   const own = useOwnPassword()
-  // The server asked for the password of the user where the form did not show the field. It decides
-  // by the accounts of the moment of the write, and the list can be older.
+  // The server asked for the password of the user where the form did not show the field. No edit
+  // that this form sends gets that answer from the server of today. It is for a later server that
+  // asks for the password in more cases.
   const [asked, setAsked] = useState(false)
   const needsOwn = asked || givesAdmin(account.role, role)
 

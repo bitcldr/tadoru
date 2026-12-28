@@ -11,7 +11,7 @@ import assert from "node:assert/strict"
 import { MutationObserver } from "@tanstack/query-core"
 import { screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
-import { beforeEach, test, vi } from "vitest"
+import { beforeEach, onTestFinished, test, vi } from "vitest"
 
 import { AccountsPage } from "@/features/accounts/admin-page"
 import { YourAccount } from "@/features/accounts/your-account"
@@ -436,6 +436,9 @@ for (const [form, open, write, body, success, [key, values]] of FORMS) {
       const { calls } = playServer({ writes: { [write]: () => (answers.shift() ?? success)() } })
       const page = openAccounts()
       const { drawer, own, send } = await open(user)
+      // From here, because the list of the roles scrolls to its own choice.
+      const scrolls = vi.spyOn(Element.prototype, "scrollIntoView")
+      onTestFinished(() => scrolls.mockRestore())
       await user.type(own(), "not the right one")
       await send()
       await within(drawer).findByText(refusal.title)
@@ -443,6 +446,10 @@ for (const [form, open, write, body, success, [key, values]] of FORMS) {
       assert.equal(own().getAttribute("aria-invalid"), "true")
       assert.equal(own().value, "")
       await waitFor(() => assert.equal(document.activeElement === own(), true))
+      // The field scrolls with its words, which are a new line under the input.
+      const [scrolled] = scrolls.mock.contexts as Element[]
+      assert.equal(scrolled?.contains(own()) && scrolled.textContent?.includes(refusal.title), true)
+      assert.deepEqual(scrolls.mock.calls, [[{ block: "nearest" }]])
       assert.equal(within(drawer).getAllByRole("alert").length, 1)
       assert.equal(session.get()?.identity.user, "ada")
       assertNoPassword(page)
@@ -500,7 +507,7 @@ test("Edit shows Your password only while the role becomes Administrator, and dr
   assert.deepEqual(bodiesOf(calls, EDIT), [{ role: "viewer" }])
 })
 
-test("Edit shows Your password where the server asks for it and the form did not", async () => {
+test("Edit shows Your password where a later server asks for it and the form did not", async () => {
   const user = userEvent.setup()
   const needed = { type: "/problems/proof-needed", title: "This needs your password again", setting: "proof" }
   const answers = [() => problem(403, needed), () => json({ ...ACCOUNTS[1], display: "Grace" })]
