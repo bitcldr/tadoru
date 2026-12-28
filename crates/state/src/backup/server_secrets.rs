@@ -125,8 +125,9 @@ pub(super) enum Look {
 /// with no secret.
 ///
 /// The key that seals the second factors does not refuse it, nor its temporary file, each by its
-/// exact name and as a regular file: else the first person who turns a second factor on would stop
-/// the backups of a node with no passphrase. `true` where the key stands. The archive leaves it out.
+/// exact name and as a regular file with no second name: else the first person who turns a second
+/// factor on would stop the backups of a node with no passphrase. `true` where the key stands. The
+/// archive leaves it out.
 ///
 /// # Errors
 ///
@@ -183,6 +184,16 @@ fn first_kept(
                 continue;
             }
             let path = next.join(name);
+            // A directory at one of these names refuses too, before anything in it is asked.
+            if seal_key::left_out(&path) {
+                match rustix::fs::statat(&opened, name, AtFlags::SYMLINK_NOFOLLOW) {
+                    Ok(found) if seal_key::alone(&found) => *seal_key |= seal_key::is(&path),
+                    Ok(_) => return Ok(Some(path)),
+                    Err(Errno::NOENT) => {}
+                    Err(error) => return Err(failed(&path, error)),
+                }
+                continue;
+            }
             let kind = match entry.file_type() {
                 FileType::Unknown => {
                     match rustix::fs::statat(&opened, name, AtFlags::SYMLINK_NOFOLLOW) {
@@ -195,9 +206,6 @@ fn first_kept(
             };
             match kind {
                 FileType::Directory => waiting.push(path),
-                FileType::RegularFile if seal_key::left_out(&path) => {
-                    *seal_key |= seal_key::is(&path);
-                }
                 _ => return Ok(Some(path)),
             }
         }

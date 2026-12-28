@@ -9,7 +9,7 @@ use tadoru_core::UnixSeconds;
 use tadoru_core::totp::{TotpSeed, TotpStep};
 
 use super::super::server_secrets::NO_PASSPHRASE;
-use super::super::tests::{a_server, with_listed};
+use super::super::tests::{a_server, placed, with_listed};
 use super::super::*;
 use super::*;
 use crate::{SealKey, SealingKey};
@@ -149,7 +149,7 @@ fn a_backup_with_no_passphrase_leaves_the_key_out() {
     std::fs::remove_file(&key).unwrap();
     put(&root, "secrets/accounts/seal.key/below", b"MARKER");
     let words = write(&what, &archive).expect_err("below").to_string();
-    assert!(words.contains("seal.key/below"), "{words}");
+    assert!(words.contains(SEAL_KEY_FILE), "{words}");
 }
 
 /// A first enrollment that comes while the backup runs, after the copy of the accounts: with a passphrase, each seed that
@@ -282,4 +282,136 @@ fn an_archive_with_another_form_of_the_name_is_refused() {
         };
         assert!(words.contains(why), "{name}: {words}");
     }
+}
+
+/// The exact name is no pass by itself: a directory there, also an empty one, and a file with a second name refuse a
+/// backup with no passphrase, for the key and for its temporary file. The second name here lies in a generation, which
+/// an archive carries as it is. The look before the copies and the one after them each refuse, with no archive left.
+/// The control: the same names with one regular file each pass. Breaks: ask only for the type; walk into the
+/// directory; leave the count of the names to the first look.
+#[test]
+fn a_backup_with_no_passphrase_passes_over_a_file_with_one_name_alone() {
+    for name in [SEAL_KEY_FILE, TEMPORARY] {
+        for second in [false, true] {
+            for late in [false, true] {
+                let (_dir, mut what, archive) = node();
+                what.passphrase = None;
+                let root = what.state_root.clone();
+                put(&root, name, &KEY);
+                write(&what, &archive).unwrap();
+                std::fs::remove_file(&archive).unwrap();
+                let file = root.join(name);
+                let odd = move || match second {
+                    true => {
+                        let other = root.join("generations/1/other");
+                        std::fs::create_dir_all(other.parent().unwrap()).unwrap();
+                        std::fs::hard_link(&file, other).unwrap();
+                    }
+                    false => {
+                        std::fs::remove_file(&file).unwrap();
+                        std::fs::create_dir(&file).unwrap();
+                    }
+                };
+                match late {
+                    false => odd(),
+                    true => hooks::AFTER_DATABASES.with(|hook| {
+                        *hook.borrow_mut() = Some(Box::new(odd));
+                    }),
+                }
+                let words = write(&what, &archive).expect_err(name).to_string();
+                let why = if late {
+                    "while the backup ran"
+                } else {
+                    NO_PASSPHRASE
+                };
+                assert!(
+                    words.contains(why) && words.contains(name),
+                    "{name} {second} {late}: {words}"
+                );
+                assert!(!archive.exists(), "{name} {second} {late}");
+            }
+        }
+    }
+}
+
+/// Where a directory that folds case lists the key, its directory or both in another spelling, the preview and the
+/// restore still leave the key, and say nothing of it. The hook stands for the folding: the look finds what the listing
+/// names. The other secret goes, and so does a second name of the key in another directory, with that directory. The
+/// control, with no hook: the same entries are other files, and go. Breaks: compare the names alone in the sweep, in the
+/// preview of the files or in the one of the directories; keep each entry with the inode of the key.
+#[test]
+fn the_key_stays_where_the_listing_spells_its_path_in_another_way() {
+    for listed in [
+        "secrets/accounts/Seal.key",
+        "secrets/Accounts/seal.key",
+        "secrets/ACCOUNTS/\u{17f}eal.\u{212a}ey",
+    ] {
+        for folds in [true, false] {
+            let (_dir, what, archive) = node();
+            let root = &what.state_root;
+            put(root, "secrets/tsig/key", b"another secret");
+            write(&what, &archive).unwrap();
+            put(root, listed, &KEY);
+            if !folds && root.join(SEAL_KEY_FILE).exists() {
+                // The disk of this test folds case, and has no entry for the control.
+                continue;
+            }
+            let (file, second) = (root.join(listed), root.join("secrets/old/key"));
+            std::fs::create_dir(second.parent().unwrap()).unwrap();
+            std::fs::hard_link(&file, &second).unwrap();
+            hooks::SEAL_KEY_AT.with(|at| at.set(folds.then_some(listed)));
+            let staged = staged(&what, &archive);
+            let files = would_remove(&staged, root).unwrap();
+            let directories = would_remove_directories(&staged, root).unwrap();
+            let pinned = PinnedRoot::open(root).unwrap();
+            let blockers = sweep_blockers(&staged, &pinned).unwrap();
+            let ran = placed(&staged, root);
+            hooks::SEAL_KEY_AT.with(|at| at.set(None));
+            ran.unwrap();
+
+            assert_eq!(files.contains(&file), !folds, "{listed}: {files:?}");
+            assert!(files.contains(&second), "{listed}: {files:?}");
+            let own = file.parent().unwrap();
+            let goes = !folds && !own.ends_with("accounts");
+            assert_eq!(
+                directories.iter().any(|at| at == own),
+                goes,
+                "{listed}: {directories:?}"
+            );
+            assert!(blockers.is_empty(), "{blockers:?}");
+            assert_eq!(
+                std::fs::read(&file).ok(),
+                folds.then(|| KEY.to_vec()),
+                "{listed}"
+            );
+            assert_eq!(own.exists(), !goes, "{listed}");
+            assert!(!second.parent().unwrap().exists(), "{listed}");
+            assert!(root.join("secrets/tsig/key").exists(), "{listed}");
+        }
+    }
+}
+
+/// Of the directory of the key, a run that takes over names each entry by itself, once, however deep the file in it lies.
+/// Break: name the entry of `secrets/`, or go on in a directory that has its name in the answer.
+#[test]
+fn a_takeover_names_each_entry_beside_the_key() {
+    let (_dir, mut what, archive) = node();
+    what.passphrase = None;
+    write(&what, &archive).unwrap();
+    let root = &what.state_root;
+    for file in [
+        "accounts/seal.key",
+        "accounts/old/a",
+        "accounts/old/deep/b",
+        "accounts/notes",
+        "tsig/a",
+        "tsig/b",
+    ] {
+        put(&root.join("secrets"), file, &KEY);
+    }
+    let pinned = PinnedRoot::open(root).unwrap();
+    let left = takeover::secrets_left(&staged(&what, &archive), &pinned).unwrap();
+    let named =
+        ["accounts/notes", "accounts/old", "tsig"].map(|name| root.join("secrets").join(name));
+    assert_eq!(left, named);
 }

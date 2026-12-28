@@ -712,7 +712,10 @@ it.
 One file is the exception: `secrets/accounts/seal.key`, the key that seals the second factors of the
 accounts. Any person with an account can turn on a second factor, so this file does not stop your
 backups. A backup without a passphrase leaves it out, and says so. Its temporary file,
-`secrets/accounts/.seal.key.tmp`, does not stop the backup either, and no archive holds it.
+`secrets/accounts/.seal.key.tmp`, does not stop the backup either, and no archive holds it. Each of
+the two must be a regular file with no second name (a hard link). A second name can lie in a directory
+that the archive carries as it is, so the backup is refused then. A directory at one of the two names
+refuses it too.
 [What a restore does with the second factors](#what-a-restore-does-with-the-second-factors) says what
 such an archive gives back.
 
@@ -1327,6 +1330,10 @@ have. The preview does the same. It says how many apps still work, and it names 
 does not. The restore is not refused for this. Such an account keeps its second factor. Each person
 needs a recovery code, or you run `tadoru accounts totp-off NAME` on the host.
 
+If the mode of the key file or of a directory above it is wrong, the restore cannot read the key of this
+machine. Then it says so and names no account, because the restore itself can correct the mode of a
+directory. The next start tells if the key reads.
+
 If the archive replaces another key of this machine, a line says so. No copy of the old key stays. The
 state file that goes aside then holds second factors that no key opens. To keep the key, make a backup
 with a passphrase before the restore.
@@ -1777,6 +1784,9 @@ accounts come from the archive, this is what you find:
 | You made an account                   | It is gone                                      | `tadoru accounts add <name> --role <role>`                       |
 | You revoked a token                   | It works                                        | `DELETE /api/tokens/{token}`, or a new password                  |
 | You changed a password                | The old one works                               | `tadoru accounts password <name> --password-file <path>`         |
+| You turned a second factor off        | It is on, with its old secret                   | `tadoru accounts totp-off <name>`                                |
+| You turned a second factor on         | It is gone, or the one before it is back        | Turn it on in the app again                                      |
+| You used a recovery code              | It works                                        | Turn the second factor off and on, which makes new codes         |
 | You took a role away                  | It is back                                      | `tadoru accounts role <name> <role>`                             |
 | You took a right or a membership away | It is back                                      | [Groups and rights](accounts.md#groups-and-rights)               |
 

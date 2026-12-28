@@ -3,6 +3,7 @@
 
 use front::secrets::seal_key::{SealFault, at_a_restore};
 use state::SealKey;
+use tadoru_core::SecretFault;
 
 /// Why the seeds of some accounts do not open once the restore is done.
 enum Key {
@@ -10,6 +11,9 @@ enum Key {
     None,
     /// The file is there and gives no key. The words say why, with no octet of it.
     Unread(String),
+    /// The file of this node does not read now, for its mode or the one of a directory. The restore can give a
+    /// directory its mode, so nothing here says what the next start reads.
+    NotNow(SealFault),
 }
 
 impl Key {
@@ -22,6 +26,14 @@ impl Key {
         match at_a_restore(root) {
             Ok(Some(key)) => Self::Reads(key),
             Ok(None) => Self::None,
+            Err(
+                fault @ SealFault::File(
+                    SecretFault::WrongMode
+                    | SecretFault::DirectoryWrongMode
+                    | SecretFault::Unread
+                    | SecretFault::DirectoryUnread,
+                ),
+            ) => Self::NotNow(fault),
             Err(fault) => Self::Unread(fault.to_string()),
         }
     }
@@ -41,7 +53,7 @@ impl Key {
     fn key(&self) -> Option<&SealKey> {
         match self {
             Self::Reads(key) => Some(key),
-            Self::None | Self::Unread(_) => None,
+            Self::None | Self::Unread(_) | Self::NotNow(_) => None,
         }
     }
 }
@@ -80,8 +92,26 @@ pub(super) fn seed_lines(
             then
         }
     };
-    let shut = built.factors_that_do_not_open(then.key());
     let on = built.factors_on();
+    let why = match &then {
+        Key::Reads(_) => String::from(
+            "after this restore, the key of the second factors is not the one that sealed those of these accounts",
+        ),
+        Key::None => String::from("after this restore, this node has no key of the second factors"),
+        Key::Unread(why) => {
+            format!("after this restore, the key of the second factors does not read: {why}")
+        }
+        Key::NotNow(_) if on == 0 => return lines,
+        Key::NotNow(why) => {
+            lines.push(format!(
+                "accounts with a second factor after this restore: {on}. The key of the second factors here cannot be \
+                 read now: {why}. The next start tells whether their apps work. A start reads the key only with mode \
+                 0600, in directories of mode 0700"
+            ));
+            return lines;
+        }
+    };
+    let shut = built.factors_that_do_not_open(then.key());
     if on > 0 {
         lines.push(format!(
             "accounts with a second factor after this restore: {on}. Those whose app still works: {}",
@@ -91,15 +121,6 @@ pub(super) fn seed_lines(
     if shut.is_empty() {
         return lines;
     }
-    let why = match &then {
-        Key::Reads(_) => String::from(
-            "after this restore, the key of the second factors is not the one that sealed those of these accounts",
-        ),
-        Key::None => String::from("after this restore, this node has no key of the second factors"),
-        Key::Unread(why) => {
-            format!("after this restore, the key of the second factors does not read: {why}")
-        }
-    };
     lines.push(format!(
         "{why}. So no code of an app logs these accounts in. Each needs a recovery code, or `tadoru accounts totp-off \
          NAME` on this host:"

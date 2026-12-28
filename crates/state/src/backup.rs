@@ -1640,7 +1640,8 @@ pub fn would_remove(staged: &Staged, state_root: &Path) -> Result<Vec<PathBuf>, 
         // listed. Found by review.
         for (_, path) in walk_but(&owned, &owned, &sweep.keys)? {
             let relative = path.strip_prefix(state_root).unwrap_or(&path);
-            if sweep.removes_file(relative) {
+            let relative = (sweep.keys.seal_key).spelled_below(state_root, relative)?;
+            if sweep.removes_file(&relative) {
                 going.push(path);
             }
         }
@@ -1666,7 +1667,9 @@ pub fn would_remove_directories(
             continue;
         }
         for directory in directories_in(&owned, &keys)? {
-            if !carried.iter().any(|path| path.starts_with(&directory)) {
+            let relative = directory.strip_prefix(state_root).unwrap_or(&directory);
+            let stays = state_root.join(keys.seal_key.spelled_below(state_root, relative)?);
+            if !carried.iter().any(|path| path.starts_with(&stays)) {
                 going.push(directory);
             }
         }
@@ -2122,6 +2125,7 @@ impl Sweep {
             if self.keys.is_entry(directory, &name, &path)? {
                 continue;
             }
+            let path = (self.keys.seal_key).spelled(directory, Path::new(&name), path)?;
             let mut kind = entry.file_type();
             if kind == FileType::Unknown {
                 let stat =
@@ -2180,6 +2184,8 @@ impl Sweep {
             if self.keys.is_entry(directory, &name, &path)? {
                 continue;
             }
+            // The key of the second factors and its directory by the path that the rest goes by.
+            let path = (self.keys.seal_key).spelled(directory, Path::new(&name), path)?;
             if kind == FileType::Unknown {
                 let stat =
                     rustix::fs::statat(directory, name.as_os_str(), AtFlags::SYMLINK_NOFOLLOW)

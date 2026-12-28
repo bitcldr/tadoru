@@ -15,12 +15,14 @@ const CONFIGURATION: &str =
 const LEDGER_COMES: &str =
     "the ledger comes from the archive, so the history of the changes since then is gone";
 const LEDGER_STAYS: &str = "the ledger of this node stays, because the archive carries none";
-const ACCOUNTS_COME: [&str; 8] = [
+const ACCOUNTS_COME: [&str; 10] = [
     "the accounts come from the archive, and each session ends:",
     "  an account that was turned off since is on again, with its tokens. Turn it off again",
     "  an account that was removed since is back, and one that was made since is gone",
     "  a token that was revoked since works again. Revoke it again",
     "  a password that was changed since is the old one. Change it again",
+    "  a second factor that was removed since is back with its old seed, and one that was added since is gone",
+    "  a recovery code that was used since works again",
     "  a role, a right or a membership that was taken away since is back. Take it away again",
     "  the history of the accounts and of the sessions since then is gone",
     "  `tadoru accounts` changes an account before the server starts",
@@ -139,7 +141,7 @@ fn the_list_does_not_count_the_key_of_a_signed_zone() {
         let mut said = list(&node.roots, archive, Some(&node.passphrase), yes);
         said.pop().unwrap()
     };
-    let accounts = ACCOUNTS_COME[7];
+    let accounts = ACCOUNTS_COME[9];
     let archive = node.archive("zone.tar.gz");
     assert_eq!(last(&archive, false), accounts);
     assert_eq!(last(&archive, true), accounts);

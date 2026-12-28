@@ -382,3 +382,89 @@ fn the_key_is_no_secret_to_replace_again() {
     let (archive, _) = node.archive("b.tar.gz", true);
     assert!(node.restore(&archive, true, false).unwrap().contains(again));
 }
+
+/// A key that does not read now for its mode, or for the one of a directory above it, is not said to be lost: the
+/// preview and the run say that the next start tells, and name nobody. The restore of an archive with another secret gives
+/// `secrets/` its mode, and the key reads after it. The control: with the right modes the same archives count the apps.
+/// Break: take each fault of the file for a key that is lost.
+#[test]
+fn a_key_that_does_not_read_for_a_mode_is_not_said_to_be_lost() {
+    const LATER: &str = "accounts with a second factor after this restore: 2. The key of the second factors here \
+                         cannot be read now: ";
+    const WORK: &str = "Those whose app still works: 2";
+    let source = enrolled(false);
+    let (plain, _) = source.archive("a.tar.gz", false);
+    let key = source.roots.state.path.join(state::backup::SEAL_KEY_FILE);
+    std::fs::remove_file(&key).unwrap();
+    source.put(TSIG, b"the key of the archive");
+    let (other, _) = source.archive("b.tar.gz", true);
+    for (archive, open, at, mode, why, reads_then) in [
+        (&plain, false, "", 0, "", true),
+        (&plain, false, "secrets", 0o750, "0700", false),
+        (&plain, false, "secrets/accounts", 0o755, "0700", false),
+        (
+            &plain,
+            false,
+            state::backup::SEAL_KEY_FILE,
+            0o644,
+            "0600",
+            false,
+        ),
+        (
+            &plain,
+            false,
+            state::backup::SEAL_KEY_FILE,
+            0,
+            "does not read",
+            false,
+        ),
+        (&other, true, "secrets", 0o750, "0700", true),
+    ] {
+        let node = Node::new();
+        node.put_key(1);
+        if !at.is_empty() {
+            let mode = std::fs::Permissions::from_mode(mode);
+            std::fs::set_permissions(node.roots.state.path.join(at), mode).unwrap();
+        }
+        for yes in [false, true] {
+            let said = node.restore(archive, open, yes).unwrap();
+            assert_eq!(said.contains(LATER), !at.is_empty(), "{at} {yes}: {said}");
+            assert_eq!(said.contains(WORK), at.is_empty(), "{at} {yes}: {said}");
+            assert!(said.contains(why), "{at} {yes}: {said}");
+            assert!(!said.contains(NEEDS), "{at} {yes}: {said}");
+        }
+        let root = std::fs::File::open(&node.roots.state.path).unwrap();
+        let read = front::secrets::seal_key::at_a_restore(root.into());
+        assert_eq!(read.is_ok_and(|key| key.is_some()), reads_then, "{at}");
+    }
+}
+
+/// A run in place of another restore finds a file beside the key that stays. It names that file and not the directory,
+/// so nobody moves the key away with it. Break: name the entry of `secrets/`.
+#[test]
+fn a_run_that_takes_over_never_asks_for_a_move_of_the_directory_of_the_key() {
+    let source = enrolled(false);
+    let (archive, _) = source.archive("a.tar.gz", true);
+    let node = Node::new();
+    let (other, _) = node.archive("other.tar.gz", false);
+    RESTORE_STOPS_AT.with(|at| at.set(Some("before the publication")));
+    let stopped = node.restore(&archive, true, true);
+    RESTORE_STOPS_AT.with(|at| at.set(None));
+    assert!(stopped.unwrap_err().contains("a test stopped"));
+    node.put("secrets/accounts/notes", b"a file of a person");
+    let mut report = Vec::new();
+    let refused = restore_taking_over(&node.roots, &other, None, true, &mut report).unwrap_err();
+    let directory = node.roots.state.path.join("secrets/accounts");
+    let notes = directory.join("notes");
+    assert!(
+        refused.contains(&format!("refused: {} is or holds a file", notes.display())),
+        "{refused}"
+    );
+    assert!(
+        !refused.contains(&format!("{} ", directory.display())),
+        "{refused}"
+    );
+    std::fs::remove_file(&notes).unwrap();
+    restore_taking_over(&node.roots, &other, None, true, &mut report).unwrap();
+    assert_eq!(node.has().key, Some(vec![1; SealKey::LEN]));
+}

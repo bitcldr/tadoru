@@ -51,6 +51,8 @@ pub(super) struct OnDisk {
     /// The state root, for a walk by the path. Empty in the default, which then takes no path.
     root: PathBuf,
     id: Option<(u64, u64)>,
+    /// The key of the second factors, which the same walks know by its device and inode too.
+    pub(super) seal_key: super::seal_key::OnDisk,
 }
 
 impl OnDisk {
@@ -75,13 +77,14 @@ impl OnDisk {
 
     fn looked(from: impl AsFd, way: &Path, state_root: &Path) -> Result<Self, StoreError> {
         let path = Path::new(PARTS[0]).join(hooks::keys_name(NAME));
+        let seal_key = super::seal_key::OnDisk::looked(&from, way, state_root)?;
         let id = match rustix::fs::statat(from, way.join(&path), AtFlags::SYMLINK_NOFOLLOW) {
             Ok(found) => Some(id(&found)),
             Err(Errno::NOENT | Errno::NOTDIR | Errno::LOOP | Errno::ACCESS) => None,
             Err(error) => return Err(failed_at(LOOK, &state_root.join(path), error)),
         };
         let root = state_root.to_path_buf();
-        Ok(Self { root, id })
+        Ok(Self { root, id, seal_key })
     }
 
     /// The rule: whether the entry at `relative` from the state root is this directory. `found` reads
@@ -158,7 +161,7 @@ const LOOK: &str = "looking for the keys of the signed zones";
 /// The device and the inode of a status.
 // The types of `st_dev` and `st_ino` differ between the backends of rustix.
 #[allow(clippy::unnecessary_cast)]
-fn id(found: &Stat) -> (u64, u64) {
+pub(super) fn id(found: &Stat) -> (u64, u64) {
     (found.st_dev as u64, found.st_ino as u64)
 }
 

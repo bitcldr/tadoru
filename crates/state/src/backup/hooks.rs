@@ -48,6 +48,11 @@ pub(in crate::backup) mod sweep {
     pub(in crate::backup) fn keys_name(name: &'static str) -> &'static str {
         name
     }
+
+    #[inline(always)]
+    pub(in crate::backup) fn seal_key_at(path: &'static str) -> &'static str {
+        path
+    }
 }
 
 /// The points where a test of another crate stops the files of a restore, as a crash would there:
@@ -186,10 +191,17 @@ pub(crate) mod sweep {
         /// directory that folds case finds one that it lists in another spelling.
         pub(crate) static KEYS_NAME: std::cell::Cell<Option<&'static str>> =
             const { std::cell::Cell::new(None) };
+        /// The path that a look for the key of the second factors finds, for the same reason.
+        pub(crate) static SEAL_KEY_AT: std::cell::Cell<Option<&'static str>> =
+            const { std::cell::Cell::new(None) };
     }
 
     pub(in crate::backup) fn keys_name(name: &'static str) -> &'static str {
         KEYS_NAME.with(std::cell::Cell::get).unwrap_or(name)
+    }
+
+    pub(in crate::backup) fn seal_key_at(path: &'static str) -> &'static str {
+        SEAL_KEY_AT.with(std::cell::Cell::get).unwrap_or(path)
     }
 
     pub(in crate::backup) fn listed(relative: &Path) {
