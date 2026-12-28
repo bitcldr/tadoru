@@ -5,7 +5,7 @@ import assert from "node:assert/strict"
 
 import { screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
-import { test } from "vitest"
+import { beforeEach, test, vi } from "vitest"
 
 import { YourAccount } from "@/features/accounts/your-account"
 import i18n from "@/i18n"
@@ -16,6 +16,17 @@ import { json, problem } from "../../helpers.ts"
 import { callsTo, renderPage, serve } from "../../render-page.tsx"
 
 const words = (key: string, values?: Record<string, unknown>) => i18n.t(key, values ?? {})
+
+const toasts: unknown[][] = []
+vi.mock("@/lib/feedback/toast", async (original) => ({
+  ...(await original<typeof import("@/lib/feedback/toast")>()),
+  // Every word that a toast shows, so the test also sees a second line.
+  info: (...said: unknown[]) => toasts.push(["info", ...said.filter((part) => typeof part === "string")]),
+}))
+beforeEach(() => {
+  toasts.length = 0
+})
+const UNSEEN = "The server made the token tk_new, but its secret did not show. Revoke it, and make a new one."
 
 const DAY = 24 * 60 * 60
 const NOW = Math.floor(Date.now() / 1000)
@@ -35,7 +46,7 @@ const LATER: TokenRow = {
 }
 
 const ADD = "/api/tokens"
-function playServer({ tokens = [] as TokenRow[], answers = [] as (() => Response)[] } = {}) {
+function playServer({ tokens = [] as TokenRow[], answers = [] as (() => Response | Promise<Response>)[] } = {}) {
   return serve((request, path) => {
     if (path === ADD && request.method === "POST")
       return answers.shift()?.() ?? json({ id: "tk_new", token: SECRET, expires_at: NOW + 90 * DAY })
@@ -239,19 +250,51 @@ for (const [name, key, refusal] of [
   })
 }
 
-test("a new token with no answer says so in the form, and the list reads again", async () => {
+const offline = (): Response => {
+  throw new TypeError("Failed to fetch")
+}
+const LOOK =
+  "The server can have made the token.Look in the list of tokens. If a new one is there, revoke it, because nobody can see its secret again. Then make a new one."
+const BUSY = { type: "/problems/busy", title: "Busy", detail: "Try again in 1 second" }
+for (const [name, answer, said] of [
+  ["no answer", offline, LOOK],
+  ["a late 503 with no words", () => new Response(null, { status: 503 }), LOOK],
+  ["an answer that does not read", () => new Response("{", { headers: { "content-type": "application/json" } }), LOOK],
+  ["a 503 with the words of the server", () => problem(503, BUSY), "BusyTry again in 1 second"],
+] as const) {
+  test(`a new token with ${name} says what to do, and the list reads again`, async () => {
+    const user = userEvent.setup()
+    const { calls } = playServer({ answers: [answer] })
+    const page = open()
+    const form = await openForm(user)
+    const reads = callsTo(calls, "GET", "/api/tokens").length
+    await user.type(own(form), OWN_PASSWORD)
+    await send(user, form)
+    const alert = await within(form).findByRole("alert")
+    assert.equal(alert.textContent, said)
+    await waitFor(() => assert.equal(document.activeElement === alert, true))
+    await waitFor(() => assert.equal(callsTo(calls, "GET", "/api/tokens").length, reads + 1))
+    assert.equal(own(form).value, "")
+    assertKeptNowhere(page)
+  })
+}
+
+test("a token that is made after the page is gone gives a toast with its id and not its secret", async () => {
   const user = userEvent.setup()
-  const offline = (): Response => {
-    throw new TypeError("Failed to fetch")
-  }
-  const { calls } = playServer({ answers: [offline] })
+  let answer = () => {}
+  const held = new Promise<Response>(
+    (resolve) => (answer = () => resolve(json({ id: "tk_new", token: SECRET, expires_at: NOW + 90 * DAY }))),
+  )
+  const { calls } = playServer({ answers: [() => held] })
   const page = open()
   const form = await openForm(user)
-  const reads = callsTo(calls, "GET", "/api/tokens").length
   await user.type(own(form), OWN_PASSWORD)
   await send(user, form)
-  const alert = await within(form).findByRole("alert")
-  await waitFor(() => assert.equal(document.activeElement === alert, true))
-  await waitFor(() => assert.equal(callsTo(calls, "GET", "/api/tokens").length, reads + 1))
+  await waitFor(() => assert.equal(bodies(calls).length, 1))
+  page.unmount()
+  assert.deepEqual(toasts, [])
+  answer()
+  await waitFor(() => assert.deepEqual(toasts, [["info", UNSEEN]]))
+  assert.equal(JSON.stringify(toasts).includes(SECRET), false)
   assertKeptNowhere(page)
 })

@@ -2,7 +2,7 @@
 // sends, and the draft over a newer set. The form serves any holder of rights, so nothing here names one.
 // This file gives keys of common.json and no English.
 import type { RightsList } from "../../lib/api/account-groups.ts"
-import { BAD_BODY_PROBLEM_TYPE, NETWORK_PROBLEM_TYPE, type Problem } from "../../lib/api/problem.ts"
+import type { Problem } from "../../lib/api/problem.ts"
 import type { Phrase } from "../../lib/phrase.ts"
 import { zoneName } from "../../lib/record-line.ts"
 import { LEVELS, plainZone, type Section, SECTIONS } from "../../lib/session/rights.ts"
@@ -109,10 +109,6 @@ const STALE = "/problems/stale-rights"
 
 // Somebody changed the rights since the read of the tag.
 export const isStale = (problem: Problem) => problem.type === STALE
-
-// The save can have reached the store, because its answer got lost or the server failed.
-export const isUnknown = ({ type, status }: Problem) =>
-  type === NETWORK_PROBLEM_TYPE || type === BAD_BODY_PROBLEM_TYPE || status >= 500
 
 // The row that a refusal names: a part by its word, or a zone by the id of its row. The place counts the
 // entries of the set that the save sent. Null for a refusal that names no row.

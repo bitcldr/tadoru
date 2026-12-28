@@ -25,9 +25,10 @@ import { useOwnPassword } from "@/features/accounts/use-own-password"
 import { useRefusalFocus } from "@/features/accounts/use-refusal-focus"
 import { useKept } from "@/hooks/use-kept"
 import { useUnmountSignal } from "@/hooks/use-unmount-signal"
-import type { Problem } from "@/lib/api/problem"
+import { consoleProblem, isUnknown, type Problem, TOKEN_UNKNOWN_PROBLEM_TYPE } from "@/lib/api/problem"
 import { runSecret } from "@/lib/api/secret-change"
 import type { Created } from "@/lib/api/tokens"
+import type { Translate } from "@/lib/feedback/problem-message"
 import { failed, info } from "@/lib/feedback/toast"
 import { takesDone } from "@/lib/form-close"
 import { type Phrase, textOf } from "@/lib/phrase"
@@ -38,6 +39,19 @@ type NewTokenProps = {
 }
 
 type Named = { id: string; name: string }
+
+// The toast of a token that nobody saw holds an id and two things to do, so it stays longer than the 4 seconds
+// of the other toasts.
+const UNSEEN_TOAST_MS = 10_000
+
+// The words of a refusal, at the top of the form or in a toast. Where the server can have made the token and
+// sent no words of its own, the console says what to do, because a second try can make a second token.
+function refusalOf(problem: Problem, t: Translate): Problem {
+  if (problem.type === "/problems/account-off") return { ...problem, detail: t("tokens.turnOnFirst") }
+  // An answer without a problem document has this type, or a type of the console with the status 0.
+  const wordless = problem.type === "about:blank" || problem.status === 0
+  return isUnknown(problem) && wordless ? consoleProblem(TOKEN_UNKNOWN_PROBLEM_TYPE, t("tokens.lookFirst")) : problem
+}
 
 // "New token" in the form drawer: an optional label, the end of the token and the password of the
 // user, then the token once. The server shows the token this once only, and
@@ -140,20 +154,20 @@ function NewTokenForm({ open, busy, setBusy, account, onGone }: NewTokenFormProp
         return
       }
       // A form that went shows no refusal.
-      if (alive().aborted) return failed(answer.problem, t)
+      if (alive().aborted) return failed(refusalOf(answer.problem, t), t)
       if (own.takes(answer.problem)) return
       const { type, title } = answer.problem
       if (type === "/problems/invalid-label") return refuse("label", title)
       if (type === "/problems/invalid-expiry" && ends === "other") return refuse("days", title)
-      setProblem(
-        type === "/problems/account-off" ? { ...answer.problem, detail: t("tokens.turnOnFirst") } : answer.problem,
-      )
+      setProblem(refusalOf(answer.problem, t))
       refused()
       return
     }
     // The secret lives in this form alone: the mutation lets it go.
     const created = takeSecret(answer, reset)
-    if (!alive().aborted) setToken(created)
+    // A form that went shows no secret, so a toast names the token by its public id alone.
+    if (alive().aborted) return info(t("tokens.madeUnseen", { id: created.id }), undefined, UNSEEN_TOAST_MS)
+    setToken(created)
   }
 
   // A close asks first once a field changed, and while the token shows until "Copy" worked.

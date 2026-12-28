@@ -31,7 +31,7 @@ import {
 } from "../../lib/api/account-groups.ts"
 import { type Result, unwrap } from "../../lib/api/client.ts"
 import { keys, startChange } from "../../lib/api/keys.ts"
-import { NETWORK_PROBLEM_TYPE } from "../../lib/api/problem.ts"
+import { isUnknown, NETWORK_PROBLEM_TYPE } from "../../lib/api/problem.ts"
 import { proofOf } from "../../lib/api/proof.ts"
 import { readOwnRights } from "../../lib/api/session.ts"
 import { secretChange } from "../../lib/api/secret-change.ts"
@@ -46,7 +46,7 @@ import {
 } from "../../lib/api/tokens.ts"
 import { changeOwnPassword, type OwnPasswordOutcome } from "./password-change.ts"
 import { pageBelow } from "../../lib/older-pages.ts"
-import { isStale, isUnknown } from "./rights-draft.ts"
+import { isStale } from "./rights-draft.ts"
 import { FIRST_HISTORY_PAGE, HISTORY_PAGE, pagesHistory } from "./paging.ts"
 
 // send is the fetch of a test. It does not change what a read means, so it stays out of each key.
@@ -252,7 +252,7 @@ export function memberRemove(send?: typeof fetch) {
 
 // The server shows the secret of a new token once. The variables hold the password of the user,
 // so the change leaves the cache as it settles, and the form resets it after each answer.
-// Where no answer came, the server can have made the token, so the list reads again. `account` is the
+// Where the outcome is unknown, the server can have made the token, so the list reads again. `account` is the
 // account that the token acts as, and without it the token acts as the user.
 export function tokenAdd(send?: typeof fetch) {
   return secretChange(
@@ -261,7 +261,7 @@ export function tokenAdd(send?: typeof fetch) {
       (answer: Result<Created>) => (!answer.ok && answer.problem.status === 404 ? "account" : "token"),
       ({ account, ...token }: TokenInput & { account?: string }) =>
         account === undefined ? createToken(token, send) : createAccountToken(account, token, send),
-      changedLists,
+      (answer) => changedLists(answer) || (!answer.ok && isUnknown(answer.problem)),
       send,
     ),
   )

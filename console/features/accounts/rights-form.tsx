@@ -8,7 +8,6 @@ import type { Busy } from "@/features/accounts/form"
 import { sectionPhrase } from "@/features/accounts/group-view"
 import {
   isStale,
-  isUnknown,
   type Moved,
   rebase,
   refusedRow,
@@ -24,7 +23,7 @@ import { rolePhrase } from "@/features/accounts/view"
 import { useUnmountSignal } from "@/hooks/use-unmount-signal"
 import type { RightsList, TaggedRights } from "@/lib/api/account-groups"
 import type { Result } from "@/lib/api/client"
-import type { Problem } from "@/lib/api/problem"
+import { isUnknown, type Problem } from "@/lib/api/problem"
 import { problemText } from "@/lib/feedback/problem-message"
 import { takesDone } from "@/lib/form-close"
 import { textOf } from "@/lib/phrase"

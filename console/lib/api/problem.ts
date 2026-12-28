@@ -93,6 +93,9 @@ export const SUPERSEDED_PROBLEM_TYPE = "console/superseded"
 // - Command refused: the history says that the server refused a write whose
 //   outcome was not known at its answer. The detail is the reason of its row.
 export const COMMAND_REFUSED_PROBLEM_TYPE = "console/command-refused"
+// - Token unknown: a request for a new token has no answer that says whether the
+//   server made it. The detail tells the user what to do.
+export const TOKEN_UNKNOWN_PROBLEM_TYPE = "console/token-unknown"
 
 // The server refuses a change with this type and the status 403 when the
 // forgery token is missing or wrong. The console sends the token of its
@@ -112,6 +115,12 @@ export function endsSession(problem: Problem): boolean {
   return problem.status === 401 || (problem.status === 403 && problem.type === FORGERY_TOKEN_PROBLEM_TYPE)
 }
 
+// True when the change can have reached the store, because its answer got lost or does not read, or because the
+// server failed.
+export function isUnknown({ type, status }: Problem): boolean {
+  return type === NETWORK_PROBLEM_TYPE || type === BAD_BODY_PROBLEM_TYPE || status >= 500
+}
+
 // The server refuses a request that the account has no right to with the first
 // type, and a change that touches a part that the account cannot change with
 // the second.
@@ -129,6 +138,7 @@ export type ConsoleProblemType =
   | typeof NO_HEALTH_PROBLEM_TYPE
   | typeof SUPERSEDED_PROBLEM_TYPE
   | typeof COMMAND_REFUSED_PROBLEM_TYPE
+  | typeof TOKEN_UNKNOWN_PROBLEM_TYPE
 
 const CONSOLE_TITLES: Record<ConsoleProblemType, string> = {
   [NETWORK_PROBLEM_TYPE]: "Network failure",
@@ -137,6 +147,7 @@ const CONSOLE_TITLES: Record<ConsoleProblemType, string> = {
   [NO_HEALTH_PROBLEM_TYPE]: "No report",
   [SUPERSEDED_PROBLEM_TYPE]: "Superseded",
   [COMMAND_REFUSED_PROBLEM_TYPE]: "Refused",
+  [TOKEN_UNKNOWN_PROBLEM_TYPE]: "Unknown outcome",
 }
 
 // A problem of the console. Its status is 0, so no caller takes it for a

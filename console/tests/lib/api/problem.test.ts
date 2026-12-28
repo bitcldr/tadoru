@@ -4,6 +4,7 @@ import { test } from "node:test"
 import {
   BAD_BODY_PROBLEM_TYPE,
   consoleProblem,
+  isUnknown,
   NETWORK_PROBLEM_TYPE,
   toProblem,
   UNKNOWN_ROLE_PROBLEM_TYPE,
@@ -250,4 +251,20 @@ test("a 409 catalog-moved keeps the plan that waits now, and null where none wai
   for (const more of [{}, { held: "d" }, ...broken]) {
     assert.equal(Object.hasOwn(await read(more), "held"), false, JSON.stringify(more))
   }
+})
+
+test("the outcome is unknown with no answer, a body that does not read and a failure of the server", () => {
+  const unknown = [
+    consoleProblem(NETWORK_PROBLEM_TYPE, ""),
+    consoleProblem(BAD_BODY_PROBLEM_TYPE, ""),
+    ...[500, 503, 504].map((status) => ({ type: "about:blank", title: "", status })),
+  ]
+  assert.deepEqual(unknown.map(isUnknown), [true, true, true, true, true])
+  const known = [404, 409, 499].map((status) => ({ type: "about:blank", title: "", status }))
+  assert.deepEqual([...known, consoleProblem(UNKNOWN_ROLE_PROBLEM_TYPE, "")].map(isUnknown), [
+    false,
+    false,
+    false,
+    false,
+  ])
 })

@@ -353,6 +353,9 @@ administrator leaves, look at "Made by" of the tokens, and revoke each one that 
 If the account is off, the server makes no token, and the panel says "Turn the account on first". If the
 account is gone, a message says so, the panel closes and the page reads the lists again.
 
+If no clear answer comes, the panel stays open and says "The server can have made the token." Look in the list of
+tokens. If a new one is there, revoke it, because nobody can see its secret again. Then make a new one.
+
 ### Revoke a token
 
 1. Open the menu at the end of the row of the token, and click "Revoke". The panel of the token has the

@@ -95,6 +95,15 @@ export const ACCOUNTS_WORDS: readonly (readonly [string, string])[] = [
   ["tokens.newEnds", "This token ends on {{time}}."],
   ["tokens.newNoEnd", "This token has no end."],
   ["tokens.turnOnFirst", "Turn the account on first"],
+  ["problem.tokenUnknown", "The server can have made the token."],
+  [
+    "tokens.lookFirst",
+    "Look in the list of tokens. If a new one is there, revoke it, because nobody can see its secret again. Then make a new one.",
+  ],
+  [
+    "tokens.madeUnseen",
+    "The server made the token {{id}}, but its secret did not show. Revoke it, and make a new one.",
+  ],
   ["tokens.empty", "No tokens yet."],
   ["tokens.revoke", "Revoke"],
   ["tokens.revokeTitle", "Revoke the token {{id}}?"],

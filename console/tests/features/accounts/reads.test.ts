@@ -136,6 +136,10 @@ const passwordSet = () => json({ tokens_ended: 1 })
 const offline = (): Response => {
   throw new TypeError("Failed to fetch")
 }
+// The answers that do not say whether the change reached the store.
+const late = () => new Response(null, { status: 503 })
+const unreadable = () => new Response("{", { headers: { "content-type": "application/json" } })
+const busy = () => problem(503, { type: "/problems/busy", title: "Busy" })
 
 const PROOF = { password: "the password of ada" }
 const NEW_ACCOUNT = { name: "bob", role: "viewer", password: "a long password", proof: PROOF }
@@ -182,6 +186,9 @@ const CHANGES: [string, (() => Response)[], (send: typeof fetch) => object, unkn
   ],
   ["a new token that the server refused", [wrongPassword], tokenAdd, NEW_TOKEN, []],
   ["a new token with no answer", [offline], tokenAdd, NEW_TOKEN, ALL_THREE],
+  ["a new token with a late 503", [late], tokenAdd, NEW_TOKEN, ALL_THREE],
+  ["a new token with a 503 of the server", [busy], tokenAdd, NEW_TOKEN, ALL_THREE],
+  ["a new token with an answer that does not read", [unreadable], tokenAdd, NEW_TOKEN, ALL_THREE],
   [
     "a new token of another account",
     [() => json({ id: "t2", token: "secret" })],

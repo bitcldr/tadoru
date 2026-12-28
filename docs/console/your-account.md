@@ -123,8 +123,9 @@ An administrator sees the tokens of every account on the Accounts page
    the person who knows the password of the account. A session alone is not enough.
 5. Click "Make token". To stop, click "Cancel". While the server makes the token, "Cancel" is
    gray, and the panel stays open, so you always see the token. The back gesture of a phone still
-   closes the panel then. The server still makes the token, but the panel does not show it. The
-   token works, and it is in the list. Revoke it, and make a new one.
+   closes the panel then. The server still makes the token, but the panel does not show it. A message
+   gives the ID of the token, such as "The server made the token 7a9282af6cc6, but its secret did not
+   show. Revoke it, and make a new one." The token works, and it is in the list.
 
 The panel then shows the token in a box with the label "Token", under the words "Copy this token
 now. The server shows it only once." A line under the box says when the token ends. Copy the token now, and keep it in a safe place:
@@ -166,8 +167,8 @@ If the server refuses the token, the label and the end stay:
   a label that is too long. The cursor moves to the field.
 - The words of the server at the top of the panel: the server refuses for another reason, such as
   too many wrong passwords. The cursor moves to the words.
-- A message at the top of the panel that no answer came: the server can have made the token. Look in the
-  list. If a new token is there, revoke it, because you cannot see its secret part, and make a new one.
+- "The server can have made the token." at the top of the panel: no clear answer came. Look in the list of
+  tokens. If a new one is there, revoke it, because nobody can see its secret again. Then make a new one.
 - When your session ended, the login page opens, as on every page. This also happens when your
   password changed while the server made the token. Then the server makes no token. Log in, and
   make the token again.

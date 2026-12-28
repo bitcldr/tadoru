@@ -84,7 +84,8 @@
     "noHealth": "This account cannot read the state of the server. An administrator can give you rights.",
     "badBody": "The server sent an answer that the console cannot read.",
     "superseded": "A newer request replaced this one.",
-    "commandRefused": "The Audit page shows that the server refused this change."
+    "commandRefused": "The Audit page shows that the server refused this change.",
+    "tokenUnknown": "The server can have made the token."
   },
   "nav": {
     "monitor": "Monitor",
@@ -1863,6 +1864,8 @@
     "newEnds": "This token ends on {{time}}.",
     "newNoEnd": "This token has no end.",
     "turnOnFirst": "Turn the account on first",
+    "lookFirst": "Look in the list of tokens. If a new one is there, revoke it, because nobody can see its secret again. Then make a new one.",
+    "madeUnseen": "The server made the token {{id}}, but its secret did not show. Revoke it, and make a new one.",
     "empty": "No tokens yet.",
     "revoke": "Revoke",
     "revokeTitle": "Revoke the token {{id}}?",

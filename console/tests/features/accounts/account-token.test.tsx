@@ -10,6 +10,8 @@ import { beforeEach, test, vi } from "vitest"
 import { AccountsPage } from "@/features/accounts/admin-page"
 import i18n from "@/i18n"
 import type { AccountRow } from "@/lib/api/accounts"
+import type { Problem } from "@/lib/api/problem"
+import { problemMessage, type Translate } from "@/lib/feedback/problem-message"
 import * as session from "@/lib/session/store"
 
 import { json, problem } from "../../helpers.ts"
@@ -17,11 +19,15 @@ import { callsTo, renderPage, serve } from "../../render-page.tsx"
 
 const words = (key: string, values?: Record<string, unknown>) => i18n.t(key, values ?? {})
 
-const toasts: [string, string][] = []
+const toasts: unknown[][] = []
 vi.mock("@/lib/feedback/toast", async (original) => ({
   ...(await original<typeof import("@/lib/feedback/toast")>()),
-  info: (message: string) => toasts.push(["info", message]),
-  failed: (refusal: { title: string }) => toasts.push(["failed", refusal.title]),
+  // Every word that a toast shows, so the tests also see a second line.
+  info: (...said: unknown[]) => toasts.push(["info", ...said.filter((part) => typeof part === "string")]),
+  failed: (refusal: Problem, t: Translate) => {
+    const { title, detail } = problemMessage(refusal, t)
+    toasts.push(["failed", title, detail])
+  },
 }))
 beforeEach(() => {
   toasts.length = 0
@@ -162,18 +168,57 @@ test("an account that is gone closes the form with a toast, and the lists read a
   assert.equal(document.activeElement === document.body, false)
 })
 
-test("a refusal that comes after the page is gone gets a toast", async () => {
-  const user = userEvent.setup()
-  let answer = () => {}
-  const held = new Promise<Response>(
-    (resolve) => (answer = () => resolve(problem(503, { type: "/problems/busy", title: "Busy" }))),
-  )
-  const { calls } = playServer(() => held)
-  const page = open()
-  await user.type(own(await openForm(user)), `${OWN_PASSWORD}{Enter}`)
-  await waitFor(() => assert.equal(sent(calls, "POST", PATH).length, 1))
-  page.unmount()
-  assert.deepEqual(toasts, [])
-  answer()
-  await waitFor(() => assert.deepEqual(toasts, [["failed", "Busy"]]))
-})
+const offline = (): Response => {
+  throw new TypeError("Failed to fetch")
+}
+const LOOK =
+  "The server can have made the token.Look in the list of tokens. If a new one is there, revoke it, because nobody can see its secret again. Then make a new one."
+const BUSY = { type: "/problems/busy", title: "Busy", detail: "Try again in 1 second" }
+for (const [name, answer, said] of [
+  ["no answer", offline, LOOK],
+  ["a late 503 with no words", () => new Response(null, { status: 503 }), LOOK],
+  ["an answer that does not read", () => new Response("{", { headers: { "content-type": "application/json" } }), LOOK],
+  ["a 503 with the words of the server", () => problem(503, BUSY), "BusyTry again in 1 second"],
+] as const) {
+  test(`${name} says what to do at the top of the form, and the lists read again`, async () => {
+    const user = userEvent.setup()
+    const { calls } = playServer(answer)
+    const page = open()
+    const form = await openForm(user)
+    const reads = sent(calls, "GET", "/api/tokens").length
+    await user.type(own(form), `${OWN_PASSWORD}{Enter}`)
+    const alert = await within(form).findByRole("alert")
+    assert.equal(alert.textContent, said)
+    await waitFor(() => assert.equal(document.activeElement === alert, true))
+    await waitFor(() => assert.equal(sent(calls, "GET", "/api/tokens").length, reads + 1))
+    assert.deepEqual(toasts, [])
+    assertKeptNowhere(page)
+  })
+}
+
+const UNSEEN = "The server made the token tk_new, but its secret did not show. Revoke it, and make a new one."
+for (const [name, late, said] of [
+  ["a refusal", () => problem(503, BUSY), ["failed", "Busy", "Try again in 1 second"]],
+  [
+    "a late 503",
+    () => new Response(null, { status: 503 }),
+    ["failed", words("problem.tokenUnknown"), words("tokens.lookFirst")],
+  ],
+  ["a new token", made, ["info", UNSEEN]],
+] as const) {
+  test(`${name} that comes after the page is gone gets a toast, without the secret`, async () => {
+    const user = userEvent.setup()
+    let answer = () => {}
+    const held = new Promise<Response>((resolve) => (answer = () => void Promise.resolve(late()).then(resolve)))
+    const { calls } = playServer(() => held)
+    const page = open()
+    await user.type(own(await openForm(user)), `${OWN_PASSWORD}{Enter}`)
+    await waitFor(() => assert.equal(sent(calls, "POST", PATH).length, 1))
+    page.unmount()
+    assert.deepEqual(toasts, [])
+    answer()
+    await waitFor(() => assert.deepEqual(toasts, [said]))
+    assert.equal(JSON.stringify(toasts).includes(SECRET), false)
+    assertKeptNowhere(page)
+  })
+}
