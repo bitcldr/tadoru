@@ -7,7 +7,7 @@ import { latest } from "../latest.ts"
 import * as session from "../session/store.ts"
 import type { Identity, Role } from "../session/store.ts"
 import { forgetWrongCodes, keepWrongCodes, keptWrongCodes } from "../session/wrong-codes.ts"
-import { call, type Result } from "./client.ts"
+import { call, isRenewing, renewed, type Result } from "./client.ts"
 import * as sdk from "./gen/sdk.gen.ts"
 import { keys } from "./keys.ts"
 import { secretChange } from "./secret-change.ts"
@@ -15,6 +15,8 @@ import {
   BAD_BODY_PROBLEM_TYPE,
   consoleProblem,
   endsSession,
+  FORGERY_TOKEN_PROBLEM_TYPE,
+  LOGOUT_UNKNOWN_PROBLEM_TYPE,
   NETWORK_PROBLEM_TYPE,
   type Problem,
   SUPERSEDED_PROBLEM_TYPE,
@@ -229,7 +231,11 @@ async function rereadRights(
   if (JSON.stringify([next.identity, next.rights]) !== JSON.stringify([held.identity, held.rights])) {
     explained.refusals.clear()
   }
-  session.refresh(generation, next)
+  // Another forgery token for the same account comes with another cookie, such as the one of a second factor
+  // that went on while its answer got lost. A request with the old ones is then one of an older session.
+  const renewsSession = next.csrf !== undefined && held.csrf !== undefined && next.csrf !== held.csrf
+  if (renewsSession) session.renew(generation, next)
+  else session.refresh(generation, next)
   return "read"
 }
 
@@ -339,24 +345,70 @@ export function logOut(send?: typeof fetch): Promise<Result<undefined>> {
 
 // The interceptor of the client sends the forgery token. The store is cleared when
 // the server ends the session, or answers 401 because the session ended
-// before. A 403 that refuses the forgery token also clears it: a login in
-// another tab replaced the cookie, so this session is over. On any other
+// before. A request that renews the session goes first, because its answer brings another cookie. On a 403
+// that refuses the forgery token, the browser has another cookie than this page knows. The console then reads
+// whose it is: the logout goes out once more with its token, and a cookie of another account stays. If the
+// console cannot learn that, the logout did not work, and it says so. On any other
 // refusal, the store stays. While the request runs, the
 // store marks the logout. So a clear in that time ends the session with the
 // reason "logout", and the dashboard opens the login page with no next. The
 // answer acts only on the session that sent the request. A newer login stops
 // the request, and the answer gives a superseded problem.
 async function endSession(signal: AbortSignal, send?: typeof fetch): Promise<Result<undefined>> {
-  const generation = session.generation()
+  const account = session.get()?.identity.id
   session.beginLogout()
-  const answer = await call(sdk.logOut({ headers: SET_ELSEWHERE, signal, fetch: send }))
-  if (answer.ok || endsSession(answer.problem)) {
+  if (isRenewing()) await renewed()
+  if (signal.aborted) return SUPERSEDED
+  const generation = session.generation()
+  // The end of the session is the matter of this function, so the handler of a 401 does not run.
+  const leave = (csrf?: string) =>
+    call(
+      sdk.logOut({
+        headers: csrf === undefined ? SET_ELSEWHERE : { ...SET_ELSEWHERE, "x-csrf-token": csrf },
+        signal,
+        fetch: send,
+        meta: IGNORE_UNAUTHORIZED,
+      }),
+    )
+  // The session can end while the logout waits, and the browser can still have a newer cookie.
+  let answer: Result<unknown> | null = session.get() === null ? null : await leave()
+  if (answer === null || (!answer.ok && answer.problem.type === FORGERY_TOKEN_PROBLEM_TYPE)) {
+    const found = await cookieToken(account, signal, send)
+    if (found === "none") answer = { ok: true, data: undefined, etag: undefined }
+    else if (found === "unknown") answer = LOGOUT_UNKNOWN
+    else {
+      answer = await leave(found.csrf)
+      if (!answer.ok && answer.problem.type === FORGERY_TOKEN_PROBLEM_TYPE) answer = LOGOUT_UNKNOWN
+    }
+  }
+  if (answer.ok || answer.problem.status === 401) {
     session.clear(generation)
     return { ok: true, data: undefined, etag: undefined }
   }
   if (signal.aborted) return SUPERSEDED
   if (session.generation() === generation) session.cancelLogout()
   return answer
+}
+
+const LOGOUT_UNKNOWN: Result<never> = {
+  ok: false,
+  problem: consoleProblem(LOGOUT_UNKNOWN_PROBLEM_TYPE, "the server did not say whose session the cookie opens"),
+}
+
+// The forgery token of the session that the cookie of the browser opens. "none" where it opens no session of
+// this account, and "unknown" where the server does not say.
+async function cookieToken(
+  account: string | undefined,
+  stopped: AbortSignal,
+  send: typeof fetch | undefined,
+): Promise<{ csrf: string } | "none" | "unknown"> {
+  const signal = AbortSignal.any([stopped, AbortSignal.timeout(READ_DEADLINE_MS)])
+  const answer = await call(sdk.readSession({ headers: SET_ELSEWHERE, signal, fetch: send, meta: IGNORE_UNAUTHORIZED }))
+  if (!answer.ok) return endsSession(answer.problem) ? "none" : "unknown"
+  const { id, csrf } = (answer.data ?? {}) as Record<string, unknown>
+  if (typeof id !== "string") return "unknown"
+  if (id !== account) return "none"
+  return typeof csrf === "string" ? { csrf } : "unknown"
 }
 
 // Checks the shape of the answer. The body can be empty or null, or have no

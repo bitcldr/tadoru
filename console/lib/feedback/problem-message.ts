@@ -6,6 +6,7 @@ import {
   NETWORK_PROBLEM_TYPE,
   type Problem,
   SUPERSEDED_PROBLEM_TYPE,
+  LOGOUT_UNKNOWN_PROBLEM_TYPE,
   TOKEN_UNKNOWN_PROBLEM_TYPE,
   UNKNOWN_ROLE_PROBLEM_TYPE,
   NO_HEALTH_PROBLEM_TYPE,
@@ -35,6 +36,7 @@ const CONSOLE_PROBLEMS = new Map<string, string>([
   [SUPERSEDED_PROBLEM_TYPE, "problem.superseded"],
   [COMMAND_REFUSED_PROBLEM_TYPE, "problem.commandRefused"],
   [TOKEN_UNKNOWN_PROBLEM_TYPE, "problem.tokenUnknown"],
+  [LOGOUT_UNKNOWN_PROBLEM_TYPE, "problem.logoutUnknown"],
 ])
 
 // A problem document of the server gives its title and detail as they are.

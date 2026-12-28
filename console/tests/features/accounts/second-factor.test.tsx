@@ -335,6 +335,7 @@ const LOSSES: [string, Give][] = [
   ["a lost answer", lost],
   ["an answer that the write can still land", () => refuse(503, "still-writing")],
   ["a second try after a lost answer", () => refuse(409, "factor-on")],
+  ["a good answer without its parts", () => json({})],
 ]
 for (const [what, answer] of LOSSES) {
   test(`${what} reads the session, which says that the factor is on without its codes`, async () => {
@@ -376,8 +377,17 @@ test("with no answer at all, the drawer does not know, and asks the server again
   await sendCode(user, box)
   await heading(box, "factor.unknownTitle")
   assert.equal(document.body.innerHTML.includes(SECRET), false)
-  await user.click(button(box, "factor.ask"))
+  // While the console asks, the button is off and keeps the focus. A second click asks nothing.
+  const read = waiting()
+  who.answer = read.answer
+  const ask = button(box, "factor.ask")
+  await user.click(ask)
+  await user.click(ask)
+  assert.deepEqual([ask.getAttribute("aria-disabled"), ask.hasAttribute("disabled")], ["true", false])
+  await read.lose()
   await says(box, words("factor.stillUnknown"))
+  assert.equal(document.activeElement === ask, true)
+  assert.equal(ask.getAttribute("aria-disabled"), null)
   // The code never arrived, so the secret still waits.
   who.answer = () => json(ADA)
   await user.click(button(box, "factor.ask"))
@@ -423,4 +433,129 @@ test("the page reads the session as it opens, so it shows a factor that another 
   await waitFor(() => assert.equal(screen.queryAllByText(words("factor.on")).length, 1))
   assert.equal(screen.queryAllByText(words("factor.codesLeft", { count: 1 })).length, 1)
   assert.equal(screen.queryAllByRole("button", { name: words("factor.turnOn") }).length, 0)
+})
+
+// No text tells the user to delete the entry of the app, or says that the factor stays off.
+const FINAL = ["factor.closeOff", "factor.closeOffAgain", "factor.expiredHelp"]
+const saysNothingFinal = (box: HTMLElement) => {
+  for (const key of FINAL) assert.equal(within(box).queryAllByText(words(key)).length, 0, key)
+}
+const NO_SESSION = () => refuse(401, "unauthenticated")
+// An answer that waits for the test.
+function waiting() {
+  let give: (answer: Response) => void = () => undefined
+  let lose: () => void = () => undefined
+  const answer = new Promise<Response>((done, fail) => {
+    give = done
+    lose = () => fail(new TypeError("the connection broke"))
+  })
+  return {
+    answer: () => answer,
+    give: (one: Response) => act(async () => give(one)),
+    lose: () => act(async () => lose()),
+  }
+}
+
+test("a read with no factor after an open answer is not final: the close and the end of the secret keep the entry", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+  const user = userEvent.setup({ advanceTimers: (ms) => vi.advanceTimersByTime(ms) })
+  play({ put: [() => refuse(503, "still-writing")] })
+  openPage()
+  const box = await toScan(user)
+  await sendCode(user, box)
+  await says(box, "The title")
+  await user.click(button(box, "feedback.cancel"))
+  await says(box, words("factor.closeUnsureAgain"))
+  saysNothingFinal(box)
+  await act(() => vi.advanceTimersByTimeAsync(11 * 60_000))
+  await heading(box, "factor.expired")
+  await says(box, words("factor.expiredUnsure"))
+  saysNothingFinal(box)
+})
+
+test("a page that hides while the first code is on its way does not know, and shows no secret", async () => {
+  for (const [end, text] of [
+    ["lost", "factor.expiredUnsure"],
+    ["wrong", "factor.expiredHelp"],
+  ] as const) {
+    const user = userEvent.setup()
+    const first = waiting()
+    play({ put: [first.answer] })
+    const page = openPage()
+    const box = await toScan(user)
+    await sendCode(user, box)
+    window.dispatchEvent(new Event("pagehide"))
+    await heading(box, "factor.unknownTitle")
+    assert.equal(document.body.innerHTML.includes(SECRET), false)
+    saysNothingFinal(box)
+    await (end === "lost" ? first.lose() : first.give(refuse(401, "code-wrong", { setting: "code" })))
+    await heading(box, "factor.expired")
+    await says(box, words(text))
+    page.unmount()
+  }
+})
+
+test("a session that ends after an open answer says that the factor can be on", async () => {
+  for (const how of ["the next code", "another request", "the first code"]) {
+    toasts.length = 0
+    const user = userEvent.setup()
+    play({ put: how === "the first code" ? [NO_SESSION] : [lost, NO_SESSION] })
+    const page = openPage()
+    const box = await toScan(user)
+    await sendCode(user, box)
+    if (how !== "the first code") {
+      await waitFor(() => assert.equal(within(box).queryAllByRole("alert").length, 1))
+      if (how === "the next code") await sendCode(user, box)
+      else act(() => session.clear())
+    }
+    await waitFor(() => assert.deepEqual(toasts, [words("factor.endedUnknown")], how))
+    page.unmount()
+    assert.equal(toasts.length, 1)
+  }
+})
+
+test("a first code that gets no answer ends after 40 seconds, and the drawer does not know", async () => {
+  const user = userEvent.setup()
+  const end = new AbortController()
+  const real = AbortSignal.timeout.bind(AbortSignal)
+  let limits = 0
+  const spy = vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
+    if (ms !== 40_000) return real(ms)
+    limits += 1
+    return end.signal
+  })
+  const who: { answer: Give } = { answer: () => json(ADA) }
+  const stalled = new Promise<Response>((_, fail) =>
+    end.signal.addEventListener("abort", () => fail(new DOMException("too late", "TimeoutError"))),
+  )
+  play({ put: [() => stalled] }, who)
+  openPage()
+  const box = await toScan(user)
+  who.answer = lost
+  await sendCode(user, box)
+  await act(async () => end.abort())
+  await heading(box, "factor.unknownTitle")
+  assert.equal(limits, 2)
+  spy.mockRestore()
+})
+
+test("a secret without its parts is no secret", async () => {
+  const user = userEvent.setup()
+  play({ post: [() => json({})] })
+  openPage()
+  const box = await toPassword(user)
+  await user.type(field(box, "accounts.ownPassword"), PASSWORD)
+  await user.click(button(box, "factor.next"))
+  await says(box, words("problem.badBody"))
+})
+
+test("a drawer that went before a lost answer says to keep the entry", async () => {
+  const user = userEvent.setup()
+  const first = waiting()
+  play({ put: [first.answer] })
+  const page = openPage()
+  await sendCode(user, await toScan(user))
+  page.unmount()
+  await first.lose()
+  await waitFor(() => assert.deepEqual(toasts, [words("factor.unsureUnseen")]))
 })

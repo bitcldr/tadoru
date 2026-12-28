@@ -110,6 +110,8 @@ export const COMMAND_REFUSED_PROBLEM_TYPE = "console/command-refused"
 // - Token unknown: a request for a new token has no answer that says whether the
 //   server made it. The detail tells the user what to do.
 export const TOKEN_UNKNOWN_PROBLEM_TYPE = "console/token-unknown"
+// - Logout unknown: the browser can still have a session, and the console could not learn whether it has.
+export const LOGOUT_UNKNOWN_PROBLEM_TYPE = "console/logout-unknown"
 
 // The server refuses a change with this type and the status 403 when the
 // forgery token is missing or wrong. The console sends the token of its
@@ -153,6 +155,7 @@ export type ConsoleProblemType =
   | typeof SUPERSEDED_PROBLEM_TYPE
   | typeof COMMAND_REFUSED_PROBLEM_TYPE
   | typeof TOKEN_UNKNOWN_PROBLEM_TYPE
+  | typeof LOGOUT_UNKNOWN_PROBLEM_TYPE
 
 const CONSOLE_TITLES: Record<ConsoleProblemType, string> = {
   [NETWORK_PROBLEM_TYPE]: "Network failure",
@@ -162,6 +165,7 @@ const CONSOLE_TITLES: Record<ConsoleProblemType, string> = {
   [SUPERSEDED_PROBLEM_TYPE]: "Superseded",
   [COMMAND_REFUSED_PROBLEM_TYPE]: "Refused",
   [TOKEN_UNKNOWN_PROBLEM_TYPE]: "Unknown outcome",
+  [LOGOUT_UNKNOWN_PROBLEM_TYPE]: "Unknown outcome",
 }
 
 // A problem of the console. Its status is 0, so no caller takes it for a

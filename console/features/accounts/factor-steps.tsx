@@ -20,12 +20,14 @@ import { type Enrollment, FACTOR_ON_PROBLEM_TYPE } from "@/lib/api/second-factor
 import { runSecret } from "@/lib/api/secret-change"
 import { readOwnRights } from "@/lib/api/session"
 import { downloadText } from "@/lib/download"
-import { failed, info } from "@/lib/feedback/toast"
+import { failed, info, warned } from "@/lib/feedback/toast"
 import { takesDone } from "@/lib/form-close"
 import type { Phrase } from "@/lib/phrase"
 
 // The words of an armed close where it loses the secret, and where it loses the recovery codes.
 const LEAVES_OFF = { word: "factor.closeOff", line: "factor.closeOffAgain" }
+// The same where a first code had an uncertain end: the entry in the app can be the way in.
+const LEAVES_UNSURE = { word: "factor.closeUnsure", line: "factor.closeUnsureAgain" }
 const LOSES_CODES = { word: "factor.closeUnkept", line: "factor.closeUnkeptAgain" }
 
 // The title of a step. It takes the focus as the step comes, so a keyboard user and a screen reader start
@@ -46,13 +48,15 @@ type PasswordStepProps = Busy & {
   account: string
   // True after "Start again".
   again: boolean
+  // True where an earlier first code can have turned the factor on.
+  unsure: boolean
   open: boolean
   onSeed: (seed: Enrollment) => void
   onClose: () => void
 }
 
 // Step 1: the password of the user, which the server asks for before it gives a secret.
-export function PasswordStep({ account, again, open, busy, setBusy, onSeed, onClose }: PasswordStepProps) {
+export function PasswordStep({ account, again, unsure, open, busy, setBusy, onSeed, onClose }: PasswordStepProps) {
   const { t } = useTranslation()
   const own = useOwnProof()
   const [problem, setProblem] = useState<Problem | null>(null)
@@ -80,7 +84,8 @@ export function PasswordStep({ account, again, open, busy, setBusy, onSeed, onCl
     }
     if (answer.problem.type === FACTOR_ON_PROBLEM_TYPE) {
       await readOwnRights()
-      info(t("factor.alreadyOn"))
+      if (unsure) warned(t("factor.onUnseen"))
+      else info(t("factor.alreadyOn"))
       if (!alive().aborted) onClose()
       return
     }
@@ -113,6 +118,8 @@ type ScanStepProps = {
   secret: string
   // The QR code of the secret.
   code: ReactNode
+  // True where an earlier first code can have turned the factor on.
+  unsure: boolean
   open: boolean
   busy: boolean
   // Sends the first code, and gives a refusal that this step shows, or null.
@@ -120,7 +127,7 @@ type ScanStepProps = {
 }
 
 // Step 2: the QR code, the secret as text for an app that cannot scan, and the first code of the app.
-export function ScanStep({ secret, code: picture, open, busy, onCode }: ScanStepProps) {
+export function ScanStep({ secret, code: picture, unsure, open, busy, onCode }: ScanStepProps) {
   const { t } = useTranslation()
   const id = useId()
   const [code, setCode] = useState("")
@@ -172,7 +179,7 @@ export function ScanStep({ secret, code: picture, open, busy, onCode }: ScanStep
           />
         </fieldset>
       </FormDrawerBody>
-      <FormDrawerFooter edited sending={busy} armed={LEAVES_OFF}>
+      <FormDrawerFooter edited sending={busy} armed={unsure ? LEAVES_UNSURE : LEAVES_OFF}>
         <FormDrawerCancel />
         <Button type="submit" disabled={busy} aria-busy={busy}>
           {t("factor.turnOn")}
@@ -231,14 +238,16 @@ function PlainStep({ title, busy = false, children, action }: PlainStepProps) {
   )
 }
 
+type ExpiredStepProps = { problem: Problem | null; unsure: boolean; onAgain: () => void }
+
 // The secret is gone, with the refusal that says why, where one did.
-export function ExpiredStep({ problem, onAgain }: { problem: Problem | null; onAgain: () => void }) {
+export function ExpiredStep({ problem, unsure, onAgain }: ExpiredStepProps) {
   const { t } = useTranslation()
   const again = <Button onClick={onAgain}>{t("factor.startAgain")}</Button>
   return (
     <PlainStep title={t("factor.expired")} action={again}>
       <ProblemLines problem={problem} />
-      <p className="text-sm">{t("factor.expiredHelp")}</p>
+      <p className="text-sm">{t(unsure ? "factor.expiredUnsure" : "factor.expiredHelp")}</p>
     </PlainStep>
   )
 }
@@ -258,6 +267,7 @@ export function UnknownStep({ busy, onAsk }: { busy: boolean; onAsk: () => Promi
   const { t } = useTranslation()
   const [silent, setSilent] = useState(false)
   async function ask() {
+    if (busy) return
     setSilent(false)
     setSilent(!(await onAsk()))
   }
@@ -266,7 +276,13 @@ export function UnknownStep({ busy, onAsk }: { busy: boolean; onAsk: () => Promi
       title={t("factor.unknownTitle")}
       busy={busy}
       action={
-        <Button disabled={busy} aria-busy={busy} onClick={() => void ask()}>
+        // aria-disabled and not disabled, so the focus stays on it while the console asks.
+        <Button
+          className="aria-disabled:opacity-50"
+          aria-disabled={busy || undefined}
+          aria-busy={busy}
+          onClick={() => void ask()}
+        >
           {t("factor.ask")}
         </Button>
       }

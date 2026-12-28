@@ -60,6 +60,16 @@ export async function whileRenewing<T>(run: () => Promise<T>): Promise<T> {
   }
 }
 
+// Resolves once no request renews the session. A logout waits for it, because the cookie that it sends must
+// be the one that holds. Each such request has a deadline, so the wait has an end.
+export async function renewed(): Promise<void> {
+  while (renewal !== null) await renewal.catch(() => undefined)
+}
+
+export function isRenewing(): boolean {
+  return renewal !== null
+}
+
 function refuseSession(generation: number): void {
   const end = () => onUnauthorized?.(generation)
   if (renewal === null) end()
@@ -98,7 +108,8 @@ client.interceptors.request.use((request, options) => {
   generations.set(options, session.generation())
   if (!request.headers.has("accept")) request.headers.set("accept", "application/json")
   const own = new URL(request.url).origin === new URL(BASE_URL).origin
-  if (own && request.method !== "GET" && request.method !== "HEAD") {
+  // A call that has a token of its own keeps it: the logout reads the one of the cookie where the store has none.
+  if (own && request.method !== "GET" && request.method !== "HEAD" && !request.headers.has("x-csrf-token")) {
     const csrf = session.get()?.csrf
     if (csrf) request.headers.set("x-csrf-token", csrf)
   }

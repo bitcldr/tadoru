@@ -3,9 +3,10 @@ import { afterEach, test } from "node:test"
 
 import { setUnauthorizedHandler } from "../../../lib/api/client.ts"
 import { readHealth } from "../../../lib/api/health.ts"
-import { beginFactor, turnFactorOn } from "../../../lib/api/second-factor.ts"
+import { askFactor, beginFactor, turnFactorOn } from "../../../lib/api/second-factor.ts"
+import { logOut } from "../../../lib/api/session.ts"
 import * as session from "../../../lib/session/store.ts"
-import { headersOf, heldFetch, json, problem, stubFetch } from "../../helpers.ts"
+import { type Call, headersOf, heldFetch, json, problem, stalledFetch, stubFetch } from "../../helpers.ts"
 
 const CODES = Array.from({ length: 10 }, (_, n) => `k7qd-2m7x-aaaa-bbb${n}`)
 const ON = { csrf: "token-2", recovery_codes: CODES, sessions_ended: 1 }
@@ -102,7 +103,7 @@ test("a refusal of the session during the first code ends it once the code did n
   await turning.nextCall()
   await readHealth(undefined, stubFetch(() => problem(401, { type: "/problems/unauthenticated", title: "No" })).send)
   assert.equal(session.state().kind, "active")
-  turning.answer(problem(500, { type: "about:blank", title: "No" }))
+  turning.answer(problem(403, { type: "/problems/not-yours", title: "No" }))
   await on
   await new Promise(setImmediate)
   assert.deepEqual(session.state(), { kind: "none", reason: "expired" })
@@ -117,4 +118,211 @@ test("an answer to the first code of an older session does not touch a newer one
   turning.answer(json(ON))
   await on
   assert.deepEqual(session.get(), { identity: { id: "2", user: "bob", role: "viewer" }, csrf: "bob" })
+})
+
+const ADA = { id: "1", user: "ada", role: "admin" }
+const ADA_ON = { ...ADA, csrf: "token-2", second_factor_since: 1789137416, recovery_codes_left: 10 }
+const NO_SESSION = () => problem(401, { type: "/problems/unauthenticated", title: "No" })
+const FORGERY = () => problem(403, { type: "/problems/forgery-token", title: "No" })
+const settled = () => new Promise(setImmediate)
+
+// A server that answers by the method and the path, and keeps the calls.
+function server(routes: Record<string, (call: Call) => Response | Promise<Response>>) {
+  const calls: { route: string; csrf: string | null }[] = []
+  const send = (async (input: Request) => {
+    const route = `${input.method} ${new URL(input.url).pathname.replace(/.*(session|totp)$/, "$1")}`
+    calls.push({ route, csrf: input.headers.get("x-csrf-token") })
+    const answer = routes[route]
+    if (answer === undefined) throw new Error(`no answer to ${route}`)
+    return answer({ url: input.url, init: { signal: input.signal } })
+  }) as unknown as typeof fetch
+  return { calls, send }
+}
+// An answer that waits for the test, or breaks as a lost connection does.
+function waiting() {
+  let give: (answer: Response) => void = () => undefined
+  let lose: () => void = () => undefined
+  const answer = new Promise<Response>((done, fail) => {
+    give = done
+    lose = () => fail(new TypeError("the connection broke"))
+  })
+  return { answer: () => answer, give: (response: Response) => give(response), lose: () => lose() }
+}
+
+for (const when of ["before", "after"]) {
+  test(`a lost answer that turned the factor on keeps the session, with an old refusal ${when} the read of it`, async () => {
+    const before = start()
+    const first = waiting()
+    const read = waiting()
+    const late = heldFetch()
+    const { send } = server({ "PUT totp": first.answer, "GET session": read.answer })
+    const on = turnFactorOn("1", FIRST, send)
+    const old = readHealth(undefined, late.send)
+    await late.nextCall()
+    const refuse = async () => {
+      late.answer(NO_SESSION())
+      await old
+      await settled()
+    }
+    if (when === "before") await refuse()
+    first.lose()
+    await settled()
+    assert.equal(session.state().kind, "active")
+    read.give(json(ADA_ON))
+    const answer = await on
+    if (when === "after") await refuse()
+    assert.equal("found" in answer && answer.found, "on")
+    assert.equal(session.get()?.csrf, "token-2")
+    assert.notEqual(session.generation(), before)
+  })
+}
+
+test("a first code with no answer ends after its deadline, reads the session, and then lets a held refusal run", async () => {
+  start()
+  const stalled = stalledFetch()
+  const send = ((input: Request) =>
+    input.method === "PUT"
+      ? stalled.send(input)
+      : Promise.reject(new TypeError("no connection"))) as unknown as typeof fetch
+  const on = turnFactorOn("1", FIRST, send, 20)
+  await stalled.nextCall()
+  await readHealth(undefined, stubFetch(NO_SESSION).send)
+  assert.equal(session.state().kind, "active")
+  const answer = await on
+  assert.equal("found" in answer && answer.found, "failed")
+  await settled()
+  assert.deepEqual(session.state(), { kind: "none", reason: "expired" })
+})
+
+test("a request for a secret with no answer ends after its deadline", async () => {
+  start()
+  const answer = await beginFactor("1", {}, stalledFetch().send, 20)
+  assert.equal(!answer.ok && answer.problem.type, "console/network")
+})
+
+const WHOLE = { enrollment: "e1", expires_at: 1, link: "l", secret: "s" }
+const without = (body: object, key: string) => Object.fromEntries(Object.entries(body).filter(([name]) => name !== key))
+test("a good answer with a missing part is a lost answer, and its problem holds no part of the body", async () => {
+  for (const body of [{}, null, [], without(WHOLE, "enrollment"), without(WHOLE, "link"), without(WHOLE, "secret")]) {
+    start()
+    const answer = await beginFactor("1", {}, stubFetch(() => json(body)).send)
+    assert.equal(!answer.ok && answer.problem.type, "console/bad-body", JSON.stringify(body))
+  }
+  const broken = () =>
+    new Response(`{"recovery_codes":["${CODES[0]}",`, { headers: { "content-type": "application/json" } })
+  const bodies = [{}, null, without(ON, "csrf"), without(ON, "recovery_codes"), { ...ON, recovery_codes: [1] }]
+  for (const give of [...bodies.map((body) => () => json(body)), broken]) {
+    start()
+    const answer = await turnFactorOn("1", FIRST, server({ "PUT totp": give, "GET session": () => json(ADA_ON) }).send)
+    assert.equal(!answer.ok && answer.problem.type, "console/bad-body")
+    assert.equal("found" in answer && answer.found, "on")
+    assert.equal(JSON.stringify(answer).includes("k7qd"), false)
+    assert.equal(session.get()?.csrf, "token-2")
+  }
+})
+
+test("a refusal that says what happened reads no session", async () => {
+  for (const [status, type, setting] of [
+    [401, "code-wrong", "code"],
+    [503, "clock-wrong"],
+    [503, "no-seal-key"],
+    [409, "enrollment-replaced"],
+  ] as const) {
+    start()
+    const { calls, send } = server({
+      "PUT totp": () => problem(status, { type: `/problems/${type}`, title: "No", setting }),
+    })
+    assert.equal("found" in (await turnFactorOn("1", FIRST, send)), false)
+    assert.deepEqual(
+      calls.map((call) => call.route),
+      ["PUT totp"],
+    )
+  }
+})
+
+test("a question to the server about the factor holds a refusal of the old cookie too", async () => {
+  start()
+  const read = waiting()
+  const asking = askFactor(server({ "GET session": read.answer }).send)
+  await readHealth(undefined, stubFetch(NO_SESSION).send)
+  assert.equal(session.state().kind, "active")
+  read.give(json(ADA_ON))
+  assert.equal(await asking, "on")
+  await settled()
+  assert.equal(session.get()?.csrf, "token-2")
+})
+
+test("a logout waits for the first code, and then ends the session of the new cookie", async () => {
+  start()
+  const first = waiting()
+  const { calls, send } = server({
+    "PUT totp": first.answer,
+    "DELETE session": () => new Response(null, { status: 204 }),
+  })
+  const on = turnFactorOn("1", FIRST, send)
+  const out = logOut(send)
+  await settled()
+  assert.deepEqual(calls, [{ route: "PUT totp", csrf: "token-1" }])
+  first.give(json(ON))
+  await on
+  assert.equal((await out).ok, true)
+  assert.deepEqual(calls.slice(1), [{ route: "DELETE session", csrf: "token-2" }])
+  assert.deepEqual(session.state(), { kind: "none", reason: "logout" })
+})
+
+test("a logout after a renewal that nobody knows of reads the token of the cookie, and ends that session", async () => {
+  start()
+  const { calls, send } = server({
+    "GET session": () => json(ADA_ON),
+    "DELETE session": () => (calls.at(-1)?.csrf === "token-2" ? new Response(null, { status: 204 }) : FORGERY()),
+  })
+  assert.equal((await logOut(send)).ok, true)
+  assert.deepEqual(calls, [
+    { route: "DELETE session", csrf: "token-1" },
+    { route: "GET session", csrf: null },
+    { route: "DELETE session", csrf: "token-2" },
+  ])
+  assert.deepEqual(session.state(), { kind: "none", reason: "logout" })
+})
+
+test("a session that ends while its logout waits still logs the browser out of a newer cookie", async () => {
+  start()
+  const first = waiting()
+  let reads = 0
+  const { calls, send } = server({
+    "PUT totp": first.answer,
+    "GET session": () => {
+      reads += 1
+      return reads === 1 ? problem(503, { type: "about:blank", title: "Busy" }) : json(ADA_ON)
+    },
+    "DELETE session": () => new Response(null, { status: 204 }),
+  })
+  const on = turnFactorOn("1", FIRST, send)
+  await readHealth(undefined, stubFetch(NO_SESSION).send)
+  const out = logOut(send)
+  first.lose()
+  await on
+  assert.equal((await out).ok, true)
+  assert.deepEqual(calls.at(-1), { route: "DELETE session", csrf: "token-2" })
+  assert.deepEqual(session.state(), { kind: "none", reason: "logout" })
+})
+
+test("a logout that cannot learn whose cookie the browser has did not work, and says so", async () => {
+  for (const read of [() => problem(503, { type: "about:blank", title: "Busy" }), () => json(ADA_ON)]) {
+    start()
+    const answer = await logOut(server({ "DELETE session": FORGERY, "GET session": read }).send)
+    assert.equal(!answer.ok && answer.problem.type, "console/logout-unknown")
+    assert.equal(session.state().kind, "active")
+  }
+})
+
+test("a logout leaves the cookie of another account that logged in with another tab", async () => {
+  start()
+  const { calls, send } = server({
+    "DELETE session": FORGERY,
+    "GET session": () => json({ id: "2", user: "bob", role: "viewer", csrf: "bob" }),
+  })
+  assert.equal((await logOut(send)).ok, true)
+  assert.equal(calls.length, 2)
+  assert.deepEqual(session.state(), { kind: "none", reason: "logout" })
 })

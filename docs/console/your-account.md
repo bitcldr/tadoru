@@ -115,10 +115,15 @@ The console shows the secret only until you turn the second factor on, and at mo
 the recovery codes only once. It makes the QR code in your browser. It keeps the secret and the recovery codes
 in no message, in no address and not in the storage of the browser. When you leave the page, it forgets the secret.
 
+If you log out while the server looks at your first code, the console waits for that answer first. It then logs
+out the session that the browser has now. If it cannot learn which one that is, it says "The console does not know
+if you are logged out. Log out once more."
+
 To close the panel before the end:
 
 - At the secret, "Cancel" asks first. The second factor stays off. Delete the new entry in your app, because
-  its codes do not work.
+  its codes do not work. If the answer to a code did not arrive before, the second factor can be on. The question
+  then says so. Keep the entry until your next login. If that login asks for no code, the factor is off.
 - At the recovery codes, "Close" asks first. The second factor is on, and nobody can show you these codes again.
 
 ### When the second factor does not turn on
@@ -131,12 +136,16 @@ To close the panel before the end:
 - "The clock of the server is wrong, so it cannot read a code.": an administrator must set the clock of the
   server first.
 - "This secret does not work any more.": the 10 minutes are over, you left the page, or you started again in
-  another tab. Delete the entry in your app, and click "Start again".
+  another tab. Delete the entry in your app, and click "Start again". If the panel says that the second factor
+  can be on all the same, keep the entry until your next login.
 - "The second factor is on, but the recovery codes did not arrive": the server turned it on, but the
   connection broke before the answer. Keep the entry in your app, because your login needs it. Then make new
   recovery codes with the [API of the server](../server/accounts.md#new-recovery-codes).
-- "The console does not know if the second factor is on": the server does not answer. Keep the entry in your
-  app, and click "Ask the server".
+- "The console does not know if the second factor is on": the server did not answer in 40 seconds, or you left
+  the page while the code was on its way. Keep the entry in your app, and click "Ask the server".
+- The login page opens, and a message says that the second factor can be on now: your session ended before the
+  answer came. Log in with your password. If the page asks for a code, the factor is on. Then make new recovery
+  codes, because you did not see the first ones.
 - The login page opens, and a message says that your session ended before the answer came: log in with your
   password. If the page asks for a code, the second factor is on.
 - "The second factor of your account is on already.": you turned it on in another browser.

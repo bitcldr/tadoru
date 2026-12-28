@@ -66,9 +66,12 @@
     "codeHelp": "The six digits that the app shows now.",
     "closeOff": "Close and leave it off",
     "closeOffAgain": "Click again to close. The second factor stays off, so delete the new entry in your app.",
+    "closeUnsure": "Close",
+    "closeUnsureAgain": "Click again to close. The second factor can be on, so keep the entry in your app until your next login.",
     "startAgain": "Start again",
     "expired": "This secret does not work any more.",
     "expiredHelp": "Delete its entry in your app, then start again with a new secret.",
+    "expiredUnsure": "The second factor can be on all the same. Keep the entry in your app until your next login. If it asks for no code, the factor is off.",
     "codesStep": "Step 3 of 3: your recovery codes",
     "codesOnce": "The second factor is on. Keep these codes in a safe place, and not on your phone. If you lose the phone, each code logs you in once. The server shows them only now.",
     "ended_one": "Your other session ended.",
@@ -88,6 +91,7 @@
     "asking": "The console asks the server.",
     "stillUnknown": "The server did not answer. Try again.",
     "alreadyOn": "The second factor of your account is on already.",
+    "unsureUnseen": "The console does not know if the second factor is on. Keep the entry in your app until your next login.",
     "onUnseen": "The second factor is on, but the recovery codes did not show.",
     "endedUnknown": "Your session ended before the answer came. The second factor can be on now. Log in with your password, and with a code of your app if the page asks for one.",
     "refused": {
@@ -162,7 +166,8 @@
     "badBody": "The server sent an answer that the console cannot read.",
     "superseded": "A newer request replaced this one.",
     "commandRefused": "The Audit page shows that the server refused this change.",
-    "tokenUnknown": "The server can have made the token."
+    "tokenUnknown": "The server can have made the token.",
+    "logoutUnknown": "The console does not know if you are logged out. Log out once more."
   },
   "nav": {
     "monitor": "Monitor",
