@@ -27,7 +27,7 @@ use crate::command::handles::SigningHandle;
 use crate::command::journal::updates::Head;
 use crate::command::witness::system_time;
 use crate::command::witness::{AtApex, apex_key, stops_in};
-use crate::command::{ConfigManager, KeyFileFault, KeyFileLook};
+use crate::command::{ConfigManager, Held, KeyFileFault, KeyFileLook};
 
 /// The most octets of each text that the audit of an override keeps.
 const MOST_TEXT: usize = 4096;
@@ -105,6 +105,9 @@ pub(super) struct Noted {
     zone: Option<ZoneId>,
     /// Whether that zone asks for a signature.
     is_signed: bool,
+    /// Whether this process knows the zone as frozen, which a journal that does not read now leaves
+    /// as it was.
+    is_frozen: bool,
     /// The directory of the key file. For a zone that asks for a signature it is its own one. For another
     /// name it is the one that [`Locked::zone_with_files`] proves, whose files go with the signing.
     pub(super) keys_of: Option<ZoneId>,
@@ -358,6 +361,8 @@ impl Locked<'_> {
                 revision,
                 zone: id.cloned(),
                 is_signed,
+                is_frozen: self.live.is_some()
+                    && id.is_some_and(|id| matches!(self.files_held(id), Held::Frozen(_))),
                 keys_of,
                 stops,
                 head: id.and_then(|id| self.head(id)),
@@ -673,11 +678,21 @@ impl Stands {
                  first, and ask again",
             ));
         }
+        if self.noted.is_frozen {
+            return Err(format!(
+                "the zone is frozen, and its journal does not read, so no thaw can end the freeze: \
+                 {reason}. Stop the server, put the journal back from a backup, and start the server \
+                 again. With no backup, start the server again, and ask again"
+            ));
+        }
         Ok(format!(
             "The records of the zone do not read: {reason}. If a backup has the journal of the zone, \
              stop the server, restore the file from there first, and ask again. The next preview shows \
-             if that journal has the changes that this server knows. This way deletes the zone {name} from the configuration, with each record of its file and \
-             each change in its journal. It is not known if the zone was frozen, so edits that a person \
+             if that journal has the changes that this server knows. This way deletes the zone {name} \
+             from the configuration, with each record of its file. The server no longer uses the \
+             changes in its journal, and the file of the journal stays in the state root. If you make \
+             the zone again, give it another ID, because a zone with the ID {id} stops for that \
+             journal, also after a restart. It is not known if the zone was frozen, so edits that a person \
              made in its files during a freeze are deleted too. The server then does not answer for it. The files in {}/{id}/ \
              go, so copy them first. {LEAVES} If another zone of this server is above the name, that \
              zone answers for it from then on. {CACHES}",

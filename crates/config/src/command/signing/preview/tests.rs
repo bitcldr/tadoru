@@ -376,7 +376,9 @@ fn the_records_decide_the_ways_with_and_with_no_server() {
                 let again = words.find("and ask again").unwrap();
                 assert!(restore < again && again < words.find("This way deletes").unwrap());
                 assert!(!words.contains("no record is lost"), "{words}");
-                assert!(words.contains("each change in its journal"));
+                let stays =
+                    "no longer uses the changes in its journal, and the file of the journal stays";
+                assert!(words.contains(stays), "{words}");
                 assert!(
                     words.contains("not known if the zone was frozen"),
                     "{words}"

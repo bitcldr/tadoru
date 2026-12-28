@@ -174,6 +174,14 @@ impl Refusal {
                             apex: &name.to_string()
                         }
                     ),
+                    Way::Gone => format!(
+                        ". Or an admin first ends the signing with `{}`, which shows the risk \
+                         first, and then sends this change. If the records of the zone do not read, \
+                         `--delete-zone` in place of `--leave` does both",
+                        PrintedCommand::Leave {
+                            apex: &name.to_string()
+                        }
+                    ),
                     _ => format!(
                         ". Or an admin first ends the signing with `{}`, which shows the risk \
                          first, and then sends this change",
@@ -192,6 +200,16 @@ impl Refusal {
                 "was served signed or is held. The change ends its signing, and an edit alone cannot \
                  end the signing of a zone. Leave its [signing] table as it is. An admin ends the \
                  signing with `{}`, which shows the risk first",
+                PrintedCommand::Leave {
+                    apex: &name.to_string()
+                }
+            ),
+            Self::Leaves(Way::Gone) => format!(
+                "was served signed or is held. The change removes the zone, and a deletion alone \
+                 cannot end the signing of a zone. Leave the zone and its [signing] table as they \
+                 are. An admin ends the signing first with `{}`, which shows the risk, and then \
+                 deletes the zone. If the records of the zone do not read, `--delete-zone` in place \
+                 of `--leave` does both",
                 PrintedCommand::Leave {
                     apex: &name.to_string()
                 }

@@ -12,21 +12,45 @@ use crate::command::signing::source_at::Found;
 
 const ENDED: &str = "the signing ended";
 
-/// A signed zone with a frame in its journal, whose file then has a fault or is gone.
+const INCLUDED: &str = "zones/example-test/more.zone";
+
+/// A frozen signed zone of three files, whose records include one of them, with the server that froze it.
+fn frozen() -> (Zoned, Server) {
+    let mut zoned = Zoned::new();
+    let server = zoned.start();
+    let records = records_at(APEX, zoned.serial + 10, 9) + "$INCLUDE more.zone\n";
+    let more = Payload::Batch(vec![
+        create(INCLUDED, "more IN A 192.0.2.44\n"),
+        replace(RECORDS, &records),
+    ]);
+    server.save("more", more).unwrap();
+    super::super::super::thaws::freeze(&server);
+    zoned.serial = zoned.disk.row(APEX).serial.value();
+    (zoned, server)
+}
+
+fn journal_of(zoned: &Zoned) -> PathBuf {
+    state_root(&zoned.disk.dir).join("zones/example-test/updates.jnl")
+}
+
+/// Damage the journal, and give what it was.
+fn spoil(zoned: &Zoned) -> Vec<u8> {
+    let whole = std::fs::read(journal_of(zoned)).unwrap();
+    let mut octets = whole.clone();
+    let at = octets.len() - 40;
+    octets[at] ^= 1;
+    std::fs::write(journal_of(zoned), octets).unwrap();
+    whole
+}
+
+/// The zone of [`frozen`] with the server stopped, whose journal then has a fault or is gone.
 fn damaged(is_held: bool, is_lost: bool) -> Zoned {
-    let zoned = Zoned::new();
-    {
-        let server = zoned.start();
-        super::super::super::thaws::freeze(&server);
-    }
-    let journal = state_root(&zoned.disk.dir).join("zones/example-test/updates.jnl");
+    let (zoned, server) = frozen();
+    drop(server);
     match is_lost {
-        true => std::fs::remove_file(journal).unwrap(),
+        true => std::fs::remove_file(journal_of(&zoned)).unwrap(),
         false => {
-            let mut octets = std::fs::read(&journal).unwrap();
-            let at = octets.len() - 40;
-            octets[at] ^= 1;
-            std::fs::write(journal, octets).unwrap();
+            spoil(&zoned);
         }
     }
     if is_held {
@@ -69,7 +93,7 @@ impl Server {
 }
 
 /// The zone goes with each of its files, and with its signing and its hold. The key file gets its retired
-/// name, and the audit row is applied. The other ways are closed. A repeat gets the same answer, also after
+/// name, and the audit row is applied. The journal stays where it was. The other ways are closed. A repeat gets the same answer, also after
 /// a start, and changes nothing.
 /// Breaks: the change turns the table off. One file of the zone stays. The permission of a deletion is one
 /// for a zone that stays. The audit row names another way.
@@ -84,7 +108,7 @@ fn a_person_deletes_a_zone_whose_records_do_not_read() {
             let reason = server.way(way).unwrap_err();
             assert!(reason.contains("--delete-zone"), "{case}: {reason}");
         }
-        assert_eq!(server.files_of_the_zone().len(), 2, "{case}");
+        assert_eq!(server.files_of_the_zone().len(), 3, "{case}");
         let ask = server.way(OverrideWay::Delete).unwrap();
         assert_eq!(server.delete(&ask).as_deref(), Ok(ENDED), "{case}");
         let ended = Some((AuditState::Applied, Some(String::from(ENDED))));
@@ -95,6 +119,7 @@ fn a_person_deletes_a_zone_whose_records_do_not_read() {
             serves(&server, After::Nothing, &case);
             assert_eq!(zoned.keys.names(), [RETIRED], "{case}");
             assert_eq!(answers(&server.live, "lab.test"), "serves", "{case}");
+            assert_eq!(journal_of(&zoned).exists(), !is_lost, "{case}");
             let current = server.manager.generations.current().unwrap();
             assert_eq!(server.delete(&ask).as_deref(), Ok(ENDED), "{case}");
             assert_eq!(server.manager.generations.current().unwrap(), current);
@@ -162,8 +187,113 @@ fn a_deletion_is_for_the_seen_fault_alone() {
     };
     assert_eq!(server.delete(&ask), Err(OverrideError::Changed));
     assert_eq!(server.audit_of_delete(), None);
-    assert_eq!(server.files_of_the_zone().len(), 2);
+    assert_eq!(server.files_of_the_zone().len(), 3);
     assert_eq!(zoned.keys.names(), [CURRENT]);
+}
+
+/// The records read again since the preview, because a person put the journal back. The deletion that the
+/// person confirmed is for records that do not read, so it is refused before the audit row, and nothing goes.
+/// Break: the act does not read the records again.
+#[test]
+fn records_that_read_again_are_not_deleted() {
+    let (zoned, server) = frozen();
+    drop(server);
+    let whole = spoil(&zoned);
+    let server = zoned.start();
+    let ask = server.way(OverrideWay::Delete).unwrap();
+    let current = server.manager.generations.current().unwrap();
+    std::fs::write(journal_of(&zoned), whole).unwrap();
+    assert_eq!(server.delete(&ask), Err(OverrideError::Changed));
+    assert_eq!(server.audit_of_delete(), None);
+    assert_eq!(server.manager.generations.current().unwrap(), current);
+    assert_eq!(server.files_of_the_zone().len(), 3);
+    assert_eq!(zoned.keys.names(), [CURRENT]);
+}
+
+/// The journal gets a fault while the server runs, and the server knows that the zone is frozen. The way is
+/// closed and says so, no audit row is written, and the start that no longer knows it opens the way.
+/// Break: the preview does not ask what the process knows.
+#[test]
+fn a_freeze_that_the_server_knows_closes_the_way() {
+    let (zoned, server) = frozen();
+    spoil(&zoned);
+    let reason = server.way(OverrideWay::Delete).unwrap_err();
+    assert!(
+        reason.starts_with("the zone is frozen, and its journal does not read"),
+        "{reason}"
+    );
+    assert!(!reason.contains("tadoru zone thaw"), "{reason}");
+    assert_eq!(server.audit_of_delete(), None);
+    assert_eq!(server.files_of_the_zone().len(), 3);
+    drop(server);
+    let server = zoned.start();
+    let ask = server.way(OverrideWay::Delete).unwrap();
+    assert_eq!(server.delete(&ask).as_deref(), Ok(ENDED));
+}
+
+/// The process ends between the audit row and the record of the change. Nothing of the deletion is there,
+/// so the start ends the row as failed, the zone is as it was, and a repeat hears the same.
+/// Break: the row alone counts as the receipt of a deletion.
+#[test]
+fn a_deletion_that_was_not_decided_ends_as_failed() {
+    use crate::command::hooks::{CRASH_BEFORE, CrashBefore};
+    let zoned = damaged(false, false);
+    let server = zoned.start();
+    let ask = server.way(OverrideWay::Delete).unwrap();
+    let current = server.manager.generations.current().unwrap();
+    CRASH_BEFORE.with(|crash| crash.set(Some(CrashBefore::Record)));
+    let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| server.delete(&ask)));
+    assert!(ended.is_err(), "the process did not end there");
+    assert_eq!(server.audit_of_delete(), Some((AuditState::Received, None)));
+    drop(server);
+    for _ in 0..2 {
+        let server = zoned.start();
+        let (state, result) = server.audit_of_delete().unwrap();
+        assert_eq!(state, AuditState::Failed);
+        assert_eq!(server.manager.generations.current().unwrap(), current);
+        assert_eq!(server.files_of_the_zone().len(), 3);
+        assert_eq!(zoned.keys.names(), [CURRENT]);
+        let again = server.delete(&ask);
+        let Err(OverrideError::Failed { problem, .. }) = again else {
+            panic!("{again:?}");
+        };
+        assert_eq!(Some(problem), result);
+    }
+}
+
+/// The journal of the zone stays, so a zone that is made again under the same ID stops for it, before and
+/// after a start, also where the journal was lost. Under a new ID it serves. The preview says so.
+/// Break: the words name no other ID.
+#[test]
+fn a_zone_that_is_made_again_needs_a_new_id() {
+    for (is_lost, is_new) in [(false, false), (false, true), (true, false), (true, true)] {
+        let case = format!("lost: {is_lost}, a new ID: {is_new}");
+        let zoned = damaged(false, is_lost);
+        let server = zoned.start();
+        let shown = server.manager.zones().signing();
+        let shown = shown.preview_override("a-1", &name(APEX)).unwrap();
+        let (_, way) = shown.ways.last().unwrap();
+        let OfferedWay::Open { ask, words } = way else {
+            panic!("{case}: {way:?}");
+        };
+        assert!(words.contains("give it another ID"), "{case}: {words}");
+        assert_eq!(server.delete(ask).as_deref(), Ok(ENDED), "{case}");
+        let dir = if is_new { "again" } else { "example-test" };
+        let made = Payload::Batch(vec![
+            create(&format!("zones/{dir}/zone.toml"), PLAIN),
+            create(
+                &format!("zones/{dir}/records.zone"),
+                &records_at(APEX, 900, 9),
+            ),
+        ]);
+        server.save("again", made).unwrap();
+        for server in [server, zoned.start()] {
+            match plain_serial(&server) {
+                Ok(serial) => assert!(is_new && serial == 900, "{case}: {serial}"),
+                Err(why) => assert!(!is_new && why.contains("freeze-uncertain"), "{case}: {why}"),
+            }
+        }
+    }
 }
 
 /// Only the deletion that a person confirmed passes the rule of an uncertain freeze: this command, this
@@ -174,7 +304,12 @@ fn a_deletion_is_for_the_seen_fault_alone() {
 #[test]
 fn no_other_change_passes_an_uncertain_freeze() {
     use crate::command::signing::turn::{Hands, Permit, Turn};
-    let deletion = || Payload::Batch(delete().to_vec());
+    let deletion = || {
+        let more = Payload::DeleteFile {
+            path: INCLUDED.into(),
+        };
+        Payload::Batch(delete().into_iter().chain([more]).collect())
+    };
     let edit = || replace(RECORDS, &records_at(APEX, 9, 9));
     let own = Some(id());
     let lab = ZoneId::new("lab-test").ok();
@@ -200,14 +335,14 @@ fn no_other_change_passes_an_uncertain_freeze() {
             "is frozen",
         ),
     ] {
-        let zoned = match is_damaged {
-            true => damaged(false, false),
-            false => Zoned::new(),
+        let (zoned, server) = match is_damaged {
+            true => {
+                let zoned = damaged(false, false);
+                let server = zoned.start();
+                (zoned, server)
+            }
+            false => frozen(),
         };
-        let server = zoned.start();
-        if !is_damaged {
-            super::super::super::thaws::freeze(&server);
-        }
         let mut hands = Hands::whole();
         let turn = Turn::new(&mut hands);
         turn.permits(Permit {
@@ -232,7 +367,7 @@ fn no_other_change_passes_an_uncertain_freeze() {
         drop((permitted, tried));
         let refused = made.unwrap_err().to_string();
         assert!(refused.contains(says), "{case}: {refused}");
-        assert_eq!(server.files_of_the_zone().len(), 2, "{case}");
+        assert_eq!(server.files_of_the_zone().len(), 3, "{case}");
         assert_eq!(zoned.keys.names(), [CURRENT], "{case}");
     }
 }

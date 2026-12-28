@@ -189,6 +189,8 @@ fn each_way_out_ends_the_signing_of_the_name() {
             // An override ends the signing, and each refusal names it.
             let named = "override example.test. --leave";
             assert!(refused.to_string().contains(named), "{case}: {refused}");
+            let deletes = refused.to_string().contains("`--delete-zone`");
+            assert_eq!(deletes, way == "deleted", "{case}: {refused}");
             assert_eq!(zoned.keys.loaded(), [CURRENT], "{case}");
 
             let permitted = Permitted::new();
