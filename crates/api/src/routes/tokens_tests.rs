@@ -118,28 +118,52 @@ fn api_tokens(state: &crate::ApiState) -> usize {
 }
 
 /// A mint with no body, or with a body with no proof, is 403 with `setting`, so a form shows its field, and makes
-/// no token. A password beside the proof is none. The same body with the proof makes one. Break: let a mint with
+/// no token. A `password` beside no proof is a field that the body does not have, and is 422. The same body with the proof makes one. Break: let a mint with
 /// no proof through.
 #[tokio::test]
 async fn a_mint_with_no_proof_is_403() {
     let (_dir, state, router) = door();
     let before = api_tokens(&state);
-    for body in [
-        None,
-        Some(serde_json::json!({"label": "a script"})),
-        Some(serde_json::json!({"password": PASSWORD})),
-    ] {
+    for body in [None, Some(serde_json::json!({"label": "a script"}))] {
         let (status, answer) = call(&router, mint(&state, body)).await;
         assert_eq!(status, StatusCode::FORBIDDEN, "{answer}");
         assert!(answer.contains("proof-needed"), "{answer}");
         assert_eq!(setting_of(&answer), Some(String::from("proof")), "{answer}");
     }
+    let old = serde_json::json!({"password": PASSWORD});
+    let (status, answer) = call(&router, mint(&state, Some(old))).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{answer}");
+    assert!(answer.contains("unreadable-body"), "{answer}");
     assert_eq!(api_tokens(&state), before, "a token was made with no proof");
 
     let right = serde_json::json!({"label": "a script", "proof": {"password": PASSWORD}});
     let (status, answer) = call(&router, mint(&state, Some(right))).await;
     assert_eq!(status, StatusCode::OK, "{answer}");
     assert_eq!(api_tokens(&state), before + 1);
+}
+
+/// The days of the own token give its end, in the answer and in the row. Break: leave the days out of the
+/// row of the own token.
+#[tokio::test]
+async fn the_own_token_ends_after_the_days_that_were_asked() {
+    let (_dir, state, router) = door();
+    let body = serde_json::json!({"proof": {"password": PASSWORD}, "expires_in_days": 1});
+    let before = crate::routes::now_seconds();
+    let (status, answer) = call(&router, mint(&state, Some(body))).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let made: serde_json::Value = serde_json::from_str(&answer).unwrap();
+    let ends = made["expires_at"].as_i64().unwrap();
+    let day = 24 * 60 * 60;
+    assert!(
+        (before + day..=crate::routes::now_seconds() + day).contains(&ends),
+        "{ends}"
+    );
+    let stored = state.auth.tokens().unwrap();
+    let stored = stored
+        .iter()
+        .find(|token| made["id"] == token.id.as_str())
+        .unwrap();
+    assert_eq!(stored.expires_at, Some(tadoru_core::UnixSeconds::new(ends)));
 }
 
 /// A mint with a wrong password is 401, makes no token, and counts as a failed login: in the

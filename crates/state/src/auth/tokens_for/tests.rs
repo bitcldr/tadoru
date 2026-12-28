@@ -148,6 +148,18 @@ fn a_token_for_the_own_account_names_no_maker() {
     assert_eq!(held.listed()[0].made_by, None);
 }
 
+/// An id longer than any account has is no account, and not a failure of the store.
+#[test]
+fn a_very_long_id_is_no_account() {
+    let held = store();
+    let proved = proof(&held.store, &held.admin);
+    let long = "a".repeat(2000);
+    assert_eq!(
+        held.make(&proved, &token("t-1", &long, None)),
+        TokenMade::NotThere
+    );
+}
+
 /// Break: write without the question of the account.
 #[test]
 fn an_account_that_is_off_or_gone_takes_no_token() {

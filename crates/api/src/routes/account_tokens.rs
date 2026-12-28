@@ -6,14 +6,13 @@
 
 use std::sync::Arc;
 
-use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 
 use super::accounts::actor;
 use super::proof::{self, Person};
-use super::tokens::{Asked, Created, asked, new_token};
+use super::tokens::{Asked, Created, asked, new_token, shown_once};
 use super::{Held, now_seconds};
 use crate::guard::{Charge, Needs};
 use crate::problem::Problem;
@@ -55,10 +54,10 @@ mod tests;
         (status = 404, body = Problem, content_type = "application/problem+json", description = "There is no such account"),
         (status = 409, body = Problem, content_type = "application/problem+json", description = "The account is off (`account-off`)"),
         (status = 415, body = Problem, content_type = "application/problem+json", description = "The content type is not `application/json`"),
-        (status = 422, body = Problem, content_type = "application/problem+json", description = "A label longer than 200 characters, a number of days outside 1 to 3,650 (`invalid-expiry`), or a field of the wrong type"),
+        (status = 422, body = Problem, content_type = "application/problem+json", description = "A label longer than 200 characters, a number of days outside 1 to 3,650 (`invalid-expiry`), a field of the wrong type or a field that the body does not have"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many wrong passwords from your address, for your account or for all accounts together. Each count is a fixed window, and the answer says how long to wait"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "Reading the account or writing the token failed, or the stored password of your account is damaged"),
-        (status = 503, body = Problem, content_type = "application/problem+json", description = "Too many passwords are being checked at once. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`)"),
+        (status = 503, body = Problem, content_type = "application/problem+json", description = "Too many passwords are being checked at once. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). Or: the request took too long, and then the token can exist. The list of tokens shows it"),
     ),
 )]
 pub(super) async fn create_account_token(
@@ -110,7 +109,7 @@ pub(super) async fn create_account_token(
                 id = created.id.as_str(),
                 "an API token was created for an account"
             );
-            Json(created).into_response()
+            shown_once(created)
         }
         // The password was right, so neither of these is a guess, and nothing counts.
         Ok(Ok((state::TokenMade::NotThere, ..))) => {

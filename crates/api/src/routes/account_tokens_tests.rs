@@ -229,9 +229,48 @@ async fn a_token_ends_after_the_days_that_were_asked() {
     }
 }
 
+/// A field that the body does not have is refused by both routes, so a misspelled number of days gives no
+/// token with no end. A very long id is no account. Break: take any field.
+#[tokio::test]
+async fn a_body_with_an_unknown_field_makes_no_token() {
+    let one = served();
+    let held = one.tokens();
+    let body = json!({"proof": {"password": PASSWORD}, "expires_in_day": 90});
+    let (status, answer) = one.mint(&one.script, &body).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{answer}");
+    assert_eq!(answer["type"], "/problems/unreadable-body", "{answer}");
+    let own = person(&one.state.auth)
+        .method("POST")
+        .uri("/api/tokens")
+        .header("content-type", "application/json")
+        .body(Body::from(body.to_string()))
+        .unwrap();
+    let (status, answer) = call(&one.socket, own).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{answer}");
+    let (status, answer) = one.mint(&"a".repeat(2000), &right()).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{answer}");
+    assert_eq!(one.tokens(), held);
+}
+
+/// The largest answer that shows a token fits its buffer, which never grows.
+#[test]
+fn the_largest_new_token_fits_its_answer() {
+    let (presented, whole) = tadoru_core::Presented::generate();
+    let created = super::super::tokens::Created {
+        id: presented.id,
+        token: crate::tsig_keys::ShownSecret::new(zeroize::Zeroizing::new(
+            whole.expose().to_string(),
+        )),
+        expires_at: Some(at(i64::MIN)),
+    };
+    let answer = super::super::tokens::shown_once(created);
+    assert_eq!(answer.status(), StatusCode::OK);
+    assert_eq!(answer.headers()["content-type"], "application/json");
+}
+
 /// Only an administrator by a session, with the own password, makes one. A caller with no `admin` gets
 /// the same answer for an account that is there and for one that is not. Break: look at the account
-/// before the right, or take a token.
+/// before the right, or read the body of a token.
 #[tokio::test]
 async fn only_an_administrator_with_a_session_makes_one() {
     let one = served();
@@ -242,6 +281,10 @@ async fn only_an_administrator_with_a_session_makes_one() {
         assert_eq!(status, StatusCode::FORBIDDEN, "{answer}");
         assert!(answer.contains("proof-needed"), "{answer}");
     }
+    // A token is refused before the body is read, so a bad body tells it nothing.
+    let bad = json!({"nonsense": true});
+    let (status, answer) = call(&one.socket, post(signed(), &one.script, &bad)).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{answer}");
 
     let (status, answer) = one.mint(&one.script, &json!({"label": "x"})).await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{answer}");
@@ -354,9 +397,15 @@ async fn a_role_taken_during_the_check_makes_no_token() {
     let router = one.socket.clone();
     let before = reads(&one);
     let waiting = tokio::spawn(async move { call(&router, request).await });
-    while reads(&one) - before < per_request {
-        tokio::task::yield_now().await;
-    }
+    let gate = async {
+        while reads(&one) - before < per_request {
+            assert!(!waiting.is_finished(), "the request ended before the hash");
+            tokio::task::yield_now().await;
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(60), gate)
+        .await
+        .expect("the request did not reach the hash");
 
     let tester = one.state.auth.account_named("tester").unwrap().unwrap();
     let change = state::Change {

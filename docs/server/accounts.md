@@ -453,14 +453,17 @@ cannot lock its owner out.
 
 A new password ends every session and every API token of the account at once. This is so for
 your own change, for an administrator's, for `tadoru accounts password` and for the setup token.
-So a password that you change after a leak ends every way in that the old one opened. The answer
+So a password that you change after a leak ends every way in that the old one opened on that account. A
+token that the account made for another account stays: find it by `made_by` in the list of tokens, and
+revoke it. The answer
 of `PUT /api/accounts/{account}/password` counts the tokens that ended, as in
 `{"tokens_ended": 2}`. The history of the accounts has a row `revoke-token` for each one, with its
 identifier.
 
 ## API tokens
 
-A token acts as the account that made it, with that account's role and rights. It is shown once, at
+A token acts as one account, with the role and the rights of that account. An account makes its own
+token, unless an administrator makes one for it. A token is shown once, at
 the moment it is made, and stored as a hash. A token that is lost is revoked and replaced
 rather than recovered.
 

@@ -5,16 +5,18 @@ use std::sync::Arc;
 
 use axum::Json;
 use axum::extract::{Path, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde::Serialize;
 use tadoru_core::UnixSeconds;
+use zeroize::Zeroizing;
 
 use super::accounts::actor;
 use super::proof::{self, Person, Proof};
 use super::{Held, LABEL_LENGTH, now_seconds};
-use crate::guard::Charge;
+use crate::guard::{Charge, Wiped};
 use crate::problem::Problem;
+use crate::tsig_keys::ShownSecret;
 use crate::{ApiState, auth};
 
 /// A token, as the list shows it. Never the token itself.
@@ -59,6 +61,7 @@ pub struct TokenMaker {
 
 /// What a new token is asked for.
 #[derive(Debug, serde::Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
 pub struct NewToken {
     /// What it is for, in your words, at most 200 characters. Shown in the list, so
     /// that revoking the right one does not need a guess.
@@ -82,11 +85,45 @@ pub struct Created {
     pub id: String,
     /// The only copy that will ever exist. It is not stored and cannot be read
     /// again.
-    pub token: String,
+    #[serde(serialize_with = "shown")]
+    #[schema(value_type = String)]
+    pub token: ShownSecret,
     /// When it stops working, in seconds since the Unix epoch. Absent for a token with no end.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(value_type = Option<i64>)]
     pub expires_at: Option<UnixSeconds>,
+}
+
+fn shown<S: serde::Serializer>(token: &ShownSecret, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.serialize_str(token.expose())
+}
+
+/// The room of the answer that shows a new token: the id, the token and the end.
+const CREATED_ROOM: usize = 256;
+
+/// The answer that shows a new token, rendered into a wiped buffer that never grows. hyper gets it as the
+/// owner of the body, so the buffer is wiped when hyper drops the last handle of it.
+pub(super) fn shown_once(created: Created) -> Response {
+    let mut buffer = Zeroizing::new(Vec::with_capacity(CREATED_ROOM));
+    let reserved = buffer.capacity();
+    let rendered = serde_json::to_writer(&mut *buffer, &created);
+    drop(created);
+    if rendered.is_err() || buffer.capacity() != reserved {
+        // Not reachable: the room holds the largest answer, which a test holds.
+        return Problem::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal",
+            "Internal error",
+            "the answer of the token did not fit its room. The token exists: read the list, revoke it \
+             and make another one",
+        )
+        .into_response();
+    }
+    (
+        [(header::CONTENT_TYPE, "application/json")],
+        axum::body::Body::from(axum::body::Bytes::from_owner(Wiped(buffer))),
+    )
+        .into_response()
 }
 
 /// The tokens that act for you.
@@ -167,7 +204,7 @@ pub(super) async fn list_tokens(
     ),
     request_body(
         content = NewToken,
-        description = "The current password of your account, and a label if you want one",
+        description = "The current password of your account, and a label and a number of days if you want them",
         example = json!({"label": "a dashboard", "proof": {"password": "a long enough passphrase"}}),
     ),
     responses(
@@ -176,10 +213,10 @@ pub(super) async fn list_tokens(
         (status = 401, body = Problem, content_type = "application/problem+json", description = "The password in `proof` is not the one of your account, which counts as a failed login, with `setting` set to `proof`. Or: your account changed while the token was made, and no token was made"),
         (status = 403, body = Problem, content_type = "application/problem+json", description = "No body, or a body with no `proof` (`proof-needed`, with `setting` set to `proof`). Or an API token asked (`proof-needed`), even with the right password"),
         (status = 415, body = Problem, content_type = "application/problem+json", description = "The content type is not one this route takes. A JSON body needs `application/json`, and a configuration file is sent as text"),
-        (status = 422, body = Problem, content_type = "application/problem+json", description = "A label longer than 200 characters, or a field of the wrong type"),
+        (status = 422, body = Problem, content_type = "application/problem+json", description = "A label longer than 200 characters, a number of days outside 1 to 3,650 (`invalid-expiry`), a field of the wrong type or a field that the body does not have"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many wrong passwords from your address, for your account or for all accounts together. Each count is a fixed window, and the answer says how long to wait"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "Reading the account or writing the token failed, or the stored password of the account is damaged"),
-        (status = 503, body = Problem, content_type = "application/problem+json", description = "Too many passwords are being checked at once. The check is deliberately slow, so a few run at a time. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`)"),
+        (status = 503, body = Problem, content_type = "application/problem+json", description = "Too many passwords are being checked at once. The check is deliberately slow, so a few run at a time. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). Or: the request took too long, and then the token can exist. The list of tokens shows it"),
     ),
 )]
 pub(super) async fn create_token(
@@ -227,7 +264,7 @@ pub(super) async fn create_token(
         Ok(Ok((state::PasswordWrite::Done, created))) => {
             attempt.succeeded();
             tracing::info!(target: "api::routes", user = %caller.name, id = %created.id, "an API token was created");
-            Json(created).into_response()
+            shown_once(created)
         }
         // The password was right for the verifier it was checked against, so this is no guess.
         Ok(Ok((state::PasswordWrite::Moved, _))) => proof::moved().into_response(),
@@ -323,7 +360,7 @@ pub(super) fn new_token(
     };
     let created = Created {
         id: presented.id,
-        token: whole.expose().to_string(),
+        token: ShownSecret::new(Zeroizing::new(whole.expose().to_string())),
         expires_at,
     };
     (token, created)

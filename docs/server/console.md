@@ -65,7 +65,7 @@ To move an address and port from `api_listen` to another list, use two revisions
 
 ## Make a token
 
-A token acts as the account that made it. On the server machine, log in over the socket and ask for a token, with the
+A token that you make for yourself acts as your account. On the server machine, log in over the socket and ask for a token, with the
 password of the account again. It is shown once, so keep it. The socket is `/run/tadoru/api.sock` under the systemd unit, and `./data/run/api.sock` in a checkout
 with the paths of [Install and run](install.md):
 

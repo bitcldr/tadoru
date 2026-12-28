@@ -64,7 +64,6 @@ impl AuthStore {
         };
         short_enough("token", &token.id)?;
         short_enough("verifier", &token.verifier)?;
-        short_enough("account", account)?;
         // A token of the own account is made as each person makes one, so it names no maker.
         let maker = Some(proved.account()).filter(|maker| *maker != account);
         let failed = |error| StoreError::failed("making a token for an account", &error);
