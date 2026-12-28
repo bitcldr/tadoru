@@ -13,6 +13,8 @@
 //! The local state and the words that the person saw are written once. The result has a column of
 //! its own, so a later look at the parent never stands for what the person decided on.
 
+use std::num::NonZeroU32;
+
 use rusqlite::{Connection, OptionalExtension as _, Row, Transaction, params};
 use tadoru_core::{Acting, CommandId, UnixSeconds};
 
@@ -183,6 +185,13 @@ const OPEN_ENDS: &str = "
             WHERE link.cleared = ended.audit AND resumed.state = 'applied'
               AND resumed.asked = 'resume' AND resumed.apex = ended.apex)
      ORDER BY ended.audit";
+
+/// The query of [`ControlStore::record_bounded`]: when the row came in that has to leave the time before one more
+/// row has a place.
+const OLDEST_OF_THE_MOST: &str = "SELECT received_at FROM signing_overrides
+     WHERE apex = ?1 AND received_at > ?2 AND received_at <= ?3 AND actor = ?4
+         AND asked IN ('finish', 'cancel-rollover', 'state-server', 'state-parent')
+     ORDER BY received_at DESC LIMIT 1 OFFSET ?5";
 
 const COLUMNS: &str =
     "audit, command, apex, asked, actor, shown, said, state, result, received_at, settled_at";
@@ -484,15 +493,45 @@ impl ControlStore {
         now: UnixSeconds,
     ) -> Result<(), StoreError> {
         whole(new)?;
-        if new.asked == OverrideWay::Resume {
-            return Err(StoreError::refused(
-                &"a resume names each end of the signing that it clears",
-            ));
-        }
+        not_a_resume(new)?;
         self.queued(Length::Short, |transaction| {
             not_taken(transaction, new)?;
             none_received(transaction, new.apex)?;
             insert(transaction, new, now, None)
+        })
+    }
+
+    /// [`ControlStore::record_override`], where the person has fewer than `most` rows about rollovers of the apex
+    /// in the last `seconds`. The count and the row are one write. No prune takes these rows, so this is the
+    /// bound of what one person adds. Else it writes nothing and gives the time from which the next one has a
+    /// place. A row from later than `now` does not count, or else a clock that went back keeps a person out.
+    ///
+    /// # Errors
+    ///
+    /// As [`ControlStore::record_override`].
+    pub fn record_bounded(
+        &self,
+        new: &NewOverride<'_>,
+        now: UnixSeconds,
+        (most, seconds): (NonZeroU32, u32),
+    ) -> Result<Option<UnixSeconds>, StoreError> {
+        whole(new)?;
+        not_a_resume(new)?;
+        let seconds = i64::from(seconds);
+        let since = now.value().saturating_sub(seconds);
+        self.queued(Length::Short, |transaction| {
+            let ask = params![new.apex, since, now.value(), new.actor, most.get() - 1];
+            let oldest: Option<i64> = transaction
+                .query_row(OLDEST_OF_THE_MOST, ask, |row| row.get(0))
+                .optional()
+                .map_err(|error| failed(&error))?;
+            if let Some(oldest) = oldest {
+                return Ok(Some(UnixSeconds::new(oldest.saturating_add(seconds))));
+            }
+            not_taken(transaction, new)?;
+            none_received(transaction, new.apex)?;
+            insert(transaction, new, now, None)?;
+            Ok(None)
         })
     }
 
@@ -722,6 +761,16 @@ fn none_received(transaction: &Transaction<'_>, apex: &[u8]) -> Result<(), Store
             apex: apex_text(apex).unwrap_or_default(),
         }),
         false => Ok(()),
+    }
+}
+
+/// A resume goes in with the ends that it clears.
+fn not_a_resume(new: &NewOverride<'_>) -> Result<(), StoreError> {
+    match new.asked {
+        OverrideWay::Resume => Err(StoreError::refused(
+            &"a resume names each end of the signing that it clears",
+        )),
+        _ => Ok(()),
     }
 }
 

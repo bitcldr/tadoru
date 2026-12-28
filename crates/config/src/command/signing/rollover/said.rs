@@ -5,6 +5,7 @@
 //! a receipt. The row gets its end by that receipt, also at the next start after a cut.
 
 use std::net::SocketAddr;
+use std::num::NonZeroU32;
 
 use dns_proto::{Name, Serial};
 use signer::{KeyFileId, RolloverError};
@@ -12,6 +13,7 @@ use state::{
     GoalChoice, NewOverride, OverrideWay, SaidFact, SaidStep, SerialWitness, SigningBasis,
     SigningRollover, StoreError,
 };
+use tadoru_core::rights::Authority;
 use tadoru_core::{CommandId, UnixSeconds};
 use zone::ZoneId;
 
@@ -22,7 +24,7 @@ use crate::command::handles::SigningHandle;
 use crate::command::signing::preview::OverrideError;
 use crate::command::signing::renew::{shared, wrote_nothing};
 use crate::command::touched::in_time;
-use crate::command::witness::apex_key;
+use crate::command::witness::{apex_key, utc_text};
 use crate::command::{By, CommandError, KeyFileFault, Locked};
 
 /// What a person says about the step of a rollover that the person saw.
@@ -74,6 +76,15 @@ pub enum RolloverWord {
 /// The answer to a choice that is made already. The audit has no row of it.
 const CHOSEN_ALREADY: &str = "This goal is chosen already, so nothing changed.";
 
+/// How many words about the rollovers of one zone one account can say in [`A_DAY`]. A word that changes
+/// nothing counts too, because the audit keeps a row of each one and no prune takes it. Two are never refused
+/// for it: a word on the socket, and a change of the goal to a cancel, which ends a danger. A cancel that is
+/// chosen already and starts its waits again ends none, so it has the bound.
+const MOST_WORDS: NonZeroU32 = NonZeroU32::new(200).unwrap();
+
+/// The seconds of a day.
+const A_DAY: u32 = 24 * 60 * 60;
+
 /// Why nothing was said about a rollover.
 #[derive(Debug, thiserror::Error)]
 pub enum SayRefused {
@@ -106,6 +117,13 @@ pub enum SayRefused {
     NoPort,
     #[error("the zone {0} is held, or it is not served signed")]
     NotFree(ZoneId),
+    #[error(
+        "you made {MOST_WORDS} choices and statements about the key changes of the zone {zone} in the last \
+         24 hours, and the audit keeps each one. The next one is possible from {} on. The command `tadoru \
+         zone signing rollover` on the host of the server has no such limit",
+        utc_text(next.value())
+    )]
+    TooMany { zone: ZoneId, next: UnixSeconds },
     #[error("the key file of the zone {zone} does not read: {fault}")]
     NotRead { zone: ZoneId, fault: KeyFileFault },
     /// The rollover moved on, or somebody chose again, since the person looked.
@@ -372,7 +390,18 @@ impl Locked<'_> {
             said: &said,
         };
         let active = self.generations.current().map_err(CommandError::from)?;
-        self.record_release(&row, now)?;
+        // The goal is another one here, or the person asks for the waits again.
+        let ends_a_danger =
+            matches!(word, RolloverWord::Cancel { .. }) && chosen != Some(GoalChoice::Cancel);
+        if by.1 == Authority::Socket || ends_a_danger {
+            self.record_release(&row, now)?;
+        } else {
+            let recorded = self.control.record_bounded(&row, now, (MOST_WORDS, A_DAY));
+            if let Some(next) = self.recorded(&row, recorded, now)? {
+                let zone = zone.clone();
+                return Err(SayRefused::TooMany { zone, next });
+            }
+        }
         let step = SaidStep {
             command: id,
             audit: row.audit,

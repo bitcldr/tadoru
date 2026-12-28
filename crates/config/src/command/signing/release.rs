@@ -757,8 +757,18 @@ impl Locked<'_> {
         row: &NewOverride<'_>,
         now: UnixSeconds,
     ) -> Result<(), OverrideError> {
-        let error = match self.control.record_override(row, now) {
-            Ok(()) => return Ok(()),
+        self.recorded(row, self.control.record_override(row, now), now)
+    }
+
+    /// What `done`, the write of the audit row, gave.
+    pub(super) fn recorded<T>(
+        &self,
+        row: &NewOverride<'_>,
+        done: Result<T, StoreError>,
+        now: UnixSeconds,
+    ) -> Result<T, OverrideError> {
+        let error = match done {
+            Ok(done) => return Ok(done),
             Err(StoreError::OverrideOpen { apex }) => {
                 return Err(OverrideError::NotSettled(format!(
                     "another override of {apex}"

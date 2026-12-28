@@ -492,3 +492,94 @@ fn an_older_row_has_no_facts() {
     );
     assert_eq!(ledger.signing_override(&lost.command).unwrap(), None);
 }
+
+/// The bound is of one name, one person, one time and the four words about a rollover, and it seeks its rows. A
+/// row past it is not there, and the answer says when the next one has a place.
+/// Breaks: each of the four is left out once. A row from later than now counts. The rows that ended do not. The
+/// time is the one of the newest row. The row goes in all the same.
+#[test]
+fn the_words_of_one_person_have_a_bound() {
+    let (_dir, ledger) = ledger();
+    let past = |seconds: i64| UnixSeconds::new(AT.value() + seconds);
+    let put = |name: &str, audit: u8, apex, actor: &str, asked, at, most: u32| {
+        let name = command(name);
+        let row = NewOverride {
+            actor,
+            asked,
+            ..new(&name, audit, apex)
+        };
+        let most = std::num::NonZeroU32::new(most).unwrap();
+        let full = ledger.record_bounded(&row, at, (most, 100)).unwrap();
+        assert_eq!(
+            ledger.signing_override(&name).unwrap().is_none(),
+            full.is_some()
+        );
+        if full.is_none() {
+            ledger
+                .end_override(&row, OverrideEnd::Failed("no"), at)
+                .unwrap();
+        }
+        full
+    };
+    let (own, server) = ("uid:0", OverrideWay::StateServer);
+    // Each of these is left out of the bound of the others.
+    assert_eq!(put("a", 1, APEX, own, server, past(0), 2), None);
+    assert_eq!(put("b", 2, APEX, "other", server, past(10), 1), None);
+    assert_eq!(put("c", 3, OTHER, own, server, past(10), 1), None);
+    assert_eq!(
+        put("d", 4, APEX, own, OverrideWay::Serve, past(10), 2),
+        None
+    );
+    assert_eq!(
+        put("e", 5, APEX, own, OverrideWay::Finish, past(20), 2),
+        None
+    );
+    let ways = [
+        OverrideWay::Finish,
+        OverrideWay::CancelRollover,
+        OverrideWay::StateServer,
+        OverrideWay::StateParent,
+    ];
+    for way in ways {
+        assert_eq!(put("f", 6, APEX, own, way, past(30), 2), Some(past(100)));
+        assert_eq!(put("f", 6, APEX, own, way, past(99), 2), Some(past(100)));
+    }
+    // The clock went back: the row of 20 is from later than now.
+    assert_eq!(
+        put("g", 7, APEX, own, OverrideWay::StateParent, past(10), 2),
+        None
+    );
+    assert_eq!(put("h", 8, APEX, own, server, past(100), 3), None);
+
+    // Each of the four counts.
+    for (audit, way) in (20..).zip(ways) {
+        let (one, two) = (format!("one-{audit}"), format!("two-{audit}"));
+        let actor = format!("each-{audit}");
+        assert_eq!(put(&one, audit, APEX, &actor, way, past(200), 1), None);
+        let next = put(&two, 30, APEX, &actor, server, past(210), 1);
+        assert_eq!(next, Some(past(300)), "{way:?}");
+    }
+
+    let most = std::num::NonZeroU32::MIN;
+    let resume = command("i");
+    let resume = NewOverride {
+        asked: OverrideWay::Resume,
+        ..new(&resume, 9, APEX)
+    };
+    let refused = ledger.record_bounded(&resume, past(500), (most, 100));
+    assert!(
+        matches!(refused, Err(StoreError::Refused { .. })),
+        "{refused:?}"
+    );
+
+    let connection = ledger.lock();
+    let mut plan = connection
+        .prepare(&format!("EXPLAIN QUERY PLAN {OLDEST_OF_THE_MOST}"))
+        .unwrap();
+    let ask = rusqlite::params![APEX, 0, 1, own, 0];
+    let steps = plan.query_map(ask, |row| row.get::<_, String>(3)).unwrap();
+    let steps: Vec<String> = steps.map(Result::unwrap).collect();
+    let search = "SEARCH signing_overrides USING INDEX signing_overrides_by_apex \
+                  (apex=? AND received_at>? AND received_at<?)";
+    assert_eq!(steps, [search]);
+}

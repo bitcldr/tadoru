@@ -845,3 +845,69 @@ fn a_stored_answer_about_the_parent_needs_an_admin() {
         }
     }
 }
+
+/// One account can make 200 choices and statements about a zone in a day, because each one is a row that no
+/// prune takes. The next one writes nothing, and it hears when it is possible. An answer that the ledger has, a
+/// goal that is chosen already, another person and the socket are not in its way, and a row of the day before
+/// does not count. A change of the goal to a cancel is never refused.
+/// Breaks: the count is asked before the stored answer. It has the rows of each person. It has no time. The
+/// socket has the bound too. A cancel has it. A cancel that is chosen already has none.
+#[test]
+fn one_account_has_a_bound_of_words() {
+    let (_zone, server) = Zoned::doubled(KeyMode::Csk, GoalChoice::Finish);
+    let [_, _, stated, _] = words().map(|(word, _)| word);
+    let say = |name: &str, word| {
+        let account = account(Rights::of_role(Role::Admin), 0);
+        server.say_at(name, word, &server.mark(), account)
+    };
+    let now = server.manager.wall_now();
+    let put = |name: String, actor: &str, before: i64| {
+        let command = CommandId::new(name).unwrap();
+        let row = NewOverride {
+            audit: rand::random(),
+            command: &command,
+            apex: &wire(APEX),
+            asked: OverrideWay::StateServer,
+            actor,
+            by: &tadoru_core::Acting::server(),
+            shown: "",
+            said: "",
+        };
+        let at = UnixSeconds::new(now - before);
+        let ledger = &server.manager.control;
+        ledger.record_override(&row, at).unwrap();
+        let end = state::OverrideEnd::Applied("said");
+        ledger.end_override(&row, end, at).unwrap();
+    };
+    for at in 0..199 {
+        put(format!("own-{at}"), "a", 60);
+        put(format!("other-{at}"), "b", 60);
+    }
+    for at in 0..5 {
+        put(format!("other-more-{at}"), "b", 60);
+        put(format!("old-{at}"), "a", 24 * 60 * 60 + 60);
+    }
+    let answer = say("the-last", stated).unwrap();
+    let is_full = |name: &str, word| {
+        let refused = say(name, word).unwrap_err();
+        let SayRefused::TooMany { next, .. } = refused else {
+            panic!("{name}: {refused:?}");
+        };
+        assert!(server.override_row(name).is_none(), "{name}");
+        (next, refused.to_string())
+    };
+    let (next, words) = is_full("one-more", stated);
+    assert_eq!(next.value(), now - 60 + 24 * 60 * 60);
+    let time = crate::command::witness::utc_text(next.value());
+    assert!(words.contains("200") && words.contains(&time), "{words}");
+    assert!(words.contains("`tadoru zone signing rollover` on the host"));
+
+    assert_eq!(say("the-last", stated).unwrap(), answer);
+    say("chosen", FINISH).unwrap();
+    server.say("on-the-socket", stated).unwrap();
+    is_full("finish-again", RolloverWord::Finish { again: true });
+    say("cancel", CANCEL).unwrap();
+    assert_eq!(server.goal().unwrap().choice, RolloverChoice::Cancel);
+    is_full("cancel-again", RolloverWord::Cancel { again: true });
+    is_full("back", FINISH);
+}
