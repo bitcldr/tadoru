@@ -238,6 +238,17 @@ impl SharedClock {
         look.age_at(self.boot_id, (self.raw)())
     }
 
+    /// How old the last look of a stored wait is now, by the raw clock of its boot, with nothing
+    /// taken off. `boot_id` and `boot_ms` are those of the row. The row rounds the time of its look
+    /// up to a millisecond, so the age rounds up by one. `None` for a look of another boot, and for
+    /// a row whose last look proved nothing. It takes no lock, as [`Self::age_of`] does not.
+    pub fn age_of_row(&self, boot_id: [u8; 16], boot_ms: u64) -> Option<std::time::Duration> {
+        let is_same = boot_id != [0; 16] && self.boot_id.to_bytes() == boot_id;
+        let raw = (self.raw)().checked_add(std::time::Duration::from_millis(1))?;
+        raw.checked_sub(std::time::Duration::from_millis(boot_ms))
+            .filter(|_| is_same)
+    }
+
     /// A sample between two equal verdicts of the gate. The time client sets the clock before its
     /// witness appears. So a wall time read before the verdict `Synchronized` can be the one from
     /// before the correction, and only one read after that verdict counts. Verdicts that differ at

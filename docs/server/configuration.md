@@ -4769,26 +4769,32 @@ or a delete of the zone. The server takes such a change after its looks show tha
 record of the zone:
 
 1. Delete each DS record of the zone at its parent.
-2. Wait. The wait begins at the first look where no server of the parent shows a DS record. It is 10 days
-   long where the server never saw the TTL of that DS record. Where it saw the TTL, the wait is 3 days
-   longer than the TTL, and 7 days at the least.
+2. Wait. The wait begins at the first look where each server of the parent shows that the zone has no DS
+   record. It is 3 days longer than the longest TTL that a look saw on a DS record of the zone. It is 7 days at
+   the least, and 10 days at the least where the server never saw that TTL, or could not read one.
 3. Send the change again.
 
 A change that comes before the end of the wait is refused, and the refusal says what is missing. A DS record
-that a look sees again starts the wait again. A look without an answer from each server of the parent counts
-no time. No look asks the parent of a name that a `[[forward]]` or a stub covers, so no wait begins for such a
-zone.
+that a look sees again starts the wait again. A look counts no time where a server of the parent gives no
+answer, or an answer that does not prove that no DS record is there. A server of the zone that does not answer
+does not stop this wait.
+
+No look asks the parent of a name where a `[[forward]]` or a stub covers the name or its parent, so no wait
+runs for such a zone. The server also refuses a change that brings such a route and ends the signing together.
 
 The server takes the change only where its last look showed that no DS record is there and is less than 1
-hour old. Where the server refuses a change for what its looks showed, it looks at the parent of the zone
-again soon, so send the change again after about 10 minutes. While the wait runs, the server looks once an
-hour.
+hour old. Where the server refuses a change because of the wait or the last look, it looks at the parent of
+the zone again soon, so send the change again after about 10 minutes. A refusal because of the clock, a route
+or facts that the server cannot read asks for no look. While the wait runs, the server looks once an hour.
+
+Where no wait can end, an admin ends the signing with `tadoru zone signing override <zone> --leave`, which
+shows the risk first. A change that renames or deletes the zone is taken after that.
 
 The looks ask no parent of a name of local use: a name under `internal`, `home.arpa`, `test` or `local`, and
 the reverse zones of private and link-local addresses. Where no `[[forward]]` and no stub covers the parent,
 the end of the signing of such a zone needs your confirmation that no parent zone has a DS record of the zone,
-and that no resolver has its key as a trust anchor. This version has no way to send that confirmation, so it
-refuses the change.
+and that no resolver has its key as a trust anchor. This version has no way to send that confirmation in a
+change, so it refuses the change. An admin ends the signing with `tadoru zone signing override <zone> --leave`.
 
 These changes of a zone that was served signed are refused in this release:
 

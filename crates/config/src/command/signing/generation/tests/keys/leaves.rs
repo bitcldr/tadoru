@@ -7,7 +7,6 @@ use state::{Permission, SigningRows, TargetState};
 
 use super::*;
 use crate::command::applying::owner::State;
-use crate::command::signing::generation::tests::looks::{ds_wait, forward, looked_at, put};
 use crate::command::signing::guard::STOP_OWED;
 use crate::command::signing::guard::hooks::permit;
 use state::CLEANUP_CANCELLED;
@@ -160,39 +159,6 @@ impl Zoned {
 
 const RETIRED: &str = "keys.retired-1.toml";
 
-/// The key file that the wait was judged for has to be in place where the end is written.
-/// Break: the permission of the looks names no key file.
-#[cfg(debug_assertions)]
-#[test]
-fn a_key_file_that_moved_after_the_judgment_keeps_the_zone_signed() {
-    use crate::command::signing::guard::hooks::after_judged;
-    let zoned = Zoned::new();
-    let server = zoned.start();
-    forward(&server, "route", "test");
-    let seen = looked_at(&server);
-    put(&server, &seen, &ds_wait(&server, &seen), None).unwrap();
-    let (keys, other) = (zoned.keys.clone(), octets_of(&new_file(APEX, 2)));
-    after_judged(move || keys.put(CURRENT, other));
-    let refused = server.save("off", replace(META, PLAIN)).unwrap_err();
-    let refused = refused.to_string();
-    assert!(refused.contains("not for what stands now"), "{refused}");
-    assert_eq!(facts(&zoned.disk).served_signed.len(), 1);
-    assert_eq!(server.serves().map(|_| ()), Ok(()));
-}
-
-/// The whole wait of the looks for the DS record lets the signing end, with no person.
-/// Break: ask for a person also where the looks saw no DS for the whole wait.
-#[test]
-fn the_whole_wait_for_the_ds_lets_the_signing_end() {
-    let zoned = Zoned::new();
-    let server = zoned.start();
-    forward(&server, "route", "test");
-    let seen = looked_at(&server);
-    put(&server, &seen, &ds_wait(&server, &seen), None).unwrap();
-    server.save("leave", replace(META, PLAIN)).unwrap();
-    zoned.has_left(&server, ("leave", &sentence()), "by the looks");
-}
-
 fn sentence() -> String {
     format!(
         "zone example-test ended its signing. Its key file has the name \
@@ -219,15 +185,9 @@ fn each_way_out_ends_the_signing_of_the_name() {
             let refused = server.save("early", payload.clone()).unwrap_err();
             let says = "this is not allowed yet";
             assert!(refused.to_string().contains(says), "{case}: {refused}");
-            // An override can end the signing of a zone that stays, and the refusal names it.
-            let named = refused
-                .to_string()
-                .contains("override example.test. --leave");
-            assert_eq!(
-                named,
-                after == After::Zone || way == "the zone is off",
-                "{case}"
-            );
+            // An override ends the signing, and each refusal names it.
+            let named = "override example.test. --leave";
+            assert!(refused.to_string().contains(named), "{case}: {refused}");
             assert_eq!(zoned.keys.loaded(), [CURRENT], "{case}");
 
             let permitted = Permitted::new();

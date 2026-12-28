@@ -383,6 +383,7 @@ impl crate::command::Locked<'_> {
             let signed = (&*snapshot.zones, &*signed.protected, &*signed.leaves);
             self.refuse_below_signed(signed, from)?;
         }
+        self.refuse_routed_leave(&signed.leaves, &snapshot)?;
         let changing = self.transitions(&mut snapshot, signed, (files, &replay), turn)?;
         // The verdict of the clock gate, for a turn on that judges a time against `now`, as the
         // check of the negative trust anchors above reads it.

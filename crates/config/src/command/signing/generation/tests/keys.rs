@@ -33,7 +33,7 @@ mod on;
 mod rolls;
 mod turns;
 
-const CURRENT: &str = "keys.toml";
+pub(super) const CURRENT: &str = "keys.toml";
 const NEXT: &str = "keys.toml.next";
 /// A step that says nothing of the file.
 const STEP: KeyFileFault = KeyFileFault::Step {
@@ -55,20 +55,24 @@ struct Slot {
     before: Option<Before>,
 }
 
-/// The key files of `example.test`, and those of the other zones, which no test changes. A clone is
-/// the same directory, so it outlives a server.
+/// The key files of `example.test`, or of the zone that [`Store::of_zone`] names, and those of the
+/// other zones, which no test changes. A clone is the same directory, so it outlives a server.
 #[derive(Clone)]
-pub(super) struct Store(Arc<Mutex<Slot>>, Files);
+pub(super) struct Store(Arc<Mutex<Slot>>, Files, ZoneId);
 
 impl Store {
     /// The files of `disk`, as its first signing used them.
     pub(super) fn of(disk: &Disk) -> Self {
-        let store = Self(Arc::default(), disk.keys.clone());
-        store.put(CURRENT, disk.keys.octets(&id()).unwrap());
+        Self::of_zone(disk, &id())
+    }
+
+    pub(super) fn of_zone(disk: &Disk, zone: &ZoneId) -> Self {
+        let store = Self(Arc::default(), disk.keys.clone(), zone.clone());
+        store.put(CURRENT, disk.keys.octets(zone).unwrap());
         store
     }
 
-    fn put(&self, name: &str, octets: Vec<u8>) {
+    pub(super) fn put(&self, name: &str, octets: Vec<u8>) {
         self.0
             .lock()
             .unwrap()
@@ -162,7 +166,7 @@ impl Store {
 
 impl KeyFiles for Store {
     fn read(&self, zone: &ZoneId, apex: &Name<'_>) -> Result<Option<KeyFile>, KeyFileFault> {
-        if *zone != id() {
+        if *zone != self.2 {
             return self.1.read(zone, apex);
         }
         self.call("read")?;
@@ -182,7 +186,7 @@ impl KeyFiles for Store {
     }
 
     fn current(&self, zone: &ZoneId) -> Result<Option<KeyFileId>, KeyFileFault> {
-        if *zone != id() {
+        if *zone != self.2 {
             return self.1.current(zone);
         }
         self.call("current")?;
@@ -190,7 +194,7 @@ impl KeyFiles for Store {
     }
 
     fn apex(&self, zone: &ZoneId) -> Result<Option<Name<'static>>, KeyFileFault> {
-        if *zone != id() {
+        if *zone != self.2 {
             return self.1.apex(zone);
         }
         self.call("apex")?;
@@ -201,7 +205,7 @@ impl KeyFiles for Store {
     }
 
     fn next(&self, zone: &ZoneId) -> Result<Option<KeyFileId>, KeyFileFault> {
-        if *zone != id() {
+        if *zone != self.2 {
             return self.1.next(zone);
         }
         self.call("next")?;
@@ -209,7 +213,7 @@ impl KeyFiles for Store {
     }
 
     fn read_next(&self, zone: &ZoneId) -> Result<Option<KeyFile>, KeyFileFault> {
-        if *zone != id() {
+        if *zone != self.2 {
             return self.1.read_next(zone);
         }
         self.call("read_next")?;
@@ -227,7 +231,7 @@ impl KeyFiles for Store {
         from: Option<KeyFileId>,
         new: &KeyFile,
     ) -> Result<KeyFileId, KeyFileFault> {
-        if *zone != id() {
+        if *zone != self.2 {
             return self.1.prepare(zone, apex, from, new);
         }
         self.call("prepare")?;
@@ -243,7 +247,7 @@ impl KeyFiles for Store {
     }
 
     fn commit(&self, zone: &ZoneId, from: Option<KeyFileId>, to: KeyFileId) -> KeyCommit {
-        if *zone != id() {
+        if *zone != self.2 {
             return self.1.commit(zone, from, to);
         }
         if let Err(fault) = self.call("commit") {
@@ -267,7 +271,7 @@ impl KeyFiles for Store {
         from: Option<KeyFileId>,
         to: KeyFileId,
     ) -> Result<KeyStand, KeyFileFault> {
-        if *zone != id() {
+        if *zone != self.2 {
             return self.1.confirm(zone, from, to);
         }
         self.call("confirm")?;
@@ -378,7 +382,7 @@ impl KeyFiles for Store {
     }
 
     fn discard(&self, zone: &ZoneId) -> Result<bool, KeyFileFault> {
-        if *zone != id() {
+        if *zone != self.2 {
             return self.1.discard(zone);
         }
         self.call("discard")?;

@@ -306,6 +306,35 @@ impl Host {
     }
 }
 
+/// The age of the last look of a row is the raw time since it, and never less: the row rounds the
+/// time of its look up, so the age rounds up.
+/// Breaks: take the credit of the wait, or take nothing for the rounding. Count a row of another
+/// boot, or one with no last look.
+#[test]
+fn the_age_of_a_row_is_never_less_than_the_true_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Arc::new(Mutex::new(Host {
+        truth: Duration::ZERO,
+        awake: Duration::ZERO,
+        wall: UNIX_EPOCH + Duration::from_secs(1_800_000_000),
+        boot: Duration::from_secs(3_610),
+        raw: Duration::from_secs(3_610),
+        boots: 1,
+        fast: 0,
+        gate: Clock::Synchronized,
+    }));
+    let clock = serve(dir.path(), &host);
+    let boot = [host.lock().unwrap().boots; 16];
+    let hour = Duration::from_secs(3_600);
+    let ms = Duration::from_millis(1);
+    assert_eq!(clock.age_of_row(boot, 10_000), Some(hour + ms));
+    assert_eq!(clock.age_of_row(boot, 10_001), Some(hour));
+    assert_eq!(clock.age_of_row([boot[0] ^ 1; 16], 10_000), None);
+    assert_eq!(clock.age_of_row([0; 16], 10_000), None);
+    // A look after now is none.
+    assert_eq!(clock.age_of_row(boot, 3_610_002), None);
+}
+
 /// The clock of a server that starts on `host` now, in its boot of now.
 fn serve(dir: &std::path::Path, host: &Arc<Mutex<Host>>) -> SharedClock {
     let now = *host.lock().unwrap();

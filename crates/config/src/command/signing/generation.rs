@@ -7,6 +7,7 @@
 //! writer or the next pass of the watcher tries it again. A stop of the server loses only what is
 //! here, because the next start reads the same decision and the same files.
 
+use std::cell::Cell;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::SystemTime;
@@ -16,7 +17,8 @@ use settings::error::ConfigError;
 use signer::KeyFile;
 use state::{
     BaseRow, DecisionKind, Frames, FramesOf, KeysRow, NewDecision, NewRow, SignedFact,
-    SigningDecision, SigningTarget, StoreError, StoredTarget, TargetRow, TargetState, WitnessRow,
+    SigningDecision, SigningTarget, SigningWait, StoreError, StoredTarget, TargetRow, TargetState,
+    WitnessRow,
 };
 use tadoru_core::{CommandId, CommandState, Revision, UnixSeconds};
 use zone::sign::{KeyShape, SignedForm};
@@ -24,9 +26,11 @@ use zone::signed_file::{self, Change, Denial};
 use zone::{
     Compared, ContentDigest, Origin, SerialScheme, SigningPolicy, Zone, ZoneError, ZoneId, Zones,
 };
-use zone_store::zone_clock::{SharedClock, SigningTime};
+use zone_store::zone_clock::{Ask, SharedClock, SigningTime, WaitLook};
 
 use super::admission::{NoPass, Room};
+use super::ds_gone::Judged;
+use super::rollover::is_fresh;
 
 use super::guard::{Candidate, Cause, Changed, Kind, Policied, kind_of, meta_of};
 use super::key_read::KeyRead;
@@ -152,6 +156,8 @@ pub(in crate::command) struct Plan {
     targets: Vec<SigningTarget>,
     /// `None` where no zone is signed, and then no clock is asked.
     time: Option<Time>,
+    /// The waits of the looks that the end of a signing in `targets` rests on, each with its zone.
+    waited: Vec<(ZoneId, SigningWait)>,
 }
 
 impl Plan {
@@ -984,8 +990,11 @@ impl Locked<'_> {
         self.needs_a_server(changing)?;
         self.has_no_debt(changing, (&*snapshot, gate))?;
         // The key files first, because a version takes long to make.
-        let mut leaves = Vec::new();
+        let (mut leaves, mut waited) = (Vec::new(), Vec::new());
         for leaving in std::mem::take(&mut changing.2) {
+            if let Some(wait) = leaving.judged().and_then(Judged::wait) {
+                waited.push((leaving.id().clone(), wait.clone()));
+            }
             let unsigned = leaving.goes_on().and_then(|id| {
                 let own = |one: &&Unsigned| one.zone == *id;
                 gate.unsigned.iter().find(own)
@@ -1024,6 +1033,7 @@ impl Locked<'_> {
             made,
             targets,
             time,
+            waited,
         })
     }
 
@@ -1348,7 +1358,8 @@ impl Locked<'_> {
             problem: String::new(),
         });
         self.owner().put(command, Some(State::Deciding));
-        match self.write_decision(&decision, (&plan.made, plan.time.as_ref()), before, now) {
+        let grounds = (&plan.made[..], plan.time.as_ref(), &plan.waited[..]);
+        match self.write_decision(&decision, grounds, before, now) {
             Ok(Ok(())) => {}
             // The store says for certain whether it took the decision.
             Ok(Err(error)) => match self.is_decided(command, now) {
@@ -1373,9 +1384,9 @@ impl Locked<'_> {
                     });
                 }
             },
-            Err(end) => {
+            Err((ended, end)) => {
                 *book.pending() = None;
-                let first = zones.first();
+                let first = ended.as_ref().or(zones.first());
                 return dropped(match first {
                     Some(id) => self.unsigned(id, end),
                     None => self.no_set(String::from("have no change of a signed zone")),
@@ -1421,25 +1432,78 @@ impl Locked<'_> {
     }
 
     /// Write `decision`. Where a zone is signed, it goes in under one more look at the clock, at
-    /// which each version still holds. The outer error says that nothing was written.
+    /// which each version still holds. Where the end of a signing rests on `waited`, the looks are
+    /// judged again there, and the marks are held until the decision is written or refused. The outer
+    /// error says that nothing was written, with the zone whose end of signing it is about.
     fn write_decision(
         &self,
         decision: &NewDecision,
-        (made, time): (&[Made], Option<&Time>),
+        (made, time, waited): (&[Made], Option<&Time>, &[(ZoneId, SigningWait)]),
         before: Option<Revision>,
         now: UnixSeconds,
-    ) -> Result<Result<(), StoreError>, End> {
-        let write = || self.on_store(before, |store, basis| store.decide(decision, basis, now));
-        let Some(time) = time else {
-            return Ok(write());
+    ) -> Result<Result<(), StoreError>, (Option<ZoneId>, End)> {
+        let waits: Vec<(&ZoneId, &SigningWait)> =
+            waited.iter().map(|(id, wait)| (id, wait)).collect();
+        let ended = Cell::new(None);
+        let changed = |id: ZoneId| {
+            self.renewal_marks.asked.ask(&id);
+            ended.set(Some(id));
+            let why = "what permits the end of its signing is not for what stands now. Send the \
+                       change again";
+            Err(End::Waits(String::from(why)))
         };
-        let since: Vec<SigningTime> = made.iter().map(|one| one.new.at).collect();
-        self.signing_time(&time.clock, time.newest_inception, &since, |last| {
-            if made.iter().any(|one| !one.new.times.hold_at(last.wall())) {
-                return refused(NotRenewed::NotMade(NotMade::Times));
+        // The clock of the zones is there where a wait was judged.
+        let write = |at: Option<(&SharedClock, &WaitLook)>| {
+            let Some((clock, look)) = at.filter(|_| !waits.is_empty()) else {
+                return Ok(self.on_store(before, |store, basis| store.decide(decision, basis, now)));
+            };
+            let marks = match self.still_gone(&waits, look) {
+                Ok(marks) => marks,
+                Err(id) => return changed(id),
+            };
+            // Asked in the transaction, so no wait for the turn of this write comes after it.
+            let aged = Cell::new(None);
+            let is_good = || {
+                super::rollover::hooks::in_write();
+                let old = waits
+                    .iter()
+                    .find(|(_, wait)| !is_fresh(clock.age_of_row(wait.boot_id, wait.boot_ms)));
+                aged.set(old.map(|&(id, _)| id.clone()));
+                old.is_none()
+            };
+            let written = self.on_store(before, |store, basis| {
+                store.decide_while(decision, &is_good, basis, now)
+            });
+            drop(marks);
+            match aged.take() {
+                Some(id) => changed(id),
+                None => Ok(written),
             }
-            Ok(write())
-        })
+        };
+        let done = match time {
+            Some(time) => {
+                let since: Vec<SigningTime> = made.iter().map(|one| one.new.at).collect();
+                self.signing_moment(
+                    &time.clock,
+                    time.newest_inception,
+                    &since,
+                    |last, moment| {
+                        if made.iter().any(|one| !one.new.times.hold_at(last.wall())) {
+                            return refused(NotRenewed::NotMade(NotMade::Times));
+                        }
+                        write(Some((&time.clock, &moment.wait)))
+                    },
+                )
+            }
+            None if waits.is_empty() => write(None),
+            None => match self.signing_clock.get() {
+                Some(clock) => clock
+                    .with_signing_time(Ask::default(), |moment| write(Some((clock, &moment.wait))))
+                    .unwrap_or_else(|_| refused(NotRenewed::ClockStopped)),
+                None => refused(NotRenewed::ClockStopped),
+            },
+        };
+        done.map_err(|end| (ended.take(), end))
     }
 
     /// Whether the store has the decision of `command`, after a write that makes each earlier one

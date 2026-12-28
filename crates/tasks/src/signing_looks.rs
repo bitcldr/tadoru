@@ -155,6 +155,10 @@ trait Store: Send + Sync + 'static {
     fn old_marks(&self, apex: &[u8], waits: &[SigningWait]) -> Vec<Self::Mark>;
     fn is_about(mark: &Self::Mark, wait: &SigningWait) -> bool;
     fn old_coming(&self, wait: &SigningWait);
+    /// The write that takes the last look of `wait` away did not end.
+    fn write_failed(&self, wait: &SigningWait);
+    /// A write of the row of `wait` ended.
+    fn write_ended(&self, wait: &SigningWait);
     /// The zones that ask for a look now, each with the number of its ask.
     fn asked_looks(&self) -> Vec<(ZoneId, u64)>;
     /// A look that began while the ask of `zone` had `number` ended.
@@ -193,6 +197,14 @@ impl Store for ConfigManager {
 
     fn old_coming(&self, wait: &SigningWait) {
         self.zones().signing().old_coming(wait);
+    }
+
+    fn write_failed(&self, wait: &SigningWait) {
+        self.zones().signing().write_failed(wait);
+    }
+
+    fn write_ended(&self, wait: &SigningWait) {
+        self.zones().signing().write_ended(wait);
     }
 
     fn asked_looks(&self) -> Vec<(ZoneId, u64)> {

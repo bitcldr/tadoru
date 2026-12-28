@@ -16,6 +16,7 @@ use state::{
 use tadoru_core::{CommandId, Revision};
 use zone::ZoneId;
 
+use super::ds_gone::Judged;
 use super::guard::meta_of;
 use super::key_look::says_nothing;
 use super::lost::KEYS_DIR;
@@ -38,6 +39,8 @@ pub(in crate::command) struct Granted<'a> {
     permission: Permission,
     /// The key file that has to be there, where a person saw it.
     key: Option<KeySeen>,
+    /// What the looks judged, where they permit it. The decision asks it again.
+    judged: Option<Judged>,
     lock: PhantomData<&'a ()>,
 }
 
@@ -96,6 +99,14 @@ impl Granted<'_> {
             key_note,
             rollover: None,
         })
+    }
+
+    /// This permission of the looks, which rests on `judged`.
+    pub(super) fn on_judged(self, judged: Judged) -> Self {
+        Self {
+            judged: Some(judged),
+            ..self
+        }
     }
 }
 
@@ -182,6 +193,11 @@ impl<'a> Leaving<'a> {
         &self.id
     }
 
+    /// What the looks judged, where they permit the end.
+    pub(super) fn judged(&self) -> Option<&Judged> {
+        self.granted.judged.as_ref()
+    }
+
     /// The zone that stays at the name and serves with no signature.
     pub(super) fn goes_on(&self) -> Option<&ZoneId> {
         self.goes_on.then_some(&self.id)
@@ -207,6 +223,7 @@ impl<'a> Leaving<'a> {
             active: ran,
             permission,
             key: _,
+            judged: _,
             lock: _,
         } = self.granted;
         if of != *command || apex != self.apex || held.as_ref() != hold || Some(ran) != active {
@@ -251,6 +268,7 @@ impl Locked<'_> {
             active,
             permission,
             key: None,
+            judged: None,
             lock: PhantomData,
         }
     }

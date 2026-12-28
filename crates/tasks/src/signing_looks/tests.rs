@@ -223,6 +223,8 @@ struct Disk {
     confirmed: Mutex<BTreeSet<SocketAddr>>,
     /// The zones that ask for a look now.
     asked: Mutex<Vec<(ZoneId, u64)>>,
+    /// The waits whose row lacks what a look found.
+    unsure: Mutex<Vec<WaitKind>>,
 }
 
 impl Disk {
@@ -244,6 +246,7 @@ impl Disk {
             holds_the_worker: Mutex::default(),
             confirmed: Mutex::default(),
             asked: Mutex::default(),
+            unsure: Mutex::default(),
         })
     }
 
@@ -334,6 +337,17 @@ impl Store for Disk {
     fn old_written(&self, mark: &Self::Mark) {
         self.marks.lock().unwrap().1.retain(|one| one.0 != mark.0);
         self.wrote.lock().unwrap().push(Wrote::Written);
+    }
+
+    fn write_failed(&self, wait: &SigningWait) {
+        self.unsure.lock().unwrap().push(wait.kind);
+    }
+
+    fn write_ended(&self, wait: &SigningWait) {
+        self.unsure
+            .lock()
+            .unwrap()
+            .retain(|kind| *kind != wait.kind);
     }
 
     fn asked_looks(&self) -> Vec<(ZoneId, u64)> {
@@ -525,6 +539,8 @@ struct Net {
     hangs: AtomicBool,
     /// Ends a look of the parent that hangs.
     released: Notify,
+    /// Whether the look of the parent gives its replies and then never ends.
+    hangs_after: AtomicBool,
     parent_fails: AtomicBool,
     /// The addresses of the name servers, where they are not those of each server that answers.
     names_at: Mutex<Option<Vec<IpAddr>>>,
@@ -555,6 +571,7 @@ impl Net {
             parent_lacks: Mutex::default(),
             family: Mutex::default(),
             released: Notify::new(),
+            hangs_after: AtomicBool::default(),
             parent_fails: AtomicBool::default(),
             names_at: Mutex::default(),
             asked_servers: Mutex::default(),
@@ -660,6 +677,9 @@ impl Network for Net {
         let sent = self.parent.lock().unwrap().clone();
         for reply in sent {
             replies.send(reply).await.unwrap();
+        }
+        if self.hangs_after.load(Ordering::SeqCst) {
+            self.released.notified().await;
         }
         Ok(ParentAsked {
             servers: ParentServers {
@@ -1898,9 +1918,10 @@ async fn the_looks_run_the_wait_before_a_zone_goes_unsigned() {
     assert_eq!((wait.serial, wait.goal), (None, 0));
     assert_eq!(wait.key_identity, Some(identity));
 
+    store.age(hour);
     look_once(&network, &store, &host, &clock, hour).await;
     let counted = gone_wait(&store).unwrap().proved_ms;
-    assert!(counted > 0 && counted <= millis(hour), "{counted}");
+    assert!(counted > 0 && counted < millis(2 * hour), "{counted}");
 
     store.prove(10 * day);
     look_once(&network, &store, &host, &clock, hour).await;
@@ -2085,4 +2106,161 @@ async fn a_zone_that_asked_is_looked_at_at_the_next_tick() {
     pass(&host, 20 * MINUTE).await;
     assert_eq!(network.asked.load(Ordering::SeqCst), 2);
     looking.stop().await;
+}
+
+/// A server of the zone that never confirms holds back the waits for a step. The wait before the zone
+/// can go unsigned is about the parent alone, and counts on.
+/// Break: a silent server of the zone cuts each wait.
+#[tokio::test]
+async fn a_silent_server_of_the_zone_does_not_stop_the_wait_for_the_ds() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::new();
+    let clock = host.clock(dir.path());
+    let file = csk();
+    let network = Net::new(&file, &[(1, Shows::Keys), (2, Shows::Silent)]);
+    let store = Disk::new(Some(held(file)));
+    let hour = Duration::from_secs(60 * 60);
+
+    // The waits count by the clock of the boot, which no test moves, so each last look is moved.
+    look_once(&network, &store, &host, &clock, Duration::ZERO).await;
+    store.age(hour);
+    look_once(&network, &store, &host, &clock, hour).await;
+    let first = gone_wait(&store).unwrap();
+    store.age(hour);
+    look_once(&network, &store, &host, &clock, hour).await;
+    let second = gone_wait(&store).unwrap();
+    assert!(
+        first.proved_ms > 0 && second.proved_ms > first.proved_ms,
+        "{first:?} {second:?}"
+    );
+    assert_ne!(second.boot_id, [0; 16]);
+    assert_eq!(store.wait().map_or(0, |wait| wait.proved_ms), 0);
+}
+
+/// The TTL of a DS set is stored as its reply comes, also where no wait has a row yet, so a look
+/// that ends before it keeps its list loses nothing. A row that starts again stores it in the same
+/// write.
+/// Breaks: the TTL goes with the list alone. The new start stores no TTL.
+#[tokio::test]
+async fn the_ttl_of_a_ds_set_is_stored_as_its_reply_comes() {
+    let expected = DsTtlSeen {
+        largest: Some(777),
+        is_unknown: false,
+    };
+    for has_row in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let host = Host::new();
+        let clock = host.clock(dir.path());
+        let file = csk();
+        let network = Net::new(&file, &[(1, Shows::Keys)]);
+        let store = Disk::new(Some(held(file)));
+        if has_row {
+            look_once(&network, &store, &host, &clock, Duration::ZERO).await;
+            store.prove(Duration::from_secs(3_600));
+        }
+        {
+            let mut parent = network.parent.lock().unwrap();
+            parent[0].ds = DsAnswer::TooMany;
+            parent[0].ttl = DsTtl {
+                largest: dns_proto::Ttl::new(777),
+                not_known: false,
+            };
+        }
+        network.hangs_after.store(true, Ordering::SeqCst);
+        let before = store.wrote().len();
+        let kept = |one: &Wrote| match one {
+            Wrote::Parent { ds_ttl, .. } => !has_row && *ds_ttl == expected,
+            Wrote::Put {
+                wait,
+                replaces: true,
+                ds_ttl,
+            } => has_row && wait.kind == WaitKind::Unsigned && *ds_ttl == expected,
+            _ => false,
+        };
+        let stored = async {
+            let limit = std::time::Instant::now() + Duration::from_secs(60);
+            while !store.wrote()[before..].iter().any(kept) {
+                assert!(
+                    std::time::Instant::now() < limit,
+                    "{has_row}: {:?}",
+                    store.wrote()
+                );
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        };
+        tokio::select! {
+            () = stored => {}
+            _ = look_once(&network, &store, &host, &clock, Duration::ZERO) => {
+                panic!("the look of the parent does not end")
+            }
+        }
+    }
+}
+
+/// The DS mark of the wait before an end of signing is said before the write of it has a thread.
+/// Break: say it in the write alone.
+#[test]
+fn a_ds_mark_is_said_before_its_write_has_a_thread() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(1)
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let dir = tempfile::tempdir().unwrap();
+        let host = Host::new();
+        let clock = host.clock(dir.path());
+        let file = csk();
+        let network = Net::new(&file, &[(1, Shows::Keys)]);
+        let store = Disk::new(Some(held(file)));
+        look_once(&network, &store, &host, &clock, Duration::ZERO).await;
+        store.prove(Duration::from_secs(3_600));
+        network.parent.lock().unwrap()[0].ds = DsAnswer::TooMany;
+        let (release, hold) = std::sync::mpsc::channel();
+        *store.holds_the_worker.lock().unwrap() = Some(hold);
+
+        let looking = look_once(&network, &store, &host, &clock, Duration::ZERO);
+        let checking = async {
+            let kind = WaitKind::Unsigned;
+            let limit = std::time::Instant::now() + Duration::from_secs(60);
+            while !store.wrote().contains(&Wrote::Coming(kind)) {
+                assert!(std::time::Instant::now() < limit, "no mark was said");
+                tokio::task::yield_now().await;
+            }
+            for _ in 0..100 {
+                tokio::task::yield_now().await;
+            }
+            let wrote = store.wrote();
+            assert!(!wrote.contains(&Wrote::Saw(kind)), "{wrote:?}");
+            release.send(()).unwrap();
+        };
+        tokio::join!(looking, checking);
+        assert!(store.wrote().contains(&Wrote::Saw(WaitKind::Unsigned)));
+    });
+}
+
+/// A write that takes the last look of the wait before an end of signing away and does not end says
+/// so, until a write of that row ends.
+/// Breaks: a failed write says nothing. A later write does not take it back.
+#[tokio::test]
+async fn a_cut_that_is_not_written_is_said_until_a_write_ends() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::new();
+    let clock = host.clock(dir.path());
+    let file = csk();
+    let network = Net::new(&file, &[(1, Shows::Keys)]);
+    let store = Disk::new(Some(held(file)));
+    let hour = Duration::from_secs(60 * 60);
+    look_once(&network, &store, &host, &clock, Duration::ZERO).await;
+    assert!(store.unsure.lock().unwrap().is_empty());
+
+    network.parent.lock().unwrap()[0].ds = DsAnswer::Silent;
+    *store.refuses.lock().unwrap() = Refuses::All;
+    look_once(&network, &store, &host, &clock, hour).await;
+    let unsure = store.unsure.lock().unwrap().clone();
+    assert!(unsure.contains(&WaitKind::Unsigned), "{unsure:?}");
+
+    *store.refuses.lock().unwrap() = Refuses::Nothing;
+    look_once(&network, &store, &host, &clock, hour).await;
+    assert!(!store.unsure.lock().unwrap().contains(&WaitKind::Unsigned));
 }

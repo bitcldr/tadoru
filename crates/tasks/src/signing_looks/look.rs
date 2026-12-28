@@ -234,8 +234,9 @@ pub(super) async fn look<N: Network, S: Store>(
     // A server that did not confirm before, or that was not asked then, can have shown the old
     // thing until now, so no wait counts the time since the last look.
     if taken().any(|server| !kept.confirmed.contains(&server)) {
+        // The wait before an end of signing is about the parent alone.
         blocking(&writer, &mut rows, |writer, rows| {
-            writer.cut_waits(rows);
+            writer.cut_step_waits(rows);
         })
         .await;
     }
@@ -319,6 +320,10 @@ async fn ask_parent<N: Network, S: Store>(
                 // A DS record ends what the wait before an end of signing proved, before the look
                 // reads on.
                 let has_ds = shown.clone();
+                // No end of signing passes while the write of this waits for a thread.
+                for at in writer.unsigned_again(rows, &has_ds) {
+                    writer.store.old_coming(&rows.waits[at]);
+                }
                 blocking(writer, rows, move |writer, rows| writer.ds_shown(rows, &has_ds)).await;
                 if shown.has_too_many() {
                     let ttl = shown.ds_ttl();

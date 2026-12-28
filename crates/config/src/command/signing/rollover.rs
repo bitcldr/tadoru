@@ -288,7 +288,7 @@ impl Rests {
 /// Whether a step can rest on a look of the age `age`, the raw time since it in the same boot. `None`
 /// is a look of another boot.
 pub(super) fn is_fresh(age: Option<Duration>) -> bool {
-    age.is_some_and(|age| age <= hooks::look_lasts(LOOK_LASTS))
+    age.is_some_and(|age| age < hooks::look_lasts(LOOK_LASTS))
 }
 
 impl SigningHandle<'_> {
@@ -710,7 +710,7 @@ pub(super) mod hooks {
             const { RefCell::new(None) };
     }
 
-    pub(super) fn in_write() {
+    pub(in crate::command::signing) fn in_write() {
         if let Some(f) = IN_WRITE.take() {
             f();
         }
@@ -732,7 +732,7 @@ pub(super) mod hooks {
     use std::time::Duration;
 
     #[inline(always)]
-    pub(super) fn in_write() {}
+    pub(in crate::command::signing) fn in_write() {}
 
     #[inline(always)]
     pub(super) fn look_lasts(real: Duration) -> Duration {

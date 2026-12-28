@@ -66,6 +66,9 @@ pub(in crate::command) struct OldSeen {
     /// The waits that a look is about to mark. No step holds this lock over a write, so a look can
     /// say here what it saw from a thread that must not wait. Taken after `marks`.
     coming: Mutex<Vec<About>>,
+    /// The waits before an end of signing whose row does not say what a later look found, because
+    /// the write that takes its last look away did not end. Taken after `marks`.
+    unsure: Mutex<Vec<About>>,
 }
 
 #[derive(Debug, Default)]
@@ -84,6 +87,25 @@ impl OldSeen {
 
     fn coming(&self) -> MutexGuard<'_, Vec<About>> {
         self.coming.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn unsure(&self) -> MutexGuard<'_, Vec<About>> {
+        self.unsure.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Say whether the row of `wait` lacks what the last look found.
+    fn set_unsure(&self, wait: &SigningWait, is_unsure: bool) {
+        let about = About::of(wait);
+        let mut unsure = self.unsure();
+        unsure.retain(|other| *other != about);
+        if is_unsure {
+            unsure.push(about);
+        }
+    }
+
+    /// Whether the row of `wait` lacks what the last look found.
+    pub(in crate::command::signing) fn is_unsure(&self, wait: &SigningWait) -> bool {
+        self.unsure().contains(&About::of(wait))
     }
 
     fn say(&self, wait: &SigningWait) {
@@ -149,7 +171,7 @@ impl OldSeen {
     }
 
     /// The marks for a step, which holds them until its decision is written or refused.
-    pub(super) fn hold(&self) -> HeldMarks<'_> {
+    pub(in crate::command::signing) fn hold(&self) -> HeldMarks<'_> {
         HeldMarks(self.marks(), self)
     }
 }
@@ -170,7 +192,7 @@ pub(in crate::command::signing) struct HeldMarks<'a>(MutexGuard<'a, Marks>, &'a 
 
 impl HeldMarks<'_> {
     /// Whether the step that rests on `wait` has to wait for another look.
-    pub(super) fn stop(&self, wait: &SigningWait) -> bool {
+    pub(in crate::command::signing) fn stop(&self, wait: &SigningWait) -> bool {
         self.0.standing.iter().any(|mark| mark.is_about(wait))
             || self.1.coming().contains(&About::of(wait))
     }
@@ -196,6 +218,17 @@ impl SigningHandle<'_> {
     /// set again stays.
     pub fn old_written(self, mark: &OldMark) {
         self.manager.renewal_marks.old_seen.written(mark);
+    }
+
+    /// Say that the write which takes the last look of `wait` away did not end, so its row still
+    /// holds what an earlier look found. Nothing ends on it until [`Self::write_ended`].
+    pub fn write_failed(self, wait: &SigningWait) {
+        self.manager.renewal_marks.old_seen.set_unsure(wait, true);
+    }
+
+    /// Say that a write of the row of `wait` ended, so the row says what the last look found.
+    pub fn write_ended(self, wait: &SigningWait) {
+        self.manager.renewal_marks.old_seen.set_unsure(wait, false);
     }
 
     /// The marks that stand for the zone at `apex`, whose rows of now are `waits`. A mark whose row is

@@ -107,7 +107,25 @@ impl SerialWitness {
         basis: &SigningBasis,
         now: UnixSeconds,
     ) -> Result<(), StoreError> {
-        self.decide_on(new, None, basis, now)
+        self.decide_on(new, (None, &|| true), basis, now)
+    }
+
+    /// [`Self::decide`] where what the caller judged apart from the store has to stand, such as the
+    /// age of its look. `is_good` runs in the transaction, so no wait for the turn of this write comes
+    /// after it. It calls nothing of this store.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Self::decide`], and [`StoreError::SigningStale`] where `is_good` says no. Each
+    /// writes nothing.
+    pub fn decide_while(
+        &self,
+        new: &NewDecision,
+        is_good: &dyn Fn() -> bool,
+        basis: &SigningBasis,
+        now: UnixSeconds,
+    ) -> Result<(), StoreError> {
+        self.decide_on(new, (None, is_good), basis, now)
     }
 
     /// [`Self::decide`] for a change of keys that rests on a fact of the store. The transaction of the
@@ -131,13 +149,13 @@ impl SerialWitness {
         basis: &SigningBasis,
         now: UnixSeconds,
     ) -> Result<(), StoreError> {
-        self.decide_on(new, Some((rests_on, is_good)), basis, now)
+        self.decide_on(new, (Some(rests_on), is_good), basis, now)
     }
 
     fn decide_on(
         &self,
         new: &NewDecision,
-        rests_on: Option<(RestsOn<'_>, &dyn Fn() -> bool)>,
+        (rests_on, is_good): (Option<RestsOn<'_>>, &dyn Fn() -> bool),
         basis: &SigningBasis,
         now: UnixSeconds,
     ) -> Result<(), StoreError> {
@@ -149,7 +167,7 @@ impl SerialWitness {
                 Some(TargetRollover::Start | TargetRollover::StartZsk) | None => continue,
             };
             let refused = |problem| Err(refusal(&new.command, &target.apex, problem));
-            let Some((RestsOn::Step(rests), _)) = rests_on else {
+            let Some(RestsOn::Step(rests)) = rests_on else {
                 return refused("the last step of a rollover rests on all that its judgment read");
             };
             // The parent names no ZSK, so such a wait is of the rollover of another key.
@@ -159,13 +177,13 @@ impl SerialWitness {
         }
         self.signing_write(length_of(new.targets.len()), |transaction| {
             stands(transaction, basis)?;
-            if let Some((fact, is_good)) = rests_on {
+            if let Some(fact) = rests_on {
                 fact.stands(transaction, new, basis)?;
-                if !is_good() {
-                    return Err(StoreError::SigningStale {
-                        what: "look at the servers",
-                    });
-                }
+            }
+            if !is_good() {
+                return Err(StoreError::SigningStale {
+                    what: "look at the servers",
+                });
             }
             if let DecisionKind::Generation { before, .. } = new.kind
                 && basis.active != before

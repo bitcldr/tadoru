@@ -143,8 +143,18 @@ impl<S: Store> Writer<S> {
             _ => None,
         };
         let owes = || self.debts.is_open(zone);
+        // The row of the wait before an end of signing, which a save reads with no debt in sight.
+        let ds_wait = match &write {
+            LookWrite::PutWait { wait, .. } if wait.kind == WaitKind::Unsigned => {
+                Some((*wait).clone())
+            }
+            _ => None,
+        };
         match self.store.write(&self.zone, write, &owes) {
             Ok(revision) => {
+                if let Some(wait) = &ds_wait {
+                    self.store.write_ended(wait);
+                }
                 if let Some(owed) = owed {
                     self.debts.paid(zone, owed);
                 }
@@ -158,6 +168,10 @@ impl<S: Store> Writer<S> {
                         error = &error as &(dyn std::error::Error + 'static),
                         "a look at a signed zone could not write what it saw"
                     );
+                }
+                // A write that takes the last look away did not end, so the row says too much.
+                if let Some(wait) = ds_wait.filter(|wait| wait.boot_id == [0; 16]) {
+                    self.store.write_failed(&wait);
                 }
                 self.debts.cut(zone);
                 None
@@ -197,8 +211,20 @@ impl<S: Store> Writer<S> {
     /// Count no time from an earlier look for each wait for a step, and say whether that is on the
     /// disk. The rows of the history rest on what the parent says, so they stay.
     pub(super) fn cut_waits(&self, rows: &mut Rows) -> bool {
+        self.cut_waits_where(rows, |_| true)
+    }
+
+    /// [`Self::cut_waits`] for the waits for a step alone, which a server of the zone can hold back.
+    pub(super) fn cut_step_waits(&self, rows: &mut Rows) {
+        self.cut_waits_where(rows, |kind| kind != WaitKind::Unsigned);
+    }
+
+    fn cut_waits_where(&self, rows: &mut Rows, is_cut: impl Fn(WaitKind) -> bool) -> bool {
         let mut all = true;
         for at in 0..rows.waits.len() {
+            if !is_cut(rows.waits[at].kind) {
+                continue;
+            }
             let next = SigningWait {
                 boot_id: [0; 16],
                 ..rows.waits[at].clone()
@@ -353,31 +379,55 @@ impl<S: Store> Writer<S> {
         }
     }
 
-    /// A server of the parent shows a DS record, so the wait before the zone can go unsigned
-    /// begins again, at once. The mark goes first, so the end of signing does not rest on the row
-    /// while its write runs, and the mark stays where the write does not end.
-    pub(super) fn ds_shown(&self, rows: &mut Rows, parent: &ParentShown) {
+    /// The rows of the wait before the zone can go unsigned that [`Self::ds_shown`] starts again.
+    pub(super) fn unsigned_again(&self, rows: &Rows, parent: &ParentShown) -> Vec<usize> {
         if gone_word(parent) != Evidence::OldAgain {
-            return;
+            return Vec::new();
         }
         let needed = self.unsigned_needs(parent);
-        for at in 0..rows.waits.len() {
-            let row = &rows.waits[at];
-            if row.kind != WaitKind::Unsigned {
-                continue;
-            }
+        let is_to_write = |row: &SigningWait| {
             let has_time = row.proved_ms > 0 || row.boot_id != [0; 16];
-            if !has_time && row.needed_ms >= needed {
-                continue;
-            }
+            has_time || row.needed_ms < needed
+        };
+        (rows.waits.iter().enumerate())
+            .filter(|(_, row)| row.kind == WaitKind::Unsigned && is_to_write(row))
+            .map(|(at, _)| at)
+            .collect()
+    }
+
+    /// A server of the parent shows a DS record, so the wait before the zone can go unsigned
+    /// begins again, at once. The mark goes first, so the end of signing does not rest on the row
+    /// while its write runs, and the mark stays where the write does not end. The TTL of the DS set
+    /// is stored with it, and alone where no row starts again, so no later wait is too short for it.
+    pub(super) fn ds_shown(&self, rows: &mut Rows, parent: &ParentShown) {
+        let ds_ttl = parent.ds_ttl();
+        let needed = self.unsigned_needs(parent);
+        let mut is_kept = false;
+        for at in self.unsigned_again(rows, parent) {
+            let row = &rows.waits[at];
             let mark = self.store.saw_old(row);
             let next = SigningWait {
                 needed_ms: row.needed_ms.max(needed),
                 ..started_again(row)
             };
-            if self.put(rows, next, Some(at), DsTtlSeen::default()) {
+            if self.put(rows, next, Some(at), ds_ttl) {
+                is_kept = true;
                 self.store.old_written(&mark);
             }
+        }
+        if ds_ttl.is_seen() && !is_kept {
+            let restore = self.zone.restore.map(RestoreId::new);
+            self.write(LookWrite::SawParent {
+                ds_ttl,
+                named: &[],
+                begun: RunningWait {
+                    restore,
+                    proved_ms: 0,
+                    boot_id: [0; 16],
+                    boot_ms: 0,
+                },
+                cut: false,
+            });
         }
     }
 

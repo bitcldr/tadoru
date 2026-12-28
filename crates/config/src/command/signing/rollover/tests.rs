@@ -151,13 +151,13 @@ fn a_start_makes_another_key_for_a_taken_tag() {
     assert!(new_zsk(SigningAlgorithm::RsaSha256).is_err());
 }
 
-/// A look is good for one whole hour, and not one tick longer. One of another boot has no age.
-/// Breaks: the bound is not in. The bound has a second of room.
+/// A look is good while it is under one hour old. One of another boot has no age.
+/// Breaks: a look of one whole hour is good. The bound has a second of room.
 #[test]
 fn a_look_is_good_for_an_hour() {
     let hour = Duration::from_secs(60 * 60);
     assert!(is_fresh(Some(Duration::ZERO)));
-    assert!(is_fresh(Some(hour)));
-    assert!(!is_fresh(Some(hour + Duration::from_nanos(1))));
+    assert!(is_fresh(Some(hour - Duration::from_nanos(1))));
+    assert!(!is_fresh(Some(hour)));
     assert!(!is_fresh(None));
 }

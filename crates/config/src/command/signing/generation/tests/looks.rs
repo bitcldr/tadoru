@@ -5,8 +5,12 @@ use signer::KeyFileId;
 use state::{DsTtlSeen, RunningWait, SigningWait, WaitKind};
 use zone_store::zone_clock::{Ask, Wait};
 
+use super::keys::{CURRENT, Store};
 use super::*;
-use crate::command::signing::ds_gone::{NoParentSaid, NotYet};
+use crate::command::signing::ds_gone::{LookRoute, NoParentSaid, NotYet};
+use crate::command::signing::guard::hooks::after_judged;
+use crate::command::signing::rollover::hooks::{IN_WRITE, OLD_AT};
+use crate::command::witness::apex_key;
 use crate::command::{
     KeyFileFault, LookKeyFault, LookNotWritten, LookRead, LookUnread, LookWrite, SignedZone,
 };
@@ -29,7 +33,7 @@ const TEN_DAYS_MS: u64 = 10 * DAY_MS;
 /// The first wait of `seen`, begun.
 fn first_wait(seen: &SignedZone) -> SigningWait {
     SigningWait {
-        apex: wire(APEX),
+        apex: apex_key(&seen.apex),
         kind: WaitKind::Dnskey,
         restore: None,
         key_identity: Some(*seen.file.identity().octets()),
@@ -706,14 +710,52 @@ pub(super) fn ds_wait(server: &Server, seen: &SignedZone) -> SigningWait {
     }
 }
 
-/// Forward the names under `suffix`, in a save with the name `command`. A route over `test.` makes
-/// the zone of these tests one whose DS record the looks wait for.
+/// A public name, which has a parent that the looks ask.
+const PUBLIC: &str = "example.org";
+const PUBLIC_META: &str = "zones/example-org/zone.toml";
+const PUBLIC_RECORDS: &str = "zones/example-org/records.zone";
+const PUBLIC_PLAIN: &str = "name = \"example.org\"\nkind = \"primary\"\n";
+
+fn public_id() -> zone::ZoneId {
+    zone::ZoneId::new("example-org").unwrap()
+}
+
+/// A disk whose one signed zone has the public name.
+fn public() -> Disk {
+    let records = records_at(PUBLIC, 1, 8);
+    let disk = Disk::with(&[(PUBLIC_META, PUBLIC_PLAIN), (PUBLIC_RECORDS, &records)]);
+    disk.keys.put(&public_id(), &key(PUBLIC).0);
+    let signed = format!("{PUBLIC_PLAIN}[signing]\nenabled = true\nsignature_days = 14\n");
+    let server = disk.start(T0);
+    server
+        .save("policy-org", replace(PUBLIC_META, &signed))
+        .unwrap();
+    disk
+}
+
+/// What the save `name`, which takes the signing table of the public zone away, is answered.
+fn public_off(server: &Server, name: &str) -> Result<(), String> {
+    let saved = server.save(name, replace(PUBLIC_META, PUBLIC_PLAIN));
+    saved.map(drop).map_err(|error| error.to_string())
+}
+
+/// The public zone with the whole wait of the looks stored, and its server with the key files of
+/// `keys`, which can retire one.
+fn waited(disk: &Disk, keys: &Store) -> (Server, SignedZone) {
+    let server = disk.start_with(tadoru_core::Clock::Synchronized, T0, keys.clone());
+    let seen = looked_at(&server);
+    put(&server, &seen, &ds_wait(&server, &seen), None).unwrap();
+    let stored = looked_at(&server);
+    (server, stored)
+}
+
+/// Forward the names under `suffix`, in a save with the name `command`.
 pub(super) fn forward(server: &Server, command: &str, suffix: &str) {
     let text = format!("[[forward]]\nsuffix = \"{suffix}\"\nto = [\"192.0.2.53\"]\n");
     server.save(command, replace("server.toml", &text)).unwrap();
 }
 
-/// What the save `name`, which takes the signing table of the zone away, is answered.
+/// What the save `name`, which takes the signing table of `example.test` away, is answered.
 fn signing_off(server: &Server, name: &str) -> Result<(), String> {
     let saved = server.save(name, replace(META, PLAIN));
     saved.map(drop).map_err(|error| error.to_string())
@@ -726,9 +768,8 @@ fn signing_off(server: &Server, name: &str) -> Result<(), String> {
 #[test]
 fn a_wait_that_is_not_whole_keeps_the_zone_signed() {
     let refused = |change: &dyn Fn(&mut SigningWait), ttl_days: u32, says: &str| {
-        let (disk, _) = Disk::signed();
+        let disk = public();
         let server = disk.start(T0);
-        forward(&server, "route", "test");
         let seen = looked_at(&server);
         let mut wait = ds_wait(&server, &seen);
         change(&mut wait);
@@ -740,7 +781,7 @@ fn a_wait_that_is_not_whole_keeps_the_zone_signed() {
             };
             saw_ttl(&server, &seen, ttl);
         }
-        let refused = signing_off(&server, "off").unwrap_err();
+        let refused = public_off(&server, "off").unwrap_err();
         assert!(refused.contains(says), "{refused}");
         assert_eq!(rows(&disk).served_signed.len(), 1);
     };
@@ -757,6 +798,13 @@ fn a_wait_that_is_not_whole_keeps_the_zone_signed() {
     refused(&|_| {}, 30, "has 23 days left");
     let silent = "last look at the parent did not show";
     refused(&|wait| wait.boot_id = [0; 16], 0, silent);
+    // A silent look before the end of the wait says that no time counts.
+    let stands = |wait: &mut SigningWait| (wait.proved_ms, wait.boot_id) = (DAY_MS, [0; 16]);
+    refused(
+        &stands,
+        0,
+        "no time counts until one does. The wait for the DS record has 9 days left",
+    );
 }
 
 /// Store what a look saw of the TTL of the DS record of `seen`.
@@ -782,10 +830,9 @@ fn saw_ttl(server: &Server, seen: &SignedZone, ds_ttl: DsTtlSeen) {
 #[test]
 fn a_ds_ttl_that_was_not_read_keeps_the_zone_signed_after_a_start() {
     for is_unknown in [false, true] {
-        let (disk, _) = Disk::signed();
+        let disk = public();
         {
             let server = disk.start(T0);
-            forward(&server, "route", "test");
             let seen = looked_at(&server);
             if is_unknown {
                 let unread = DsTtlSeen {
@@ -805,7 +852,9 @@ fn a_ds_ttl_that_was_not_read_keeps_the_zone_signed_after_a_start() {
         let mut wait = ds_wait(&server, &seen);
         (wait.needed_ms, wait.proved_ms) = (7 * DAY_MS, 7 * DAY_MS);
         put(&server, &seen, &wait, None).unwrap();
-        match judged(&server, None) {
+        let applying = server.manager.hold_applying().unwrap();
+        let apex = name(PUBLIC);
+        match applying.locked().ds_gone(&public_id(), &apex, None) {
             Ok(_) => assert!(!is_unknown, "the unread TTL is not counted"),
             Err(NotYet::Runs(left)) => {
                 assert!(is_unknown, "a read TTL makes the wait longer");
@@ -821,15 +870,12 @@ fn a_ds_ttl_that_was_not_read_keeps_the_zone_signed_after_a_start() {
 /// Breaks: the marks are not asked. The clock is not asked.
 #[test]
 fn a_ds_that_shows_again_or_a_held_clock_keeps_the_zone_signed() {
-    let (disk, _) = Disk::signed();
-    let server = disk.start(T0);
-    forward(&server, "route", "test");
-    let seen = looked_at(&server);
-    put(&server, &seen, &ds_wait(&server, &seen), None).unwrap();
-    let wait = looked_at(&server).waits.remove(0);
+    let disk = public();
+    let (server, mut seen) = waited(&disk, &Store::of_zone(&disk, &public_id()));
+    let wait = seen.waits.remove(0);
 
     server.manager.zones().signing().old_coming(&wait);
-    let refused = signing_off(&server, "marked").unwrap_err();
+    let refused = public_off(&server, "marked").unwrap_err();
     assert!(refused.contains("saw a DS record"), "{refused}");
     // The row is gone from the marks once it is written again.
     let mark = server.manager.zones().signing().saw_old(&wait);
@@ -839,7 +885,7 @@ fn a_ds_that_shows_again_or_a_held_clock_keeps_the_zone_signed() {
         .hands
         .wall
         .store(T0 - 86_400, std::sync::atomic::Ordering::SeqCst);
-    let refused = signing_off(&server, "held").unwrap_err();
+    let refused = public_off(&server, "held").unwrap_err();
     assert!(refused.contains("lets no wait end"), "{refused}");
     assert_eq!(rows(&disk).served_signed.len(), 1);
 }
@@ -848,7 +894,7 @@ fn a_ds_that_shows_again_or_a_held_clock_keeps_the_zone_signed() {
 fn judged(server: &Server, said: Option<&NoParentSaid>) -> Result<state::Permission, NotYet> {
     let applying = server.manager.hold_applying().unwrap();
     let judged = applying.locked().ds_gone(&id(), &name(APEX), said);
-    judged.map(|(permission, _)| permission)
+    judged.map(|(permission, _, _)| permission)
 }
 
 fn name(text: &str) -> Name<'static> {
@@ -872,7 +918,9 @@ fn a_name_of_local_use_leaves_only_with_the_confirmation() {
     let confirm = "no parent zone has a DS record of this zone, and no resolver has its key as a \
                    trust anchor";
     assert!(refused.contains(confirm), "{refused}");
-    assert!(refused.contains("with the confirmation"), "{refused}");
+    assert!(refused.contains("takes no such confirmation"), "{refused}");
+    let leave = "`tadoru zone signing override example.test. --leave`";
+    assert!(refused.contains(leave), "{refused}");
     assert_eq!(rows(&disk).served_signed.len(), 1);
     assert_eq!(judged(&server, None), Err(NotYet::Unconfirmed));
     assert_eq!(server.manager.zones().signing().asked_looks(), []);
@@ -918,7 +966,7 @@ fn a_route_over_the_parent_ends_what_the_confirmation_is_for() {
             true => drop(server.save("route", stub.clone()).unwrap()),
             false => forward(&server, "route", "test"),
         }
-        assert_eq!(judged(&server, Some(&said)), Err(NotYet::NotSeen));
+        assert_eq!(judged(&server, Some(&said)), Err(NotYet::Routed));
     }
 }
 
@@ -929,6 +977,8 @@ fn only_a_name_of_local_use_has_no_parent_to_ask() {
     let (disk, _) = Disk::signed();
     let server = disk.start(T0);
     let applying = server.manager.hold_applying().unwrap();
+    let served = applying.locked().live.as_ref().map(|live| live.snapshot());
+    let served = served.unwrap();
     for (apex, none) in [
         (APEX, true),
         ("corp.internal", true),
@@ -936,7 +986,7 @@ fn only_a_name_of_local_use_has_no_parent_to_ask() {
         ("example.org", false),
         (".", false),
     ] {
-        let found = applying.locked().has_no_parent_to_ask(&name(apex));
+        let found = LookRoute::of(&served, &name(apex)) == LookRoute::LocalUse;
         assert_eq!(found, none, "{apex}");
     }
 }
@@ -948,15 +998,14 @@ fn only_a_name_of_local_use_has_no_parent_to_ask() {
 /// with no right reaches it.
 #[test]
 fn a_look_that_is_too_old_ends_nothing_and_asks_for_another() {
-    let (disk, _) = Disk::signed();
+    let disk = public();
     let server = disk.start(T0);
-    forward(&server, "route", "test");
     let seen = looked_at(&server);
     let wait = ds_wait(&server, &seen);
     put(&server, &seen, &wait, None).unwrap();
     let signing = || server.manager.zones().signing();
 
-    let mut beside = command("beside", replace(META, PLAIN));
+    let mut beside = command("beside", replace(PUBLIC_META, PUBLIC_PLAIN));
     let rights = tadoru_core::rights::Rights::default();
     beside.authority = crate::Authority::Account {
         rights,
@@ -971,15 +1020,15 @@ fn a_look_that_is_too_old_ends_nothing_and_asks_for_another() {
     assert_eq!(signing().asked_looks(), []);
 
     crate::command::signing::rollover::hooks::OLD_AT.set(1);
-    let refused = signing_off(&server, "old").unwrap_err();
+    let refused = public_off(&server, "old").unwrap_err();
     let says = "more than 1 hour old. The server looks at the parent again now";
     assert!(refused.contains(says), "{refused}");
     let asked = signing().asked_looks();
-    assert_eq!((asked.len(), &asked[0].0), (1, &id()));
+    assert_eq!((asked.len(), &asked[0].0), (1, &public_id()));
     // An ask of another number stays.
-    signing().look_ended(&id(), asked[0].1 + 1);
+    signing().look_ended(&public_id(), asked[0].1 + 1);
     assert_eq!(signing().asked_looks(), asked);
-    signing().look_ended(&id(), asked[0].1);
+    signing().look_ended(&public_id(), asked[0].1);
     assert_eq!(signing().asked_looks(), []);
 
     let other_boot = SigningWait {
@@ -988,10 +1037,142 @@ fn a_look_that_is_too_old_ends_nothing_and_asks_for_another() {
     };
     let stored = looked_at(&server).waits.remove(0);
     put(&server, &seen, &other_boot, Some(&stored)).unwrap();
-    let refused = signing_off(&server, "boot").unwrap_err();
+    let refused = public_off(&server, "boot").unwrap_err();
     assert!(refused.contains("more than 1 hour old"), "{refused}");
     assert_eq!(signing().asked_looks().len(), 1);
     assert_eq!(rows(&disk).served_signed.len(), 1);
     signing().keep_asked_looks(&Default::default());
     assert_eq!(signing().asked_looks(), []);
+}
+
+/// The right to end is asked again where the decision is written: a DS that a look saw, a write of
+/// the look that did not end, the age of the look, also in the transaction, and the clock.
+/// Breaks: the marks are not asked again, or are not held to the write. The age or the clock is not
+/// asked again.
+#[test]
+fn what_permits_the_end_is_asked_again_at_the_write() {
+    #[derive(Debug, Clone, Copy)]
+    enum Comes {
+        Ds,
+        NotWritten,
+        Age,
+        AgeInTheWrite,
+        HeldClock,
+    }
+    for comes in [
+        Comes::Ds,
+        Comes::NotWritten,
+        Comes::Age,
+        Comes::AgeInTheWrite,
+        Comes::HeldClock,
+    ] {
+        let disk = public();
+        let (server, mut seen) = waited(&disk, &Store::of_zone(&disk, &public_id()));
+        let wait = seen.waits.remove(0);
+        let manager = Arc::clone(&server.manager);
+        let hands = Arc::clone(&server.hands);
+        after_judged(move || {
+            let signing = manager.zones().signing();
+            match comes {
+                Comes::Ds => drop(signing.saw_old(&wait)),
+                Comes::NotWritten => signing.write_failed(&wait),
+                Comes::Age => OLD_AT.set(1),
+                Comes::AgeInTheWrite => IN_WRITE.set(Some(Box::new(|| OLD_AT.set(1)))),
+                Comes::HeldClock => hands.wall.store(T0 - 86_400, Ordering::SeqCst),
+            }
+        });
+        let refused = public_off(&server, "off").unwrap_err();
+        assert!(
+            refused.contains("not for what stands now"),
+            "{comes:?}: {refused}"
+        );
+        assert_eq!(rows(&disk).served_signed.len(), 1, "{comes:?}");
+        IN_WRITE.set(None);
+        OLD_AT.set(0);
+    }
+}
+
+/// A look that says it saw a DS waits for a decision that is being written.
+/// Break: let go of the marks before the write.
+#[test]
+fn the_marks_are_held_until_the_end_is_written() {
+    let disk = public();
+    let (server, _) = waited(&disk, &Store::of_zone(&disk, &public_id()));
+    let manager = Arc::clone(&server.manager);
+    let held = Arc::new(AtomicUsize::new(0));
+    let found = Arc::clone(&held);
+    after_judged(move || {
+        IN_WRITE.set(Some(Box::new(move || {
+            let is_held = manager.renewal_marks.old_seen.is_held();
+            found.store(1 + usize::from(is_held), Ordering::SeqCst);
+        })));
+    });
+    public_off(&server, "off").unwrap();
+    assert_eq!(held.load(Ordering::SeqCst), 2);
+}
+
+/// The whole wait of the looks for the DS record lets the signing end, with no person. A key file
+/// that moved after the judgment keeps the zone signed.
+/// Breaks: ask for a person also where the looks saw no DS for the whole wait. The permission of
+/// the looks names no key file.
+#[test]
+fn the_whole_wait_for_the_ds_lets_the_signing_end() {
+    let disk = public();
+    let keys = Store::of_zone(&disk, &public_id());
+    let (server, _) = waited(&disk, &keys);
+    let other = key(PUBLIC).0;
+    after_judged(move || keys.put(CURRENT, other));
+    let refused = public_off(&server, "moved").unwrap_err();
+    assert!(refused.contains("not for what stands now"), "{refused}");
+    assert_eq!(rows(&disk).served_signed.len(), 1);
+    drop(server);
+
+    let disk = public();
+    let (server, _) = waited(&disk, &Store::of_zone(&disk, &public_id()));
+    public_off(&server, "off").unwrap();
+    assert!(rows(&disk).served_signed.is_empty());
+}
+
+/// A route over the parent, one that runs and one that the same change brings, ends what the looks
+/// saw of it.
+/// Breaks: the route of the running configuration is not asked, or that of the proposed one.
+#[test]
+fn a_route_over_the_parent_ends_what_the_looks_saw() {
+    let route = "[[forward]]\nsuffix = \"org\"\nto = [\"192.0.2.53\"]\n";
+    let disk = public();
+    let (server, _) = waited(&disk, &Store::of_zone(&disk, &public_id()));
+    let both = Payload::Batch(vec![
+        replace("server.toml", route),
+        replace(PUBLIC_META, PUBLIC_PLAIN),
+    ]);
+    let refused = server.save("both", both).unwrap_err().to_string();
+    assert!(
+        refused.contains("after this change a [[forward]]"),
+        "{refused}"
+    );
+    assert_eq!(rows(&disk).served_signed.len(), 1);
+    forward(&server, "route", "org");
+    let refused = public_off(&server, "routed").unwrap_err();
+    assert!(refused.contains("so no look asks the parent"), "{refused}");
+    let leave = "`tadoru zone signing override example.org. --leave`";
+    assert!(refused.contains(leave), "{refused}");
+    assert_eq!(server.manager.zones().signing().asked_looks(), []);
+    assert_eq!(rows(&disk).served_signed.len(), 1);
+}
+
+/// A way out that no override gives, such as a delete of the zone, is told to end the signing first.
+/// Break: name the override for an edit of the table alone.
+#[test]
+fn a_delete_is_told_to_end_the_signing_first() {
+    let disk = public();
+    let server = disk.start(T0);
+    let delete = Payload::Batch(
+        [PUBLIC_META, PUBLIC_RECORDS]
+            .map(|path| Payload::DeleteFile { path: path.into() })
+            .to_vec(),
+    );
+    let refused = server.save("delete", delete).unwrap_err().to_string();
+    let says = "`tadoru zone signing override example.org. --leave`, which shows the risk first, \
+                and then sends this change";
+    assert!(refused.contains(says), "{refused}");
 }

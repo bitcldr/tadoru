@@ -174,7 +174,13 @@ impl Refusal {
                             apex: &name.to_string()
                         }
                     ),
-                    _ => String::new(),
+                    _ => format!(
+                        ". Or an admin first ends the signing with `{}`, which shows the risk \
+                         first, and then sends this change",
+                        PrintedCommand::Leave {
+                            apex: &name.to_string()
+                        }
+                    ),
                 };
                 format!(
                     "was served signed or is held. The change {}, and this is not allowed yet. {}{now}",

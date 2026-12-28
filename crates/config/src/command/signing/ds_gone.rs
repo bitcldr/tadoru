@@ -9,7 +9,11 @@
 //! All that the row has to be is asked here: of the last restore, of the key file that signed last and
 //! is still in place, whole for the length that the largest DS TTL asks, a clock that lets a wait end,
 //! and a last look that showed no DS record and is as young as a step of a rollover asks. A refusal
-//! asks for a look at the zone now.
+//! asks for a look at the zone now. The command that ends the signing asks the marks, the age of the
+//! look and the clock again where it writes its decision.
+//!
+//! No look asks the parent of a name that a `[[forward]]` or a stub covers, so no wait counts for
+//! such a name, by the configuration that runs or by the one that the command brings.
 //!
 //! A name of local use with no route over its parent has no DS record that a look can see, so no wait
 //! runs for it. A person says in the command that ends its signing what this server cannot see.
@@ -22,11 +26,15 @@ use state::{Permission, PermissionEvidence, SigningWait, WaitKind};
 use tadoru_core::UnixSeconds;
 use tadoru_core::local_use::is_local_use;
 use zone::ZoneId;
-use zone_store::zone_clock::{Ask, Evidence, Looked, StoredWait, Wait, WaitLook};
+use zone_store::zone_clock::{Ask, WaitLook};
 
+use super::leave::Leaving;
+use super::renew::End;
 use super::rollover::is_fresh;
-use crate::command::Locked;
+use super::rollover::seen::HeldMarks;
 use crate::command::witness::apex_key;
+use crate::command::{CommandError, Locked};
+use settings::Snapshot;
 
 #[cfg(all(test, debug_assertions))]
 #[allow(clippy::unwrap_used)]
@@ -47,6 +55,64 @@ pub(super) struct NoParentSaid {
     pub key: KeyFileId,
 }
 
+/// What the looks do with a name, by the routes of a configuration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum LookRoute {
+    /// They ask the parent in the public tree.
+    Ask,
+    /// A `[[forward]]` or a stub covers the name or its parent, so they ask nobody.
+    Routed,
+    /// A name of local use with no route over its parent, which has no parent to ask.
+    LocalUse,
+}
+
+impl LookRoute {
+    /// The same rule as a look has, on the routes of `served`.
+    pub(super) fn of(served: &Snapshot, apex: &Name<'_>) -> Self {
+        let routed = |name: &Name<'_>| {
+            let mut forwards = served.server.forwards().iter();
+            forwards.any(|forward| name.is_subdomain_of(forward.suffix()))
+                || served.stubs.covering(name).is_some()
+        };
+        if apex.parent().is_some_and(|parent| routed(&parent)) {
+            return Self::Routed;
+        }
+        match (is_local_use(apex), routed(apex)) {
+            (true, _) => Self::LocalUse,
+            (false, true) => Self::Routed,
+            (false, false) => Self::Ask,
+        }
+    }
+}
+
+/// What a permission of this module rests on, which the decision that uses it asks again.
+#[derive(Debug, Clone)]
+pub(super) enum Judged {
+    /// The wait of the looks, which this row holds.
+    Waited(Box<SigningWait>),
+    /// The confirmation of a person, for a name that no look asks about.
+    Said,
+}
+
+impl Judged {
+    /// The row of the wait, where one is what was judged.
+    pub(super) fn wait(&self) -> Option<&SigningWait> {
+        match self {
+            Self::Waited(wait) => Some(wait),
+            Self::Said => None,
+        }
+    }
+
+    /// Whether the routes of `served` still let this end the signing of `apex`.
+    pub(super) fn has_route(&self, served: &Snapshot, apex: &Name<'_>) -> bool {
+        let needed = match self {
+            Self::Waited(_) => LookRoute::Ask,
+            Self::Said => LookRoute::LocalUse,
+        };
+        LookRoute::of(served, apex) == needed
+    }
+}
+
 /// Why the looks do not yet permit a name to leave the signed state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum NotYet {
@@ -54,6 +120,11 @@ pub(super) enum NotYet {
     NotSeen,
     /// The wait runs, and this much of it is left.
     Runs(Duration),
+    /// The wait is not whole, and the last look did not show that no DS is there, so no time counts
+    /// now. This much is left.
+    Stands(Duration),
+    /// A `[[forward]]` or a stub covers the name or its parent, so no look asks the parent.
+    Routed,
     /// The wait is whole, and the last look did not show that no DS is there.
     NotLast,
     /// The wait is whole, and the last look is too old, or of another boot.
@@ -83,6 +154,16 @@ impl NotYet {
                  the change again after that",
                 words(left)
             ),
+            Self::Stands(left) => format!(
+                "The last look at the parent did not show that no DS record is there, and no time \
+                 counts until one does. The wait for the DS record has {} left. {REMOVE}, make sure \
+                 that each server of the parent answers, and send the change again after the wait",
+                words(left)
+            ),
+            Self::Routed => String::from(
+                "A [[forward]] or a stub covers the zone or its parent, so no look asks the parent, \
+                 and no wait for the DS record runs",
+            ),
             Self::NotLast => format!(
                 "The last look at the parent did not show that no DS record is there. {AGAIN}"
             ),
@@ -99,26 +180,10 @@ impl NotYet {
             ),
             Self::Unconfirmed => format!(
                 "The zone is a name of local use, so the server can see no parent of it. The end \
-                 of signing needs a confirmation in the same command: {NO_PARENT}. Make sure that \
-                 this is true, and send the change again with the confirmation"
+                 of signing needs a person to confirm that {NO_PARENT}, and this version takes no \
+                 such confirmation in a change"
             ),
         }
-    }
-}
-
-/// The time since the last look that wrote `wait`, `None` where that look was in another boot.
-fn age_of_last_look(wait: &SigningWait, now: &WaitLook) -> Option<Duration> {
-    let row = StoredWait {
-        proved_ms: wait.proved_ms,
-        restore_id: wait.restore.map(state::RestoreId::octets),
-        boot_id: wait.boot_id,
-        boot_ms: wait.boot_ms,
-    };
-    // A look on a copy of the wait counts the time since the last one, and writes nothing.
-    let mut copy = Wait::from_stored(&row).ok()?;
-    match copy.look(row.restore_id, now, Evidence::Confirms) {
-        Looked::Counted(age) => Some(age),
-        _ => None,
     }
 }
 
@@ -150,20 +215,29 @@ impl Locked<'_> {
         id: &ZoneId,
         apex: &Name<'_>,
         said: Option<&NoParentSaid>,
-    ) -> Result<(Permission, KeyFileId), NotYet> {
+    ) -> Result<(Permission, KeyFileId, Judged), NotYet> {
+        let served = self.live.as_ref().map(|live| live.snapshot());
+        let served = served.ok_or(NotYet::NotRead)?;
+        let route = LookRoute::of(&served, apex);
+        if route == LookRoute::Routed {
+            return Err(NotYet::Routed);
+        }
         let files = self.key_files.as_ref().and_then(|open| open().ok());
         let current = files.and_then(|files| files.current(id).ok().flatten());
-        if self.has_no_parent_to_ask(apex) {
+        if route == LookRoute::LocalUse {
             let is_of_this = |said: &&NoParentSaid| {
                 apex_key(&said.apex) == apex_key(apex) && current == Some(said.key)
             };
             let key = said.filter(is_of_this).ok_or(NotYet::Unconfirmed)?.key;
             let text = format!("a person confirmed that {NO_PARENT}");
             let shown = self.shown_now(text).ok_or(NotYet::NotRead)?;
-            return Ok((shown, key));
+            return Ok((shown, key, Judged::Said));
         }
         let judged = self.ds_waited(apex, current);
-        let judged = judged.and_then(|shown| Ok((shown, current.ok_or(NotYet::NotSeen)?)));
+        let judged = judged.and_then(|(shown, wait)| {
+            let key = current.ok_or(NotYet::NotSeen)?;
+            Ok((shown, key, Judged::Waited(Box::new(wait))))
+        });
         // A look can show what is missing, or show it sooner than at its own time.
         if !matches!(judged, Ok(_) | Err(NotYet::Clock | NotYet::NotRead)) {
             self.renewal_marks.asked.ask(id);
@@ -172,7 +246,11 @@ impl Locked<'_> {
     }
 
     /// The permission of the wait of the looks, where the zone `id` has the key file `current`.
-    fn ds_waited(&self, apex: &Name<'_>, current: Option<KeyFileId>) -> Result<Permission, NotYet> {
+    fn ds_waited(
+        &self,
+        apex: &Name<'_>,
+        current: Option<KeyFileId>,
+    ) -> Result<(Permission, SigningWait), NotYet> {
         let apex = apex_key(apex);
         let rows = {
             let held = self.witness_lock();
@@ -201,6 +279,9 @@ impl Locked<'_> {
         if self.renewal_marks.old_seen.stops(wait) {
             return Err(NotYet::SeenAgain);
         }
+        if self.renewal_marks.old_seen.is_unsure(wait) {
+            return Err(NotYet::NotLast);
+        }
         let parent = rows.parents.iter().find(|row| row.apex == apex);
         let ttl = parent.map(|row| row.ds_ttl).unwrap_or_default();
         // A larger TTL can have come since the row got its length.
@@ -208,39 +289,79 @@ impl Locked<'_> {
             .max(Lengths::default().ds_after(ttl.largest, ttl.is_unknown || ttl.largest.is_none()));
         let proved = Duration::from_millis(wait.proved_ms);
         if proved < needed {
-            return Err(NotYet::Runs(needed - proved));
+            let left = needed - proved;
+            return Err(match wait.boot_id == [0; 16] {
+                true => NotYet::Stands(left),
+                false => NotYet::Runs(left),
+            });
         }
         // A look that says nothing keeps the time and takes away its boot.
         if wait.boot_id == [0; 16] {
             return Err(NotYet::NotLast);
         }
         let clock = self.signing_clock.get().ok_or(NotYet::Clock)?;
-        let now = clock.with_signing_time(Ask::default(), |moment| moment.wait);
-        let now = now.ok().filter(|now| now.end().is_ok());
-        let now = now.ok_or(NotYet::Clock)?;
-        if !is_fresh(age_of_last_look(wait, &now)) {
+        let is_free = clock.with_signing_time(Ask::default(), |moment| moment.wait.end().is_ok());
+        if !is_free.unwrap_or(false) {
+            return Err(NotYet::Clock);
+        }
+        if !is_fresh(clock.age_of_row(wait.boot_id, wait.boot_ms)) {
             return Err(NotYet::Old);
         }
         let text = format!(
             "no server of the parent showed a DS record for {} days",
             proved.as_secs() / DAY
         );
-        self.shown_now(text).ok_or(NotYet::Clock)
+        let shown = self.shown_now(text).ok_or(NotYet::Clock)?;
+        Ok((shown, wait.clone()))
     }
 
-    /// Whether `apex` is a name of local use and the served configuration has no `[[forward]]` and
-    /// no stub over its parent, so that no look asks about it and no route says who holds the zone
-    /// above.
-    pub(super) fn has_no_parent_to_ask(&self, apex: &Name<'_>) -> bool {
-        let Some(served) = self.live.as_ref().map(|live| live.snapshot()) else {
-            return false;
+    /// The marks, held for the decision that rests on `waits`, where the clock at `now` lets a wait
+    /// end and no look says that one of them does not stand. The caller keeps them until the decision
+    /// is written or refused, and asks the age of each look in the transaction of the write.
+    ///
+    /// # Errors
+    ///
+    /// The zone of the first wait that does not stand. It asks for a look at that zone.
+    pub(super) fn still_gone<'m>(
+        &'m self,
+        waits: &[(&ZoneId, &SigningWait)],
+        now: &WaitLook,
+    ) -> Result<HeldMarks<'m>, ZoneId> {
+        let marks = self.renewal_marks.old_seen.hold();
+        let stands = |wait: &SigningWait| {
+            now.end().is_ok() && !marks.stop(wait) && !self.renewal_marks.old_seen.is_unsure(wait)
         };
-        let routed = apex.parent().is_some_and(|parent| {
-            let mut forwards = served.server.forwards().iter();
-            forwards.any(|forward| parent.is_subdomain_of(forward.suffix()))
-                || served.stubs.covering(&parent).is_some()
-        });
-        is_local_use(apex) && !routed
+        match waits.iter().find(|(_, wait)| !stands(wait)) {
+            None => Ok(marks),
+            Some(&(id, _)) => Err(id.clone()),
+        }
+    }
+
+    /// Refuse a change that ends a signing by what the looks judged, where the routes of
+    /// `proposed`, the configuration that the change brings, say nothing of the parent of the name
+    /// any more.
+    ///
+    /// # Errors
+    ///
+    /// The first such zone.
+    pub(in crate::command) fn refuse_routed_leave(
+        &self,
+        leaves: &[Leaving<'_>],
+        proposed: &Snapshot,
+    ) -> Result<(), CommandError> {
+        let is_routed = |leaving: &&Leaving<'_>| {
+            let judged = leaving.judged();
+            judged.is_some_and(|judged| !judged.has_route(proposed, leaving.apex()))
+        };
+        match leaves.iter().find(is_routed) {
+            None => Ok(()),
+            Some(leaving) => {
+                let why = "after this change a [[forward]] or a stub covers the zone or its \
+                           parent, so what the looks saw does not permit the end of its signing. \
+                           First end the signing, and then add the route";
+                Err(self.unsigned(leaving.id(), End::Waits(String::from(why))))
+            }
+        }
     }
 
     /// The permission of `text`, at the wall time of the server now.
