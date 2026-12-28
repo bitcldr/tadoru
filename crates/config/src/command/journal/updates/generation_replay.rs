@@ -4,9 +4,9 @@ use std::sync::Arc;
 
 use zone::ZoneId;
 
-use super::Head;
-use crate::command::CommandError;
+use super::{Head, OneReplay, Stop};
 use crate::command::witness;
+use crate::command::{CommandError, ConfigManager};
 
 /// What the check of a generation replayed ([`ConfigManager::replay_for_generation`]).
 #[derive(Debug, Default, Clone)]
@@ -52,6 +52,16 @@ impl From<Unreplayed> for CommandError {
         match why {
             Unreplayed::Unread(error) | Unreplayed::Refused(error) => error,
         }
+    }
+}
+
+impl ConfigManager {
+    /// Whether a generation takes the doubt of the freeze state that `reading` gives zone `id`: where
+    /// this process did not read the id before, or where it knows a freeze of the zone and the journal
+    /// is gone. A gone journal is no reading that works, so it is no end of the freeze.
+    pub(super) fn takes_doubt_of(&self, id: &ZoneId, reading: &Result<OneReplay, Stop>) -> bool {
+        let gone = matches!(reading, Ok(one) if one.gone);
+        !self.freeze_state_read(id) || (gone && self.knows_freeze_of(id))
     }
 }
 

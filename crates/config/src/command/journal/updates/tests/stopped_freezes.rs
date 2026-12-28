@@ -333,3 +333,57 @@ fn only_a_reading_that_works_ends_the_hold() {
     settled(&[example_test()]);
     assert_eq!(manager.files_held(&example_test()), Held::Free);
 }
+
+/// A zone made again over its frozen journal has no place in it, so the revision does not mark it, and
+/// a journal that is gone stops no such zone by itself. The process knew the freeze, so the files wait
+/// on the doubt that a start gives, also where the zone was stopped before for another cause.
+/// Break: only an id that this process did not read takes the doubt of a reading.
+#[test]
+fn a_zone_made_again_over_its_freeze_waits_once_its_journal_is_gone() {
+    for stopped in [false, true] {
+        for writer in super::freezes::makes_example() {
+            let case = format!("{} stopped {stopped}", writer.0);
+            let (dir, manager, serial) = super::freezes::deleted_over_a_frozen_journal();
+            let manager = Arc::new(manager);
+            super::freezes::lands_frozen(&dir, &manager, writer, serial, &case);
+            manager
+                .witness()
+                .open_witness(UnixSeconds::new(290))
+                .unwrap();
+            if stopped {
+                crate::stop_zone_for_tests(&manager, &example_test());
+            }
+            let config = dir.path().join("config");
+            std::fs::create_dir_all(config.join("zones/example-test")).unwrap();
+            let edits = [
+                (META, format!("{ZONE_META}# a person\n")),
+                (RECORDS, format!("{ZONE_RECORDS}; a person\n")),
+            ];
+            for (path, text) in &edits {
+                std::fs::write(config.join(path), text).unwrap();
+            }
+            std::fs::remove_file(journal(&dir)).unwrap();
+            for (name, at) in [("first", 310), ("second", 320)] {
+                save_of_another_file(&manager, name, at);
+                let held = manager.files_held(&example_test());
+                assert!(held.waits(), "{case} {name}");
+                assert!(matches!(held, Held::Doubted(_)), "{case} {name}: {held:?}");
+                for (path, text) in &edits {
+                    let now = on_disk(&dir, path);
+                    assert_eq!(now.as_ref(), Some(text), "{case} {name}");
+                }
+                assert_eq!(copies(&dir), [""; 0], "{case} {name}");
+            }
+            let live = manager.live.as_ref().unwrap();
+            let served = example_served(live);
+            let why = served.stopped().unwrap_or_default();
+            let expected = ["freeze-uncertain", "a test"][usize::from(stopped)];
+            assert!(why.contains(expected), "{case}: {why}");
+            let running = manager.generations.current().unwrap();
+            std::fs::remove_dir_all(config.join("zones/example-test")).unwrap();
+            let done = pass(&manager);
+            assert_eq!(done.waiting, [example_test()], "{case}: {done:?}");
+            assert_eq!(manager.generations.current().unwrap(), running, "{case}");
+        }
+    }
+}

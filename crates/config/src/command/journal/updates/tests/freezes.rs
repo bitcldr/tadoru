@@ -2125,7 +2125,7 @@ fn a_frozen_zone_refuses_an_update_and_a_checkpoint_by_hand() {
 /// deleted by revision 2, which keeps the journal: the running revision does not hold the zone, and
 /// its journal ends in a freeze. With the serial of the freeze.
 #[cfg(debug_assertions)]
-fn deleted_over_a_frozen_journal() -> (tempfile::TempDir, ConfigManager, u32) {
+pub(super) fn deleted_over_a_frozen_journal() -> (tempfile::TempDir, ConfigManager, u32) {
     let (dir, manager, _live) = serving();
     update_n(&manager, 0, 200);
     let serial = last_serial(&dir);
@@ -2154,7 +2154,7 @@ fn deleted_over_a_frozen_journal() -> (tempfile::TempDir, ConfigManager, u32) {
 /// The two writers that make `example-test` again: the rollback to revision 1, which held it, and
 /// a command that makes it, with the same files.
 #[cfg(debug_assertions)]
-fn makes_example() -> [(&'static str, Payload); 2] {
+pub(super) fn makes_example() -> [(&'static str, Payload); 2] {
     let file = |name: &str, content: &str| Payload::CreateFile {
         path: zone_file("example-test", name),
         content: content.into(),
@@ -2180,7 +2180,7 @@ fn makes_example() -> [(&'static str, Payload); 2] {
 /// byte for byte, and the snapshot that the generation publishes holds `example-test` frozen at
 /// `serial`, as the applier does.
 #[cfg(debug_assertions)]
-fn lands_frozen(
+pub(super) fn lands_frozen(
     dir: &tempfile::TempDir,
     manager: &ConfigManager,
     (name, payload): (&str, Payload),

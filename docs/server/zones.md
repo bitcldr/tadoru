@@ -867,6 +867,9 @@ the directory `overwritten` of the state root. If you remove the directory of a 
 the zone is not deleted, also while it is stopped. Put the directory back. If the zone is stopped and
 you want it gone, run `tadoru zone delete`.
 
+If the journal of the zone does not read when the server starts, the server cannot say whether the zone
+is frozen. It then refuses the deletion too, and the refusal names the command that settles it.
+
 Do not rename the directory of a frozen zone. While its directory is gone, every new zone directory
 waits and a command that makes a zone is refused. The thaw names the new directory and asks you to
 move it back. With the server stopped, move it back, thaw, then rename it. Thaw a zone before you

@@ -1033,6 +1033,15 @@ impl Freezes {
     }
 }
 
+impl ConfigManager {
+    /// Whether this process knows a freeze of `zone`, stopped or not.
+    pub(in crate::command) fn knows_freeze_of(&self, zone: &zone::ZoneId) -> bool {
+        let freezes = self.frozen.lock();
+        let freezes = freezes.unwrap_or_else(std::sync::PoisonError::into_inner);
+        freezes.of(zone).waits()
+    }
+}
+
 impl ZonesHandle<'_> {
     /// The serial of the freeze that a deletion of `zone` drops: the one of a zone that is stopped. A
     /// frozen zone that is not stopped is not deleted.

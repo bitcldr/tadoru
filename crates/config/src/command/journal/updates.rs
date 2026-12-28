@@ -2305,9 +2305,9 @@ impl crate::command::Locked<'_> {
                 ),
             };
             // A zone under an id that this process has not read, such as one made again over a
-            // kept journal, gets the doubt of its freeze state from this reading. An id
-            // that the start read keeps its answer: only this process wrote its journal since.
-            if over.is_none() && !self.freeze_state_read(id) {
+            // kept journal, gets the doubt of its freeze state from this reading. An id that the start
+            // read keeps its answer while its journal is there: only this process wrote it since.
+            if over.is_none() && self.takes_doubt_of(id, &reading) {
                 let doubt = match &reading {
                     Ok(one) => {
                         self.doubt_of_reading(id, one.gone, one.journal, ReadFor::Generation)
