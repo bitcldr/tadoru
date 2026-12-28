@@ -488,7 +488,9 @@ fn an_account_command_goes_through_every_fallback_of_the_accounts() {
         )
         .unwrap()
         .unwrap();
-    let removed = store.remove_account(&viewer.id, &by, now).unwrap();
+    let removed = store
+        .remove_account(&viewer.id, state::Vouch::Host, &by, now)
+        .unwrap();
     assert!(matches!(removed, Removed::Applied(_)), "{removed:?}");
     assert_eq!(
         store.log_cut_pending(),

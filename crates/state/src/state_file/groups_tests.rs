@@ -109,7 +109,14 @@ fn add_a_group(root: &Path) {
     );
     let holder = Holder::Group(&group.id);
     let set = store
-        .set_own_rights(holder, &rights(), &Grants::default(), &by(), NOW)
+        .set_own_rights(
+            holder,
+            &rights(),
+            &Grants::default(),
+            Vouch::Host,
+            &by(),
+            NOW,
+        )
         .unwrap();
     assert_eq!(set, RightsSet::Applied { changed: 2 });
 }

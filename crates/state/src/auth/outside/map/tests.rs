@@ -272,8 +272,10 @@ fn a_deleted_group_ends_each_older_version() {
         let crew = home.group("crew", Role::Admin);
         let change = Editor::new(&home);
         let read = change.version(AWAY);
-        let gone = home.store.remove_account_group(&crew, &by(), NOW);
-        assert!(gone.unwrap());
+        let gone = home
+            .store
+            .remove_account_group(&crew, Vouch::Host, &by(), NOW);
+        assert_eq!(gone.unwrap(), Ok(true));
         if comes_back {
             let next = home.group("next", Role::Admin);
             home.sql(&format!(
@@ -362,10 +364,14 @@ fn each_change_of_the_map_takes_the_proof_of_an_administrator() {
                     assert!(matches!(done, Ok(Changed::Applied { .. })));
                 }
                 "the group goes" => {
-                    let gone = home
-                        .store
-                        .remove_group_member(&chiefs, &home.root.id, &by(), NOW);
-                    assert!(gone.unwrap());
+                    let gone = home.store.remove_group_member(
+                        &chiefs,
+                        &home.root.id,
+                        Vouch::Host,
+                        &by(),
+                        NOW,
+                    );
+                    assert_eq!(gone.unwrap(), Ok(true));
                 }
                 "the session ends" => home.sql("DELETE FROM sessions"),
                 _ => now = UnixSeconds::new(NOW.value() + 200 * 86_400),

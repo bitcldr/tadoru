@@ -1237,6 +1237,48 @@ fn a_session_with_a_new_secret_leaves_the_old_cookie_no_rights() {
     assert!(of.behind(&of.alice, &new).is_none(), "of another account");
 }
 
+/// A write whose request proved the old cookie does nothing once the enrollment is committed, also where the session
+/// has the same id: no end of a session, of a token or of a link, and no write of an account. The new cookie writes.
+/// Break: ask for the id of the session alone.
+#[test]
+fn a_write_with_the_old_cookie_does_nothing_after_the_enrollment() {
+    let of = Fixture::new();
+    let asker = |proved| crate::Asker {
+        account: of.alice.id.clone(),
+        proved,
+    };
+    let old = asker(of.proved_by_session("s-alice"));
+    let begun = of.begin(&of.alice);
+    let checked = of.checked(&of.alice, &begun);
+    let codes = RecoveryCodes::generate().unwrap();
+    let on = of.confirm_at(&of.alice, &checked, &codes, NOW);
+    assert!(matches!(on, FactorConfirmed::On { .. }), "{on:?}");
+
+    let (store, bob, clock) = (&of.store, &of.bob.id, || NOW);
+    let before = of.rows();
+    let ended = store.end_session(&old, "s-bob", &by(), &clock).unwrap();
+    assert_eq!(ended, crate::SessionsEnded::Unproved);
+    let ended = store.end_sessions_of(&old, bob, None, &by(), &clock);
+    assert_eq!(ended.unwrap(), crate::SessionsEnded::Unproved);
+    let gone = store.forget_token(&old, "t-bob", &by(), &clock).unwrap();
+    assert_eq!(gone, crate::TokenRevoked::Unproved);
+    let link = store.remove_outside_link(&old, bob, "link", &by(), &clock);
+    assert_eq!(link.unwrap(), crate::LinkRemoved::Unproved);
+    let removed = |asker| store.remove_account(bob, Vouch::Asker(asker, &clock), &by(), NOW);
+    let ended = crate::Removed::Unproved(crate::Unproved::Ended);
+    assert_eq!(removed(&old).unwrap(), ended);
+    assert_eq!(of.rows(), before);
+
+    let new = asker(of.proved_by_session("s-alice"));
+    let done = removed(&new).unwrap();
+    assert!(matches!(done, crate::Removed::Applied(_)), "{done:?}");
+    let shown = format!("{old:?}");
+    assert!(
+        shown.contains("s-alice") && !shown.contains("v-s-alice"),
+        "{shown}"
+    );
+}
+
 /// The rights and the factor are of one moment: what another process commits between the two reads shows in none of
 /// them, and in both the next time. Break: read the factor outside of the transaction.
 #[test]

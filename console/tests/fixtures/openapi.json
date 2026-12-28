@@ -174,7 +174,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or none this server knows. Or: The password in `proof` is not the one of your account, which counts as a failed login, with `setting` set to `proof`. Or: your account changed during the request, and nothing was written. Or: the password is right, and the account has a second factor: `proof` has no code (`code-needed`), or a wrong or a used one (`code-wrong`), with `setting` set to `proof`. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "No credentials, or none this server knows. Or: the credential ended while the request ran, and nothing was written. Or: The password in `proof` is not the one of your account, which counts as a failed login, with `setting` set to `proof`. Or: your account changed during the request, and nothing was written. Or: the password is right, and the account has a second factor: `proof` has no code (`code-needed`), or a wrong or a used one (`code-wrong`), with `setting` set to `proof`. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -184,7 +184,7 @@
             }
           },
           "403": {
-            "description": "An account that is not allowed to change who can do what, or a session cookie without its forgery token. Or: the change needs the proof of a person and none came, or an API token asked (`proof-needed`). An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "An account that is not allowed to change who can do what, also where the right went while the request ran, or a session cookie without its forgery token. Or: the change needs the proof of a person and none came, or an API token asked (`proof-needed`). An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -318,7 +318,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "No credentials, or none this server knows. Or: the credential ended while the request ran, and nothing was written. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -328,7 +328,7 @@
             }
           },
           "403": {
-            "description": "An account that is not allowed to change who can do what, or a session cookie without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "An account that is not allowed to change who can do what, also where the right went while the request ran, or a session cookie without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -460,7 +460,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or none this server knows. Or: The password in `proof` is not the one of your account, which counts as a failed login, with `setting` set to `proof`. Or: your account changed during the request, and nothing was written. Or: the password is right, and the account has a second factor: `proof` has no code (`code-needed`), or a wrong or a used one (`code-wrong`), with `setting` set to `proof`. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "No credentials, or none this server knows. Or: the credential ended while the request ran, and nothing was written. Or: The password in `proof` is not the one of your account, which counts as a failed login, with `setting` set to `proof`. Or: your account changed during the request, and nothing was written. Or: the password is right, and the account has a second factor: `proof` has no code (`code-needed`), or a wrong or a used one (`code-wrong`), with `setting` set to `proof`. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -470,7 +470,7 @@
             }
           },
           "403": {
-            "description": "An account that is not allowed to change who can do what, or a session cookie without its forgery token. Or: the change needs the proof of a person and none came, or an API token asked (`proof-needed`). An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "An account that is not allowed to change who can do what, also where the right went while the request ran, or a session cookie without its forgery token. Or: the change needs the proof of a person and none came, or an API token asked (`proof-needed`). An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -645,7 +645,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or none this server knows. Or: The password in `proof` is not the one of your account, which counts as a failed login, with `setting` set to `proof`. Or: your account changed during the request, and nothing was written. Or: the password is right, and the account has a second factor: `proof` has no code (`code-needed`), or a wrong or a used one (`code-wrong`), with `setting` set to `proof`. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "No credentials, or none this server knows. Or: the credential ended while the request ran, and nothing was written. Or: The password in `proof` is not the one of your account, which counts as a failed login, with `setting` set to `proof`. Or: your account changed during the request, and nothing was written. Or: the password is right, and the account has a second factor: `proof` has no code (`code-needed`), or a wrong or a used one (`code-wrong`), with `setting` set to `proof`. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -655,7 +655,7 @@
             }
           },
           "403": {
-            "description": "An account that is not allowed to change who can do what, or a session cookie without its forgery token. Or: the change needs the proof of a person and none came, or an API token asked (`proof-needed`). An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "An account that is not allowed to change who can do what, also where the right went while the request ran, or a session cookie without its forgery token. Or: the change needs the proof of a person and none came, or an API token asked (`proof-needed`). An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -807,7 +807,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "No credentials, or none this server knows. Or: the credential ended while the request ran, and nothing was written. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -817,7 +817,7 @@
             }
           },
           "403": {
-            "description": "An account that is not allowed to change who can do what, or a session cookie without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "An account that is not allowed to change who can do what, also where the right went while the request ran, or a session cookie without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -971,7 +971,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "No credentials, or none this server knows. Or: the credential ended while the request ran, and nothing was written. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -981,7 +981,7 @@
             }
           },
           "403": {
-            "description": "An account that is not allowed to change who can do what, or a session cookie without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "An account that is not allowed to change who can do what, also where the right went while the request ran, or a session cookie without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1250,7 +1250,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or none this server knows. Or: The password in `proof` is not the one of your account, which counts as a failed login, with `setting` set to `proof`. Or: your account changed during the request, and nothing was written. Or: the password is right, and the account has a second factor: `proof` has no code (`code-needed`), or a wrong or a used one (`code-wrong`), with `setting` set to `proof`. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "No credentials, or none this server knows. Or: the credential ended while the request ran, and nothing was written. Or: The password in `proof` is not the one of your account, which counts as a failed login, with `setting` set to `proof`. Or: your account changed during the request, and nothing was written. Or: the password is right, and the account has a second factor: `proof` has no code (`code-needed`), or a wrong or a used one (`code-wrong`), with `setting` set to `proof`. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1260,7 +1260,7 @@
             }
           },
           "403": {
-            "description": "An account that is not allowed to change who exists, or a session cookie without its forgery token. Or: the change needs the proof of a person and none came, or an API token asked (`proof-needed`). An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "An account that is not allowed to change who exists, also where the right went while the request ran, or a session cookie without its forgery token. Or: the change needs the proof of a person and none came, or an API token asked (`proof-needed`). An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1524,7 +1524,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "No credentials, or none this server knows. Or: the credential ended while the request ran, and nothing was written. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1534,7 +1534,7 @@
             }
           },
           "403": {
-            "description": "An account that is not allowed to change who exists, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "An account that is not allowed to change who exists, also where the right went while the request ran, or a session cookie without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1686,7 +1686,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or none this server knows. Or: The password in `proof` is not the one of your account, which counts as a failed login, with `setting` set to `proof`. Or: your account changed during the request, and nothing was written. Or: the password is right, and the account has a second factor: `proof` has no code (`code-needed`), or a wrong or a used one (`code-wrong`), with `setting` set to `proof`. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "No credentials, or none this server knows. Or: the credential ended while the request ran, and nothing was written. Or: The password in `proof` is not the one of your account, which counts as a failed login, with `setting` set to `proof`. Or: your account changed during the request, and nothing was written. Or: the password is right, and the account has a second factor: `proof` has no code (`code-needed`), or a wrong or a used one (`code-wrong`), with `setting` set to `proof`. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1696,7 +1696,7 @@
             }
           },
           "403": {
-            "description": "An account that is not allowed to change who exists, or a session cookie without its forgery token. Or: the change needs the proof of a person and none came, or an API token asked (`proof-needed`). An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "An account that is not allowed to change who exists, also where the right went while the request ran, or a session cookie without its forgery token. Or: the change needs the proof of a person and none came, or an API token asked (`proof-needed`). An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2378,7 +2378,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "No credentials, or none this server knows. Or: the credential ended while the request ran, and nothing was written. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2388,7 +2388,7 @@
             }
           },
           "403": {
-            "description": "An account that is not allowed to change who can do what, or a session cookie without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "An account that is not allowed to change who can do what, also where the right went while the request ran, or a session cookie without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {

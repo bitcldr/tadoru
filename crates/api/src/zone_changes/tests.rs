@@ -463,6 +463,7 @@ async fn a_try_with_no_time_left_records_nothing() {
         rights: tadoru_core::rights::Rights::of_role(Role::Operator),
         how: crate::auth::How::Token,
         acting: tadoru_core::Acting::server(),
+        proved: None,
     };
     let payload = config::Payload::ReplaceFile {
         path: std::path::PathBuf::from("server.toml"),

@@ -700,7 +700,8 @@ async fn the_health_forgets_an_account_that_changed() {
     assert_eq!(of.guessed().await, json!([count("tester")]));
     ten(&of.before.bob);
     assert_eq!(of.guessed().await, json!([count("bob"), count("tester")]));
-    auth.remove_account(&of.before.bob, &by, now).unwrap();
+    auth.remove_account(&of.before.bob, state::Vouch::Host, &by, now)
+        .unwrap();
     assert_eq!(of.guessed().await, json!([count("tester")]));
 }
 

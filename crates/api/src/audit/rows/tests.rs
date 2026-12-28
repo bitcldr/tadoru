@@ -21,6 +21,7 @@ fn viewer(rights: Rights, how: How) -> Viewer {
         read: std::time::Instant::now(),
         how,
         acting: Acting::server(),
+        proved: None,
     })
 }
 

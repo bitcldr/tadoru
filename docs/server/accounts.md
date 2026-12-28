@@ -687,6 +687,10 @@ Where the proof does not stand, the server changes nothing and answers in one of
   which comes before the server checks it. Your session goes on.
 - `401` with no `setting`: your account, your role or your session changed during the request. Log in again.
 
+A change of an account, a group, a member or a right that needs no proof asks for your right again too, at the moment of
+the write. If you are no administrator any more, the answer is `403 forbidden`. If your session or your API token ended in
+between, the answer is `401`. The server changes nothing in both cases.
+
 ### A proof in a header
 
 The changes of the configuration in the last point take the proof in a header, because the body can be a whole file.

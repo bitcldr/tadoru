@@ -80,8 +80,8 @@ pub(super) async fn read_accounts(
     request_body(content = NewAccount, example = json!({"name": "bob", "role": "operator", "display": "Bob Smith", "password": "bob long passphrase", "proof": {"password": "a long enough passphrase"}})),
     responses(
         (status = 201, body = AccountRow, description = "The account now exists", example = json!({"id": "7de6046c6554b95c", "name": "bob", "role": "operator", "display": "Bob Smith", "can_log_in": true, "created_at": 1789137404, "updated_at": 1789137404})),
-        (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows. Or: The password in `proof` is not the one of your account, which counts as a failed login, with `setting` set to `proof`. Or: your account changed during the request, and nothing was written. Or: the password is right, and the account has a second factor: `proof` has no code (`code-needed`), or a wrong or a used one (`code-wrong`), with `setting` set to `proof`"),
-        (status = 403, body = Problem, content_type = "application/problem+json", description = "An account that is not allowed to change who exists, or a session cookie without its forgery token. Or: the change needs the proof of a person and none came, or an API token asked (`proof-needed`)"),
+        (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows. Or: the credential ended while the request ran, and nothing was written. Or: The password in `proof` is not the one of your account, which counts as a failed login, with `setting` set to `proof`. Or: your account changed during the request, and nothing was written. Or: the password is right, and the account has a second factor: `proof` has no code (`code-needed`), or a wrong or a used one (`code-wrong`), with `setting` set to `proof`"),
+        (status = 403, body = Problem, content_type = "application/problem+json", description = "An account that is not allowed to change who exists, also where the right went while the request ran, or a session cookie without its forgery token. Or: the change needs the proof of a person and none came, or an API token asked (`proof-needed`)"),
         (status = 409, body = Problem, content_type = "application/problem+json", description = "That name is taken"),
         (status = 422, body = Problem, content_type = "application/problem+json", description = "A name, a role or a first password the server cannot use. Or: a `code` that is no code (`invalid-code`)"),
         (status = 415, body = Problem, content_type = "application/problem+json", description = "The content type is not `application/json` (`wrong-content-type`)"),
@@ -171,7 +171,7 @@ pub(super) async fn create_account(
         let made = {
             let name = name.clone();
             let display = asked.display.clone();
-            let by = actor(&caller);
+            let (by, asker) = (actor(&caller), caller.asker());
             let held = Held::of(charge);
             tokio::task::spawn_blocking(move || {
                 let _held = held.begin();
@@ -181,7 +181,7 @@ pub(super) async fn create_account(
                     .map_err(|error| Refusal::Hashing(error.to_string()))?;
                 drop(permit);
                 let clock = || UnixSeconds::new(now_seconds());
-                let vouch = proof::vouch(proved.as_ref(), &clock);
+                let vouch = proof::vouch(proved.as_ref(), asker.as_ref(), &clock);
                 let made = auth.create_account(
                     &name,
                     role,
@@ -239,8 +239,8 @@ pub(super) async fn create_account(
     request_body(content = ChangeAccount, example = json!({"role": "viewer", "display": "Bob"})),
     responses(
         (status = 200, body = ChangedAccount, description = "The account as it is now", example = json!({"id": "7de6046c6554b95c", "name": "bob", "role": "viewer", "display": "Bob", "can_log_in": true, "created_at": 1789137404, "updated_at": 1789137416})),
-        (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows. Or: The password in `proof` is not the one of your account, which counts as a failed login, with `setting` set to `proof`. Or: your account changed during the request, and nothing was written. Or: the password is right, and the account has a second factor: `proof` has no code (`code-needed`), or a wrong or a used one (`code-wrong`), with `setting` set to `proof`"),
-        (status = 403, body = Problem, content_type = "application/problem+json", description = "An account that is not allowed to change who exists, or a session cookie without its forgery token. Or: the change needs the proof of a person and none came, or an API token asked (`proof-needed`)"),
+        (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows. Or: the credential ended while the request ran, and nothing was written. Or: The password in `proof` is not the one of your account, which counts as a failed login, with `setting` set to `proof`. Or: your account changed during the request, and nothing was written. Or: the password is right, and the account has a second factor: `proof` has no code (`code-needed`), or a wrong or a used one (`code-wrong`), with `setting` set to `proof`"),
+        (status = 403, body = Problem, content_type = "application/problem+json", description = "An account that is not allowed to change who exists, also where the right went while the request ran, or a session cookie without its forgery token. Or: the change needs the proof of a person and none came, or an API token asked (`proof-needed`)"),
         (status = 404, body = Problem, content_type = "application/problem+json", description = "No account with that identifier"),
         (status = 409, body = Problem, content_type = "application/problem+json", description = "The new name is taken, or this is the last administrator"),
         (status = 422, body = Problem, content_type = "application/problem+json", description = "A name or a role the server cannot use. Or: a `code` that is no code (`invalid-code`)"),
@@ -315,12 +315,12 @@ pub(super) async fn patch_account(
         let root = state.config.roots().state.path.clone();
         let changed = {
             let id = account.id.clone();
-            let by = actor(&caller);
+            let (by, asker) = (actor(&caller), caller.asker());
             let held = Held::of(charge);
             tokio::task::spawn_blocking(move || {
                 let _held = held.begin();
                 let clock = || UnixSeconds::new(now_seconds());
-                let vouch = proof::vouch(proved.as_ref(), &clock);
+                let vouch = proof::vouch(proved.as_ref(), asker.as_ref(), &clock);
                 let changed = auth.change_account(&id, &change, vouch, &by, clock());
                 if matches!(changed, Ok(state::Changed::Applied { .. })) {
                     settle_setup_token(&root, &auth);
@@ -389,8 +389,8 @@ pub(super) async fn patch_account(
     ),
     responses(
         (status = 204, description = "The account, its tokens and its sessions are gone"),
-        (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
-        (status = 403, body = Problem, content_type = "application/problem+json", description = "An account that is not allowed to change who exists, or a session cookie without its forgery token"),
+        (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows. Or: the credential ended while the request ran, and nothing was written"),
+        (status = 403, body = Problem, content_type = "application/problem+json", description = "An account that is not allowed to change who exists, also where the right went while the request ran, or a session cookie without its forgery token"),
         (status = 404, body = Problem, content_type = "application/problem+json", description = "No account with that identifier"),
         (status = 409, body = Problem, content_type = "application/problem+json", description = "The last administrator who can log in"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "Reading or writing the store failed"),
@@ -424,9 +424,11 @@ pub(super) async fn delete_account(
     let root = state.config.roots().state.path.clone();
     let removed = {
         let id = account.id.clone();
-        let by = actor(&caller);
+        let (by, asker) = (actor(&caller), caller.asker());
         tokio::task::spawn_blocking(move || {
-            let removed = auth.remove_account(&id, &by, now);
+            let clock = || UnixSeconds::new(now_seconds());
+            let vouch = proof::vouch(None, asker.as_ref(), &clock);
+            let removed = auth.remove_account(&id, vouch, &by, now);
             if matches!(removed, Ok(state::Removed::Applied(_))) {
                 settle_setup_token(&root, &auth);
             }
@@ -442,6 +444,9 @@ pub(super) async fn delete_account(
         Ok(Ok(state::Removed::Missing)) => no_such_account(&account.name).into_response(),
         Ok(Ok(state::Removed::LastAdministrator)) => {
             last_administrator(&account.name).into_response()
+        }
+        Ok(Ok(state::Removed::Unproved(unproved))) => {
+            proof::went(&state, &caller, unproved).into_response()
         }
         Ok(Err(error)) => {
             Problem::store("The account could not be removed", &error).into_response()
@@ -1004,7 +1009,7 @@ pub(super) async fn set_password(
     let secret = tadoru_core::Secret::new(asked.password);
     let current = asked.current.map(tadoru_core::Secret::new);
     let target = account.clone();
-    let by = actor(&caller);
+    let (by, asker) = (actor(&caller), caller.asker());
     let credential = caller.credential();
     let Some(permit) = waiting_to_hash(&state).await else {
         return busy_hashing().into_response();
@@ -1081,7 +1086,7 @@ pub(super) async fn set_password(
                     &target.id,
                     &verifier,
                     stood,
-                    proof::vouch(proved.as_ref(), &clock),
+                    proof::vouch(proved.as_ref(), asker.as_ref(), &clock),
                     &by,
                     clock(),
                 )?;

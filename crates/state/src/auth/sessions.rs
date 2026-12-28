@@ -13,7 +13,7 @@ use tadoru_core::{Acting, UnixSeconds};
 
 use super::outside::live::session_counts;
 use super::session_acts::{SessionAction, write_act};
-use super::{AccountCredential, AuthStore, Session, groups, in_use};
+use super::{AccountCredential, AuthStore, ProvedBy, Session, groups};
 use crate::error::StoreError;
 
 #[cfg(test)]
@@ -93,11 +93,11 @@ pub struct ListedSession {
     pub agent: Option<String>,
 }
 
-/// Who asks to end sessions: the account and the credential that proved it.
+/// Who asks for a write: the account and what proved it, which the write asks again.
 #[derive(Debug, Clone)]
 pub struct Asker {
     pub account: String,
-    pub credential: AccountCredential,
+    pub proved: ProvedBy,
 }
 
 /// What an end of sessions did.
@@ -202,14 +202,14 @@ fn lasts(
 }
 
 /// Whether `asker` can administer, by its own role or a group, as the store says at `now`. `None` where
-/// its credential is gone or ran out, or its account is off.
+/// its credential is gone or ran out, its cookie has a new secret, or its account is off.
 pub(super) fn administers(
     transaction: &Transaction<'_>,
     asker: &Asker,
     now: UnixSeconds,
 ) -> Result<Option<bool>, StoreError> {
-    if !in_use::stands(transaction, &asker.account, &asker.credential)?
-        || !lasts(transaction, &asker.credential, now)?
+    if !asker.proved.stands(transaction, &asker.account)?
+        || !lasts(transaction, asker.proved.credential(), now)?
     {
         return Ok(None);
     }

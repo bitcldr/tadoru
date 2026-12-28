@@ -308,7 +308,7 @@ fn limited() -> (tempfile::TempDir, ApiState, String, String) {
 fn give(state: &ApiState, holder: Holder<'_>, old: &Grants, new: &Grants) {
     let set = state
         .auth
-        .set_own_rights(holder, new, old, &by(), NOW)
+        .set_own_rights(holder, new, old, state::Vouch::Host, &by(), NOW)
         .unwrap();
     assert!(matches!(set, RightsSet::Applied { .. }), "{set:?}");
 }

@@ -833,7 +833,12 @@ fn password_set(name: &str, tokens_ended: usize) -> String {
 fn remove(store: &AuthStore, name: &str, now: i64) -> Result<(), String> {
     let account = found(store, name)?;
     match store
-        .remove_account(&account.id, &by_the_command_line(), UnixSeconds::new(now))
+        .remove_account(
+            &account.id,
+            state::Vouch::Host,
+            &by_the_command_line(),
+            UnixSeconds::new(now),
+        )
         .map_err(|error| error.to_string())?
     {
         // By the name it had when it went, which is not always the name that was typed:
@@ -851,6 +856,7 @@ fn remove(store: &AuthStore, name: &str, now: i64) -> Result<(), String> {
         }
         state::Removed::Missing => return Err(no_such_account(name)),
         state::Removed::LastAdministrator => return Err(last_administrator(name)),
+        state::Removed::Unproved(_) => return Err(unproved()),
     }
     Ok(())
 }

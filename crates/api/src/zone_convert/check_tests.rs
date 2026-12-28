@@ -267,6 +267,7 @@ async fn a_failed_read_of_the_revision_keeps_the_refusal() {
         rights: tadoru_core::rights::Rights::of_role(Role::Operator),
         how: crate::auth::How::Token,
         acting: tadoru_core::Acting::server(),
+        proved: None,
     };
     let refused = || config::DryRun {
         outcome: Err(config::CommandError::Invalid(

@@ -166,7 +166,11 @@ fn an_act_with_no_row_does_not_happen() {
             .set_password(&alice.id, "a-newer-one", None, Vouch::Host, &admin(), NOW)
             .is_err()
     );
-    assert!(store.remove_account(&alice.id, &admin(), NOW).is_err());
+    assert!(
+        store
+            .remove_account(&alice.id, Vouch::Host, &admin(), NOW)
+            .is_err()
+    );
     assert!(store.session("s-1").unwrap().is_some());
     let still = store.account(&alice.id).unwrap().unwrap();
     assert_eq!(still.verifier.as_deref(), Some(HELD));
@@ -239,7 +243,9 @@ fn a_removal_records_each_session_that_it_ends() {
         );
     }
     let later = UnixSeconds::new(2_000);
-    let removed = store.remove_account(&alice.id, &admin(), later).unwrap();
+    let removed = store
+        .remove_account(&alice.id, Vouch::Host, &admin(), later)
+        .unwrap();
     assert!(matches!(removed, Removed::Applied(_)));
     assert_eq!(
         rows(&store)[4..],

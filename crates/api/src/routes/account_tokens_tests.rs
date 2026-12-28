@@ -48,6 +48,7 @@ fn served() -> Served {
         Holder::Account(&script.id),
         &grants,
         &Grants::default(),
+        state::Vouch::Host,
         &by,
         at(100),
     );

@@ -134,7 +134,8 @@ fn an_administrator_by_a_group_holds_while_it_is_a_member() {
 
     assert!(
         store
-            .remove_group_member(&group.id, &person.id, &by, at(200))
+            .remove_group_member(&group.id, &person.id, Vouch::Host, &by, at(200))
+            .unwrap()
             .unwrap()
     );
     assert_eq!(
@@ -207,8 +208,8 @@ fn the_word_has_the_rights_of_its_own_transaction() {
     let person = store.account(&person.id).unwrap().unwrap();
     let proved = proof(store, &person);
     assert_eq!(word_of(store, &proved, true, 200), Ok((Word::Proof, true)));
-    let gone = store.remove_group_member(&group.id, &person.id, &by, at(200));
-    assert!(gone.unwrap());
+    let gone = store.remove_group_member(&group.id, &person.id, Vouch::Host, &by, at(200));
+    assert_eq!(gone.unwrap(), Ok(true));
     assert_eq!(word_of(store, &proved, true, 200), Err(Unproved::Moved));
     assert_eq!(
         word_of(store, &proved, false, 200),

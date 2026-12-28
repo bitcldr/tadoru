@@ -943,7 +943,7 @@ mod tests {
         .unwrap();
 
         assert!(matches!(
-            auth.remove_account(&alice.id, &by, UnixSeconds::new(200))
+            auth.remove_account(&alice.id, state::Vouch::Host, &by, UnixSeconds::new(200))
                 .unwrap(),
             state::Removed::Applied(_)
         ));

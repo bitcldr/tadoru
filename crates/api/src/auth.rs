@@ -103,6 +103,8 @@ pub struct Caller {
     /// Who they are for the audit: the account or the peer of the socket, the credential that proved
     /// them, by its public identifier, and the address of the client. Nothing decides by it.
     pub acting: tadoru_core::Acting,
+    /// What proved them, for a write that asks for it again. The kernel gives none.
+    pub proved: Option<state::ProvedBy>,
 }
 
 /// What proved the caller.
@@ -128,6 +130,15 @@ impl Caller {
         }
     }
 
+    /// What a write asks again in its own transaction: this account and its credential. `None` for a caller with
+    /// no account.
+    pub(crate) fn asker(&self) -> Option<state::Asker> {
+        Some(state::Asker {
+            account: self.id.clone(),
+            proved: self.proved.clone()?,
+        })
+    }
+
     /// The caller that the kernel names on the socket. It has each right of an operator: enough to
     /// change the configuration and to roll back, and not enough to touch who exists.
     pub(crate) fn local(local: crate::Local) -> Self {
@@ -139,6 +150,7 @@ impl Caller {
             read: std::time::Instant::now(),
             how: How::Local,
             acting: tadoru_core::Acting::socket(local.actor()),
+            proved: None,
         }
     }
 
@@ -1134,6 +1146,7 @@ fn answered(
             Proof::Session(_) => no_session(),
         });
     };
+    let proved = Some(proof.proved_by());
     // From the proof that won and never from the door: a token on the socket is a token.
     let (who, name) = (&account.account.id, &account.account.name);
     let (how, acting, session) = match proof {
@@ -1157,6 +1170,7 @@ fn answered(
             role: account.account.role,
             how,
             acting,
+            proved,
         },
         session,
     ))
@@ -2580,6 +2594,7 @@ mod tests {
                 rights: Rights::default(),
                 how: How::Token,
                 acting: tadoru_core::Acting::server(),
+                proved: None,
             };
             refusals.say(&caller, "the right `view` on `zones`", None);
         }

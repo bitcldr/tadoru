@@ -66,6 +66,7 @@ pub(super) fn token_of(state: &ApiState, role: Role, grants: &Grants) -> (String
             Holder::Account(&made.id),
             grants,
             &Grants::default(),
+            state::Vouch::Host,
             &by,
             now,
         )
@@ -373,14 +374,28 @@ async fn a_right_on_a_zone_that_goes_behind_the_guard_counts() {
             let now = UnixSeconds::new(101);
             let set = state
                 .auth
-                .set_own_rights(holder, &Grants::default(), &held, &by, now)
+                .set_own_rights(
+                    holder,
+                    &Grants::default(),
+                    &held,
+                    state::Vouch::Host,
+                    &by,
+                    now,
+                )
                 .unwrap();
             assert!(matches!(set, RightsSet::Applied { .. }), "{set:?}");
             // Another right, so the need of the row still passes and the zone decides.
             let other = on("frozen.test", Level::Modify);
             let set = state
                 .auth
-                .set_own_rights(holder, &other, &Grants::default(), &by, now)
+                .set_own_rights(
+                    holder,
+                    &other,
+                    &Grants::default(),
+                    state::Vouch::Host,
+                    &by,
+                    now,
+                )
                 .unwrap();
             assert!(matches!(set, RightsSet::Applied { .. }), "{set:?}");
         }))));

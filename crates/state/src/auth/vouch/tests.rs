@@ -1,17 +1,22 @@
-//! What each write that can make somebody an administrator asks for, and that a refusal of one leaves the
-//! state file as it was.
+//! What each write of the accounts and the groups asks for, and that a refusal of one leaves the state file as it
+//! was.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::path::Path;
 
 use rusqlite::Connection;
+use tadoru_core::rights::{Level, Section};
 use tadoru_core::{Acting, Role, UnixSeconds};
 
 use super::{Unproved, Vouch};
+use crate::auth::groups::{Grants, Holder};
 use crate::auth::in_use::tests::proved_by;
 use crate::auth::tests::verifier;
-use crate::auth::{Account, AuthStore, Change, Changed, PersonProved, Replaced, Session};
-use crate::{GroupChanged, GroupMade, MemberAdded};
+use crate::auth::{
+    Account, AuthStore, Change, Changed, PersonProved, ProvedBy, Removed, Replaced, Session, Token,
+    TokenKind,
+};
+use crate::{Asker, GroupChanged, GroupMade, MemberAdded, RightsSet, SessionsEnded, TokenRevoked};
 
 const NOW: UnixSeconds = UnixSeconds::new(500);
 
@@ -215,20 +220,50 @@ impl Town {
 
     /// The proof of `person`, by a session of it.
     fn proof(&self, person: &Account) -> PersonProved {
-        let session = Session {
-            id: String::from("s-1"),
-            verifier: String::from("hashed"),
-            account: person.id.clone(),
-            csrf: String::from("forgery-token"),
-            created_at: NOW,
-            expires_at: UnixSeconds::new(9_000),
-        };
-        let started = self
-            .store
-            .start_session(&session, &person.mark, None)
-            .unwrap();
-        assert!(started.is_done());
+        start(&self.store, person, "s-1", NOW);
         proved_by("s-1", person)
+    }
+
+    /// `between` happens to `person`, who has the session `session`. The time of the write after it.
+    fn between(&self, between: Between, person: &Account, session: &str) -> UnixSeconds {
+        let id = &person.id;
+        match between {
+            Between::LostRole => self
+                .change(id, Some(Role::Viewer), None, Vouch::Host)
+                .unwrap(),
+            Between::LostGroup => {
+                let gone =
+                    self.store
+                        .remove_group_member(&self.chiefs, id, Vouch::Host, &by(), NOW);
+                assert_eq!(gone.unwrap(), Ok(true));
+            }
+            Between::LoggedOut => {
+                assert!(self.store.forget_session(session, None, NOW).unwrap());
+            }
+            Between::WentOff => self.change(id, None, Some(true), Vouch::Host).unwrap(),
+            Between::NewPassword => {
+                let set = self
+                    .store
+                    .set_password(id, verifier(), None, Vouch::Host, &by(), NOW);
+                assert!(matches!(set.unwrap(), Replaced::Applied { .. }));
+            }
+            Between::SessionEnded => return UnixSeconds::new(9_000),
+        }
+        NOW
+    }
+
+    fn rights(&self, holder: Holder<'_>, vouch: Vouch<'_>) -> Result<(), Unproved> {
+        let view = Grants::new([(Section::Zones, Level::View)], []).unwrap();
+        let none = Grants::default();
+        match self
+            .store
+            .set_own_rights(holder, &view, &none, vouch, &by(), NOW)
+            .unwrap()
+        {
+            RightsSet::Applied { changed: 1 } => Ok(()),
+            RightsSet::Unproved(unproved) => Err(unproved),
+            other => panic!("{other:?}"),
+        }
     }
 
     fn plant(&self, sql: &str) {
@@ -263,6 +298,28 @@ impl Town {
     }
 }
 
+fn start(store: &AuthStore, person: &Account, id: &str, now: UnixSeconds) {
+    let session = Session {
+        id: String::from(id),
+        verifier: format!("hash of {id}"),
+        account: person.id.clone(),
+        csrf: String::from("forgery-token"),
+        created_at: now,
+        expires_at: UnixSeconds::new(now.value() + 8_500),
+    };
+    let started = store.start_session(&session, &person.mark, None).unwrap();
+    assert!(started.is_done());
+}
+
+/// A request of `person`, by the session `asks`, which starts here at `now`.
+pub(in crate::auth) fn asker(store: &AuthStore, person: &Account, now: UnixSeconds) -> Asker {
+    start(store, person, "asks", now);
+    Asker {
+        account: person.id.clone(),
+        proved: ProvedBy::session(&store.session("asks").unwrap().unwrap()),
+    }
+}
+
 fn file(root: &Path) -> Connection {
     Connection::open(root.join(sqlite_base::part::FILE)).unwrap()
 }
@@ -277,9 +334,10 @@ fn clock() -> UnixSeconds {
 fn each_way_to_an_administrator_needs_the_proof() {
     for write in WRITES {
         let town = town();
+        let asker = asker(&town.store, &town.boss, NOW);
         let before = town.image();
         assert_eq!(
-            town.write(write, Vouch::Nobody),
+            town.write(write, Vouch::Asker(&asker, &clock)),
             Err(Unproved::Needed),
             "{write:?}"
         );
@@ -333,36 +391,7 @@ fn a_person_who_changed_before_the_write_writes_nothing() {
                 _ => &town.boss,
             };
             let proved = town.proof(person);
-            let mut now = NOW;
-            match between {
-                Between::LostRole => {
-                    town.change(&person.id, Some(Role::Viewer), None, Vouch::Host)
-                        .unwrap();
-                }
-                Between::LostGroup => assert!(
-                    town.store
-                        .remove_group_member(&town.chiefs, &person.id, &by(), NOW)
-                        .unwrap()
-                ),
-                Between::LoggedOut => {
-                    assert!(town.store.forget_session("s-1", None, NOW).unwrap());
-                }
-                Between::WentOff => town
-                    .change(&person.id, None, Some(true), Vouch::Host)
-                    .unwrap(),
-                Between::NewPassword => {
-                    let set = town.store.set_password(
-                        &person.id,
-                        verifier(),
-                        None,
-                        Vouch::Host,
-                        &by(),
-                        NOW,
-                    );
-                    assert!(matches!(set.unwrap(), Replaced::Applied { .. }));
-                }
-                Between::SessionEnded => now = UnixSeconds::new(9_000),
-            }
+            let now = town.between(between, person, "s-1");
             let before = town.image();
             let clock = || now;
             assert_eq!(
@@ -375,53 +404,312 @@ fn a_person_who_changed_before_the_write_writes_nothing() {
     }
 }
 
+/// Each write of the accounts and the groups, with the smallest thing that it can do.
+type Act = (
+    &'static str,
+    bool,
+    fn(&Town, Vouch<'_>) -> Result<(), Unproved>,
+);
+
+/// The name of the write, and whether this one needs the proof of the person too.
+const ACTS: [Act; 13] = [
+    ("a new account", false, |town, vouch| {
+        town.create(Role::Viewer, None, vouch)
+    }),
+    ("a new administrator", true, |town, vouch| {
+        town.create(Role::Admin, None, vouch)
+    }),
+    ("a role", false, |town, vouch| {
+        town.change(&town.viewer.id, Some(Role::Operator), None, vouch)
+    }),
+    ("the role admin", true, |town, vouch| {
+        town.change(&town.viewer.id, Some(Role::Admin), None, vouch)
+    }),
+    ("off", false, |town, vouch| {
+        town.change(&town.viewer.id, None, Some(true), vouch)
+    }),
+    ("the end of an account", false, |town, vouch| {
+        let gone = town
+            .store
+            .remove_account(&town.viewer.id, vouch, &by(), NOW);
+        match gone.unwrap() {
+            Removed::Applied(_) => Ok(()),
+            Removed::Unproved(unproved) => Err(unproved),
+            other => panic!("{other:?}"),
+        }
+    }),
+    ("a new group", false, |town, vouch| {
+        let made = town
+            .store
+            .create_account_group("new", Role::Viewer, vouch, &by(), NOW);
+        match made.unwrap() {
+            GroupMade::Applied(_) => Ok(()),
+            GroupMade::Unproved(unproved) => Err(unproved),
+            other => panic!("{other:?}"),
+        }
+    }),
+    ("a role of a group", false, |town, vouch| {
+        town.group_role(&town.crew, Role::Operator, vouch)
+    }),
+    ("the end of a group", false, |town, vouch| {
+        let gone = town
+            .store
+            .remove_account_group(&town.crew, vouch, &by(), NOW);
+        gone.unwrap().map(|gone| assert!(gone))
+    }),
+    ("a new member", false, |town, vouch| {
+        town.join(&town.crew, &town.viewer.id, vouch).map(drop)
+    }),
+    ("the end of a member", false, |town, vouch| {
+        let gone =
+            town.store
+                .remove_group_member(&town.chiefs, &town.off_member.id, vouch, &by(), NOW);
+        gone.unwrap().map(|gone| assert!(gone))
+    }),
+    ("the rights of an account", false, |town, vouch| {
+        town.rights(Holder::Account(&town.viewer.id), vouch)
+    }),
+    ("the rights of a group", false, |town, vouch| {
+        town.rights(Holder::Group(&town.crew), vouch)
+    }),
+];
+
+/// The credential of a request ends, or its account loses the right, between the check of the request and the write.
+/// Then no write of the accounts and the groups changes a row, and the two have an answer of their own, before the
+/// one that asks for a proof. With both in place each write does its work or asks for the proof. Breaks: one write
+/// takes what the check found, the end of the credential is not read, and the two answers change places.
+#[test]
+fn a_request_that_lost_its_right_or_its_credential_writes_nothing() {
+    use Unproved::{Ended, Needed, NoRight};
+    for (name, needs, act) in ACTS {
+        for between in [
+            None,
+            Some((Between::LostRole, NoRight)),
+            Some((Between::LostGroup, NoRight)),
+            Some((Between::LoggedOut, Ended)),
+            Some((Between::WentOff, Ended)),
+            Some((Between::NewPassword, Ended)),
+            Some((Between::SessionEnded, Ended)),
+        ] {
+            let town = town();
+            let person = match between {
+                Some((Between::LostGroup, _)) => &town.second,
+                _ => &town.boss,
+            };
+            let asker = asker(&town.store, person, NOW);
+            let mut now = NOW;
+            if let Some((between, _)) = between {
+                now = town.between(between, person, "asks");
+            }
+            let before = town.image();
+            let clock = || now;
+            let done = act(&town, Vouch::Asker(&asker, &clock));
+            let wanted = match between {
+                Some((_, refusal)) => Err(refusal),
+                None if needs => Err(Needed),
+                None => Ok(()),
+            };
+            assert_eq!(done, wanted, "{name}, {between:?}");
+            assert_eq!(
+                town.image() == before,
+                wanted.is_err(),
+                "{name}, {between:?}"
+            );
+        }
+        let town = town();
+        let before = town.image();
+        assert_eq!(act(&town, Vouch::Nobody), Err(Needed), "{name}, nobody");
+        assert_eq!(town.image(), before, "{name}, nobody");
+    }
+}
+
+/// An administrator who lost the role between the request and the write ends no session and no token of somebody
+/// else. Break: one of the three takes what the check found.
+#[test]
+fn an_administrator_who_lost_the_role_ends_nothing_of_another_account() {
+    for between in [Between::LostRole, Between::LostGroup] {
+        let town = town();
+        let person = match between {
+            Between::LostGroup => &town.second,
+            _ => &town.boss,
+        };
+        let viewer = &town.viewer;
+        start(&town.store, viewer, "theirs", NOW);
+        let token = Token {
+            id: String::from("t-1"),
+            verifier: String::from("a-hash"),
+            kind: TokenKind::Api,
+            label: None,
+            account: Some(viewer.id.clone()),
+            created_at: NOW,
+            expires_at: None,
+            spent_at: None,
+        };
+        town.store.put_token(&token, &by(), NOW).unwrap();
+        let asker = asker(&town.store, person, NOW);
+        town.between(between, person, "asks");
+        // A new role ends no session, so the asker is still somebody.
+        let (store, by) = (&town.store, by());
+        let before = town.image();
+        assert_eq!(
+            store.end_session(&asker, "theirs", &by, &clock).unwrap(),
+            SessionsEnded::NotTheirs
+        );
+        let all = store.end_sessions_of(&asker, &viewer.id, None, &by, &clock);
+        assert_eq!(all.unwrap(), SessionsEnded::NotTheirs);
+        let gone = store.forget_token(&asker, "t-1", &by, &clock);
+        assert_eq!(gone.unwrap(), TokenRevoked::NotTheirs);
+        assert_eq!(town.image(), before, "{between:?}");
+    }
+}
+
+/// An API token of an administrator that is revoked by the write, or that ran out, changes nothing. Break: ask for
+/// the sessions alone.
+#[test]
+fn a_token_that_ended_writes_nothing() {
+    let town = town();
+    let token = Token {
+        id: String::from("t-1"),
+        verifier: String::from("a-hash"),
+        kind: TokenKind::Api,
+        label: None,
+        account: Some(town.boss.id.clone()),
+        created_at: NOW,
+        expires_at: Some(UnixSeconds::new(600)),
+        spent_at: None,
+    };
+    town.store.put_token(&token, &by(), NOW).unwrap();
+    let asker = Asker {
+        account: town.boss.id.clone(),
+        proved: ProvedBy::token(&token.id),
+    };
+    let late = || UnixSeconds::new(600);
+    let role = |role, vouch| town.change(&town.viewer.id, Some(role), None, vouch);
+    assert_eq!(role(Role::Operator, Vouch::Asker(&asker, &clock)), Ok(()));
+    let ended = Err(Unproved::Ended);
+    assert_eq!(role(Role::Limited, Vouch::Asker(&asker, &late)), ended);
+    town.plant("DELETE FROM tokens");
+    assert_eq!(role(Role::Limited, Vouch::Asker(&asker, &clock)), ended);
+}
+
+/// A request that lost its right does not learn from the answer whether an account or a group is there. One that has
+/// it does. Break: read what the write is about before the right.
+#[test]
+fn a_refusal_does_not_tell_what_is_there() {
+    let town = town();
+    let missing = "0000000000000000";
+    let asker = asker(&town.store, &town.boss, NOW);
+    let vouch = Vouch::Asker(&asker, &clock);
+    let (store, by) = (&town.store, by());
+    let admin = Some(Role::Admin);
+    let raise = Change {
+        role: admin,
+        ..Change::default()
+    };
+    let none = Grants::default();
+    let crew = &town.crew;
+    // The answer to a missing account or group, each with the right and then without it.
+    let answers = || {
+        [
+            format!(
+                "{:?}",
+                store.change_account(missing, &raise, vouch, &by, NOW)
+            ),
+            format!("{:?}", store.remove_account(missing, vouch, &by, NOW)),
+            format!(
+                "{:?}",
+                store.set_password(missing, "another-verifier", None, vouch, &by, NOW)
+            ),
+            format!(
+                "{:?}",
+                store.change_account_group(missing, None, admin, vouch, &by, NOW)
+            ),
+            format!("{:?}", store.remove_account_group(missing, vouch, &by, NOW)),
+            format!(
+                "{:?}",
+                store.add_group_member(missing, &town.viewer.id, vouch, &by, NOW)
+            ),
+            format!(
+                "{:?}",
+                store.add_group_member(&town.chiefs, missing, vouch, &by, NOW)
+            ),
+            format!(
+                "{:?}",
+                store.remove_group_member(crew, missing, vouch, &by, NOW)
+            ),
+            format!(
+                "{:?}",
+                store.set_own_rights(Holder::Group(missing), &none, &none, vouch, &by, NOW)
+            ),
+        ]
+    };
+    let before = town.image();
+    assert_eq!(
+        answers(),
+        [
+            "Ok(Missing)",
+            "Ok(Missing)",
+            "Ok(Missing)",
+            "Ok(Missing)",
+            "Ok(Ok(false))",
+            "Ok(MissingGroup)",
+            "Ok(MissingAccount)",
+            "Ok(Ok(false))",
+            "Ok(Missing)",
+        ]
+    );
+    assert_eq!(town.image(), before);
+    town.change(&town.boss.id, Some(Role::Viewer), None, Vouch::Host)
+        .unwrap();
+    for (at, answer) in answers().iter().enumerate() {
+        assert!(answer.contains("NoRight"), "{at}: {answer}");
+    }
+}
+
 /// The write judges its own rows. A group that gets the role `admin` after a look of the caller refuses the
 /// member, and one that loses it takes the member with no proof. Break: judge before the transaction.
 #[test]
 fn the_write_judges_the_group_of_its_own_moment() {
     let town = town();
+    let asker = asker(&town.store, &town.boss, NOW);
+    let bare = Vouch::Asker(&asker, &clock);
     let id = &town.viewer.id;
     assert_eq!(
         town.group_role(&town.crew, Role::Admin, Vouch::Host),
         Ok(())
     );
-    assert_eq!(
-        town.join(&town.crew, id, Vouch::Nobody),
-        Err(Unproved::Needed)
-    );
-    assert_eq!(
-        town.group_role(&town.crew, Role::Operator, Vouch::Nobody),
-        Ok(())
-    );
-    assert_eq!(town.join(&town.crew, id, Vouch::Nobody), Ok(true));
+    assert_eq!(town.join(&town.crew, id, bare), Err(Unproved::Needed));
+    assert_eq!(town.group_role(&town.crew, Role::Operator, bare), Ok(()));
+    assert_eq!(town.join(&town.crew, id, bare), Ok(true));
 }
 
 /// All that makes nobody an administrator goes on with no proof. Break: ask for each change.
 #[test]
 fn a_change_that_makes_no_administrator_needs_no_proof() {
     let town = town();
-    let nobody = Vouch::Nobody;
-    assert_eq!(town.create(Role::Operator, None, nobody), Ok(()));
+    let asker = asker(&town.store, &town.boss, NOW);
+    let bare = Vouch::Asker(&asker, &clock);
+    assert_eq!(town.create(Role::Operator, None, bare), Ok(()));
     let (viewer, boss) = (&town.viewer.id, &town.boss.id);
-    let role = |id: &str, role| town.change(id, Some(role), None, nobody);
+    let role = |id: &str, role| town.change(id, Some(role), None, bare);
     assert_eq!(role(viewer, Role::Operator), Ok(()));
     // An administrator already, so the role gives nothing.
     assert_eq!(role(boss, Role::Admin), Ok(()));
     // On again with the lower role in the same change, and one that never was an administrator.
     let off_boss = &town.off_boss.id;
     assert_eq!(
-        town.change(off_boss, Some(Role::Viewer), Some(false), nobody),
+        town.change(off_boss, Some(Role::Viewer), Some(false), bare),
         Ok(())
     );
-    assert_eq!(town.change(&town.off.id, None, Some(false), nobody), Ok(()));
+    assert_eq!(town.change(&town.off.id, None, Some(false), bare), Ok(()));
     // Off, and off again, and on while it is on.
-    assert_eq!(town.change(viewer, None, Some(true), nobody), Ok(()));
-    assert_eq!(town.change(boss, None, Some(false), nobody), Ok(()));
+    assert_eq!(town.change(viewer, None, Some(true), bare), Ok(()));
+    assert_eq!(town.change(boss, None, Some(false), bare), Ok(()));
     // In the group already.
-    assert_eq!(town.join(&town.chiefs, &town.second.id, nobody), Ok(false));
-    assert_eq!(town.join(&town.crew, viewer, nobody), Ok(true));
-    assert_eq!(town.group_role(&town.chiefs, Role::Admin, nobody), Ok(()));
-    assert_eq!(town.group_role(&town.crew, Role::Operator, nobody), Ok(()));
+    assert_eq!(town.join(&town.chiefs, &town.second.id, bare), Ok(false));
+    assert_eq!(town.join(&town.crew, viewer, bare), Ok(true));
+    assert_eq!(town.group_role(&town.chiefs, Role::Admin, bare), Ok(()));
+    assert_eq!(town.group_role(&town.crew, Role::Operator, bare), Ok(()));
 }
 
 /// A proof that comes is spent also where the write needs none, so one that does not hold refuses it. Break: look
@@ -477,12 +765,14 @@ fn a_group_whose_role_does_not_read_asks_for_the_proof() {
              SELECT account_groups.id, accounts.id FROM account_groups, accounts
              WHERE account_groups.name = 'crew' AND accounts.name = 'off';",
     );
+    let asker = asker(&town.store, &town.boss, NOW);
+    let bare = Vouch::Asker(&asker, &clock);
     assert_eq!(
-        town.join(&town.crew, &town.viewer.id, Vouch::Nobody),
+        town.join(&town.crew, &town.viewer.id, bare),
         Err(Unproved::Needed)
     );
     assert_eq!(
-        town.change(&town.off.id, None, Some(false), Vouch::Nobody),
+        town.change(&town.off.id, None, Some(false), bare),
         Err(Unproved::Needed)
     );
 }

@@ -27,6 +27,7 @@ fn caller() -> auth::Caller {
         rights: tadoru_core::rights::Rights::of_role(tadoru_core::Role::Operator),
         how: auth::How::Token,
         acting: tadoru_core::Acting::server(),
+        proved: None,
     }
 }
 

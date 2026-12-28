@@ -278,7 +278,14 @@ async fn a_person_who_is_no_administrator_by_the_write_changes_nothing() {
                         Between::LostGroup => assert!(
                             state
                                 .auth
-                                .remove_group_member(&town.chiefs, &tester, &by, now)
+                                .remove_group_member(
+                                    &town.chiefs,
+                                    &tester,
+                                    state::Vouch::Host,
+                                    &by,
+                                    now
+                                )
+                                .unwrap()
                                 .unwrap()
                         ),
                     }
@@ -297,6 +304,134 @@ async fn a_person_who_is_no_administrator_by_the_write_changes_nothing() {
             assert!(answer.contains("account changed"), "{name}: {answer}");
             assert_eq!(setting(&answer), None, "{name}: {answer}");
             assert_eq!(image(&state), before, "{name}: it wrote");
+        }
+    }
+}
+
+/// The right of a request or its credential goes between the check of the route and the write of a route that takes a
+/// request with no proof. The answer is 403 or 401, nothing changes, and the log names the missing right. With both in
+/// place each route does its work. Break: one route gives the word of the host, or the two answers change places.
+#[cfg(debug_assertions)]
+#[test]
+fn a_right_that_goes_before_the_write_changes_no_account_and_no_group() {
+    // One blocking thread, which the test holds. So the write waits, and the reads of the check run at once.
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(1)
+        .build()
+        .unwrap();
+    for way in 0..10 {
+        for wanted in [
+            None,
+            Some(StatusCode::FORBIDDEN),
+            Some(StatusCode::UNAUTHORIZED),
+        ] {
+            runtime.block_on(async {
+                let (_dir, mut state, _manager, token) = crate::testing::served_as(Role::Limited);
+                state.auth_reads = std::sync::Arc::new(crate::auth::Reads::inline());
+                let router = crate::testing::router(state.clone(), crate::Door::Socket);
+                let (kept, _logging) = crate::testing::capture();
+                let town = town(&state);
+                let (by, now) = (Acting::cli("test", "test"), UnixSeconds::new(300));
+                let host = state::Vouch::Host;
+                let tester = state.auth.account_named("tester").unwrap().unwrap().id;
+                for (group, account) in [(&town.chiefs, &tester), (&town.crew, &town.off)] {
+                    let added = state.auth.add_group_member(group, account, host, &by, now);
+                    assert_eq!(added.unwrap(), state::MemberAdded::Applied);
+                }
+
+                let (bob, groups) = (format!("/api/accounts/{}", town.bob), "/api/account-groups");
+                let crew = format!("{groups}/{}", town.crew);
+                let rights =
+                    || json!({"sections": [{"section": "blocking", "level": "view"}], "zones": []});
+                // With the reads of the store before the write, or before the first other wait.
+                let (method, path, body, first) = [
+                    (
+                        "POST",
+                        String::from("/api/accounts"),
+                        json!({"name": "new", "role": "viewer"}),
+                        1,
+                    ),
+                    ("PATCH", bob.clone(), json!({"display": "Bob"}), 2),
+                    ("DELETE", bob.clone(), json!({}), 2),
+                    ("PUT", format!("{bob}/rights"), rights(), 1),
+                    (
+                        "POST",
+                        String::from(groups),
+                        json!({"name": "new", "role": "viewer"}),
+                        1,
+                    ),
+                    ("PATCH", crew.clone(), json!({"role": "operator"}), 1),
+                    ("DELETE", crew.clone(), json!({}), 1),
+                    ("PUT", format!("{crew}/members/{}", town.bob), json!({}), 1),
+                    (
+                        "DELETE",
+                        format!("{crew}/members/{}", town.off),
+                        json!({}),
+                        1,
+                    ),
+                    ("PUT", format!("{crew}/rights"), rights(), 1),
+                ]
+                .into_iter()
+                .nth(way)
+                .unwrap();
+                let name = format!("{method} {path}, {wanted:?}");
+
+                let (let_go, held) = std::sync::mpsc::channel::<()>();
+                let thread = tokio::task::spawn_blocking(move || held.recv());
+                let builder = axum::http::Request::builder()
+                    .header("authorization", format!("Bearer {token}"));
+                let request = with_body(builder, method, &path, &body.to_string());
+                let asked = tokio::spawn({
+                    let router = router.clone();
+                    async move { call(&router, request).await }
+                });
+                let reads = || {
+                    let started = &state.auth_reads.started;
+                    started.load(std::sync::atomic::Ordering::SeqCst)
+                };
+                let bound = std::time::Duration::from_secs(10);
+                assert!(
+                    crate::testing::within(bound, || reads() >= first).await,
+                    "{name}"
+                );
+                assert!(!asked.is_finished(), "{name}");
+                match wanted {
+                    None => {}
+                    Some(StatusCode::FORBIDDEN) => {
+                        let gone =
+                            state
+                                .auth
+                                .remove_group_member(&town.chiefs, &tester, host, &by, now);
+                        assert_eq!(gone.unwrap(), Ok(true));
+                    }
+                    Some(_) => {
+                        let set = state.auth.set_password(
+                            &tester,
+                            crate::testing::verifier(),
+                            None,
+                            host,
+                            &by,
+                            now,
+                        );
+                        assert!(matches!(set, Ok(state::Replaced::Applied { .. })));
+                    }
+                }
+                let before = image(&state);
+                let_go.send(()).unwrap();
+                let (status, answer) = asked.await.unwrap();
+                match wanted {
+                    None => assert!(status.is_success(), "{name}: {status} {answer}"),
+                    Some(wanted) => {
+                        assert_eq!(status, wanted, "{name}: {answer}");
+                        assert_eq!(setting(&answer), None, "{name}: {answer}");
+                    }
+                }
+                assert_eq!(image(&state) == before, wanted.is_some(), "{name}");
+                let refused = kept.text().contains("the role `admin`");
+                assert_eq!(refused, wanted == Some(StatusCode::FORBIDDEN), "{name}");
+                thread.await.unwrap().unwrap();
+            });
         }
     }
 }

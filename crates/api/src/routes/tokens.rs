@@ -448,12 +448,8 @@ pub(super) async fn revoke_token(
     }
 
     // The store asks again in its write, because the right can go in between.
-    let Some(credential) = caller.credential() else {
+    let Some(asker) = caller.asker() else {
         return Problem::forbidden("this takes an account").into_response();
-    };
-    let asker = state::Asker {
-        account: caller.id.clone(),
-        credential,
     };
     let revoked = {
         let auth = std::sync::Arc::clone(&state.auth);

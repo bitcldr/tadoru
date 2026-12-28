@@ -1,4 +1,7 @@
-//! Who stands behind a write that can make somebody an administrator.
+//! Who stands behind a write of the accounts and the groups.
+//!
+//! The check of a request ends before its write starts. So the write asks again, in its own transaction, whether
+//! the credential of the request still counts and whether its account can still administer.
 //!
 //! A write that gives the role `admin`, turns an administrator on again, or sets the password of another
 //! account outlives the session that asked for it. So the person shows the own password again. The write
@@ -9,18 +12,21 @@ use rusqlite::Transaction;
 use tadoru_core::UnixSeconds;
 
 use super::in_use::{PasswordWrite, PersonProved};
+use super::sessions::{self, Asker};
 use crate::error::StoreError;
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 /// Who stands behind a write.
 #[derive(Clone, Copy)]
 pub enum Vouch<'a> {
     /// The person at the host, who reads and writes the state file in any case. No route gives this one.
     Host,
-    /// A request that showed nothing beside its credential.
+    /// A request with no account behind it. It can write nothing here.
     Nobody,
+    /// A request that showed nothing beside its credential, with the clock that the write reads for itself.
+    Asker(&'a Asker, &'a dyn Fn() -> UnixSeconds),
     /// The person behind a session, with the clock that the write reads for itself.
     Person(&'a PersonProved, &'a dyn Fn() -> UnixSeconds),
 }
@@ -36,6 +42,10 @@ pub enum Unproved {
     FactorOn,
     /// The code of the second factor was right, and another write used it first.
     CodeUsed,
+    /// The credential of the request is gone or ran out, or its account is off.
+    Ended,
+    /// The account of the request is no administrator any more.
+    NoRight,
 }
 
 impl Vouch<'_> {
@@ -52,8 +62,16 @@ impl Vouch<'_> {
     ) -> Result<Result<(), Unproved>, StoreError> {
         Ok(match self {
             Self::Host => Ok(()),
-            Self::Nobody if needed => Err(Unproved::Needed),
-            Self::Nobody => Ok(()),
+            Self::Nobody => Err(Unproved::Needed),
+            // The right comes first, so one who lost it does not learn what the write needs.
+            Self::Asker(asker, clock) => {
+                match sessions::administers(transaction, asker, clock())? {
+                    None => Err(Unproved::Ended),
+                    Some(false) => Err(Unproved::NoRight),
+                    Some(true) if needed => Err(Unproved::Needed),
+                    Some(true) => Ok(()),
+                }
+            }
             Self::Person(proved, clock) => match proved.spend_as_admin(transaction, clock())? {
                 PasswordWrite::Done => Ok(()),
                 PasswordWrite::Moved => Err(Unproved::Moved),

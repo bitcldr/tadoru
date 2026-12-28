@@ -178,7 +178,14 @@ pub(super) fn account(state: &api::ApiState, role: tadoru_core::Role, apexes: &[
     let holder = state::Holder::Account(&account);
     let set = state
         .auth
-        .set_own_rights(holder, &grants, &Grants::default(), &by, now)
+        .set_own_rights(
+            holder,
+            &grants,
+            &Grants::default(),
+            state::Vouch::Host,
+            &by,
+            now,
+        )
         .unwrap();
     assert!(matches!(set, state::RightsSet::Applied { .. }), "{set:?}");
     let (presented, whole) = tadoru_core::Presented::generate();

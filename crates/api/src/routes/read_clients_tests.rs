@@ -526,6 +526,7 @@ async fn patch(
         rights: tadoru_core::rights::Rights::of_role(Role::Admin),
         how: crate::auth::How::Token,
         acting: tadoru_core::Acting::server(),
+        proved: None,
     };
     super::patch_file(
         &state,

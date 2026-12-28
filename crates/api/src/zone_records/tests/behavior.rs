@@ -168,6 +168,7 @@ fn pending_of_another_writer(
         rights: tadoru_core::rights::Rights::of_role(Role::Operator),
         how: crate::auth::How::Local,
         acting: tadoru_core::Acting::server(),
+        proved: None,
     };
     let zone = zone::ZoneId::new("static-zone").unwrap();
     let headers = local("k1", body).headers().clone();

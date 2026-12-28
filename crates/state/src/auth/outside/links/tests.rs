@@ -7,12 +7,21 @@ use crate::auth::hooks::{put_outside_identity, put_sign_in_state};
 use crate::auth::in_use::tests::proved_by;
 use crate::auth::outside::live::tests::{AWAY, HOME, Home, MARK, NOW, by};
 use crate::auth::session_acts::SessionAction;
-use crate::auth::{Account, AccountCredential, Token, TokenKind};
+use crate::auth::{Account, ProvedBy, Session, Token, TokenKind};
 
+/// `account` with the session `session`, as [`Home::session`] makes it.
 fn asker(account: &Account, session: &str) -> Asker {
+    let row = Session {
+        id: session.to_owned(),
+        verifier: format!("v-{session}"),
+        account: account.id.clone(),
+        csrf: format!("c-{session}"),
+        created_at: NOW,
+        expires_at: NOW,
+    };
     Asker {
         account: account.id.clone(),
-        credential: AccountCredential::Session(session.to_owned()),
+        proved: ProvedBy::session(&row),
     }
 }
 

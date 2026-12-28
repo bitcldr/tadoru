@@ -182,7 +182,7 @@ fn a_removed_account_leaves_no_verifier() {
 
     assert!(matches!(
         store
-            .remove_account(&bob.id, &by(), UnixSeconds::new(200))
+            .remove_account(&bob.id, Vouch::Host, &by(), UnixSeconds::new(200))
             .unwrap(),
         Removed::Applied(_)
     ));
@@ -296,7 +296,7 @@ fn a_revoked_token_leaves_no_verifier() {
 
     let asker = Asker {
         account: bob.id.clone(),
-        credential: AccountCredential::Token(api.id.clone()),
+        proved: ProvedBy::token(&api.id),
     };
     let gone = store.forget_token(&asker, &api.id, &by(), &|| UnixSeconds::new(200));
     assert_eq!(gone.unwrap(), TokenRevoked::Revoked);

@@ -139,6 +139,11 @@ impl Shown {
         unproved: state::Unproved,
     ) -> Problem {
         match (unproved, self.attempt) {
+            (state::Unproved::Ended, _) => super::sessions::unproved(),
+            (state::Unproved::NoRight, _) => {
+                caller.refused(state, "the role `admin`");
+                Problem::forbidden("only an administrator changes the accounts and the groups")
+            }
             (state::Unproved::FactorOn, Some(attempt)) => attempt.factor_on(state),
             (state::Unproved::CodeUsed, Some(attempt)) => attempt.code_used(state),
             (state::Unproved::Needed, _) => {
@@ -175,15 +180,28 @@ pub(super) async fn shown(
     })
 }
 
-/// Who stands behind a write of a request. The host never does: its word is for the commands alone.
+/// Who stands behind a write of a request: the proof where one came, or the account and the credential, which the
+/// write asks again. The host never does: its word is for the commands alone.
 pub(super) fn vouch<'a>(
     proved: Option<&'a state::PersonProved>,
+    asker: Option<&'a state::Asker>,
     clock: &'a dyn Fn() -> tadoru_core::UnixSeconds,
 ) -> state::Vouch<'a> {
-    match proved {
-        Some(proved) => state::Vouch::Person(proved, clock),
-        None => state::Vouch::Nobody,
+    match (proved, asker) {
+        (Some(proved), _) => state::Vouch::Person(proved, clock),
+        (None, Some(asker)) => state::Vouch::Asker(asker, clock),
+        (None, None) => state::Vouch::Nobody,
     }
+}
+
+/// The answer of a write that takes no proof, where the right or the credential of the caller went after the
+/// check of the request. The write did nothing.
+pub(super) fn went(state: &ApiState, caller: &Caller, unproved: state::Unproved) -> Problem {
+    let shown = Shown {
+        proved: None,
+        attempt: None,
+    };
+    shown.refused(state, caller, unproved)
 }
 
 /// The 403 of a session that showed no proof where the request needs one.

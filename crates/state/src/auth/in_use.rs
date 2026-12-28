@@ -147,10 +147,20 @@ pub(super) fn stands(
 /// What proved the caller of a request: the token, or the session together with the verifier that its cookie met.
 ///
 /// An enrollment gives a session a new verifier and keeps its identifier, so the identifier alone does not say
-/// that the cookie of the request still opens the session. It has no `Debug`, because it holds the verifier.
+/// that the cookie of the request still opens the session. Its `Debug` leaves the verifier out.
+#[derive(Clone)]
 pub struct ProvedBy {
     credential: AccountCredential,
     verifier: Option<String>,
+}
+
+impl std::fmt::Debug for ProvedBy {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ProvedBy")
+            .field("credential", &self.credential)
+            .finish_non_exhaustive()
+    }
 }
 
 impl ProvedBy {
@@ -168,6 +178,11 @@ impl ProvedBy {
             credential: AccountCredential::Session(session.id.clone()),
             verifier: Some(session.verifier.clone()),
         }
+    }
+
+    /// The credential, by its public identifier.
+    pub(super) fn credential(&self) -> &AccountCredential {
+        &self.credential
     }
 
     /// Whether it still proves `account`. `connection` holds the transaction of the read that stands on it.

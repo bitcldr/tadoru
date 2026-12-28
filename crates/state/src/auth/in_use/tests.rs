@@ -299,7 +299,7 @@ fn a_credential_that_ended_in_between_has_no_rights() {
     assert!(has(&alice, &key));
     let asker = crate::Asker {
         account: alice.id.clone(),
-        credential: AccountCredential::Token(String::from("t-1")),
+        proved: key.clone(),
     };
     let gone = store.forget_token(&asker, "t-1", &by(), &|| NOW).unwrap();
     assert_eq!(gone, crate::TokenRevoked::Revoked);
@@ -488,7 +488,9 @@ fn the_last_administrator_stays_on() {
     ));
     assert_eq!(off(&store, &root, true), Changed::LastAdministrator);
     assert_eq!(
-        store.remove_account(&root.id, &by(), NOW).unwrap(),
+        store
+            .remove_account(&root.id, Vouch::Host, &by(), NOW)
+            .unwrap(),
         Removed::LastAdministrator
     );
     let both = |role, disabled| Change {

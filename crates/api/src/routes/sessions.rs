@@ -199,12 +199,8 @@ async fn asker(
     let caller = auth::writer(state, headers, client, Needs::Own, now_seconds)
         .await
         .map_err(IntoResponse::into_response)?;
-    let Some(credential) = caller.credential() else {
+    let Some(asker) = caller.asker() else {
         return Err(Problem::forbidden("this takes an account").into_response());
-    };
-    let asker = state::Asker {
-        account: caller.id.clone(),
-        credential,
     };
     Ok((caller, asker))
 }

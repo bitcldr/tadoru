@@ -593,8 +593,8 @@ pub(super) async fn read_account_groups(
         (status = 201, body = AccountGroup, description = "The group now exists"),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "The body is not JSON, or not an object"),
         (status = 415, body = Problem, content_type = "application/problem+json", description = "The content type is not `application/json` (`wrong-content-type`)"),
-        (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows. Or: The password in `proof` is not the one of your account, which counts as a failed login, with `setting` set to `proof`. Or: your account changed during the request, and nothing was written. Or: the password is right, and the account has a second factor: `proof` has no code (`code-needed`), or a wrong or a used one (`code-wrong`), with `setting` set to `proof`"),
-        (status = 403, body = Problem, content_type = "application/problem+json", description = "An account that is not allowed to change who can do what, or a session cookie without its forgery token. Or: the change needs the proof of a person and none came, or an API token asked (`proof-needed`)"),
+        (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows. Or: the credential ended while the request ran, and nothing was written. Or: The password in `proof` is not the one of your account, which counts as a failed login, with `setting` set to `proof`. Or: your account changed during the request, and nothing was written. Or: the password is right, and the account has a second factor: `proof` has no code (`code-needed`), or a wrong or a used one (`code-wrong`), with `setting` set to `proof`"),
+        (status = 403, body = Problem, content_type = "application/problem+json", description = "An account that is not allowed to change who can do what, also where the right went while the request ran, or a session cookie without its forgery token. Or: the change needs the proof of a person and none came, or an API token asked (`proof-needed`)"),
         (status = 409, body = Problem, content_type = "application/problem+json", description = "Another group has the name (`name-taken`), or there are 256 groups already (`too-many-groups`)"),
         (status = 422, body = Problem, content_type = "application/problem+json", description = "A name or a role that the server cannot use (`invalid-group`), or a body that does not read. Or: a `code` that is no code (`invalid-code`)"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait. Or: the account had 10 wrong codes in the last 24 hours, so no code of a phone is judged (`too-many-codes`). `Retry-After` has the wait, and a recovery code works"),
@@ -619,7 +619,7 @@ pub(super) async fn create_account_group(
         // One task writes, settles the try and says so, also where the request ends first.
         let state = state.clone();
         let work = async move {
-            let by = actor(&caller);
+            let (by, asker) = (actor(&caller), caller.asker());
             let now = UnixSeconds::new(now_seconds());
             let made = on_store(
                 &state,
@@ -627,7 +627,7 @@ pub(super) async fn create_account_group(
                 "The group could not be made",
                 move |store| {
                     let clock = || UnixSeconds::new(now_seconds());
-                    let vouch = proof::vouch(proved.as_ref(), &clock);
+                    let vouch = proof::vouch(proved.as_ref(), asker.as_ref(), &clock);
                     store.create_account_group(&name, role, vouch, &by, now)
                 },
             );
@@ -677,8 +677,8 @@ pub(super) async fn create_account_group(
         (status = 200, body = AccountGroup, description = "The group as it is now"),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "The body is not JSON, or not an object"),
         (status = 415, body = Problem, content_type = "application/problem+json", description = "The content type is not `application/json` (`wrong-content-type`)"),
-        (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows. Or: The password in `proof` is not the one of your account, which counts as a failed login, with `setting` set to `proof`. Or: your account changed during the request, and nothing was written. Or: the password is right, and the account has a second factor: `proof` has no code (`code-needed`), or a wrong or a used one (`code-wrong`), with `setting` set to `proof`"),
-        (status = 403, body = Problem, content_type = "application/problem+json", description = "An account that is not allowed to change who can do what, or a session cookie without its forgery token. Or: the change needs the proof of a person and none came, or an API token asked (`proof-needed`)"),
+        (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows. Or: the credential ended while the request ran, and nothing was written. Or: The password in `proof` is not the one of your account, which counts as a failed login, with `setting` set to `proof`. Or: your account changed during the request, and nothing was written. Or: the password is right, and the account has a second factor: `proof` has no code (`code-needed`), or a wrong or a used one (`code-wrong`), with `setting` set to `proof`"),
+        (status = 403, body = Problem, content_type = "application/problem+json", description = "An account that is not allowed to change who can do what, also where the right went while the request ran, or a session cookie without its forgery token. Or: the change needs the proof of a person and none came, or an API token asked (`proof-needed`)"),
         (status = 404, body = Problem, content_type = "application/problem+json", description = "No group with that identifier"),
         (status = 409, body = Problem, content_type = "application/problem+json", description = "Another group has the name (`name-taken`)"),
         (status = 422, body = Problem, content_type = "application/problem+json", description = "A name or a role that the server cannot use (`invalid-group`), or a body that does not read. Or: a `code` that is no code (`invalid-code`)"),
@@ -710,7 +710,7 @@ pub(super) async fn patch_account_group(
         // One task writes, settles the try and says so, also where the request ends first.
         let state = state.clone();
         let work = async move {
-            let by = actor(&caller);
+            let (by, asker) = (actor(&caller), caller.asker());
             let now = UnixSeconds::new(now_seconds());
             let changed = on_store(
                 &state,
@@ -718,7 +718,7 @@ pub(super) async fn patch_account_group(
                 "The group could not be changed",
                 move |store| {
                     let clock = || UnixSeconds::new(now_seconds());
-                    let vouch = proof::vouch(proved.as_ref(), &clock);
+                    let vouch = proof::vouch(proved.as_ref(), asker.as_ref(), &clock);
                     store.change_account_group(&id, name.as_deref(), role, vouch, &by, now)
                 },
             );
@@ -754,8 +754,8 @@ pub(super) async fn patch_account_group(
     ),
     responses(
         (status = 204, description = "The group is gone"),
-        (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
-        (status = 403, body = Problem, content_type = "application/problem+json", description = "An account that is not allowed to change who can do what, or a session cookie without its forgery token"),
+        (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows. Or: the credential ended while the request ran, and nothing was written"),
+        (status = 403, body = Problem, content_type = "application/problem+json", description = "An account that is not allowed to change who can do what, also where the right went while the request ran, or a session cookie without its forgery token"),
         (status = 404, body = Problem, content_type = "application/problem+json", description = "No group with that identifier"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "Reading or writing the store failed"),
@@ -773,18 +773,23 @@ pub(super) async fn delete_account_group(
         let Ok(Path(id)) = path else {
             return Err(no_group());
         };
-        let by = actor(&caller);
+        let (by, asker) = (actor(&caller), caller.asker());
         let now = UnixSeconds::new(now_seconds());
         let gone = on_store(&state, None, "The group could not be deleted", {
             let id = id.clone();
-            move |store| store.remove_account_group(&id, &by, now)
+            move |store| {
+                let clock = || UnixSeconds::new(now_seconds());
+                let vouch = proof::vouch(None, asker.as_ref(), &clock);
+                store.remove_account_group(&id, vouch, &by, now)
+            }
         });
         match gone.await? {
-            true => {
+            Ok(true) => {
                 tracing::info!(target: "api::routes", by = caller.name.as_str(), group = id.as_str(), "a group of accounts was deleted");
                 Ok(())
             }
-            false => Err(no_group()),
+            Ok(false) => Err(no_group()),
+            Err(unproved) => Err(proof::went(&state, &caller, unproved)),
         }
     };
     match gone.await {
@@ -811,8 +816,8 @@ pub(super) async fn delete_account_group(
         (status = 415, body = Problem, content_type = "application/problem+json", description = "The content type of the body is not `application/json` (`wrong-content-type`)"),
         (status = 422, body = Problem, content_type = "application/problem+json", description = "A body that does not read. Or: a `code` that is no code (`invalid-code`)"),
         (status = 204, description = "The account is in the group"),
-        (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows. Or: The password in `proof` is not the one of your account, which counts as a failed login, with `setting` set to `proof`. Or: your account changed during the request, and nothing was written. Or: the password is right, and the account has a second factor: `proof` has no code (`code-needed`), or a wrong or a used one (`code-wrong`), with `setting` set to `proof`"),
-        (status = 403, body = Problem, content_type = "application/problem+json", description = "An account that is not allowed to change who can do what, or a session cookie without its forgery token. Or: the change needs the proof of a person and none came, or an API token asked (`proof-needed`)"),
+        (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows. Or: the credential ended while the request ran, and nothing was written. Or: The password in `proof` is not the one of your account, which counts as a failed login, with `setting` set to `proof`. Or: your account changed during the request, and nothing was written. Or: the password is right, and the account has a second factor: `proof` has no code (`code-needed`), or a wrong or a used one (`code-wrong`), with `setting` set to `proof`"),
+        (status = 403, body = Problem, content_type = "application/problem+json", description = "An account that is not allowed to change who can do what, also where the right went while the request ran, or a session cookie without its forgery token. Or: the change needs the proof of a person and none came, or an API token asked (`proof-needed`)"),
         (status = 404, body = Problem, content_type = "application/problem+json", description = "No group or no account with that identifier"),
         (status = 409, body = Problem, content_type = "application/problem+json", description = "The account is in 64 groups already (`too-many-groups`), or the role or the rights of the group do not read in this build (`group-unread`), so a member of it could do nothing"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait. Or: the account had 10 wrong codes in the last 24 hours, so no code of a phone is judged (`too-many-codes`). `Retry-After` has the wait, and a recovery code works"),
@@ -844,13 +849,13 @@ pub(super) async fn add_group_member(
         // One task writes, settles the try and says so, also where the request ends first.
         let state = state.clone();
         let work = async move {
-            let by = actor(&caller);
+            let (by, asker) = (actor(&caller), caller.asker());
             let now = UnixSeconds::new(now_seconds());
             let added = on_store(&state, charge, "The member could not be added", {
                 let (group, account) = (group.clone(), account.clone());
                 move |store| {
                     let clock = || UnixSeconds::new(now_seconds());
-                    let vouch = proof::vouch(proved.as_ref(), &clock);
+                    let vouch = proof::vouch(proved.as_ref(), asker.as_ref(), &clock);
                     store.add_group_member(&group, &account, vouch, &by, now)
                 }
             });
@@ -909,8 +914,8 @@ pub(super) async fn add_group_member(
     ),
     responses(
         (status = 204, description = "The account is not in the group any more"),
-        (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
-        (status = 403, body = Problem, content_type = "application/problem+json", description = "An account that is not allowed to change who can do what, or a session cookie without its forgery token"),
+        (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows. Or: the credential ended while the request ran, and nothing was written"),
+        (status = 403, body = Problem, content_type = "application/problem+json", description = "An account that is not allowed to change who can do what, also where the right went while the request ran, or a session cookie without its forgery token"),
         (status = 404, body = Problem, content_type = "application/problem+json", description = "The account is not in the group"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "Reading or writing the store failed"),
@@ -927,18 +932,23 @@ pub(super) async fn remove_group_member(
         let Ok(Path((group, account))) = path else {
             return Err(no_group());
         };
-        let by = actor(&caller);
+        let (by, asker) = (actor(&caller), caller.asker());
         let now = UnixSeconds::new(now_seconds());
         let gone = on_store(&state, None, "The member could not be removed", {
             let (group, account) = (group.clone(), account.clone());
-            move |store| store.remove_group_member(&group, &account, &by, now)
+            move |store| {
+                let clock = || UnixSeconds::new(now_seconds());
+                let vouch = proof::vouch(None, asker.as_ref(), &clock);
+                store.remove_group_member(&group, &account, vouch, &by, now)
+            }
         });
         match gone.await? {
-            true => {
+            Ok(true) => {
                 tracing::info!(target: "api::routes", by = caller.name.as_str(), group = group.as_str(), account = account.as_str(), "an account went out of a group");
                 Ok(())
             }
-            false => Err(Problem::not_found("the account is not in the group")),
+            Ok(false) => Err(Problem::not_found("the account is not in the group")),
+            Err(unproved) => Err(proof::went(&state, &caller, unproved)),
         }
     };
     match gone.await {
@@ -965,8 +975,8 @@ pub(super) async fn remove_group_member(
         (status = 200, body = TaggedRights, description = "The rights as they are now, with their new tag"),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "The body is not JSON, or not an object, or `If-Match` is no list of entity tags"),
         (status = 415, body = Problem, content_type = "application/problem+json", description = "The content type is not `application/json` (`wrong-content-type`)"),
-        (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
-        (status = 403, body = Problem, content_type = "application/problem+json", description = "An account that is not allowed to change who can do what, or a session cookie without its forgery token"),
+        (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows. Or: the credential ended while the request ran, and nothing was written"),
+        (status = 403, body = Problem, content_type = "application/problem+json", description = "An account that is not allowed to change who can do what, also where the right went while the request ran, or a session cookie without its forgery token"),
         (status = 404, body = Problem, content_type = "application/problem+json", description = "No group with that identifier"),
         (status = 409, body = Problem, content_type = "application/problem+json", description = "The rights changed since the read of the tag, or while this request ran, also with no tag (`stale-rights`), or the server would hold more than 10,000 rights on zones (`too-many-rights`)"),
         (status = 422, body = Problem, content_type = "application/problem+json", description = "A level that the section does not have, a section or a zone twice, a name that is no name of a zone, or more than 1,000 zones (`invalid-rights`, with the place in `setting`), or a body that does not read"),
@@ -1016,8 +1026,8 @@ pub(super) async fn set_group_rights(
         (status = 200, body = TaggedRights, description = "The own rights as they are now, with their new tag"),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "The body is not JSON, or not an object, or `If-Match` is no list of entity tags"),
         (status = 415, body = Problem, content_type = "application/problem+json", description = "The content type is not `application/json` (`wrong-content-type`)"),
-        (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
-        (status = 403, body = Problem, content_type = "application/problem+json", description = "An account that is not allowed to change who can do what, or a session cookie without its forgery token"),
+        (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows. Or: the credential ended while the request ran, and nothing was written"),
+        (status = 403, body = Problem, content_type = "application/problem+json", description = "An account that is not allowed to change who can do what, also where the right went while the request ran, or a session cookie without its forgery token"),
         (status = 404, body = Problem, content_type = "application/problem+json", description = "No account with that identifier"),
         (status = 409, body = Problem, content_type = "application/problem+json", description = "The rights changed since the read of the tag, or while this request ran, also with no tag (`stale-rights`), or the server would hold more than 10,000 rights on zones (`too-many-rights`)"),
         (status = 422, body = Problem, content_type = "application/problem+json", description = "A level that the section does not have, a section or a zone twice, a name that is no name of a zone, or more than 1,000 zones (`invalid-rights`, with the place in `setting`), or a body that does not read"),
@@ -1079,6 +1089,7 @@ enum Written {
     Missing,
     Stale,
     TooMany,
+    Unproved(state::Unproved),
 }
 
 /// Both `PUT` routes: a read of the set that is there, the tag of the request against it, and the write of
@@ -1121,14 +1132,18 @@ async fn set_rights(
         if !wanted.takes(&tag_of(whose.holder(&id), &old)) {
             return Ok(Written::Stale);
         }
-        let by = actor(caller);
+        let (by, asker) = (actor(caller), caller.asker());
         let now = UnixSeconds::new(now_seconds());
         let id = id.clone();
         on_store(
             state,
             charge,
             "The rights could not be changed",
-            move |store| rights_written(store, whose.holder(&id), (&new, &old), (&by, now)),
+            move |store| {
+                let clock = || UnixSeconds::new(now_seconds());
+                let vouch = proof::vouch(None, asker.as_ref(), &clock);
+                rights_written(store, whose.holder(&id), (&new, &old), vouch, (&by, now))
+            },
         )
         .await
     };
@@ -1142,6 +1157,7 @@ async fn set_rights(
             Whose::Group => no_group(),
         },
         Ok(Written::Stale) => stale(),
+        Ok(Written::Unproved(unproved)) => proof::went(state, caller, unproved),
         Ok(Written::TooMany) => full(
             "too-many-rights",
             "The server holds too many rights on zones",
@@ -1162,16 +1178,20 @@ fn rights_written(
     store: &state::AuthStore,
     holder: Holder<'_>,
     (new, old): (&Grants, &Grants),
+    vouch: state::Vouch<'_>,
     (by, now): (&tadoru_core::Acting, UnixSeconds),
 ) -> Result<Written, state::StoreError> {
-    Ok(match store.set_own_rights(holder, new, old, by, now)? {
-        RightsSet::Applied { changed } => {
-            Written::Set(Box::new(TaggedRights::of(holder, new)), changed)
-        }
-        RightsSet::Missing => Written::Missing,
-        RightsSet::Moved => Written::Stale,
-        RightsSet::TooMany => Written::TooMany,
-    })
+    Ok(
+        match store.set_own_rights(holder, new, old, vouch, by, now)? {
+            RightsSet::Applied { changed } => {
+                Written::Set(Box::new(TaggedRights::of(holder, new)), changed)
+            }
+            RightsSet::Missing => Written::Missing,
+            RightsSet::Moved => Written::Stale,
+            RightsSet::TooMany => Written::TooMany,
+            RightsSet::Unproved(unproved) => Written::Unproved(unproved),
+        },
+    )
 }
 
 /// What an account can do, and which role, right and group gives it.
@@ -1256,10 +1276,22 @@ mod tests {
         let right = |level| Grants::new([(Section::Zones, level)], []).unwrap();
         let none = Grants::default();
         let theirs = right(Level::View);
-        let set = rights_written(&state.auth, holder, (&theirs, &none), (&by, now));
+        let set = rights_written(
+            &state.auth,
+            holder,
+            (&theirs, &none),
+            state::Vouch::Host,
+            (&by, now),
+        );
         assert!(matches!(set, Ok(Written::Set(_, 1))));
         let mine = right(Level::Modify);
-        let late = rights_written(&state.auth, holder, (&mine, &none), (&by, now));
+        let late = rights_written(
+            &state.auth,
+            holder,
+            (&mine, &none),
+            state::Vouch::Host,
+            (&by, now),
+        );
         assert!(matches!(late, Ok(Written::Stale)));
         assert_eq!(state.auth.own_rights(holder).unwrap(), Some(theirs));
     }

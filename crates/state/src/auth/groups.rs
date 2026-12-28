@@ -317,6 +317,8 @@ pub enum RightsSet {
     Moved,
     /// The server would hold more than [`MAX_ZONE_RIGHTS`] rights on zones.
     TooMany,
+    /// Nobody who can do it stands behind it. Nothing changed.
+    Unproved(Unproved),
 }
 
 impl AuthStore {
@@ -426,7 +428,7 @@ impl AuthStore {
     }
 
     /// Delete a group with its rights and its members. `false` is a group that is not there. It reads
-    /// no role and no right, so a group that does not read can go.
+    /// no role and no right of the group, so a group that does not read can go.
     ///
     /// # Errors
     ///
@@ -434,13 +436,17 @@ impl AuthStore {
     pub fn remove_account_group(
         &self,
         id: &str,
+        vouch: Vouch<'_>,
         by: &Acting,
         now: UnixSeconds,
-    ) -> Result<bool, StoreError> {
-        self.write(
+    ) -> Result<Result<bool, Unproved>, StoreError> {
+        self.write_proved(
             |transaction| {
+                if let Err(unproved) = vouch.stands(transaction, false)? {
+                    return Ok(Err(unproved));
+                }
                 let Some(name) = name_of(transaction, Holder::Group(id))? else {
-                    return Ok(false);
+                    return Ok(Ok(false));
                 };
                 let members = count(
                     transaction,
@@ -469,8 +475,9 @@ impl AuthStore {
                     (id, &name),
                     Some(&detail),
                 )?;
-                Ok(true)
+                Ok(Ok(true))
             },
+            |gone| *gone == Ok(true),
             |_| false,
         )
     }
@@ -505,17 +512,21 @@ impl AuthStore {
         &self,
         group: &str,
         account: &str,
+        vouch: Vouch<'_>,
         by: &Acting,
         now: UnixSeconds,
-    ) -> Result<bool, StoreError> {
-        self.write(
+    ) -> Result<Result<bool, Unproved>, StoreError> {
+        self.write_proved(
             |transaction| {
+                if let Err(unproved) = vouch.stands(transaction, false)? {
+                    return Ok(Err(unproved));
+                }
                 let names = (
                     name_of(transaction, Holder::Group(group))?,
                     name_of(transaction, Holder::Account(account))?,
                 );
                 let (Some(group_name), Some(account_name)) = names else {
-                    return Ok(false);
+                    return Ok(Ok(false));
                 };
                 let gone = transaction
                     .execute(
@@ -524,7 +535,7 @@ impl AuthStore {
                     )
                     .map_err(|error| StoreError::failed("removing a member", &error))?;
                 if gone == 0 {
-                    return Ok(false);
+                    return Ok(Ok(false));
                 }
                 write_row(
                     transaction,
@@ -534,8 +545,9 @@ impl AuthStore {
                     (account, &account_name),
                     Some(&format!("{group} {group_name}")),
                 )?;
-                Ok(true)
+                Ok(Ok(true))
             },
+            |gone| *gone == Ok(true),
             |_| false,
         )
     }
@@ -551,11 +563,16 @@ impl AuthStore {
         holder: Holder<'_>,
         new: &Grants,
         expected: &Grants,
+        vouch: Vouch<'_>,
         by: &Acting,
         now: UnixSeconds,
     ) -> Result<RightsSet, StoreError> {
-        self.write(
-            |transaction| rights_set(transaction, holder, new, expected, by, now),
+        self.write_proved(
+            |transaction| match vouch.stands(transaction, false)? {
+                Ok(()) => rights_set(transaction, holder, new, expected, by, now),
+                Err(unproved) => Ok(RightsSet::Unproved(unproved)),
+            },
+            |set| matches!(set, RightsSet::Applied { .. }),
             |_| false,
         )
     }
@@ -1022,14 +1039,18 @@ fn group_changed(
     by: &Acting,
     now: UnixSeconds,
 ) -> Result<GroupChanged, StoreError> {
-    let Some(mut group) = groups_where(transaction, "WHERE id = ?1", [id])?.pop() else {
-        return Ok(GroupChanged::Missing);
-    };
+    let there = groups_where(transaction, "WHERE id = ?1", [id])?.pop();
     // A group with no member too: an account that comes in later is an administrator then.
-    let raised = role == Some(Role::Admin) && group.role != Role::Admin;
+    let raised = role == Some(Role::Admin)
+        && there
+            .as_ref()
+            .is_some_and(|group| group.role != Role::Admin);
     if let Err(unproved) = vouch.stands(transaction, raised)? {
         return Ok(GroupChanged::Unproved(unproved));
     }
+    let Some(mut group) = there else {
+        return Ok(GroupChanged::Missing);
+    };
     if let Some(name) = name
         && named(transaction, name)?.is_some_and(|other| other != id)
     {
@@ -1125,12 +1146,8 @@ fn member_added(
     by: &Acting,
     now: UnixSeconds,
 ) -> Result<MemberAdded, StoreError> {
-    let Some(group_name) = name_of(transaction, Holder::Group(group))? else {
-        return Ok(MemberAdded::MissingGroup);
-    };
-    let Some(account_name) = name_of(transaction, Holder::Account(account))? else {
-        return Ok(MemberAdded::MissingAccount);
-    };
+    let group_name = name_of(transaction, Holder::Group(group))?;
+    let account_name = name_of(transaction, Holder::Account(account))?;
     let there: bool = transaction
         .query_row(
             "SELECT EXISTS (SELECT 1 FROM group_members WHERE account_group = ?1 AND account = ?2)",
@@ -1138,10 +1155,18 @@ fn member_added(
             |row| row.get(0),
         )
         .map_err(|error| StoreError::failed("looking for a member", &error))?;
-    let admin = !there && gives_admin(transaction, group)?;
+    // One that is not there needs no proof, so the answer says which of the two it is.
+    let both = group_name.is_some() && account_name.is_some();
+    let admin = both && !there && gives_admin(transaction, group)?;
     if let Err(unproved) = vouch.stands(transaction, admin)? {
         return Ok(MemberAdded::Unproved(unproved));
     }
+    let Some(group_name) = group_name else {
+        return Ok(MemberAdded::MissingGroup);
+    };
+    let Some(account_name) = account_name else {
+        return Ok(MemberAdded::MissingAccount);
+    };
     // Before the bound, so the same request at the bound is no refusal.
     if there {
         return Ok(MemberAdded::Already);

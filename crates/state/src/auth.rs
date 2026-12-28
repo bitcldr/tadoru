@@ -533,6 +533,8 @@ pub enum Removed {
     Missing,
     /// It is the last account that can administer and log in, so it stays.
     LastAdministrator,
+    /// Nobody who can do it stands behind it. Nothing changed.
+    Unproved(Unproved),
 }
 
 /// What redeeming a setup token did.
@@ -1214,11 +1216,16 @@ impl AuthStore {
     pub fn remove_account(
         &self,
         id: &str,
+        vouch: Vouch<'_>,
         by: &Acting,
         now: UnixSeconds,
     ) -> Result<Removed, StoreError> {
-        self.write(
-            |transaction| removed(transaction, id, by, now),
+        self.write_proved(
+            |transaction| match vouch.stands(transaction, false)? {
+                Ok(()) => removed(transaction, id, by, now),
+                Err(unproved) => Ok(Removed::Unproved(unproved)),
+            },
+            |removed| matches!(removed, Removed::Applied(_)),
             |removed| matches!(removed, Removed::Applied(_)),
         )
     }
@@ -1244,12 +1251,19 @@ impl AuthStore {
 
         self.write_proved(
             |transaction| {
-                let Some(account) = one_account(transaction, id)? else {
-                    return Ok(Replaced::Missing);
-                };
-                if let Err(unproved) = vouch.stands(transaction, expected.is_none())? {
+                let account = one_account(transaction, id)?;
+                // The own password is the proof of its own change and needs no right. A proof that comes is
+                // spent in any case.
+                let asks = expected.is_none() || matches!(vouch, Vouch::Person(..));
+                if asks
+                    && let Err(unproved) =
+                        vouch.stands(transaction, expected.is_none() && account.is_some())?
+                {
                     return Ok(Replaced::Unproved(unproved));
                 }
+                let Some(account) = account else {
+                    return Ok(Replaced::Missing);
+                };
                 if let Some(expected) = expected {
                     match expected.holds(transaction, &account)? {
                         PasswordWrite::Done => {}
@@ -2049,18 +2063,25 @@ fn changed(
     by: &Acting,
     now: UnixSeconds,
 ) -> Result<Changed, StoreError> {
-    let Some(account) = one_account(transaction, id)? else {
-        return Ok(Changed::Missing);
+    let account = one_account(transaction, id)?;
+    let needed = match &account {
+        // One that is not there needs no proof, so the answer says that it is not there.
+        None => false,
+        Some(account) => {
+            let raised = asked.role == Some(Role::Admin) && account.role != Role::Admin;
+            let on_again = asked.disabled == Some(false) && account.disabled_at.is_some();
+            raised
+                || on_again
+                    && (asked.role.unwrap_or(account.role) == Role::Admin
+                        || groups::one_gives_admin(transaction, id)?)
+        }
     };
-    let raised = asked.role == Some(Role::Admin) && account.role != Role::Admin;
-    let on_again = asked.disabled == Some(false) && account.disabled_at.is_some();
-    let needed = raised
-        || on_again
-            && (asked.role.unwrap_or(account.role) == Role::Admin
-                || groups::one_gives_admin(transaction, id)?);
     if let Err(unproved) = vouch.stands(transaction, needed)? {
         return Ok(Changed::Unproved(unproved));
     }
+    let Some(account) = account else {
+        return Ok(Changed::Missing);
+    };
 
     // Demoting the last administrator who can log in, or turning that one off, leaves a server nobody can
     // administer, and the way back is a setup token rather than a file to edit. The two are judged

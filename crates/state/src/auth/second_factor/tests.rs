@@ -388,7 +388,9 @@ fn a_deleted_account_leaves_no_factor() {
             .any(|(_, octets)| holds(octets, wanted))
     };
     assert!(found(&made.sealed.0) && found(code.as_bytes()));
-    store.remove_account(&alice.id, &by(), NOW).unwrap();
+    store
+        .remove_account(&alice.id, Vouch::Host, &by(), NOW)
+        .unwrap();
     assert_eq!(store.second_factor(&alice.id).unwrap(), None);
     assert!(!found(&made.sealed.0), "the seal stays");
     assert!(!found(code.as_bytes()), "the code stays");

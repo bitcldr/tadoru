@@ -267,7 +267,7 @@ fn a_session_of_a_provider_counts_only_with_its_mark_and_its_person() {
         // Root ends the second one by its id, where it is one that counts.
         let asker = Asker {
             account: home.root.id.clone(),
-            credential: AccountCredential::Session("s-root".to_owned()),
+            proved: ProvedBy::session(&store.session("s-root").unwrap().unwrap()),
         };
         let clock = || NOW;
         let ended = store.end_session(&asker, "t-ada", &by(), &clock).unwrap();
@@ -422,7 +422,8 @@ fn a_provider_that_gives_admin_asks_for_the_proof() {
                 .unwrap()
         };
         assert!(matches!(turn(true, Vouch::Host), Changed::Applied { .. }));
-        let on = turn(false, Vouch::Nobody);
+        let asker = crate::auth::vouch::tests::asker(&home.store, &home.root, NOW);
+        let on = turn(false, Vouch::Asker(&asker, &|| NOW));
         match needs {
             true => assert_eq!(on, Changed::Unproved(Unproved::Needed), "{counts} {role:?}"),
             false => assert!(matches!(on, Changed::Applied { .. }), "{on:?}"),

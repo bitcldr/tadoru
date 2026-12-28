@@ -26,11 +26,11 @@ fn two_threads_cannot_remove_the_last_administrator_at_once() {
     let (first, second) = std::thread::scope(|scope| {
         let left = scope.spawn(|| {
             start.wait();
-            one.remove_account(&alice.id, &by(), UnixSeconds::new(200))
+            one.remove_account(&alice.id, Vouch::Host, &by(), UnixSeconds::new(200))
         });
         let right = scope.spawn(|| {
             start.wait();
-            two.remove_account(&bob.id, &by(), UnixSeconds::new(201))
+            two.remove_account(&bob.id, Vouch::Host, &by(), UnixSeconds::new(201))
         });
         (
             left.join().unwrap().unwrap(),
@@ -85,10 +85,10 @@ fn two_writers_cannot_remove_the_last_administrator_between_them() {
 
     // Each store removes the other's account. One of them is the last one left.
     let first = one
-        .remove_account(&alice.id, &by(), UnixSeconds::new(102))
+        .remove_account(&alice.id, Vouch::Host, &by(), UnixSeconds::new(102))
         .unwrap();
     let second = two
-        .remove_account(&bob.id, &by(), UnixSeconds::new(103))
+        .remove_account(&bob.id, Vouch::Host, &by(), UnixSeconds::new(103))
         .unwrap();
     assert!(
         matches!(first, Removed::Applied(_)),
@@ -118,7 +118,7 @@ fn account(store: &AuthStore, name: &str) -> Account {
 fn holder(account: &Account, id: &str) -> Asker {
     Asker {
         account: account.id.clone(),
-        credential: AccountCredential::Token(id.to_owned()),
+        proved: ProvedBy::token(id),
     }
 }
 
@@ -187,7 +187,7 @@ fn set_role(store: &AuthStore, id: &str, role: Role, now: i64) -> Changed {
 /// Removing one, for a test that is about what goes with it.
 fn forget(store: &AuthStore, id: &str, now: i64) -> Removed {
     store
-        .remove_account(id, &by(), UnixSeconds::new(now))
+        .remove_account(id, Vouch::Host, &by(), UnixSeconds::new(now))
         .expect("a removal")
 }
 
@@ -1046,7 +1046,7 @@ fn a_damaged_verifier_is_not_a_way_in() {
         assert!(can_log_in(&store));
         assert_eq!(
             store
-                .remove_account(&working.id, &by(), UnixSeconds::new(300))
+                .remove_account(&working.id, Vouch::Host, &by(), UnixSeconds::new(300))
                 .unwrap(),
             Removed::LastAdministrator,
             "the only administrator who can log in was removed"
@@ -1054,7 +1054,7 @@ fn a_damaged_verifier_is_not_a_way_in() {
         // And the damaged one can go, because it takes nothing away.
         assert!(matches!(
             store
-                .remove_account(&damaged.id, &by(), UnixSeconds::new(400))
+                .remove_account(&damaged.id, Vouch::Host, &by(), UnixSeconds::new(400))
                 .unwrap(),
             Removed::Applied(_)
         ));
@@ -1573,7 +1573,7 @@ fn the_last_administrator_who_can_log_in_stays() {
     );
     assert_eq!(
         store
-            .remove_account(&alice.id, &by, UnixSeconds::new(300))
+            .remove_account(&alice.id, Vouch::Host, &by, UnixSeconds::new(300))
             .unwrap(),
         Removed::LastAdministrator
     );

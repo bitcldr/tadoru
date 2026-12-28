@@ -170,7 +170,12 @@ async fn applied(
             Ok(Ok(Ok(authority))) => authority,
             Ok(Ok(Err(state::Unproved::FactorOn))) => return Err(attempt.factor_on(&state)),
             Ok(Ok(Err(state::Unproved::CodeUsed))) => return Err(attempt.code_used(&state)),
-            Ok(Ok(Err(state::Unproved::Moved | state::Unproved::Needed))) => {
+            Ok(Ok(Err(
+                state::Unproved::Moved
+                | state::Unproved::Needed
+                | state::Unproved::Ended
+                | state::Unproved::NoRight,
+            ))) => {
                 return Err(proof::moved());
             }
             Ok(Err(error)) => return Err(Problem::store(failed, &error)),

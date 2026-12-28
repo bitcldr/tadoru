@@ -508,7 +508,7 @@ async fn the_handler_proves_the_caller_after_the_body() {
     let id = tadoru_core::Presented::parse(&token).unwrap().id;
     let asker = state::Asker {
         account: state.auth.token(&id).unwrap().unwrap().account.unwrap(),
-        credential: state::AccountCredential::Token(id.clone()),
+        proved: state::ProvedBy::token(&id),
     };
     let by = tadoru_core::Acting::cli("test", "test");
     let clock = || UnixSeconds::new(now);

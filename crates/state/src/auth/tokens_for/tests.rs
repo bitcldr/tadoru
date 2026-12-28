@@ -132,7 +132,7 @@ fn a_token_for_another_account_names_its_maker() {
 
     // A maker that is gone leaves its id and no name, and the token stays.
     held.store
-        .remove_account(&held.admin.id, &Acting::server(), at(400))
+        .remove_account(&held.admin.id, Vouch::Host, &Acting::server(), at(400))
         .unwrap();
     let listed = &held.listed()[0];
     assert_eq!(listed.made_by.as_ref(), Some(&held.admin.id));

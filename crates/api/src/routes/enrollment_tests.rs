@@ -175,6 +175,119 @@ impl Coded {
     }
 }
 
+/// A request passed its check with the cookie of a session, and the enrollment of the same session is committed before
+/// its write. The write does nothing, and the answer is 401. With no enrollment in between the same request does its
+/// work. Break: the write asks for the id of the session alone.
+#[test]
+fn a_write_that_waited_through_the_enrollment_does_nothing() {
+    // One blocking thread, which the test holds. So the write waits, and the reads of the check run at once.
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(1)
+        .build()
+        .unwrap();
+    for (way, enrolls) in [0, 1, 2]
+        .into_iter()
+        .flat_map(|way| [(way, false), (way, true)])
+    {
+        runtime.block_on(async {
+            let mut of = enrolling();
+            let person = of.person();
+            let shown = of.waits(&person).await;
+            let auth = Arc::clone(&of.state.auth);
+            let token = auth.tokens().unwrap()[0].id.clone();
+            let (method, path, body, first) = [
+                ("DELETE", format!("/api/tokens/{token}"), "", 2),
+                ("DELETE", format!("/api/accounts/{}", of.before.bob), "", 2),
+                (
+                    "POST",
+                    String::from("/api/account-groups"),
+                    r#"{"name": "new", "role": "viewer"}"#,
+                    1,
+                ),
+            ]
+            .into_iter()
+            .nth(way)
+            .unwrap();
+            let name = format!("{method} {path}, {enrolls}");
+
+            of.state.auth_reads = Arc::new(crate::auth::Reads::inline());
+            of.router = crate::testing::router(of.state.clone(), crate::Door::Socket);
+            let (let_go, held) = std::sync::mpsc::channel::<()>();
+            let thread = tokio::task::spawn_blocking(move || held.recv());
+            let asked = of.send(with_body(person.asks(), method, &path, body));
+            let reads = || of.state.auth_reads.started.load(Ordering::SeqCst);
+            let bound = Duration::from_secs(10);
+            assert!(
+                crate::testing::within(bound, || reads() >= first).await,
+                "{name}"
+            );
+            assert!(!asked.is_finished(), "{name}");
+            if enrolls {
+                of.enrolls(&person, &shown);
+            }
+            let before = super::ways::image(&of.state);
+            let_go.send(()).unwrap();
+            let (status, answer) = asked.await.unwrap();
+            let is_there = auth.token(&token).unwrap().is_some();
+            match enrolls {
+                true => {
+                    assert_eq!(status, StatusCode::UNAUTHORIZED, "{name}: {answer}");
+                    assert_eq!(super::ways::image(&of.state), before, "{name}");
+                    assert!(is_there, "{name}");
+                }
+                false => {
+                    assert!(status.is_success(), "{name}: {status} {answer}");
+                    assert_ne!(super::ways::image(&of.state), before, "{name}");
+                }
+            }
+            thread.await.unwrap().unwrap();
+        });
+    }
+}
+
+impl Coded {
+    /// The write of the second step for the session of `person`, with the first code of `shown`, on this thread.
+    fn enrolls(&self, person: &Person, shown: &Shown) {
+        let auth = &self.state.auth;
+        let now = UnixSeconds::new(now_seconds());
+        let account = auth.account(&self.tester).unwrap().unwrap();
+        let id = state::FactorId::parse(&shown.id).unwrap();
+        let state::SeedWaiting::Waits(seed) = auth.waiting_seed(&account.id, &id, now).unwrap()
+        else {
+            panic!("the seed does not wait");
+        };
+        let code = tadoru_core::totp::LoginCode::parse(&shown.code(0));
+        let Some(tadoru_core::totp::LoginCode::Totp(code)) = code else {
+            panic!("no code of a phone");
+        };
+        let checked = seed
+            .check(&code, Some(&self.seal_key()), now)
+            .unwrap()
+            .unwrap();
+        let cookie = person.0["cookie"].to_str().unwrap();
+        let (_, value) = cookie.split_once('=').unwrap();
+        let session = auth
+            .session(value.split_once('.').unwrap().0)
+            .unwrap()
+            .unwrap();
+        let codes = state::RecoveryCodes::generate().unwrap();
+        let confirming = state::Confirming {
+            session: &session,
+            mark: &account.mark,
+            verifier: "the verifier of a new cookie",
+            csrf: "a new forgery token",
+            codes,
+        };
+        let by = tadoru_core::Acting::cli("test", "test");
+        let on = auth.confirm_factor(&checked, confirming, &by, || now);
+        assert!(
+            matches!(on, Ok(state::FactorConfirmed::On { .. })),
+            "{on:?}"
+        );
+    }
+}
+
 /// The way of a person: a seed, its first code, ten codes and a new cookie. Until the first code the login does not
 /// change. After it, the old cookie, the old forgery token, the other sessions and a login with no code open nothing.
 /// The session keeps its id and its end, and the API tokens stay.

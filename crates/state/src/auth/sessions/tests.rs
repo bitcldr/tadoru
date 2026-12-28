@@ -48,16 +48,20 @@ fn at(seconds: i64) -> UnixSeconds {
     UnixSeconds::new(seconds)
 }
 
-/// Start the session `id` of `account` at `created`, which ends at 10,000.
-fn start(store: &AuthStore, account: &Account, id: &str, created: i64, from: LoginFrom) {
-    let session = Session {
+fn row(account: &Account, id: &str, created: i64) -> Session {
+    Session {
         id: id.to_string(),
         verifier: String::from("the-hash-of-the-secret"),
         account: account.id.clone(),
         csrf: String::from("the-forgery-token"),
         created_at: at(created),
         expires_at: at(10_000),
-    };
+    }
+}
+
+/// Start the session `id` of `account` at `created`, which ends at 10,000.
+fn start(store: &AuthStore, account: &Account, id: &str, created: i64, from: LoginFrom) {
+    let session = row(account, id, created);
     assert_eq!(
         store.start_session(&session, &account.mark, from).unwrap(),
         PasswordWrite::Done
@@ -90,10 +94,11 @@ fn ends(store: &AuthStore) -> Vec<(String, String)> {
         .collect()
 }
 
+/// `account` with the session `session`, as [`start`] makes it.
 fn asker(account: &Account, session: &str) -> Asker {
     Asker {
         account: account.id.clone(),
-        credential: AccountCredential::Session(session.to_string()),
+        proved: ProvedBy::session(&row(account, session, 0)),
     }
 }
 
@@ -153,7 +158,7 @@ fn lasting(store: &AuthStore, account: &Account, id: &str) -> Asker {
     store.put_token(&token, &Acting::server(), NOW).unwrap();
     Asker {
         account: account.id.clone(),
-        credential: AccountCredential::Token(id.to_string()),
+        proved: ProvedBy::token(id),
     }
 }
 
@@ -241,7 +246,7 @@ fn a_right_or_a_credential_that_went_ends_nothing() {
     let by = Acting::server();
     let with_token = Asker {
         account: second.id.clone(),
-        credential: AccountCredential::Token(String::from("t-1")),
+        proved: ProvedBy::token("t-1"),
     };
 
     let change = Change {
@@ -301,7 +306,7 @@ fn a_credential_that_ran_out_ends_nothing() {
     store.put_token(&token, &Acting::server(), NOW).unwrap();
     let with_token = Asker {
         account: held.root.id.clone(),
-        credential: AccountCredential::Token(String::from("t-1")),
+        proved: ProvedBy::token("t-1"),
     };
     let file = held._dir.path().join(sqlite_base::part::FILE);
     let by = Acting::server();

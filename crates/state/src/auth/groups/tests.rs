@@ -43,7 +43,10 @@ fn group(store: &AuthStore, name: &str, role: Role) -> AccountGroup {
 /// Give `holder` the set `new` over the set that it has.
 fn give(store: &AuthStore, holder: Holder<'_>, new: &Grants) -> usize {
     let old = own(store, holder);
-    match store.set_own_rights(holder, new, &old, &by(), NOW).unwrap() {
+    match store
+        .set_own_rights(holder, new, &old, Vouch::Host, &by(), NOW)
+        .unwrap()
+    {
         RightsSet::Applied { changed } => changed,
         other => panic!("{other:?}"),
     }
@@ -197,7 +200,12 @@ fn a_value_that_is_not_known_refuses_each_member() {
             .unwrap()
             .rights();
         assert_eq!(rights, Rights::of_role(Role::Admin), "{fault}");
-        assert!(store.remove_account_group(&broken.id, &by(), NOW).unwrap());
+        assert!(
+            store
+                .remove_account_group(&broken.id, Vouch::Host, &by(), NOW)
+                .unwrap()
+                .unwrap()
+        );
         assert!(
             store.account_rights(&ada.id, NOW).unwrap().is_some(),
             "{fault}"
@@ -272,7 +280,9 @@ fn a_group_never_makes_the_last_administrator() {
         Changed::LastAdministrator
     );
     assert_eq!(
-        store.remove_account(&ada.id, &by(), NOW).unwrap(),
+        store
+            .remove_account(&ada.id, Vouch::Host, &by(), NOW)
+            .unwrap(),
         Removed::LastAdministrator
     );
 
@@ -384,7 +394,12 @@ fn each_write_has_its_rows() {
     assert!(matches!(changed, GroupChanged::Applied(_)));
     let one = grants(&[], &[("lab.lan", Level::View)]);
     give(&store, Holder::Account(&ada.id), &one);
-    assert!(store.remove_group_member(id, &ada.id, &by(), NOW).unwrap());
+    assert!(
+        store
+            .remove_group_member(id, &ada.id, Vouch::Host, &by(), NOW)
+            .unwrap()
+            .unwrap()
+    );
     join(&store, id, &ada.id);
     let before = history(root).len();
 
@@ -403,8 +418,18 @@ fn each_write_has_its_rows() {
         GroupChanged::Applied(_)
     ));
     let missing = "0000000000000000";
-    assert!(!store.remove_group_member(id, missing, &by(), NOW).unwrap());
-    assert!(!store.remove_account_group(missing, &by(), NOW).unwrap());
+    assert!(
+        !store
+            .remove_group_member(id, missing, Vouch::Host, &by(), NOW)
+            .unwrap()
+            .unwrap()
+    );
+    assert!(
+        !store
+            .remove_account_group(missing, Vouch::Host, &by(), NOW)
+            .unwrap()
+            .unwrap()
+    );
     assert_eq!(
         store
             .add_group_member(missing, &ada.id, Vouch::Host, &by(), NOW)
@@ -425,13 +450,20 @@ fn each_write_has_its_rows() {
     );
     assert_eq!(
         store
-            .set_own_rights(Holder::Group(id), &first, &first, &by(), NOW)
+            .set_own_rights(Holder::Group(id), &first, &first, Vouch::Host, &by(), NOW)
             .unwrap(),
         RightsSet::Moved
     );
     assert_eq!(
         store
-            .set_own_rights(Holder::Account(missing), &first, &first, &by(), NOW)
+            .set_own_rights(
+                Holder::Account(missing),
+                &first,
+                &first,
+                Vouch::Host,
+                &by(),
+                NOW
+            )
             .unwrap(),
         RightsSet::Missing
     );
@@ -444,7 +476,12 @@ fn each_write_has_its_rows() {
         crate::auth::hooks::put_outside_identity(&store, link, account, &issuer, None).unwrap();
         crate::auth::hooks::put_outside_group(&store, link, id).unwrap();
     }
-    assert!(store.remove_account_group(id, &by(), NOW).unwrap());
+    assert!(
+        store
+            .remove_account_group(id, Vouch::Host, &by(), NOW)
+            .unwrap()
+            .unwrap()
+    );
     let with = format!("{id} dns");
     let renamed = format!("{id} names");
     assert_eq!(
@@ -483,7 +520,14 @@ fn a_write_that_fails_in_the_middle_leaves_nothing() {
          BEGIN SELECT RAISE(ABORT, 'the disk is full, for a test'); END",
     );
     let new = grants(&[], &[("a.lan", Level::View), ("b.lan", Level::View)]);
-    let failed = store.set_own_rights(Holder::Account(&ada.id), &new, &old, &by(), NOW);
+    let failed = store.set_own_rights(
+        Holder::Account(&ada.id),
+        &new,
+        &old,
+        Vouch::Host,
+        &by(),
+        NOW,
+    );
     let failed = failed.unwrap_err().to_string();
     assert!(failed.contains("the disk is full, for a test"), "{failed}");
     assert_eq!(own(&store, Holder::Account(&ada.id)), old);
@@ -504,7 +548,12 @@ fn nothing_outlives_its_holder() {
     let old = group(&store, "dns", Role::Operator);
     give(&store, Holder::Group(&old.id), &set);
     join(&store, &old.id, &ada.id);
-    assert!(store.remove_account_group(&old.id, &by(), NOW).unwrap());
+    assert!(
+        store
+            .remove_account_group(&old.id, Vouch::Host, &by(), NOW)
+            .unwrap()
+            .unwrap()
+    );
     let new = group(&store, "dns", Role::Limited);
     assert_ne!(new.id, old.id);
     let whole = store.account_groups().unwrap();
@@ -523,7 +572,9 @@ fn nothing_outlives_its_holder() {
     give(&store, Holder::Account(&bob.id), &set);
     join(&store, &new.id, &bob.id);
     assert!(matches!(
-        store.remove_account(&bob.id, &by(), NOW).unwrap(),
+        store
+            .remove_account(&bob.id, Vouch::Host, &by(), NOW)
+            .unwrap(),
         Removed::Applied(_)
     ));
     let connection = Connection::open(dir.path().join(sqlite_base::part::FILE)).unwrap();
@@ -539,7 +590,12 @@ fn nothing_outlives_its_holder() {
 fn an_identifier_of_a_group_is_never_used_again() {
     let (_dir, store) = store();
     let old = group(&store, "dns", Role::Limited);
-    assert!(store.remove_account_group(&old.id, &by(), NOW).unwrap());
+    assert!(
+        store
+            .remove_account_group(&old.id, Vouch::Host, &by(), NOW)
+            .unwrap()
+            .unwrap()
+    );
     let mut ids = vec!["00000000000000aa".to_string(), old.id.clone()];
     let made = store
         .create_group_as("dns", Role::Limited, Vouch::Host, &by(), NOW, || {
@@ -603,7 +659,12 @@ fn the_bounds_hold_at_their_edges() {
     );
     store.account_groups().unwrap_err();
     for id in ["more", &groups[MAX_GROUPS_OF_ACCOUNT]] {
-        assert!(store.remove_account_group(id, &by(), NOW).unwrap());
+        assert!(
+            store
+                .remove_account_group(id, Vouch::Host, &by(), NOW)
+                .unwrap()
+                .unwrap()
+        );
     }
 
     let zones = |many: usize| {
@@ -683,7 +744,12 @@ fn a_text_with_a_quote_is_a_value() {
     let ada = made(&store, "ada", Role::Viewer, None);
     let quote = "' OR '1'='1";
     assert_eq!(store.account_rights(quote, NOW).unwrap(), None);
-    assert!(!store.remove_account_group(quote, &by(), NOW).unwrap());
+    assert!(
+        !store
+            .remove_account_group(quote, Vouch::Host, &by(), NOW)
+            .unwrap()
+            .unwrap()
+    );
     let set = grants(&[], &[("o'x.lan", Level::View)]);
     give(&store, Holder::Account(&ada.id), &set);
     assert_eq!(own(&store, Holder::Account(&ada.id)), set);
@@ -712,7 +778,9 @@ fn the_rights_on_zones_have_one_bound_for_the_server() {
     let own_of = Holder::Account(&ada.id);
     let set = |new: &Grants| {
         let old = own(&store, own_of);
-        store.set_own_rights(own_of, new, &old, &by(), NOW).unwrap()
+        store
+            .set_own_rights(own_of, new, &old, Vouch::Host, &by(), NOW)
+            .unwrap()
     };
     let known = history(dir.path()).len();
     assert_eq!(set(&zones(0, 1)), RightsSet::TooMany);
@@ -765,12 +833,22 @@ fn a_group_that_does_not_read_takes_no_member() {
         assert!(store.account_rights(&bob.id, NOW).is_ok());
         let none = store.own_rights(Holder::Group(&good)).unwrap().unwrap();
         let some = grants(&[(Section::Cache, Level::View)], &[]);
-        let set = store.set_own_rights(Holder::Group(&good), &some, &none, &by(), NOW);
+        let set = store.set_own_rights(Holder::Group(&good), &some, &none, Vouch::Host, &by(), NOW);
         assert_eq!(set.unwrap(), RightsSet::Applied { changed: 1 });
         assert_eq!(store.own_rights(Holder::Group(&good)).unwrap(), Some(some));
-        assert!(store.remove_group_member(&id, &ada.id, &by(), NOW).unwrap());
+        assert!(
+            store
+                .remove_group_member(&id, &ada.id, Vouch::Host, &by(), NOW)
+                .unwrap()
+                .unwrap()
+        );
         assert!(store.account_rights(&ada.id, NOW).is_ok());
-        assert!(store.remove_account_group(&id, &by(), NOW).unwrap());
+        assert!(
+            store
+                .remove_account_group(&id, Vouch::Host, &by(), NOW)
+                .unwrap()
+                .unwrap()
+        );
     }
     let (_dir, store) = store();
     assert_eq!(store.own_rights(Holder::Group("nobody")).unwrap(), None);
