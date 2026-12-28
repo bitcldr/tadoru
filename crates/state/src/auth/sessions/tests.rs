@@ -239,7 +239,7 @@ fn a_right_or_a_credential_that_went_ends_nothing() {
     let changed = store
         .change_account(&held.root.id, &change, &by, NOW)
         .unwrap();
-    assert!(matches!(changed, Changed::Applied(_)), "{changed:?}");
+    assert!(matches!(changed, Changed::Applied { .. }), "{changed:?}");
     let root = asker(&held.root, "r-1");
     assert_eq!(
         store.end_session(&root, "b-1", &by, &|| NOW).unwrap(),

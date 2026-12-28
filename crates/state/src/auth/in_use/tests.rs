@@ -199,7 +199,8 @@ fn a_switch_counts_once_what_it_moved() {
         expires_at: NOW,
         ..session("s-3", &alice)
     };
-    assert!(store.start_session(&ran_out, &alice.mark, None).unwrap());
+    let started = store.start_session(&ran_out, &alice.mark, None).unwrap();
+    assert!(started.is_done(), "{started:?}");
 
     let switched = |change: &Change, at: i64| match store
         .change_account(&alice.id, change, &by(), UnixSeconds::new(at))

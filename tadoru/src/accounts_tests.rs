@@ -586,7 +586,8 @@ fn an_account_goes_off_and_on_beside_a_server() {
         created_at: UnixSeconds::new(100),
         expires_at: UnixSeconds::new(9_000),
     };
-    assert!(server.start_session(&session, &bob.mark, None).unwrap());
+    let started = server.start_session(&session, &bob.mark, None).unwrap();
+    assert!(started.is_done(), "{started:?}");
 
     for at in [200, 201] {
         with_store(turn_off("bob"), &roots, at).unwrap();
