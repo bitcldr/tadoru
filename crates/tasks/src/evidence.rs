@@ -4,8 +4,9 @@ use std::net::SocketAddr;
 
 use dns_proto::Ds;
 use resolver::look::{DsAnswer, ParentReply, ParentServers};
-use signer::{DsSet, ParentServerSeen, SeenServers};
+use signer::{DsError, DsSet, KeyFile, ParentServerSeen, SeenServers, StoredKey};
 use state::DsTtlSeen;
+use tadoru_core::ParentShowed;
 
 const DNS_PORT: u16 = 53;
 
@@ -52,6 +53,58 @@ impl ParentShown {
         let mut servers = self.servers.servers.iter();
         servers.any(|(_, seen)| *seen == ParentServerSeen::TooMany)
     }
+}
+
+/// What `shown` says of the DS records of the keys of `file`. A set with no record of a key of the
+/// file counts from one server, also in a look that did not ask each one, because a resolver that
+/// asks that server refuses the zone. Each other word needs each server of the parent.
+///
+/// # Errors
+///
+/// [`DsError`] where a key gives no DS record.
+pub(crate) fn showed(shown: &ParentShown, file: &KeyFile) -> Result<ParentShowed, DsError> {
+    let keys: Vec<&StoredKey> = file
+        .keys()
+        .iter()
+        .filter(|key| key.can_have_a_ds())
+        .collect();
+    let seen = &shown.servers;
+    // For each set that a server showed, which keys of the file it holds the record of.
+    let mut held = Vec::new();
+    for (_, one) in &seen.servers {
+        if let ParentServerSeen::Names(set) = one {
+            let holds = keys.iter().map(|key| set.holds(key, file.apex()));
+            held.push(holds.collect::<Result<Vec<bool>, _>>()?);
+        }
+    }
+    if held.iter().any(|holds| !holds.contains(&true)) {
+        return Ok(ParentShowed::Other);
+    }
+    if !seen.is_listed || !seen.is_ended || seen.servers.is_empty() {
+        return Ok(ParentShowed::Unknown);
+    }
+    let is_absent = |(_, one): &(SocketAddr, ParentServerSeen)| {
+        matches!(
+            one,
+            ParentServerSeen::Absent | ParentServerSeen::AbsentUnsigned
+        )
+    };
+    if seen.servers.iter().all(is_absent) {
+        return Ok(ParentShowed::None);
+    }
+    if held.len() != seen.servers.len() {
+        return Ok(ParentShowed::Unknown);
+    }
+    let tag = |at: usize| keys[at].key().dnskey().key_tag();
+    let everywhere = |at: usize| held.iter().all(|holds| holds[at]);
+    let mut tags: Vec<u16> = Vec::new();
+    for at in 0..keys.len() {
+        let mut alike = (0..keys.len()).filter(|&other| tag(other) == tag(at));
+        if !tags.contains(&tag(at)) && alike.all(everywhere) {
+            tags.push(tag(at));
+        }
+    }
+    Ok(ParentShowed::ThisKey(tags))
 }
 
 /// The judgment of `replies`. `is_listed` says that the servers of the parent are all known, and

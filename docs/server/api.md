@@ -3685,6 +3685,9 @@ record as `wait`.
 Its reason `over` is no promise: the change that ends the signing is judged again, and the last
 look can be too old by then.
 
+`parent` says what the parent zone showed of the keys of the zone at the last look. A DS record of
+`ds` is at the parent only where its tag is in `parent.tags`.
+
 Role: `admin`, `operator` or `viewer`, or the right `view` on `zones` or on this zone, or the server's own uid or root on the socket.
 
 | In | Name | Type | Required | Description |
@@ -9864,6 +9867,27 @@ One way out. It is open where it has `ask` and `words`, and closed where it has 
 | `reason` | string | no | Why this way is closed. |
 | `words` | string | no | The risk of this way, to show before the person confirms. |
 
+<a id="schema-parentrow"></a>
+
+### ParentRow
+
+What the servers of the parent showed at one look.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `at` | integer | yes | When the look ended, in seconds since 1970. It can be a day old. |
+| `seen` | [`ParentSeenCode`](#schema-parentseencode) | yes | What they showed, one of the words of `ParentSeenCode`. |
+| `tags` | array of integer | no | The tags of the keys whose whole DS record each server of the parent showed. Present with `this_key` alone, and it can be left out there. A record of `ds` is in place only where its tag is in this list: during a change of a key, the parent can show the record of one key and not yet that of the other. A tag that two keys share is there only where the records of both are. |
+
+<a id="schema-parentseencode"></a>
+
+### ParentSeenCode
+
+What the parent showed of the keys of a zone. A later server can add a value, so a client treats one
+that it does not know as `unknown`.
+
+One of `this_key`, `other`, `none`, `unknown`.
+
 <a id="schema-passedstate"></a>
 
 ### PassedState
@@ -12463,6 +12487,7 @@ The signing of one zone.
 | `key_fault` | [`KeyFaultCode`](#schema-keyfaultcode) | no | Why the key file gave no key. Absent where the file read, and where none is there. |
 | `keys` | array of [`ZoneKeyRow`](#schema-zonekeyrow) | yes | The public part of each key, in the order of the key file. |
 | `name` | string | yes | The apex of the zone, with its final dot. |
+| `parent` | [`ParentRow`](#schema-parentrow) | no | What the parent showed at the last look at this zone and this key file. Absent until a look ran since the start of the server. |
 | `parent_kind` | string | no | Which parent the zone has for the looks of the server: `public`, `local_use`, a name of private use with no parent to ask, or `routed`, where a `[[forward]]` or a stub covers the name or its parent. A private name such as `corp.lan` reads as `public`. Present for a primary zone while the server runs. A client accepts a value that it does not know. |
 | `renewal` | [`RenewalRow`](#schema-renewalrow) | no | The next new signatures. Absent where `signatures_end` is. |
 | `retired_keys` | integer | no | How many old key files stay on the disk of the server. Absent where the list of them failed. |

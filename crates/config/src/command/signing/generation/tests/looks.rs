@@ -1304,4 +1304,8 @@ fn the_read_names_the_parent_of_a_name() {
     let routed = shown(&server, &id());
     assert_eq!(routed.parent_kind, Some(ParentKind::Routed));
     assert_eq!(routed.stop_wait.unwrap().reason, StopReason::ParentRouted);
+    // A freeze is refused before the looks are asked.
+    super::thaws::freeze(&server);
+    let frozen = shown(&server, &id()).stop_wait.unwrap();
+    assert_eq!(frozen.reason, StopReason::Frozen);
 }

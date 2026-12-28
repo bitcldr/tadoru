@@ -16675,7 +16675,7 @@
       "get": {
         "tags": ["zones"],
         "summary": "The signing of one zone: its state, its public keys and the DS records for the parent zone.",
-        "description": "It changes nothing. The answer has no private key and no name of a key file. A client accepts a\nvalue that it does not know in each field that is a code, and it treats an unknown state of a DS\nrecord as `wait`.\n\n`stop_wait` says where the end of the signing stands, and the read asks for no look at the parent.\nIts reason `over` is no promise: the change that ends the signing is judged again, and the last\nlook can be too old by then.\n\nRole: `admin`, `operator` or `viewer`, or the right `view` on `zones` or on this zone, or the server's own uid or root on the socket.",
+        "description": "It changes nothing. The answer has no private key and no name of a key file. A client accepts a\nvalue that it does not know in each field that is a code, and it treats an unknown state of a DS\nrecord as `wait`.\n\n`stop_wait` says where the end of the signing stands, and the read asks for no look at the parent.\nIts reason `over` is no promise: the change that ends the signing is judged again, and the last\nlook can be too old by then.\n\n`parent` says what the parent zone showed of the keys of the zone at the last look. A DS record of\n`ds` is at the parent only where its tag is in `parent.tags`.\n\nRole: `admin`, `operator` or `viewer`, or the right `view` on `zones` or on this zone, or the server's own uid or root on the socket.",
         "operationId": "show",
         "parameters": [
           {
@@ -25323,6 +25323,36 @@
           }
         }
       },
+      "ParentRow": {
+        "type": "object",
+        "description": "What the servers of the parent showed at one look.",
+        "required": ["at", "seen"],
+        "properties": {
+          "at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When the look ended, in seconds since 1970. It can be a day old."
+          },
+          "seen": {
+            "$ref": "#/components/schemas/ParentSeenCode",
+            "description": "What they showed, one of the words of `ParentSeenCode`."
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            },
+            "description": "The tags of the keys whose whole DS record each server of the parent showed. Present with\n`this_key` alone, and it can be left out there. A record of `ds` is in place only where its\ntag is in this list: during a change of a key, the parent can show the record of one key\nand not yet that of the other. A tag that two keys share is there only where the records of\nboth are."
+          }
+        }
+      },
+      "ParentSeenCode": {
+        "type": "string",
+        "description": "What the parent showed of the keys of a zone. A later server can add a value, so a client treats one\nthat it does not know as `unknown`.",
+        "enum": ["this_key", "other", "none", "unknown"]
+      },
       "PassedState": {
         "type": "string",
         "description": "A state of a zone that the expiry sweep passes over.",
@@ -30842,6 +30872,10 @@
           "name": {
             "type": "string",
             "description": "The apex of the zone, with its final dot."
+          },
+          "parent": {
+            "$ref": "#/components/schemas/ParentRow",
+            "description": "What the parent showed at the last look at this zone and this key file. Absent until a look\nran since the start of the server."
           },
           "parent_kind": {
             "type": "string",

@@ -131,6 +131,17 @@ impl DsSet {
         &self.0
     }
 
+    /// Whether a record of the set is the whole DS record of `key` at `apex`, with a digest type that
+    /// this server computes. A record with the tag of the key and another digest is not one.
+    ///
+    /// # Errors
+    ///
+    /// [`DsError`] where the key gives no DS.
+    pub fn holds(&self, key: &StoredKey, apex: &dns_proto::Name<'_>) -> Result<bool, DsError> {
+        let own = key.key().ds_of_each_type(apex)?;
+        Ok(self.0.iter().any(|ds| own.contains(ds)))
+    }
+
     /// Whether each record is the DS of a key of `file` that a DS can name
     /// ([`StoredKey::can_have_a_ds`]). A digest that this server cannot compute is of no key.
     ///

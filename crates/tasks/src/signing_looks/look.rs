@@ -24,7 +24,7 @@ use super::report::{server_of, unconfirmed};
 use super::rollover::{ByWait, Next, Rolled, Shown};
 use super::rows::{ListWrites, Rows, Writer, wait_look};
 use super::{Network, Store};
-use crate::evidence::{ParentShown, parent_shown};
+use crate::evidence::{ParentShown, parent_shown, showed};
 use crate::zone_seen::{Naming, ParentSource, ServerList, ServerSources, naming};
 
 /// The target of the log events of this module: its path in the crate `tadoru`.
@@ -259,6 +259,8 @@ pub(super) async fn look<N: Network, S: Store>(
         .await;
     }
     let parent = shown.clone();
+    // A key that gives no DS record says nothing, and the judgment above logs it.
+    let showed = showed(&parent, &zone.file).unwrap_or_default();
     blocking(&writer, &mut rows, move |writer, rows| {
         writer.run_unsigned(rows, &shown, answered);
     })
@@ -301,6 +303,7 @@ pub(super) async fn look<N: Network, S: Store>(
             unconfirmed,
             cut,
             rollover: is_long.then_some(RolloverWait::Long),
+            parent: showed,
         },
     }
 }

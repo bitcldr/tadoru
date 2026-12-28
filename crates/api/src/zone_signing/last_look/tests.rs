@@ -1,9 +1,11 @@
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse as _;
+use config::command::ParentKind;
 use config::{DsState, DsWait, Payload, ShownState};
 use dns_proto::{Algorithm, DigestType, Ds};
 use serde_json::{Value, json};
 use state::Grants;
+use tadoru_core::ParentShowed;
 use tadoru_core::rights::Level;
 use tadoru_core::{Role, SigningLooks};
 
@@ -54,6 +56,7 @@ fn place() -> Place {
         ],
         cut: false,
         rollover: None,
+        parent: tadoru_core::ParentShowed::Unknown,
     };
     let looks = SigningLooks {
         zones: [(String::from("static-zone"), look)].into(),
@@ -237,4 +240,39 @@ async fn only_a_wait_for_a_server_has_the_look() {
         let look = place.answer(&caller, DsWait::ServerList).unwrap();
         assert_eq!(!look.is_null(), is_there, "{number}");
     }
+}
+
+/// What the look saw at the parent is in the answer for a name whose parent the looks ask. Another
+/// name reads as `unknown`, and a look at another key file says nothing. No address comes with it.
+/// Breaks: the word of an old look stands for a routed name. The tags are left out.
+#[tokio::test]
+async fn the_answer_says_what_the_parent_showed() {
+    let place = place();
+    let caller = place.caller(&zone_and_resolver()).await;
+    let looks = place.state.signing_looks.clone().unwrap();
+    let mut held = SigningLooks::clone(&looks.load());
+    held.zones.get_mut("static-zone").unwrap().parent = ParentShowed::ThisKey(vec![7, 9]);
+    let mut state = place.state.clone();
+    state.signing_looks = Some(crate::Published::new(std::sync::Arc::new(
+        arc_swap::ArcSwap::from_pointee(held),
+    )));
+    let id = zone::ZoneId::new("static-zone").unwrap();
+    let parent = |kind, key_file| {
+        let mut shown = bare("static.test", ShownState::Signed);
+        shown.key_file = Some(key_file);
+        shown.parent_kind = kind;
+        let answer = answered(&state, &caller, &id, &shown).unwrap();
+        serde_json::to_value(answer).unwrap()["parent"].take()
+    };
+    assert_eq!(
+        parent(Some(ParentKind::Public), [7; 32]),
+        serde_json::json!({"at": 500, "seen": "this_key", "tags": [7, 9]})
+    );
+    for kind in [Some(ParentKind::Routed), Some(ParentKind::LocalUse), None] {
+        assert_eq!(
+            parent(kind, [7; 32]),
+            serde_json::json!({"at": 500, "seen": "unknown"})
+        );
+    }
+    assert_eq!(parent(Some(ParentKind::Public), [8; 32]), Value::Null);
 }

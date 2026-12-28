@@ -89,6 +89,11 @@ pub struct ZoneSigning {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false, example = "public")]
     pub parent_kind: Option<&'static str>,
+    /// What the parent showed at the last look at this zone and this key file. Absent until a look
+    /// ran since the start of the server.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub parent: Option<ParentRow>,
     /// The algorithm that `[signing]` of `zone.toml` asks for, with the default filled in, also
     /// where it asks for no signature. Present for a primary zone, as `denial` and `signature_days`.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -108,6 +113,39 @@ pub struct ZoneSigning {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub stop_wait: Option<StopWaitRow>,
+}
+
+/// What the servers of the parent showed at one look.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct ParentRow {
+    /// When the look ended, in seconds since 1970. It can be a day old.
+    #[schema(value_type = i64)]
+    pub at: UnixSeconds,
+    /// What they showed, one of the words of `ParentSeenCode`.
+    pub seen: ParentSeenCode,
+    /// The tags of the keys whose whole DS record each server of the parent showed. Present with
+    /// `this_key` alone, and it can be left out there. A record of `ds` is in place only where its
+    /// tag is in this list: during a change of a key, the parent can show the record of one key
+    /// and not yet that of the other. A tag that two keys share is there only where the records of
+    /// both are.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<u16>,
+}
+
+/// What the parent showed of the keys of a zone. A later server can add a value, so a client treats one
+/// that it does not know as `unknown`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ParentSeenCode {
+    /// Each server of the parent showed a DS record of a key of this zone. `tags` says which ones.
+    ThisKey,
+    /// A server of the parent showed DS records, and none is of a key of this zone. Resolvers that
+    /// ask it refuse the signed zone.
+    Other,
+    /// Each server of the parent said that there is no DS record.
+    None,
+    /// The look does not tell, or the server asks no parent for this name.
+    Unknown,
 }
 
 /// Where a change that sets `enabled` of `[signing]` to false stands.
@@ -539,6 +577,7 @@ impl ZoneSigning {
                     at_most: None,
                 }))
                 .collect(),
+            parent: None,
             parent_kind: shown.parent_kind.map(|kind| match kind {
                 ParentKind::Public => "public",
                 ParentKind::LocalUse => "local_use",
@@ -631,6 +670,9 @@ const LOOK: Duration = Duration::from_secs(2);
 /// `stop_wait` says where the end of the signing stands, and the read asks for no look at the parent.
 /// Its reason `over` is no promise: the change that ends the signing is judged again, and the last
 /// look can be too old by then.
+///
+/// `parent` says what the parent zone showed of the keys of the zone at the last look. A DS record of
+/// `ds` is at the parent only where its tag is in `parent.tags`.
 ///
 /// Role: `admin`, `operator` or `viewer`, or the right `view` on `zones` or on this zone, or the server's own uid or root on the socket.
 #[utoipa::path(

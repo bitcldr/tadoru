@@ -1,14 +1,19 @@
 //! The judgment of the replies of the servers of a parent.
 
-use std::net::IpAddr;
+use std::collections::BTreeMap;
+use std::net::{IpAddr, SocketAddr};
 
 use dns_proto::{Algorithm, DigestType, Ds, Name, Ttl};
 use resolver::look::{
     Delegated, DsAnswer, DsTtl, ParentMissing, ParentReply, ParentServers, Unasked,
 };
-use signer::{DsSet, ParentServerSeen};
+use signer::{
+    DsSet, KeyFile, KeyMode, KeyRole, NewKeyAlgorithm, ParentServerSeen, RolloverState,
+    SeenServers, SigningAlgorithm, StoredKey,
+};
+use tadoru_core::ParentShowed;
 
-use super::parent_shown;
+use super::{parent_shown, showed};
 
 fn address(last: u8) -> IpAddr {
     IpAddr::from([192, 0, 2, last])
@@ -187,4 +192,157 @@ fn an_address_that_nobody_here_can_ask_is_silent() {
     let shown = shown.with_unasked(&parent);
     let expected = [(1, ParentServerSeen::Absent), (2, ParentServerSeen::Silent)];
     assert_eq!(of(&shown), expected);
+}
+
+/// A key file with a key for each state, all of which a DS record can name.
+fn file_of(states: &[RolloverState]) -> KeyFile {
+    let keys = states.iter().map(|&state| key(state)).collect();
+    file_with(keys)
+}
+
+fn key(state: RolloverState) -> StoredKey {
+    StoredKey::generate(NewKeyAlgorithm::Ed25519, KeyRole::Csk, state).unwrap()
+}
+
+fn file_with(keys: Vec<StoredKey>) -> KeyFile {
+    let apex = Name::from_text("example.test").unwrap();
+    KeyFile::new(1, &apex, SigningAlgorithm::Ed25519, KeyMode::Csk, keys).unwrap()
+}
+
+/// The records of the keys `of` the file, and one of no key for `None`.
+fn set_of(file: &KeyFile, of: &[Option<usize>]) -> ParentServerSeen {
+    let records = of.iter().map(|at| match at {
+        Some(at) => file.keys()[*at].key().ds(file.apex()).unwrap(),
+        None => ds(1),
+    });
+    ParentServerSeen::Names(DsSet::new(records.collect()).unwrap())
+}
+
+/// What `servers` of a parent that is whole or not says of `file`.
+fn says(file: &KeyFile, whole: bool, servers: Vec<ParentServerSeen>) -> ParentShowed {
+    let servers = (1..)
+        .map(|last| SocketAddr::new(address(last), 53))
+        .zip(servers);
+    let shown = super::ParentShown {
+        servers: SeenServers {
+            is_listed: whole,
+            is_ended: true,
+            servers: servers.collect(),
+        },
+        largest_ttl: None,
+        ttl_unknown: false,
+    };
+    showed(&shown, file).unwrap()
+}
+
+/// During a change of a key, the parent holds the record of the old key, then both. Only the keys
+/// whose record each server shows are named.
+/// Breaks: a key of the file is enough for each key. One server with both is enough. The set is
+/// compared by the tag.
+#[test]
+fn only_a_record_that_each_server_shows_is_in_place() {
+    let file = file_of(&[RolloverState::Active, RolloverState::Incoming]);
+    let tag = |at: usize| file.keys()[at].key().dnskey().key_tag();
+    let (old, new) = (Some(0), Some(1));
+    for (servers, tags) in [
+        (vec![set_of(&file, &[old])], vec![tag(0)]),
+        (vec![set_of(&file, &[new])], vec![tag(1)]),
+        (vec![set_of(&file, &[old, new])], vec![tag(0), tag(1)]),
+        (
+            vec![set_of(&file, &[old]), set_of(&file, &[old, new])],
+            vec![tag(0)],
+        ),
+        (
+            vec![set_of(&file, &[old]), set_of(&file, &[new])],
+            Vec::new(),
+        ),
+        (vec![set_of(&file, &[old, None])], vec![tag(0)]),
+    ] {
+        let said = says(&file, true, servers.clone());
+        assert_eq!(said, ParentShowed::ThisKey(tags), "{servers:?}");
+    }
+    // A record with the tag of the key and another digest is none of it.
+    let own = file.keys()[0].key().ds(file.apex()).unwrap();
+    let digest = vec![0; own.digest().len()];
+    let forged = Ds::new(own.key_tag(), own.algorithm(), own.digest_type(), digest);
+    let forged = ParentServerSeen::Names(DsSet::new(vec![forged]).unwrap());
+    assert_eq!(says(&file, true, vec![forged]), ParentShowed::Other);
+}
+
+/// Two keys of one tag stand in the answer by the tag alone, so it is named only where the records
+/// of both are there.
+/// Break: the tag is named for one of the two.
+#[test]
+fn a_tag_of_two_keys_is_in_place_with_both() {
+    // A file takes one key of each state, so the two differ in that.
+    let (mut active, mut incoming) = (BTreeMap::new(), BTreeMap::new());
+    let (first, second) = loop {
+        let next = key(RolloverState::Active);
+        let tag = next.key().dnskey().key_tag();
+        if let Some(other) = incoming.remove(&tag) {
+            break (next, other);
+        }
+        active.insert(tag, next);
+        let next = key(RolloverState::Incoming);
+        let tag = next.key().dnskey().key_tag();
+        if let Some(other) = active.remove(&tag) {
+            break (other, next);
+        }
+        incoming.insert(tag, next);
+    };
+    let tag = first.key().dnskey().key_tag();
+    let file = file_with(vec![first, second]);
+    let one = says(&file, true, vec![set_of(&file, &[Some(0)])]);
+    assert_eq!(one, ParentShowed::ThisKey(Vec::new()));
+    let both = says(&file, true, vec![set_of(&file, &[Some(0), Some(1)])]);
+    assert_eq!(both, ParentShowed::ThisKey(vec![tag]));
+}
+
+/// A set of another key is said from one server, in any look. That there is no record, or that this
+/// key has one, needs each server.
+/// Breaks: an incomplete look says that the record is in place or gone. A silent server is left out.
+#[test]
+fn what_needs_each_server_is_not_said_by_some() {
+    let file = file_of(&[RolloverState::Active]);
+    let own = || set_of(&file, &[Some(0)]);
+    let foreign = || set_of(&file, &[None]);
+    let tag = file.keys()[0].key().dnskey().key_tag();
+    let absent = || ParentServerSeen::Absent;
+    for (whole, servers, expected) in [
+        (true, vec![own(), foreign()], ParentShowed::Other),
+        (false, vec![foreign()], ParentShowed::Other),
+        (
+            true,
+            vec![ParentServerSeen::Silent, foreign()],
+            ParentShowed::Other,
+        ),
+        (true, vec![own()], ParentShowed::ThisKey(vec![tag])),
+        (false, vec![own()], ParentShowed::Unknown),
+        (true, vec![own(), absent()], ParentShowed::Unknown),
+        (
+            true,
+            vec![own(), ParentServerSeen::Silent],
+            ParentShowed::Unknown,
+        ),
+        (
+            true,
+            vec![own(), ParentServerSeen::TooMany],
+            ParentShowed::Unknown,
+        ),
+        (
+            true,
+            vec![absent(), ParentServerSeen::AbsentUnsigned],
+            ParentShowed::None,
+        ),
+        (false, vec![absent()], ParentShowed::Unknown),
+        (
+            true,
+            vec![absent(), ParentServerSeen::Unjudged],
+            ParentShowed::Unknown,
+        ),
+        (true, Vec::new(), ParentShowed::Unknown),
+    ] {
+        let said = says(&file, whole, servers.clone());
+        assert_eq!(said, expected, "{whole} {servers:?}");
+    }
 }

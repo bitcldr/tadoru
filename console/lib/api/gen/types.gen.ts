@@ -6763,6 +6763,34 @@ export type OverrideWayShown = {
 };
 
 /**
+ * What the servers of the parent showed at one look.
+ */
+export type ParentRow = {
+    /**
+     * When the look ended, in seconds since 1970. It can be a day old.
+     */
+    at: number;
+    /**
+     * What they showed, one of the words of `ParentSeenCode`.
+     */
+    seen: ParentSeenCode;
+    /**
+     * The tags of the keys whose whole DS record each server of the parent showed. Present with
+     * `this_key` alone, and it can be left out there. A record of `ds` is in place only where its
+     * tag is in this list: during a change of a key, the parent can show the record of one key
+     * and not yet that of the other. A tag that two keys share is there only where the records of
+     * both are.
+     */
+    tags?: Array<number>;
+};
+
+/**
+ * What the parent showed of the keys of a zone. A later server can add a value, so a client treats one
+ * that it does not know as `unknown`.
+ */
+export type ParentSeenCode = 'this_key' | 'other' | 'none' | 'unknown';
+
+/**
  * A state of a zone that the expiry sweep passes over.
  */
 export type PassedState = 'frozen' | 'off' | 'stopped' | 'at-files' | 'unsettled' | 'listed' | 'received';
@@ -11870,6 +11898,11 @@ export type ZoneSigning = {
      * The apex of the zone, with its final dot.
      */
     name: string;
+    /**
+     * What the parent showed at the last look at this zone and this key file. Absent until a look
+     * ran since the start of the server.
+     */
+    parent?: ParentRow;
     /**
      * Which parent the zone has for the looks of the server: `public`, `local_use`, a name of
      * private use with no parent to ask, or `routed`, where a `[[forward]]` or a stub covers the

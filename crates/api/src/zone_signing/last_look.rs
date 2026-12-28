@@ -8,9 +8,11 @@ use std::net::SocketAddr;
 
 use serde::Serialize;
 use tadoru_core::rights::Section;
-use tadoru_core::{ServerDoubt, ServerOrigin, UnconfirmedServer, UnixSeconds, ZoneLook};
+use tadoru_core::{
+    ParentShowed, ServerDoubt, ServerOrigin, UnconfirmedServer, UnixSeconds, ZoneLook,
+};
 
-use super::{DsWaitCode, ZoneSigning};
+use super::{DsWaitCode, ParentRow, ParentSeenCode, ZoneSigning};
 use crate::ApiState;
 use crate::auth::Caller;
 use crate::guard::Needs;
@@ -132,6 +134,26 @@ impl SeenTargets {
     }
 }
 
+/// What `look` saw at the parent. A name whose parent nobody asks reads as `unknown`, whatever a look
+/// of another configuration saw.
+fn parent_row(look: &ZoneLook, kind: Option<&str>) -> ParentRow {
+    let showed = match kind {
+        Some("public") => look.parent.clone(),
+        _ => ParentShowed::Unknown,
+    };
+    let (seen, tags) = match showed {
+        ParentShowed::ThisKey(tags) => (ParentSeenCode::ThisKey, tags),
+        ParentShowed::Other => (ParentSeenCode::Other, Vec::new()),
+        ParentShowed::None => (ParentSeenCode::None, Vec::new()),
+        ParentShowed::Unknown => (ParentSeenCode::Unknown, Vec::new()),
+    };
+    ParentRow {
+        at: look.at,
+        seen,
+        tags,
+    }
+}
+
 fn row(look: &ZoneLook, seen: &SeenTargets) -> LastLookRow {
     type Servers<'a> = Vec<&'a UnconfirmedServer>;
     let (shown, withheld): (Servers<'_>, Servers<'_>) = look
@@ -182,6 +204,7 @@ impl ZoneSigning {
         else {
             return Ok(self);
         };
+        self.parent = Some(parent_row(look, self.parent_kind));
         if waits.peek().is_some() {
             let row = row(look, &SeenTargets::of(state, caller, id)?);
             waits.for_each(|wait| wait.last_look = Some(row.clone()));

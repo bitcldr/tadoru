@@ -43,6 +43,8 @@ pub struct ZoneLook {
     /// Why the change of the ZSK of the zone does not go on, where the task knows a reason that a
     /// person can look at.
     pub rollover: Option<RolloverWait>,
+    /// What the servers of the parent showed of the keys of the key file.
+    pub parent: ParentShowed,
 }
 
 /// Why the server does not change the ZSK of a zone. The zone keeps its keys, and its answers stay
@@ -57,6 +59,22 @@ pub enum RolloverWait {
     Failing,
     /// A change runs, and no step of it came for a long time.
     Long,
+}
+
+/// What the servers of the parent showed at one look, of the DS records of the keys of a key file.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum ParentShowed {
+    /// Each server of the parent showed a record of a key of the file. The tags are those of the
+    /// keys whose whole record each server showed. A tag that two keys share is there only where
+    /// the records of both are.
+    ThisKey(Vec<u16>),
+    /// A server showed a DS set with no record of a key of the file.
+    Other,
+    /// Each server of the parent said that there is no DS record.
+    None,
+    /// The look does not tell.
+    #[default]
+    Unknown,
 }
 
 /// A server that did not confirm.

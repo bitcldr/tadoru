@@ -2313,6 +2313,9 @@ export const refresh = <ThrowOnError extends boolean = false>(options: Options<R
  * Its reason `over` is no promise: the change that ends the signing is judged again, and the last
  * look can be too old by then.
  *
+ * `parent` says what the parent zone showed of the keys of the zone at the last look. A DS record of
+ * `ds` is at the parent only where its tag is in `parent.tags`.
+ *
  * Role: `admin`, `operator` or `viewer`, or the right `view` on `zones` or on this zone, or the server's own uid or root on the socket.
  */
 export const show = <ThrowOnError extends boolean = false>(options: Options<ShowData, ThrowOnError>): RequestResult<ShowResponses, ShowErrors, ThrowOnError> => (options.client ?? client).get<ShowResponses, ShowErrors, ThrowOnError>({

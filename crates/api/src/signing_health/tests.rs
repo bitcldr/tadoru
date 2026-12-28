@@ -480,6 +480,7 @@ fn looks(task: SigningTask, zones: &[(&str, &str, Option<RolloverWait>)]) -> Sig
         unconfirmed: Vec::new(),
         cut: false,
         rollover,
+        parent: tadoru_core::ParentShowed::Unknown,
     };
     let zones = zones
         .iter()

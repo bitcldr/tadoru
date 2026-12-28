@@ -36,6 +36,7 @@ use super::report::unconfirmed;
 use super::rollover::ByWait;
 use super::rows::HISTORY_WAIT;
 use super::*;
+use tadoru_core::ParentShowed;
 
 #[cfg(debug_assertions)]
 mod property;
@@ -2701,4 +2702,25 @@ async fn the_held_name_that_waited_longest_goes_first() {
     let due = memory.held(&found, &HashSet::new());
     let order: Vec<&str> = due.iter().map(|(zone, _)| zone.as_str()).collect();
     assert_eq!(order, ["new", "sooner", "later"]);
+}
+
+/// The report of a look says what the parent showed of the key file: nothing, and then its record.
+/// Break: the report does not take what the look read.
+#[tokio::test]
+async fn a_look_reports_what_the_parent_showed() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::new();
+    let clock = host.clock(dir.path());
+    let file = csk();
+    let own = file.keys()[0].key();
+    let record = own.ds(file.apex()).unwrap();
+    let tag = own.dnskey().key_tag();
+    let network = Net::new(&file, &[(1, Shows::Keys)]);
+    let store = Disk::new(Some(held(file)));
+
+    let found = look_once(&network, &store, &host, &clock, Duration::ZERO).await;
+    assert_eq!(found.report.parent, ParentShowed::None);
+    network.parent.lock().unwrap()[0].ds = DsAnswer::Names(vec![record]);
+    let found = look_once(&network, &store, &host, &clock, Duration::from_secs(60)).await;
+    assert_eq!(found.report.parent, ParentShowed::ThisKey(vec![tag]));
 }
