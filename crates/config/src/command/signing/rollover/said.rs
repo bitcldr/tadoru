@@ -7,7 +7,6 @@
 use std::net::SocketAddr;
 
 use dns_proto::Serial;
-use sha2::Digest as _;
 use signer::{KeyFileId, RolloverError};
 use state::{
     GoalChoice, NewOverride, OverrideWay, SaidFact, SaidStep, SerialWitness, SigningBasis,
@@ -16,11 +15,10 @@ use state::{
 use tadoru_core::{CommandId, UnixSeconds};
 use zone::ZoneId;
 
+use super::shown::{goal_of_now, mark_of};
 use super::{NotRolled, rolls_named_key};
 use crate::command::applying::Purpose;
 use crate::command::handles::SigningHandle;
-use crate::command::ids::field;
-use crate::command::signing::looks::SignedZone;
 use crate::command::signing::preview::OverrideError;
 use crate::command::signing::renew::{shared, wrote_nothing};
 use crate::command::touched::in_time;
@@ -38,15 +36,30 @@ pub struct SayRollover {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RolloverWord {
-    /// The new key replaces the old one. A choice that was made before starts again with it.
-    Finish,
-    /// The old key stays, and the new one goes.
-    Cancel,
+    /// The new key replaces the old one. Where this is the choice already, it changes nothing without
+    /// `again`. With it, each wait of the step starts again and what was stated about the step goes.
+    Finish { again: bool },
+    /// The old key stays, and the new one goes. `again` is as for [`Self::Finish`].
+    Cancel { again: bool },
     /// The server at this address serves the version of the step, although it gives no answer.
-    ServerIsCurrent(SocketAddr),
+    ServerIsCurrent {
+        at: SocketAddr,
+        /// Whether a look of this step has the server among those for which a person can speak. The caller
+        /// asks it, because this crate has no report of a look. Without it the audit has the statement and
+        /// no wait ever counts it. The answer is the same in both cases, so it tells nobody which server
+        /// is asked.
+        counts: bool,
+    },
     /// The parent names the key that stays and no other one, although one of its servers gives no answer.
-    ParentNamesStayingKeyAlone,
+    ParentNamesStayingKeyAlone {
+        /// The person also looked at the name servers that the parent names, and each of them has both
+        /// keys. Only then the statement counts for the servers of the zone.
+        names_servers: bool,
+    },
 }
+
+/// The answer to a choice that is made already. The audit has no row of it.
+const CHOSEN_ALREADY: &str = "This goal is chosen already, so nothing changed.";
 
 /// Why nothing was said about a rollover.
 #[derive(Debug, thiserror::Error)]
@@ -95,34 +108,56 @@ pub enum SayRefused {
 impl RolloverWord {
     const fn way(self) -> OverrideWay {
         match self {
-            Self::Finish => OverrideWay::Finish,
-            Self::Cancel => OverrideWay::CancelRollover,
-            Self::ServerIsCurrent(_) => OverrideWay::StateServer,
-            Self::ParentNamesStayingKeyAlone => OverrideWay::StateParent,
+            Self::Finish { .. } => OverrideWay::Finish,
+            Self::Cancel { .. } => OverrideWay::CancelRollover,
+            Self::ServerIsCurrent { .. } => OverrideWay::StateServer,
+            Self::ParentNamesStayingKeyAlone { .. } => OverrideWay::StateParent,
         }
     }
 
     /// The same word with its address as a look has it.
     fn canonical(self) -> Self {
         match self {
-            Self::ServerIsCurrent(at) => {
-                Self::ServerIsCurrent(SocketAddr::new(at.ip().to_canonical(), at.port()))
-            }
+            Self::ServerIsCurrent { at, counts } => Self::ServerIsCurrent {
+                at: SocketAddr::new(at.ip().to_canonical(), at.port()),
+                counts,
+            },
             word => word,
         }
     }
 
-    /// The word and the step as the audit keeps them. They tell two questions with one id apart.
+    /// The word and the step as the audit keeps them. They tell two questions with one id apart. Whether
+    /// a statement counts is not of the question, and nobody hears it.
     fn said_at(self, seen: &str) -> String {
-        let word = match self {
-            Self::Finish => String::from("finish the rollover with the new key"),
-            Self::Cancel => String::from("cancel the rollover and keep the old key"),
-            Self::ServerIsCurrent(at) => format!("the server {at} serves the version of the step"),
-            Self::ParentNamesStayingKeyAlone => {
-                String::from("the parent names the key that stays and no other one")
-            }
+        let (word, more) = match self {
+            Self::Finish { again } => (
+                String::from("finish the rollover with the new key"),
+                again.then_some("start each wait again"),
+            ),
+            Self::Cancel { again } => (
+                String::from("cancel the rollover and keep the old key"),
+                again.then_some("start each wait again"),
+            ),
+            Self::ServerIsCurrent { at, .. } => (
+                format!("the server {at} serves the version of the step"),
+                None,
+            ),
+            Self::ParentNamesStayingKeyAlone { names_servers } => (
+                String::from("the parent names the key that stays and no other one"),
+                names_servers.then_some("each server that it names for the zone has both keys"),
+            ),
         };
-        format!("{word}, at the step {seen}")
+        let more = more.map_or_else(String::new, |more| format!(", and {more}"));
+        format!("{word}{more}{AT_THE_STEP}{seen}")
+    }
+
+    /// The goal that the word chooses, with whether it starts the waits of the same goal again.
+    const fn chooses(self) -> Option<(GoalChoice, bool)> {
+        match self {
+            Self::Finish { again } => Some((GoalChoice::Finish, again)),
+            Self::Cancel { again } => Some((GoalChoice::Cancel, again)),
+            Self::ServerIsCurrent { .. } | Self::ParentNamesStayingKeyAlone { .. } => None,
+        }
     }
 
     fn write(
@@ -131,15 +166,30 @@ impl RolloverWord {
         store: &SerialWitness,
         basis: &SigningBasis,
         now: UnixSeconds,
-    ) -> Result<u64, StoreError> {
-        let fact = match self {
-            Self::Finish => return store.choose_goal(step, GoalChoice::Finish, basis, now),
-            Self::Cancel => return store.choose_goal(step, GoalChoice::Cancel, basis, now),
-            Self::ServerIsCurrent(at) => SaidFact::Server(at),
-            Self::ParentNamesStayingKeyAlone => SaidFact::Parent,
+    ) -> Result<(), StoreError> {
+        let done = match self {
+            Self::Finish { .. } => store.choose_goal(step, GoalChoice::Finish, basis, now),
+            Self::Cancel { .. } => store.choose_goal(step, GoalChoice::Cancel, basis, now),
+            Self::ServerIsCurrent { counts: false, .. } => {
+                return store.state_nothing(step, basis, now);
+            }
+            Self::ServerIsCurrent { at, .. } => {
+                store.state_fact(step, SaidFact::Server(at), basis, now)
+            }
+            Self::ParentNamesStayingKeyAlone { names_servers } => {
+                store.state_fact(step, SaidFact::Parent { names_servers }, basis, now)
+            }
         };
-        store.state_fact(step, fact, basis, now)
+        done.map(drop)
     }
+}
+
+/// What comes before the mark of the step in the words of a row.
+const AT_THE_STEP: &str = ", at the step ";
+
+/// The words of a row with no mark of its step, for a sentence that a person reads.
+pub(in crate::command::signing) fn stated_in(said: &str) -> &str {
+    said.rsplit_once(AT_THE_STEP).map_or(said, |(word, _)| word)
 }
 
 /// Whether `at` is an address of one link alone. A statement has no place for the number of the link, so
@@ -150,10 +200,10 @@ fn is_of_one_link(at: SocketAddr) -> bool {
 
 /// What tells one step of a rollover from another: the key file, the serial of the version that brought
 /// it, and the goal.
-struct Step {
-    file: KeyFileId,
-    brought: Option<Serial>,
-    goal: Option<SigningRollover>,
+pub(super) struct Step {
+    pub(super) file: KeyFileId,
+    pub(super) brought: Option<Serial>,
+    pub(super) goal: Option<SigningRollover>,
 }
 
 impl Step {
@@ -161,19 +211,12 @@ impl Step {
         self.goal.as_ref().map_or(0, |goal| goal.goal)
     }
 
-    /// 32 hex digits that name the step of the zone at `apex`. Each part has its length before it, so no two
-    /// steps give the digest the same octets.
-    fn mark(&self, apex: &[u8]) -> String {
+    /// 32 hex digits that name the step of the zone at `apex`.
+    pub(super) fn mark(&self, apex: &[u8]) -> String {
         let serial = self.brought.map(|serial| serial.value().to_be_bytes());
         let serial = serial.as_ref().map_or(&[][..], |serial| &serial[..]);
         let goal = self.goal_number().to_be_bytes();
-        let mut hasher = sha2::Sha256::new();
-        for part in [apex, self.file.octets(), serial, &goal] {
-            field(part, &mut hasher);
-        }
-        let digits = hasher.finalize();
-        let digits = digits.iter().take(16);
-        digits.map(|octet| format!("{octet:02x}")).collect()
+        mark_of(&[apex, self.file.octets(), serial, &goal])
     }
 
     /// What the person saw, for the audit.
@@ -191,23 +234,11 @@ impl Step {
     }
 }
 
-impl SignedZone {
-    /// The mark of the step that the zone is at. A person who saw this zone sends it back with what they
-    /// say, so a word about an earlier step is refused.
-    pub fn step_mark(&self) -> String {
-        let step = Step {
-            file: self.file.identity(),
-            brought: self.brought,
-            goal: self.goal.clone(),
-        };
-        step.mark(&self.witness_apex())
-    }
-}
-
 impl SigningHandle<'_> {
     /// Keep what `actor` says about the rollover of a zone, as command `id`. It changes no key: the next
-    /// looks judge by it. Each choice of a goal starts the waits again and takes away what was stated
-    /// before. It gives the answer that the audit keeps, and a repeat of the command gets the same one.
+    /// looks judge by it. A choice of another goal starts the waits again and takes away what was stated
+    /// before. It gives the answer that the audit keeps, and a repeat of the command gets the same one. A
+    /// choice that is made already changes nothing and has no row.
     ///
     /// It needs a person with the right to change the zone, and an admin where the parent names the key
     /// that rolls.
@@ -239,8 +270,11 @@ impl Locked<'_> {
     ) -> Result<String, SayRefused> {
         let (zone, word) = (&ask.zone, ask.word.canonical());
         in_time(&by.1)?;
-        self.ask_person(by, zone, false)?;
-        if let RolloverWord::ServerIsCurrent(at) = ask.word
+        // Only a rollover of the key that the parent names takes a statement about the parent. So its
+        // stored answer is for an admin too.
+        let is_of_parent = matches!(word, RolloverWord::ParentNamesStayingKeyAlone { .. });
+        self.ask_person(by, zone, is_of_parent)?;
+        if let RolloverWord::ServerIsCurrent { at, .. } = ask.word
             && is_of_one_link(at)
         {
             return Err(SayRefused::OfOneLink(at));
@@ -271,9 +305,14 @@ impl Locked<'_> {
         if !is_settled || self.unsettled().of(zone).is_some() {
             return Err(SayRefused::NotFree(zone.clone()));
         }
-        let step = self.step_of(at, by, word)?;
+        let (step, chosen) = self.step_of(at, by, word)?;
         if step.mark(&apex) != ask.seen {
             return Err(SayRefused::LookAgain(zone.clone()));
+        }
+        if let Some((choice, false)) = word.chooses()
+            && chosen == Some(choice)
+        {
+            return Ok(String::from(CHOSEN_ALREADY));
         }
 
         let now = UnixSeconds::new(self.wall_now());
@@ -318,8 +357,13 @@ impl Locked<'_> {
         Ok(answer.ok_or_else(|| OverrideError::NotSettled(format!("the override {id}")))?)
     }
 
-    /// The step of the rollover of `zone`, where the caller can say `word` about it.
-    fn step_of(&self, zone: &zone::Zone, by: &By, word: RolloverWord) -> Result<Step, SayRefused> {
+    /// The step of the rollover of `zone` with its goal, where the caller can say `word` about it.
+    fn step_of(
+        &self,
+        zone: &zone::Zone,
+        by: &By,
+        word: RolloverWord,
+    ) -> Result<(Step, Option<GoalChoice>), SayRefused> {
         let id = zone.id();
         let not_free = || SayRefused::NotFree(id.clone());
         let not_read = |fault| SayRefused::NotRead {
@@ -332,7 +376,7 @@ impl Locked<'_> {
         let file = file.ok_or_else(not_free)?;
         let is_of_parent = rolls_named_key(&file);
         self.ask_person(by, id, is_of_parent)?;
-        let is_goal = matches!(word, RolloverWord::Finish | RolloverWord::Cancel);
+        let is_goal = word.chooses().is_some();
         match signer::can_choose_goal(&file) {
             Err(RolloverError::NoRollover) => return Err(SayRefused::NoRollover(id.clone())),
             Err(RolloverError::TooLate) if is_goal => return Err(SayRefused::TooLate(id.clone())),
@@ -340,10 +384,12 @@ impl Locked<'_> {
             Err(_) => return Err(not_free()),
         }
         match word {
-            RolloverWord::ParentNamesStayingKeyAlone if !is_of_parent => {
+            RolloverWord::ParentNamesStayingKeyAlone { .. } if !is_of_parent => {
                 return Err(SayRefused::NotOfTheParent(id.clone()));
             }
-            RolloverWord::ServerIsCurrent(at) if at.port() == 0 => return Err(SayRefused::NoPort),
+            RolloverWord::ServerIsCurrent { at, .. } if at.port() == 0 => {
+                return Err(SayRefused::NoPort);
+            }
             _ => {}
         }
         let rows = self.signed_rows(zone).map_err(|error| match error {
@@ -360,10 +406,12 @@ impl Locked<'_> {
         if !is_goal && brought.is_none() {
             return Err(SayRefused::NoVersion(id.clone()));
         }
-        Ok(Step {
+        let chosen = goal_of_now(&file, rows.goal.as_ref());
+        let step = Step {
             file: file.identity(),
             brought,
             goal: rows.goal,
-        })
+        };
+        Ok((step, chosen))
     }
 }

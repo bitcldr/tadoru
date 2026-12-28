@@ -72,7 +72,11 @@ pub enum StatedFact {
     /// This server of the zone has the version of the step.
     ServerIsCurrent(SocketAddr),
     /// The parent names the key that stays, and it alone.
-    ParentNamesStayingKeyAlone,
+    ParentNamesStayingKeyAlone {
+        /// Each server that the parent names for the zone has both keys too. Only then the statement
+        /// counts for the servers of the zone.
+        names_servers: bool,
+    },
 }
 
 /// What one look found, with what stands in the store.
@@ -373,20 +377,23 @@ impl Look<'_> {
         self.stated()
             .filter_map(|fact| match fact {
                 StatedFact::ServerIsCurrent(address) => Some(address),
-                StatedFact::ParentNamesStayingKeyAlone => None,
+                StatedFact::ParentNamesStayingKeyAlone { .. } => None,
             })
             .collect()
     }
 
     fn parent_is_stated(&self) -> bool {
         self.stated()
-            .any(|fact| fact == StatedFact::ParentNamesStayingKeyAlone)
+            .any(|fact| matches!(fact, StatedFact::ParentNamesStayingKeyAlone { .. }))
     }
 
-    /// `found`, which is of the servers of the zone, with what a person stated about the parent. That
-    /// counts in a rollover of the key that the parent names, and in no other one.
+    /// `found`, which is of the servers of the zone, with what a person stated about the servers that the
+    /// parent names. That counts in a rollover of the key that the parent names, and in no other one.
     fn of_zone(&self, found: Finding) -> Finding {
-        match self.names_parent && self.parent_is_stated() {
+        let on_servers = StatedFact::ParentNamesStayingKeyAlone {
+            names_servers: true,
+        };
+        match self.names_parent && self.stated().any(|fact| fact == on_servers) {
             true => self.facts.zone.against_with_parent(found),
             false => self.facts.zone.against(found),
         }

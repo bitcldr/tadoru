@@ -14,6 +14,8 @@ use super::guard::{
     Cause, Kind, Named, STOP_HELD, STOP_LOST, STOP_OWED, STOP_UNSIGNED, kind_of, meta_of,
 };
 use super::key_read::Reads;
+use super::rollover::RolloverShown;
+use super::rollover::shown::rollover_shown;
 use super::start::STOP_FILES;
 use crate::command::applying::{Locked, Purpose};
 use crate::command::handles::SigningHandle;
@@ -53,6 +55,8 @@ pub struct SigningShown {
     pub declared: Option<zone::SigningPolicy>,
     /// Where the end of the signing stands, for a signed zone with the server running.
     pub stop_wait: Option<StopWait>,
+    /// The rollover that the key file is in, `None` where none runs.
+    pub rollover: Option<RolloverShown>,
 }
 
 /// Which parent a name has for the looks of the server.
@@ -400,12 +404,16 @@ impl SigningHandle<'_> {
         let differs = is_own == Some(true)
             && differs.is_some_and(|(file, policy)| !Reads::of(file).agrees(policy));
         let state = state_of(&facts, is_held, !keys.is_empty());
+        let rows = file.as_ref().and_then(|_| self.manager.signing_rows());
+        let rows = rows.filter(|rows| is_known && rows.lost.is_none());
+        let is_signed = state == ShownState::Signed;
+        let rollover = rollover_shown(file.as_ref(), &facts.apex, rows.as_deref(), is_signed);
         let ds_state = match (&file, &state) {
             _ if !is_known => DsState::Wait(DsWait::FactsUnknown),
-            (Some(file), ShownState::Signed) => match self.manager.signing_rows() {
+            (Some(file), ShownState::Signed) => match &rows {
                 Some(rows) => {
                     let is_routed = self.manager.routes_the_parent_of(&facts.apex);
-                    first_ds::stored(file, &facts.apex, &rows, is_routed)
+                    first_ds::stored(file, &facts.apex, rows, is_routed)
                 }
                 None => DsState::Wait(DsWait::FactsUnknown),
             },
@@ -456,6 +464,7 @@ impl SigningHandle<'_> {
             parent_kind,
             declared: has_keys.then(|| self.manager.declared_values(id)).flatten(),
             stop_wait,
+            rollover,
         })
     }
 }

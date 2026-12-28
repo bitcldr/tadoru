@@ -7,6 +7,7 @@
 //! A start proves the rows of the witness before it publishes anything ([`Locked::prove_overrides`]).
 //! Without that proof a zone could answer after an end of its hold that a power cut takes back.
 
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::sync::atomic::Ordering;
 
@@ -22,6 +23,7 @@ use super::first::OLD_DS_IS_GONE;
 use super::on::mark_of_row;
 use super::owed::was_made;
 use super::release::bounded;
+use super::rollover::said::stated_in;
 use super::turn::OldDsGone;
 use super::walk::Waits;
 use crate::command::applying::owner::State;
@@ -60,9 +62,10 @@ enum Verdict {
 }
 
 /// The answer of an override that says something about a rollover, or `None` for each other one. It says
-/// what the store kept at that time and promises nothing of later: a restore can have taken it away.
-fn said_answer(way: OverrideWay) -> Option<&'static str> {
-    Some(match way {
+/// what was done at that time and promises nothing of later: a restore can have taken it away. The one about
+/// a server does not say whether the store kept it, because that would tell which servers are asked.
+fn said_answer(row: &OverrideRow) -> Option<Cow<'static, str>> {
+    Some(Cow::Borrowed(match row.asked {
         OverrideWay::Finish => {
             "the goal was set to finish with the new key. Each wait started again, and each earlier \
              statement went"
@@ -72,7 +75,11 @@ fn said_answer(way: OverrideWay) -> Option<&'static str> {
              statement went"
         }
         OverrideWay::StateServer => {
-            "the statement about the server was kept for the step of that time. It ended no wait"
+            return Some(Cow::Owned(format!(
+                "a person stated that {}. It counts only for a server that was silent in a look of this \
+                 step. The next look shows what is still missing",
+                stated_in(&row.said)
+            )));
         }
         OverrideWay::StateParent => {
             "the statement about the parent was kept for the step of that time. It ended no wait"
@@ -80,7 +87,7 @@ fn said_answer(way: OverrideWay) -> Option<&'static str> {
         OverrideWay::Serve | OverrideWay::Leave | OverrideWay::Delete | OverrideWay::Resume => {
             return None;
         }
-    })
+    }))
 }
 
 /// Whether a decision of `kind` is the receipt of an override, and not a step of a generation.
@@ -108,8 +115,8 @@ fn judge(row: &OverrideRow, receipt: Option<&SigningDecision>) -> Verdict {
     // The signing ended also while its old files are still there. A restore can end a decision as void
     // after its work was done, and `made` then says so.
     if stored.state == TargetState::Done || end.is_some_and(|end| end.made == Some(true)) {
-        if let Some(answer) = said_answer(row.asked) {
-            return Verdict::Applied(String::from(answer));
+        if let Some(answer) = said_answer(row) {
+            return Verdict::Applied(answer.into_owned());
         }
         return Verdict::Applied(match stored.target.row {
             TargetRow::Signed(new) => {
@@ -429,7 +436,7 @@ impl Locked<'_> {
         }
         if let Some(row) = &row
             && row.state == AuditState::Received
-            && said_answer(row.asked).is_some()
+            && said_answer(row).is_some()
         {
             // The write of the words can have no known end, and no other proof of it comes.
             let (active, apexes) = (self.generations.current()?, [row.apex.clone()]);

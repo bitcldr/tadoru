@@ -37,6 +37,7 @@ mod measure;
 mod property;
 mod room;
 mod rounds;
+mod sources;
 mod start_holds;
 mod starts;
 mod tables;

@@ -626,8 +626,8 @@ pub use signing::on::{KeyOutcome, SignChoice, SignOn, SignOnError, TurnedOn};
 pub use signing::preview::{OfferedWay, OverrideError, Preview};
 pub use signing::renewals::{Renewal, RenewalDue, RenewalState, SeenVersions, TryAgain};
 pub use signing::rollover::{
-    NotRolled, OldMark, RolloverWord, SayRefused, SayRollover, StepAsk,
-    start::{DsWaitsFor, LaterDs, RolloverStarted, StartRefused, StartRollover},
+    NotRolled, OldMark, RolloverShown, RolloverWord, SayRefused, SayRollover, StageShown, StepAsk,
+    start::{DsWaitsFor, LaterDs, RolloverStarted, StartRefused, StartRollover, StartedDs},
 };
 pub use signing::show::{
     DsState, DsTimes, DsWait, KeyFaultKind, LongExpire, ParentKind, PublicKey, ShowError,

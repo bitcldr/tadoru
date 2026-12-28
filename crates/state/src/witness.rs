@@ -213,6 +213,11 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         version: 12,
         statements: signing::MIGRATION_12,
     },
+    // What a statement about the parent covers.
+    Migration {
+        version: 13,
+        statements: signing::MIGRATION_13,
+    },
 ];
 
 /// The first version of the part `serials` that can hold a decision of the signing. A part below it

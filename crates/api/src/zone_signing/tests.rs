@@ -57,6 +57,7 @@ pub(super) fn bare(apex: &str, state: ShownState) -> SigningShown {
         parent_kind: None,
         declared: None,
         stop_wait: None,
+        rollover: None,
     }
 }
 

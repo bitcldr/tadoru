@@ -215,7 +215,8 @@ impl KeyWork {
     }
 
     /// The change of `decision` that a start could not end, with the zone that waits for it.
-    pub(super) fn left(decision: &SigningDecision) -> Option<(ZoneId, Self)> {
+    /// `is_of_person` is whether a person asked for it.
+    pub(super) fn left(decision: &SigningDecision, is_of_person: bool) -> Option<(ZoneId, Self)> {
         let target = &decision.targets.first()?.target;
         let work = Self {
             command: decision.head.command.clone(),
@@ -226,7 +227,7 @@ impl KeyWork {
                 to: target.key_after.map(KeyFileId::from_octets),
             },
             signs: matches!(target.row, TargetRow::Signed(_)),
-            grounds: Grounds::left(decision),
+            grounds: Grounds::left(decision, is_of_person),
             is_alone: target.is_key_alone(),
             has_moved: false,
             head: None,
@@ -1425,18 +1426,16 @@ fn keeps_file(id: &ZoneId, fault: Option<KeyFileFault>) -> NotRenewed {
 }
 
 /// The row of the change that gives `zone` the key file `file`, where the file `retired` leaves. `None`
-/// where a DS record can name no key of it. In a rollover of that key it names the new one.
+/// where a DS record can name no key of it. It names the new key of a rollover, and else that key.
 fn row_of(
     (kind, what): (KeysKind, &str),
     (zone, retired): (&Zone, Option<&RetiredName>),
     file: &KeyFile,
     done: &KeysChanged,
 ) -> Option<KeysRow> {
-    let mut named = file.keys().iter().filter(|key| key.can_have_a_ds());
-    let first = named.next()?;
+    let first = file.keys().iter().find(|key| key.can_have_a_ds())?;
     let is_new = |key: &&StoredKey| key.state() == RolloverState::Incoming;
-    let named = named.find(is_new).unwrap_or(first);
-    let key = named.key();
+    let key = file.keys().iter().find(is_new).unwrap_or(first).key();
     Some(KeysRow {
         kind,
         zone: String::from(zone.id().as_str()),

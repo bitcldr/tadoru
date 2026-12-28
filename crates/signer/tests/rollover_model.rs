@@ -14,9 +14,11 @@ mod truth;
 use std::collections::BTreeMap;
 
 use dns_proto::DigestType;
-use model::{Content, DAY, DsOf, Fault, HOUR, Key, Minutes, TWINS, World, cancel, finish};
+use model::{
+    BY_THE_DS_ALONE, Content, DAY, DsOf, Fault, HOUR, Key, Minutes, TWINS, World, cancel, finish,
+};
 use signer::KeyRole::{Csk, Ksk, Zsk};
-use signer::{ClockSays, KeyMode, KeyRole, NextStep, RolloverStage, StatedFact, can_choose_goal};
+use signer::{ClockSays, KeyMode, KeyRole, NextStep, RolloverStage, can_choose_goal};
 
 const SHA1: DigestType = DigestType::SHA1;
 const SHA256: DigestType = DigestType::SHA256;
@@ -332,7 +334,7 @@ fn a_statement_does_not_come_back_with_its_goal() {
         world.run(KEYS + HOUR);
         world.choose(cancel(2));
         world.parents[0].is_silent = true;
-        world.state(StatedFact::ParentNamesStayingKeyAlone);
+        world.state(BY_THE_DS_ALONE);
         world.run(DAY);
         world.choose(finish(3));
         world.serve_ds(0, NEW);
@@ -377,7 +379,7 @@ fn a_statement_ends_the_hold_of_a_ds_that_nobody_can_read() {
     world.delegate(&[(new, SHA256), (new, SM3)], &[0]);
     world.run(12 * DAY);
     assert_eq!(world.steps, 0);
-    world.state(StatedFact::ParentNamesStayingKeyAlone);
+    world.state(BY_THE_DS_ALONE);
     world.run(7 * DAY + 2 * HOUR);
     assert_eq!(world.steps, 1);
     world.passes();
@@ -489,7 +491,7 @@ fn a_parent_that_never_answers_needs_the_person_alone() {
             world.run_with_person(8 * DAY);
             assert_eq!(world.steps, 0);
         }
-        world.state(StatedFact::ParentNamesStayingKeyAlone);
+        world.state(BY_THE_DS_ALONE);
         world.run_with_person(7 * DAY + 2 * HOUR);
         assert_eq!((world.steps, &world.current.keys_by[..]), (1, &[1][..]));
         world.passes();

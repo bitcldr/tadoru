@@ -488,6 +488,15 @@ fn only_a_change_of_a_key_file_is_a_step_of_a_rollover() {
         .unwrap();
 }
 
+/// What the parent has, by the word of a person who looked at the DS records alone.
+const PARENT: SaidFact = SaidFact::Parent {
+    names_servers: false,
+};
+/// The same by one who also looked at the name servers that the parent names.
+const PARENT_AND_SERVERS: SaidFact = SaidFact::Parent {
+    names_servers: true,
+};
+
 /// What a person says about the step of [`sign`], under the command `name`.
 fn said<'a>(command: &'a CommandId, at: &'a [u8], goal: u64) -> SaidStep<'a> {
     SaidStep {
@@ -514,7 +523,7 @@ fn a_choice_has_a_number_of_its_own_and_a_receipt() {
     let (one, two, three) = (command("one"), command("two"), command("three"));
     let goal = store.choose_goal(&said(&one, &name, 0), GoalChoice::Finish, &now, AT);
     assert_eq!(goal.unwrap(), 1);
-    let fact = SaidFact::Parent;
+    let fact = PARENT;
     assert_eq!(
         store
             .state_fact(&said(&two, &name, 1), fact, &now, AT)
@@ -610,8 +619,9 @@ fn a_person_speaks_only_for_the_step_that_was_seen() {
     let refuses = |said: &SaidStep<'_>, now: &SigningBasis, is_stale: bool| {
         let before = dump(&store.lock());
         let chose = store.choose_goal(said, GoalChoice::Cancel, now, AT);
-        let stated = store.state_fact(said, SaidFact::Parent, now, AT);
-        for done in [chose, stated] {
+        let stated = store.state_fact(said, PARENT, now, AT);
+        let receipt = store.state_nothing(said, now, AT).map(|()| 0);
+        for done in [chose, stated, receipt] {
             match is_stale {
                 true => assert!(
                     matches!(done, Err(StoreError::SigningStale { .. })),
@@ -685,7 +695,7 @@ fn a_receipt_that_no_start_can_read_is_never_written() {
         };
         match chooses {
             true => store.choose_goal(&said, GoalChoice::Finish, &now, AT),
-            false => store.state_fact(&said, SaidFact::Parent, &now, AT),
+            false => store.state_fact(&said, PARENT, &now, AT),
         }
     };
     let before = dump(&store.lock());
@@ -710,10 +720,10 @@ fn a_receipt_that_no_start_can_read_is_never_written() {
     }
 }
 
-/// A statement that is made again has a new number, and it takes the place of the first. One about a
-/// step from before goes. An apex has a statement for each server that it can have, and one for the
-/// parent. The next one is refused, and nothing of it is written.
-/// Breaks: the first number stays. The old step stays. No limit.
+/// A statement that is made again keeps its number and its time. One about a step from before goes. An apex
+/// has a statement for each server that it can have, and one for the parent. The next one is refused, and
+/// nothing of it is written.
+/// Breaks: the second one takes the place of the first. The old step stays. No limit.
 #[test]
 fn an_apex_keeps_the_statements_of_its_step_up_to_a_limit() {
     let (_dir, store) = store();
@@ -726,7 +736,8 @@ fn an_apex_keeps_the_statements_of_its_step_up_to_a_limit() {
     };
     let state = |count: usize, fact| {
         let command = command(&format!("c{count}"));
-        store.state_fact(&said(&command, &name, 0), fact, &now, later(1))
+        let when = later(i64::try_from(count).unwrap());
+        store.state_fact(&said(&command, &name, 0), fact, &now, when)
     };
     store
         .lock()
@@ -737,16 +748,16 @@ fn an_apex_keeps_the_statements_of_its_step_up_to_a_limit() {
                  FROM served_signed",
         )
         .unwrap();
-    assert_eq!(state(0, SaidFact::Parent).unwrap(), 1);
-    assert_eq!(state(1, SaidFact::Parent).unwrap(), 2);
+    assert_eq!(state(0, PARENT).unwrap(), 1);
+    assert_eq!(state(1, PARENT).unwrap(), 1);
     let expected = SigningFact {
         apex: name.clone(),
-        fact: SaidFact::Parent,
+        fact: PARENT,
         key_identity: FROM,
         serial: 6,
         goal: 0,
-        number: 2,
-        at: later(1),
+        number: 1,
+        at: later(0),
     };
     assert_eq!(rows(&store).facts, [expected]);
     for host in 0..MAX_SERVERS_OF_APEX {
@@ -761,7 +772,58 @@ fn an_apex_keeps_the_statements_of_its_step_up_to_a_limit() {
     );
     assert_eq!(dump(&store.lock()), before);
     // One that is there already needs no place.
-    state(101, at(0)).unwrap();
+    assert_eq!(state(101, at(0)).unwrap(), 2);
+}
+
+/// A statement about the parent that covers more takes the place of the one before, with a new number. One
+/// that covers less leaves it as it is, and so does the same one again. Each command has its receipt.
+/// Breaks: the later one takes the place in each case. The first one stays in each case. The scope is not
+/// read back.
+#[test]
+fn a_wider_statement_about_the_parent_takes_the_place_of_a_narrower_one() {
+    for (says, numbers, stands) in [
+        ([PARENT, PARENT_AND_SERVERS], [1, 2], 1),
+        ([PARENT_AND_SERVERS, PARENT], [1, 1], 0),
+        ([PARENT, PARENT], [1, 1], 0),
+        ([PARENT_AND_SERVERS, PARENT_AND_SERVERS], [1, 1], 0),
+    ] {
+        let (_dir, store) = store();
+        sign(&store, "a.test");
+        let (name, now) = (apex("a.test"), basis(&store, AFTER));
+        for (which, seconds) in [(0, 0), (1, 1)] {
+            let command = command(&format!("c{which}"));
+            let said = said(&command, &name, 0);
+            let number = store.state_fact(&said, says[which], &now, later(seconds));
+            assert_eq!(number.unwrap(), numbers[which], "{says:?}");
+            let receipt = store.decision(&command).unwrap().unwrap();
+            assert_eq!(receipt.head.kind, DecisionKind::Said, "{says:?}");
+        }
+        let facts = rows(&store).facts;
+        let [fact] = &facts[..] else {
+            panic!("{says:?}: {facts:?}");
+        };
+        let kept = (fact.fact, fact.number, fact.at);
+        let at = later(i64::try_from(stands).unwrap());
+        assert_eq!(kept, (says[stands], numbers[stands], at), "{says:?}");
+    }
+}
+
+/// A statement that counts for nothing has its receipt, and it changes no other row.
+/// Breaks: there is no receipt. The statement is kept.
+#[test]
+fn a_statement_that_counts_for_nothing_has_a_receipt_alone() {
+    let (_dir, store) = store();
+    sign(&store, "a.test");
+    let (name, now, command) = (apex("a.test"), basis(&store, AFTER), command("one"));
+    let before = dump(&store.lock());
+    store
+        .state_nothing(&said(&command, &name, 0), &now, AT)
+        .unwrap();
+    let receipt = store.decision(&command).unwrap().unwrap();
+    assert_eq!(receipt.head.kind, DecisionKind::Said);
+    assert_eq!(receipt.head.end.unwrap().result, DecisionResult::Applied);
+    store.forgets(&command).unwrap();
+    assert_eq!(dump(&store.lock()), before);
 }
 
 /// With the most statements of all apexes together, the next one is refused before the store has it, so
@@ -777,7 +839,7 @@ fn a_statement_past_the_limit_of_all_is_refused_and_the_part_still_reads() {
         let command = command(id);
         store.state_fact(&said(&command, &name, 0), fact, &now, later(1))
     };
-    state("first", SaidFact::Parent).unwrap();
+    state("first", PARENT).unwrap();
     // The other rows are each of an apex of their own: one label of six octets.
     by_hand(&dir)
         .execute(
@@ -803,7 +865,7 @@ fn a_statement_past_the_limit_of_all_is_refused_and_the_part_still_reads() {
         ),
         "{full:?}"
     );
-    state("again", SaidFact::Parent).unwrap();
+    state("again", PARENT_AND_SERVERS).unwrap();
     assert_eq!(rows(&store).facts.len(), MAX_FACTS);
 }
 

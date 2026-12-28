@@ -33,6 +33,11 @@ const CANCEL: Option<RolloverGoal> = Some(RolloverGoal {
     number: 2,
 });
 
+/// What the parent has, by the word of a person who looked at the DS records alone.
+const BY_THE_DS_ALONE: StatedFact = StatedFact::ParentNamesStayingKeyAlone {
+    names_servers: false,
+};
+
 fn at(number: u8) -> SocketAddr {
     SocketAddr::from(([192, 0, 2, number], 53))
 }
@@ -422,7 +427,7 @@ fn a_stated_ds_is_good_for_one_choice() {
     let mut world = World::good(&file, CANCEL, &[0]);
     world.parent.now.servers[0].1 = ParentServerSeen::Silent;
     let about = world.judge(&file).unwrap().needs()[0].about();
-    let fact = StatedFact::ParentNamesStayingKeyAlone;
+    let fact = BY_THE_DS_ALONE;
     world.stated = vec![RolloverStatement { about, fact }];
     assert!(matches!(
         world.next(&file),
@@ -472,7 +477,7 @@ fn a_parent_that_nobody_can_ask_has_a_notice() {
             assert_eq!((kinds(&waits), waits[0].word()), (vec![DS], Word::Silent));
 
             let about = waits[0].about();
-            let fact = StatedFact::ParentNamesStayingKeyAlone;
+            let fact = BY_THE_DS_ALONE;
             world.stated = vec![RolloverStatement { about, fact }];
             assert!(matches!(
                 world.next(&file),
@@ -558,10 +563,7 @@ fn no_statement_counts_for_what_nobody_judged() {
         world.parent.now.servers[0].1 = ParentServerSeen::Silent;
         world.parent.now.is_listed = false;
         let about = world.judge(&file).unwrap().needs()[0].about();
-        let facts = [
-            StatedFact::ServerIsCurrent(at(2)),
-            StatedFact::ParentNamesStayingKeyAlone,
-        ];
+        let facts = [StatedFact::ServerIsCurrent(at(2)), BY_THE_DS_ALONE];
         world.stated = (facts.iter())
             .map(|&fact| RolloverStatement { about, fact })
             .collect();
@@ -597,7 +599,7 @@ fn a_zone_with_no_parent_ends_with_the_word_of_a_person() {
         world.parent.largest_ttl = None;
         if !short {
             let about = world.judge(&file).unwrap().needs()[0].about();
-            let fact = StatedFact::ParentNamesStayingKeyAlone;
+            let fact = BY_THE_DS_ALONE;
             world.stated = vec![RolloverStatement { about, fact }];
         }
         let is_step = matches!(world.next(&file), NextStep::Step { .. });
@@ -605,10 +607,11 @@ fn a_zone_with_no_parent_ends_with_the_word_of_a_person() {
     }
 }
 
-/// Nobody here reached one server of the parent, so it can name one more server of the zone. A person
-/// speaks for it in a rollover of the key that the parent names, and for no other gap.
+/// Nobody here reached one server of the parent, so it can name one more server of the zone. A person who
+/// looked at the servers that the parent names speaks for it, in a rollover of the key that the parent
+/// names, and for no other gap. A person who looked at the DS records alone does not.
 /// Breaks: the statement counts for each gap of the list. It counts for a rollover of a ZSK. It counts
-/// for no gap.
+/// for no gap. What the person looked at is not asked.
 #[test]
 fn a_person_speaks_for_a_server_of_the_parent_that_nobody_reached() {
     let zsk = [zsk_published(), zsk_replaced()].map(|file| (file, None, false));
@@ -619,13 +622,13 @@ fn a_person_speaks_for_a_server_of_the_parent_that_nobody_reached() {
             let mut world = World::good(&file, goal, &[usize::from(can_be_stated)]);
             world.zone.servers.is_listed = is_listed;
             world.zone.lacks_parent_alone = lacks_parent_alone;
-            for is_stated in [false, true] {
+            for names_servers in [None, Some(false), Some(true)] {
                 let about = world.judge(&file).unwrap().needs()[0].about();
-                let fact = StatedFact::ParentNamesStayingKeyAlone;
-                world.stated = match is_stated {
-                    true => vec![RolloverStatement { about, fact }],
-                    false => Vec::new(),
-                };
+                let fact = names_servers
+                    .map(|names_servers| StatedFact::ParentNamesStayingKeyAlone { names_servers });
+                let stated = fact.map(|fact| RolloverStatement { about, fact });
+                world.stated = stated.into_iter().collect();
+                let is_stated = names_servers == Some(true);
                 let judged = world.judge(&file).unwrap();
                 let words = judged.needs().iter().filter(|need| need.kind() != DS);
                 let confirms = is_listed || is_stated && can_be_stated && lacks_parent_alone;

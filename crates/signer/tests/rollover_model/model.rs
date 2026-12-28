@@ -16,7 +16,9 @@ use signer::{
 };
 
 use super::truth::{ALGORITHM, Parent, at, content_of};
-pub use super::truth::{Content, DAY, DsOf, HOUR, Key, Minutes, TWINS, Truth, ds, made};
+pub use super::truth::{
+    BY_THE_DS_ALONE, Content, DAY, DsOf, HOUR, Key, Minutes, TWINS, Truth, ds, made,
+};
 use crate::support::apex;
 
 /// A fault that a test puts into the caller of the steps.
@@ -257,7 +259,7 @@ impl World {
         };
         let is_silent = self.parents.iter().any(|parent| parent.is_silent);
         if is_silent && self.parents.iter().all(is_right) {
-            facts.push(StatedFact::ParentNamesStayingKeyAlone);
+            facts.push(BY_THE_DS_ALONE);
         }
         facts.retain(|fact| !self.facts.contains(fact));
         if facts.is_empty() || self.judge().needs().is_empty() {

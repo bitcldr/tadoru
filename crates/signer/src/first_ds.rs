@@ -54,7 +54,7 @@ impl ZoneSeen {
         found
     }
 
-    /// [`Self::against`] where a person said that the parent names the key that stays, and it alone.
+    /// [`Self::against`] where a person said that each server that the parent names has both keys.
     pub(crate) fn against_with_parent(&self, found: Finding) -> Finding {
         let mut found = self.against(found);
         if self.lacks_parent_alone && !self.servers.servers.is_empty() {

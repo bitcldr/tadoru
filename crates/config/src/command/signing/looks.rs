@@ -9,12 +9,14 @@
 //! stays true. A save that keeps all of this does not make what the servers showed false, so the
 //! version can be another one.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, OnceLock};
 
 use dns_proto::{Name, RData, RecordType, Serial};
 use settings::live::Live;
 use settings::zone_defaults::ZoneDefaults;
+use sha2::Digest as _;
 use signer::{KeyFile, RolloverGoal, RolloverStatement};
 use state::{
     ApexSeen, DsTtlSeen, HoldWord, LookWrite, RunningWait, SigningFact, SigningRollover,
@@ -28,6 +30,7 @@ use super::guard::Candidate;
 use super::rollover::{goal_of, stated};
 use crate::command::applying::Purpose;
 use crate::command::handles::SigningHandle;
+use crate::command::ids::field;
 use crate::command::witness::apex_key;
 
 /// A signed zone as a look takes it. All of it is of one moment.
@@ -100,6 +103,13 @@ impl SignedZone {
             || names_of(zone) == names_of(&self.version) && same_addresses(zone, self);
         let targets = settings::notify::targets_of(zone, defaults);
         is_same_list && same_set(targets.targets(), &self.targets)
+    }
+
+    /// The mark of what the list of the servers comes from, at the read. It is right once the look set
+    /// [`Self::named`]. [`SigningHandle::sources_mark`] gives the one of now for the same names.
+    pub fn sources_mark(&self) -> [u8; 32] {
+        let named = self.named.get().map(Vec::as_slice).unwrap_or_default();
+        mark_of_sources(&self.version, &self.targets, named)
     }
 }
 
@@ -187,6 +197,17 @@ impl From<StoreError> for LookNotWritten {
 }
 
 impl SigningHandle<'_> {
+    /// The mark of what the list of the servers of the zone `id` comes from now, for a look that asked for
+    /// the names `named`. It is the one of [`SignedZone::sources_mark`] as long as that look asked the
+    /// servers of now. `None` where no server runs or none has the zone. It takes no lock, and no answer
+    /// and no line of the log has it.
+    pub fn sources_mark(self, id: &ZoneId, named: &[Name<'static>]) -> Option<[u8; 32]> {
+        let published = self.manager.live.as_ref()?.snapshot();
+        let zone = published.zones.iter().find(|zone| zone.id() == id)?;
+        let targets = settings::notify::targets_of(zone, published.server.zone_defaults());
+        Some(mark_of_sources(zone, targets.targets(), named))
+    }
+
     /// Each zone that is served signed and that a look can ask about: it is served now, no hold
     /// stands on its name, the version that it serves is that of its witness row, and its key file
     /// is the one that signed. It takes no lock where no zone has a policy.
@@ -526,6 +547,47 @@ fn names_of(zone: &Zone) -> Vec<(Name<'static>, Vec<IpAddr>)> {
         .collect();
     names.sort_by_cached_key(|(name, _)| apex_key(name));
     names
+}
+
+/// A digest of the three lists that [`SignedZone::has_sources_of`] compares: the names that the apex of
+/// `zone` has, the addresses in it of each name of `named`, and the NOTIFY targets. The order of a list and
+/// a value that comes twice change nothing. Each list and each part has its length before it.
+fn mark_of_sources(zone: &Zone, targets: &[SocketAddr], named: &[Name<'static>]) -> [u8; 32] {
+    let of_named: BTreeMap<Vec<u8>, Vec<IpAddr>> = (named.iter())
+        .map(|name| (apex_key(name), zone.addresses_at(name)))
+        .collect();
+    let of_apex = names_of(zone).into_iter();
+    let of_apex: BTreeMap<_, _> = of_apex
+        .map(|(name, addresses)| (apex_key(&name), addresses))
+        .collect();
+    let targets: BTreeSet<Vec<u8>> = (targets.iter())
+        .map(|target| [&octets_of(target.ip())[..], &target.port().to_be_bytes()].concat())
+        .collect();
+    let mut hasher = sha2::Sha256::new();
+    let count = |count: usize, hasher: &mut _| field(&(count as u64).to_be_bytes(), hasher);
+    for list in [of_apex, of_named] {
+        count(list.len(), &mut hasher);
+        for (name, mut addresses) in list {
+            addresses.sort_unstable();
+            field(&name, &mut hasher);
+            count(addresses.len(), &mut hasher);
+            for address in addresses {
+                field(&octets_of(address), &mut hasher);
+            }
+        }
+    }
+    count(targets.len(), &mut hasher);
+    for target in targets {
+        field(&target, &mut hasher);
+    }
+    hasher.finalize().into()
+}
+
+fn octets_of(address: IpAddr) -> Vec<u8> {
+    match address {
+        IpAddr::V4(address) => address.octets().to_vec(),
+        IpAddr::V6(address) => address.octets().to_vec(),
+    }
 }
 
 /// Whether two lists of targets name the same servers.

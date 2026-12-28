@@ -657,13 +657,16 @@ fn an_override_of_an_archive_that_nothing_proves_ends_unknown() {
 /// Breaks: no row of the ledger fits such a receipt. Each way fits it.
 #[test]
 fn the_receipt_of_what_a_person_said_comes_in_with_its_row() {
+    const PARENT: SaidFact = SaidFact::Parent {
+        names_servers: false,
+    };
     use OverrideWay::{CancelRollover, Delete, Finish, Leave, Serve, StateParent, StateServer};
     let server = SaidFact::Server(std::net::SocketAddr::from(([192, 0, 2, 1], 53)));
     let says: [(OverrideWay, Result<GoalChoice, SaidFact>); 4] = [
         (Finish, Ok(GoalChoice::Finish)),
         (CancelRollover, Ok(GoalChoice::Cancel)),
         (StateServer, Err(server)),
-        (StateParent, Err(SaidFact::Parent)),
+        (StateParent, Err(PARENT)),
     ];
     let own = |way| ("c", "a.test", way, [3; 16]);
     for (way, says) in says {

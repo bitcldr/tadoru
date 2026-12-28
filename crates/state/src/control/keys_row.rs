@@ -75,7 +75,7 @@ pub struct KeysRow {
     pub key: [u8; 32],
     /// The serial of the first version of the new key, or `None` where the change makes none.
     pub serial: Option<u32>,
-    /// The tag of the new key that a DS record can name.
+    /// The tag of the new key of a rollover, and else of the key that a DS record can name.
     pub tag: u16,
     /// The DNSSEC algorithm of that key.
     pub algorithm: u8,

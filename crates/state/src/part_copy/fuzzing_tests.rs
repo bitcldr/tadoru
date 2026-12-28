@@ -535,9 +535,12 @@ const ROWS_OF_12: &str = "
                 CAST('01234567890123456789012345678901' AS BLOB), zeroblob(16), 5, zeroblob(9), 'none', 'owed', 'end', zeroblob(32));
 ";
 
+/// What version 13 added: a statement about the parent that also covers its name servers.
+const ROWS_OF_13: &str = "UPDATE signing_facts SET names_servers = 1 WHERE fact = 'parent'";
+
 /// Write a row in each table of the signing, with a value in every column that can hold one.
 pub(crate) fn fill_signing(connection: &Connection) {
-    for rows in [ROWS_OF_11, ROWS_OF_12] {
+    for rows in [ROWS_OF_11, ROWS_OF_12, ROWS_OF_13] {
         connection
             .execute_batch(rows)
             .expect("the rows of the signing hold every rule of their tables");

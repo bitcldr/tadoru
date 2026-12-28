@@ -37,7 +37,7 @@ pub(super) const PARENTS: &str = "apex, name, largest_ds_ttl, lost_restore_id, l
 pub(super) const SERVERS: &str = "apex, address, port, restore_id, proved_ms, boot_id, boot_ms";
 pub(super) const ROLLOVERS: &str = "apex, name, choice, goal, since";
 pub(super) const FACTS: &str = "apex, fact, address, port, key_identity, serial, goal, number, \
-                                stated_at";
+                                stated_at, names_servers";
 pub(super) const DECISIONS: &str = "command, kind, restore_id, revision, revision_before, \
                                     decided_at, result, problem, ended_at, made";
 pub(super) const TARGETS: &str = "command, apex, name, zone_id, base_serial, base_digest, \
@@ -320,7 +320,9 @@ fn fact_of(row: &Row<'_>) -> Result<SigningFact, StoreError> {
     let word = cells.present(cells.text(1, MAX_WORD)?)?;
     let fact = match word.as_str() {
         "server" => SaidFact::Server(cells.server(2, 3)?),
-        "parent" => SaidFact::Parent,
+        "parent" => SaidFact::Parent {
+            names_servers: cells.flag(9)?,
+        },
         _ => return Err(cells.bad("an unknown fact")),
     };
     Ok(SigningFact {

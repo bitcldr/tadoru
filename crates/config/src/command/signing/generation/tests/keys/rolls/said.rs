@@ -16,17 +16,28 @@ use crate::command::signing::rollover::said::{RolloverWord, SayRefused, SayRollo
 
 type Said = Result<String, SayRefused>;
 
+const FINISH: RolloverWord = RolloverWord::Finish { again: false };
+const CANCEL: RolloverWord = RolloverWord::Cancel { again: false };
+/// The word of a person who looked at the DS records alone.
+const PARENT: RolloverWord = parent(false);
+
+const fn parent(names_servers: bool) -> RolloverWord {
+    RolloverWord::ParentNamesStayingKeyAlone { names_servers }
+}
+
+/// A statement about a server for which a person can speak.
+fn current(at: SocketAddr) -> RolloverWord {
+    RolloverWord::ServerIsCurrent { at, counts: true }
+}
+
 /// Each word, with its way in the ledger.
 fn words() -> [(RolloverWord, OverrideWay); 4] {
-    let server = RolloverWord::ServerIsCurrent(address(AT_ZONE[3]));
+    let server = current(address(AT_ZONE[3]));
     [
-        (RolloverWord::Finish, OverrideWay::Finish),
-        (RolloverWord::Cancel, OverrideWay::CancelRollover),
+        (FINISH, OverrideWay::Finish),
+        (CANCEL, OverrideWay::CancelRollover),
         (server, OverrideWay::StateServer),
-        (
-            RolloverWord::ParentNamesStayingKeyAlone,
-            OverrideWay::StateParent,
-        ),
+        (PARENT, OverrideWay::StateParent),
     ]
 }
 
@@ -94,10 +105,14 @@ impl Server {
         let is_goal = |choice| self.goal().is_some_and(|goal| goal.choice == choice);
         let has_fact = |fact| self.facts().iter().any(|row| row.fact == fact);
         match word {
-            RolloverWord::Finish => is_goal(RolloverChoice::Finish),
-            RolloverWord::Cancel => is_goal(RolloverChoice::Cancel),
-            RolloverWord::ServerIsCurrent(at) => has_fact(SaidFact::Server(at)),
-            RolloverWord::ParentNamesStayingKeyAlone => has_fact(SaidFact::Parent),
+            RolloverWord::Finish { .. } => is_goal(RolloverChoice::Finish),
+            RolloverWord::Cancel { .. } => is_goal(RolloverChoice::Cancel),
+            RolloverWord::ServerIsCurrent { at, counts } => {
+                has_fact(SaidFact::Server(at)) == counts
+            }
+            RolloverWord::ParentNamesStayingKeyAlone { names_servers } => {
+                has_fact(SaidFact::Parent { names_servers })
+            }
         }
     }
 }
@@ -112,7 +127,7 @@ fn is_not_settled(said: &Said) -> bool {
 /// A goal that `word` changes.
 fn other_goal(word: RolloverWord) -> GoalChoice {
     match word {
-        RolloverWord::Finish => GoalChoice::Cancel,
+        RolloverWord::Finish { .. } => GoalChoice::Cancel,
         _ => GoalChoice::Finish,
     }
 }
@@ -145,8 +160,8 @@ fn a_word_of_a_person_is_kept_and_audited() {
                 let again = |word, seen: &str| server.say_at("k", word, seen, Authority::Socket);
                 assert_eq!(again(word, &seen).unwrap(), answer, "{case}, {start}");
                 let other = match word {
-                    RolloverWord::ServerIsCurrent(_) => RolloverWord::ServerIsCurrent(address(99)),
-                    _ => RolloverWord::ServerIsCurrent(address(AT_ZONE[3])),
+                    RolloverWord::ServerIsCurrent { .. } => current(address(99)),
+                    _ => current(address(AT_ZONE[3])),
                 };
                 for refused in [again(other, &seen), again(word, "another step")] {
                     assert!(
@@ -177,7 +192,12 @@ fn a_word_ends_by_its_receipt_after_each_cut() {
          BEGIN SELECT RAISE(ABORT, 'the ledger takes no write, for a test'); END";
     const RECEIPT: &str = "CREATE TRIGGER no_end BEFORE DELETE ON signing_decisions
          BEGIN SELECT RAISE(ABORT, 'the store takes no write, for a test'); END";
-    for (word, _) in words() {
+    let nothing = RolloverWord::ServerIsCurrent {
+        at: address(AT_ZONE[3]),
+        counts: false,
+    };
+    let words = words().map(|(word, _)| word).into_iter().chain([nothing]);
+    for word in words {
         for (cut, is_kept) in [
             ("the row", false),
             ("the words", true),
@@ -207,7 +227,7 @@ fn a_word_ends_by_its_receipt_after_each_cut() {
                 } else {
                     assert!(is_not_settled(&said), "{case}: {said:?}");
                     assert_eq!(state, AuditState::Received, "{case}");
-                    let other = server.say("other", RolloverWord::Finish);
+                    let other = server.say("other", RolloverWord::Finish { again: true });
                     assert!(is_not_settled(&other), "{case}: {other:?}");
                     assert!(server.override_row("other").is_none(), "{case}");
                 }
@@ -237,7 +257,7 @@ fn a_word_ends_by_its_receipt_after_each_cut() {
                     true => assert!(server.has(word), "{case}"),
                     false => assert_eq!((server.goal(), server.facts()), before, "{case}"),
                 }
-                server.say("other", RolloverWord::Finish).unwrap();
+                server.say("other", FINISH).unwrap();
                 zone.is_clean(&case);
             }
         }
@@ -270,7 +290,7 @@ fn a_start_settles_the_row_of_a_restored_receipt() {
         assert_eq!(server.goal(), None, "{word:?}");
         // The restore took away what the word did, so the row says only what was kept.
         let says = row.result.unwrap();
-        for promise in ["goes on", "next look", "counts as", "does not stop"] {
+        for promise in ["goes on", "counts as", "does not stop"] {
             assert!(!says.contains(promise), "{word:?}: {says}");
         }
     }
@@ -300,7 +320,7 @@ fn nothing_is_stated_before_a_goal_is_chosen() {
             assert!(server.override_row("k").is_none(), "{mode:?}, {word:?}");
             assert_eq!(server.facts(), [], "{mode:?}, {word:?}");
         }
-        server.say("goal", RolloverWord::Finish).unwrap();
+        server.say("goal", FINISH).unwrap();
         server.say("k", parent).unwrap();
         assert!(server.has(parent), "{mode:?}");
     }
@@ -329,7 +349,7 @@ fn a_refusal_of_the_store_is_the_reason_of_the_row() {
     };
     server.on_basis(|store, basis| store.choose_goal(&step, GoalChoice::Finish, basis, at(1)));
     let goal = server.goal();
-    let refused = server.say("k", RolloverWord::Cancel).unwrap_err();
+    let refused = server.say("k", CANCEL).unwrap_err();
     assert!(!matches!(
         refused,
         SayRefused::Override(OverrideError::NotSettled(_))
@@ -362,15 +382,13 @@ fn a_word_about_the_step_before_is_refused() {
     let mut seen = server.mark();
     looks_again(&server, "", "no mark");
     // A statement is no new step.
-    server
-        .say("fact", RolloverWord::ParentNamesStayingKeyAlone)
-        .unwrap();
+    server.say("fact", PARENT).unwrap();
     assert_eq!(server.mark(), seen);
-    // The same goal again is one.
+    // The same goal again is one, where the person asks for the waits again.
     for (name, word) in [
-        ("again", RolloverWord::Finish),
-        ("cancel", RolloverWord::Cancel),
-        ("back", RolloverWord::Finish),
+        ("again", RolloverWord::Finish { again: true }),
+        ("cancel", CANCEL),
+        ("back", FINISH),
     ] {
         server.say(name, word).unwrap();
         assert_eq!(server.facts(), [], "{name}");
@@ -398,8 +416,8 @@ fn a_goal_that_is_chosen_again_starts_each_wait_again() {
         let (zone, server) = Zoned::doubled(mode, GoalChoice::Finish);
         let over = server.whole_look(&zone.file());
         assert!(over.waits.iter().any(|wait| wait.kind == WaitKind::Dnskey));
-        server.say("cancel", RolloverWord::Cancel).unwrap();
-        server.say("finish", RolloverWord::Finish).unwrap();
+        server.say("cancel", CANCEL).unwrap();
+        server.say("finish", FINISH).unwrap();
         let look = Look {
             of: server.read_for_a_look(),
             at: server.look_at_the_clock(),
@@ -430,13 +448,9 @@ fn a_silent_server_counts_once_a_person_says_it() {
         panic!("an IPv4 address");
     };
     let mapped = SocketAddr::from((at.ip().to_ipv6_mapped(), at.port()));
-    server
-        .say("server", RolloverWord::ServerIsCurrent(mapped))
-        .unwrap();
+    server.say("server", current(mapped)).unwrap();
     needs_another(&zone, &server, &look(), "the server alone");
-    server
-        .say("parent", RolloverWord::ParentNamesStayingKeyAlone)
-        .unwrap();
+    server.say("parent", PARENT).unwrap();
     server.step(&look()).unwrap();
     assert_eq!(zone.stage(), RolloverStage::Idle);
 }
@@ -445,9 +459,11 @@ fn a_silent_server_counts_once_a_person_says_it() {
 /// Breaks: each look left out. A person can still choose once the new ZSK signs.
 #[test]
 fn what_is_in_the_way_of_a_word_is_named() {
-    let all = words().map(|(word, _)| word);
-    let [finish, cancel, stated, parent] = all;
-    let no_port = RolloverWord::ServerIsCurrent(SocketAddr::from((AT_ZONE, 0)));
+    let [_, cancel, stated, parent] = words().map(|(word, _)| word);
+    // The goal is to finish already, so only one who asks for new waits asks for something.
+    let finish = RolloverWord::Finish { again: true };
+    let all = [finish, cancel, stated, parent];
+    let no_port = current(SocketAddr::from((AT_ZONE, 0)));
     let refuses =
         |server: &Server, words: &[RolloverWord], case: &str, is_it: fn(&SayRefused) -> bool| {
             let before = (server.goal(), server.facts());
@@ -485,7 +501,7 @@ fn what_is_in_the_way_of_a_word_is_named() {
         matches!(refused, SayRefused::NoPort)
     });
     // The NOTIFY target `[fe80::53%2]:53` has its link, and a statement has no place for that.
-    let of_link = |text: &str| RolloverWord::ServerIsCurrent(text.parse().unwrap());
+    let of_link = |text: &str| current(text.parse().unwrap());
     let links = ["[fe80::53%2]:53", "[fe80::53]:53", "[2001:db8::53%2]:53"].map(of_link);
     refuses(&server, &links, "of one link", |refused| {
         matches!(refused, SayRefused::OfOneLink(_))
@@ -552,8 +568,8 @@ fn a_server_has_no_version_that_was_lost() {
         assert!(matches!(refused, SayRefused::NoVersion(_)), "{refused:?}");
         assert!(server.override_row("k").is_none(), "{word:?}");
     }
-    server.say("k", RolloverWord::Cancel).unwrap();
-    assert!(server.has(RolloverWord::Cancel));
+    server.say("k", CANCEL).unwrap();
+    assert!(server.has(CANCEL));
 }
 
 /// An operator can cancel the rollover of a ZSK, and the new key then goes. Where the parent names the key
@@ -587,21 +603,189 @@ fn a_word_needs_the_right_for_its_key() {
             assert!(server.override_row("k").is_none());
         }
         assert_eq!((server.goal(), server.facts()), (goal, Vec::new()));
-        server
-            .say_at("k", RolloverWord::Cancel, &seen, admin(0))
-            .unwrap();
+        server.say_at("k", CANCEL, &seen, admin(0)).unwrap();
     }
 
     let (zone, server) = begun();
     let seen = server.mark();
-    let of_server = server.say_at("k", RolloverWord::Cancel, &seen, Authority::Server);
+    let of_server = server.say_at("k", CANCEL, &seen, Authority::Server);
     assert!(not_allowed(&of_server), "{of_server:?}");
     let no_zone = account(Rights::of_role(Role::Viewer), 0);
-    let refused = server.say_at("k", RolloverWord::Cancel, &seen, no_zone);
+    let refused = server.say_at("k", CANCEL, &seen, no_zone);
     assert!(not_allowed(&refused), "{refused:?}");
-    server
-        .say_at("k", RolloverWord::Cancel, &seen, operator())
-        .unwrap();
+    server.say_at("k", CANCEL, &seen, operator()).unwrap();
     server.step(&server.whole_look(&zone.file())).unwrap();
     assert_eq!(zone.stage(), RolloverStage::Idle);
+}
+
+/// The goal that is chosen already changes nothing: no wait starts again, no statement goes and the audit
+/// has no row. A ZSK with no choice goes on to its end, so that is its goal. A person who asks for the waits
+/// again gets them, and the audit has it. The two are two questions, so one id takes one of them.
+/// Breaks: each choice is a new one. No goal of a ZSK is none. The words of the row do not tell the two apart.
+#[test]
+fn the_same_goal_again_changes_nothing() {
+    let finishes = MODES.map(|mode| Some((mode, GoalChoice::Finish)));
+    let cancels = MODES.map(|mode| Some((mode, GoalChoice::Cancel)));
+    for of in finishes.into_iter().chain(cancels).chain([None]) {
+        let case = format!("{of:?}");
+        let (zone, server) = match of {
+            Some((mode, choice)) => Zoned::doubled(mode, choice),
+            None => begun(),
+        };
+        let same = |again| match of {
+            Some((_, GoalChoice::Cancel)) => RolloverWord::Cancel { again },
+            _ => RolloverWord::Finish { again },
+        };
+        server.say("fact", current(address(99))).unwrap();
+        let look = match of {
+            Some(_) => server.whole_look(&zone.file()),
+            None => server.look(&zone.file()),
+        };
+        let stands = || (server.goal(), server.facts(), server.waits(), server.mark());
+        let before = stands();
+        let answer = server.say("k", same(false)).unwrap();
+        assert_eq!(answer, "This goal is chosen already, so nothing changed.");
+        assert!(server.override_row("k").is_none(), "{case}");
+        assert_eq!(stands(), before, "{case}");
+
+        let answer = server.say("k", same(true)).unwrap();
+        assert!(answer.contains("started again"), "{case}: {answer}");
+        assert!(server.override_row("k").is_some(), "{case}");
+        let (goal, facts, _, mark) = stands();
+        assert_ne!(goal, before.0, "{case}");
+        assert_ne!(mark, before.3, "{case}");
+        assert_eq!(facts, [], "{case}");
+        needs_another(&zone, &server, &look, &case);
+        // The mark is the one of the first question, so `again` alone tells the two apart.
+        let other = server.say_at("k", same(false), &before.3, Authority::Socket);
+        assert!(
+            matches!(
+                other,
+                Err(SayRefused::Override(OverrideError::OtherCommand(_)))
+            ),
+            "{case}: {other:?}"
+        );
+    }
+}
+
+/// A statement about a server for which nobody can speak has its row and the answer of one that counts, and
+/// it counts for nothing, also once the server is one that a look asks and after a start. The answer names
+/// no other thing than what the person said, and it does not say that the store kept it.
+/// Breaks: the statement is kept in each case. It is refused. The answer says which of the two it was.
+#[test]
+fn a_statement_that_does_not_count_has_the_same_answer_and_no_effect() {
+    let word = |counts| RolloverWord::ServerIsCurrent {
+        at: address(AT_ZONE[3]),
+        counts,
+    };
+    let (zone, mut server) = Zoned::doubled(KeyMode::Csk, GoalChoice::Finish);
+    let silent = |server: &Server| {
+        let mut look = server.whole_look(&zone.file());
+        look.seen.servers.servers[0].1 = ZoneAnswers::default();
+        look
+    };
+    let seen = server.mark();
+    let nothing =
+        |server: &Server, counts| server.say_at("nothing", word(counts), &seen, Authority::Socket);
+    let answer = nothing(&server, false).unwrap();
+    assert!(answer.contains("192.0.2.53:53"), "{answer}");
+    assert!(!answer.contains("kept"), "{answer}");
+    assert!(answer.ends_with("The next look shows what is still missing"));
+    let row = server.override_row("nothing").unwrap();
+    assert_eq!(row.state, AuditState::Applied);
+    for start in ["first", "second"] {
+        assert_eq!(server.facts(), [], "{start}");
+        assert!(!server.has_receipt(), "{start}");
+        needs_another(&zone, &server, &silent(&server), start);
+        // The answer of the row, and not of what counts now.
+        assert_eq!(nothing(&server, true).unwrap(), answer);
+        assert_eq!(server.facts(), [], "{start}");
+        drop(server);
+        server = zone.start();
+    }
+    assert_eq!(server.say("counts", word(true)).unwrap(), answer);
+    let counts = server.override_row("counts").unwrap();
+    assert_eq!((&counts.said, &counts.shown), (&row.said, &row.shown));
+    server.step(&silent(&server)).unwrap();
+    assert_eq!(zone.stage(), RolloverStage::Idle);
+    zone.is_clean("a statement");
+}
+
+/// A statement that is made again keeps the first one, so a step that rests on it goes on. The second
+/// command has its own row.
+/// Break: the second one takes the place of the first.
+#[test]
+fn a_step_goes_on_after_the_same_statement_again() {
+    let (zone, server) = Zoned::doubled(KeyMode::Csk, GoalChoice::Finish);
+    let words = [current(address(AT_ZONE[3])), parent(true)];
+    for (word, name) in words.into_iter().zip(["server", "parent"]) {
+        server.say(name, word).unwrap();
+    }
+    let mut look = server.whole_look(&zone.file());
+    look.seen.servers.servers[0].1 = ZoneAnswers::default();
+    let facts = server.facts();
+    for (word, name) in words.into_iter().zip(["server-2", "parent-2"]) {
+        server.say(name, word).unwrap();
+        assert!(server.override_row(name).is_some(), "{name}");
+    }
+    server.say("parent-3", parent(false)).unwrap();
+    assert_eq!(server.facts(), facts);
+    server.step(&look).unwrap();
+    assert_eq!(zone.stage(), RolloverStage::Idle);
+}
+
+/// Nobody reached one server of the parent, so nobody knows each server that it names for the zone. A
+/// person who looked at the DS records alone ends no wait for these servers, also where the list was whole
+/// at that time. One who also looked at the name servers does, before and after a narrower statement.
+/// Breaks: the scope is not kept. It is not asked. The narrower statement takes the place of the wider one.
+#[test]
+fn a_statement_about_the_parent_counts_for_what_the_person_looked_at() {
+    for (says, goes_on) in [
+        (&[false][..], false),
+        (&[true], true),
+        (&[false, true], true),
+        (&[true, false], true),
+    ] {
+        let (zone, server) = Zoned::doubled(KeyMode::Csk, GoalChoice::Finish);
+        for (number, names_servers) in says.iter().enumerate() {
+            let name = format!("k{number}");
+            server.say(&name, parent(*names_servers)).unwrap();
+        }
+        let mut look = server.whole_look(&zone.file());
+        look.seen.servers.is_listed = false;
+        look.seen.lacks_parent_alone = true;
+        let silent = (address(2), signer::ParentServerSeen::Silent);
+        look.parent.now.servers.push(silent);
+        if !goes_on {
+            needs_another(&zone, &server, &look, &format!("{says:?}"));
+            // The DS records are what the person looked at.
+            look.seen.servers.is_listed = true;
+        }
+        server.step(&look).unwrap();
+        assert_eq!(zone.stage(), RolloverStage::Idle, "{says:?}");
+    }
+}
+
+/// The stored answer to a statement about the parent is for an admin, as the statement is. A person who is
+/// one no more gets the own words of the other three.
+/// Break: the right is asked after the stored answer.
+#[test]
+fn a_stored_answer_about_the_parent_needs_an_admin() {
+    for (word, way) in words() {
+        let (_zone, server) = Zoned::doubled(KeyMode::Csk, other_goal(word));
+        let seen = server.mark();
+        let admin = account(Rights::of_role(Role::Admin), 0);
+        let answer = server.say_at("k", word, &seen, admin).unwrap();
+        let again = server.say_at("k", word, &seen, account(on_all_zones(), 0));
+        match way {
+            OverrideWay::StateParent => assert!(
+                matches!(
+                    again,
+                    Err(SayRefused::Command(CommandError::NotAllowed { .. }))
+                ),
+                "{again:?}"
+            ),
+            _ => assert_eq!(again.unwrap(), answer),
+        }
+    }
 }

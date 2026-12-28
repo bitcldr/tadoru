@@ -156,9 +156,19 @@ fn older_part(connection: &Connection, path: &Path, version: u32) {
             )
             .unwrap();
     }
+    if version >= 12 {
+        connection
+            .execute(
+                "INSERT INTO signing_facts (apex, fact, address, port, key_identity, serial, goal,
+                                            number, stated_at)
+                 VALUES (?1, 'parent', x'', 0, zeroblob(32), 5, 0, 1, 8)",
+                rusqlite::params![apex("a.test")],
+            )
+            .unwrap();
+    }
 }
 
-/// What a build of version 8, 9, 10 or 11 left: an end of signing whose cleanup is left, one that ended with
+/// What a build of version 8 to 12 left: an end of signing whose cleanup is left, one that ended with
 /// its key file missing, and one with an ended decision that a restore ended.
 const OLD_DECISIONS: &str = "
     INSERT INTO signing_decisions (command, kind, decided_at, result, problem, ended_at)
@@ -237,7 +247,7 @@ fn old_decisions_stand(store: &SerialWitness) {
 
 /// What a part of `version` holds of the signing once it is at this version: nothing before
 /// version 8, and from it on the zone, the wait and the decisions of [`older_part`] with the defaults
-/// of the new columns.
+/// of the new columns. A statement of version 12 about the parent is one about the DS records alone.
 fn is_migrated(store: &SerialWitness, version: u32) {
     let signing = rows(store);
     if version >= 8 {
@@ -260,6 +270,11 @@ fn is_migrated(store: &SerialWitness, version: u32) {
         (Some(5), 9, 8, 7)
     );
     assert_eq!((wait.goal, wait.revision), (0, 1));
+    let facts: Vec<_> = signing.facts.iter().map(|row| row.fact).collect();
+    let by_ds = SaidFact::Parent {
+        names_servers: false,
+    };
+    assert_eq!(facts, vec![by_ds; usize::from(version >= 12)], "{version}");
 }
 
 /// A part of every older version comes to this one at a start, in place, with its row as it was and
@@ -268,7 +283,7 @@ fn is_migrated(store: &SerialWitness, version: u32) {
 /// the facts of the signing lost.
 #[test]
 fn every_older_version_migrates_with_its_rows_and_no_fact_of_a_signing() {
-    for version in 1..=11 {
+    for version in 1..=12 {
         let root = older_root(version);
         let mut opened = state_file::open_at_start(root.path(), &mut |_| {}).unwrap();
         let control = opened.control().unwrap();
@@ -339,6 +354,7 @@ fn a_cut_of_the_step_leaves_a_whole_version() {
     cut_of_the_steps(9);
     cut_of_the_steps(10);
     cut_of_the_steps(11);
+    cut_of_the_steps(12);
 }
 
 fn cut_of_the_steps(from: u32) {
@@ -370,7 +386,7 @@ fn cut_of_the_steps(from: u32) {
             8 => assert_eq!((objects, columns, of_keys), (6, 2, 0)),
             9 | 10 => assert_eq!((objects, columns, of_keys), (8, 2, 0)),
             11 => assert_eq!((objects, columns, of_keys), (8, 2, 4)),
-            12 => assert_eq!((objects, columns, of_keys), (10, 2, 4)),
+            12 | 13 => assert_eq!((objects, columns, of_keys), (10, 2, 4)),
             other => panic!("version {other}"),
         }
         let made = one("SELECT COUNT(*) FROM pragma_table_info('signing_targets')
@@ -379,6 +395,9 @@ fn cut_of_the_steps(from: u32) {
                 "SELECT COUNT(*) FROM pragma_table_info('signing_decisions') WHERE name = 'made'",
             );
         assert_eq!(made, if version >= 10 { 4 } else { 0 }, "{version}");
+        let of_scope = one("SELECT COUNT(*) FROM pragma_table_info('signing_facts')
+             WHERE name = 'names_servers'");
+        assert_eq!(of_scope, i64::from(version >= 13), "{version}");
         let targets = |version| if version >= 8 && from >= 8 { 3 } else { 0 };
         if version >= 8 {
             assert_eq!(
@@ -393,7 +412,7 @@ fn cut_of_the_steps(from: u32) {
         assert_eq!(at(&store, "a.test"), Some((1, 5, 1)));
         is_migrated(&store, from);
     }
-    let expected: Vec<i64> = (i64::from(from)..=12).collect();
+    let expected: Vec<i64> = (i64::from(from)..=13).collect();
     assert_eq!(found.into_iter().collect::<Vec<_>>(), expected);
 }
 
@@ -504,11 +523,11 @@ fn a_part_of_version_11_keeps_each_value() {
     }
 }
 
-/// A build that knows the steps up to 8, 9, 10 or 11 refuses the part and changes no octet of the file.
+/// A build that knows the steps up to 8, 9, 10, 11 or 12 refuses the part and changes no octet of the file.
 /// Break: put the tables into an older step, and the older build takes the file.
 #[test]
 fn an_older_build_refuses_the_part_and_changes_nothing() {
-    for known in [8, 9, 10, 11] {
+    for known in [8, 9, 10, 11, 12] {
         let (dir, store) = store();
         fill_signing(&store.lock());
         folded(dir.path());
@@ -519,7 +538,7 @@ fn an_older_build_refuses_the_part_and_changes_nothing() {
         let open = part::open_part(dir.path(), Part::Serials, steps, part::Busy::Handled).err();
         for refused in [read_only, open] {
             let Some(StoreError::PartFromTheFuture {
-                found: 12,
+                found: 13,
                 known: says,
                 ..
             }) = refused
@@ -578,6 +597,8 @@ fn rules_hold(connection: &Connection, name: &str) {
         "UPDATE signing_facts SET port = 0 WHERE fact = 'server'",
         "UPDATE signing_facts SET key_identity = zeroblob(31)",
         "UPDATE signing_facts SET number = 0",
+        "UPDATE signing_facts SET names_servers = 1 WHERE fact = 'server'",
+        "UPDATE signing_facts SET names_servers = 2 WHERE fact = 'parent'",
         "UPDATE signing_targets SET rollover = 'other'",
         "UPDATE signing_targets SET ready_key = zeroblob(31) WHERE rollover = 'end'",
         "UPDATE signing_targets SET rollover = 'start' WHERE rollover = 'end'",
@@ -843,6 +864,10 @@ fn a_value_that_does_not_hold_loses_the_part_and_marks_the_facts_lost() {
         ),
         ("signing_facts", "UPDATE signing_facts SET number = -1"),
         ("signing_facts", "UPDATE signing_facts SET serial = -1"),
+        (
+            "signing_facts",
+            "UPDATE signing_facts SET names_servers = 2 WHERE fact = 'parent'",
+        ),
         (
             "signing_targets",
             "UPDATE signing_targets SET rollover = 'start', ready_key = zeroblob(32)",

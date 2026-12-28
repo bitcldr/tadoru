@@ -28,6 +28,7 @@ use zone_store::zone_clock::{Ask, SharedClock, WaitLook};
 pub use self::said::{RolloverWord, SayRefused, SayRollover};
 pub use self::seen::OldMark;
 use self::seen::{HeldMarks, OldSeen};
+pub use self::shown::{RolloverShown, StageShown};
 use super::guard::meta_of;
 use super::keys::NewKeys;
 use super::looks::SignedZone;
@@ -39,6 +40,7 @@ use crate::command::{CommandError, ConfigManager};
 
 pub(in crate::command) mod said;
 pub(in crate::command) mod seen;
+pub(in crate::command) mod shown;
 pub(in crate::command) mod start;
 
 const DAY: i64 = 24 * 60 * 60;
@@ -124,11 +126,16 @@ impl Grounds {
     }
 
     /// Those of the change `decision`, which an earlier run decided. The start of a person takes no key
-    /// away. The person chose its id, which can look like one of a step.
-    pub(super) fn left(decision: &SigningDecision) -> Self {
+    /// away. The person chose its id, which can look like one of a step. The server starts the rollover of
+    /// a ZSK too, so `is_of_person` says whose change it is, by the origin of its row.
+    pub(super) fn left(decision: &SigningDecision, is_of_person: bool) -> Self {
         let command = decision.head.command.as_str();
         let mut targets = decision.targets.iter();
-        let is_start = targets.any(|on| on.target.rollover == Some(TargetRollover::Start));
+        let is_start = targets.any(|on| match on.target.rollover {
+            Some(TargetRollover::Start) => true,
+            Some(TargetRollover::StartZsk) => is_of_person,
+            _ => false,
+        });
         match !is_start && (STEP_NAMES.iter()).any(|name| command.starts_with(name)) {
             true => Self::Gone,
             false => Self::Stand,
@@ -686,7 +693,9 @@ fn about(
 pub(super) fn stated(row: &SigningFact, goal: Option<RolloverGoal>) -> Option<RolloverStatement> {
     let fact = match row.fact {
         SaidFact::Server(server) => StatedFact::ServerIsCurrent(server),
-        SaidFact::Parent => StatedFact::ParentNamesStayingKeyAlone,
+        SaidFact::Parent { names_servers } => {
+            StatedFact::ParentNamesStayingKeyAlone { names_servers }
+        }
     };
     let about = about(row.key_identity, row.serial, row.goal, goal)?;
     Some(RolloverStatement { about, fact })

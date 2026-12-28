@@ -25,7 +25,9 @@ use crate::command::signing::version::hooks::with_most;
 mod cancel;
 mod named;
 mod said;
+mod shown;
 mod start;
+mod start_zsk;
 
 type Taken = Result<KeyFileId, NotRolled>;
 

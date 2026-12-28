@@ -107,6 +107,14 @@ pub(in crate::witness) const MIGRATION_12: &str = "
     ALTER TABLE signing_decisions_new RENAME TO signing_decisions;
 ";
 
+/// The thirteenth migration of the part `serials`: what a statement about the parent covers. An older
+/// row counts for the DS records alone.
+pub(in crate::witness) const MIGRATION_13: &str = "
+    -- Whether the statement about the parent is also about the name servers that it names.
+    ALTER TABLE signing_facts ADD COLUMN names_servers INTEGER NOT NULL DEFAULT 0
+        CHECK (names_servers = 0 OR (names_servers = 1 AND fact = 'parent'));
+";
+
 /// Where a rollover goes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GoalChoice {
@@ -133,7 +141,11 @@ pub enum SaidFact {
     /// The server at this address serves the version of the step.
     Server(SocketAddr),
     /// The parent names the key that stays and no other one.
-    Parent,
+    Parent {
+        /// Each server that the parent names for the zone has both keys. A person who looked at the DS
+        /// records alone does not state it.
+        names_servers: bool,
+    },
 }
 
 /// What a person stated for one step of the rollover of an apex.
@@ -162,11 +174,11 @@ impl GoalChoice {
 }
 
 impl SaidFact {
-    /// The columns `fact`, `address` and `port`.
-    fn cells(self) -> (&'static str, Vec<u8>, u16) {
+    /// The columns `fact`, `address`, `port` and `names_servers`.
+    fn cells(self) -> (&'static str, Vec<u8>, u16, bool) {
         match self {
-            Self::Server(at) => ("server", octets_of(at.ip()), at.port()),
-            Self::Parent => ("parent", Vec::new(), 0),
+            Self::Server(at) => ("server", octets_of(at.ip()), at.port(), false),
+            Self::Parent { names_servers } => ("parent", Vec::new(), 0, names_servers),
         }
     }
 }
@@ -221,8 +233,9 @@ impl SerialWitness {
     }
 
     /// Keep that a person stated `fact` about the step of `said`, at `now`, in one transaction with its
-    /// receipt, and say its number. A fact that was stated again gets a new number. One about an earlier
-    /// step of the apex goes.
+    /// receipt, and say its number. A fact that was stated for this step already keeps its number and its
+    /// time, so a step that rests on it goes on. A statement about the parent that covers more than the one
+    /// before takes its place, with a new number. One about an earlier step of the apex goes.
     ///
     /// # Errors
     ///
@@ -237,24 +250,32 @@ impl SerialWitness {
         now: UnixSeconds,
     ) -> Result<u64, StoreError> {
         self.signing_write(Length::Short, |transaction| {
-            may_say(transaction, said, basis)?;
-            let Some(serial) = said.serial.map(Serial::value) else {
-                return Err(decide::refusal(
-                    said.command,
-                    said.apex,
-                    "no version of the zone has the key file yet, so no server can show it",
-                ));
-            };
+            let serial = may_state(transaction, said, basis)?;
             let step = params![said.apex, said.key_identity, serial, said.goal];
             let of_another = " WHERE apex = ?1 AND (key_identity, serial, goal) <> (?2, ?3, ?4)";
             delete(transaction, "signing_facts", of_another, step)?;
+            let (word, address, port, names_servers) = fact.cells();
+            let stands: Option<u64> = transaction
+                .query_row(
+                    "SELECT number FROM signing_facts
+                     WHERE apex = ?1 AND fact = ?2 AND address = ?3 AND port = ?4
+                         AND names_servers >= ?5",
+                    params![said.apex, word, address, port, names_servers],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(|error| StoreError::failed("reading the statements", &error))?;
+            if let Some(number) = stands {
+                receipt(transaction, said, basis, now)?;
+                return Ok(number);
+            }
             let number = next_number(transaction)?;
-            let (word, address, port) = fact.cells();
             transaction
                 .execute(
                     "INSERT OR REPLACE INTO signing_facts (apex, fact, address, port, key_identity,
-                                                           serial, goal, number, stated_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                                                           serial, goal, number, stated_at,
+                                                           names_servers)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
                     params![
                         said.apex,
                         word,
@@ -264,7 +285,8 @@ impl SerialWitness {
                         serial,
                         said.goal,
                         number,
-                        now.value()
+                        now.value(),
+                        names_servers
                     ],
                 )
                 .map_err(|error| StoreError::failed("keeping a statement", &error))?;
@@ -288,6 +310,41 @@ impl SerialWitness {
             Ok(number)
         })
     }
+
+    /// Write the receipt of a statement that counts for nothing, at `now`. It refuses what
+    /// [`Self::state_fact`] refuses for the step of `said`, and it keeps no fact.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Self::choose_goal`], and [`StoreError::SigningRefused`] while no version has the key
+    /// file.
+    pub fn state_nothing(
+        &self,
+        said: &SaidStep<'_>,
+        basis: &SigningBasis,
+        now: UnixSeconds,
+    ) -> Result<(), StoreError> {
+        self.signing_write(Length::Short, |transaction| {
+            may_state(transaction, said, basis)?;
+            receipt(transaction, said, basis, now)
+        })
+    }
+}
+
+/// [`may_say`] for a statement, with the serial of the version that brought the step.
+fn may_state(
+    transaction: &Transaction<'_>,
+    said: &SaidStep<'_>,
+    basis: &SigningBasis,
+) -> Result<u32, StoreError> {
+    may_say(transaction, said, basis)?;
+    said.serial.map(Serial::value).ok_or_else(|| {
+        decide::refusal(
+            said.command,
+            said.apex,
+            "no version of the zone has the key file yet, so no server can show it",
+        )
+    })
 }
 
 /// Refuse where the person of `said` saw another step than the one that stands, or where something else

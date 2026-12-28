@@ -34,7 +34,7 @@ use dns_proto::{Class, Message, Name, Opcode, Question, RData, RecordType};
 const NEW: &str = env!("CARGO_BIN_EXE_tadoru");
 
 /// The version of the part `serials` of the state file in this build.
-const SERIALS: i64 = 12;
+const SERIALS: i64 = 13;
 
 /// The records of the zone `home` of `home.arpa`.
 const RECORDS: &str = "$TTL 300\n@ IN SOA ns admin ( 1 3600 600 604800 300 )\n@ IN NS ns\n\

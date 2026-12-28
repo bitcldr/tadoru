@@ -23,6 +23,11 @@ use zone::sign::{Covered, ZoneKey as _};
 
 use super::support::{apex, ed25519, stored};
 
+/// What the parent has, by the word of a person who looked at the DS records alone.
+pub const BY_THE_DS_ALONE: StatedFact = StatedFact::ParentNamesStayingKeyAlone {
+    names_servers: false,
+};
+
 /// The true time, in minutes.
 pub type Minutes = u64;
 pub const HOUR: Minutes = 60;
@@ -554,7 +559,7 @@ impl Truth {
         };
         let dnskey = servers(&|one| one.keys == wanted.keys && one.keys_by == wanted.keys_by);
         let signature = servers(&|one| one.rest_by == wanted.rest_by);
-        let parent_is_stated = (self.facts).contains(&StatedFact::ParentNamesStayingKeyAlone);
+        let parent_is_stated = (self.facts).contains(&BY_THE_DS_ALONE);
         let mut ds = Some(true);
         for parent in self.parents.iter().filter(|parent| !parent.is_unmet) {
             let names = |key| parent.names.iter().any(|(of, _)| *of == key);

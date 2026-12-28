@@ -134,9 +134,12 @@ impl Server {
     }
 
     /// A look at which each server is current and the parent names the key that stays, after the whole
-    /// of each wait of the step.
+    /// of each wait of the step. With no goal it is one to finish, as for a ZSK.
     pub(super) fn whole_look(&self, file: &KeyFile) -> Look {
-        let goal = self.goal().unwrap();
+        let goal = self.goal().unwrap_or(RolloverGoal {
+            choice: RolloverChoice::Finish,
+            number: 0,
+        });
         let brought = self.served().brought.unwrap().serial;
         let choice = match goal.choice {
             RolloverChoice::Finish => GoalChoice::Finish,
@@ -152,7 +155,7 @@ impl Server {
         let facts = RolloverFacts {
             file,
             brought: Some(brought),
-            goal: Some(goal),
+            goal: self.goal(),
             zone: &seen,
             parent: &parent,
             stated: &[],
@@ -360,7 +363,9 @@ fn what_one_server_shows_stops_the_last_step() {
         let silent = look(vec![good(), ParentServerSeen::Silent]);
         needs_another(&zone, &server, &silent, &format!("{case}, silent"));
 
-        server.states(SaidFact::Parent);
+        server.states(SaidFact::Parent {
+            names_servers: false,
+        });
         let old = look(vec![good(), names(&file, &[goes, stays])]);
         needs_another(
             &zone,

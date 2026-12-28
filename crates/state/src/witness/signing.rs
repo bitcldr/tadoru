@@ -54,8 +54,8 @@ pub use restore::{
     DecisionSide, EndedDecision, RanBefore, RanPointer, RestoreSigning, RestoredSigning,
 };
 pub use rests_on::{RestsOn, StepRests};
-pub(super) use rollovers::MIGRATION_12;
 pub use rollovers::{GoalChoice, SaidFact, SaidStep, SigningFact, SigningRollover};
+pub(super) use rollovers::{MIGRATION_12, MIGRATION_13};
 pub use serve::SignedServe;
 
 /// How many apexes "served signed" holds, and how many holds stand: one for each row that the

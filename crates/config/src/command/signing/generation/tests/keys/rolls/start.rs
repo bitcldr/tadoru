@@ -9,32 +9,45 @@ use tadoru_core::rights::{Authority, Rights};
 
 use super::super::on::{account, on_all_zones};
 use super::*;
+use crate::command::signing::rollover::shown::key_file_mark;
 use crate::command::signing::rollover::start::{
-    DsWaitsFor, RolloverStarted, StartRefused, StartRollover,
+    DsWaitsFor, LaterDs, RolloverStarted, StartRefused, StartRollover, StartedDs,
 };
 use crate::command::{DsState, DsWait, Renewed};
 
 fn start_by(
     manager: &ConfigManager,
     name: &str,
-    role: KeyRole,
+    (role, key_file): (KeyRole, String),
     (origin, authority): (ChangeOrigin, Authority),
 ) -> Start {
     let by = (origin, authority, tadoru_core::Acting::server());
-    let ask = StartRollover { zone: id(), role };
+    let ask = StartRollover {
+        zone: id(),
+        role,
+        key_file,
+    };
     let name = CommandId::new(name).unwrap();
     let signing = manager.zones().signing();
     signing.start_rollover(&name, &by, &ask)
 }
 
-fn is_not_settled(start: &Start) -> bool {
+pub(super) fn is_not_settled(start: &Start) -> bool {
     matches!(
         start,
         Err(StartRefused::Command(CommandError::NotSettled { .. }))
     )
 }
 
-type Start = Result<RolloverStarted, StartRefused>;
+pub(super) type Start = Result<RolloverStarted, StartRefused>;
+
+/// The DS record of the answer of a start.
+fn later(started: &RolloverStarted) -> &LaterDs {
+    match started.ds.as_ref() {
+        Ok(StartedDs::Later(ds)) => ds,
+        other => panic!("{other:?}"),
+    }
+}
 
 const ROLES: [KeyRole; 2] = [KeyRole::Ksk, KeyRole::Csk];
 
@@ -58,14 +71,14 @@ impl Zoned {
     }
 
     /// The zone with its server, where the first DS wait is over.
-    fn ready(role: KeyRole) -> (Self, Server) {
+    pub(super) fn ready(role: KeyRole) -> (Self, Server) {
         let zone = Self::with(role);
         let server = zone.start();
         server.get_ready(&zone.file());
         (zone, server)
     }
 
-    fn incoming(&self) -> Vec<StoredKey> {
+    pub(super) fn incoming(&self) -> Vec<StoredKey> {
         let keys = self.file().into_keys().into_iter();
         keys.filter(|key| key.state() == RolloverState::Incoming)
             .collect()
@@ -77,14 +90,35 @@ impl Server {
         self.start_by_whom(name, role, Authority::Socket)
     }
 
-    fn start_by_whom(&self, name: &str, role: KeyRole, authority: Authority) -> Start {
-        let user = String::from("a person");
-        start_by(
-            &self.manager,
-            name,
-            role,
-            (ChangeOrigin::Api { user }, authority),
-        )
+    pub(super) fn start_by_whom(&self, name: &str, role: KeyRole, authority: Authority) -> Start {
+        self.start_at(name, (role, self.key_mark()), authority)
+    }
+
+    /// A start by a person who saw the key file of the mark `key_file`.
+    pub(super) fn start_at(
+        &self,
+        name: &str,
+        (role, key_file): (KeyRole, String),
+        authority: Authority,
+    ) -> Start {
+        let origin = match authority {
+            Authority::Server => ChangeOrigin::Signing {
+                zone: String::from(id().as_str()),
+            },
+            _ => ChangeOrigin::Api {
+                user: String::from("a person"),
+            },
+        };
+        start_by(&self.manager, name, (role, key_file), (origin, authority))
+    }
+
+    /// The mark of the key file that signs the zone, by the store. It is empty where that says none.
+    pub(super) fn key_mark(&self) -> String {
+        let rows = self.on_basis(|store, _| store.read_all()).signing;
+        let mut served = rows.served_signed.into_iter();
+        let key = served.find(|row| row.apex == wire(APEX));
+        let key = key.and_then(|row| row.key);
+        key.map_or_else(String::new, |key| key_file_mark(&wire(APEX), &key))
     }
 
     /// What the page of the signing says of each DS record.
@@ -146,7 +180,7 @@ fn a_person_starts_the_rollover_of_the_key_that_the_parent_names() {
 
         let new = &zone.incoming()[0];
         assert_eq!(started.tag, new.key().dnskey().key_tag(), "{case}");
-        let ds = started.ds.as_ref().unwrap().as_ref().unwrap();
+        let ds = later(&started);
         assert_eq!(ds.ds, new.key().ds(zone.file().apex()).unwrap(), "{case}");
         let wait = Lengths::default().dnskey;
         assert_eq!(ds.waits_for, DsWaitsFor::Servers(wait), "{case}");
@@ -184,13 +218,15 @@ fn a_person_starts_the_rollover_of_the_key_that_the_parent_names() {
         assert_eq!(zone.incoming().len(), 0, "{case}");
         assert_eq!(signer::first_ds_key(&zone.file()), Ok(old), "{case}");
         let again = server.start_of("start", role).unwrap();
-        assert_eq!((again.tag, again.ds), (started.tag, Ok(None)), "{case}");
+        let other = Ok(StartedDs::OtherKeyFile);
+        assert_eq!((again.tag, again.ds), (started.tag, other), "{case}");
     }
 }
 
 /// What is in the way of a start has a word of its own, and leaves no row, no key and no version.
 /// Breaks: each look left out. The first DS of another key counts. The bound on the records is the one of
-/// a change that a zone needs. A prepared key file counts for nothing.
+/// a change that a zone needs. A prepared key file counts for nothing. The mark of the key file is not
+/// compared. A ZSK needs no first DS.
 #[test]
 fn what_is_in_the_way_of_a_start_is_named() {
     for case in [
@@ -202,19 +238,22 @@ fn what_is_in_the_way_of_a_start_is_named() {
         "held",
         "large",
         "other role",
-        "zsk",
+        "other file",
+        "zsk of a csk",
+        "zsk no ds",
+        "zsk runs",
         "open",
         "prepared",
     ] {
         let zone = match case {
             "runs zsk" => Zoned::split(),
-            "open" => Zoned::with(KeyRole::Csk),
+            "open" | "zsk of a csk" => Zoned::with(KeyRole::Csk),
             _ => Zoned::with(KeyRole::Ksk),
         };
         let mut server = zone.start();
         let file = zone.file();
         match case {
-            "no ds" => {}
+            "no ds" | "zsk no ds" => {}
             "other ds" => server.get_ready(&new_split(&file)),
             "runs zsk" => server.ripen(&file, 90),
             _ => server.get_ready(&file),
@@ -231,7 +270,11 @@ fn what_is_in_the_way_of_a_start_is_named() {
             }
             "large" => most = server.zone().served_count(),
             "other role" => role = KeyRole::Csk,
-            "zsk" => role = KeyRole::Zsk,
+            "zsk of a csk" | "zsk no ds" => role = KeyRole::Zsk,
+            "zsk runs" => {
+                role = KeyRole::Zsk;
+                drop(server.start_of("first", KeyRole::Ksk).unwrap());
+            }
             // Another key for the zone, which is decided and has not its place.
             "open" => {
                 role = KeyRole::Csk;
@@ -249,17 +292,27 @@ fn what_is_in_the_way_of_a_start_is_named() {
             (files, server.serves())
         };
         let stood = stands();
-        let refused = with_most(most, || server.start_of("k", role)).unwrap_err();
+        let mark = match case {
+            // One digit is another one than in the mark of the key file in place.
+            "other file" => format!("{}x", &server.key_mark()[..31]),
+            _ => server.key_mark(),
+        };
+        let start = || server.start_at("k", (role, mark.clone()), Authority::Socket);
+        let refused = with_most(most, start).unwrap_err();
         let is_it = match case {
-            "runs" => matches!(&refused, StartRefused::Runs { role, .. } if *role == KeyRole::Ksk),
+            "runs" | "zsk runs" => {
+                matches!(&refused, StartRefused::Runs { role, .. } if *role == KeyRole::Ksk)
+            }
             "runs zsk" => {
                 matches!(&refused, StartRefused::Runs { role, .. } if *role == KeyRole::Zsk)
             }
-            "no ds" | "other ds" => matches!(refused, StartRefused::DsNotReady(_)),
+            "no ds" | "other ds" | "zsk no ds" => {
+                matches!(refused, StartRefused::DsNotReady(_))
+            }
             "frozen" | "held" => matches!(refused, StartRefused::NotFree(_)),
             "large" => refused.to_string().contains("records"),
-            "other role" => matches!(refused, StartRefused::OtherRole { .. }),
-            "zsk" => matches!(refused, StartRefused::Zsk),
+            "other role" | "zsk of a csk" => matches!(refused, StartRefused::OtherRole { .. }),
+            "other file" => matches!(refused, StartRefused::OtherKeyFile(_)),
             "open" => matches!(
                 &refused,
                 StartRefused::KeysChange { command: Some(command), .. }
@@ -314,7 +367,7 @@ fn a_start_needs_an_admin_in_each_turn() {
     let of_server = || {
         let zone = String::from(id().as_str());
         let by = (ChangeOrigin::Signing { zone }, Authority::Server);
-        let refused = start_by(&server.manager, "k", role, by);
+        let refused = start_by(&server.manager, "k", (role, server.key_mark()), by);
         let is_it = matches!(
             refused,
             Err(StartRefused::Command(CommandError::NotAllowed { .. }))
@@ -443,7 +496,7 @@ fn a_start_with_no_version_waits_for_the_next_renewal() {
     assert_eq!(server.serves(), Ok(zone.serial));
     assert_eq!(started.serial, None);
     assert!(started.problem.is_some());
-    let ds = started.ds.unwrap().unwrap();
+    let ds = later(&started);
     assert_eq!(ds.waits_for, DsWaitsFor::Version);
     assert!(ds.to_string().contains("yet"), "{ds}");
     assert!(!server.ds_states().contains(&DsState::AddNow));
@@ -511,8 +564,9 @@ fn a_start_that_a_restore_ended_goes_by_the_key_file() {
             let new = &zone.incoming()[0];
             assert_eq!(started.tag, new.key().dnskey().key_tag(), "{start}");
             assert_eq!(started.serial, None, "{start}");
-            assert!(started.problem.unwrap().contains("a restore ended"));
-            let ds = started.ds.unwrap().unwrap();
+            let ds = later(&started);
+            let problem = started.problem.as_ref().unwrap();
+            assert!(problem.contains("a restore ended"), "{problem}");
             assert_eq!(ds.waits_for, DsWaitsFor::Version, "{start}");
             assert!(ds.to_string().contains("yet"), "{ds}");
         }
@@ -552,11 +606,13 @@ fn two_calls_of_one_start_name_one_key() {
     let (zone, server) = Zoned::ready(role);
     let seen = std::rc::Rc::new(std::cell::RefCell::new(None));
     let second = std::rc::Rc::clone(&seen);
+    let seen_mark = server.key_mark();
     let (_hooked, runs) = outside(move |manager, run| {
         if run == 1 {
             let user = String::from("a person");
             let by = (ChangeOrigin::Api { user }, Authority::Socket);
-            *second.borrow_mut() = Some(start_by(manager, "k", role, by));
+            let ask = (role, seen_mark.clone());
+            *second.borrow_mut() = Some(start_by(manager, "k", ask, by));
         }
     });
     let first = server.start_of("k", role).unwrap();

@@ -92,7 +92,8 @@ fn a_step_rests_on_the_wait_that_was_read() {
 /// The last step of a rollover goes in while each thing that its judgment read stands: each wait, the
 /// goal, each statement and the TTL of the DS records. A statement that came after the read refuses it too.
 /// Breaks: leave out one of the four. Ask for the first wait alone. Compare a statement with no number.
-/// Look only for the statements that the caller names, or count them.
+/// Look only for the statements that the caller names, or count them. The same statement again gets a new
+/// number.
 #[test]
 fn a_last_step_rests_on_each_thing_that_was_read() {
     let name = apex("a.test");
@@ -100,7 +101,9 @@ fn a_last_step_rests_on_each_thing_that_was_read() {
         Goal(GoalChoice),
         Fact(SaidFact),
     }
-    const PARENT: Says = Says::Fact(SaidFact::Parent);
+    const fn parent(names_servers: bool) -> Says {
+        Says::Fact(SaidFact::Parent { names_servers })
+    }
     let say = |store: &SerialWitness, what: &str, goal, says: Says| {
         let command = command(what);
         let said = SaidStep {
@@ -142,14 +145,19 @@ fn a_last_step_rests_on_each_thing_that_was_read() {
     };
     // Each change after the read.
     type Change<'a> = &'a dyn Fn(&SerialWitness);
-    let changes: [(&str, Change<'_>); 9] = [
+    let changes: [(&str, Change<'_>); 10] = [
         ("nothing", &|_| {}),
+        ("the same again", &|store| {
+            say(store, "fact", 1, parent(false))
+        }),
         ("the first wait", &|store| again(store, 0)),
         ("the second wait", &|store| again(store, 1)),
         ("the goal", &|store| {
             say(store, "goal", 1, Says::Goal(GoalChoice::Finish));
         }),
-        ("the statement", &|store| say(store, "fact", 1, PARENT)),
+        ("the statement", &|store| {
+            say(store, "fact", 1, parent(true))
+        }),
         ("a statement more", &server),
         ("a statement that is gone", &gone),
         ("the TTL", &|store| ttl(store, "largest_ds_ttl = 7200")),
@@ -158,11 +166,11 @@ fn a_last_step_rests_on_each_thing_that_was_read() {
         }),
     ];
     for (what, change) in changes {
-        let stands = what == "nothing";
+        let stands = matches!(what, "nothing" | "the same again");
         let (_dir, store) = store();
         sign(&store, "a.test");
         say(&store, "one", 0, Says::Goal(GoalChoice::Finish));
-        say(&store, "two", 1, PARENT);
+        say(&store, "two", 1, parent(false));
         for kind in [WaitKind::Ds, WaitKind::Signature] {
             waits_for(&store, kind, None);
         }

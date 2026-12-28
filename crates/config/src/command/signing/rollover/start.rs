@@ -1,10 +1,11 @@
-//! The start of a rollover of the key that the parent names, which a person asks for. The zone then has
+//! The start of a rollover, which a person asks for. For the key that the parent names, the zone then has
 //! two keys that sign, and the store has the goal to finish. The person changes the DS at the parent
-//! later, once the server says that it is time.
+//! later, once the server says that it is time. For a ZSK, the new key signs nothing yet and the server
+//! does the rest. The person does not wait for the age of the key, which the start of the server asks.
 //!
 //! A start takes no key away. So a server that stops in the middle goes on with it at its next start, as
-//! with each change that a person asked for. The start of a ZSK rollover is the one of the server, and
-//! that one fails there and comes again.
+//! with each change that a person asked for. The start of a ZSK rollover that the server makes for itself
+//! fails there and comes again.
 
 use std::cell::RefCell;
 use std::fmt;
@@ -14,9 +15,10 @@ use dns_proto::{Algorithm, Ds};
 use signer::{KeyFile, KeyRole, Lengths, RolloverError, RolloverState, SigningAlgorithm};
 use state::{KeysKind, KeysRow, Recorded};
 use tadoru_core::rights::{Authority, Touched};
-use tadoru_core::{Again, CommandId, CommandState};
+use tadoru_core::{Again, ChangeOrigin, CommandId, CommandState};
 use zone::ZoneId;
 
+use super::shown::key_file_mark;
 use super::{NotRolled, Rests, new_key, started};
 use crate::command::applying::Purpose;
 use crate::command::handles::SigningHandle;
@@ -24,14 +26,20 @@ use crate::command::signing::keys::NewKeys;
 use crate::command::signing::keys::brought::is_answer_of;
 use crate::command::signing::owed::failed_with;
 use crate::command::touched::in_time;
+use crate::command::witness::apex_key;
 use crate::command::{By, CommandError, ConfigManager, KeyFileFault};
 
 /// Which key of which zone gets a new one beside it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StartRollover {
     pub zone: ZoneId,
-    /// The role that the parent names: [`KeyRole::Ksk`] in a zone with two keys, else [`KeyRole::Csk`].
+    /// [`KeyRole::Ksk`] or [`KeyRole::Zsk`] in a zone with two keys, else [`KeyRole::Csk`].
     pub role: KeyRole,
+    /// The mark of the key file that the person saw, from [`SigningShown::key_file_mark`]. It stops a
+    /// request that comes again after its rollover ended.
+    ///
+    /// [`SigningShown::key_file_mark`]: crate::SigningShown::key_file_mark
+    pub key_file: String,
 }
 
 /// What a start did. A repeat of its command gets the same, but for the DS once the zone has another key
@@ -44,11 +52,35 @@ pub struct RolloverStarted {
     /// The first version with the new key. `None` where that version was lost: the keys are in place
     /// then, and the next renewal makes a version with both.
     pub serial: Option<u32>,
-    /// `None` where the zone has another key file now. The error says why the key file does not read, and
-    /// then a later repeat can have the DS.
-    pub ds: Result<Option<LaterDs>, KeyFileFault>,
+    /// The error says why the key file does not read, and then a later repeat can have the DS.
+    pub ds: Result<StartedDs, KeyFileFault>,
     /// Why there is no version yet.
     pub problem: Option<String>,
+}
+
+/// What a start says of the DS record of its new key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StartedDs {
+    Later(LaterDs),
+    /// The zone has another key file now, so this start says nothing of a DS any more.
+    OtherKeyFile,
+    /// The new key is a ZSK. No DS record names one, so nothing changes at the parent.
+    NoneOfAZsk,
+}
+
+impl fmt::Display for StartedDs {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Later(ds) => ds.fmt(f),
+            Self::OtherKeyFile => {
+                f.write_str("the zone has another key file now, so look at the zone for its DS record")
+            }
+            Self::NoneOfAZsk => f.write_str(
+                "the server signs with the new key once each server shows it and the caches forgot the \
+                 old set",
+            ),
+        }
+    }
 }
 
 /// The DS record of the new key, which the parent must not have yet. Its text says so, with what the
@@ -92,8 +124,10 @@ impl fmt::Display for LaterDs {
 pub enum StartRefused {
     #[error("signing a zone is not open in this build")]
     NotOpen,
-    #[error("the server starts the rollover of a ZSK on its own, after zsk_days")]
-    Zsk,
+    #[error(
+        "the key file of the zone {0} is another one than the request names. Look at the zone again"
+    )]
+    OtherKeyFile(ZoneId),
     /// An import, a new key or another step has a file or a decision that waits for its end.
     #[error("another change of the keys of the zone {zone} is not at its end{}", by_command(.command))]
     KeysChange {
@@ -143,15 +177,23 @@ const fn role_word(role: KeyRole) -> &'static str {
     }
 }
 
+const fn kind_of(role: KeyRole) -> KeysKind {
+    match role {
+        KeyRole::Zsk => KeysKind::ZskRollover,
+        KeyRole::Ksk | KeyRole::Csk => KeysKind::KeyRollover,
+    }
+}
+
 /// The request in words, for the row of the command.
 fn words(role: KeyRole) -> String {
     format!("start a rollover of the {}", role_word(role))
 }
 
 impl SigningHandle<'_> {
-    /// Put a new key beside the one of `ask` that the parent names. Both sign from the first version on,
-    /// and no key goes. It needs an admin with the right to change the zone. A repeat with the same `id`
-    /// and the same question gets the answer of the first run.
+    /// Put a new key beside the one of `ask`, and no key goes. Two keys that the parent can name both sign
+    /// from the first version on. A new ZSK signs nothing yet, and its start waits for no age of the key.
+    /// It needs the right to change the zone, and an admin where the parent names the key. A repeat with
+    /// the same `id` and the same question gets the answer of the first run.
     ///
     /// # Errors
     ///
@@ -166,9 +208,6 @@ impl SigningHandle<'_> {
     ) -> Result<RolloverStarted, StartRefused> {
         if !settings::zones::signing_is_open() {
             return Err(StartRefused::NotOpen);
-        }
-        if ask.role == KeyRole::Zsk {
-            return Err(StartRefused::Zsk);
         }
         self.manager.start_rollover(id, by, ask)
     }
@@ -193,14 +232,14 @@ impl ConfigManager {
             origin: by.0.clone(),
             acting: by.2.clone(),
             zone: ask.zone.clone(),
-            kind: KeysKind::KeyRollover,
+            kind: kind_of(ask.role),
             what: &what,
             retires: None,
             rests_on: Some(Rests::Ready),
             first_write: None,
             asks: &|| {
                 in_time(&by.1)?;
-                self.ask_person(by, &ask.zone, true)
+                self.ask_person(by, &ask.zone, ask.role != KeyRole::Zsk)
             },
             is_alone: false,
             judge: &mut |base| {
@@ -241,7 +280,7 @@ impl ConfigManager {
     ) -> Result<Option<Result<RolloverStarted, StartRefused>>, StartRefused> {
         let zone = &ask.zone;
         let applying = (self.hold_for(Purpose::Command)).map_err(CommandError::from)?;
-        self.ask_person(by, zone, true)?;
+        self.ask_person(by, zone, ask.role != KeyRole::Zsk)?;
         if let Some(answer) = self.started_by(id, by, ask)? {
             return Ok(Some(answer));
         }
@@ -313,6 +352,9 @@ impl ConfigManager {
                 role: role.unwrap_or(ask.role),
             });
         }
+        if key_file_mark(&apex_key(zone.apex()), file.identity().octets()) != ask.key_file {
+            return Err(StartRefused::OtherKeyFile(id.clone()));
+        }
         if !(file.keys().iter()).any(|key| key.key().role() == ask.role) {
             return Err(StartRefused::OtherRole {
                 zone: id.clone(),
@@ -332,7 +374,8 @@ impl ConfigManager {
         }
     }
 
-    /// The answer of the ledger to the start `id`, or `None` for a new command.
+    /// The answer of the ledger to the start `id`, or `None` for a new command. The server starts the
+    /// rollover of a ZSK with the same words, and that row answers no person.
     fn started_by(
         &self,
         id: &CommandId,
@@ -344,9 +387,10 @@ impl ConfigManager {
         };
         self.ask_stored(&by.1, &row, false)?;
         let what = words(ask.role);
+        let is_of_server = matches!(row.origin, ChangeOrigin::Signing { .. });
         let keys = KeysRow::of(&row).filter(|keys| {
             let asked = (keys.zone.as_str(), keys.kind, keys.what.as_str());
-            asked == (ask.zone.as_str(), KeysKind::KeyRollover, what.as_str())
+            asked == (ask.zone.as_str(), kind_of(ask.role), what.as_str()) && !is_of_server
         });
         let Some(keys) = keys else {
             return Ok(Some(Err(self
@@ -365,11 +409,11 @@ impl ConfigManager {
         keys: &KeysRow,
         id: &ZoneId,
     ) -> Result<RolloverStarted, StartRefused> {
-        let new_ds = self.new_ds(id, keys);
+        let file = self.key_file_of(id, keys);
         // The new key file can be in place with no version, also after a restore ended the change. Both
         // keys are there then.
         let is_doubled = |problem: &str| {
-            problem.contains(&failed_with("", true)) || matches!(&new_ds, Ok(Some(_)))
+            problem.contains(&failed_with("", true)) || matches!(&file, Ok(Some(_)))
         };
         let problem =
             || (row.problem.clone()).unwrap_or_else(|| String::from("no reason was recorded"));
@@ -377,7 +421,7 @@ impl ConfigManager {
             CommandState::Activated => keys.serial,
             CommandState::Failed if is_doubled(&problem()) => None,
             CommandState::Failed => {
-                return Err(match new_ds {
+                return Err(match file {
                     Err(fault) => StartRefused::NotKnown {
                         command: row.id.clone(),
                         problem: problem(),
@@ -399,13 +443,21 @@ impl ConfigManager {
             tag: keys.tag,
             algorithm: Algorithm::new(keys.algorithm),
             serial,
-            ds: new_ds.map(|ds| ds.map(|ds| LaterDs { ds, waits_for })),
+            ds: match keys.kind {
+                KeysKind::ZskRollover => Ok(StartedDs::NoneOfAZsk),
+                _ => file.map(|file| {
+                    let ds = file.as_ref().and_then(new_ds);
+                    ds.map_or(StartedDs::OtherKeyFile, |ds| {
+                        StartedDs::Later(LaterDs { ds, waits_for })
+                    })
+                }),
+            },
             problem: row.problem,
         })
     }
 
-    /// The DS of the new key of `keys`, where the zone `id` still has the key file of that change.
-    fn new_ds(&self, id: &ZoneId, keys: &KeysRow) -> Result<Option<Ds<'static>>, KeyFileFault> {
+    /// The key file that the change of `keys` made, where the zone `id` still has it.
+    fn key_file_of(&self, id: &ZoneId, keys: &KeysRow) -> Result<Option<KeyFile>, KeyFileFault> {
         let Some(open) = &self.key_files else {
             return Ok(None);
         };
@@ -414,11 +466,15 @@ impl ConfigManager {
             return Ok(None);
         };
         let file = files.read(id, &apex)?;
-        let file = file.filter(|file| *file.identity().octets() == keys.key);
-        let new = file.iter().flat_map(KeyFile::keys);
-        let mut new = new.filter(|key| key.state() == RolloverState::Incoming);
-        Ok(new.next().and_then(|key| key.key().ds(&apex).ok()))
+        Ok(file.filter(|file| *file.identity().octets() == keys.key))
     }
+}
+
+/// The DS of the new key in `file`.
+fn new_ds(file: &KeyFile) -> Option<Ds<'static>> {
+    let mut keys = file.keys().iter();
+    let new = keys.find(|key| key.state() == RolloverState::Incoming)?;
+    new.key().ds(file.apex()).ok()
 }
 
 fn refusal(error: NotRolled, id: &ZoneId) -> StartRefused {

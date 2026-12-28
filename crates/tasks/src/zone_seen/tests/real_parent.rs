@@ -183,8 +183,15 @@ async fn a_host_with_ipv4_alone_ends_a_change_of_the_ksk() {
             expected == Naming::Whole,
             "{word:?}"
         );
-        let fact = StatedFact::ParentNamesStayingKeyAlone;
-        let (word, _) = judge(&[RolloverStatement { about, fact }]);
-        assert_eq!(word, Word::Confirms);
+        for names_servers in [false, true] {
+            let fact = StatedFact::ParentNamesStayingKeyAlone { names_servers };
+            let (word, _) = judge(&[RolloverStatement { about, fact }]);
+            let confirms = names_servers || expected == Naming::Whole;
+            assert_eq!(
+                word == Word::Confirms,
+                confirms,
+                "{names_servers}: {word:?}"
+            );
+        }
     }
 }

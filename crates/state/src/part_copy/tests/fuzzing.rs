@@ -201,6 +201,7 @@ fn the_seed_of_the_witness_brings_the_rows_of_the_signing() {
         one("SELECT COUNT(*) FROM store WHERE last_restore IS NOT NULL"),
         1
     );
+    assert_eq!(one("SELECT SUM(names_servers) FROM signing_facts"), 1);
     let page = one("PRAGMA page_size");
     assert!(one("SELECT MAX(length(frames)) FROM signing_targets") > page);
     let found = copy_for_fuzzing(&seed);
