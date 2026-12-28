@@ -13,7 +13,7 @@ pub(crate) use blocking_read::{BlockingRead, GATE_DEFAULTS, without_gate_default
 
 /// Fills each property of the components of the files from its rule.
 ///
-/// The reads, `Server`, `ZoneDefaults`, `Node`, `Forward`, `NegativeTrustAnchor`, `Blocking`,
+/// The reads, `Server`, `ZoneDefaults`, `Audit`, `Node`, `Forward`, `NegativeTrustAnchor`, `Blocking`,
 /// `BlockingSource`, `BlockingEntry`, `BlockingRegex`, `Clients`, `ClientsClient`,
 /// `ClientsGroup`, `ZoneTransfer` and `TransferAllow`, get the limits and `default`. The bodies, `ServerPatch`, `NodePatch`,
 /// `BlockingPatch` and `ClientsPatch`, get the limits alone: in a body, a key that is left out
@@ -63,14 +63,17 @@ impl utoipa::Modify for SettingRules {
             settings::raw::Blocking::from(&settings::Blocking::default()),
         );
         let zones = server.get("zones").cloned().unwrap_or_default();
+        let audit = server.get("audit").cloned().unwrap_or_default();
         let zone_rules = settings::zone_defaults::RULES;
+        let audit_rules = settings::audit::RULES;
         let patch_zone_rules = patch_zone_rules();
         let patch_node_rules = patch_node_rules();
         let client = settings::raw::Client::RULES;
         let group = settings::raw::Group::RULES;
-        let tables: [(&str, &[&[Rule]], Defaults); 18] = [
+        let tables: [(&str, &[&[Rule]], Defaults); 19] = [
             ("Server", &[settings::Server::RULES], Defaults::Code(server)),
             ("ZoneDefaults", &[zone_rules], Defaults::Code(zones)),
+            ("Audit", &[audit_rules], Defaults::Code(audit)),
             ("Forward", &[settings::raw::Forward::RULES], Defaults::Rules),
             (
                 "NegativeTrustAnchor",
@@ -80,7 +83,7 @@ impl utoipa::Modify for SettingRules {
             ("Node", &[settings::Node::RULES], Defaults::Code(node)),
             (
                 "ServerPatch",
-                &[settings::Server::RULES, &patch_zone_rules],
+                &[settings::Server::RULES, &patch_zone_rules, audit_rules],
                 Defaults::None,
             ),
             (
@@ -266,10 +269,11 @@ fn fill_component(
     };
     let mut filled = 0;
     for rule in rules.iter().flat_map(|table| table.iter()) {
-        // `ZoneDefaults` holds the keys of `[zones]` without the prefix, and `ServerPatch` holds
-        // them by their dotted names, as the rules do.
+        // `ZoneDefaults` and `Audit` hold the keys of `[zones]` and `[audit]` without the prefix,
+        // and `ServerPatch` holds them by their dotted names, as the rules do.
         let key = match name {
             "ZoneDefaults" => rule.setting.strip_prefix("zones.").unwrap_or(rule.setting),
+            "Audit" => rule.setting.strip_prefix("audit.").unwrap_or(rule.setting),
             _ => rule.setting,
         };
         let Some(property) = properties.get_mut(key) else {

@@ -258,6 +258,31 @@ fn the_schema_of_the_help_page_setting() {
     assert_eq!(at("NodePatch", "default"), None);
 }
 
+/// `keep_days` of `[audit]` has its bounds in the read and in the body of `PATCH /api/server`, and
+/// its default in the read alone.
+/// Break: leave out the row of `Audit`, or the rules of `[audit]` in the row of `ServerPatch`.
+#[test]
+fn the_schema_of_the_days_of_the_audit() {
+    let document = document();
+    let at = |component: &str, key: &str, keyword: &str| {
+        node(&document, component, key).get(keyword).cloned()
+    };
+    for (component, key) in [("Audit", "keep_days"), ("ServerPatch", "audit.keep_days")] {
+        assert_eq!(
+            at(component, key, "minimum"),
+            Some(json!(30)),
+            "{component}"
+        );
+        assert_eq!(
+            at(component, key, "maximum"),
+            Some(json!(3650)),
+            "{component}"
+        );
+    }
+    assert_eq!(at("Audit", "keep_days", "default"), Some(json!(365)));
+    assert_eq!(at("ServerPatch", "audit.keep_days", "default"), None);
+}
+
 /// `recursion_private_on_global` is a boolean of `GET` and `PATCH /api/node`, `false` by default in
 /// the read and with no default in a body, and it waits for no restart: a revision applies it.
 /// Break: a default of `true` in the rules of `config`, or no field in the raw type.
@@ -564,12 +589,18 @@ fn the_schema_of_blocking_says_what_its_checks_say() {
 }
 
 /// The components that take rules, with their tables, and whether they are reads.
-fn components() -> [(&'static str, Vec<Rule>, bool); 17] {
+fn components() -> [(&'static str, Vec<Rule>, bool); 18] {
     let zones = settings::zone_defaults::RULES;
-    let patch = [settings::Server::RULES, &super::patch_zone_rules()].concat();
+    let patch = [
+        settings::Server::RULES,
+        &super::patch_zone_rules(),
+        settings::audit::RULES,
+    ]
+    .concat();
     [
         ("Server", settings::Server::RULES.to_vec(), true),
         ("ZoneDefaults", zones.to_vec(), true),
+        ("Audit", settings::audit::RULES.to_vec(), true),
         ("Forward", settings::raw::Forward::RULES.to_vec(), true),
         (
             "NegativeTrustAnchor",
@@ -655,6 +686,7 @@ fn each_rule_reaches_its_property() {
         for rule in &rules {
             let key = match component {
                 "ZoneDefaults" => rule.setting.trim_start_matches("zones."),
+                "Audit" => rule.setting.trim_start_matches("audit."),
                 _ => rule.setting,
             };
             assert!(
@@ -667,6 +699,7 @@ fn each_rule_reaches_its_property() {
             let rule = rules.iter().find(|rule| {
                 let setting = match component {
                     "ZoneDefaults" => rule.setting.strip_prefix("zones.").unwrap_or(""),
+                    "Audit" => rule.setting.strip_prefix("audit.").unwrap_or(""),
                     _ => rule.setting,
                 };
                 setting == key
@@ -872,6 +905,7 @@ fn derived(component: &str) -> Value {
     let schema = match component {
         "Server" => settings::raw::Server::schema(),
         "ZoneDefaults" => settings::raw::ZoneDefaults::schema(),
+        "Audit" => settings::raw::Audit::schema(),
         "Forward" => settings::raw::Forward::schema(),
         "NegativeTrustAnchor" => settings::raw::NegativeTrustAnchor::schema(),
         "Node" => settings::raw::Node::schema(),
@@ -1112,6 +1146,7 @@ fn a_default_of_a_read_is_the_value_that_runs() {
     );
     assert_eq!(default("ZoneDefaults", "serial"), Some(json!("increment")));
     assert_eq!(default("ZoneDefaults", "name_server"), None);
+    assert_eq!(default("Audit", "keep_days"), Some(json!(365)));
     assert_eq!(default("NegativeTrustAnchor", "probe"), Some(json!(true)));
     assert_eq!(default("NegativeTrustAnchor", "until"), None);
     assert_eq!(default("Forward", "rebind_protection"), Some(json!(true)));
