@@ -275,6 +275,12 @@ export type Applied = {
      */
     command: string;
     /**
+     * The serial of the freeze that went with a deleted zone. Present only where the zone was stopped
+     * while it was frozen, because each other frozen zone is not deleted. Each edit of its files that
+     * waited for a thaw is gone too. A repeat of the deletion does not have it.
+     */
+    dropped_freeze?: number | null;
+    /**
      * The revision the change became.
      */
     revision: number;
@@ -9687,6 +9693,11 @@ export type SigningKeyDone = {
 export type SigningKeyOutcome = 'made' | 'in_place_before' | 'not_in_place' | 'not_known';
 
 /**
+ * A later server can add a value.
+ */
+export type SigningKeyWarning = 'backup_needs_passphrase';
+
+/**
  * Where the signing of a zone stands. A later server can add a value, so a client accepts one that it
  * does not know.
  */
@@ -9711,13 +9722,17 @@ export type SigningTurnedOn = {
      * The revision with the new settings. Absent where they were there already.
      */
     revision?: number;
+    /**
+     * What the change means for the care of the server, for a program. Absent where there is none.
+     */
+    warnings?: Array<SigningKeyWarning>;
 };
 
 /**
  * What a warning is about. A later server can add a value, so a client accepts one that it does not
  * know.
  */
-export type SigningWarningCode = 'facts_unknown' | 'no_proof_of_time' | 'expire_too_long' | 'retired_keys' | 'other_key_file' | 'other_policy';
+export type SigningWarningCode = 'facts_unknown' | 'no_proof_of_time' | 'expire_too_long' | 'retired_keys' | 'other_key_file' | 'other_policy' | 'backup_needs_passphrase';
 
 /**
  * One warning about the signing of a zone.
@@ -18377,7 +18392,7 @@ export type DeleteErrors = {
      */
     408: Problem;
     /**
-     * The zone is frozen (`zone-frozen`): thaw it first. Zones name this catalog zone in `catalog` or `catalog_leaving` (`catalog-in-use`, with their ids in `zones`): take the key out of each first. A secondary catalog zone lists the zone (`catalog-member`): remove it at the producer of the catalog, or remove the catalog. Or a revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, a weak tag, or an empty list), or a change already refused. A request with a key keeps its first refusal, the 404, 409 and 422 of the checks of this route included, so it goes again with a new key, or with none
+     * The zone is frozen (`zone-frozen`): thaw it first. A frozen zone that is stopped takes no thaw, so it is deleted. Zones name this catalog zone in `catalog` or `catalog_leaving` (`catalog-in-use`, with their ids in `zones`): take the key out of each first. A secondary catalog zone lists the zone (`catalog-member`): remove it at the producer of the catalog, or remove the catalog. Or a revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, a weak tag, or an empty list), or a change already refused. A request with a key keeps its first refusal, the 404, 409 and 422 of the checks of this route included, so it goes again with a new key, or with none
      */
     409: Problem;
     /**
@@ -18406,7 +18421,7 @@ export type DeleteError = DeleteErrors[keyof DeleteErrors];
 
 export type DeleteResponses = {
     /**
-     * Deleted, with the revision it became. A repeat of a request with its key gets this answer of its first try. An account whose right is on this zone alone gets `404` for the repeat, because the zone is not there any more
+     * Deleted, with the revision it became. `dropped_freeze` is there where the zone was frozen and stopped, and it gives the serial of the freeze that went with the zone. A repeat of a request with its key gets this answer of its first try, without `dropped_freeze`. An account whose right is on this zone alone gets `404` for the repeat, because the zone is not there any more
      */
     200: Applied;
 };
@@ -19713,6 +19728,91 @@ export type TurnSigningOnResponses = {
 };
 
 export type TurnSigningOnResponse = TurnSigningOnResponses[keyof TurnSigningOnResponses];
+
+export type ImportSigningKeyData = {
+    /**
+     * The key file, PEM or DER, 8 KiB at most
+     */
+    body: string;
+    headers?: {
+        /**
+         * Names this change, so sending it again answers what the first one did
+         */
+        'idempotency-key'?: string | null;
+    };
+    path: {
+        /**
+         * The id of the zone, the name of its directory under `zones/`
+         */
+        id: string;
+    };
+    query?: {
+        /**
+         * The algorithm of the key. Where it is absent, the one that the zone asks for, and
+         * `ecdsap256sha256` for a zone that asks for no signing.
+         */
+        algorithm?: AskedAlgorithm;
+    };
+    url: '/api/zones/{id}/signing/keys/import';
+};
+
+export type ImportSigningKeyErrors = {
+    /**
+     * The id is not the id of a zone, or the query or the `Idempotency-Key` does not read
+     */
+    400: Problem;
+    /**
+     * No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    401: Problem;
+    /**
+     * The request sends a credential, which this route does not take, also not one of an admin (`forbidden`). An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     */
+    403: Problem;
+    /**
+     * The running revision holds no zone of an operator with this id. A door of the network answers the same for each request
+     */
+    404: Problem;
+    /**
+     * The body was not whole 10 seconds after the head (`body-too-slow`).
+     */
+    408: Problem;
+    /**
+     * The zone cannot take this key as it stands, or this version cannot sign it (`signing-refused`), and the detail says why and what to do. Nothing of this request changed then. Or an earlier change is not at its end (`not-settled`). Or this change is recorded and not at its end (`not-settled`, and the detail says so). Or other changes sign zones now (`signing-busy`). Or this change failed (`already-refused`)
+     */
+    409: Problem;
+    /**
+     * The body passes the limit of this route, 8 KiB (`body-too-large`).
+     */
+    413: Problem;
+    /**
+     * The body gives no key that the zone can take (`invalid-key`), and the detail says why. Or the command id names another command
+     */
+    422: Problem;
+    /**
+     * Another import runs (`busy`). Send the request again after `Retry-After`. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     */
+    429: Problem;
+    /**
+     * The store of the state failed. It is not known if the change came, so read `GET` on the signing of the zone
+     */
+    500: Problem;
+    /**
+     * The zones are not published yet, too many changes wait, the change did not begin within the write timeout and this request changes nothing (`out-of-time`), it began and goes on (`still-writing`), or the server is stopping. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
+     */
+    503: Problem;
+};
+
+export type ImportSigningKeyError = ImportSigningKeyErrors[keyof ImportSigningKeyErrors];
+
+export type ImportSigningKeyResponses = {
+    /**
+     * The change ran, and it has no `revision`. `made` says that the key came into its place, and `in_place_before` that it was there already. With `not_in_place` and `not_known` the change is no success, and `problem` says what did not happen
+     */
+    200: SigningTurnedOn;
+};
+
+export type ImportSigningKeyResponse = ImportSigningKeyResponses[keyof ImportSigningKeyResponses];
 
 export type ThawData = {
     /**

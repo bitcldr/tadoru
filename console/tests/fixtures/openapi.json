@@ -14058,7 +14058,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Deleted, with the revision it became. A repeat of a request with its key gets this answer of its first try. An account whose right is on this zone alone gets `404` for the repeat, because the zone is not there any more",
+            "description": "Deleted, with the revision it became. `dropped_freeze` is there where the zone was frozen and stopped, and it gives the serial of the freeze that went with the zone. A repeat of a request with its key gets this answer of its first try, without `dropped_freeze`. An account whose right is on this zone alone gets `404` for the repeat, because the zone is not there any more",
             "content": {
               "application/json": {
                 "schema": {
@@ -14123,7 +14123,7 @@
             }
           },
           "409": {
-            "description": "The zone is frozen (`zone-frozen`): thaw it first. Zones name this catalog zone in `catalog` or `catalog_leaving` (`catalog-in-use`, with their ids in `zones`): take the key out of each first. A secondary catalog zone lists the zone (`catalog-member`): remove it at the producer of the catalog, or remove the catalog. Or a revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, a weak tag, or an empty list), or a change already refused. A request with a key keeps its first refusal, the 404, 409 and 422 of the checks of this route included, so it goes again with a new key, or with none",
+            "description": "The zone is frozen (`zone-frozen`): thaw it first. A frozen zone that is stopped takes no thaw, so it is deleted. Zones name this catalog zone in `catalog` or `catalog_leaving` (`catalog-in-use`, with their ids in `zones`): take the key out of each first. A secondary catalog zone lists the zone (`catalog-member`): remove it at the producer of the catalog, or remove the catalog. Or a revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, a weak tag, or an empty list), or a change already refused. A request with a key keeps its first refusal, the 404, 409 and 422 of the checks of this route included, so it goes again with a new key, or with none",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -16873,7 +16873,8 @@
                     "outcome": "made",
                     "tag": 60485
                   },
-                  "revision": 12
+                  "revision": 12,
+                  "warnings": ["backup_needs_passphrase"]
                 }
               }
             }
@@ -16990,6 +16991,193 @@
           },
           "503": {
             "description": "The zones are not published yet, too many changes wait, the change did not settle inside the write timeout and goes on (`still-writing`), or the server is stopping. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/zones/{id}/signing/keys/import": {
+      "post": {
+        "tags": ["zones"],
+        "summary": "Give a zone a signing key that you bring, in the running server.",
+        "description": "The body is one private key of PKCS #8 with no encryption, in PEM or DER, 8 KiB at most. The key\nsigns everything in the zone. The server never gives it back, and it logs no part of it. Keep your\nkey file until the import is done.\n\nA zone that asks for signing is signed with the key, and the answer comes once it serves its\nsigned version. A zone that asks for none, and a zone whose name is held, get the key file alone. A\nkey file that is in place stays under another name. A zone that is signed takes no key.\n\nSend an `Idempotency-Key`. A repeat with the same key and the same key file gets the answer of the\nfirst request, and another key file or another algorithm with it is refused. That answer says what the\nfirst request did, and not what stands now, so read `GET` on the signing of the zone and the audit\nbefore a new import. The change shows in the audit, and makes no revision.\n\nWhere the change did not begin within the time of the request, it does not begin later, and the answer\nis `out-of-time`. A change that began goes on to its end.\n\nThis version cannot sign zones yet, so it refuses each request with `signing-refused`.\n\nRole: the server's own uid or root on the socket, with no credential. The doors of the network\nhave no such route.",
+        "operationId": "import_signing_key",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The id of the zone, the name of its directory under `zones/`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "algorithm",
+            "in": "query",
+            "description": "The algorithm of the key. Where it is absent, the one that the zone asks for, and\n`ecdsap256sha256` for a zone that asks for no signing.",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/AskedAlgorithm"
+            }
+          },
+          {
+            "name": "idempotency-key",
+            "in": "header",
+            "description": "Names this change, so sending it again answers what the first one did",
+            "required": false,
+            "schema": {
+              "type": ["string", "null"]
+            }
+          }
+        ],
+        "requestBody": {
+          "description": "The key file, PEM or DER, 8 KiB at most",
+          "content": {
+            "application/octet-stream": {
+              "schema": {
+                "type": "string"
+              },
+              "example": "-----BEGIN PRIVATE KEY-----\n...\n-----END PRIVATE KEY-----\n"
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The change ran, and it has no `revision`. `made` says that the key came into its place, and `in_place_before` that it was there already. With `not_in_place` and `not_known` the change is no success, and `problem` says what did not happen",
+            "headers": {
+              "cache-control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "`no-store`"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SigningTurnedOn"
+                },
+                "example": {
+                  "key": {
+                    "algorithm": "ecdsap256sha256",
+                    "outcome": "made",
+                    "tag": 60485
+                  },
+                  "warnings": ["backup_needs_passphrase"]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The id is not the id of a zone, or the query or the `Idempotency-Key` does not read",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The request sends a credential, which this route does not take, also not one of an admin (`forbidden`). An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The running revision holds no zone of an operator with this id. A door of the network answers the same for each request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "The body was not whole 10 seconds after the head (`body-too-slow`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The zone cannot take this key as it stands, or this version cannot sign it (`signing-refused`), and the detail says why and what to do. Nothing of this request changed then. Or an earlier change is not at its end (`not-settled`). Or this change is recorded and not at its end (`not-settled`, and the detail says so). Or other changes sign zones now (`signing-busy`). Or this change failed (`already-refused`)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body passes the limit of this route, 8 KiB (`body-too-large`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The body gives no key that the zone can take (`invalid-key`), and the detail says why. Or the command id names another command",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Another import runs (`busy`). Send the request again after `Retry-After`. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The store of the state failed. It is not known if the change came, so read `GET` on the signing of the zone",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The zones are not published yet, too many changes wait, the change did not begin within the write timeout and this request changes nothing (`out-of-time`), it began and goes on (`still-writing`), or the server is stopping. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -17513,6 +17701,12 @@
           "command": {
             "type": "string",
             "description": "The identifier it was recorded under, so a client can ask about it."
+          },
+          "dropped_freeze": {
+            "type": ["integer", "null"],
+            "format": "int32",
+            "description": "The serial of the freeze that went with a deleted zone. Present only where the zone was stopped\nwhile it was frozen, because each other frozen zone is not deleted. Each edit of its files that\nwaited for a thaw is gone too. A repeat of the deletion does not have it.",
+            "minimum": 0
           },
           "revision": {
             "type": "integer",
@@ -28202,6 +28396,11 @@
         "description": "Whether the zone has a new key. A later server can add a value. A client treats one that it does not\nknow as `not_known`.",
         "enum": ["made", "in_place_before", "not_in_place", "not_known"]
       },
+      "SigningKeyWarning": {
+        "type": "string",
+        "description": "A later server can add a value.",
+        "enum": ["backup_needs_passphrase"]
+      },
       "SigningState": {
         "type": "string",
         "description": "Where the signing of a zone stands. A later server can add a value, so a client accepts one that it\ndoes not know.",
@@ -28238,6 +28437,13 @@
             "format": "int64",
             "description": "The revision with the new settings. Absent where they were there already.",
             "minimum": 0
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SigningKeyWarning"
+            },
+            "description": "What the change means for the care of the server, for a program. Absent where there is none."
           }
         }
       },
@@ -28250,7 +28456,8 @@
           "expire_too_long",
           "retired_keys",
           "other_key_file",
-          "other_policy"
+          "other_policy",
+          "backup_needs_passphrase"
         ]
       },
       "SigningWarningRow": {
