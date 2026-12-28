@@ -7,10 +7,12 @@
 //! one file leaves out is no dead code of the others.
 #![allow(dead_code)]
 
+// By its path, so that the files that take this module by a path of their own find it too.
+#[path = "../lists/answer.rs"]
+pub mod answer;
 #[path = "../common/free_locks.rs"]
 mod free_locks;
 
-use std::io::{Read as _, Write as _};
 use std::net::UdpSocket;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -432,14 +434,8 @@ pub fn request(
         head.push_str(&format!("{name}: {value}\r\n"));
     }
     head.push_str("\r\n");
-    stream
-        .write_all(head.as_bytes())
-        .and_then(|()| stream.write_all(body))
-        .expect("the request goes out");
-    let mut answer = String::new();
-    stream
-        .read_to_string(&mut answer)
-        .expect("the answer reads");
+    let answer =
+        answer::exchange(&mut stream, head.as_bytes(), body).expect("the request and its answer");
     let (top, body) = answer.split_once("\r\n\r\n").expect("a head and a body");
     let status = top
         .split(' ')

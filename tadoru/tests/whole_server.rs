@@ -12,6 +12,8 @@
 mod common;
 mod lists;
 
+#[path = "whole_server/answer_reader.rs"]
+mod answer_reader;
 #[path = "whole_server/authority.rs"]
 mod authority;
 #[path = "whole_server/blocking.rs"]
