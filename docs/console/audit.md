@@ -28,6 +28,8 @@ The newest row is first. Each row has:
 - "Result":
   - "Done" in green: it worked.
   - "Failed" in red: it did not work. The panel of the row says why.
+  - "Not known if it was done" in yellow-brown: a restore of a backup ended the row, and nothing says if the
+    action was done. The row does not change any more.
   - "Began, and the end is not known" in yellow-brown: the server wrote that the action began, and then it
     did not write an end. For example, the server stopped in between. The action can be done or not done.
 
@@ -45,7 +47,8 @@ keep it as a bookmark or send it to somebody.
 - The time: "Last 24 hours", "Last 7 days", "Last 30 days" or "All time".
 - "Who did it": the name of an account. Type the whole name. Capital letters count, so "Dana" does not find
   "dana".
-- "Kind": "Settings and zones", "Accounts", "Logins" or "Actions".
+- "Kind": "Settings and zones", "Accounts", "Logins", "Actions" or "Overrides of signing". An override is a
+  decision about a signed zone that the server does not make by itself, such as the end of its signing.
 - "Action": one action, such as "Flushed the cache".
 - "Include changes by machines": also shows the changes of records that the server made by itself or for a
   device. There can be very many, so they are off at first.

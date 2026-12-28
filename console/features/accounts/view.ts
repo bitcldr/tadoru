@@ -5,7 +5,8 @@
 // each account by its id.
 import type { AccountChangeRow, AccountRow, ChangeAccount, NewAccount } from "../../lib/api/accounts.ts"
 import type { Problem } from "../../lib/api/problem.ts"
-import { PASSWORD_SETTING, type TokenRow } from "../../lib/api/tokens.ts"
+import { proofOf } from "../../lib/api/proof.ts"
+import type { TokenRow } from "../../lib/api/tokens.ts"
 import { formatDayClock } from "../../lib/format.ts"
 import { SECOND_MS } from "../../lib/hours.ts"
 import type { Phrase } from "../../lib/phrase.ts"
@@ -62,10 +63,17 @@ export function roleChoices(current?: string): string[] {
 // name means no shown name.
 export type AccountFields = { name: string; role: string; display: string }
 
-// The body of "New account". An empty shown name stays out of it.
-export function newAccountBody(fields: AccountFields): NewAccount {
+// The body of "New account", with the first password of the account and the password of the user
+// (`own`). An empty shown name stays out of it.
+export function newAccountBody(fields: AccountFields, password: string, own: string): NewAccount {
   const { name, role, display } = fields
-  return display === "" ? { name, role } : { name, role, display }
+  return { name, role, ...(display === "" ? {} : { display }), password, ...proofOf(own) }
+}
+
+// True where an edit makes the account an administrator, so the server asks for the password of the
+// user again.
+export function givesAdmin(before: string, role: string): boolean {
+  return role === "admin" && before !== "admin"
 }
 
 // The body of "Edit": only the fields that changed, or null when none did.
@@ -176,14 +184,6 @@ export function newTokenEdited(
   copied = false,
 ): boolean {
   return token === null ? typed.label !== "" || typed.password !== "" : !copied
-}
-
-// True when a refusal of "Make token" shows under "Your password": a
-// password that is not the one of the account (401), or none (400). The
-// server names the field in `setting`. Every other problem shows at the top
-// of the form, and a 401 with no setting is an ended session.
-export function refusesTokenPassword(problem: Problem): boolean {
-  return problem.setting === PASSWORD_SETTING && (problem.status === 400 || problem.status === 401)
 }
 
 // The toast after an admin set the password of another account. The server

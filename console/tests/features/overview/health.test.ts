@@ -751,6 +751,7 @@ type SecretReason = NonNullable<Health["secrets"]>[number]["reason"]
 
 const SECRET_HELP: [SecretReason, string][] = [
   ["link", "kind"],
+  ["hard_link", "hard_link"],
   ["not_a_file", "kind"],
   ["wrong_owner", "owner"],
   ["wrong_mode", "mode"],

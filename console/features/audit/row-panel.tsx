@@ -51,7 +51,7 @@ export function RowPanel({ row, names, filters, admin, onFilter, onClose, finalF
     <DetailDrawer
       open={row !== null}
       onClose={onClose}
-      title={shown === null ? "" : actionWords(shown.action, t)}
+      title={shown === null ? "" : actionWords(shown.action, t, shown.ledger)}
       description={t("audit.panel.about")}
       finalFocus={finalFocus}
       actions={shown === null ? null : <Actions row={shown} names={names} filters={filters} onFilter={onFilter} />}
@@ -207,7 +207,7 @@ function Actions({
     items.push({ text: t("audit.panel.byWho", { who }), next: { ...filters, who } })
   if (action !== filters.action)
     items.push({
-      text: t("audit.panel.byAction", { action: actionWords(action, t) }),
+      text: t("audit.panel.byAction", { action: actionWords(action, t, filters.ledger) }),
       next: { ...filters, action },
     })
   if (object != null && JSON.stringify(ofObject) !== JSON.stringify(filters))

@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next"
 import { ChoiceBox } from "@/components/forms/choice-box"
 import { TextField } from "@/components/forms/text-field"
 import { Field, FieldLabel } from "@/components/ui/field"
+import type { OwnPasswordState } from "@/features/accounts/use-own-password"
 import { type PasswordProblem, rolePhrase } from "@/features/accounts/view"
 
 type NewPasswordProps = {
@@ -55,6 +56,24 @@ export function NewPasswordFields({
         error={check?.field === "again" ? check.phrase : null}
       />
     </>
+  )
+}
+
+// "Your password": the password of the user, which the server asks for again before a change that
+// outlives the session. `help` is the i18next key of its help.
+export function OwnPasswordField({ own, help }: { own: OwnPasswordState; help: string }) {
+  return (
+    <TextField
+      label="accounts.ownPassword"
+      help={help}
+      type="password"
+      value={own.value}
+      onChange={own.setValue}
+      autoComplete="current-password"
+      required
+      error={own.error}
+      inputRef={own.inputRef}
+    />
   )
 }
 

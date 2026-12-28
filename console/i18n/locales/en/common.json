@@ -1603,11 +1603,13 @@
     "remove": "Remove",
     "newPassword": "Password",
     "passwordAgain": "Password again",
+    "ownPassword": "Your password",
+    "ownPasswordHelp": "The password that you log in with, not the one of this account. This change needs it.",
+    "ownPasswordNewHelp": "The password that you log in with, not the one of the new account. The server makes the account only with it.",
     "sessionsEnd": "Every session and every token of this account ends.",
     "create": "Make account",
     "saveEdit": "Save",
     "created": "Made the account {{name}}",
-    "noPassword": "{{name}} exists, but has no password yet",
     "edited": "Changed the account {{name}}",
     "passwordDone": "Set the password of {{name}}",
     "passwordDoneTokens_one": "Set the password of {{name}}, and ended its token",
@@ -1675,7 +1677,6 @@
     "newToken": "New token",
     "tokenLabel": "Label",
     "tokenLabelHelp": "Optional. At most 200 characters.",
-    "tokenPassword": "Your password",
     "tokenPasswordHelp": "The password that you log in with. A new token needs it.",
     "makeToken": "Make token",
     "tokenOnce": "Copy this token now. The server shows it only once.",
@@ -1741,7 +1742,8 @@
       "configuration": "Settings and zones",
       "accounts": "Accounts",
       "sessions": "Logins",
-      "acts": "Actions"
+      "acts": "Actions",
+      "overrides": "Overrides of signing"
     },
     "who": {
       "label": "Who did it",
@@ -1762,7 +1764,8 @@
     "result": {
       "done": "Done",
       "failed": "Failed",
-      "started": "Began, and the end is not known"
+      "started": "Began, and the end is not known",
+      "unknown": "Not known if it was done"
     },
     "action": {
       "change": "Changed the settings",
@@ -1774,6 +1777,11 @@
       "display": "Changed a shown name",
       "password": "Set a password",
       "delete": "Removed an account",
+      "delete-any": "Removed an account or a signed zone",
+      "delete-zone": "Removed a zone that was signed",
+      "serve": "Ended the hold of a signed zone",
+      "leave": "Stopped the signing of a zone",
+      "resume": "Signed a zone again",
       "token": "Made an API token",
       "revoke-token": "Revoked an API token",
       "group-create": "Made a group of accounts",
@@ -2116,6 +2124,7 @@
       "zone": "The zone {{zone}} takes no update: {{reason}}",
       "secret": {
         "link": "The server cannot read the secret {{name}}: its file is a symbolic link",
+        "hard_link": "The server cannot read the secret {{name}}: its file has a second name, a hard link",
         "not_a_file": "The server cannot read the secret {{name}}: its path is not a regular file",
         "wrong_owner": "The server cannot read the secret {{name}}: another account owns its file",
         "wrong_mode": "The server cannot read the secret {{name}}: the mode of its file is not 0600",
@@ -2296,6 +2305,7 @@
           "mode": "A secret of this node, such as a password, is a file under secrets/node/ of the state root of the server. The server reads it only where the file has the mode 0600 and the directories secrets/ and secrets/node/ have the mode 0700, so no other account can read it. Run chmod 600 on the file, or chmod 700 on the directory, then restart the server.",
           "owner": "A secret of this node, such as a password, is a file under secrets/node/ of the state root of the server. The server reads it only where the account that runs the server owns the file and the directories secrets/ and secrets/node/. As root, give them to that account with chown, then restart the server.",
           "kind": "A secret of this node, such as a password, is a regular file under secrets/node/ of the state root of the server. The server follows no symbolic link, so no other file can take its place. Put a regular file at the path, then restart the server. Or remove it, and the secret is then not set.",
+          "hard_link": "A secret is a file under secrets/ of the state root of the server. The server reads it only where the file has one name, so nobody can read or change it through another one. Remove the other name of the file, or write the secret again.",
           "directory_kind": "The secrets of this node, such as a password, are files in the directories secrets/ and secrets/node/ of the state root of the server. The server follows no symbolic link, so no other directory can take their place. Put a real directory at the path, then restart the server. A removal of secrets/ or secrets/node/ clears every secret of the node.",
           "value": "A secret of this node, such as a password, is a file under secrets/node/ of the state root of the server. It holds 1 to 1024 bytes of UTF-8 text, with no NUL and no line break, also not at the end. Write the value again in that form, then restart the server. Or remove the file, and the secret is then not set.",
           "unread": "A secret of this node, such as a password, is a file under secrets/node/ of the state root of the server. The server could not open or read the file or its directory, for example because of the permissions of the state root or a fault of the disk. Fix the cause, then restart the server.",

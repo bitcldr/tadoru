@@ -10,10 +10,12 @@ import {
   setPassword,
 } from "../../../lib/api/accounts.ts"
 import { setUnauthorizedHandler } from "../../../lib/api/client.ts"
+import type { Result } from "../../../lib/api/client.ts"
 import { NETWORK_PROBLEM_TYPE } from "../../../lib/api/problem.ts"
 import * as session from "../../../lib/session/store.ts"
 import { followsSignal, type Call, headersOf, heldFetch, json, problem, stubFetch } from "../../helpers.ts"
 
+const PROOF = { password: "the password of dana" }
 const ADMIN = { id: "1", user: "dana", role: "admin" as const }
 
 afterEach(() => {
@@ -75,7 +77,13 @@ test("readAccounts gives a network problem when fetch fails", async () => {
 test("createAccount sends POST /api/accounts with the forgery token and the body, and a 201 is a success", async () => {
   session.set({ identity: ADMIN, csrf: "token-1" })
   const { calls, send } = stubFetch(() => json(ROW, 201))
-  const account = { name: "bob", role: "operator", display: "Bob Smith" }
+  const account = {
+    name: "bob",
+    role: "operator",
+    display: "Bob Smith",
+    password: "a long new password",
+    proof: PROOF,
+  }
   const result = await createAccount(account, send)
   assert.equal(calls[0]?.url, "/api/accounts")
   assert.equal(calls[0]?.init.method, "POST")
@@ -160,8 +168,8 @@ test("setPassword sends PUT to the password path of the account, with the id enc
 
 test("setPassword sends no current when the admin sets the password of another account", async () => {
   const { calls, send } = stubFetch(() => json({ tokens_ended: 0 }))
-  await setPassword("2", { password: "a long new password" }, send)
-  assert.deepEqual(bodyOf(calls[0]), { password: "a long new password" })
+  await setPassword("2", { password: "a long new password", proof: PROOF }, send)
+  assert.deepEqual(bodyOf(calls[0]), { password: "a long new password", proof: PROOF })
 })
 
 test("a 401 to setPassword gives its problem and does not call the handler of an ended session", async () => {
@@ -184,19 +192,38 @@ test("a 401 to setPassword gives its problem and does not call the handler of an
   assert.equal(ended, 0)
 })
 
-test("a 401 to setPassword with no current password ends the session", async () => {
-  // An admin who sets the password of another account sends no current
-  // password, so a 401 can only mean that the session of the admin ended.
-  session.set({ identity: ADMIN, csrf: "token-1" })
-  let ended = 0
-  setUnauthorizedHandler(() => {
-    ended += 1
-  })
-  const { send } = stubFetch(() => problem(401, { type: "/problems/unauthenticated", title: "Unauthenticated" }))
-  const result = await setPassword("2", { password: "a long new password" }, send)
-  assert.ok(!result.ok)
-  assert.equal(ended, 1)
-})
+// The calls that carry the password of the user as a proof. A 401 that names the proof is a wrong
+// password, and every other 401 is an ended session, or an account that changed meanwhile.
+const PROVED: [string, (send: typeof fetch) => Promise<Result<unknown>>][] = [
+  [
+    "createAccount",
+    (send) => createAccount({ name: "bob", role: "viewer", password: "a long new password", proof: PROOF }, send),
+  ],
+  ["changeAccount", (send) => changeAccount("2", { role: "admin", proof: PROOF }, send)],
+  ["setPassword", (send) => setPassword("2", { password: "a long new password", proof: PROOF }, send)],
+]
+
+for (const [name, send401] of PROVED) {
+  for (const [setting, runs] of [
+    ["proof", 0],
+    [undefined, 1],
+    ["name", 1],
+  ] as const) {
+    test(`a 401 to ${name} that names ${setting ?? "no setting"} ${runs === 0 ? "keeps" : "ends"} the session`, async () => {
+      session.set({ identity: ADMIN, csrf: "token-1" })
+      let ended = 0
+      setUnauthorizedHandler(() => {
+        ended += 1
+      })
+      const body = { type: "/problems/unauthenticated", title: "No", ...(setting && { setting }) }
+      const { send } = stubFetch(() => problem(401, body))
+      const result = await send401(send)
+      assert.ok(!result.ok)
+      assert.equal(result.problem.setting, setting)
+      assert.equal(ended, runs)
+    })
+  }
+}
 
 test("a 401 to another account route calls the handler of an ended session", async () => {
   let ended = 0

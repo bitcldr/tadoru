@@ -2,18 +2,21 @@ import { useMutation } from "@tanstack/react-query"
 import { type FormEvent, useState } from "react"
 import { useTranslation } from "react-i18next"
 
-import { type Busy, RoleField } from "@/features/accounts/form"
+import { type Busy, OwnPasswordField, RoleField } from "@/features/accounts/form"
 import { FormDrawer, FormDrawerBody, FormDrawerCancel, FormDrawerFooter } from "@/components/forms/form-drawer"
 import { TextField } from "@/components/forms/text-field"
 import { ProblemLines } from "@/components/feedback/states"
 import { Button } from "@/components/ui/button"
-import { accountChange, roleChoices } from "@/features/accounts/view"
+import { accountChange, givesAdmin, roleChoices } from "@/features/accounts/view"
 import { editChange } from "@/features/accounts/reads"
+import { useOwnPassword } from "@/features/accounts/use-own-password"
 import { useRefusalFocus } from "@/features/accounts/use-refusal-focus"
 import { useKept } from "@/hooks/use-kept"
 import { useUnmountSignal } from "@/hooks/use-unmount-signal"
 import type { AccountRow } from "@/lib/api/accounts"
 import type { Problem } from "@/lib/api/problem"
+import { proofOf } from "@/lib/api/proof"
+import { runSecret } from "@/lib/api/secret-change"
 import { saved } from "@/lib/feedback/toast"
 import { inputsEdited, takesDone } from "@/lib/form-close"
 
@@ -25,7 +28,8 @@ type EditProps = {
 
 // "Edit" in the form drawer: the name, the shown name and the role
 // of an account. The form sends only the fields that changed. With no
-// change, it sends nothing.
+// change, it sends nothing. An edit that makes an administrator also asks for
+// the password of the user.
 export function EditAccountDialog({ account, onClose }: EditProps) {
   const { t } = useTranslation()
   // While the request runs, nothing closes the drawer.
@@ -47,7 +51,7 @@ type EditFormProps = Busy & { account: AccountRow; open: boolean; onClose: () =>
 function EditForm({ account, open, busy, setBusy, onClose }: EditFormProps) {
   const { t } = useTranslation()
   // The change marks the accounts, the tokens and the history stale.
-  const { mutateAsync: send } = useMutation(editChange())
+  const { mutateAsync: send, reset } = useMutation(editChange())
   // A form that went during the send, such as by the back gesture of a
   // phone, does not close the drawer that opened after it.
   const alive = useUnmountSignal()
@@ -55,11 +59,23 @@ function EditForm({ account, open, busy, setBusy, onClose }: EditFormProps) {
   const { problemId, refused } = useRefusalFocus()
   // What the form opened with, so a close asks only after a change. The
   // role is text, because the list keeps a role of a later server.
-  const [opened] = useState(() => ({ name: account.name, display: account.display ?? "", role: account.role }))
+  const [opened] = useState(() => ({ name: account.name, display: account.display ?? "", role: account.role, own: "" }))
   const [name, setName] = useState(opened.name)
   const [display, setDisplay] = useState(opened.display)
   const [role, setRole] = useState<string>(opened.role)
   const [problem, setProblem] = useState<Problem | null>(null)
+  const own = useOwnPassword()
+  // The server asked for the password of the user where the form did not show the field. It decides
+  // by the accounts of the moment of the write, and the list can be older.
+  const [asked, setAsked] = useState(false)
+  const needsOwn = asked || givesAdmin(account.role, role)
+
+  function pickRole(next: string) {
+    setRole(next)
+    setAsked(false)
+    // A field that goes keeps no password, because the server checks each one that comes.
+    if (!givesAdmin(account.role, next)) own.clear()
+  }
 
   async function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -71,9 +87,14 @@ function EditForm({ account, open, busy, setBusy, onClose }: EditFormProps) {
     }
     setBusy(true)
     setProblem(null)
-    const answer = await send({ id: account.id, change })
-    setBusy(false)
+    const answer = await own
+      .sendWith((mine) => runSecret(send, reset, { id: account.id, change: { ...change, ...proofOf(mine) } }))
+      .finally(() => setBusy(false))
     if (!answer.ok) {
+      if (own.takes(answer.problem)) {
+        setAsked(true)
+        return
+      }
       setProblem(answer.problem)
       refused()
       return
@@ -102,10 +123,11 @@ function EditForm({ account, open, busy, setBusy, onClose }: EditFormProps) {
             onChange={setDisplay}
             autoComplete="off"
           />
-          <RoleField value={role} choices={roleChoices(account.role)} onChange={setRole} />
+          <RoleField value={role} choices={roleChoices(account.role)} onChange={pickRole} />
+          {needsOwn ? <OwnPasswordField own={own} help="accounts.ownPasswordHelp" /> : null}
         </fieldset>
       </FormDrawerBody>
-      <FormDrawerFooter edited={inputsEdited(opened, { name, display, role })} sending={busy}>
+      <FormDrawerFooter edited={inputsEdited(opened, { name, display, role, own: own.value })} sending={busy}>
         <FormDrawerCancel />
         <Button type="submit" disabled={busy} aria-busy={busy}>
           {t("accounts.saveEdit")}

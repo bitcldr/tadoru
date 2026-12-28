@@ -2,7 +2,7 @@
 
 import { client } from './client.gen.ts';
 import type { Client, ClientMeta, Options as Options2, RequestResult, TDataShape } from './client/index.ts';
-import type { AcceptBlocklistSourceData, AcceptBlocklistSourceErrors, AcceptBlocklistSourceResponses, AccountHistoryData, AccountHistoryErrors, AccountHistoryResponses, AddGroupMemberData, AddGroupMemberErrors, AddGroupMemberResponses, AddTsigKeyData, AddTsigKeyErrors, AddTsigKeyResponses, AskServerData, AskServerErrors, AskServerResponses, AuditData, AuditErrors, AuditResponses, BlockingSourcesData, BlockingSourcesErrors, BlockingSourcesResponses, BlockingStateData, BlockingStateErrors, BlockingStateResponses, BrowseData, BrowseErrors, BrowseResponses, ChangeData, ChangeErrors, ChangeNodePkcs12Data, ChangeNodePkcs12Errors, ChangeNodePkcs12Responses, ChangeResponses, ChangesData, ChangesErrors, ChangesResponses, CheckBlockingData, CheckBlockingErrors, CheckBlockingResponses, CheckClientsData, CheckClientsErrors, CheckClientsResponses, CheckData, CheckErrors, CheckNodeData, CheckNodeErrors, CheckNodeResponses, CheckpointData, CheckpointErrors, CheckpointResponses, CheckResponses, CheckServerData, CheckServerErrors, CheckServerResponses, CheckZoneData, CheckZoneErrors, CheckZoneResponses, ClearNodeSecretData, ClearNodeSecretErrors, ClearNodeSecretResponses, ClientsData, ClientsErrors, ClientsResponses, ConvertData, ConvertErrors, ConvertResponses, CreateAccountData, CreateAccountErrors, CreateAccountGroupData, CreateAccountGroupErrors, CreateAccountGroupResponses, CreateAccountResponses, CreateData, CreateErrors, CreateResponses, CreateTokenData, CreateTokenErrors, CreateTokenResponses, DebugReportData, DebugReportErrors, DebugReportResponses, DeleteAccountData, DeleteAccountErrors, DeleteAccountGroupData, DeleteAccountGroupErrors, DeleteAccountGroupResponses, DeleteAccountResponses, DeleteData, DeleteErrors, DeleteListFileData, DeleteListFileErrors, DeleteListFileResponses, DeleteResponses, DifferenceData, DifferenceErrors, DifferenceResponses, EntryData, EntryErrors, EntryResponses, ExportData, ExportEntriesData, ExportEntriesErrors, ExportEntriesResponses, ExportErrors, ExportResponses, FindData, FindErrors, FindResponses, FlushData, FlushErrors, FlushResponses, FreezeData, FreezeErrors, FreezeResponses, HealthData, HealthErrors, HealthResponses, HourlyData, HourlyErrors, HourlyResponses, ImportData, ImportEntriesData, ImportEntriesErrors, ImportEntriesResponses, ImportErrors, ImportResponses, LatencyData, LatencyErrors, LatencyResponses, ListData, ListErrors, ListResponses, ListTokensData, ListTokensErrors, ListTokensResponses, LogInData, LogInErrors, LogInResponses, LogOutData, LogOutErrors, LogOutResponses, LogsData, LogsErrors, LogsResponses, MakeTransferIdentityData, MakeTransferIdentityErrors, MakeTransferIdentityResponses, MergeData, MergeErrors, MergeResponses, OneData, OneErrors, OneResponses, OpenapiData, OpenapiErrors, OpenapiResponses, PatchAccountData, PatchAccountErrors, PatchAccountGroupData, PatchAccountGroupErrors, PatchAccountGroupResponses, PatchAccountResponses, PatchBlockingData, PatchBlockingErrors, PatchBlockingResponses, PatchClientsData, PatchClientsErrors, PatchClientsResponses, PatchData, PatchErrors, PatchNodeData, PatchNodeErrors, PatchNodeResponses, PatchResponses, PatchServerData, PatchServerErrors, PatchServerResponses, QueriesData, QueriesErrors, QueriesResponses, ReadAccountGroupsData, ReadAccountGroupsErrors, ReadAccountGroupsResponses, ReadAccountRightsData, ReadAccountRightsErrors, ReadAccountRightsResponses, ReadAccountsData, ReadAccountsErrors, ReadAccountsResponses, ReadBlockingData, ReadBlockingErrors, ReadBlockingResponses, ReadCatalogData, ReadCatalogErrors, ReadCatalogResponses, ReadData, ReadErrors, ReadForwarderCatalogData, ReadForwarderCatalogErrors, ReadForwarderCatalogResponses, ReadListFileData, ReadListFileErrors, ReadListFileResponses, ReadNodeData, ReadNodeErrors, ReadNodeResponses, ReadNodeSecretsData, ReadNodeSecretsErrors, ReadNodeSecretsResponses, ReadResponses, ReadServerData, ReadServerErrors, ReadServerResponses, ReadSessionData, ReadSessionErrors, ReadSessionResponses, ReadTransferIdentityData, ReadTransferIdentityErrors, ReadTransferIdentityResponses, ReadTsigKeysData, ReadTsigKeysErrors, ReadTsigKeysResponses, RecordsData, RecordsErrors, RecordsResponses, RedactData, RedactErrors, RedactResponses, RefreshAllData, RefreshAllErrors, RefreshAllResponses, RefreshBlocklistSourceData, RefreshBlocklistSourceErrors, RefreshBlocklistSourceResponses, RefreshData, RefreshErrors, RefreshResponses, ReleaseData, ReleaseErrors, ReleaseResponses, RemoveGroupMemberData, RemoveGroupMemberErrors, RemoveGroupMemberResponses, RemoveTsigKeyData, RemoveTsigKeyErrors, RemoveTsigKeyResponses, ReplaceBlockingData, ReplaceBlockingErrors, ReplaceBlockingResponses, ReplaceClientsData, ReplaceClientsErrors, ReplaceClientsResponses, ReplaceNodeData, ReplaceNodeErrors, ReplaceNodeResponses, ReplaceServerData, ReplaceServerErrors, ReplaceServerResponses, ResumeData, ResumeErrors, ResumeResponses, RevisionsData, RevisionsErrors, RevisionsResponses, RevokeTokenData, RevokeTokenErrors, RevokeTokenResponses, RollbackData, RollbackErrors, RollbackResponses, SearchData, SearchErrors, SearchResponses, SetAccountRightsData, SetAccountRightsErrors, SetAccountRightsResponses, SetBlockingStateData, SetBlockingStateErrors, SetBlockingStateResponses, SetGroupRightsData, SetGroupRightsErrors, SetGroupRightsResponses, SetPasswordData, SetPasswordErrors, SetPasswordResponses, SetupData, SetupErrors, SetupResponses, SetupStateData, SetupStateErrors, SetupStateResponses, ShowData, ShowErrors, ShowResponses, ThawData, ThawErrors, ThawResponses, TopBlockedData, TopBlockedErrors, TopBlockedResponses, TopData, TopErrors, TopResponses, UploadData, UploadErrors, UploadResponses, UpstreamsData, UpstreamsErrors, UpstreamsResponses, WriteNodeSecretData, WriteNodeSecretErrors, WriteNodeSecretResponses } from './types.gen.ts';
+import type { AcceptBlocklistSourceData, AcceptBlocklistSourceErrors, AcceptBlocklistSourceResponses, AccountHistoryData, AccountHistoryErrors, AccountHistoryResponses, AddGroupMemberData, AddGroupMemberErrors, AddGroupMemberResponses, AddTsigKeyData, AddTsigKeyErrors, AddTsigKeyResponses, AskServerData, AskServerErrors, AskServerResponses, AuditData, AuditErrors, AuditResponses, BlockingSourcesData, BlockingSourcesErrors, BlockingSourcesResponses, BlockingStateData, BlockingStateErrors, BlockingStateResponses, BrowseData, BrowseErrors, BrowseResponses, ChangeData, ChangeErrors, ChangeNodePkcs12Data, ChangeNodePkcs12Errors, ChangeNodePkcs12Responses, ChangeResponses, ChangesData, ChangesErrors, ChangesResponses, CheckBlockingData, CheckBlockingErrors, CheckBlockingResponses, CheckClientsData, CheckClientsErrors, CheckClientsResponses, CheckData, CheckErrors, CheckNodeData, CheckNodeErrors, CheckNodeResponses, CheckpointData, CheckpointErrors, CheckpointResponses, CheckResponses, CheckServerData, CheckServerErrors, CheckServerResponses, CheckSigningOverrideData, CheckSigningOverrideErrors, CheckSigningOverrideResponses, CheckZoneData, CheckZoneErrors, CheckZoneResponses, ClearNodeSecretData, ClearNodeSecretErrors, ClearNodeSecretResponses, ClearSecretData, ClearSecretErrors, ClearSecretResponses, ClientsData, ClientsErrors, ClientsResponses, ConvertData, ConvertErrors, ConvertResponses, CreateAccountData, CreateAccountErrors, CreateAccountGroupData, CreateAccountGroupErrors, CreateAccountGroupResponses, CreateAccountResponses, CreateData, CreateErrors, CreateResponses, CreateTokenData, CreateTokenErrors, CreateTokenResponses, DebugReportData, DebugReportErrors, DebugReportResponses, DecideSigningOverrideData, DecideSigningOverrideErrors, DecideSigningOverrideResponses, DeleteAccountData, DeleteAccountErrors, DeleteAccountGroupData, DeleteAccountGroupErrors, DeleteAccountGroupResponses, DeleteAccountResponses, DeleteData, DeleteErrors, DeleteListFileData, DeleteListFileErrors, DeleteListFileResponses, DeleteResponses, DifferenceData, DifferenceErrors, DifferenceResponses, EndAccountSessionsData, EndAccountSessionsErrors, EndAccountSessionsResponses, EndSessionData, EndSessionErrors, EndSessionResponses, EntryData, EntryErrors, EntryResponses, ExportData, ExportEntriesData, ExportEntriesErrors, ExportEntriesResponses, ExportErrors, ExportResponses, FindData, FindErrors, FindResponses, FlushData, FlushErrors, FlushResponses, FreezeData, FreezeErrors, FreezeResponses, HealthData, HealthErrors, HealthResponses, HourlyData, HourlyErrors, HourlyResponses, ImportData, ImportEntriesData, ImportEntriesErrors, ImportEntriesResponses, ImportErrors, ImportResponses, LatencyData, LatencyErrors, LatencyResponses, ListData, ListErrors, ListResponses, ListTokensData, ListTokensErrors, ListTokensResponses, LogInData, LogInErrors, LogInResponses, LogOutData, LogOutErrors, LogOutResponses, LogsData, LogsErrors, LogsResponses, MakeTransferIdentityData, MakeTransferIdentityErrors, MakeTransferIdentityResponses, MergeData, MergeErrors, MergeResponses, OneData, OneErrors, OneResponses, OpenapiData, OpenapiErrors, OpenapiResponses, PatchAccountData, PatchAccountErrors, PatchAccountGroupData, PatchAccountGroupErrors, PatchAccountGroupResponses, PatchAccountResponses, PatchBlockingData, PatchBlockingErrors, PatchBlockingResponses, PatchClientsData, PatchClientsErrors, PatchClientsResponses, PatchData, PatchErrors, PatchNodeData, PatchNodeErrors, PatchNodeResponses, PatchResponses, PatchServerData, PatchServerErrors, PatchServerResponses, QueriesData, QueriesErrors, QueriesResponses, ReadAccountGroupsData, ReadAccountGroupsErrors, ReadAccountGroupsResponses, ReadAccountRightsData, ReadAccountRightsErrors, ReadAccountRightsResponses, ReadAccountsData, ReadAccountsErrors, ReadAccountsResponses, ReadBlockingData, ReadBlockingErrors, ReadBlockingResponses, ReadCatalogData, ReadCatalogErrors, ReadCatalogResponses, ReadData, ReadErrors, ReadForwarderCatalogData, ReadForwarderCatalogErrors, ReadForwarderCatalogResponses, ReadListFileData, ReadListFileErrors, ReadListFileResponses, ReadNodeData, ReadNodeErrors, ReadNodeResponses, ReadNodeSecretsData, ReadNodeSecretsErrors, ReadNodeSecretsResponses, ReadResponses, ReadSecretsData, ReadSecretsErrors, ReadSecretsResponses, ReadServerData, ReadServerErrors, ReadServerResponses, ReadSessionData, ReadSessionErrors, ReadSessionResponses, ReadSessionsData, ReadSessionsErrors, ReadSessionsResponses, ReadTransferIdentityData, ReadTransferIdentityErrors, ReadTransferIdentityResponses, ReadTsigKeysData, ReadTsigKeysErrors, ReadTsigKeysResponses, RecordsData, RecordsErrors, RecordsResponses, RedactData, RedactErrors, RedactResponses, RefreshAllData, RefreshAllErrors, RefreshAllResponses, RefreshBlocklistSourceData, RefreshBlocklistSourceErrors, RefreshBlocklistSourceResponses, RefreshData, RefreshErrors, RefreshResponses, ReleaseData, ReleaseErrors, ReleaseResponses, RemoveGroupMemberData, RemoveGroupMemberErrors, RemoveGroupMemberResponses, RemoveTsigKeyData, RemoveTsigKeyErrors, RemoveTsigKeyResponses, ReplaceBlockingData, ReplaceBlockingErrors, ReplaceBlockingResponses, ReplaceClientsData, ReplaceClientsErrors, ReplaceClientsResponses, ReplaceNodeData, ReplaceNodeErrors, ReplaceNodeResponses, ReplaceServerData, ReplaceServerErrors, ReplaceServerResponses, ResumeData, ResumeErrors, ResumeResponses, RevisionsData, RevisionsErrors, RevisionsResponses, RevokeTokenData, RevokeTokenErrors, RevokeTokenResponses, RollbackData, RollbackErrors, RollbackResponses, SearchData, SearchErrors, SearchResponses, SetAccountRightsData, SetAccountRightsErrors, SetAccountRightsResponses, SetBlockingStateData, SetBlockingStateErrors, SetBlockingStateResponses, SetGroupRightsData, SetGroupRightsErrors, SetGroupRightsResponses, SetPasswordData, SetPasswordErrors, SetPasswordResponses, SetupData, SetupErrors, SetupResponses, SetupStateData, SetupStateErrors, SetupStateResponses, ShowData, ShowErrors, ShowResponses, ThawData, ThawErrors, ThawResponses, TopBlockedData, TopBlockedErrors, TopBlockedResponses, TopData, TopErrors, TopResponses, UploadData, UploadErrors, UploadResponses, UpstreamsData, UpstreamsErrors, UpstreamsResponses, WriteNodeSecretData, WriteNodeSecretErrors, WriteNodeSecretResponses, WriteSecretData, WriteSecretErrors, WriteSecretResponses } from './types.gen.ts';
 
 export type Options<TData extends TDataShape = TDataShape, ThrowOnError extends boolean = boolean, TResponse = unknown> = Options2<TData, ThrowOnError, TResponse> & {
     /**
@@ -113,7 +113,11 @@ export const addGroupMember = <ThrowOnError extends boolean = false>(options: Op
             type: 'apiKey'
         }],
     url: '/api/account-groups/{group}/members/{account}',
-    ...options
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
 });
 
 /**
@@ -153,6 +157,9 @@ export const readAccounts = <ThrowOnError extends boolean = false>(options?: Opt
 
 /**
  * Make an account.
+ *
+ * The role `admin` and a first password need your own password again, as `proof`. An API token can make an
+ * account of another role with no password.
  *
  * Role: `admin`.
  */
@@ -201,7 +208,10 @@ export const deleteAccount = <ThrowOnError extends boolean = false>(options: Opt
 });
 
 /**
- * Change an account's role, its name, or the name shown for it.
+ * Change an account: its role, its name, the name shown for it, or whether it is on.
+ *
+ * To make somebody an administrator needs your own password again, as `proof`. So does turning on an account
+ * that is an administrator then, by its own role or by a group. An API token does neither.
  *
  * Role: `admin`.
  */
@@ -224,8 +234,8 @@ export const patchAccount = <ThrowOnError extends boolean = false>(options: Opti
  *
  * This is what makes an account somebody added able to log in. Changing your own takes
  * the password being replaced, always, so a borrowed session cannot lock its owner out.
- * An administrator setting somebody else's does not, because they are not proving that
- * they are that person.
+ * An administrator who sets somebody else's shows the own password as `proof`, because the new
+ * password lets them log in as that person. An API token cannot do that.
  *
  * A new password ends every session and every API token of the account, in the change itself,
  * and the answer says how many tokens ended. A password changed after a leak has to end every
@@ -282,6 +292,22 @@ export const setAccountRights = <ThrowOnError extends boolean = false>(options: 
 });
 
 /**
+ * End the sessions of an account: your own, or with `admin` those of any account.
+ *
+ * Role: your own, whatever your role, or anybody's with `admin`. With `keep=current`, the session of the
+ * request stays.
+ */
+export const endAccountSessions = <ThrowOnError extends boolean = false>(options: Options<EndAccountSessionsData, ThrowOnError>): RequestResult<EndAccountSessionsResponses, EndAccountSessionsErrors, ThrowOnError> => (options.client ?? client).delete<EndAccountSessionsResponses, EndAccountSessionsErrors, ThrowOnError>({
+    security: [{ scheme: 'bearer', type: 'http' }, {
+            in: 'cookie',
+            name: '__Host-tadoru_session',
+            type: 'apiKey'
+        }],
+    url: '/api/accounts/{account}/sessions',
+    ...options
+});
+
+/**
  * The audit, newest first: who did what, from where, and how it ended.
  *
  * Each revision is in it, whoever made it, also the server itself. A change of the records or of the keys
@@ -302,7 +328,8 @@ export const audit = <ThrowOnError extends boolean = false>(options?: Options<Au
 });
 
 /**
- * One row of the audit, with the values before and after of a change of the configuration.
+ * One row of the audit, with the values before and after of a change of the configuration, or with what
+ * the person of an override saw.
  *
  * Role: as for `GET /api/audit`. The values are those of the files that the account can view.
  */
@@ -912,7 +939,8 @@ export const readForwarderCatalog = <ThrowOnError extends boolean = false>(optio
  * gets the whole report. An account with that right and not with `view` on each section gets the
  * report of the parts that it can view: `blocking` and `blocking_disabled` take `blocking`,
  * `upstreams`, `negative_trust_anchors`, `signatures_stripped` and `no_answer` take `resolver`,
- * `local_root` and the parts of `discovery` but `ok` and `name` take `zones`, `zones`, `catalogs` and `expiry.zones` hold the zones that it can view, and the
+ * `local_root` and the parts of `discovery` but `ok` and `name` take `zones`, `withheld_names` and
+ * `signing_clock` take `view` on every zone, `zones`, `catalogs` and `expiry.zones` hold the zones that it can view, and the
  * `problem` of `last_failure` is fixed words. A credential that proves nobody is 401 there,
  * and a dead session cookie is cleared, so a monitor with a revoked token fails loudly. The
  * socket answers the whole report to every caller.
@@ -1308,6 +1336,61 @@ export const rollback = <ThrowOnError extends boolean = false>(options: Options<
 });
 
 /**
+ * Every secret of the server that no account holds, set or not. No value: no route returns one.
+ * The secrets of an account, such as its password, are with the account.
+ */
+export const readSecrets = <ThrowOnError extends boolean = false>(options?: Options<ReadSecretsData, ThrowOnError>): RequestResult<ReadSecretsResponses, ReadSecretsErrors, ThrowOnError> => (options?.client ?? client).get<ReadSecretsResponses, ReadSecretsErrors, ThrowOnError>({
+    security: [{ scheme: 'bearer', type: 'http' }, {
+            in: 'cookie',
+            name: '__Host-tadoru_session',
+            type: 'apiKey'
+        }],
+    url: '/api/secrets',
+    ...options
+});
+
+/**
+ * Clear a secret that all nodes share. A clear of a secret that is not set succeeds too, so a
+ * retry of a clear whose answer was lost ends with the secret not set, also over a write that
+ * another admin made in between. It takes no body, and the server reads none.
+ */
+export const clearSecret = <ThrowOnError extends boolean = false>(options: Options<ClearSecretData, ThrowOnError>): RequestResult<ClearSecretResponses, ClearSecretErrors, ThrowOnError> => (options.client ?? client).delete<ClearSecretResponses, ClearSecretErrors, ThrowOnError>({
+    security: [{ scheme: 'bearer', type: 'http' }, {
+            in: 'cookie',
+            name: '__Host-tadoru_session',
+            type: 'apiKey'
+        }],
+    url: '/api/secrets/{name}',
+    ...options
+});
+
+/**
+ * Write a secret that all nodes share. The server stores the value and does not try it, so the
+ * answer says `reload: none`. No route returns the value.
+ *
+ * The checks come in this order: the caller, the size of the body, the name, the content type, the
+ * body, the value, and whether another change runs. The audit has a row for a change that passed
+ * them all. The answer can come a moment before that row has its end.
+ *
+ * A change is idempotent: the same value again ends in the same state. A retry after a change
+ * whose answer did not come writes the value of the retry, also over a change that another admin
+ * made in between.
+ */
+export const writeSecret = <ThrowOnError extends boolean = false>(options: Options<WriteSecretData, ThrowOnError>): RequestResult<WriteSecretResponses, WriteSecretErrors, ThrowOnError> => (options.client ?? client).put<WriteSecretResponses, WriteSecretErrors, ThrowOnError>({
+    security: [{ scheme: 'bearer', type: 'http' }, {
+            in: 'cookie',
+            name: '__Host-tadoru_session',
+            type: 'apiKey'
+        }],
+    url: '/api/secrets/{name}',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+/**
  * How this server resolves.
  *
  * Two answers, and `Accept` picks one. The settings as JSON is what a dashboard reads.
@@ -1428,6 +1511,37 @@ export const logIn = <ThrowOnError extends boolean = false>(options: Options<Log
         'Content-Type': 'application/json',
         ...options.headers
     }
+});
+
+/**
+ * The sessions that count now: your own, or with `admin` those of any account.
+ *
+ * Role: your own, whatever your role. Another account and `all` take `admin`.
+ */
+export const readSessions = <ThrowOnError extends boolean = false>(options?: Options<ReadSessionsData, ThrowOnError>): RequestResult<ReadSessionsResponses, ReadSessionsErrors, ThrowOnError> => (options?.client ?? client).get<ReadSessionsResponses, ReadSessionsErrors, ThrowOnError>({
+    security: [{ scheme: 'bearer', type: 'http' }, {
+            in: 'cookie',
+            name: '__Host-tadoru_session',
+            type: 'apiKey'
+        }],
+    url: '/api/sessions',
+    ...options
+});
+
+/**
+ * End one session: your own, or with `admin` any one.
+ *
+ * Role: your own, whatever your role, or anybody's with `admin`. The end of the own session is allowed,
+ * and the next request with it gets 401.
+ */
+export const endSession = <ThrowOnError extends boolean = false>(options: Options<EndSessionData, ThrowOnError>): RequestResult<EndSessionResponses, EndSessionErrors, ThrowOnError> => (options.client ?? client).delete<EndSessionResponses, EndSessionErrors, ThrowOnError>({
+    security: [{ scheme: 'bearer', type: 'http' }, {
+            in: 'cookie',
+            name: '__Host-tadoru_session',
+            type: 'apiKey'
+        }],
+    url: '/api/sessions/{id}',
+    ...options
 });
 
 /**
@@ -1587,11 +1701,10 @@ export const listTokens = <ThrowOnError extends boolean = false>(options?: Optio
 /**
  * Make a token that acts for you.
  *
- * It needs a session and the current password of your account, as `password`. A session alone does
+ * It needs a session and the current password of your account, in `proof`. A session alone does
  * not make one: a token never expires, and a session cookie that somebody stole must not become a
  * token of its own account that outlives the session. An API token cannot make another one, even
- * with the right password, so a script logs in first. A stolen cookie of an admin can still make
- * an account, or set the password of another, and then make a token as that account. A wrong
+ * with the right password, so a script logs in first. A wrong
  * password counts as a failed login, as a wrong current password on a change of your own
  * password does.
  *
@@ -1685,6 +1798,66 @@ export const resume = <ThrowOnError extends boolean = false>(options?: Options<R
         }],
     url: '/api/zone-clock/resume',
     ...options
+});
+
+/**
+ * Take one way that the preview showed. The server judges again what stands, and refuses where that
+ * is not what the preview showed.
+ *
+ * The audit keeps what the person saw. A request sent again as it was gets `not-settled` while the
+ * first one runs, and the first outcome after it, also after a restart. With no `Idempotency-Key` the
+ * `ask` names the command. An `ask` that no request used is gone after a restart, and the request is
+ * refused. An override that a restore ended with no proof of its outcome answers `signing-unknown`, also
+ * each later time. Ask for the preview again, because it says what stands now.
+ *
+ * `leave` ends the signing of a zone as a new revision that turns its `[signing]` table off, under the
+ * same command. Where no zone at the held name asks for a signature, it ends the hold and makes no
+ * revision, and the name then answers with what stands there. If no zone that is turned on stands there,
+ * a wider zone of this server answers for the name. `delete` takes a signed zone whose records do not
+ * read out of the configuration, as a new revision under the same command, with each file of the zone. A
+ * way that is closed answers `signing-refused`. `answer` is text for a person.
+ *
+ * Role: `admin`, or the server's own uid or root on the socket.
+ */
+export const decideSigningOverride = <ThrowOnError extends boolean = false>(options: Options<DecideSigningOverrideData, ThrowOnError>): RequestResult<DecideSigningOverrideResponses, DecideSigningOverrideErrors, ThrowOnError> => (options.client ?? client).post<DecideSigningOverrideResponses, DecideSigningOverrideErrors, ThrowOnError>({
+    security: [{ scheme: 'bearer', type: 'http' }, {
+            in: 'cookie',
+            name: '__Host-tadoru_session',
+            type: 'apiKey'
+        }],
+    url: '/api/zone-signing/override',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+/**
+ * Show what stands at the apex of a held or signed zone, and which ways a person has to go on
+ * without a proof of the parent zone, with the risk of each.
+ *
+ * It changes nothing. The server keeps what it showed for 30 minutes or until its next start, and
+ * `POST /api/zone-signing/override` takes the `ask` of one way back.
+ *
+ * A program can rely on `action`, on whether a way has `ask` or `reason`, and on the `ask` itself.
+ * `lines`, `words` and `reason` are text for a person, which another version can write in another way.
+ * `delete` is open only for a signed zone whose records do not read, and `leave` is closed for such a one.
+ *
+ * Role: `admin`, or the server's own uid or root on the socket.
+ */
+export const checkSigningOverride = <ThrowOnError extends boolean = false>(options: Options<CheckSigningOverrideData, ThrowOnError>): RequestResult<CheckSigningOverrideResponses, CheckSigningOverrideErrors, ThrowOnError> => (options.client ?? client).post<CheckSigningOverrideResponses, CheckSigningOverrideErrors, ThrowOnError>({
+    security: [{ scheme: 'bearer', type: 'http' }, {
+            in: 'cookie',
+            name: '__Host-tadoru_session',
+            type: 'apiKey'
+        }],
+    url: '/api/zone-signing/override/check',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
 });
 
 /**

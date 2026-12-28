@@ -16,9 +16,10 @@ export function closedTo(admin: boolean, { ledger }: AuditFilters): boolean {
   return ledger !== null && !ledgersFor(admin).includes(ledger)
 }
 
-// The actions of the box: those of the ledger that is on, or of each one that the account can read.
+// The actions of the box: those of the ledger that is on, or of each one that the account can read. A word
+// that two ledgers have stands in the box once.
 export function actionsFor(admin: boolean, ledger: AuditLedger | null): readonly string[] {
-  return ledger === null ? ledgersFor(admin).flatMap((each) => ACTIONS[each]) : ACTIONS[ledger]
+  return ledger === null ? [...new Set(ledgersFor(admin).flatMap((each) => ACTIONS[each]))] : ACTIONS[ledger]
 }
 
 // The filters with another ledger. An action of a ledger that is no longer on would leave no row.
@@ -45,7 +46,7 @@ export function activeFilters(filters: AuditFilters, names: Names, t: Translate)
   const add = (key: ActiveFilter["key"], name: string, value: string) =>
     on.push({ key, text: t("audit.filter.on", { name, value }), without: { ...filters, [key]: null } })
   if (ledger !== null) add("ledger", t("audit.filter.ledger"), t(`audit.ledger.${ledger}`))
-  if (action !== null) add("action", t("audit.filter.action"), actionWords(action, t))
+  if (action !== null) add("action", t("audit.filter.action"), actionWords(action, t, ledger))
   if (object !== null) add("object", t("audit.column.on"), names.get(object) ?? object)
   return on
 }

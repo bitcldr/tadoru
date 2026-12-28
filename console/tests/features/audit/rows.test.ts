@@ -15,6 +15,7 @@ import {
   whoWords,
 } from "../../../features/audit/rows.ts"
 import type { AuditRow } from "../../../lib/api/audit.ts"
+import { AUDIT_LEDGERS } from "../../../lib/audit-filters.ts"
 import { english, readFixture, withZone } from "../../helpers.ts"
 import { auditRow as row, enT as t } from "./audit-row.ts"
 
@@ -22,14 +23,20 @@ const more = (parts: Partial<AuditRow>) => moreWords(row(parts), t)
 const on = (parts: Partial<AuditRow>, names = new Map<string, string>()) => onWords(row(parts), names, t)
 
 test("each action has its words, and no two are the same", () => {
-  const actions = Object.values(ACTIONS).flat()
-  const texts = actions.map((action) => actionWords(action, t))
+  const actions = AUDIT_LEDGERS.flatMap((ledger) => ACTIONS[ledger].map((action) => ({ ledger, action })))
+  const texts = actions.map(({ ledger, action }) => actionWords(action, t, ledger))
   assert.equal(new Set(texts).size, actions.length)
-  for (const action of actions) assert.equal(typeof english(`audit.action.${action}`), "string", action)
+  for (const { action } of actions) assert.equal(typeof english(`audit.action.${action}`), "string", action)
 })
 
 test("an action of a newer server shows as it comes", () => {
-  assert.equal(actionWords("node-join", t), "node-join")
+  assert.equal(actionWords("node-join", t, "acts"), "node-join")
+})
+
+test("the word that accounts and zones share says which one it is, and both where no kind is on", () => {
+  assert.equal(actionWords("delete", t, "accounts"), "Removed an account")
+  assert.equal(actionWords("delete", t, "overrides"), "Removed a zone that was signed")
+  assert.equal(actionWords("delete", t, null), "Removed an account or a signed zone")
 })
 
 test("the server, the first setup and an account each have their name", () => {
@@ -54,9 +61,10 @@ test("each outcome has its words and its color, and an act with no end says so",
   assert.deepEqual(words("done"), ["Done", "pine"])
   assert.deepEqual(words("failed"), ["Failed", "crimson"])
   assert.deepEqual(words("started"), ["Began, and the end is not known", "ochre"])
+  assert.deepEqual(words("unknown"), ["Not known if it was done", "ochre"])
   assert.deepEqual(readFixture().components?.schemas?.AuditOutcome, {
     ...(readFixture().components?.schemas?.AuditOutcome as object),
-    enum: ["started", "done", "failed"],
+    enum: ["started", "done", "failed", "unknown"],
   })
 })
 

@@ -658,6 +658,10 @@ export const OVERVIEW_WORDS: readonly (readonly [string, string])[] = [
     "Restart the server on its machine to apply the saved settings. Until then, the server runs with their old values.",
   ],
   ["overview.health.secret.link", "The server cannot read the secret {{name}}: its file is a symbolic link"],
+  [
+    "overview.health.secret.hard_link",
+    "The server cannot read the secret {{name}}: its file has a second name, a hard link",
+  ],
   ["overview.health.secret.not_a_file", "The server cannot read the secret {{name}}: its path is not a regular file"],
   ["overview.health.secret.wrong_owner", "The server cannot read the secret {{name}}: another account owns its file"],
   ["overview.health.secret.wrong_mode", "The server cannot read the secret {{name}}: the mode of its file is not 0600"],
@@ -708,6 +712,10 @@ export const OVERVIEW_WORDS: readonly (readonly [string, string])[] = [
   [
     "overview.health.help.secret.kind",
     "A secret of this node, such as a password, is a regular file under secrets/node/ of the state root of the server. The server follows no symbolic link, so no other file can take its place. Put a regular file at the path, then restart the server. Or remove it, and the secret is then not set.",
+  ],
+  [
+    "overview.health.help.secret.hard_link",
+    "A secret is a file under secrets/ of the state root of the server. The server reads it only where the file has one name, so nobody can read or change it through another one. Remove the other name of the file, or write the secret again.",
   ],
   [
     "overview.health.help.secret.directory_kind",

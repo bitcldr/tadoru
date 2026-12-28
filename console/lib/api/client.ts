@@ -23,7 +23,7 @@ declare module "./gen/core/types.gen.ts" {
     ignoreUnauthorized?: boolean
     // A 401 to this call whose problem names this setting refuses a password
     // of the body, not the session, so the 401 handler does not run for it.
-    // Every other 401 runs the handler. A new token sets it to "password".
+    // Every other 401 runs the handler. A call that carries a proof sets it (proof.ts).
     refusedSetting?: string
   }
 }

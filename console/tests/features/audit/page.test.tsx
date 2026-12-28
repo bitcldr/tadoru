@@ -420,7 +420,7 @@ test("a viewer reads no accounts, picks no logins, and learns what is not shown"
   const table = await findTable()
   await user.click(screen.getByRole("combobox", { name: words("audit.filter.ledger") }))
   const choices = (await screen.findAllByRole("option")).map((option) => option.textContent)
-  assert.deepEqual(choices, ["Every kind", "Settings and zones", "Actions"])
+  assert.deepEqual(choices, ["Every kind", "Settings and zones", "Actions", "Overrides of signing"])
   await user.keyboard("{Escape}")
   await user.click(within(table).getByRole("button", { name: /Changed the settings/ }))
   await screen.findByText(words("audit.panel.hidden"))

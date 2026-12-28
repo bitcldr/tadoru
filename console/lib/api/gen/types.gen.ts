@@ -32,8 +32,8 @@ export type AccountChangeRow = {
      */
     account: string;
     /**
-     * What was done: `create`, `rename`, `role`, `display`, `password`, `delete`,
-     * `token` or `revoke-token`, and `right` for one right of the account. For a group of accounts:
+     * What was done: `create`, `rename`, `role`, `display`, `password`, `disable` or `enable` for an account
+     * that went off or on, `delete`, `token` or `revoke-token`, and `right` for one right of the account. For a group of accounts:
      * `group-create`, `group-rename`, `group-role`, `group-delete`, `group-right`, and `member-add` and
      * `member-remove` for an account that came into a group or went. `unknown` for a change that this
      * build cannot name, which a newer build wrote.
@@ -131,6 +131,10 @@ export type AccountRow = {
      * When the account was made, in seconds since the Unix epoch.
      */
     created_at: number;
+    /**
+     * Since when the account is off, in seconds since the Unix epoch. Absent for an account that is on.
+     */
+    disabled_at?: number;
     /**
      * The name to show a person instead of the login name. Absent for an account
      * without one.
@@ -356,6 +360,19 @@ export type Attempts = {
 };
 
 /**
+ * `[audit]` of `server.toml`: how long the server keeps who did what.
+ */
+export type Audit = {
+    /**
+     * How many days the audit keeps an entry. 30 to 3650, and 365 by default. After that, an act
+     * and a login go, and a change of the configuration loses its values and who made it, from
+     * where and why. A change of an account stays. It applies to the next clean-up, with no
+     * restart, and a lower number takes what is older then.
+     */
+    keep_days?: number | null;
+};
+
+/**
  * One row of the audit with its values.
  */
 export type AuditEntry = AuditRow & {
@@ -364,6 +381,14 @@ export type AuditEntry = AuditRow & {
      * them. Absent for each other row.
      */
     changed?: Changes;
+    /**
+     * The risk of the way that this person took, as they read it. Absent for each other row.
+     */
+    said?: string;
+    /**
+     * What stood at the name when the person of an override decided. Absent for each other row.
+     */
+    shown?: string;
     /**
      * What the revision changed, with the values before and after. Absent for each other row, for a
      * change that did not apply, and for a row of an older version. A secret, a note and a path are
@@ -375,7 +400,7 @@ export type AuditEntry = AuditRow & {
 /**
  * A ledger of the audit.
  */
-export type AuditLedger = 'configuration' | 'accounts' | 'sessions' | 'acts';
+export type AuditLedger = 'configuration' | 'accounts' | 'sessions' | 'acts' | 'overrides';
 
 /**
  * One page of the audit.
@@ -394,7 +419,7 @@ export type AuditList = {
 /**
  * How something ended.
  */
-export type AuditOutcome = 'started' | 'done' | 'failed';
+export type AuditOutcome = 'started' | 'done' | 'failed' | 'unknown';
 
 /**
  * One row of the audit: who did what, when, from where, and how it ended.
@@ -402,7 +427,9 @@ export type AuditOutcome = 'started' | 'done' | 'failed';
 export type AuditRow = {
     /**
      * What was done. In the ledger `configuration`: `change` for a revision, `records` for a change
-     * of the records of a zone, and `keys` for a change of the keys of a signed zone.
+     * of the records of a zone, and `keys` for a change of the keys of a signed zone. In the ledger
+     * `overrides`: `serve` for the end of a hold, `leave` for the end of the signing of a name,
+     * `delete` for the same with its zone, and `resume` for a zone that is signed again.
      */
     action: string;
     /**
@@ -422,8 +449,8 @@ export type AuditRow = {
      */
     client?: string | null;
     /**
-     * The id of the command, in the ledger `configuration`. Absent where the history says `hidden` in
-     * its place.
+     * The id of the command, in the ledgers `configuration` and `overrides`. Absent where the history
+     * says `hidden` in its place.
      */
     command?: string | null;
     /**
@@ -452,6 +479,10 @@ export type AuditRow = {
      * What it was done to: an account, a group, a list, a zone, the name of a secret or of a key.
      */
     object?: string | null;
+    /**
+     * How it ended. `started` has no end yet. `unknown` is final: a restore ended the row, and nothing
+     * says if the act was carried out.
+     */
     outcome: AuditOutcome;
     /**
      * Why it failed.
@@ -1378,6 +1409,11 @@ export type Change = 'added' | 'replaced' | 'removed';
  */
 export type ChangeAccount = {
     /**
+     * `true` turns the account off: its sessions end, nobody logs in to it, and its API tokens rest.
+     * `false` turns it on again, and its tokens work again.
+     */
+    disabled?: boolean;
+    /**
      * The name to show, at most 128 characters and no control characters. An empty
      * string clears it.
      */
@@ -1389,6 +1425,11 @@ export type ChangeAccount = {
      */
     name?: string | null;
     /**
+     * Needed for a role that becomes `admin`, and to turn on an account that is an administrator then, by
+     * its own role or by a group. A proof that comes is checked in any case.
+     */
+    proof?: Proof;
+    /**
      * A new role: `admin`, `operator`, `viewer` or `limited`.
      */
     role?: string | null;
@@ -1399,6 +1440,10 @@ export type ChangeAccount = {
  */
 export type ChangeAccountGroup = {
     name?: string;
+    /**
+     * Needed where the group gets the role `admin`, because each member is an administrator then.
+     */
+    proof?: Proof;
     role?: AccountRole;
 };
 
@@ -1406,6 +1451,20 @@ export type ChangeAccountGroup = {
  * The result of a change of records.
  */
 export type ChangeResult = 'applied' | 'unchanged';
+
+/**
+ * An account after a change, with what the change did to the ways in to it.
+ */
+export type ChangedAccount = AccountRow & {
+    /**
+     * How many sessions ended, where this change turned the account off.
+     */
+    sessions_ended?: number;
+    /**
+     * How many API tokens work again, where this change turned the account on.
+     */
+    tokens_again?: number;
+};
 
 /**
  * What a revision changed in one file.
@@ -2917,13 +2976,45 @@ export type DsRow = {
      * The tag of the key that it names.
      */
     tag: number;
+    /**
+     * What is missing before the record can go to the parent zone. Present with `wait` alone.
+     */
+    wait?: DsWaitRow;
 };
 
 /**
  * Whether a DS record can go to the parent zone. A later server can add a value. A client that does
  * not know a value treats it as `wait`.
  */
-export type DsStateCode = 'wait';
+export type DsStateCode = 'wait' | 'add_now';
+
+/**
+ * Why a DS record must wait. A later server can add a value, so a client accepts one that it does
+ * not know.
+ */
+export type DsWaitCode = 'facts_unknown' | 'not_served' | 'other_key_file' | 'key_change' | 'parent_routed' | 'servers' | 'server_list' | 'other_key' | 'caches';
+
+/**
+ * What is missing before a DS record can go to the parent zone.
+ */
+export type DsWaitRow = {
+    /**
+     * The last look at the servers of the zone. Present with `servers` and `server_list` alone, where
+     * a look ended since the start of the server.
+     */
+    last_look?: LastLookRow;
+    /**
+     * How long the whole wait is, in seconds. Present where `proved_seconds` is.
+     */
+    needed_seconds?: number;
+    /**
+     * How much of the wait is over, in seconds, as the last look at the servers of the zone wrote
+     * it. Present with `caches`, and with `servers` where the wait is begun. It counts only while each
+     * server shows the signed zone.
+     */
+    proved_seconds?: number;
+    reason: DsWaitCode;
+};
 
 /**
  * Where the store runs.
@@ -3593,6 +3684,11 @@ export type Health = {
      */
     secrets?: Array<SecretHealth>;
     /**
+     * The clock of the signing, where a zone is to be signed and only a person can prove the time of
+     * the host. Absent in each other case, and for an account that cannot view every zone.
+     */
+    signing_clock?: SigningClockHealth;
+    /**
      * Where the query log is asked to run and where it runs, why it is off, full or beside an
      * old copy, and the health of its flow: retention, damage, set asides, uncounted hours, how
      * far its writes are behind, and each wait or stop of its writes, its counts and its
@@ -3632,6 +3728,12 @@ export type Health = {
      */
     upstreams?: number;
     /**
+     * Each name that gives SERVFAIL for its signing, with no zone that is on there: the zone is gone or
+     * it is turned off. An account that cannot view every zone does not get the list. Absent
+     * where there is no such name.
+     */
+    withheld_names?: Array<WithheldName>;
+    /**
      * Each zone that takes no dynamic update as its journal says, with the reason, and each zone
      * turned off. A zone turned off answers no name, a stopped zone answers SERVFAIL for every
      * name in it, a zone at its files answers from its files, and the answers of an unsettled zone
@@ -3641,7 +3743,10 @@ export type Health = {
      * than a day. None of them takes a dynamic update. A secondary zone whose signed copy loaded
      * with `zonemd` `off` answers from it, as `zonemd_off` says. So does one with a signed copy
      * that has a set whose last good signature ends soon or ended, as `signatures_end_soon` and
-     * `signatures_ended` say. Absent where no zone has a state to name.
+     * `signatures_ended` say. A zone that this server signs answers as before, with an entry where its
+     * signatures need a look: `zone_signatures_ended`, `signatures_from_the_future`,
+     * `renewal_failing`, `not_renewed`, `expire_too_long` or `no_room_for_rollover`. Absent where no
+     * zone has a state to name.
      */
     zones?: Array<ZoneHealth>;
 };
@@ -4154,6 +4259,37 @@ export type LastAttempt = {
 };
 
 /**
+ * The last look at the servers of a zone.
+ */
+export type LastLookRow = {
+    /**
+     * When the look ended, in seconds since 1970.
+     */
+    at: number;
+    /**
+     * More servers did not confirm than the server keeps, so some are in no list and in no count.
+     */
+    more: boolean;
+    /**
+     * Each server that did not confirm and that the account can see, the worst first. At most 16.
+     * Empty with `whole` true, `more` false and no `withheld`: each server confirmed at that look,
+     * and the next look decides.
+     */
+    unconfirmed: Array<UnconfirmedRow>;
+    /**
+     * Whether the look knew each server of the zone, asked it, and could judge its answer. It is false
+     * also where the clock of this host was not confirmed. Where it is false, a server can be missing
+     * in `unconfirmed`, and a server there can have no fault.
+     */
+    whole: boolean;
+    /**
+     * How many servers are left out of `unconfirmed`, because a setting that the account cannot view
+     * names them, or because no setting names them any more. Absent where none is left out.
+     */
+    withheld?: number;
+};
+
+/**
  * The last sync of a secondary catalog zone.
  */
 export type LastSyncRow = {
@@ -4533,6 +4669,49 @@ export type ListUploaded = {
      */
     unchanged?: boolean;
 };
+
+/**
+ * One kind of secret. It holds no value, and no path, length, count or hash of one.
+ */
+export type ListedEntry = {
+    /**
+     * The time of the last change of the file, in Unix seconds, and of the newest one where the
+     * kind has several. A restore gives a file a new time. Absent where nothing is set, or where
+     * the time does not read.
+     */
+    changed_at?: number | null;
+    /**
+     * The command that changes it. Absent where no one command does, such as for the key of a
+     * certificate that the server renews itself.
+     */
+    command?: string | null;
+    name: ListedSecret;
+    /**
+     * Whether the server can use it. For the two passwords and the client secret, the server read
+     * the value. For each other kind, the server looked at the files and read none: they pass its
+     * checks of the type, and of the owner and the mode where it checks them. That does not say
+     * that the key inside is good. `false` comes with `reason`.
+     */
+    readable: boolean;
+    reason?: ListedReason | null;
+    scope: SecretScope;
+    /**
+     * Whether one is set. `true` with `readable: false` means that a file is there or may be
+     * there.
+     */
+    set: boolean;
+};
+
+/**
+ * Why a secret of the list is unreadable. The words that start with `directory_` are about a
+ * directory above the file.
+ */
+export type ListedReason = 'link' | 'hard_link' | 'not_a_file' | 'wrong_owner' | 'wrong_mode' | 'empty' | 'too_large' | 'not_utf8' | 'bad_character' | 'unread' | 'directory_link' | 'directory_not_a_directory' | 'directory_wrong_owner' | 'directory_wrong_mode' | 'directory_unread' | 'unsettled' | 'missing' | 'unfinished';
+
+/**
+ * A kind of secret that the list has a row for. The set is closed.
+ */
+export type ListedSecret = 'tls_pkcs12_password' | 'outbound_proxy_password' | 'oidc_client_secret' | 'tsig_keys' | 'acme_account_key' | 'acme_certificate_key' | 'self_signed_key' | 'transfer_identity_key' | 'zone_signing_keys' | 'setup_token';
 
 /**
  * The six DNS listen lists of `node.toml`. The set is closed.
@@ -5078,6 +5257,15 @@ export type NewAccount = {
      */
     name: string;
     /**
+     * The first password of the new account, at least 12 characters. Without one nobody can log in to the
+     * account until an administrator sets a password.
+     */
+    password?: string;
+    /**
+     * Needed for the role `admin`, and for a first password. A proof that comes is checked in any case.
+     */
+    proof?: Proof;
+    /**
      * `admin`, `operator`, `viewer` or `limited`. Required: there is no safe one to assume.
      */
     role: string;
@@ -5093,9 +5281,23 @@ export type NewAccountGroup = {
      */
     name: string;
     /**
+     * Needed where the group gets the role `admin`, because each member is an administrator then.
+     */
+    proof?: Proof;
+    /**
      * The role that each member has beside its own. `limited` gives nothing by itself.
      */
     role: AccountRole;
+};
+
+/**
+ * The body of `PUT /api/account-groups/{group}/members/{account}`. A request can leave the body out.
+ */
+export type NewGroupMember = {
+    /**
+     * Needed where the group has the role `admin` and the account is not in it yet.
+     */
+    proof?: Proof;
 };
 
 /**
@@ -5111,6 +5313,10 @@ export type NewPassword = {
      * The new password, at least 12 characters.
      */
     password: string;
+    /**
+     * Needed for the password of another account. Refused with your own, because `current` is the proof there.
+     */
+    proof?: Proof;
 };
 
 /**
@@ -5139,11 +5345,10 @@ export type NewToken = {
      */
     label?: string | null;
     /**
-     * The current password of your account. Required: a session alone cannot make a
-     * token, so a stolen cookie does not become a token of its own account that outlives the
-     * session. A wrong one counts as a failed login.
+     * Required: a session alone cannot make a token, so a stolen cookie does not become a token that
+     * outlives the session.
      */
-    password: string;
+    proof: Proof;
 };
 
 /**
@@ -5387,6 +5592,14 @@ export type Node = {
      * A binary built without the console refuses a non-empty list.
      */
     console_listen?: Array<string> | null;
+    /**
+     * The address that people open the console at, such as `https://dns1.lan:5343`, where a login at
+     * a provider sends the browser back to. The scheme, the host in lower case and the port alone,
+     * with no `/` at the end and no `:443`. None by default. No account can change it through the API
+     * in this version, also not an admin: the answer is 403 `not-permitted`. An edit of the file by
+     * hand and a caller of the Unix socket can.
+     */
+    console_url?: string | null;
     /**
      * Senders whose EDNS Client Subnet option this server honours, where `ecs_accept` is
      * `"trusted"`. A resolver in front of this one, whose own clients the option names. An
@@ -5856,6 +6069,14 @@ export type NodePatch = {
      * A binary built without the console refuses a non-empty list.
      */
     console_listen?: Array<string> | null;
+    /**
+     * The address that people open the console at, such as `https://dns1.lan:5343`, where a login at
+     * a provider sends the browser back to. The scheme, the host in lower case and the port alone,
+     * with no `/` at the end and no `:443`. None by default. No account can change it through the API
+     * in this version, also not an admin: the answer is 403 `not-permitted`. An edit of the file by
+     * hand and a caller of the Unix socket can.
+     */
+    console_url?: string | null;
     /**
      * Senders whose EDNS Client Subnet option this server honours, where `ecs_accept` is
      * `"trusted"`. A resolver in front of this one, whose own clients the option names. An
@@ -6349,6 +6570,88 @@ export type OldCopyHealth = {
 export type OldCopyState = 'unknown' | 'left' | 'unread';
 
 /**
+ * A way of an override.
+ */
+export type OverrideAction = 'serve' | 'leave' | 'delete';
+
+/**
+ * The way that a person takes, after they saw the preview.
+ */
+export type OverrideAsked = {
+    action: OverrideAction;
+    /**
+     * The apex, as in the preview.
+     */
+    apex: string;
+    /**
+     * The `ask` that the preview gave for this way. It holds for one request of the same caller, for
+     * 30 minutes.
+     */
+    ask: string;
+    /**
+     * The apex again, as the person typed it.
+     */
+    confirm: string;
+};
+
+/**
+ * The name to look at.
+ */
+export type OverrideCheckAsked = {
+    /**
+     * The apex, such as `example.org.`.
+     */
+    apex: string;
+};
+
+/**
+ * What an override did.
+ */
+export type OverrideDone = {
+    action: OverrideAction;
+    /**
+     * What was done, as the audit keeps it.
+     */
+    answer: string;
+    apex: string;
+    /**
+     * The command, which the audit names too.
+     */
+    command: string;
+};
+
+/**
+ * What stands at a name, and each way out.
+ */
+export type OverrideShown = {
+    apex: string;
+    /**
+     * What stands now, one fact in each line. Text for a person, to show as it is.
+     */
+    lines: Array<string>;
+    ways: Array<OverrideWayShown>;
+};
+
+/**
+ * One way out. It is open where it has `ask` and `words`, and closed where it has `reason`.
+ */
+export type OverrideWayShown = {
+    action: OverrideAction;
+    /**
+     * What to send back to take this way.
+     */
+    ask?: string;
+    /**
+     * Why this way is closed.
+     */
+    reason?: string;
+    /**
+     * The risk of this way, to show before the person confirms.
+     */
+    words?: string;
+};
+
+/**
  * A state of a zone that the expiry sweep passes over.
  */
 export type PassedState = 'frozen' | 'off' | 'stopped' | 'at-files' | 'unsettled' | 'listed' | 'received';
@@ -6553,6 +6856,18 @@ export type ProfileTransferRow = {
      * the table holds no rule, which closes each member that takes it.
      */
     allow: Array<ProfileRuleRow>;
+};
+
+/**
+ * What you show again before a change that outlives your session: the current password of your own account.
+ * A wrong one counts as a failed login. The server checks a proof that comes also where the change does not need
+ * it, and a proof that works once is used up then.
+ */
+export type Proof = {
+    /**
+     * The current password of the account that you are logged in with, not the one of the account that you change.
+     */
+    password: string;
 };
 
 /**
@@ -7369,6 +7684,28 @@ export type Released = {
 };
 
 /**
+ * Why a try to renew the signatures of a zone gave nothing. The log has the reason in full. A later
+ * server can add a value, so a client accepts one that it does not know.
+ */
+export type RenewalFaultCode = 'clock' | 'no_key' | 'key_unreadable' | 'key_changed' | 'no_room' | 'disk' | 'not_settled' | 'busy' | 'file_lost' | 'other';
+
+/**
+ * The next new signatures of a zone.
+ */
+export type RenewalRow = {
+    /**
+     * When the zone is due for new signatures, in seconds since 1970. Absent where the server can
+     * make none in the state of the zone.
+     */
+    due_at?: number;
+    /**
+     * Why the last try gave no signatures. Absent where it gave some, and where no try ran since the
+     * state of the zone changed.
+     */
+    fault?: RenewalFaultCode;
+};
+
+/**
  * The set of `owner` and `type`, whose served records the change replaces.
  */
 export type ReplaceItem = {
@@ -7493,8 +7830,9 @@ export type Revision = {
     hidden?: boolean;
     /**
      * Where it came from: `api`, `filesystem`, `cluster`, `dynamic-update`, `acme`, `witness`,
-     * `expiry` or `catalog`. An expiry sweep makes no revision, so no row of the history has
-     * `expiry`. A sync of a secondary catalog zone is `catalog`, with the catalog as the actor.
+     * `expiry`, `catalog` or `signing`. An expiry sweep and a change of the keys of a zone make no
+     * revision, so no row of the history has `expiry` or `signing`. A sync of a secondary catalog
+     * zone is `catalog`, with the catalog as the actor.
      */
     origin: RevisionOrigin;
     /**
@@ -7539,7 +7877,7 @@ export type Revision = {
 /**
  * Where a change of the configuration came from.
  */
-export type RevisionOrigin = 'api' | 'filesystem' | 'cluster' | 'dynamic-update' | 'acme' | 'witness' | 'expiry' | 'catalog';
+export type RevisionOrigin = 'api' | 'filesystem' | 'cluster' | 'dynamic-update' | 'acme' | 'witness' | 'expiry' | 'catalog' | 'signing';
 
 /**
  * Where a change of the configuration got to.
@@ -7829,14 +8167,14 @@ export type SecretChanged = {
 };
 
 /**
- * A secret of the node that is unreadable. It holds a name and a word of closed sets, and nothing
- * of the file: no value, path, mode or user.
+ * A secret of the node, or one that all nodes share, that is unreadable. It holds a name and a
+ * word of closed sets, and nothing of the file: no value, path, mode or user.
  */
 export type SecretHealth = {
     /**
      * The name of the secret.
      */
-    name: SecretName;
+    name: UnreadableSecret;
     /**
      * Why it is unreadable.
      */
@@ -7844,10 +8182,17 @@ export type SecretHealth = {
 };
 
 /**
- * Why a secret of the node is unreadable. The words that start with `directory_` are about
- * `secrets/` or `secrets/node/` under the state root, and then every secret has the same word.
+ * Why a secret is unreadable. The words that start with `directory_` are about `secrets/` or the
+ * directory of the file below it, and then every secret of that directory has the same word.
  */
-export type SecretHealthReason = 'link' | 'not_a_file' | 'wrong_owner' | 'wrong_mode' | 'empty' | 'too_large' | 'not_utf8' | 'bad_character' | 'unread' | 'directory_link' | 'directory_not_a_directory' | 'directory_wrong_owner' | 'directory_wrong_mode' | 'directory_unread' | 'unsettled';
+export type SecretHealthReason = 'link' | 'hard_link' | 'not_a_file' | 'wrong_owner' | 'wrong_mode' | 'empty' | 'too_large' | 'not_utf8' | 'bad_character' | 'unread' | 'directory_link' | 'directory_not_a_directory' | 'directory_wrong_owner' | 'directory_wrong_mode' | 'directory_unread' | 'unsettled';
+
+/**
+ * What `GET /api/secrets` answers: every kind, in one order, set or not.
+ */
+export type SecretList = {
+    secrets: Array<ListedEntry>;
+};
 
 /**
  * A secret of the node, by its name. The set is closed.
@@ -7863,6 +8208,11 @@ export type SecretReload = 'served' | 'failed' | 'next_request' | 'none';
  * Why the reload after a change failed.
  */
 export type SecretReloadReason = 'does_not_open' | 'refused' | 'moved';
+
+/**
+ * Which nodes have a secret.
+ */
+export type SecretScope = 'node' | 'cluster';
 
 /**
  * The body of a write: one JSON object with the one member `value`, and no other member.
@@ -7941,6 +8291,7 @@ export type Server = {
      * change keeps the answer cache. Turning it off drops the ranges that the server holds.
      */
     aggressive_nsec?: boolean | null;
+    audit?: Audit | null;
     /**
      * How much memory the cache accounts for, in bytes. At least 32768, and 67108864
      * by default. The cache divides it between shards, so a budget near the floor
@@ -8374,7 +8725,18 @@ export type Server = {
 };
 
 /**
- * The body of `PATCH /api/server`: the settings of `server.toml` to change, with each key of `[zones]` by its dotted name. A key that the body leaves out stays as it is, and a key sent as `null` goes back to its default. `forward` and `negative_trust_anchor` take the whole list and replace every block of it: the comment lines above each block stay by place, and those inside a block are lost. A list equal to the one that runs changes nothing, and an empty list or `null` takes every block out. `zones.transfer.allow` takes the rules of zone transfers the same way, as `[[zones.transfer.allow]]` blocks after every other key of `[zones]`. The table `zones.transfer` is not sent by its own name.
+ * Why a server did not confirm. A later server can add a value, so a client accepts one that it does
+ * not know.
+ */
+export type ServerDoubtCode = 'silent' | 'changing' | 'behind' | 'other_signer' | 'other_keys';
+
+/**
+ * What names a server. A later server can add a value, so a client accepts one that it does not know.
+ */
+export type ServerOriginCode = 'delegation' | 'ns' | 'notify' | 'history';
+
+/**
+ * The body of `PATCH /api/server`: the settings of `server.toml` to change, with each key of `[zones]` and of `[audit]` by its dotted name. A key that the body leaves out stays as it is, and a key sent as `null` goes back to its default. `forward` and `negative_trust_anchor` take the whole list and replace every block of it: the comment lines above each block stay by place, and those inside a block are lost. A list equal to the one that runs changes nothing, and an empty list or `null` takes every block out. `zones.transfer.allow` takes the rules of zone transfers the same way, as `[[zones.transfer.allow]]` blocks after every other key of `[zones]`. The table `zones.transfer` is not sent by its own name.
  */
 export type ServerPatch = {
     /**
@@ -8387,6 +8749,13 @@ export type ServerPatch = {
      * change keeps the answer cache. Turning it off drops the ranges that the server holds.
      */
     aggressive_nsec?: boolean | null;
+    /**
+     * How many days the audit keeps an entry. 30 to 3650, and 365 by default. After that, an act
+     * and a login go, and a change of the configuration loses its values and who made it, from
+     * where and why. A change of an account stays. It applies to the next clean-up, with no
+     * restart, and a lower number takes what is older then.
+     */
+    'audit.keep_days'?: number | null;
     /**
      * How much memory the cache accounts for, in bytes. At least 32768, and 67108864
      * by default. The cache divides it between shards, so a budget near the floor
@@ -8976,6 +9345,56 @@ export type Serving = {
 };
 
 /**
+ * The sessions that count now.
+ */
+export type SessionList = {
+    /**
+     * Newest first.
+     */
+    sessions: Array<SessionRow>;
+};
+
+/**
+ * One session. It has nothing that proves it.
+ */
+export type SessionRow = {
+    /**
+     * The account of the session, by identifier.
+     */
+    account: string;
+    /**
+     * The first 200 characters of `User-Agent` at the login, printable ASCII alone. It is a hint for a
+     * person, from whoever logged in, and proves nothing.
+     */
+    agent?: string | null;
+    /**
+     * The address of the login, or `uid:` and the number on the socket.
+     */
+    client?: string | null;
+    /**
+     * When the login was, in seconds since the Unix epoch.
+     */
+    created_at: number;
+    /**
+     * Whether this is the session of the request.
+     */
+    current: boolean;
+    /**
+     * When the session ends, in seconds since the Unix epoch.
+     */
+    expires_at: number;
+    /**
+     * The public id, which the end of one session names.
+     */
+    id: string;
+    /**
+     * About when the session last proved its caller. The server writes it once an hour and at a stop, so
+     * after a crash it can be an hour too old.
+     */
+    last_used_at?: number | null;
+};
+
+/**
  * A file of the log that a start set aside, or kept in place.
  */
 export type SetAsideHealth = {
@@ -9142,6 +9561,40 @@ export type SetupState = {
 };
 
 /**
+ * A secret that all nodes share, by its name. The set is closed.
+ */
+export type SharedSecretName = 'oidc_client_secret';
+
+/**
+ * The body of a write of a secret that all nodes share: one JSON object with the one member
+ * `value`, and no other member.
+ */
+export type SharedSecretValue = {
+    /**
+     * The secret, as a string: 1 to 1024 bytes of printable ASCII, which are the letters, the
+     * digits, the punctuation and the space.
+     */
+    value: string;
+};
+
+/**
+ * The clock of the signing, where it needs a person.
+ */
+export type SigningClockHealth = {
+    state: SigningClockState;
+    /**
+     * What to do, in the words of this server.
+     */
+    way_out: string;
+};
+
+/**
+ * Why the clock of the signing needs a person. A later server can add a value, so a client accepts
+ * one that it does not know.
+ */
+export type SigningClockState = 'no-time-witness';
+
+/**
  * The hold of the name of a zone.
  */
 export type SigningHoldRow = {
@@ -9176,7 +9629,7 @@ export type SigningStopCode = 'signing_held' | 'signed_before' | 'signing_lost' 
  * What a warning is about. A later server can add a value, so a client accepts one that it does not
  * know.
  */
-export type SigningWarningCode = 'facts_unknown' | 'no_proof_of_time' | 'expire_too_long' | 'retired_keys';
+export type SigningWarningCode = 'facts_unknown' | 'no_proof_of_time' | 'expire_too_long' | 'retired_keys' | 'other_key_file' | 'other_policy';
 
 /**
  * One warning about the signing of a zone.
@@ -10287,6 +10740,18 @@ export type TypeState = {
 };
 
 /**
+ * One server that did not confirm.
+ */
+export type UnconfirmedRow = {
+    origin: ServerOriginCode;
+    reason: ServerDoubtCode;
+    /**
+     * The address and the port, such as `192.0.2.53:53` or `[2001:db8::53]:53`.
+     */
+    server: string;
+};
+
+/**
  * Where the last hour with no count came from. The set is closed.
  * A client that meets a word that it does not know, from a later build, shows it as other.
  */
@@ -10380,6 +10845,11 @@ export type UnreadCounts = {
      */
     wildcard: number;
 };
+
+/**
+ * A secret that the health can name. The set is closed.
+ */
+export type UnreadableSecret = 'tls_pkcs12_password' | 'outbound_proxy_password' | 'oidc_client_secret';
 
 /**
  * The gate that refuses a list as unusable.
@@ -10563,10 +11033,24 @@ export type ValidationState = 'unchecked' | 'secure' | 'insecure' | 'bogus' | 'i
 /**
  * The kind of a warning of a revision. The list is closed: one code for each case of the
  * warnings of transfers, of catalog zones, of NOTIFY, of the forwarding of updates, of the zones
- * that take the default of `query_from` and of the exposures of the node, and one for the entry
- * that counts the warnings past the cap.
+ * below a signed one, of the zones that take the default of `query_from` and of the exposures of
+ * the node, and one for the entry that counts the warnings past the cap.
  */
-export type WarningCode = 'transfer_whole_family' | 'transfer_wide_network' | 'transfer_past_query_from' | 'transfer_past_descendants' | 'transfer_aname' | 'transfer_oversized' | 'transfer_unheld_key' | 'transfer_unheld_notify_key' | 'transfer_unheld_primary_key' | 'catalog_refuses' | 'catalog_aname' | 'catalog_unread' | 'catalog_renamed' | 'catalog_unsigned' | 'catalog_members_unsigned' | 'notify_refused' | 'notify_aname' | 'notify_no_source' | 'notify_wide' | 'forward_held_key' | 'transfer_mixed_channels' | 'transfer_unproven_client' | 'transfer_plain_copy' | 'transfer_no_encrypted_listener' | 'zone_reach_default' | 'zone_reach_uncovered' | 'exposure_private_range' | 'exposure_open_recursion' | 'exposure_open_bypass' | 'more';
+export type WarningCode = 'transfer_whole_family' | 'transfer_wide_network' | 'transfer_past_query_from' | 'transfer_past_descendants' | 'transfer_aname' | 'transfer_oversized' | 'transfer_unheld_key' | 'transfer_unheld_notify_key' | 'transfer_unheld_primary_key' | 'catalog_refuses' | 'catalog_aname' | 'catalog_unread' | 'catalog_renamed' | 'catalog_unsigned' | 'catalog_members_unsigned' | 'notify_refused' | 'notify_aname' | 'notify_no_source' | 'notify_wide' | 'forward_held_key' | 'transfer_mixed_channels' | 'transfer_unproven_client' | 'transfer_plain_copy' | 'transfer_no_encrypted_listener' | 'below_signed' | 'zone_reach_default' | 'zone_reach_uncovered' | 'exposure_private_range' | 'exposure_open_recursion' | 'exposure_open_bypass' | 'more';
+
+/**
+ * A name that gives no answer, with no zone that is on there.
+ */
+export type WithheldName = {
+    /**
+     * The name, with its final dot.
+     */
+    name: string;
+    /**
+     * Why the server gives no answer for it.
+     */
+    reason: SigningStopCode;
+};
 
 /**
  * The cause of a stop of the serial witness, as a code. `GET /api/zones` and `GET /api/health`
@@ -10786,7 +11270,8 @@ export type ZoneExpiryRow = {
 /**
  * A zone that takes no dynamic update as its journal says, a zone that `zone.toml` turns off, or a
  * secondary zone whose signed copy nothing checked, or has a set whose last good signature ended or
- * ends soon. A secondary zone can have two entries, one for each of the two.
+ * ends soon. Or a zone that this server signs, whose signatures need a look. A zone can have more
+ * than one entry.
  */
 export type ZoneHealth = {
     /**
@@ -10804,7 +11289,8 @@ export type ZoneHealth = {
     /**
      * What the zone answers, and why it takes no update: its journal, `zone.toml` that turns it
      * off, or a freeze. Or `zonemd_off`, for a copy that nothing checked, `signatures_end_soon` or
-     * `signatures_ended`.
+     * `signatures_ended`. Or what the signatures of a zone that this server signs need. A later
+     * server can add a value, so a client accepts one that it does not know.
      */
     state: ZoneHealthState;
     /**
@@ -10823,7 +11309,7 @@ export type ZoneHealth = {
  * `serving` of a zone row gives, and a freeze. It is a type of its own, because `serving` never
  * says `frozen`: a zone row says that in its `state`.
  */
-export type ZoneHealthState = 'off' | 'stopped' | 'at_files' | 'unsettled' | 'unloaded' | 'expired' | 'frozen' | 'zonemd_off' | 'signatures_end_soon' | 'signatures_ended';
+export type ZoneHealthState = 'off' | 'stopped' | 'at_files' | 'unsettled' | 'unloaded' | 'expired' | 'frozen' | 'zonemd_off' | 'signatures_end_soon' | 'signatures_ended' | 'zone_signatures_ended' | 'signatures_from_the_future' | 'renewal_failing' | 'not_renewed' | 'expire_too_long' | 'no_room_for_rollover';
 
 /**
  * The public part of a key of a zone. A client accepts a value of `algorithm`, `role` and `state` that
@@ -11114,6 +11600,10 @@ export type ZoneSigning = {
      */
     name: string;
     /**
+     * The next new signatures. Absent where `signatures_end` is.
+     */
+    renewal?: RenewalRow;
+    /**
      * How many old key files stay on the disk of the server. Absent where the list of them failed.
      */
     retired_keys?: number;
@@ -11121,6 +11611,11 @@ export type ZoneSigning = {
      * The serial that the server serves. Absent where no signed version serves.
      */
     serial?: number;
+    /**
+     * When the first signature of the zone ends, in seconds since 1970. Absent where no signed version
+     * serves, where the server is stopped, and for a moment after a change of the zone.
+     */
+    signatures_end?: number;
     /**
      * The serial of the records before they were signed. Absent where `serial` is.
      */
@@ -11538,11 +12033,11 @@ export type CreateAccountGroupErrors = {
      */
     400: Problem;
     /**
-     * No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * No credentials, or none this server knows. Or: The password in `proof` is not the one of your account, which counts as a failed login, with `setting` set to `proof`. Or: your account changed during the request, and nothing was written. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     401: Problem;
     /**
-     * An account that is not allowed to change who can do what, or a session cookie without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * An account that is not allowed to change who can do what, or a session cookie without its forgery token. Or: the change needs the proof of a person and none came, or an API token asked (`proof-needed`). An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     403: Problem;
     /**
@@ -11574,7 +12069,7 @@ export type CreateAccountGroupErrors = {
      */
     500: Problem;
     /**
-     * The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
+     * Too many passwords are being checked at once. Or: a read of the accounts did not end within 3 seconds (`accounts-busy`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
      */
     503: Problem;
 };
@@ -11682,11 +12177,11 @@ export type PatchAccountGroupErrors = {
      */
     400: Problem;
     /**
-     * No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * No credentials, or none this server knows. Or: The password in `proof` is not the one of your account, which counts as a failed login, with `setting` set to `proof`. Or: your account changed during the request, and nothing was written. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     401: Problem;
     /**
-     * An account that is not allowed to change who can do what, or a session cookie without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * An account that is not allowed to change who can do what, or a session cookie without its forgery token. Or: the change needs the proof of a person and none came, or an API token asked (`proof-needed`). An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     403: Problem;
     /**
@@ -11722,7 +12217,7 @@ export type PatchAccountGroupErrors = {
      */
     500: Problem;
     /**
-     * The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
+     * Too many passwords are being checked at once. Or: a read of the accounts did not end within 3 seconds (`accounts-busy`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
      */
     503: Problem;
 };
@@ -11811,7 +12306,7 @@ export type RemoveGroupMemberResponses = {
 export type RemoveGroupMemberResponse = RemoveGroupMemberResponses[keyof RemoveGroupMemberResponses];
 
 export type AddGroupMemberData = {
-    body?: never;
+    body?: NewGroupMember | null;
     headers?: {
         /**
          * The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token
@@ -11834,15 +12329,15 @@ export type AddGroupMemberData = {
 
 export type AddGroupMemberErrors = {
     /**
-     * On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.
+     * The body is not JSON (`unreadable-body`). Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.
      */
     400: Problem;
     /**
-     * No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * No credentials, or none this server knows. Or: The password in `proof` is not the one of your account, which counts as a failed login, with `setting` set to `proof`. Or: your account changed during the request, and nothing was written. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     401: Problem;
     /**
-     * An account that is not allowed to change who can do what, or a session cookie without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * An account that is not allowed to change who can do what, or a session cookie without its forgery token. Or: the change needs the proof of a person and none came, or an API token asked (`proof-needed`). An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     403: Problem;
     /**
@@ -11862,6 +12357,14 @@ export type AddGroupMemberErrors = {
      */
     413: Problem;
     /**
+     * The content type of the body is not `application/json` (`wrong-content-type`)
+     */
+    415: Problem;
+    /**
+     * A body that does not read
+     */
+    422: Problem;
+    /**
      * Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
      */
     429: Problem;
@@ -11870,7 +12373,7 @@ export type AddGroupMemberErrors = {
      */
     500: Problem;
     /**
-     * The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
+     * Too many passwords are being checked at once. Or: a read of the accounts did not end within 3 seconds (`accounts-busy`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
      */
     503: Problem;
 };
@@ -12034,11 +12537,11 @@ export type CreateAccountErrors = {
      */
     400: Problem;
     /**
-     * No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * No credentials, or none this server knows. Or: The password in `proof` is not the one of your account, which counts as a failed login, with `setting` set to `proof`. Or: your account changed during the request, and nothing was written. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     401: Problem;
     /**
-     * An account that is not allowed to change who exists, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * An account that is not allowed to change who exists, or a session cookie without its forgery token. Or: the change needs the proof of a person and none came, or an API token asked (`proof-needed`). An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     403: Problem;
     /**
@@ -12054,7 +12557,11 @@ export type CreateAccountErrors = {
      */
     413: Problem;
     /**
-     * A name or a role the server cannot use
+     * The content type is not `application/json` (`wrong-content-type`)
+     */
+    415: Problem;
+    /**
+     * A name, a role or a first password the server cannot use
      */
     422: Problem;
     /**
@@ -12066,7 +12573,7 @@ export type CreateAccountErrors = {
      */
     500: Problem;
     /**
-     * The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
+     * Too many passwords are being checked at once. Or: a read of the accounts did not end within 3 seconds (`accounts-busy`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
      */
     503: Problem;
 };
@@ -12075,7 +12582,7 @@ export type CreateAccountError = CreateAccountErrors[keyof CreateAccountErrors];
 
 export type CreateAccountResponses = {
     /**
-     * The account now exists, and has no password
+     * The account now exists
      */
     201: AccountRow;
 };
@@ -12233,11 +12740,11 @@ export type PatchAccountErrors = {
      */
     400: Problem;
     /**
-     * No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * No credentials, or none this server knows. Or: The password in `proof` is not the one of your account, which counts as a failed login, with `setting` set to `proof`. Or: your account changed during the request, and nothing was written. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     401: Problem;
     /**
-     * An account that is not allowed to change who exists, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * An account that is not allowed to change who exists, or a session cookie without its forgery token. Or: the change needs the proof of a person and none came, or an API token asked (`proof-needed`). An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     403: Problem;
     /**
@@ -12257,6 +12764,10 @@ export type PatchAccountErrors = {
      */
     413: Problem;
     /**
+     * The content type is not `application/json` (`wrong-content-type`)
+     */
+    415: Problem;
+    /**
      * A name or a role the server cannot use
      */
     422: Problem;
@@ -12269,7 +12780,7 @@ export type PatchAccountErrors = {
      */
     500: Problem;
     /**
-     * A read of the accounts did not end within 3 seconds (`accounts-busy`). Or: The bodies in flight filled their budget for 5 seconds (`busy`).
+     * Too many passwords are being checked at once. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). Or: The bodies in flight filled their budget for 5 seconds (`busy`).
      */
     503: Problem;
 };
@@ -12280,7 +12791,7 @@ export type PatchAccountResponses = {
     /**
      * The account as it is now
      */
-    200: AccountRow;
+    200: ChangedAccount;
 };
 
 export type PatchAccountResponse = PatchAccountResponses[keyof PatchAccountResponses];
@@ -12309,11 +12820,11 @@ export type SetPasswordErrors = {
      */
     400: Problem;
     /**
-     * No credentials, or the current password is wrong. Or: your account changed while the password was set, and no password was set. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * No credentials, or the current password is wrong. Or: your account changed while the password was set, and no password was set. Or: The password in `proof` is not the one of your account, which counts as a failed login, with `setting` set to `proof`. Or: your account changed during the request, and nothing was written. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     401: Problem;
     /**
-     * Somebody else's password, without the role for it, or a session cookie without its forgery token. A session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * Somebody else's password, without the role for it, or a session cookie without its forgery token. Or: the change needs the proof of a person and none came, or an API token asked (`proof-needed`). A session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     403: Problem;
     /**
@@ -12333,7 +12844,7 @@ export type SetPasswordErrors = {
      */
     415: Problem;
     /**
-     * A password too short to be one
+     * A password too short to be one. Or: `proof` came with a change of your own password, where `current` is the proof (`proof-not-taken`, with `setting` set to `proof`)
      */
     422: Problem;
     /**
@@ -12498,6 +13009,79 @@ export type SetAccountRightsResponses = {
 };
 
 export type SetAccountRightsResponse = SetAccountRightsResponses[keyof SetAccountRightsResponses];
+
+export type EndAccountSessionsData = {
+    body?: never;
+    headers?: {
+        /**
+         * The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token
+         */
+        'x-csrf-token'?: string | null;
+    };
+    path: {
+        /**
+         * The id of the account
+         */
+        account: string;
+    };
+    query?: {
+        /**
+         * `current` keeps the session of the request. It takes a session, not a bearer token.
+         */
+        keep?: string;
+    };
+    url: '/api/accounts/{account}/sessions';
+};
+
+export type EndAccountSessionsErrors = {
+    /**
+     * A query that is not `keep=current`, or `keep=current` with a bearer token. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.
+     */
+    400: Problem;
+    /**
+     * No credentials, or none this server knows. Or: the credential ended while the request ran. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     */
+    401: Problem;
+    /**
+     * A session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    403: Problem;
+    /**
+     * There is no such account, or it is another one and the caller has no `admin`
+     */
+    404: Problem;
+    /**
+     * The body was not whole 10 seconds after the head (`body-too-slow`).
+     */
+    408: Problem;
+    /**
+     * The body passes the limit of this route, 16 KiB (`body-too-large`).
+     */
+    413: Problem;
+    /**
+     * Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    429: Problem;
+    /**
+     * Reading or writing the store failed
+     */
+    500: Problem;
+    /**
+     * A read of the accounts did not end within 3 seconds (`accounts-busy`). Or: The bodies in flight filled their budget for 5 seconds (`busy`).
+     */
+    503: Problem;
+};
+
+export type EndAccountSessionsError = EndAccountSessionsErrors[keyof EndAccountSessionsErrors];
+
+export type EndAccountSessionsResponses = {
+    /**
+     * The sessions are over
+     */
+    204: void;
+};
+
+export type EndAccountSessionsResponse = EndAccountSessionsResponses[keyof EndAccountSessionsResponses];
 
 export type AuditData = {
     body?: never;
@@ -15729,6 +16313,166 @@ export type RollbackResponses = {
 
 export type RollbackResponse = RollbackResponses[keyof RollbackResponses];
 
+export type ReadSecretsData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/secrets';
+};
+
+export type ReadSecretsErrors = {
+    /**
+     * On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.
+     */
+    400: Problem;
+    /**
+     * No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    401: Problem;
+    /**
+     * A caller who is not an admin. An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     */
+    403: Problem;
+    /**
+     * Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    429: Problem;
+    /**
+     * Nothing answers the routes of the secrets, or the list did not come within its wait. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
+     */
+    503: Problem;
+};
+
+export type ReadSecretsError = ReadSecretsErrors[keyof ReadSecretsErrors];
+
+export type ReadSecretsResponses = {
+    /**
+     * Every kind of secret, set or not. A look at the files that did not end in time says `unfinished` for the kinds that it did not reach. A read of a file that hangs, as on a disk that does not answer, can make every one of these rows `unfinished`, also of a kind that it reached before. One look runs at a time: a request that comes meanwhile gets `unfinished` for each kind but the two passwords and the client secret
+     */
+    200: SecretList;
+};
+
+export type ReadSecretsResponse = ReadSecretsResponses[keyof ReadSecretsResponses];
+
+export type ClearSecretData = {
+    body?: never;
+    path: {
+        /**
+         * The name of the secret
+         */
+        name: SharedSecretName;
+    };
+    query?: never;
+    url: '/api/secrets/{name}';
+};
+
+export type ClearSecretErrors = {
+    /**
+     * On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.
+     */
+    400: Problem;
+    /**
+     * No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    401: Problem;
+    /**
+     * A caller who is not an admin, or a session with no forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     */
+    403: Problem;
+    /**
+     * No secret that all nodes share has this name. A secret of the node has its own route
+     */
+    404: Problem;
+    /**
+     * Another change of a secret is running, also one of the node. The answer carries `Retry-After: 1`. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     */
+    429: Problem;
+    /**
+     * `secret-unwritten`: the value of before stands. `secret-uncertain`: the clear is in place and a crash can still lose it, or whether it took is not known. `unavailable`: nothing answers the routes of the secrets, or the audit takes no row. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). Or: The audit could not take the row of this act, so nothing ran and nothing changed (`audit-unavailable`).
+     */
+    503: Problem;
+};
+
+export type ClearSecretError = ClearSecretErrors[keyof ClearSecretErrors];
+
+export type ClearSecretResponses = {
+    /**
+     * The secret is not set, and that is durable
+     */
+    200: SecretChanged;
+};
+
+export type ClearSecretResponse = ClearSecretResponses[keyof ClearSecretResponses];
+
+export type WriteSecretData = {
+    /**
+     * One member, `value`, and no other: 1 to 1024 bytes of printable ASCII
+     */
+    body: SharedSecretValue;
+    path: {
+        /**
+         * The name of the secret
+         */
+        name: SharedSecretName;
+    };
+    query?: never;
+    url: '/api/secrets/{name}';
+};
+
+export type WriteSecretErrors = {
+    /**
+     * `unreadable-body`: the body is not one object with the one member `value`, a string. The problem holds nothing of the body. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.
+     */
+    400: Problem;
+    /**
+     * No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    401: Problem;
+    /**
+     * A caller who is not an admin, or a session with no forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     */
+    403: Problem;
+    /**
+     * No secret that all nodes share has this name. A secret of the node has its own route
+     */
+    404: Problem;
+    /**
+     * The body did not come whole within 10 seconds. Or: The body was not whole 10 seconds after the head (`body-too-slow`).
+     */
+    408: Problem;
+    /**
+     * `secret-too-long`: the value is longer than 1024 bytes. `body-too-large`: the body is past 16 KiB. Or: The body passes the limit of this route, 16 KiB (`body-too-large`).
+     */
+    413: Problem;
+    /**
+     * The body is not `application/json`
+     */
+    415: Problem;
+    /**
+     * `invalid-secret`: the value is empty or holds a character that is not printable ASCII
+     */
+    422: Problem;
+    /**
+     * Another change of a secret is running, also one of the node. The answer carries `Retry-After: 1`. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     */
+    429: Problem;
+    /**
+     * `secret-unwritten`: the value of before stands. `secret-uncertain`: the change is in place and a crash can still lose it, or whether it took is not known. `unavailable`: nothing answers the routes of the secrets, or the audit takes no row. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). Or: The audit could not take the row of this act, so nothing ran and nothing changed (`audit-unavailable`).
+     */
+    503: Problem;
+};
+
+export type WriteSecretError = WriteSecretErrors[keyof WriteSecretErrors];
+
+export type WriteSecretResponses = {
+    /**
+     * The value is in place and durable. Nothing tried it
+     */
+    200: SecretChanged;
+};
+
+export type WriteSecretResponse = WriteSecretResponses[keyof WriteSecretResponses];
+
 export type ReadServerData = {
     body?: never;
     headers?: {
@@ -16189,6 +16933,128 @@ export type LogInResponses = {
 
 export type LogInResponse = LogInResponses[keyof LogInResponses];
 
+export type ReadSessionsData = {
+    body?: never;
+    path?: never;
+    query?: {
+        /**
+         * The id of an account, or `all`. Absent, the own account. Another account and `all` take `admin`.
+         */
+        account?: string;
+    };
+    url: '/api/sessions';
+};
+
+export type ReadSessionsErrors = {
+    /**
+     * A query that is not `account` alone. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.
+     */
+    400: Problem;
+    /**
+     * No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    401: Problem;
+    /**
+     * `account=all` without `admin`
+     */
+    403: Problem;
+    /**
+     * There is no such account, or it is another one and the caller has no `admin`
+     */
+    404: Problem;
+    /**
+     * Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    429: Problem;
+    /**
+     * Reading the store failed
+     */
+    500: Problem;
+    /**
+     * A read of the accounts did not end within 3 seconds (`accounts-busy`)
+     */
+    503: Problem;
+};
+
+export type ReadSessionsError = ReadSessionsErrors[keyof ReadSessionsErrors];
+
+export type ReadSessionsResponses = {
+    /**
+     * The sessions that did not end, newest first
+     */
+    200: SessionList;
+};
+
+export type ReadSessionsResponse = ReadSessionsResponses[keyof ReadSessionsResponses];
+
+export type EndSessionData = {
+    body?: never;
+    headers?: {
+        /**
+         * The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token
+         */
+        'x-csrf-token'?: string | null;
+    };
+    path: {
+        /**
+         * The public id of the session, as the list shows it
+         */
+        id: string;
+    };
+    query?: never;
+    url: '/api/sessions/{id}';
+};
+
+export type EndSessionErrors = {
+    /**
+     * On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.
+     */
+    400: Problem;
+    /**
+     * No credentials, or none this server knows. Or: the credential ended while the request ran. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     */
+    401: Problem;
+    /**
+     * A session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    403: Problem;
+    /**
+     * There is no such session, or it is one of another account and the caller has no `admin`
+     */
+    404: Problem;
+    /**
+     * The body was not whole 10 seconds after the head (`body-too-slow`).
+     */
+    408: Problem;
+    /**
+     * The body passes the limit of this route, 16 KiB (`body-too-large`).
+     */
+    413: Problem;
+    /**
+     * Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    429: Problem;
+    /**
+     * Reading or writing the store failed
+     */
+    500: Problem;
+    /**
+     * A read of the accounts did not end within 3 seconds (`accounts-busy`). Or: The bodies in flight filled their budget for 5 seconds (`busy`).
+     */
+    503: Problem;
+};
+
+export type EndSessionError = EndSessionErrors[keyof EndSessionErrors];
+
+export type EndSessionResponses = {
+    /**
+     * The session is over
+     */
+    204: void;
+};
+
+export type EndSessionResponse = EndSessionResponses[keyof EndSessionResponses];
+
 export type SetupStateData = {
     body?: never;
     path?: never;
@@ -16638,15 +17504,15 @@ export type CreateTokenData = {
 
 export type CreateTokenErrors = {
     /**
-     * No body, or a body with no `password` (`password-needed`, with `setting` set to `password`), or a body that is not JSON (`unreadable-body`). Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.
+     * A body that is not JSON (`unreadable-body`). Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.
      */
     400: Problem;
     /**
-     * `password` is not the password of your account, which counts as a failed login, with `setting` set to `password`. Or: your account changed while the token was made, and no token was made. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * The password in `proof` is not the one of your account, which counts as a failed login, with `setting` set to `proof`. Or: your account changed while the token was made, and no token was made. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     401: Problem;
     /**
-     * An API token asked (`proof-needed`), even with the right password. A session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * No body, or a body with no `proof` (`proof-needed`, with `setting` set to `proof`). Or an API token asked (`proof-needed`), even with the right password. A session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     403: Problem;
     /**
@@ -16987,6 +17853,160 @@ export type ResumeResponses = {
 };
 
 export type ResumeResponse = ResumeResponses[keyof ResumeResponses];
+
+export type DecideSigningOverrideData = {
+    body: OverrideAsked;
+    headers?: {
+        /**
+         * Names this override. Without it, the `ask` names it
+         */
+        'idempotency-key'?: string | null;
+        /**
+         * The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token
+         */
+        'x-csrf-token'?: string | null;
+    };
+    path?: never;
+    query?: never;
+    url: '/api/zone-signing/override';
+};
+
+export type DecideSigningOverrideErrors = {
+    /**
+     * The body is not JSON, `apex` is no name, `confirm` is not the apex, or the key does not read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.
+     */
+    400: Problem;
+    /**
+     * No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    401: Problem;
+    /**
+     * An account that is not an admin, or a session cookie without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     */
+    403: Problem;
+    /**
+     * The name is not held and was not served signed (`nothing-held`)
+     */
+    404: Problem;
+    /**
+     * The body was not whole 10 seconds after the head (`body-too-slow`).
+     */
+    408: Problem;
+    /**
+     * The `ask` is unknown, used, too old, or of another caller, name or action, or something moved since the preview (`signing-changed`). A change of the name is not at its end (`not-settled`). A restore ended this override, and nothing says if it was carried out (`signing-unknown`). Or the way cannot be taken (`signing-refused`), and the detail says why
+     */
+    409: Problem;
+    /**
+     * The body passes the limit of this route, 16 KiB (`body-too-large`).
+     */
+    413: Problem;
+    /**
+     * The body is not `application/json`
+     */
+    415: Problem;
+    /**
+     * The body is JSON and not one that this route can use (`unreadable-body`)
+     */
+    422: Problem;
+    /**
+     * Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    429: Problem;
+    /**
+     * The change ended with no answer, or reading the credential failed
+     */
+    500: Problem;
+    /**
+     * Too many changes wait, the override did not settle inside the write timeout and goes on (`still-writing`), or the server is stopping. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
+     */
+    503: Problem;
+};
+
+export type DecideSigningOverrideError = DecideSigningOverrideErrors[keyof DecideSigningOverrideErrors];
+
+export type DecideSigningOverrideResponses = {
+    /**
+     * Done, and in the audit
+     */
+    200: OverrideDone;
+};
+
+export type DecideSigningOverrideResponse = DecideSigningOverrideResponses[keyof DecideSigningOverrideResponses];
+
+export type CheckSigningOverrideData = {
+    body: OverrideCheckAsked;
+    headers?: {
+        /**
+         * The forgery token from the session, required for a cookie-authenticated request and ignored for a bearer token
+         */
+        'x-csrf-token'?: string | null;
+    };
+    path?: never;
+    query?: never;
+    url: '/api/zone-signing/override/check';
+};
+
+export type CheckSigningOverrideErrors = {
+    /**
+     * The body is not JSON, or `apex` is no name. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.
+     */
+    400: Problem;
+    /**
+     * No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    401: Problem;
+    /**
+     * An account that is not an admin, or a session cookie without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     */
+    403: Problem;
+    /**
+     * The name is not held and was not served signed (`nothing-held`)
+     */
+    404: Problem;
+    /**
+     * The body was not whole 10 seconds after the head (`body-too-slow`).
+     */
+    408: Problem;
+    /**
+     * A change of the name is not at its end (`not-settled`), or nothing can be judged now (`signing-refused`), and the detail says why
+     */
+    409: Problem;
+    /**
+     * The body passes the limit of this route, 16 KiB (`body-too-large`).
+     */
+    413: Problem;
+    /**
+     * The body is not `application/json`
+     */
+    415: Problem;
+    /**
+     * The body is JSON and not one that this route can use (`unreadable-body`)
+     */
+    422: Problem;
+    /**
+     * Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    429: Problem;
+    /**
+     * The read ended with no answer, or reading the credential failed
+     */
+    500: Problem;
+    /**
+     * Other reads of the signing keep every place, or this one took too long (`signing-busy`), with `Retry-After: 1`, or the server is stopping. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
+     */
+    503: Problem;
+};
+
+export type CheckSigningOverrideError = CheckSigningOverrideErrors[keyof CheckSigningOverrideErrors];
+
+export type CheckSigningOverrideResponses = {
+    /**
+     * What stands, and each way. A key that does not apply is absent, never null
+     */
+    200: OverrideShown;
+};
+
+export type CheckSigningOverrideResponse = CheckSigningOverrideResponses[keyof CheckSigningOverrideResponses];
 
 export type ListData = {
     body?: never;
@@ -17878,7 +18898,7 @@ export type FreezeErrors = {
      */
     408: Problem;
     /**
-     * The zone is frozen already (`zone-frozen`): a retry without a key of a freeze whose answer was lost gets this, so the freeze can have landed. Or the zone is a catalog zone, whose records the server builds, or a secondary zone, whose records come from its primaries, or the local root, a copy of the root zone (`zone-kind`, with `setting` `kind`). Or a key whose first try was refused (`already-refused`) or has not settled (`unfinished`)
+     * The zone is frozen already (`zone-frozen`): a retry without a key of a freeze whose answer was lost gets this, so the freeze can have landed. Or the zone is a catalog zone, whose records the server builds, or a secondary zone, whose records come from its primaries, or the local root, a copy of the root zone (`zone-kind`, with `setting` `kind`). Or a key whose first try was refused (`already-refused`) or has not settled (`unfinished`). Or the disk did not take what the thaw reads, the files of the zone in the configuration root or the pointer of the running revision (`zone-state`): no key keeps this refusal, so freeze it again once the disk works. Or an earlier change of signed zones, or an earlier command of this signed zone, has not settled (`not-settled`), and the problem names it where the account can view it: nothing was recorded, so send the freeze again with the same key, and if it stays, restart the server
      */
     409: Problem;
     /**
@@ -17894,7 +18914,7 @@ export type FreezeErrors = {
      */
     429: Problem;
     /**
-     * Recording the freeze failed, or reading the credential failed
+     * Recording the freeze failed, the last change of a signed or held zone is not at its end (`storage`), or reading the credential failed. The server tries that end again each minute, or a restart ends it where the zone is stopped, or a start ends it after the hold of the zone. The problem says which, and no key keeps this answer
      */
     500: Problem;
     /**
@@ -18459,7 +19479,7 @@ export type ThawErrors = {
      */
     408: Problem;
     /**
-     * The zone is not frozen (`zone-not-frozen`): a retry without a key of a thaw whose answer was lost gets this, so the thaw can have landed. Or the zone is a catalog zone, whose records the server builds, or a secondary zone, whose records come from its primaries, or the local root, a copy of the root zone (`zone-kind`, with `setting` `kind`). Or a key whose first try was refused (`already-refused`) or has not settled (`unfinished`)
+     * The zone is not frozen (`zone-not-frozen`): a retry without a key of a thaw whose answer was lost gets this, so the thaw can have landed. Or the zone is a catalog zone, whose records the server builds, or a secondary zone, whose records come from its primaries, or the local root, a copy of the root zone (`zone-kind`, with `setting` `kind`). Or a key whose first try was refused (`already-refused`) or has not settled (`unfinished`). Or a file of the zone in the configuration root holds an older text of the server itself (`zone-state`): no key keeps this refusal, so do what the problem says, which is to copy a file there or to remove it, and thaw the zone again. Or an earlier change of signed zones, or an earlier command of this signed zone, has not settled (`not-settled`), and the problem names it where the account can view it: nothing was recorded, so send the thaw again with the same key, and if it stays, restart the server
      */
     409: Problem;
     /**
@@ -18479,7 +19499,7 @@ export type ThawErrors = {
      */
     429: Problem;
     /**
-     * Recording the thaw failed, reading the credential failed, or the revision of the thaw runs and its journal did not take the thaw (`thaw-unfinished`): the zone does not serve until the next start writes it
+     * Recording the thaw failed, reading the credential failed, or the last change of a signed or held zone, such as a freeze whose write failed, is not at its end (`storage`): the problem says what ends it, and no key keeps this answer. Or the revision of the thaw runs and its journal did not take the thaw (`thaw-unfinished`): the zone does not serve until the next start writes it
      */
     500: Problem;
     /**
@@ -18492,7 +19512,7 @@ export type ThawError = ThawErrors[keyof ThawErrors];
 
 export type ThawResponses = {
     /**
-     * Thawed, as the revision of the answer. A signed zone takes no updates, and a held one still answers SERVFAIL. A repeat with the key of the first try gets this again
+     * Thawed, as the revision of the answer. A held zone still answers SERVFAIL. A repeat with the key of the first try gets this again
      */
     200: Thawed;
 };

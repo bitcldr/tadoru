@@ -20,9 +20,10 @@ type SecretReason = NonNullable<Health["secrets"]>[number]["reason"]
 type ExposureSetting = NonNullable<Health["exposure"]>[number]["setting"]
 type IdentityState = NonNullable<Health["transfer_identity"]>["state"]
 
-// The 15 reasons of an unreadable secret of the node.
+// The 16 reasons of an unreadable secret of the node.
 const SECRET_REASONS: SecretReason[] = [
   "link",
+  "hard_link",
   "not_a_file",
   "wrong_owner",
   "wrong_mode",

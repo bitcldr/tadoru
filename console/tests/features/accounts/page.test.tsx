@@ -53,8 +53,8 @@ const CHANGES: AccountChangeRow[] = [
 // is the secret of the test. `writes` answers a write by its method and its path, such as
 // "DELETE /api/accounts/2".
 const SECRET = "tdr_secret_of_the_test"
-// The password of ada that a new token sends.
-const OWN_PASSWORD = "the password of ada for a token"
+// The password of ada that a change needs again.
+const OWN_PASSWORD = "the password of ada for a proof"
 type Writes = Record<string, () => Response>
 function playServer({
   tokens = TOKENS,
@@ -147,6 +147,10 @@ test("New account opens a drawer with the fields of an account and Make account"
   assert.deepEqual(descriptionOf(within(drawer).getByLabelText(words("accounts.display"))), [
     words("accounts.displayHelp"),
   ])
+  const own = within(drawer).getByLabelText(words("accounts.ownPassword"))
+  assert.equal(own.getAttribute("type"), "password")
+  assert.equal(own.getAttribute("autocomplete"), "current-password")
+  assert.deepEqual(descriptionOf(own), [words("accounts.ownPasswordNewHelp")])
   for (const key of ["accounts.role", "accounts.newPassword", "accounts.passwordAgain"]) {
     assert.equal(within(drawer).getAllByLabelText(words(key)).length > 0, true, key)
   }
@@ -158,8 +162,10 @@ test("New account opens a drawer with the fields of an account and Make account"
   )
 })
 
+type User = ReturnType<typeof userEvent.setup>
+
 // Opens the menu of the row of grace and picks an item.
-async function pickOnGrace(user: ReturnType<typeof userEvent.setup>, item: string) {
+async function pickOnGrace(user: User, item: string) {
   await user.click(await screen.findByRole("button", { name: words("accounts.actions", { name: "grace" }) }))
   await user.click(await screen.findByRole("menuitem", { name: words(item) }))
 }
@@ -246,7 +252,7 @@ test("a new token shows once in a field with the label Token on the screen, and 
   assert.deepEqual(descriptionOf(within(drawer).getByLabelText(words("yourAccount.tokenLabel"))), [
     words("yourAccount.tokenLabelHelp"),
   ])
-  const password = within(drawer).getByLabelText(words("yourAccount.tokenPassword"))
+  const password = within(drawer).getByLabelText(words("accounts.ownPassword"))
   assert.equal(password.getAttribute("type"), "password")
   assert.equal(password.getAttribute("autocomplete"), "current-password")
   assert.deepEqual(descriptionOf(password), [words("yourAccount.tokenPasswordHelp")])
@@ -284,30 +290,231 @@ test("an empty history says that it has no change yet", async () => {
   assert.equal(screen.queryByRole("table", { name: words("accounts.history") }) === null, true)
 })
 
-// New account with a name and a password, then Make account.
-async function makeLinus(writes: Writes) {
-  const user = userEvent.setup()
-  playServer({ writes })
-  openAccounts()
-  await screen.findByRole("table", { name: words("accounts.title") })
-  await user.click(screen.getByRole("button", { name: words("accounts.new") }))
-  const drawer = await screen.findByRole("dialog", { name: words("accounts.new") })
-  await user.type(within(drawer).getByLabelText(words("accounts.name")), "linus")
-  await user.type(within(drawer).getByLabelText(words("accounts.newPassword")), PASSWORD)
-  await user.type(within(drawer).getByLabelText(words("accounts.passwordAgain")), PASSWORD)
-  await user.click(within(drawer).getByRole("button", { name: words("accounts.create") }))
-  await waitFor(() => assert.equal(toasts.length, 1))
-}
+type Drawer = { drawer: HTMLElement; own: () => HTMLInputElement; send: () => Promise<void> }
 
-test("Make account makes the account, sets its password, and says that it made the account", async () => {
-  await makeLinus({ "POST /api/accounts": () => json(LINUS, 201), "PUT /api/accounts/3/password": passwordSet(0) })
-  assert.deepEqual(toasts, [["saved", words("accounts.created", { name: "linus" })]])
+// The field "Your password" of a drawer, and a click on its button.
+const partsOf = (user: User, drawer: HTMLElement, button: string): Drawer => ({
+  drawer,
+  own: () => within(drawer).getByLabelText(words("accounts.ownPassword")) as HTMLInputElement,
+  send: () => user.click(within(drawer).getByRole("button", { name: words(button) })),
 })
 
-test("an account whose password the server refuses says that it exists with no password yet", async () => {
-  const refused = () => problem(422, { type: "/problems/invalid", title: "The password is not valid", status: 422 })
-  await makeLinus({ "POST /api/accounts": () => json(LINUS, 201), "PUT /api/accounts/3/password": refused })
-  assert.deepEqual(toasts, [["stopped", words("accounts.noPassword", { name: "linus" })]])
+async function fillPasswords(user: User, drawer: HTMLElement) {
+  await user.type(within(drawer).getByLabelText(words("accounts.newPassword")), PASSWORD)
+  await user.type(within(drawer).getByLabelText(words("accounts.passwordAgain")), PASSWORD)
+}
+
+// New account for linus with a password, and with no password of the user yet.
+async function openNew(user: User) {
+  await user.click(await screen.findByRole("button", { name: words("accounts.new") }))
+  const drawer = await screen.findByRole("dialog", { name: words("accounts.new") })
+  await user.type(within(drawer).getByLabelText(words("accounts.name")), "linus")
+  await fillPasswords(user, drawer)
+  return partsOf(user, drawer, "accounts.create")
+}
+
+// Set password of grace, with no password of the user yet.
+async function openPassword(user: User) {
+  await pickOnGrace(user, "accounts.setPassword")
+  const drawer = await screen.findByRole("dialog", { name: words("accounts.setPasswordOf", { name: "grace" }) })
+  await fillPasswords(user, drawer)
+  return partsOf(user, drawer, "accounts.setPassword")
+}
+
+async function pickRole(user: User, drawer: HTMLElement, role: string) {
+  await user.click(within(drawer).getByRole("combobox", { name: words("accounts.role") }))
+  await user.click(await screen.findByRole("option", { name: words(`role.${role}`) }))
+}
+
+async function openEdit(user: User) {
+  await pickOnGrace(user, "accounts.edit")
+  return partsOf(user, await screen.findByRole("dialog", { name: words("accounts.edit") }), "accounts.saveEdit")
+}
+
+// Edit of grace with the role Administrator.
+async function openPromote(user: User) {
+  const parts = await openEdit(user)
+  await pickRole(user, parts.drawer, "admin")
+  return parts
+}
+
+const NEW = "POST /api/accounts"
+const EDIT = "PATCH /api/accounts/2"
+const SET = "PUT /api/accounts/2/password"
+const PROOF = { password: OWN_PASSWORD }
+
+const bodiesOf = (calls: Parameters<typeof callsTo>[0], write: string) => {
+  const [method = "", path = ""] = write.split(" ")
+  return callsTo(calls, method, path).map((call) => JSON.parse(String(call.init.body)) as unknown)
+}
+
+// Each form with the password of the user: how it opens, its write, the body with the proof, and the
+// answer and the words of a success.
+const FORMS: [string, (user: User) => Promise<Drawer>, string, object, () => Response, [string, object]][] = [
+  [
+    "New account",
+    openNew,
+    NEW,
+    { name: "linus", role: "viewer", password: PASSWORD, proof: PROOF },
+    () => json(LINUS, 201),
+    ["accounts.created", { name: "linus" }],
+  ],
+  [
+    "Set password",
+    openPassword,
+    SET,
+    { password: PASSWORD, proof: PROOF },
+    passwordSet(2),
+    ["accounts.passwordDoneTokens", { name: "grace", count: 2 }],
+  ],
+  [
+    "Edit to Administrator",
+    openPromote,
+    EDIT,
+    { role: "admin", proof: PROOF },
+    () => json({ ...ACCOUNTS[1], role: "admin" }),
+    ["accounts.edited", { name: "grace" }],
+  ],
+]
+
+// The answers that refuse the password of the user: their words show under the field.
+const UNDER_FIELD: [string, number, { type: string; title: string; setting: string }][] = [
+  [
+    "a wrong password",
+    401,
+    { type: "/problems/unauthenticated", title: "That is not the password of your account", setting: "proof" },
+  ],
+  [
+    "a missing proof",
+    403,
+    { type: "/problems/proof-needed", title: "This needs your password again", setting: "proof" },
+  ],
+]
+
+// A 401 that names no setting: the account, its role or the session changed during the request. It ends
+// the session, and the frame of the console then opens the login page.
+const CHANGED = { type: "/problems/unauthenticated", title: "Your account changed" }
+const ended = () => assert.deepEqual(session.state(), { kind: "none", reason: "expired" })
+
+// Every other answer shows at the top of the form.
+const AT_TOP: [string, number, { type: string; title: string; setting?: string }][] = [
+  ["a proof that the caller cannot give", 403, { type: "/problems/proof-needed", title: "Not with a token" }],
+  ["too many attempts", 429, { type: "/problems/too-many-attempts", title: "Too many attempts" }],
+  ["a busy server", 503, { type: "/problems/busy", title: "The server is busy" }],
+  ["a weak password", 422, { type: "/problems/weak-password", title: "That password is too short" }],
+]
+
+for (const [form, open, write, body, success, [key, values]] of FORMS) {
+  test(`${form} sends one request with the proof, and keeps no password after it`, async () => {
+    const user = userEvent.setup()
+    const { calls } = playServer({ writes: { [write]: success } })
+    const page = openAccounts()
+    const { drawer, own, send } = await open(user)
+    await user.type(own(), OWN_PASSWORD)
+    await send()
+    await waitFor(() => assert.deepEqual(toasts, [["saved", words(key, { ...values })]]))
+    assert.deepEqual(bodiesOf(calls, write), [body])
+    assert.equal(calls.filter((call) => call.init.method !== "GET").length, 1)
+    await waitFor(() => assert.equal(drawer.isConnected, false))
+    assertNoPassword(page)
+  })
+
+  test(`${form} sends nothing while Your password is empty`, async () => {
+    const user = userEvent.setup()
+    const { calls } = playServer({ writes: { [write]: success } })
+    openAccounts()
+    const { own, send } = await open(user)
+    await send()
+    assert.equal(own().validity.valueMissing, true)
+    assert.deepEqual(bodiesOf(calls, write), [])
+  })
+
+  for (const [what, status, refusal] of UNDER_FIELD) {
+    test(`${form} shows ${what} under Your password, keeps the session, and sends again`, async () => {
+      const user = userEvent.setup()
+      const answers = [() => problem(status, refusal), success]
+      const { calls } = playServer({ writes: { [write]: () => (answers.shift() ?? success)() } })
+      const page = openAccounts()
+      const { drawer, own, send } = await open(user)
+      await user.type(own(), "not the right one")
+      await send()
+      await within(drawer).findByText(refusal.title)
+      assert.equal(descriptionOf(own())[1], refusal.title)
+      assert.equal(own().getAttribute("aria-invalid"), "true")
+      assert.equal(own().value, "")
+      await waitFor(() => assert.equal(document.activeElement === own(), true))
+      assert.equal(within(drawer).getAllByRole("alert").length, 1)
+      assert.equal(session.get()?.identity.user, "ada")
+      assertNoPassword(page)
+      await user.type(own(), OWN_PASSWORD)
+      await send()
+      await waitFor(() => assert.equal(toasts.length, 1))
+      assert.deepEqual(bodiesOf(calls, write)[1], body)
+    })
+  }
+
+  test(`${form} ends the session after a 401 that names no setting`, async () => {
+    const user = userEvent.setup()
+    playServer({ writes: { [write]: () => problem(401, CHANGED) } })
+    const page = openAccounts()
+    const { own, send } = await open(user)
+    await user.type(own(), OWN_PASSWORD)
+    await send()
+    await waitFor(ended)
+    assert.deepEqual(toasts, [])
+    assertNoPassword(page)
+  })
+
+  for (const [what, status, refusal] of AT_TOP) {
+    test(`${form} shows ${what} (${status}) at the top of the form`, async () => {
+      const user = userEvent.setup()
+      playServer({ writes: { [write]: () => problem(status, refusal) } })
+      const page = openAccounts()
+      const { drawer, own, send } = await open(user)
+      await user.type(own(), OWN_PASSWORD)
+      await send()
+      await within(drawer).findByText(refusal.title)
+      assert.equal(descriptionOf(own()).length, 1)
+      assert.equal(own().getAttribute("aria-invalid"), null)
+      assert.equal(own().value, "")
+      assert.deepEqual(toasts, [])
+      assertNoPassword(page)
+    })
+  }
+}
+
+test("Edit shows Your password only while the role becomes Administrator, and drops what it held", async () => {
+  const user = userEvent.setup()
+  const { calls } = playServer({ writes: { [EDIT]: () => json({ ...ACCOUNTS[1], role: "viewer" }) } })
+  openAccounts()
+  const { drawer, own, send } = await openEdit(user)
+  const shown = () => within(drawer).queryAllByLabelText(words("accounts.ownPassword")).length
+  assert.equal(shown(), 0)
+  await pickRole(user, drawer, "admin")
+  assert.deepEqual(descriptionOf(own()), [words("accounts.ownPasswordHelp")])
+  await user.type(own(), OWN_PASSWORD)
+  await pickRole(user, drawer, "viewer")
+  assert.equal(shown(), 0)
+  await send()
+  await waitFor(() => assert.equal(toasts.length, 1))
+  assert.deepEqual(bodiesOf(calls, EDIT), [{ role: "viewer" }])
+})
+
+test("Edit shows Your password where the server asks for it and the form did not", async () => {
+  const user = userEvent.setup()
+  const needed = { type: "/problems/proof-needed", title: "This needs your password again", setting: "proof" }
+  const answers = [() => problem(403, needed), () => json({ ...ACCOUNTS[1], display: "Grace" })]
+  const { calls } = playServer({ writes: { [EDIT]: () => (answers.shift() ?? done)() } })
+  openAccounts()
+  const { drawer, own, send } = await openEdit(user)
+  await user.type(within(drawer).getByLabelText(words("accounts.display")), "Grace")
+  await send()
+  await within(drawer).findByText(needed.title)
+  await waitFor(() => assert.equal(document.activeElement === own(), true))
+  await user.type(own(), OWN_PASSWORD)
+  await send()
+  await waitFor(() => assert.equal(toasts.length, 1))
+  assert.deepEqual(bodiesOf(calls, EDIT), [{ display: "Grace" }, { display: "Grace", proof: PROOF }])
 })
 
 test("Save of Edit changes the account and says so", async () => {
@@ -319,21 +526,6 @@ test("Save of Edit changes the account and says so", async () => {
   await user.type(within(edit).getByLabelText(words("accounts.display")), "Grace Hopper")
   await user.click(within(edit).getByRole("button", { name: words("accounts.saveEdit") }))
   await waitFor(() => assert.deepEqual(toasts, [["saved", words("accounts.edited", { name: "grace" })]]))
-})
-
-test("Set password sets the password of the account and says how many of its tokens ended", async () => {
-  const user = userEvent.setup()
-  playServer({ writes: { "PUT /api/accounts/2/password": passwordSet(2) } })
-  openAccounts()
-  await pickOnGrace(user, "accounts.setPassword")
-  const drawer = await screen.findByRole("dialog", { name: words("accounts.setPasswordOf", { name: "grace" }) })
-  await user.type(within(drawer).getByLabelText(words("accounts.newPassword")), PASSWORD)
-  await user.type(within(drawer).getByLabelText(words("accounts.passwordAgain")), PASSWORD)
-  await user.click(within(drawer).getByRole("button", { name: words("accounts.setPassword") }))
-  await waitFor(() =>
-    assert.deepEqual(toasts, [["saved", words("accounts.passwordDoneTokens", { name: "grace", count: 2 })]]),
-  )
-  assert.equal(toasts[0]?.[1], "Set the password of grace, and ended its 2 tokens")
 })
 
 test("Remove account removes the account and says so", async () => {
@@ -389,7 +581,7 @@ async function makeToken(answer: () => Response) {
   await user.click(await screen.findByRole("tab", { name: words("yourAccount.tokensTab") }))
   await user.click(await screen.findByRole("button", { name: words("yourAccount.newToken") }))
   const drawer = await screen.findByRole("dialog", { name: words("yourAccount.newToken") })
-  const password = within(drawer).getByLabelText(words("yourAccount.tokenPassword")) as HTMLInputElement
+  const password = within(drawer).getByLabelText(words("accounts.ownPassword")) as HTMLInputElement
   await user.type(within(drawer).getByLabelText(words("yourAccount.tokenLabel")), "a dashboard")
   await user.type(password, OWN_PASSWORD)
   await user.click(within(drawer).getByRole("button", { name: words("yourAccount.makeToken") }))
@@ -417,7 +609,8 @@ function assertNoPassword(page: ReturnType<typeof openYourAccount>) {
     JSON.stringify({ ...sessionStorage }),
     page.router.state.location.href,
   ]
-  for (const text of held) assert.equal(text.includes(OWN_PASSWORD), false, text)
+  for (const text of held)
+    for (const secret of [OWN_PASSWORD, PASSWORD]) assert.equal(text.includes(secret), false, text)
   assert.equal(client.getMutationCache().getAll().length, 0)
 }
 
@@ -425,7 +618,7 @@ const WRONG = {
   type: "/problems/unauthenticated",
   title: "That is not the password of your account",
   detail: "a new token needs the current password of the account that it acts as",
-  setting: "password",
+  setting: "proof",
 }
 
 test("a new token sends the label and the password, and keeps the password nowhere after the answer", async () => {
@@ -433,7 +626,7 @@ test("a new token sends the label and the password, and keeps the password nowhe
   await screen.findByDisplayValue(SECRET)
   const sent = callsTo(calls, "POST", "/api/tokens")
   assert.equal(sent.length, 1)
-  assert.deepEqual(JSON.parse(String(sent[0]?.init.body)), { label: "a dashboard", password: OWN_PASSWORD })
+  assert.deepEqual(JSON.parse(String(sent[0]?.init.body)), { label: "a dashboard", proof: PROOF })
   assert.equal(password.isConnected, false)
   assertNoPassword(page)
 })
@@ -472,24 +665,31 @@ test("a refused new token leaves no password in the variables of its change", as
 
 test("a new token with no password that the server refuses shows its words under Your password", async () => {
   const needed = {
-    type: "/problems/password-needed",
-    title: "A new token needs your password",
-    detail: "send the current password of your account as `password` in a JSON body",
-    setting: "password",
+    type: "/problems/proof-needed",
+    title: "This needs your password again",
+    setting: "proof",
   }
-  const { drawer, password } = await makeToken(() => problem(400, needed))
+  const { drawer, password } = await makeToken(() => problem(403, needed))
   await within(drawer).findByText(needed.title)
   assert.deepEqual(descriptionOf(password), [words("yourAccount.tokenPasswordHelp"), needed.title])
   assert.equal(password.value, "")
   assert.equal(session.get()?.identity.user, "ada")
 })
 
-test("a refusal of a new token that names no password shows at the top of the form", async () => {
-  const long = { type: "/problems/invalid-label", title: "That label is too long", detail: "at most 200" }
-  const { drawer, password, page } = await makeToken(() => problem(422, long))
-  await within(drawer).findByText(long.title)
-  assert.deepEqual(descriptionOf(password), [words("yourAccount.tokenPasswordHelp")])
-  assert.equal(password.getAttribute("aria-invalid"), null)
-  assert.equal(password.value, "")
+test("a new token ends the session after a 401 that names no setting", async () => {
+  const { page } = await makeToken(() => problem(401, CHANGED))
+  await waitFor(ended)
   assertNoPassword(page)
 })
+
+const LONG = { type: "/problems/invalid-label", title: "That label is too long", detail: "at most 200" }
+for (const [what, status, refusal] of [["a long label", 422, LONG] as const, ...AT_TOP]) {
+  test(`a new token shows ${what} (${status}) at the top of the form`, async () => {
+    const { drawer, password, page } = await makeToken(() => problem(status, refusal))
+    await within(drawer).findByText(refusal.title)
+    assert.deepEqual(descriptionOf(password), [words("yourAccount.tokenPasswordHelp")])
+    assert.equal(password.getAttribute("aria-invalid"), null)
+    assert.equal(password.value, "")
+    assertNoPassword(page)
+  })
+}

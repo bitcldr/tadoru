@@ -120,7 +120,7 @@ function WhenCell({ row }: { row: AuditRow }) {
     <>
       <PhoneLabel text={t("audit.column.when")} />
       <OpenRow
-        label={t("audit.open", { time, what: actionWords(row.action, t) })}
+        label={t("audit.open", { time, what: actionWords(row.action, t, row.ledger) })}
         onClick={(event) => onOpen(row, event.currentTarget)}
       >
         {time}
@@ -145,7 +145,7 @@ function WhoCell({ row }: { row: AuditRow }) {
 
 function WhatCell({ row }: { row: AuditRow }) {
   const { t } = useTranslation()
-  const what = actionWords(row.action, t)
+  const what = actionWords(row.action, t, row.ledger)
   const more = moreWords(row, t)
   return (
     <span title={more === null ? what : `${what}: ${more}`}>

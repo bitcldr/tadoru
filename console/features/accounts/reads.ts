@@ -7,6 +7,7 @@ import {
   type AccountChangeRow,
   type ChangeAccount,
   createAccount,
+  type AccountRow,
   type NewAccount,
   readAccountHistory,
   type NewPassword,
@@ -20,7 +21,6 @@ import { keys, startChange } from "../../lib/api/keys.ts"
 import { NETWORK_PROBLEM_TYPE } from "../../lib/api/problem.ts"
 import { secretChange } from "../../lib/api/secret-change.ts"
 import { type Created, createToken, readTokens, revokeToken } from "../../lib/api/tokens.ts"
-import { makeAccount, type MakeOutcome } from "./make.ts"
 import { changeOwnPassword, type OwnPasswordOutcome } from "./password-change.ts"
 import { pageBelow } from "../../lib/older-pages.ts"
 import { FIRST_HISTORY_PAGE, HISTORY_PAGE, pagesHistory } from "./paging.ts"
@@ -80,40 +80,31 @@ const ok = (answer: Result<unknown>) => answer.ok
 const gone = (answer: Result<unknown>) =>
   answer.ok || answer.problem.status === 404 || answer.problem.type === NETWORK_PROBLEM_TYPE
 
-export type NewAccountInput = { account: NewAccount; password: string }
-
-// "New account": the account, then its password (makeAccount). A refusal made no account.
+// "New account": the account with its first password, in one request. The variables hold that
+// password and the one of the user.
 export function makeChange(send?: typeof fetch) {
-  const options = change(
-    "account",
-    ({ account, password }: NewAccountInput): Promise<MakeOutcome> =>
-      makeAccount(
-        account,
-        password,
-        (body) => createAccount(body, send),
-        (id, body) => setPassword(id, body, send),
-      ),
-    (outcome: MakeOutcome) => outcome.kind !== "refused",
+  return secretChange(
+    change("account", (account: NewAccount): Promise<Result<AccountRow>> => createAccount(account, send), ok),
   )
-  return secretChange(options)
 }
 
+// The variables hold the password of the user where the edit gives the role admin.
 export function editChange(send?: typeof fetch) {
-  return change(
-    "account",
-    ({ id, change: body }: { id: string; change: ChangeAccount }) => changeAccount(id, body, send),
-    ok,
+  return secretChange(
+    change(
+      "account",
+      ({ id, change: body }: { id: string; change: ChangeAccount }) => changeAccount(id, body, send),
+      ok,
+    ),
   )
 }
 
-// An admin sets the password of another account, with no current password.
+// An admin sets the password of another account, with the password of the admin as the proof and no
+// current password.
 export function passwordChange(send?: typeof fetch) {
-  const options = change(
-    "account",
-    ({ id, password }: { id: string; password: string }) => setPassword(id, { password }, send),
-    ok,
+  return secretChange(
+    change("account", ({ id, password }: { id: string; password: NewPassword }) => setPassword(id, password, send), ok),
   )
-  return secretChange(options)
 }
 
 // The change of your own password, with the current password (changeOwnPassword). A change that

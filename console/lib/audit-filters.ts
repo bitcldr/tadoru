@@ -17,7 +17,7 @@ export const AUDIT_RANGE_MS: Readonly<Record<AuditRange, number | null>> = {
 }
 
 // The ledgers of the server, in the order of the choice box.
-export const AUDIT_LEDGERS: readonly AuditLedger[] = ["configuration", "accounts", "sessions", "acts"]
+export const AUDIT_LEDGERS: readonly AuditLedger[] = ["configuration", "accounts", "sessions", "acts", "overrides"]
 
 // The counts of rows on one page that the user can pick.
 export const AUDIT_SIZES = [50, 100, 200] as const

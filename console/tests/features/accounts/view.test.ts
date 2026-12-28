@@ -7,6 +7,7 @@ import type { TokenRow } from "../../../lib/api/tokens.ts"
 import {
   accountChange,
   accountRows,
+  givesAdmin,
   historyRows,
   newAccountBody,
   newTokenEdited,
@@ -16,7 +17,6 @@ import {
   ownTokens,
   passwordProblem,
   passwordSetPhrase,
-  refusesTokenPassword,
   roleChoices,
   rolePhrase,
   tokenRows,
@@ -270,13 +270,30 @@ test("roleChoices gives the three roles, and keeps a role of the server that the
   assert.deepEqual(roleChoices("auditor"), ["admin", "operator", "viewer", "auditor"])
 })
 
-test("newAccountBody leaves out an empty shown name", () => {
-  assert.deepEqual(newAccountBody({ name: "bob", role: "viewer", display: "" }), { name: "bob", role: "viewer" })
-  assert.deepEqual(newAccountBody({ name: "bob", role: "viewer", display: "Bob Smith" }), {
+test("newAccountBody holds the first password and the proof, and leaves out an empty shown name", () => {
+  const proof = { password: "mine" }
+  assert.deepEqual(newAccountBody({ name: "bob", role: "viewer", display: "" }, "first", "mine"), {
+    name: "bob",
+    role: "viewer",
+    password: "first",
+    proof,
+  })
+  assert.deepEqual(newAccountBody({ name: "bob", role: "viewer", display: "Bob Smith" }, "first", "mine"), {
     name: "bob",
     role: "viewer",
     display: "Bob Smith",
+    password: "first",
+    proof,
   })
+  assert.equal("proof" in newAccountBody({ name: "bob", role: "viewer", display: "" }, "first", ""), false)
+})
+
+test("only a role that becomes admin needs the password of the user", () => {
+  assert.equal(givesAdmin("viewer", "admin"), true)
+  assert.equal(givesAdmin("a role of a later server", "admin"), true)
+  assert.equal(givesAdmin("admin", "admin"), false)
+  assert.equal(givesAdmin("admin", "viewer"), false)
+  assert.equal(givesAdmin("viewer", "operator"), false)
 })
 
 test("accountChange gives only the changed fields", () => {
@@ -333,18 +350,6 @@ test("New token closes at once after Copy worked", () => {
   assert.equal(newTokenEdited(EMPTY, "tdr_7a9282af6cc6.secret", true), false)
   assert.equal(newTokenEdited(LABELED, "tdr_7a9282af6cc6.secret", true), false)
   assert.equal(newTokenEdited(LABELED, null, false), true)
-})
-
-test("a refusal of the password of a new token shows under the field, and every other problem at the top", () => {
-  const wrong = { ...problem(401, "/problems/unauthenticated"), setting: "password" }
-  const missing = { ...problem(400, "/problems/password-needed"), setting: "password" }
-  assert.equal(refusesTokenPassword(wrong), true)
-  assert.equal(refusesTokenPassword(missing), true)
-  // A 401 with no setting is an ended session, or an account that changed during the check.
-  assert.equal(refusesTokenPassword(problem(401, "/problems/unauthenticated")), false)
-  assert.equal(refusesTokenPassword({ ...problem(422, "/problems/invalid-label"), setting: "password" }), false)
-  assert.equal(refusesTokenPassword({ ...problem(401, "/problems/unauthenticated"), setting: "label" }), false)
-  assert.equal(refusesTokenPassword(problem(429, "/problems/too-many-attempts")), false)
 })
 
 test("the toast of a new password counts the tokens that it ended", () => {

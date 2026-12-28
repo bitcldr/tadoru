@@ -20,13 +20,14 @@ import { auditRow, enT as t } from "./audit-row.ts"
 const filters = (parts: Partial<AuditFilters> = {}): AuditFilters => ({ ...parseAudit({}), ...parts })
 
 test("an administrator alone picks the accounts and the logins", () => {
-  assert.deepEqual(ledgersFor(true), ["configuration", "accounts", "sessions", "acts"])
-  assert.deepEqual(ledgersFor(false), ["configuration", "acts"])
+  assert.deepEqual(ledgersFor(true), ["configuration", "accounts", "sessions", "acts", "overrides"])
+  assert.deepEqual(ledgersFor(false), ["configuration", "acts", "overrides"])
   assert.equal(closedTo(false, filters({ ledger: "sessions" })), true)
   assert.equal(actionsFor(false, null).includes("login"), false)
   assert.equal(closedTo(true, filters({ ledger: "sessions" })), false)
   assert.equal(closedTo(false, filters()), false)
   assert.equal(actionsFor(true, null).includes("login"), true)
+  assert.equal(actionsFor(true, null).filter((action) => action === "delete").length, 1)
 })
 
 test("another kind drops an action that it does not have, and keeps one that it has", () => {

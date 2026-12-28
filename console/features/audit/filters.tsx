@@ -61,7 +61,7 @@ export function Filters({ filters, names, admin, field }: FiltersProps) {
           value={filters.action ?? ANY}
           choices={[
             { value: ANY, label: t("audit.filter.everyAction") },
-            ...offered.map((action) => ({ value: action, label: actionWords(action, t) })),
+            ...offered.map((action) => ({ value: action, label: actionWords(action, t, filters.ledger) })),
           ]}
           onValueChange={(word) => show({ ...filters, action: word === ANY ? null : word })}
         />

@@ -44,7 +44,7 @@ test("readTokens gives a network problem when fetch fails", async () => {
 
 const PASSWORD = "the password of eve"
 
-test("createToken with a label sends POST /api/tokens with the forgery token and { label, password }, and a 201 is a success", async () => {
+test("createToken with a label sends POST /api/tokens with the forgery token and { label, proof }, and a 201 is a success", async () => {
   session.set({ identity: VIEWER, csrf: "token-1" })
   const { calls, send } = stubFetch(() => json(CREATED, 201))
   const result = await createToken("a dashboard", PASSWORD, send)
@@ -53,15 +53,15 @@ test("createToken with a label sends POST /api/tokens with the forgery token and
   const headers = headersOf(calls[0])
   assert.equal(headers.get("x-csrf-token"), "token-1")
   assert.equal(headers.get("content-type"), "application/json")
-  assert.deepEqual(JSON.parse(String(calls[0]?.init.body)), { label: "a dashboard", password: PASSWORD })
+  assert.deepEqual(JSON.parse(String(calls[0]?.init.body)), { label: "a dashboard", proof: { password: PASSWORD } })
   assert.deepEqual(result, { ok: true, data: CREATED, etag: undefined })
 })
 
 for (const label of [undefined, ""]) {
-  test(`createToken with no label (${JSON.stringify(label)}) sends the password alone`, async () => {
+  test(`createToken with no label (${JSON.stringify(label)}) sends the proof alone`, async () => {
     const { calls, send } = stubFetch(() => json(CREATED, 201))
     const result = await createToken(label, PASSWORD, send)
-    assert.deepEqual(JSON.parse(String(calls[0]?.init.body)), { password: PASSWORD })
+    assert.deepEqual(JSON.parse(String(calls[0]?.init.body)), { proof: { password: PASSWORD } })
     assert.equal(headersOf(calls[0]).get("content-type"), "application/json")
     assert.ok(result.ok)
   })
@@ -72,7 +72,7 @@ const WRONG_PASSWORD = {
   type: "/problems/unauthenticated",
   title: "That is not the password of your account",
   detail: "a new token needs the current password of the account that it acts as",
-  setting: "password",
+  setting: "proof",
 }
 
 // Counts the runs of the handler of an ended session.
@@ -84,33 +84,33 @@ function countEnded(): { ended: () => number } {
   return { ended: () => count }
 }
 
-test("a 401 to createToken that names the setting password gives its problem and keeps the session", async () => {
+test("a 401 to createToken that names the setting proof gives its problem and keeps the session", async () => {
   session.set({ identity: VIEWER, csrf: "token-1" })
   const { ended } = countEnded()
   const { send } = stubFetch(() => problem(401, WRONG_PASSWORD))
   const result = await createToken("a dashboard", "wrong", send)
   assert.ok(!result.ok)
   assert.equal(result.problem.status, 401)
-  assert.equal(result.problem.setting, "password")
+  assert.equal(result.problem.setting, "proof")
   assert.equal(result.problem.title, WRONG_PASSWORD.title)
   assert.equal(ended(), 0)
 })
 
-test("a 400 password-needed to createToken gives its problem with the setting password and keeps the session", async () => {
+test("a 403 proof-needed to createToken gives its problem with the setting proof and keeps the session", async () => {
   session.set({ identity: VIEWER, csrf: "token-1" })
   const { ended } = countEnded()
   const needed = {
-    type: "/problems/password-needed",
-    title: "A new token needs your password",
-    detail: "send the current password of your account as `password` in a JSON body",
-    setting: "password",
+    type: "/problems/proof-needed",
+    title: "This needs your password again",
+    detail: "send the current password of your account as `proof`",
+    setting: "proof",
   }
-  const { send } = stubFetch(() => problem(400, needed))
+  const { send } = stubFetch(() => problem(403, needed))
   const result = await createToken(undefined, "", send)
   assert.ok(!result.ok)
-  assert.equal(result.problem.status, 400)
+  assert.equal(result.problem.status, 403)
   assert.equal(result.problem.type, needed.type)
-  assert.equal(result.problem.setting, "password")
+  assert.equal(result.problem.setting, "proof")
   assert.equal(ended(), 0)
 })
 
@@ -130,7 +130,7 @@ const ENDED_401 = [
 ] as const
 
 for (const [name, body] of ENDED_401) {
-  test(`a 401 to createToken of ${name}, with no setting password, ends the session`, async () => {
+  test(`a 401 to createToken of ${name}, with no setting proof, ends the session`, async () => {
     session.set({ identity: VIEWER, csrf: "token-1" })
     const { ended } = countEnded()
     const { send } = stubFetch(() => problem(401, body))

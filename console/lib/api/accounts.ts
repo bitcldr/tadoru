@@ -11,6 +11,7 @@ import {
   setPassword as putPassword,
 } from "./gen/sdk.gen.ts"
 import type * as Gen from "./gen/types.gen.ts"
+import { PROOF_META } from "./proof.ts"
 
 export type AccountRow = Gen.AccountRow
 export type AccountChangeRow = Gen.AccountChangeRow
@@ -28,14 +29,16 @@ export function readAccounts(signal?: AbortSignal, send?: typeof fetch): Promise
   return call(listAccounts({ signal, fetch: send }))
 }
 
-// The server answers 201 with the new row. The account has no password yet.
+// The server answers 201 with the new row. A body with a first password makes an account that can log
+// in, and needs the proof of the user (proof.ts).
 export function createAccount(account: NewAccount, send?: typeof fetch): Promise<Result<AccountRow>> {
-  return call(postAccount({ body: account, fetch: send }))
+  return call(postAccount({ body: account, meta: PROOF_META, fetch: send }))
 }
 
-// Send only the changed fields. An empty display clears it.
+// Send only the changed fields. An empty display clears it. A role that becomes admin needs the proof
+// of the user.
 export function changeAccount(id: string, change: ChangeAccount, send?: typeof fetch): Promise<Result<AccountRow>> {
-  return call(patchAccount({ path: { account: id }, body: change, fetch: send }))
+  return call(patchAccount({ path: { account: id }, body: change, meta: PROOF_META, fetch: send }))
 }
 
 // The server answers 204. The tokens and the sessions of the account go too.
@@ -58,8 +61,9 @@ export function readAccountHistory(
 // the change of the own password, a wrong current password answers 401,
 // which must not end the session of the console, so the 401 handler does
 // not run then. An admin who sets the password of another account sends no
-// current password, so a 401 there means that the session ended.
+// current password, but the proof of the user, and a 401 that names it keeps
+// the session.
 export function setPassword(id: string, password: NewPassword, send?: typeof fetch): Promise<Result<PasswordSet>> {
-  const ignoreUnauthorized = password.current !== undefined
-  return call(putPassword({ path: { account: id }, body: password, meta: { ignoreUnauthorized }, fetch: send }))
+  const meta = password.current === undefined ? PROOF_META : { ignoreUnauthorized: true }
+  return call(putPassword({ path: { account: id }, body: password, meta, fetch: send }))
 }

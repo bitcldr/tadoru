@@ -2,17 +2,20 @@ import { useMutation } from "@tanstack/react-query"
 import { type FormEvent, useState } from "react"
 import { useTranslation } from "react-i18next"
 
-import { type Busy, NewPasswordFields } from "@/features/accounts/form"
+import { type Busy, NewPasswordFields, OwnPasswordField } from "@/features/accounts/form"
 import { FormDrawer, FormDrawerBody, FormDrawerCancel, FormDrawerFooter } from "@/components/forms/form-drawer"
 import { ProblemLines } from "@/components/feedback/states"
 import { Button } from "@/components/ui/button"
 import { type PasswordProblem, passwordProblem, passwordSetPhrase } from "@/features/accounts/view"
 import { passwordChange } from "@/features/accounts/reads"
+import { useOwnPassword } from "@/features/accounts/use-own-password"
 import { useRefusalFocus } from "@/features/accounts/use-refusal-focus"
 import { useKept } from "@/hooks/use-kept"
 import { useUnmountSignal } from "@/hooks/use-unmount-signal"
 import type { AccountRow } from "@/lib/api/accounts"
 import type { Problem } from "@/lib/api/problem"
+import { proofOf } from "@/lib/api/proof"
+import { runSecret } from "@/lib/api/secret-change"
 import { saved } from "@/lib/feedback/toast"
 import { inputsEdited, takesDone } from "@/lib/form-close"
 import { textOf } from "@/lib/phrase"
@@ -26,11 +29,12 @@ type PasswordProps = {
 }
 
 // What the form opens with, so a close asks only after a change.
-const OPENED = { password: "", again: "" }
+const OPENED = { password: "", again: "", own: "" }
 
-// "Set the password of bob" in the form drawer: the password twice.
-// The title names the account, so the admin sees whose password changes. The
-// admin sends no current password. Every session of the account ends.
+// "Set the password of bob" in the form drawer: the password twice, and
+// the password of the admin. The title names the account, so the admin sees
+// whose password changes. The current password of the account is not
+// needed. Every session of the account ends.
 export function PasswordDialog({ account, onClose }: PasswordProps) {
   const { t } = useTranslation()
   // While the request runs, nothing closes the drawer.
@@ -54,7 +58,7 @@ type PasswordFormProps = Busy & { account: AccountRow; open: boolean; onClose: (
 
 function PasswordForm({ account, open, busy, setBusy, onClose }: PasswordFormProps) {
   const { t } = useTranslation()
-  const { mutateAsync: send } = useMutation(passwordChange())
+  const { mutateAsync: send, reset } = useMutation(passwordChange())
   // A form that went during the send, such as by the back gesture of a
   // phone, does not close the drawer that opened after it.
   const alive = useUnmountSignal()
@@ -62,6 +66,7 @@ function PasswordForm({ account, open, busy, setBusy, onClose }: PasswordFormPro
   const { problemId, refused } = useRefusalFocus()
   const [password, setPasswordText] = useState(OPENED.password)
   const [again, setAgain] = useState(OPENED.again)
+  const own = useOwnPassword()
   const [check, setCheck] = useState<PasswordProblem | null>(null)
   const [problem, setProblem] = useState<Problem | null>(null)
 
@@ -73,9 +78,11 @@ function PasswordForm({ account, open, busy, setBusy, onClose }: PasswordFormPro
     if (found) return
     setBusy(true)
     setProblem(null)
-    const answer = await send({ id: account.id, password })
-    setBusy(false)
+    const answer = await own
+      .sendWith((mine) => runSecret(send, reset, { id: account.id, password: { password, ...proofOf(mine) } }))
+      .finally(() => setBusy(false))
     if (!answer.ok) {
+      if (own.takes(answer.problem)) return
       setProblem(answer.problem)
       refused()
       return
@@ -96,9 +103,10 @@ function PasswordForm({ account, open, busy, setBusy, onClose }: PasswordFormPro
             onAgain={setAgain}
             check={check}
           />
+          <OwnPasswordField own={own} help="accounts.ownPasswordHelp" />
         </fieldset>
       </FormDrawerBody>
-      <FormDrawerFooter edited={inputsEdited(OPENED, { password, again })} sending={busy}>
+      <FormDrawerFooter edited={inputsEdited(OPENED, { password, again, own: own.value })} sending={busy}>
         <FormDrawerCancel />
         <Button type="submit" disabled={busy} aria-busy={busy}>
           {t("accounts.setPassword")}

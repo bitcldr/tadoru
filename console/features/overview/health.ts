@@ -56,6 +56,7 @@ type Secret = NonNullable<Health["secrets"]>[number]
 // A reason of a newer server gets `other`.
 const SECRET_HELP = {
   link: "kind",
+  hard_link: "hard_link",
   not_a_file: "kind",
   wrong_owner: "owner",
   wrong_mode: "mode",

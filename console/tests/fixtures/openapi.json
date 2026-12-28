@@ -7,7 +7,7 @@
       "name": "Apache-2.0",
       "identifier": "Apache-2.0"
     },
-    "version": "6"
+    "version": "7"
   },
   "paths": {
     "/api/account-groups": {
@@ -174,7 +174,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "No credentials, or none this server knows. Or: The password in `proof` is not the one of your account, which counts as a failed login, with `setting` set to `proof`. Or: your account changed during the request, and nothing was written. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -184,7 +184,7 @@
             }
           },
           "403": {
-            "description": "An account that is not allowed to change who can do what, or a session cookie without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "An account that is not allowed to change who can do what, or a session cookie without its forgery token. Or: the change needs the proof of a person and none came, or an API token asked (`proof-needed`). An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -264,7 +264,7 @@
             }
           },
           "503": {
-            "description": "The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
+            "description": "Too many passwords are being checked at once. Or: a read of the accounts did not end within 3 seconds (`accounts-busy`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -460,7 +460,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "No credentials, or none this server knows. Or: The password in `proof` is not the one of your account, which counts as a failed login, with `setting` set to `proof`. Or: your account changed during the request, and nothing was written. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -470,7 +470,7 @@
             }
           },
           "403": {
-            "description": "An account that is not allowed to change who can do what, or a session cookie without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "An account that is not allowed to change who can do what, or a session cookie without its forgery token. Or: the change needs the proof of a person and none came, or an API token asked (`proof-needed`). An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -560,7 +560,7 @@
             }
           },
           "503": {
-            "description": "The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
+            "description": "Too many passwords are being checked at once. Or: a read of the accounts did not end within 3 seconds (`accounts-busy`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -609,12 +609,33 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/NewGroupMember"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "example": {
+                "proof": {
+                  "password": "a long enough passphrase"
+                }
+              }
+            }
+          }
+        },
         "responses": {
           "204": {
             "description": "The account is in the group"
           },
           "400": {
-            "description": "On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.",
+            "description": "The body is not JSON (`unreadable-body`). Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -624,7 +645,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "No credentials, or none this server knows. Or: The password in `proof` is not the one of your account, which counts as a failed login, with `setting` set to `proof`. Or: your account changed during the request, and nothing was written. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -634,7 +655,7 @@
             }
           },
           "403": {
-            "description": "An account that is not allowed to change who can do what, or a session cookie without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "An account that is not allowed to change who can do what, or a session cookie without its forgery token. Or: the change needs the proof of a person and none came, or an API token asked (`proof-needed`). An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -683,6 +704,26 @@
               }
             }
           },
+          "415": {
+            "description": "The content type of the body is not `application/json` (`wrong-content-type`)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "A body that does not read",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
           "429": {
             "description": "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
             "content": {
@@ -704,7 +745,7 @@
             }
           },
           "503": {
-            "description": "The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
+            "description": "Too many passwords are being checked at once. Or: a read of the accounts did not end within 3 seconds (`accounts-busy`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1146,7 +1187,7 @@
       "post": {
         "tags": ["accounts"],
         "summary": "Make an account.",
-        "description": "Role: `admin`.",
+        "description": "The role `admin` and a first password need your own password again, as `proof`. An API token can make an\naccount of another role with no password.\n\nRole: `admin`.",
         "operationId": "create_account",
         "parameters": [
           {
@@ -1168,6 +1209,10 @@
               "example": {
                 "display": "Bob Smith",
                 "name": "bob",
+                "password": "bob long passphrase",
+                "proof": {
+                  "password": "a long enough passphrase"
+                },
                 "role": "operator"
               }
             }
@@ -1176,14 +1221,14 @@
         },
         "responses": {
           "201": {
-            "description": "The account now exists, and has no password",
+            "description": "The account now exists",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/AccountRow"
                 },
                 "example": {
-                  "can_log_in": false,
+                  "can_log_in": true,
                   "created_at": 1789137404,
                   "display": "Bob Smith",
                   "id": "7de6046c6554b95c",
@@ -1205,7 +1250,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "No credentials, or none this server knows. Or: The password in `proof` is not the one of your account, which counts as a failed login, with `setting` set to `proof`. Or: your account changed during the request, and nothing was written. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1215,7 +1260,7 @@
             }
           },
           "403": {
-            "description": "An account that is not allowed to change who exists, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "An account that is not allowed to change who exists, or a session cookie without its forgery token. Or: the change needs the proof of a person and none came, or an API token asked (`proof-needed`). An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1254,8 +1299,18 @@
               }
             }
           },
+          "415": {
+            "description": "The content type is not `application/json` (`wrong-content-type`)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
           "422": {
-            "description": "A name or a role the server cannot use",
+            "description": "A name, a role or a first password the server cannot use",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1285,7 +1340,7 @@
             }
           },
           "503": {
-            "description": "The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
+            "description": "Too many passwords are being checked at once. Or: a read of the accounts did not end within 3 seconds (`accounts-busy`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1562,8 +1617,8 @@
       },
       "patch": {
         "tags": ["accounts"],
-        "summary": "Change an account's role, its name, or the name shown for it.",
-        "description": "Role: `admin`.",
+        "summary": "Change an account: its role, its name, the name shown for it, or whether it is on.",
+        "description": "To make somebody an administrator needs your own password again, as `proof`. So does turning on an account\nthat is an administrator then, by its own role or by a group. An API token does neither.\n\nRole: `admin`.",
         "operationId": "patch_account",
         "parameters": [
           {
@@ -1606,7 +1661,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/AccountRow"
+                  "$ref": "#/components/schemas/ChangedAccount"
                 },
                 "example": {
                   "can_log_in": true,
@@ -1631,7 +1686,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "No credentials, or none this server knows. Or: The password in `proof` is not the one of your account, which counts as a failed login, with `setting` set to `proof`. Or: your account changed during the request, and nothing was written. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1641,7 +1696,7 @@
             }
           },
           "403": {
-            "description": "An account that is not allowed to change who exists, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "An account that is not allowed to change who exists, or a session cookie without its forgery token. Or: the change needs the proof of a person and none came, or an API token asked (`proof-needed`). An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1690,6 +1745,16 @@
               }
             }
           },
+          "415": {
+            "description": "The content type is not `application/json` (`wrong-content-type`)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
           "422": {
             "description": "A name or a role the server cannot use",
             "content": {
@@ -1721,7 +1786,7 @@
             }
           },
           "503": {
-            "description": "A read of the accounts did not end within 3 seconds (`accounts-busy`). Or: The bodies in flight filled their budget for 5 seconds (`busy`).",
+            "description": "Too many passwords are being checked at once. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). Or: The bodies in flight filled their budget for 5 seconds (`busy`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1737,7 +1802,7 @@
       "put": {
         "tags": ["accounts"],
         "summary": "Set your own password. An administrator can set anybody's.",
-        "description": "This is what makes an account somebody added able to log in. Changing your own takes\nthe password being replaced, always, so a borrowed session cannot lock its owner out.\nAn administrator setting somebody else's does not, because they are not proving that\nthey are that person.\n\nA new password ends every session and every API token of the account, in the change itself,\nand the answer says how many tokens ended. A password changed after a leak has to end every\nway in that the old one opened.\n\nRole: your own, whatever your role, or anybody's with `admin`.",
+        "description": "This is what makes an account somebody added able to log in. Changing your own takes\nthe password being replaced, always, so a borrowed session cannot lock its owner out.\nAn administrator who sets somebody else's shows the own password as `proof`, because the new\npassword lets them log in as that person. An API token cannot do that.\n\nA new password ends every session and every API token of the account, in the change itself,\nand the answer says how many tokens ended. A password changed after a leak has to end every\nway in that the old one opened.\n\nRole: your own, whatever your role, or anybody's with `admin`.",
         "operationId": "set_password",
         "parameters": [
           {
@@ -1767,7 +1832,10 @@
                 "$ref": "#/components/schemas/NewPassword"
               },
               "example": {
-                "password": "bob long passphrase"
+                "password": "bob long passphrase",
+                "proof": {
+                  "password": "a long enough passphrase"
+                }
               }
             }
           },
@@ -1798,7 +1866,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or the current password is wrong. Or: your account changed while the password was set, and no password was set. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "No credentials, or the current password is wrong. Or: your account changed while the password was set, and no password was set. Or: The password in `proof` is not the one of your account, which counts as a failed login, with `setting` set to `proof`. Or: your account changed during the request, and nothing was written. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1808,7 +1876,7 @@
             }
           },
           "403": {
-            "description": "Somebody else's password, without the role for it, or a session cookie without its forgery token. A session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "Somebody else's password, without the role for it, or a session cookie without its forgery token. Or: the change needs the proof of a person and none came, or an API token asked (`proof-needed`). A session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1858,7 +1926,7 @@
             }
           },
           "422": {
-            "description": "A password too short to be one",
+            "description": "A password too short to be one. Or: `proof` came with a change of your own password, where `current` is the proof (`proof-not-taken`, with `setting` set to `proof`)",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2235,6 +2303,140 @@
         }
       }
     },
+    "/api/accounts/{account}/sessions": {
+      "delete": {
+        "tags": ["sessions"],
+        "summary": "End the sessions of an account: your own, or with `admin` those of any account.",
+        "description": "Role: your own, whatever your role, or anybody's with `admin`. With `keep=current`, the session of the\nrequest stays.",
+        "operationId": "end_account_sessions",
+        "parameters": [
+          {
+            "name": "account",
+            "in": "path",
+            "description": "The id of the account",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "b470dfe3a6d01b92"
+          },
+          {
+            "name": "keep",
+            "in": "query",
+            "description": "`current` keeps the session of the request. It takes a session, not a bearer token.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "example": "current"
+          },
+          {
+            "name": "x-csrf-token",
+            "in": "header",
+            "description": "The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token",
+            "required": false,
+            "schema": {
+              "type": ["string", "null"]
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "The sessions are over"
+          },
+          "400": {
+            "description": "A query that is not `keep=current`, or `keep=current` with a bearer token. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credentials, or none this server knows. Or: the credential ended while the request ran. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "There is no such account, or it is another one and the caller has no `admin`",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "The body was not whole 10 seconds after the head (`body-too-slow`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body passes the limit of this route, 16 KiB (`body-too-large`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Reading or writing the store failed",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "A read of the accounts did not end within 3 seconds (`accounts-busy`). Or: The bodies in flight filled their budget for 5 seconds (`busy`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/audit": {
       "get": {
         "tags": ["audit"],
@@ -2441,7 +2643,7 @@
     "/api/audit/{ledger}/{row}": {
       "get": {
         "tags": ["audit"],
-        "summary": "One row of the audit, with the values before and after of a change of the configuration.",
+        "summary": "One row of the audit, with the values before and after of a change of the configuration, or with what\nthe person of an override saw.",
         "description": "Role: as for `GET /api/audit`. The values are those of the files that the account can view.",
         "operationId": "entry",
         "parameters": [
@@ -6518,7 +6720,7 @@
       "get": {
         "tags": ["health"],
         "summary": "Liveness, and what is running.",
-        "description": "Open: no credentials, because a monitoring system has to be able to ask whether the\nserver is up. On a TCP door, a caller with no credential gets `Liveness` alone, and so does an\naccount without the right `view` on `node`, such as one with the role `limited`. Each other role\ngets the whole report. An account with that right and not with `view` on each section gets the\nreport of the parts that it can view: `blocking` and `blocking_disabled` take `blocking`,\n`upstreams`, `negative_trust_anchors`, `signatures_stripped` and `no_answer` take `resolver`,\n`local_root` and the parts of `discovery` but `ok` and `name` take `zones`, `zones`, `catalogs` and `expiry.zones` hold the zones that it can view, and the\n`problem` of `last_failure` is fixed words. A credential that proves nobody is 401 there,\nand a dead session cookie is cleared, so a monitor with a revoked token fails loudly. The\nsocket answers the whole report to every caller.",
+        "description": "Open: no credentials, because a monitoring system has to be able to ask whether the\nserver is up. On a TCP door, a caller with no credential gets `Liveness` alone, and so does an\naccount without the right `view` on `node`, such as one with the role `limited`. Each other role\ngets the whole report. An account with that right and not with `view` on each section gets the\nreport of the parts that it can view: `blocking` and `blocking_disabled` take `blocking`,\n`upstreams`, `negative_trust_anchors`, `signatures_stripped` and `no_answer` take `resolver`,\n`local_root` and the parts of `discovery` but `ok` and `name` take `zones`, `withheld_names` and\n`signing_clock` take `view` on every zone, `zones`, `catalogs` and `expiry.zones` hold the zones that it can view, and the\n`problem` of `last_failure` is fixed words. A credential that proves nobody is 401 there,\nand a dead session cookie is cleared, so a monitor with a revoked token fails loudly. The\nsocket answers the whole report to every caller.",
         "operationId": "health",
         "responses": {
           "200": {
@@ -6658,7 +6860,7 @@
                   "failed_first": {
                     "summary": "A failure, with no good check yet",
                     "value": {
-                      "contract": "6",
+                      "contract": "7",
                       "started_at": 1789137416,
                       "update": {
                         "checked_at": 1789137716,
@@ -6672,7 +6874,7 @@
                   "failed_newer": {
                     "summary": "A failure after a good check that found a newer release, which it keeps",
                     "value": {
-                      "contract": "6",
+                      "contract": "7",
                       "started_at": 1789137416,
                       "update": {
                         "checked_at": 1789224116,
@@ -6691,7 +6893,7 @@
                   "failed_none": {
                     "summary": "A failure after a good check that found no release",
                     "value": {
-                      "contract": "6",
+                      "contract": "7",
                       "started_at": 1789137416,
                       "update": {
                         "checked_at": 1789224116,
@@ -6708,7 +6910,7 @@
                     "summary": "The update check is off, so `update` is absent",
                     "value": {
                       "build": "c1847881",
-                      "contract": "6",
+                      "contract": "7",
                       "node": "dns1",
                       "started_at": 1789137416,
                       "uptime_seconds": 3600,
@@ -6719,7 +6921,7 @@
                   "ok_newer": {
                     "summary": "A good check that found a newer release",
                     "value": {
-                      "contract": "6",
+                      "contract": "7",
                       "started_at": 1789137416,
                       "update": {
                         "checked_at": 1789137716,
@@ -6736,7 +6938,7 @@
                   "ok_none": {
                     "summary": "A good check that found no release",
                     "value": {
-                      "contract": "6",
+                      "contract": "7",
                       "started_at": 1789137416,
                       "update": {
                         "checked_at": 1789137716,
@@ -6750,7 +6952,7 @@
                   "waiting": {
                     "summary": "The update check is on, and no check has ended yet",
                     "value": {
-                      "contract": "6",
+                      "contract": "7",
                       "started_at": 1789137416,
                       "update": {
                         "state": "waiting"
@@ -9472,6 +9674,339 @@
         }
       }
     },
+    "/api/secrets": {
+      "get": {
+        "tags": ["configuration"],
+        "summary": "Every secret of the server that no account holds, set or not. No value: no route returns one.\nThe secrets of an account, such as its password, are with the account.",
+        "operationId": "read_secrets",
+        "responses": {
+          "200": {
+            "description": "Every kind of secret, set or not. A look at the files that did not end in time says `unfinished` for the kinds that it did not reach. A read of a file that hangs, as on a disk that does not answer, can make every one of these rows `unfinished`, also of a kind that it reached before. One look runs at a time: a request that comes meanwhile gets `unfinished` for each kind but the two passwords and the client secret",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SecretList"
+                },
+                "example": {
+                  "secrets": [
+                    {
+                      "changed_at": 1763100000,
+                      "command": "tadoru secret set oidc_client_secret",
+                      "name": "oidc_client_secret",
+                      "readable": true,
+                      "scope": "cluster",
+                      "set": true
+                    },
+                    {
+                      "name": "self_signed_key",
+                      "readable": false,
+                      "reason": "missing",
+                      "scope": "node",
+                      "set": true
+                    },
+                    {
+                      "name": "setup_token",
+                      "readable": true,
+                      "scope": "node",
+                      "set": false
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A caller who is not an admin. An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Nothing answers the routes of the secrets, or the list did not come within its wait. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/secrets/{name}": {
+      "put": {
+        "tags": ["configuration"],
+        "summary": "Write a secret that all nodes share. The server stores the value and does not try it, so the\nanswer says `reload: none`. No route returns the value.",
+        "description": "The checks come in this order: the caller, the size of the body, the name, the content type, the\nbody, the value, and whether another change runs. The audit has a row for a change that passed\nthem all. The answer can come a moment before that row has its end.\n\nA change is idempotent: the same value again ends in the same state. A retry after a change\nwhose answer did not come writes the value of the retry, also over a change that another admin\nmade in between.",
+        "operationId": "write_secret",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "description": "The name of the secret",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/SharedSecretName"
+            }
+          }
+        ],
+        "requestBody": {
+          "description": "One member, `value`, and no other: 1 to 1024 bytes of printable ASCII",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SharedSecretValue"
+              },
+              "example": {
+                "value": "the secret of the client"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The value is in place and durable. Nothing tried it",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SecretChanged"
+                },
+                "example": {
+                  "reload": "none"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`unreadable-body`: the body is not one object with the one member `value`, a string. The problem holds nothing of the body. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A caller who is not an admin, or a session with no forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No secret that all nodes share has this name. A secret of the node has its own route",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "The body did not come whole within 10 seconds. Or: The body was not whole 10 seconds after the head (`body-too-slow`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`secret-too-long`: the value is longer than 1024 bytes. `body-too-large`: the body is past 16 KiB. Or: The body passes the limit of this route, 16 KiB (`body-too-large`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "The body is not `application/json`",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid-secret`: the value is empty or holds a character that is not printable ASCII",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Another change of a secret is running, also one of the node. The answer carries `Retry-After: 1`. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "`secret-unwritten`: the value of before stands. `secret-uncertain`: the change is in place and a crash can still lose it, or whether it took is not known. `unavailable`: nothing answers the routes of the secrets, or the audit takes no row. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). Or: The audit could not take the row of this act, so nothing ran and nothing changed (`audit-unavailable`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": ["configuration"],
+        "summary": "Clear a secret that all nodes share. A clear of a secret that is not set succeeds too, so a\nretry of a clear whose answer was lost ends with the secret not set, also over a write that\nanother admin made in between. It takes no body, and the server reads none.",
+        "operationId": "clear_secret",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "description": "The name of the secret",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/SharedSecretName"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The secret is not set, and that is durable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SecretChanged"
+                },
+                "example": {
+                  "reload": "none"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A caller who is not an admin, or a session with no forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No secret that all nodes share has this name. A secret of the node has its own route",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Another change of a secret is running, also one of the node. The answer carries `Retry-After: 1`. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "`secret-unwritten`: the value of before stands. `secret-uncertain`: the clear is in place and a crash can still lose it, or whether it took is not known. `unavailable`: nothing answers the routes of the secrets, or the audit takes no row. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). Or: The audit could not take the row of this act, so nothing ran and nothing changed (`audit-unavailable`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/server": {
       "get": {
         "tags": ["configuration"],
@@ -10549,6 +11084,246 @@
         ]
       }
     },
+    "/api/sessions": {
+      "get": {
+        "tags": ["sessions"],
+        "summary": "The sessions that count now: your own, or with `admin` those of any account.",
+        "description": "Role: your own, whatever your role. Another account and `all` take `admin`.",
+        "operationId": "read_sessions",
+        "parameters": [
+          {
+            "name": "account",
+            "in": "query",
+            "description": "The id of an account, or `all`. Absent, the own account. Another account and `all` take `admin`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "example": "all"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The sessions that did not end, newest first",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionList"
+                },
+                "example": {
+                  "sessions": [
+                    {
+                      "account": "b470dfe3a6d01b92",
+                      "agent": "Mozilla/5.0",
+                      "client": "192.0.2.10",
+                      "created_at": 1789137416,
+                      "current": true,
+                      "expires_at": 1789166216,
+                      "id": "7a9282af6cc6",
+                      "last_used_at": 1789140000
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A query that is not `account` alone. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`account=all` without `admin`",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "There is no such account, or it is another one and the caller has no `admin`",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Reading the store failed",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "A read of the accounts did not end within 3 seconds (`accounts-busy`)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/sessions/{id}": {
+      "delete": {
+        "tags": ["sessions"],
+        "summary": "End one session: your own, or with `admin` any one.",
+        "description": "Role: your own, whatever your role, or anybody's with `admin`. The end of the own session is allowed,\nand the next request with it gets 401.",
+        "operationId": "end_session",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The public id of the session, as the list shows it",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "7a9282af6cc6"
+          },
+          {
+            "name": "x-csrf-token",
+            "in": "header",
+            "description": "The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token",
+            "required": false,
+            "schema": {
+              "type": ["string", "null"]
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "The session is over"
+          },
+          "400": {
+            "description": "On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credentials, or none this server knows. Or: the credential ended while the request ran. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "There is no such session, or it is one of another account and the caller has no `admin`",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "The body was not whole 10 seconds after the head (`body-too-slow`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body passes the limit of this route, 16 KiB (`body-too-large`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Reading or writing the store failed",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "A read of the accounts did not end within 3 seconds (`accounts-busy`). Or: The bodies in flight filled their budget for 5 seconds (`busy`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/setup": {
       "get": {
         "tags": ["session"],
@@ -11526,7 +12301,7 @@
       "post": {
         "tags": ["tokens"],
         "summary": "Make a token that acts for you.",
-        "description": "It needs a session and the current password of your account, as `password`. A session alone does\nnot make one: a token never expires, and a session cookie that somebody stole must not become a\ntoken of its own account that outlives the session. An API token cannot make another one, even\nwith the right password, so a script logs in first. A stolen cookie of an admin can still make\nan account, or set the password of another, and then make a token as that account. A wrong\npassword counts as a failed login, as a wrong current password on a change of your own\npassword does.\n\nRole: any role. The token acts as you, so it carries your role.",
+        "description": "It needs a session and the current password of your account, in `proof`. A session alone does\nnot make one: a token never expires, and a session cookie that somebody stole must not become a\ntoken of its own account that outlives the session. An API token cannot make another one, even\nwith the right password, so a script logs in first. A wrong\npassword counts as a failed login, as a wrong current password on a change of your own\npassword does.\n\nRole: any role. The token acts as you, so it carries your role.",
         "operationId": "create_token",
         "parameters": [
           {
@@ -11548,7 +12323,9 @@
               },
               "example": {
                 "label": "a dashboard",
-                "password": "a long enough passphrase"
+                "proof": {
+                  "password": "a long enough passphrase"
+                }
               }
             }
           },
@@ -11570,7 +12347,7 @@
             }
           },
           "400": {
-            "description": "No body, or a body with no `password` (`password-needed`, with `setting` set to `password`), or a body that is not JSON (`unreadable-body`). Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.",
+            "description": "A body that is not JSON (`unreadable-body`). Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -11580,7 +12357,7 @@
             }
           },
           "401": {
-            "description": "`password` is not the password of your account, which counts as a failed login, with `setting` set to `password`. Or: your account changed while the token was made, and no token was made. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "The password in `proof` is not the one of your account, which counts as a failed login, with `setting` set to `proof`. Or: your account changed while the token was made, and no token was made. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -11590,7 +12367,7 @@
             }
           },
           "403": {
-            "description": "An API token asked (`proof-needed`), even with the right password. A session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "No body, or a body with no `proof` (`proof-needed`, with `setting` set to `proof`). Or an API token asked (`proof-needed`), even with the right password. A session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -12262,6 +13039,374 @@
           },
           "503": {
             "description": "The clocks of the host gave no coherent reading (`clock-unsampled`), with `Retry-After: 1`, or the zone clock does not run (`clock-off`), such as while the server stops. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). Or: The audit could not take the row of this act, so nothing ran and nothing changed (`audit-unavailable`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/zone-signing/override": {
+      "post": {
+        "tags": ["zones"],
+        "summary": "Take one way that the preview showed. The server judges again what stands, and refuses where that\nis not what the preview showed.",
+        "description": "The audit keeps what the person saw. A request sent again as it was gets `not-settled` while the\nfirst one runs, and the first outcome after it, also after a restart. With no `Idempotency-Key` the\n`ask` names the command. An `ask` that no request used is gone after a restart, and the request is\nrefused. An override that a restore ended with no proof of its outcome answers `signing-unknown`, also\neach later time. Ask for the preview again, because it says what stands now.\n\n`leave` ends the signing of a zone as a new revision that turns its `[signing]` table off, under the\nsame command. Where no zone at the held name asks for a signature, it ends the hold and makes no\nrevision, and the name then answers with what stands there. If no zone that is turned on stands there,\na wider zone of this server answers for the name. `delete` takes a signed zone whose records do not\nread out of the configuration, as a new revision under the same command, with each file of the zone. A\nway that is closed answers `signing-refused`. `answer` is text for a person.\n\nRole: `admin`, or the server's own uid or root on the socket.",
+        "operationId": "decide_signing_override",
+        "parameters": [
+          {
+            "name": "idempotency-key",
+            "in": "header",
+            "description": "Names this override. Without it, the `ask` names it",
+            "required": false,
+            "schema": {
+              "type": ["string", "null"]
+            }
+          },
+          {
+            "name": "x-csrf-token",
+            "in": "header",
+            "description": "The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token",
+            "required": false,
+            "schema": {
+              "type": ["string", "null"]
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OverrideAsked"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Done, and in the audit",
+            "headers": {
+              "cache-control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "`no-store`"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OverrideDone"
+                },
+                "example": {
+                  "action": "serve",
+                  "answer": "the hold ended with the signed version of the serial 2026122501",
+                  "apex": "example.org.",
+                  "command": "api:override:000102030405060708090a0b0c0d0e0f"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body is not JSON, `apex` is no name, `confirm` is not the apex, or the key does not read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "An account that is not an admin, or a session cookie without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The name is not held and was not served signed (`nothing-held`)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "The body was not whole 10 seconds after the head (`body-too-slow`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The `ask` is unknown, used, too old, or of another caller, name or action, or something moved since the preview (`signing-changed`). A change of the name is not at its end (`not-settled`). A restore ended this override, and nothing says if it was carried out (`signing-unknown`). Or the way cannot be taken (`signing-refused`), and the detail says why",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body passes the limit of this route, 16 KiB (`body-too-large`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "The body is not `application/json`",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The body is JSON and not one that this route can use (`unreadable-body`)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The change ended with no answer, or reading the credential failed",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Too many changes wait, the override did not settle inside the write timeout and goes on (`still-writing`), or the server is stopping. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/zone-signing/override/check": {
+      "post": {
+        "tags": ["zones"],
+        "summary": "Show what stands at the apex of a held or signed zone, and which ways a person has to go on\nwithout a proof of the parent zone, with the risk of each.",
+        "description": "It changes nothing. The server keeps what it showed for 30 minutes or until its next start, and\n`POST /api/zone-signing/override` takes the `ask` of one way back.\n\nA program can rely on `action`, on whether a way has `ask` or `reason`, and on the `ask` itself.\n`lines`, `words` and `reason` are text for a person, which another version can write in another way.\n`delete` is open only for a signed zone whose records do not read, and `leave` is closed for such a one.\n\nRole: `admin`, or the server's own uid or root on the socket.",
+        "operationId": "check_signing_override",
+        "parameters": [
+          {
+            "name": "x-csrf-token",
+            "in": "header",
+            "description": "The forgery token from the session, required for a cookie-authenticated request and ignored for a bearer token",
+            "required": false,
+            "schema": {
+              "type": ["string", "null"]
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OverrideCheckAsked"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "What stands, and each way. A key that does not apply is absent, never null",
+            "headers": {
+              "cache-control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "`no-store`, because the answer holds for this caller and this moment"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OverrideShown"
+                },
+                "example": {
+                  "apex": "example.org.",
+                  "lines": ["the name is held"],
+                  "ways": [
+                    {
+                      "action": "serve",
+                      "ask": "000102030405060708090a0b0c0d0e0f",
+                      "words": "This key file is the one that this node signed with last."
+                    },
+                    {
+                      "action": "delete",
+                      "reason": "this way is only for a signed zone whose records do not read"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body is not JSON, or `apex` is no name. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "An account that is not an admin, or a session cookie without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The name is not held and was not served signed (`nothing-held`)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "The body was not whole 10 seconds after the head (`body-too-slow`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "A change of the name is not at its end (`not-settled`), or nothing can be judged now (`signing-refused`), and the detail says why",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body passes the limit of this route, 16 KiB (`body-too-large`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "The body is not `application/json`",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The body is JSON and not one that this route can use (`unreadable-body`)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The read ended with no answer, or reading the credential failed",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Other reads of the signing keep every place, or this one took too long (`signing-busy`), with `Retry-After: 1`, or the server is stopping. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -14227,7 +15372,7 @@
             }
           },
           "409": {
-            "description": "The zone is frozen already (`zone-frozen`): a retry without a key of a freeze whose answer was lost gets this, so the freeze can have landed. Or the zone is a catalog zone, whose records the server builds, or a secondary zone, whose records come from its primaries, or the local root, a copy of the root zone (`zone-kind`, with `setting` `kind`). Or a key whose first try was refused (`already-refused`) or has not settled (`unfinished`)",
+            "description": "The zone is frozen already (`zone-frozen`): a retry without a key of a freeze whose answer was lost gets this, so the freeze can have landed. Or the zone is a catalog zone, whose records the server builds, or a secondary zone, whose records come from its primaries, or the local root, a copy of the root zone (`zone-kind`, with `setting` `kind`). Or a key whose first try was refused (`already-refused`) or has not settled (`unfinished`). Or the disk did not take what the thaw reads, the files of the zone in the configuration root or the pointer of the running revision (`zone-state`): no key keeps this refusal, so freeze it again once the disk works. Or an earlier change of signed zones, or an earlier command of this signed zone, has not settled (`not-settled`), and the problem names it where the account can view it: nothing was recorded, so send the freeze again with the same key, and if it stays, restart the server",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -14267,7 +15412,7 @@
             }
           },
           "500": {
-            "description": "Recording the freeze failed, or reading the credential failed",
+            "description": "Recording the freeze failed, the last change of a signed or held zone is not at its end (`storage`), or reading the credential failed. The server tries that end again each minute, or a restart ends it where the zone is stopped, or a start ends it after the hold of the zone. The problem says which, and no key keeps this answer",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -15365,7 +16510,12 @@
                     {
                       "record": "60485 13 2 D4B7D520E7BB5F0F67674A0CCEB1E3E0614B93C4F9E99B8383F6A1E4469DA50A",
                       "state": "wait",
-                      "tag": 60485
+                      "tag": 60485,
+                      "wait": {
+                        "needed_seconds": 604800,
+                        "proved_seconds": 172800,
+                        "reason": "caches"
+                      }
                     }
                   ],
                   "keys": [
@@ -15378,8 +16528,12 @@
                     }
                   ],
                   "name": "example.org.",
+                  "renewal": {
+                    "due_at": 1768345200
+                  },
                   "retired_keys": 0,
                   "serial": 2026122501,
+                  "signatures_end": 1769644800,
                   "source_serial": 2026122500,
                   "state": "signed",
                   "warnings": [],
@@ -15518,7 +16672,7 @@
         },
         "responses": {
           "200": {
-            "description": "Thawed, as the revision of the answer. A signed zone takes no updates, and a held one still answers SERVFAIL. A repeat with the key of the first try gets this again",
+            "description": "Thawed, as the revision of the answer. A held zone still answers SERVFAIL. A repeat with the key of the first try gets this again",
             "content": {
               "application/json": {
                 "schema": {
@@ -15583,7 +16737,7 @@
             }
           },
           "409": {
-            "description": "The zone is not frozen (`zone-not-frozen`): a retry without a key of a thaw whose answer was lost gets this, so the thaw can have landed. Or the zone is a catalog zone, whose records the server builds, or a secondary zone, whose records come from its primaries, or the local root, a copy of the root zone (`zone-kind`, with `setting` `kind`). Or a key whose first try was refused (`already-refused`) or has not settled (`unfinished`)",
+            "description": "The zone is not frozen (`zone-not-frozen`): a retry without a key of a thaw whose answer was lost gets this, so the thaw can have landed. Or the zone is a catalog zone, whose records the server builds, or a secondary zone, whose records come from its primaries, or the local root, a copy of the root zone (`zone-kind`, with `setting` `kind`). Or a key whose first try was refused (`already-refused`) or has not settled (`unfinished`). Or a file of the zone in the configuration root holds an older text of the server itself (`zone-state`): no key keeps this refusal, so do what the problem says, which is to copy a file there or to remove it, and thaw the zone again. Or an earlier change of signed zones, or an earlier command of this signed zone, has not settled (`not-settled`), and the problem names it where the account can view it: nothing was recorded, so send the thaw again with the same key, and if it stays, restart the server",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -15633,7 +16787,7 @@
             }
           },
           "500": {
-            "description": "Recording the thaw failed, reading the credential failed, or the revision of the thaw runs and its journal did not take the thaw (`thaw-unfinished`): the zone does not serve until the next start writes it",
+            "description": "Recording the thaw failed, reading the credential failed, or the last change of a signed or held zone, such as a freeze whose write failed, is not at its end (`storage`): the problem says what ends it, and no key keeps this answer. Or the revision of the thaw runs and its journal did not take the thaw (`thaw-unfinished`): the zone does not serve until the next start writes it",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -15705,7 +16859,7 @@
           },
           "action": {
             "$ref": "#/components/schemas/AccountChangeAction",
-            "description": "What was done: `create`, `rename`, `role`, `display`, `password`, `delete`,\n`token` or `revoke-token`, and `right` for one right of the account. For a group of accounts:\n`group-create`, `group-rename`, `group-role`, `group-delete`, `group-right`, and `member-add` and\n`member-remove` for an account that came into a group or went. `unknown` for a change that this\nbuild cannot name, which a newer build wrote."
+            "description": "What was done: `create`, `rename`, `role`, `display`, `password`, `disable` or `enable` for an account\nthat went off or on, `delete`, `token` or `revoke-token`, and `right` for one right of the account. For a group of accounts:\n`group-create`, `group-rename`, `group-role`, `group-delete`, `group-right`, and `member-add` and\n`member-remove` for an account that came into a group or went. `unknown` for a change that this\nbuild cannot name, which a newer build wrote."
           },
           "actor": {
             "type": "string",
@@ -15821,6 +16975,11 @@
             "type": "integer",
             "format": "int64",
             "description": "When the account was made, in seconds since the Unix epoch."
+          },
+          "disabled_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Since when the account is off, in seconds since the Unix epoch. Absent for an account that is on."
           },
           "display": {
             "type": ["string", "null"],
@@ -16071,6 +17230,19 @@
           }
         }
       },
+      "Audit": {
+        "type": "object",
+        "description": "`[audit]` of `server.toml`: how long the server keeps who did what.",
+        "properties": {
+          "keep_days": {
+            "type": ["integer", "null"],
+            "format": "int32",
+            "description": "How many days the audit keeps an entry. 30 to 3650, and 365 by default. After that, an act\nand a login go, and a change of the configuration loses its values and who made it, from\nwhere and why. A change of an account stays. It applies to the next clean-up, with no\nrestart, and a lower number takes what is older then.",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
+      },
       "AuditEntry": {
         "allOf": [
           {
@@ -16082,6 +17254,14 @@
               "changed": {
                 "$ref": "#/components/schemas/Changes",
                 "description": "The files that the revision changed, and the names of their settings, where the account can view\nthem. Absent for each other row."
+              },
+              "said": {
+                "type": "string",
+                "description": "The risk of the way that this person took, as they read it. Absent for each other row."
+              },
+              "shown": {
+                "type": "string",
+                "description": "What stood at the name when the person of an override decided. Absent for each other row."
               },
               "values": {
                 "$ref": "#/components/schemas/KeptChanges",
@@ -16095,7 +17275,7 @@
       "AuditLedger": {
         "type": "string",
         "description": "A ledger of the audit.",
-        "enum": ["configuration", "accounts", "sessions", "acts"]
+        "enum": ["configuration", "accounts", "sessions", "acts", "overrides"]
       },
       "AuditList": {
         "type": "object",
@@ -16118,7 +17298,7 @@
       "AuditOutcome": {
         "type": "string",
         "description": "How something ended.",
-        "enum": ["started", "done", "failed"]
+        "enum": ["started", "done", "failed", "unknown"]
       },
       "AuditRow": {
         "type": "object",
@@ -16127,7 +17307,7 @@
         "properties": {
           "action": {
             "type": "string",
-            "description": "What was done. In the ledger `configuration`: `change` for a revision, `records` for a change\nof the records of a zone, and `keys` for a change of the keys of a signed zone."
+            "description": "What was done. In the ledger `configuration`: `change` for a revision, `records` for a change\nof the records of a zone, and `keys` for a change of the keys of a signed zone. In the ledger\n`overrides`: `serve` for the end of a hold, `leave` for the end of the signing of a name,\n`delete` for the same with its zone, and `resume` for a zone that is signed again."
           },
           "actor": {
             "type": ["string", "null"],
@@ -16148,7 +17328,7 @@
           },
           "command": {
             "type": ["string", "null"],
-            "description": "The id of the command, in the ledger `configuration`. Absent where the history says `hidden` in\nits place."
+            "description": "The id of the command, in the ledgers `configuration` and `overrides`. Absent where the history\nsays `hidden` in its place."
           },
           "credential": {
             "type": ["string", "null"],
@@ -16178,7 +17358,8 @@
             "description": "What it was done to: an account, a group, a list, a zone, the name of a secret or of a key."
           },
           "outcome": {
-            "$ref": "#/components/schemas/AuditOutcome"
+            "$ref": "#/components/schemas/AuditOutcome",
+            "description": "How it ended. `started` has no end yet. `unknown` is final: a restore ended the row, and nothing\nsays if the act was carried out."
           },
           "problem": {
             "type": ["string", "null"],
@@ -17341,6 +18522,10 @@
         "type": "object",
         "description": "What to change about an account. Anything left out is left alone.",
         "properties": {
+          "disabled": {
+            "type": "boolean",
+            "description": "`true` turns the account off: its sessions end, nobody logs in to it, and its API tokens rest.\n`false` turns it on again, and its tokens work again."
+          },
           "display": {
             "type": ["string", "null"],
             "description": "The name to show, at most 128 characters and no control characters. An empty\nstring clears it."
@@ -17348,6 +18533,10 @@
           "name": {
             "type": ["string", "null"],
             "description": "A new name: lower case letters, digits, and `-` `_` `.`, at most 64 characters.\nThe tokens and the sessions stay, because they hang off the identifier rather\nthan the name."
+          },
+          "proof": {
+            "$ref": "#/components/schemas/Proof",
+            "description": "Needed for a role that becomes `admin`, and to turn on an account that is an administrator then, by\nits own role or by a group. A proof that comes is checked in any case."
           },
           "role": {
             "type": ["string", "null"],
@@ -17362,6 +18551,10 @@
           "name": {
             "type": "string"
           },
+          "proof": {
+            "$ref": "#/components/schemas/Proof",
+            "description": "Needed where the group gets the role `admin`, because each member is an administrator then."
+          },
           "role": {
             "$ref": "#/components/schemas/AccountRole"
           }
@@ -17372,6 +18565,29 @@
         "type": "string",
         "description": "The result of a change of records.",
         "enum": ["applied", "unchanged"]
+      },
+      "ChangedAccount": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/AccountRow"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "sessions_ended": {
+                "type": "integer",
+                "description": "How many sessions ended, where this change turned the account off.",
+                "minimum": 0
+              },
+              "tokens_again": {
+                "type": "integer",
+                "description": "How many API tokens work again, where this change turned the account on.",
+                "minimum": 0
+              }
+            }
+          }
+        ],
+        "description": "An account after a change, with what the change did to the ways in to it."
       },
       "ChangedFile": {
         "type": "object",
@@ -19203,13 +20419,58 @@
             "format": "int32",
             "description": "The tag of the key that it names.",
             "minimum": 0
+          },
+          "wait": {
+            "$ref": "#/components/schemas/DsWaitRow",
+            "description": "What is missing before the record can go to the parent zone. Present with `wait` alone."
           }
         }
       },
       "DsStateCode": {
         "type": "string",
         "description": "Whether a DS record can go to the parent zone. A later server can add a value. A client that does\nnot know a value treats it as `wait`.",
-        "enum": ["wait"]
+        "enum": ["wait", "add_now"]
+      },
+      "DsWaitCode": {
+        "type": "string",
+        "description": "Why a DS record must wait. A later server can add a value, so a client accepts one that it does\nnot know.",
+        "enum": [
+          "facts_unknown",
+          "not_served",
+          "other_key_file",
+          "key_change",
+          "parent_routed",
+          "servers",
+          "server_list",
+          "other_key",
+          "caches"
+        ]
+      },
+      "DsWaitRow": {
+        "type": "object",
+        "description": "What is missing before a DS record can go to the parent zone.",
+        "required": ["reason"],
+        "properties": {
+          "last_look": {
+            "$ref": "#/components/schemas/LastLookRow",
+            "description": "The last look at the servers of the zone. Present with `servers` and `server_list` alone, where\na look ended since the start of the server."
+          },
+          "needed_seconds": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How long the whole wait is, in seconds. Present where `proved_seconds` is.",
+            "minimum": 0
+          },
+          "proved_seconds": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How much of the wait is over, in seconds, as the last look at the servers of the zone wrote\nit. Present with `caches`, and with `servers` where the wait is begun. It counts only while each\nserver shows the signed zone.",
+            "minimum": 0
+          },
+          "reason": {
+            "$ref": "#/components/schemas/DsWaitCode"
+          }
+        }
       },
       "EffectivePlace": {
         "type": "object",
@@ -19934,7 +21195,7 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/Failure",
-                "description": "The newest change that was refused, when there is one.\n\nA monitoring system asks this: something tried to change the\nconfiguration and the server would not have it. Without it, a refusal\nlives only in a log line nobody is reading."
+                "description": "The newest change that was refused, when there is one that the audit still keeps. It can go\nwith the days of the audit too, not only after a later change.\n\nA monitoring system asks this: something tried to change the\nconfiguration and the server would not have it. Without it, a refusal\nlives only in a log line nobody is reading."
               },
               {
                 "type": "null"
@@ -19980,6 +21241,10 @@
             },
             "description": "Each secret of the node that is unreadable, not absent, with the word of why. No setting reads\na secret of the node yet. Fix the owner or the mode of the file, or remove it. Absent where\nevery secret is set or not set, and on the answer that needs no credential."
           },
+          "signing_clock": {
+            "$ref": "#/components/schemas/SigningClockHealth",
+            "description": "The clock of the signing, where a zone is to be signed and only a person can prove the time of\nthe host. Absent in each other case, and for an account that cannot view every zone."
+          },
           "telemetry": {
             "$ref": "#/components/schemas/TelemetryHealth",
             "description": "Where the query log is asked to run and where it runs, why it is off, full or beside an\nold copy, and the health of its flow: retention, damage, set asides, uncounted hours, how\nfar its writes are behind, and each wait or stop of its writes, its counts and its\nredactions.\nAbsent on the answer that needs no credential, and where this build has no query log."
@@ -19997,12 +21262,19 @@
             "description": "How many upstreams are configured. Absent for an account that cannot view `resolver`.",
             "minimum": 0
           },
+          "withheld_names": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WithheldName"
+            },
+            "description": "Each name that gives SERVFAIL for its signing, with no zone that is on there: the zone is gone or\nit is turned off. An account that cannot view every zone does not get the list. Absent\nwhere there is no such name."
+          },
           "zones": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/ZoneHealth"
             },
-            "description": "Each zone that takes no dynamic update as its journal says, with the reason, and each zone\nturned off. A zone turned off answers no name, a stopped zone answers SERVFAIL for every\nname in it, a zone at its files answers from its files, and the answers of an unsettled zone\ncan hold an update that did not finish. A secondary zone with no copy yet, or whose copy\nexpired, answers SERVFAIL for every name in it, as `unloaded` and `expired` say. A frozen\nzone answers as before until its thaw, and carries a note where it has been frozen for more\nthan a day. None of them takes a dynamic update. A secondary zone whose signed copy loaded\nwith `zonemd` `off` answers from it, as `zonemd_off` says. So does one with a signed copy\nthat has a set whose last good signature ends soon or ended, as `signatures_end_soon` and\n`signatures_ended` say. Absent where no zone has a state to name."
+            "description": "Each zone that takes no dynamic update as its journal says, with the reason, and each zone\nturned off. A zone turned off answers no name, a stopped zone answers SERVFAIL for every\nname in it, a zone at its files answers from its files, and the answers of an unsettled zone\ncan hold an update that did not finish. A secondary zone with no copy yet, or whose copy\nexpired, answers SERVFAIL for every name in it, as `unloaded` and `expired` say. A frozen\nzone answers as before until its thaw, and carries a note where it has been frozen for more\nthan a day. None of them takes a dynamic update. A secondary zone whose signed copy loaded\nwith `zonemd` `off` answers from it, as `zonemd_off` says. So does one with a signed copy\nthat has a set whose last good signature ends soon or ended, as `signatures_end_soon` and\n`signatures_ended` say. A zone that this server signs answers as before, with an entry where its\nsignatures need a look: `zone_signatures_ended`, `signatures_from_the_future`,\n`renewal_failing`, `not_renewed`, `expire_too_long` or `no_room_for_rollover`. Absent where no\nzone has a state to name."
           }
         }
       },
@@ -20671,6 +21943,38 @@
           }
         }
       },
+      "LastLookRow": {
+        "type": "object",
+        "description": "The last look at the servers of a zone.",
+        "required": ["at", "whole", "unconfirmed", "more"],
+        "properties": {
+          "at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When the look ended, in seconds since 1970."
+          },
+          "more": {
+            "type": "boolean",
+            "description": "More servers did not confirm than the server keeps, so some are in no list and in no count."
+          },
+          "unconfirmed": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UnconfirmedRow"
+            },
+            "description": "Each server that did not confirm and that the account can see, the worst first. At most 16.\nEmpty with `whole` true, `more` false and no `withheld`: each server confirmed at that look,\nand the next look decides."
+          },
+          "whole": {
+            "type": "boolean",
+            "description": "Whether the look knew each server of the zone, asked it, and could judge its answer. It is false\nalso where the clock of this host was not confirmed. Where it is false, a server can be missing\nin `unconfirmed`, and a server there can have no fault."
+          },
+          "withheld": {
+            "type": "integer",
+            "description": "How many servers are left out of `unconfirmed`, because a setting that the account cannot view\nnames them, or because no setting names them any more. Absent where none is left out.",
+            "minimum": 0
+          }
+        }
+      },
       "LastSyncRow": {
         "type": "object",
         "description": "The last sync of a secondary catalog zone.",
@@ -21127,6 +22431,87 @@
             "description": "True where the request had no key and the revision that runs holds this text for this\nsource. Absent otherwise."
           }
         }
+      },
+      "ListedEntry": {
+        "type": "object",
+        "description": "One kind of secret. It holds no value, and no path, length, count or hash of one.",
+        "required": ["name", "scope", "set", "readable"],
+        "properties": {
+          "changed_at": {
+            "type": ["integer", "null"],
+            "format": "int64",
+            "description": "The time of the last change of the file, in Unix seconds, and of the newest one where the\nkind has several. A restore gives a file a new time. Absent where nothing is set, or where\nthe time does not read."
+          },
+          "command": {
+            "type": ["string", "null"],
+            "description": "The command that changes it. Absent where no one command does, such as for the key of a\ncertificate that the server renews itself."
+          },
+          "name": {
+            "$ref": "#/components/schemas/ListedSecret"
+          },
+          "readable": {
+            "type": "boolean",
+            "description": "Whether the server can use it. For the two passwords and the client secret, the server read\nthe value. For each other kind, the server looked at the files and read none: they pass its\nchecks of the type, and of the owner and the mode where it checks them. That does not say\nthat the key inside is good. `false` comes with `reason`."
+          },
+          "reason": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ListedReason",
+                "description": "Why it is unreadable. Absent where it reads."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "scope": {
+            "$ref": "#/components/schemas/SecretScope"
+          },
+          "set": {
+            "type": "boolean",
+            "description": "Whether one is set. `true` with `readable: false` means that a file is there or may be\nthere."
+          }
+        }
+      },
+      "ListedReason": {
+        "type": "string",
+        "description": "Why a secret of the list is unreadable. The words that start with `directory_` are about a\ndirectory above the file.",
+        "enum": [
+          "link",
+          "hard_link",
+          "not_a_file",
+          "wrong_owner",
+          "wrong_mode",
+          "empty",
+          "too_large",
+          "not_utf8",
+          "bad_character",
+          "unread",
+          "directory_link",
+          "directory_not_a_directory",
+          "directory_wrong_owner",
+          "directory_wrong_mode",
+          "directory_unread",
+          "unsettled",
+          "missing",
+          "unfinished"
+        ]
+      },
+      "ListedSecret": {
+        "type": "string",
+        "description": "A kind of secret that the list has a row for. The set is closed.",
+        "enum": [
+          "tls_pkcs12_password",
+          "outbound_proxy_password",
+          "oidc_client_secret",
+          "tsig_keys",
+          "acme_account_key",
+          "acme_certificate_key",
+          "self_signed_key",
+          "transfer_identity_key",
+          "zone_signing_keys",
+          "setup_token"
+        ]
       },
       "ListenSetting": {
         "type": "string",
@@ -21729,6 +23114,14 @@
             "type": "string",
             "description": "The name to log in with: lower case letters, digits, and `-` `_` `.`, at most\n64 characters. Refused otherwise, so that one person cannot become two accounts."
           },
+          "password": {
+            "type": "string",
+            "description": "The first password of the new account, at least 12 characters. Without one nobody can log in to the\naccount until an administrator sets a password."
+          },
+          "proof": {
+            "$ref": "#/components/schemas/Proof",
+            "description": "Needed for the role `admin`, and for a first password. A proof that comes is checked in any case."
+          },
           "role": {
             "type": "string",
             "description": "`admin`, `operator`, `viewer` or `limited`. Required: there is no safe one to assume."
@@ -21744,9 +23137,24 @@
             "type": "string",
             "description": "By the rule of the names of accounts: lower case letters, digits, and `-` `_` `.`, at most 64\ncharacters."
           },
+          "proof": {
+            "$ref": "#/components/schemas/Proof",
+            "description": "Needed where the group gets the role `admin`, because each member is an administrator then."
+          },
           "role": {
             "$ref": "#/components/schemas/AccountRole",
             "description": "The role that each member has beside its own. `limited` gives nothing by itself."
+          }
+        },
+        "additionalProperties": false
+      },
+      "NewGroupMember": {
+        "type": "object",
+        "description": "The body of `PUT /api/account-groups/{group}/members/{account}`. A request can leave the body out.",
+        "properties": {
+          "proof": {
+            "$ref": "#/components/schemas/Proof",
+            "description": "Needed where the group has the role `admin` and the account is not in it yet."
           }
         },
         "additionalProperties": false
@@ -21763,6 +23171,10 @@
           "password": {
             "type": "string",
             "description": "The new password, at least 12 characters."
+          },
+          "proof": {
+            "$ref": "#/components/schemas/Proof",
+            "description": "Needed for the password of another account. Refused with your own, because `current` is the proof there."
           }
         }
       },
@@ -21790,16 +23202,15 @@
       "NewToken": {
         "type": "object",
         "description": "What a new token is asked for.",
-        "required": ["password"],
+        "required": ["proof"],
         "properties": {
           "label": {
             "type": ["string", "null"],
             "description": "What it is for, in your words, at most 200 characters. Shown in the list, so\nthat revoking the right one does not need a guess."
           },
-          "password": {
-            "type": "string",
-            "description": "The current password of your account. Required: a session alone cannot make a\ntoken, so a stolen cookie does not become a token of its own account that outlives the\nsession. A wrong one counts as a failed login.",
-            "example": "a long enough passphrase"
+          "proof": {
+            "$ref": "#/components/schemas/Proof",
+            "description": "Required: a session alone cannot make a token, so a stolen cookie does not become a token that\noutlives the session."
           }
         }
       },
@@ -22088,6 +23499,10 @@
             },
             "description": "Where to serve the web console and the management API, over TLS, on one origin. An address\nwith a port after it, or without one to default to 5343. The rules of `listen` apply, but an\nentry takes no device, and an address and port of another TCP listener cannot also be here. Empty by default. A\nnon-empty list needs a certificate: `tls_certificate_file` and `tls_private_key_file`,\n`tls_pkcs12_file`, or `acme_names`.\nA binary built without the console refuses a non-empty list.",
             "default": []
+          },
+          "console_url": {
+            "type": ["string", "null"],
+            "description": "The address that people open the console at, such as `https://dns1.lan:5343`, where a login at\na provider sends the browser back to. The scheme, the host in lower case and the port alone,\nwith no `/` at the end and no `:443`. None by default. No account can change it through the API\nin this version, also not an admin: the answer is 403 `not-permitted`. An edit of the file by\nhand and a caller of the Unix socket can."
           },
           "ecs_trust": {
             "type": ["array", "null"],
@@ -22567,6 +23982,10 @@
               "type": "string"
             },
             "description": "Where to serve the web console and the management API, over TLS, on one origin. An address\nwith a port after it, or without one to default to 5343. The rules of `listen` apply, but an\nentry takes no device, and an address and port of another TCP listener cannot also be here. Empty by default. A\nnon-empty list needs a certificate: `tls_certificate_file` and `tls_private_key_file`,\n`tls_pkcs12_file`, or `acme_names`.\nA binary built without the console refuses a non-empty list."
+          },
+          "console_url": {
+            "type": ["string", "null"],
+            "description": "The address that people open the console at, such as `https://dns1.lan:5343`, where a login at\na provider sends the browser back to. The scheme, the host in lower case and the port alone,\nwith no `/` at the end and no `:443`. None by default. No account can change it through the API\nin this version, also not an admin: the answer is 403 `not-permitted`. An edit of the file by\nhand and a caller of the Unix socket can."
           },
           "ecs_trust": {
             "type": ["array", "null"],
@@ -23082,6 +24501,112 @@
         "description": "What is known of an old copy. The set is closed.\nA client that meets a word that it does not know, from a later build, shows it as other.",
         "enum": ["unknown", "left", "unread"]
       },
+      "OverrideAction": {
+        "type": "string",
+        "description": "A way of an override.",
+        "enum": ["serve", "leave", "delete"]
+      },
+      "OverrideAsked": {
+        "type": "object",
+        "description": "The way that a person takes, after they saw the preview.",
+        "required": ["apex", "action", "confirm", "ask"],
+        "properties": {
+          "action": {
+            "$ref": "#/components/schemas/OverrideAction"
+          },
+          "apex": {
+            "type": "string",
+            "description": "The apex, as in the preview."
+          },
+          "ask": {
+            "type": "string",
+            "description": "The `ask` that the preview gave for this way. It holds for one request of the same caller, for\n30 minutes."
+          },
+          "confirm": {
+            "type": "string",
+            "description": "The apex again, as the person typed it."
+          }
+        },
+        "additionalProperties": false
+      },
+      "OverrideCheckAsked": {
+        "type": "object",
+        "description": "The name to look at.",
+        "required": ["apex"],
+        "properties": {
+          "apex": {
+            "type": "string",
+            "description": "The apex, such as `example.org.`."
+          }
+        },
+        "additionalProperties": false
+      },
+      "OverrideDone": {
+        "type": "object",
+        "description": "What an override did.",
+        "required": ["apex", "action", "command", "answer"],
+        "properties": {
+          "action": {
+            "$ref": "#/components/schemas/OverrideAction"
+          },
+          "answer": {
+            "type": "string",
+            "description": "What was done, as the audit keeps it."
+          },
+          "apex": {
+            "type": "string"
+          },
+          "command": {
+            "type": "string",
+            "description": "The command, which the audit names too."
+          }
+        }
+      },
+      "OverrideShown": {
+        "type": "object",
+        "description": "What stands at a name, and each way out.",
+        "required": ["apex", "lines", "ways"],
+        "properties": {
+          "apex": {
+            "type": "string"
+          },
+          "lines": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "What stands now, one fact in each line. Text for a person, to show as it is."
+          },
+          "ways": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OverrideWayShown"
+            }
+          }
+        }
+      },
+      "OverrideWayShown": {
+        "type": "object",
+        "description": "One way out. It is open where it has `ask` and `words`, and closed where it has `reason`.",
+        "required": ["action"],
+        "properties": {
+          "action": {
+            "$ref": "#/components/schemas/OverrideAction"
+          },
+          "ask": {
+            "type": "string",
+            "description": "What to send back to take this way."
+          },
+          "reason": {
+            "type": "string",
+            "description": "Why this way is closed."
+          },
+          "words": {
+            "type": "string",
+            "description": "The risk of this way, to show before the person confirms."
+          }
+        }
+      },
       "PassedState": {
         "type": "string",
         "description": "A state of a zone that the expiry sweep passes over.",
@@ -23329,6 +24854,19 @@
             "description": "The `[[transfer.allow]]` rules of the profile, in the order of the file. An empty list where\nthe table holds no rule, which closes each member that takes it."
           }
         }
+      },
+      "Proof": {
+        "type": "object",
+        "description": "What you show again before a change that outlives your session: the current password of your own account.\nA wrong one counts as a failed login. The server checks a proof that comes also where the change does not need\nit, and a proof that works once is used up then.",
+        "required": ["password"],
+        "properties": {
+          "password": {
+            "type": "string",
+            "description": "The current password of the account that you are logged in with, not the one of the account that you change.",
+            "example": "a long enough passphrase"
+          }
+        },
+        "additionalProperties": false
       },
       "Queries": {
         "type": "object",
@@ -24200,6 +25738,37 @@
           }
         }
       },
+      "RenewalFaultCode": {
+        "type": "string",
+        "description": "Why a try to renew the signatures of a zone gave nothing. The log has the reason in full. A later\nserver can add a value, so a client accepts one that it does not know.",
+        "enum": [
+          "clock",
+          "no_key",
+          "key_unreadable",
+          "key_changed",
+          "no_room",
+          "disk",
+          "not_settled",
+          "busy",
+          "file_lost",
+          "other"
+        ]
+      },
+      "RenewalRow": {
+        "type": "object",
+        "description": "The next new signatures of a zone.",
+        "properties": {
+          "due_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When the zone is due for new signatures, in seconds since 1970. Absent where the server can\nmake none in the state of the zone."
+          },
+          "fault": {
+            "$ref": "#/components/schemas/RenewalFaultCode",
+            "description": "Why the last try gave no signatures. Absent where it gave some, and where no try ran since the\nstate of the zone changed."
+          }
+        }
+      },
       "ReplaceItem": {
         "type": "object",
         "description": "The set of `owner` and `type`, whose served records the change replaces.",
@@ -24315,7 +25884,7 @@
           },
           "origin": {
             "$ref": "#/components/schemas/RevisionOrigin",
-            "description": "Where it came from: `api`, `filesystem`, `cluster`, `dynamic-update`, `acme`, `witness`,\n`expiry` or `catalog`. An expiry sweep makes no revision, so no row of the history has\n`expiry`. A sync of a secondary catalog zone is `catalog`, with the catalog as the actor."
+            "description": "Where it came from: `api`, `filesystem`, `cluster`, `dynamic-update`, `acme`, `witness`,\n`expiry`, `catalog` or `signing`. An expiry sweep and a change of the keys of a zone make no\nrevision, so no row of the history has `expiry` or `signing`. A sync of a secondary catalog\nzone is `catalog`, with the catalog as the actor."
           },
           "problem": {
             "type": ["string", "null"],
@@ -24352,7 +25921,7 @@
       "RevisionOrigin": {
         "type": "string",
         "description": "Where a change of the configuration came from.",
-        "enum": ["api", "filesystem", "cluster", "dynamic-update", "acme", "witness", "expiry", "catalog"]
+        "enum": ["api", "filesystem", "cluster", "dynamic-update", "acme", "witness", "expiry", "catalog", "signing"]
       },
       "RevisionState": {
         "type": "string",
@@ -24656,11 +26225,11 @@
       },
       "SecretHealth": {
         "type": "object",
-        "description": "A secret of the node that is unreadable. It holds a name and a word of closed sets, and nothing\nof the file: no value, path, mode or user.",
+        "description": "A secret of the node, or one that all nodes share, that is unreadable. It holds a name and a\nword of closed sets, and nothing of the file: no value, path, mode or user.",
         "required": ["name", "reason"],
         "properties": {
           "name": {
-            "$ref": "#/components/schemas/SecretName",
+            "$ref": "#/components/schemas/UnreadableSecret",
             "description": "The name of the secret."
           },
           "reason": {
@@ -24671,9 +26240,10 @@
       },
       "SecretHealthReason": {
         "type": "string",
-        "description": "Why a secret of the node is unreadable. The words that start with `directory_` are about\n`secrets/` or `secrets/node/` under the state root, and then every secret has the same word.",
+        "description": "Why a secret is unreadable. The words that start with `directory_` are about `secrets/` or the\ndirectory of the file below it, and then every secret of that directory has the same word.",
         "enum": [
           "link",
+          "hard_link",
           "not_a_file",
           "wrong_owner",
           "wrong_mode",
@@ -24690,6 +26260,19 @@
           "unsettled"
         ]
       },
+      "SecretList": {
+        "type": "object",
+        "description": "What `GET /api/secrets` answers: every kind, in one order, set or not.",
+        "required": ["secrets"],
+        "properties": {
+          "secrets": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ListedEntry"
+            }
+          }
+        }
+      },
       "SecretName": {
         "type": "string",
         "description": "A secret of the node, by its name. The set is closed.",
@@ -24704,6 +26287,11 @@
         "type": "string",
         "description": "Why the reload after a change failed.",
         "enum": ["does_not_open", "refused", "moved"]
+      },
+      "SecretScope": {
+        "type": "string",
+        "description": "Which nodes have a secret.",
+        "enum": ["node", "cluster"]
       },
       "SecretValue": {
         "type": "object",
@@ -24794,6 +26382,17 @@
             "type": ["boolean", "null"],
             "description": "Whether a cached, validated NSEC or NSEC3 record answers the other names it proves absent,\nwith no question upstream, as RFC 8198 says. On by default. It does nothing while\n`dnssec_validation` is off. A name that a zone just added can stay absent here while the\nproof lives. That is three hours at most, and less where the zone's SOA says so. Turn it off\nto stop a checked denial answering the names it was not stored under. In the recursive mode,\na name below a cached NXDOMAIN with an SOA gets that NXDOMAIN with the setting on or off. A\nchange keeps the answer cache. Turning it off drops the ranges that the server holds.",
             "default": true
+          },
+          "audit": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Audit",
+                "description": "How long the server keeps who did what. An admin alone changes it."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "cache_bytes": {
             "type": ["integer", "null"],
@@ -25252,13 +26851,29 @@
         },
         "additionalProperties": false
       },
+      "ServerDoubtCode": {
+        "type": "string",
+        "description": "Why a server did not confirm. A later server can add a value, so a client accepts one that it does\nnot know.",
+        "enum": ["silent", "changing", "behind", "other_signer", "other_keys"]
+      },
+      "ServerOriginCode": {
+        "type": "string",
+        "description": "What names a server. A later server can add a value, so a client accepts one that it does not know.",
+        "enum": ["delegation", "ns", "notify", "history"]
+      },
       "ServerPatch": {
         "type": "object",
-        "description": "The body of `PATCH /api/server`: the settings of `server.toml` to change, with each key of `[zones]` by its dotted name. A key that the body leaves out stays as it is, and a key sent as `null` goes back to its default. `forward` and `negative_trust_anchor` take the whole list and replace every block of it: the comment lines above each block stay by place, and those inside a block are lost. A list equal to the one that runs changes nothing, and an empty list or `null` takes every block out. `zones.transfer.allow` takes the rules of zone transfers the same way, as `[[zones.transfer.allow]]` blocks after every other key of `[zones]`. The table `zones.transfer` is not sent by its own name.",
+        "description": "The body of `PATCH /api/server`: the settings of `server.toml` to change, with each key of `[zones]` and of `[audit]` by its dotted name. A key that the body leaves out stays as it is, and a key sent as `null` goes back to its default. `forward` and `negative_trust_anchor` take the whole list and replace every block of it: the comment lines above each block stay by place, and those inside a block are lost. A list equal to the one that runs changes nothing, and an empty list or `null` takes every block out. `zones.transfer.allow` takes the rules of zone transfers the same way, as `[[zones.transfer.allow]]` blocks after every other key of `[zones]`. The table `zones.transfer` is not sent by its own name.",
         "properties": {
           "aggressive_nsec": {
             "type": ["boolean", "null"],
             "description": "Whether a cached, validated NSEC or NSEC3 record answers the other names it proves absent,\nwith no question upstream, as RFC 8198 says. On by default. It does nothing while\n`dnssec_validation` is off. A name that a zone just added can stay absent here while the\nproof lives. That is three hours at most, and less where the zone's SOA says so. Turn it off\nto stop a checked denial answering the names it was not stored under. In the recursive mode,\na name below a cached NXDOMAIN with an SOA gets that NXDOMAIN with the setting on or off. A\nchange keeps the answer cache. Turning it off drops the ranges that the server holds."
+          },
+          "audit.keep_days": {
+            "type": ["integer", "null"],
+            "format": "int32",
+            "description": "How many days the audit keeps an entry. 30 to 3650, and 365 by default. After that, an act\nand a login go, and a change of the configuration loses its values and who made it, from\nwhere and why. A change of an account stays. It applies to the next clean-up, with no\nrestart, and a lower number takes what is older then.",
+            "minimum": 0
           },
           "cache_bytes": {
             "type": ["integer", "null"],
@@ -25809,6 +27424,62 @@
           }
         }
       },
+      "SessionList": {
+        "type": "object",
+        "description": "The sessions that count now.",
+        "required": ["sessions"],
+        "properties": {
+          "sessions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SessionRow"
+            },
+            "description": "Newest first."
+          }
+        }
+      },
+      "SessionRow": {
+        "type": "object",
+        "description": "One session. It has nothing that proves it.",
+        "required": ["id", "account", "created_at", "expires_at", "current"],
+        "properties": {
+          "account": {
+            "type": "string",
+            "description": "The account of the session, by identifier."
+          },
+          "agent": {
+            "type": ["string", "null"],
+            "description": "The first 200 characters of `User-Agent` at the login, printable ASCII alone. It is a hint for a\nperson, from whoever logged in, and proves nothing."
+          },
+          "client": {
+            "type": ["string", "null"],
+            "description": "The address of the login, or `uid:` and the number on the socket."
+          },
+          "created_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When the login was, in seconds since the Unix epoch."
+          },
+          "current": {
+            "type": "boolean",
+            "description": "Whether this is the session of the request."
+          },
+          "expires_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When the session ends, in seconds since the Unix epoch."
+          },
+          "id": {
+            "type": "string",
+            "description": "The public id, which the end of one session names."
+          },
+          "last_used_at": {
+            "type": ["integer", "null"],
+            "format": "int64",
+            "description": "About when the session last proved its caller. The server writes it once an hour and at a stop, so\nafter a crash it can be an hour too old."
+          }
+        }
+      },
       "SetAsideHealth": {
         "type": "object",
         "description": "A file of the log that a start set aside, or kept in place.",
@@ -25979,6 +27650,41 @@
           }
         }
       },
+      "SharedSecretName": {
+        "type": "string",
+        "description": "A secret that all nodes share, by its name. The set is closed.",
+        "enum": ["oidc_client_secret"]
+      },
+      "SharedSecretValue": {
+        "type": "object",
+        "description": "The body of a write of a secret that all nodes share: one JSON object with the one member\n`value`, and no other member.",
+        "required": ["value"],
+        "properties": {
+          "value": {
+            "type": "string",
+            "description": "The secret, as a string: 1 to 1024 bytes of printable ASCII, which are the letters, the\ndigits, the punctuation and the space."
+          }
+        }
+      },
+      "SigningClockHealth": {
+        "type": "object",
+        "description": "The clock of the signing, where it needs a person.",
+        "required": ["state", "way_out"],
+        "properties": {
+          "state": {
+            "$ref": "#/components/schemas/SigningClockState"
+          },
+          "way_out": {
+            "type": "string",
+            "description": "What to do, in the words of this server."
+          }
+        }
+      },
+      "SigningClockState": {
+        "type": "string",
+        "description": "Why the clock of the signing needs a person. A later server can add a value, so a client accepts\none that it does not know.",
+        "enum": ["no-time-witness"]
+      },
       "SigningHoldRow": {
         "type": "object",
         "description": "The hold of the name of a zone.",
@@ -26024,7 +27730,14 @@
       "SigningWarningCode": {
         "type": "string",
         "description": "What a warning is about. A later server can add a value, so a client accepts one that it does not\nknow.",
-        "enum": ["facts_unknown", "no_proof_of_time", "expire_too_long", "retired_keys"]
+        "enum": [
+          "facts_unknown",
+          "no_proof_of_time",
+          "expire_too_long",
+          "retired_keys",
+          "other_key_file",
+          "other_policy"
+        ]
       },
       "SigningWarningRow": {
         "type": "object",
@@ -27228,6 +28941,23 @@
           }
         }
       },
+      "UnconfirmedRow": {
+        "type": "object",
+        "description": "One server that did not confirm.",
+        "required": ["server", "reason", "origin"],
+        "properties": {
+          "origin": {
+            "$ref": "#/components/schemas/ServerOriginCode"
+          },
+          "reason": {
+            "$ref": "#/components/schemas/ServerDoubtCode"
+          },
+          "server": {
+            "type": "string",
+            "description": "The address and the port, such as `192.0.2.53:53` or `[2001:db8::53]:53`."
+          }
+        }
+      },
       "UncountedBound": {
         "type": "string",
         "description": "Where the last hour with no count came from. The set is closed.\nA client that meets a word that it does not know, from a later build, shows it as other.",
@@ -27350,6 +29080,11 @@
             "minimum": 0
           }
         }
+      },
+      "UnreadableSecret": {
+        "type": "string",
+        "description": "A secret that the health can name. The set is closed.",
+        "enum": ["tls_pkcs12_password", "outbound_proxy_password", "oidc_client_secret"]
       },
       "UnusableGate": {
         "type": "string",
@@ -27578,7 +29313,7 @@
       },
       "WarningCode": {
         "type": "string",
-        "description": "The kind of a warning of a revision. The list is closed: one code for each case of the\nwarnings of transfers, of catalog zones, of NOTIFY, of the forwarding of updates, of the zones\nthat take the default of `query_from` and of the exposures of the node, and one for the entry\nthat counts the warnings past the cap.",
+        "description": "The kind of a warning of a revision. The list is closed: one code for each case of the\nwarnings of transfers, of catalog zones, of NOTIFY, of the forwarding of updates, of the zones\nbelow a signed one, of the zones that take the default of `query_from` and of the exposures of\nthe node, and one for the entry that counts the warnings past the cap.",
         "enum": [
           "transfer_whole_family",
           "transfer_wide_network",
@@ -27604,6 +29339,7 @@
           "transfer_unproven_client",
           "transfer_plain_copy",
           "transfer_no_encrypted_listener",
+          "below_signed",
           "zone_reach_default",
           "zone_reach_uncovered",
           "exposure_private_range",
@@ -27611,6 +29347,21 @@
           "exposure_open_bypass",
           "more"
         ]
+      },
+      "WithheldName": {
+        "type": "object",
+        "description": "A name that gives no answer, with no zone that is on there.",
+        "required": ["name", "reason"],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The name, with its final dot."
+          },
+          "reason": {
+            "$ref": "#/components/schemas/SigningStopCode",
+            "description": "Why the server gives no answer for it."
+          }
+        }
       },
       "WitnessStopCode": {
         "type": "string",
@@ -27860,7 +29611,7 @@
       },
       "ZoneHealth": {
         "type": "object",
-        "description": "A zone that takes no dynamic update as its journal says, a zone that `zone.toml` turns off, or a\nsecondary zone whose signed copy nothing checked, or has a set whose last good signature ended or\nends soon. A secondary zone can have two entries, one for each of the two.",
+        "description": "A zone that takes no dynamic update as its journal says, a zone that `zone.toml` turns off, or a\nsecondary zone whose signed copy nothing checked, or has a set whose last good signature ended or\nends soon. Or a zone that this server signs, whose signatures need a look. A zone can have more\nthan one entry.",
         "required": ["zone", "state", "reason"],
         "properties": {
           "note": {
@@ -27873,7 +29624,7 @@
           },
           "state": {
             "$ref": "#/components/schemas/ZoneHealthState",
-            "description": "What the zone answers, and why it takes no update: its journal, `zone.toml` that turns it\noff, or a freeze. Or `zonemd_off`, for a copy that nothing checked, `signatures_end_soon` or\n`signatures_ended`."
+            "description": "What the zone answers, and why it takes no update: its journal, `zone.toml` that turns it\noff, or a freeze. Or `zonemd_off`, for a copy that nothing checked, `signatures_end_soon` or\n`signatures_ended`. Or what the signatures of a zone that this server signs need. A later\nserver can add a value, so a client accepts one that it does not know."
           },
           "witness_stop": {
             "$ref": "#/components/schemas/WitnessStopCode",
@@ -27898,7 +29649,13 @@
           "frozen",
           "zonemd_off",
           "signatures_end_soon",
-          "signatures_ended"
+          "signatures_ended",
+          "zone_signatures_ended",
+          "signatures_from_the_future",
+          "renewal_failing",
+          "not_renewed",
+          "expire_too_long",
+          "no_room_for_rollover"
         ]
       },
       "ZoneKeyRow": {
@@ -28149,6 +29906,10 @@
             "type": "string",
             "description": "The apex of the zone, with its final dot."
           },
+          "renewal": {
+            "$ref": "#/components/schemas/RenewalRow",
+            "description": "The next new signatures. Absent where `signatures_end` is."
+          },
           "retired_keys": {
             "type": "integer",
             "description": "How many old key files stay on the disk of the server. Absent where the list of them failed.",
@@ -28159,6 +29920,11 @@
             "format": "int32",
             "description": "The serial that the server serves. Absent where no signed version serves.",
             "minimum": 0
+          },
+          "signatures_end": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When the first signature of the zone ends, in seconds since 1970. Absent where no signed version\nserves, where the server is stopped, and for a moment after a change of the zone."
           },
           "source_serial": {
             "type": "integer",

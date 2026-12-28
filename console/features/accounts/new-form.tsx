@@ -2,17 +2,19 @@ import { useMutation } from "@tanstack/react-query"
 import { type FormEvent, useState } from "react"
 import { useTranslation } from "react-i18next"
 
-import { type Busy, NewPasswordFields, RoleField } from "@/features/accounts/form"
+import { type Busy, NewPasswordFields, OwnPasswordField, RoleField } from "@/features/accounts/form"
 import { FormDrawer, FormDrawerBody, FormDrawerCancel, FormDrawerFooter } from "@/components/forms/form-drawer"
 import { TextField } from "@/components/forms/text-field"
 import { ProblemLines } from "@/components/feedback/states"
 import { Button } from "@/components/ui/button"
 import { makeChange } from "@/features/accounts/reads"
 import { newAccountBody, type PasswordProblem, passwordProblem, roleChoices } from "@/features/accounts/view"
+import { useOwnPassword } from "@/features/accounts/use-own-password"
 import { useRefusalFocus } from "@/features/accounts/use-refusal-focus"
 import { useUnmountSignal } from "@/hooks/use-unmount-signal"
 import type { Problem } from "@/lib/api/problem"
-import { saved, stopped } from "@/lib/feedback/toast"
+import { runSecret } from "@/lib/api/secret-change"
+import { saved } from "@/lib/feedback/toast"
 import { inputsEdited, takesDone } from "@/lib/form-close"
 
 type NewAccountProps = {
@@ -21,14 +23,14 @@ type NewAccountProps = {
 }
 
 // What the form opens with, so a close asks only after a change.
-const OPENED = { name: "", display: "", role: "viewer", password: "", again: "" }
+const OPENED = { name: "", display: "", role: "viewer", password: "", again: "", own: "" }
 
-// "New account" in the form drawer: the name, the shown name, the
-// role and the password twice. The console checks the password first. Then
-// it makes the account, and sets its password with a second request.
+// "New account" in the form drawer: the name, the shown name, the role, the
+// password twice, and the password of the user. The console checks the new
+// password first. Then one request makes the account with its password.
 export function NewAccountDialog({ open, onOpenChange }: NewAccountProps) {
   const { t } = useTranslation()
-  // While the requests run, nothing closes the drawer, so their outcome
+  // While the request runs, nothing closes the drawer, so its outcome
   // always has a form to show in.
   const [busy, setBusy] = useState(false)
   const close = () => onOpenChange(false)
@@ -46,7 +48,7 @@ type NewAccountFormProps = Busy & { open: boolean; onClose: () => void }
 
 function NewAccountForm({ open, busy, setBusy, onClose }: NewAccountFormProps) {
   const { t } = useTranslation()
-  const { mutateAsync: send } = useMutation(makeChange())
+  const { mutateAsync: send, reset } = useMutation(makeChange())
   // A form that went during the send, such as by the back gesture of a
   // phone, does not close the drawer that opened after it.
   const alive = useUnmountSignal()
@@ -57,6 +59,7 @@ function NewAccountForm({ open, busy, setBusy, onClose }: NewAccountFormProps) {
   const [role, setRole] = useState(OPENED.role)
   const [password, setPasswordText] = useState(OPENED.password)
   const [again, setAgain] = useState(OPENED.again)
+  const own = useOwnPassword()
   const [check, setCheck] = useState<PasswordProblem | null>(null)
   const [problem, setProblem] = useState<Problem | null>(null)
 
@@ -68,20 +71,16 @@ function NewAccountForm({ open, busy, setBusy, onClose }: NewAccountFormProps) {
     if (found) return
     setBusy(true)
     setProblem(null)
-    const outcome = await send({ account: newAccountBody({ name, role, display }), password })
-    setBusy(false)
-    switch (outcome.kind) {
-      case "refused":
-        setProblem(outcome.problem)
-        refused()
-        return
-      case "noPassword":
-        stopped(t("accounts.noPassword", { name: outcome.account.name }), outcome.problem, t)
-        break
-      case "made":
-        saved(t("accounts.created", { name: outcome.account.name }))
-        break
+    const answer = await own
+      .sendWith((mine) => runSecret(send, reset, newAccountBody({ name, role, display }, password, mine)))
+      .finally(() => setBusy(false))
+    if (!answer.ok) {
+      if (own.takes(answer.problem)) return
+      setProblem(answer.problem)
+      refused()
+      return
     }
+    saved(t("accounts.created", { name: answer.data.name }))
     if (!alive().aborted) onClose()
   }
 
@@ -113,9 +112,13 @@ function NewAccountForm({ open, busy, setBusy, onClose }: NewAccountFormProps) {
             onAgain={setAgain}
             check={check}
           />
+          <OwnPasswordField own={own} help="accounts.ownPasswordNewHelp" />
         </fieldset>
       </FormDrawerBody>
-      <FormDrawerFooter edited={inputsEdited(OPENED, { name, display, role, password, again })} sending={busy}>
+      <FormDrawerFooter
+        edited={inputsEdited(OPENED, { name, display, role, password, again, own: own.value })}
+        sending={busy}
+      >
         <FormDrawerCancel />
         <Button type="submit" disabled={busy} aria-busy={busy}>
           {t("accounts.create")}

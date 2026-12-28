@@ -121,33 +121,23 @@ const offline = (): Response => {
   throw new TypeError("Failed to fetch")
 }
 
+const PROOF = { password: "the password of ada" }
+const NEW_ACCOUNT = { name: "bob", role: "viewer", password: "a long password", proof: PROOF }
+const TO_ADMIN = { id: "2", change: { role: "admin", proof: PROOF } }
+const SET = { id: "2", password: { password: "a long password", proof: PROOF } }
+const NEW_TOKEN = { label: undefined, password: PROOF.password }
+const wrongPassword = () =>
+  problem(401, { type: "/problems/unauthenticated", title: "That is not the password", setting: "proof" })
+
 // Each change of an account or a token marks the three lists stale: a removed account takes its
 // tokens, and the history holds each change. A change that the server refused changes nothing.
 const CHANGES: [string, (() => Response)[], (send: typeof fetch) => object, unknown, string[]][] = [
-  [
-    "a new account",
-    [() => json(ROW, 201), passwordSet],
-    makeChange,
-    { account: { name: "bob", role: "viewer" }, password: "a long password" },
-    ALL_THREE,
-  ],
-  [
-    "a new account that the server refused",
-    [refused],
-    makeChange,
-    { account: { name: "bob", role: "viewer" }, password: "a long password" },
-    [],
-  ],
-  [
-    "a new account whose password the server refused",
-    [() => json(ROW, 201), refused],
-    makeChange,
-    { account: { name: "bob", role: "viewer" }, password: "a long password" },
-    ALL_THREE,
-  ],
+  ["a new account", [() => json(ROW, 201)], makeChange, NEW_ACCOUNT, ALL_THREE],
+  ["a new account that the server refused", [refused], makeChange, NEW_ACCOUNT, []],
+  ["a new account with a wrong password of the user", [wrongPassword], makeChange, NEW_ACCOUNT, []],
   ["an edit", [() => json(ROW)], editChange, { id: "2", change: { role: "operator" } }, ALL_THREE],
   ["an edit that the server refused", [refused], editChange, { id: "2", change: { role: "operator" } }, []],
-  ["a password", [passwordSet], passwordChange, { id: "2", password: "a long password" }, ALL_THREE],
+  ["a password", [passwordSet], passwordChange, SET, ALL_THREE],
   ["a removal", [noContent], removeChange, "2", ALL_THREE],
   [
     "a removal of an account that is gone",
@@ -216,16 +206,13 @@ test("the dialog takes the secret of a new token out of the mutation, which leav
 
 // The variables of these changes hold a password. Saved or refused, the change leaves the cache as
 // it settles, with no timer.
-const NEW_ACCOUNT = { account: { name: "bob", role: "viewer" }, password: "a long password" }
-const NEW_TOKEN = { label: undefined, password: "a long password" }
-const wrongPassword = () =>
-  problem(401, { type: "/problems/unauthenticated", title: "That is not the password", setting: "password" })
 const PASSWORDS: [string, (() => Response)[], (send: typeof fetch) => object, unknown][] = [
-  ["a new account", [() => json(ROW, 201), passwordSet], makeChange, NEW_ACCOUNT],
+  ["a new account", [() => json(ROW, 201)], makeChange, NEW_ACCOUNT],
   ["a refused new account", [refused], makeChange, NEW_ACCOUNT],
-  ["a new account whose password the server refused", [() => json(ROW, 201), refused], makeChange, NEW_ACCOUNT],
-  ["a password", [passwordSet], passwordChange, { id: "2", password: "a long password" }],
-  ["a refused password", [refused], passwordChange, { id: "2", password: "a long password" }],
+  ["an edit that makes an administrator", [() => json(ROW)], editChange, TO_ADMIN],
+  ["a refused edit that makes an administrator", [wrongPassword], editChange, TO_ADMIN],
+  ["a password", [passwordSet], passwordChange, SET],
+  ["a refused password", [refused], passwordChange, SET],
   ["a new token", [() => json({ id: "t2", token: "secret" }, 201)], tokenAdd, NEW_TOKEN],
   ["a new token with a wrong password", [wrongPassword], tokenAdd, NEW_TOKEN],
 ]

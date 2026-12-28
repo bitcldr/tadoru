@@ -27,6 +27,10 @@ const document_ = readFixture() as unknown as {
   paths: Record<string, { get: { responses: { 200: { content: { "application/json": { example: Json } } } } } }>
 }
 
+// The settings of the schema that have no form entry yet (WAITING of tests/lib/drafts/fields.test.ts).
+// A server that sends one shows it in "Other settings", so the answer below leaves it out.
+const WAITING: ReadonlySet<string> = new Set(["audit", "console_url"])
+
 // The answer of a server of the schema: each property of the read schema, with the value of its
 // example where the example holds it, and null elsewhere. The example of the server leaves out the
 // settings of [zones], so each of them is here too.
@@ -34,8 +38,13 @@ function answerOf(path: string, schema: string): Json {
   const { schemas } = document_.components
   const example = document_.paths[path]?.get.responses[200].content["application/json"].example ?? {}
   const nulls = (name: string): Json =>
-    Object.fromEntries(Object.keys(schemas[name]?.properties ?? {}).map((key) => [key, null]))
+    Object.fromEntries(
+      Object.keys(schemas[name]?.properties ?? {})
+        .filter((key) => !WAITING.has(key))
+        .map((key) => [key, null]),
+    )
   const answer = { ...nulls(schema), ...example }
+  for (const key of WAITING) assert.equal(key in answer, false, key)
   if (!("zones" in answer)) return answer
   const zones = schemas[schema]?.properties.zones
   const ref = zones?.$ref ?? zones?.oneOf?.map((part) => part.$ref).find((part) => part !== undefined)

@@ -48,11 +48,16 @@ export const ACTIONS: Readonly<Record<AuditLedger, readonly string[]>> = {
     "zone-refresh",
     "audit-pruned",
   ],
+  overrides: ["serve", "leave", "delete", "resume"],
 }
 
 const KNOWN: ReadonlySet<string> = new Set(Object.values(ACTIONS).flat())
 
-export function actionWords(action: string, t: Translate): string {
+// The ledger decides where two ledgers have the same word: an account and a zone both end with "delete".
+// With no ledger, as in the choice box for every kind, the text names both.
+export function actionWords(action: string, t: Translate, ledger: AuditLedger | null): string {
+  if (action === "delete" && ledger !== "accounts")
+    return t(ledger === null ? "audit.action.delete-any" : "audit.action.delete-zone")
   return KNOWN.has(action) ? t(`audit.action.${action}`) : t("audit.action.other", { action })
 }
 
@@ -78,6 +83,7 @@ const RESULTS: Readonly<Record<AuditOutcome, ResultWord>> = {
   done: { key: "audit.result.done", color: "pine" },
   failed: { key: "audit.result.failed", color: "crimson" },
   started: { key: "audit.result.started", color: "ochre" },
+  unknown: { key: "audit.result.unknown", color: "ochre" },
 }
 
 export const resultOf = ({ outcome }: AuditRow): ResultWord => RESULTS[outcome]

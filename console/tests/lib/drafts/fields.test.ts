@@ -253,8 +253,8 @@ const SECTION_KEYS: Record<SettingsFile, Record<string, readonly string[]>> = {
 // in the console. Until its entry lands, the page shows the setting read-only
 // in "Other settings". The change that adds the entry takes its key out.
 const WAITING: Record<SettingsFile, Record<string, string>> = {
-  server: {},
-  node: {},
+  server: { "audit.keep_days": "its form entry is not built yet" },
+  node: { console_url: "no account can change it through the API yet, so it has no form entry" },
   blocking: {},
 }
 
@@ -643,8 +643,11 @@ test("the defaults of a secondary zone follow the retry in Zone defaults, four t
 // a secondary zone among them. A key that waits for its entry shows there
 // until its entry lands.
 test("no setting of a read of GET /api/server is an other setting", () => {
+  // A table that is not set comes as one null, so it waits with the settings inside it.
+  const waits = (key: string) =>
+    Object.keys(WAITING.server).some((waiting) => waiting === key || waiting.startsWith(`${key}.`))
   const others = (values: Record<string, unknown>) =>
-    otherSettings(flatten(values), "server").filter((setting) => !Object.hasOwn(WAITING.server, setting.key))
+    otherSettings(flatten(values), "server").filter((setting) => !waits(setting.key))
   const spec = SPEC as unknown as {
     paths: Record<
       string,

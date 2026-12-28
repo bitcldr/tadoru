@@ -59,25 +59,24 @@ password and the time of the last change are on the second line. Each one has it
    most 64 characters.
 3. If you want a shown name, type it in "Shown as". It holds at most 128 characters.
 4. Pick the role in "Role". The role is "Viewer" until you change it.
-5. Type the password in "Password", and again in "Password again".
-6. Click "Make account", or "Cancel" to stop.
+5. Type the password of the new account in "Password", and again in "Password again".
+6. Type the password that you log in with in "Your password". See [Your password](#your-password).
+7. Click "Make account", or "Cancel" to stop.
 
 The console first makes sure that the password holds at least 12 characters and that the two
 passwords are the same. If not, a line under the field says "At least 12 characters" or "The two
 passwords do not match", and the console sends nothing.
 
-The console then sends two requests. The first one makes the account with no password. The second
-one sets its password. When both work, a message says "Made the account bob".
-
-If the second request fails, the account exists with no password. A message says "bob exists, but
-has no password yet", with the words of the server under it. The row then shows "None". Use "Set
-password" on that row to give the account its password.
+The console then sends one request. The server makes the account with its password, or it makes no
+account. When it works, a message says "Made the account bob".
 
 ## Edit an account
 
 1. Click the row of the account, or open its menu and click "Edit".
 2. Change the name, the shown name or the role.
-3. Click "Save", or "Cancel" to stop.
+3. If you change the role to "Administrator", the field "Your password" shows. Type the password that
+   you log in with. See [Your password](#your-password).
+4. Click "Save", or "Cancel" to stop.
 
 The console sends only the fields that you changed. If you changed nothing, it sends nothing and
 closes the panel. To remove the shown name, empty the field "Shown as". When the change works, a
@@ -88,7 +87,8 @@ message says "Changed the account bob".
 1. Open the menu of the row, and click "Set password". The panel opens with the name of the account
    in its title, such as "Set the password of bob".
 2. Type the new password in "Password", and again in "Password again".
-3. Click "Set password", or "Cancel" to stop.
+3. Type the password that you log in with in "Your password". See [Your password](#your-password).
+4. Click "Set password", or "Cancel" to stop.
 
 The panel says "Every session and every token of this account ends." A session is one login. So
 the person who uses the account must log in again with the new password. A script that uses a
@@ -97,6 +97,26 @@ new account. When the change works, a message says how many tokens ended, such a
 of bob, and ended its 2 tokens". With no token to end, it says "Set the password of bob". The row
 shows "Set", the tokens of the account go from the part "Tokens", and the part "History" shows a
 row "Revoked a token of bob" for each token that ended.
+
+## Your password
+
+Three changes need your own password again, although you are logged in: a new account, a role that
+becomes "Administrator", and a new password for another account. These changes last after your session
+ends. So a person who finds your browser open cannot make them.
+
+The field "Your password" takes the password that you log in with, not the one of the account that you
+change. The console sends it with the change. After each answer, the console clears the field, so you
+type it again for the next try. The console does not keep the password in the browser, in the address or
+in a message.
+
+If the password is wrong, the words of the server show under the field, such as "That is not the
+password of your account". Nothing changed, and your session goes on. Type the password again. A wrong
+password counts as a failed login. After too many wrong passwords, the server refuses for some time, and
+its message says how long to wait.
+
+"Edit" can also show the field after you click "Save", with "This needs your password again". For
+example, another administrator changed the role of the account while your panel was open. Type your
+password, and click "Save" again.
 
 ## Close a panel
 
@@ -202,6 +222,10 @@ shows as usual. The server gives these refusals:
 - "That is the last administrator who can log in": after the change, no
   administrator can log in. Give another account the role "Administrator" and a password first.
 - "That password is too short": the server needs at least 12 characters.
+
+A refusal of your own password shows under "Your password", not at the top. See
+[Your password](#your-password). If your session ended, or your account changed while the server made the
+change, nothing changed. The "Log in to Tadoru" page opens. Log in, and try again.
 
 A removal that fails shows a message with the words of the server, and the account stays. The last
 administrator who can log in cannot be removed.
