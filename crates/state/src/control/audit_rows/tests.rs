@@ -4,7 +4,7 @@
 use rusqlite::Connection;
 use tadoru_core::{Acting, ChangeOrigin, CommandId, Revision, UnixSeconds, WayIn};
 
-use crate::control::{ActAction, ControlStore, NewAct};
+use crate::control::{ActAction, ApexText, ControlStore, KeysKind, KeysRow, NewAct};
 use crate::state_file::STATE_FILE as FILE;
 
 fn store() -> (tempfile::TempDir, ControlStore) {
@@ -93,6 +93,59 @@ fn a_row_holds_the_facts_of_its_command() {
     let one = store.command_row_of(Revision::new(1)).unwrap();
     assert_eq!(one.as_ref(), Some(change));
     assert_eq!(store.command_row_of(Revision::new(2)).unwrap(), None);
+}
+
+/// Each change of keys by a person says so, whichever kind it has and wherever the key came from. A command
+/// with no revision and with other words does not, and neither does a revision.
+/// Breaks: the start of a rollover counts by its act alone; the text of a revision counts; each command with
+/// no revision counts.
+#[test]
+fn a_change_of_keys_by_a_person_says_so() {
+    let (dir, store) = store();
+    let origin = ChangeOrigin::Api {
+        user: "alice".into(),
+    };
+    let now = UnixSeconds::new(5);
+    for (name, kind, what) in [
+        ("import", KeysKind::Import, "import \"one\""),
+        ("new-key", KeysKind::NewKey, "a new key"),
+        ("zsk", KeysKind::ZskRollover, "roll the ZSK"),
+        ("ksk", KeysKind::KeyRollover, "roll the KSK"),
+        ("csk", KeysKind::KeyRollover, "roll the CSK"),
+        ("brought", KeysKind::KeyRollover, "roll with \"next.pem\""),
+    ] {
+        let row = KeysRow {
+            kind,
+            zone: String::from("a-test"),
+            what: String::from(what),
+            apex: ApexText::of(b"\x01a\x04test\x00").unwrap(),
+            key: [0xa5; 32],
+            serial: Some(7),
+            tag: 7,
+            algorithm: 13,
+            retired: None,
+        };
+        let _ = store
+            .record_keys(&id(name), &origin, &alice(), "keys", &row, now)
+            .unwrap();
+        assert!(
+            store.command_row(&id(name)).unwrap().unwrap().keys,
+            "{name}"
+        );
+    }
+    write(&store, &[("change", 6), ("records", 7)]);
+    Connection::open(dir.path().join(FILE))
+        .unwrap()
+        .execute_batch(
+            "UPDATE commands SET changes = '[signing_keys]' WHERE id = 'change';
+             UPDATE commands SET changes = '[records] # [signing_keys]' WHERE id = 'records'",
+        )
+        .unwrap();
+    let page = store.commands_page(None, 20, false).unwrap();
+    let others: Vec<_> = page.iter().filter(|row| !row.keys).collect();
+    let others: Vec<_> = others.iter().map(|row| row.id.as_str()).collect();
+    assert_eq!(others, ["records", "change"]);
+    assert_eq!(page.len(), 8);
 }
 
 /// Each page seeks its place in an index with no cleared row, and sorts nothing. Break: read the index of
