@@ -10,6 +10,7 @@ use tadoru_core::totp::TotpSeed;
 use tokio::sync::{Semaphore, mpsc, oneshot};
 
 use super::super::super::files::Step;
+use super::super::super::files::hooks::When;
 use super::super::super::tests::{dropping, started};
 use super::super::spawn;
 use super::super::tests::traced;
@@ -120,6 +121,40 @@ fn a_refusal_says_its_reason_to_the_log_alone() {
     assert!(!text.contains("MARKER-5e41"), "{text}");
 }
 
+/// No key comes before its file is on the disk. The sync fails, and the file and the key of a login are there already,
+/// so only the sync can hold the key back. The next ask with no fault gives that same key.
+/// Break: the answer comes before the sync.
+#[tokio::test]
+async fn no_key_comes_before_its_file_is_on_the_disk() {
+    let root = tempfile::tempdir().unwrap();
+    let running = started(root.path());
+    let (control, asks) = SecretControl::channel();
+    let runtime = tokio::runtime::Handle::current();
+    let forwarder = spawn(&runtime, running.secrets.clone(), asks);
+    running.files.faults.fail(Step::SyncSeal, When::Before);
+    for _ in 0..2 {
+        let refused = control.sealing_key().await;
+        assert_eq!(refused.unwrap_err(), NoSealingKey::Refused);
+    }
+    let octets = std::fs::read(file(root.path())).unwrap();
+    let opening = running.secrets.seal_key().expect("the key of a login");
+
+    running.files.faults.clear();
+    let sealing = control.sealing_key().await.unwrap();
+    let (seed, id) = (
+        TotpSeed::new([9; TotpSeed::LEN]),
+        state::FactorId::new([7; 16]),
+    );
+    let sealed = sealing.seal(&seed, "a", &id).unwrap();
+    assert_eq!(
+        opening.open(&sealed, "a", &id).unwrap().expose(),
+        seed.expose()
+    );
+    assert_eq!(std::fs::read(file(root.path())).unwrap(), octets);
+    forwarder.stop().await;
+    running.stopper.stop().await;
+}
+
 /// A caller that goes away stops no making of the key, and the place stays taken until the end of it. The stop waits
 /// for the ask that runs.
 /// Break: the stop drops the ask that runs, or the place is free before the answer.
@@ -153,9 +188,9 @@ async fn the_stop_waits_for_the_making_of_the_key() {
     running.stopper.stop().await;
 }
 
-/// An ask that waits in the channel at the stop gets the stop as its answer. A reply that the secret task drops is
-/// no refusal, because it can have no line in the log.
-/// Break: the stop drops the ask, or a lost reply is a refusal.
+/// An ask that waits in the channel at the stop gets the stop as its answer, and so does one after the end of the
+/// secret task. A reply that the secret task drops is no refusal, because it can have no line in the log.
+/// Break: the stop drops the ask, or the stop or a lost reply is a refusal.
 #[tokio::test]
 async fn an_ask_at_the_stop_and_a_lost_one_give_no_key() {
     let (secrets, reader) = dropping();
@@ -168,9 +203,15 @@ async fn an_ask_at_the_stop_and_a_lost_one_give_no_key() {
     let (asks, waiting) = mpsc::channel(4);
     let (waits, reply) = ask(&places);
     asks.send(SecretAsk::Sealing(waits)).await.unwrap();
-    let forwarder = spawn(&tokio::runtime::Handle::current(), secrets, waiting);
+    let forwarder = spawn(&tokio::runtime::Handle::current(), secrets.clone(), waiting);
     forwarder.stop().await;
     assert_eq!(reply.await.unwrap().unwrap_err(), NoSealingKey::Stopping);
     assert_eq!(places.available_permits(), 1);
+
+    // The secret task ended, so nothing takes an ask that comes now.
     reader.abort();
+    assert!(reader.await.unwrap_err().is_cancelled());
+    let (late, reply) = ask(&places);
+    answer(secrets, late).await;
+    assert_eq!(reply.await.unwrap().unwrap_err(), NoSealingKey::Stopping);
 }

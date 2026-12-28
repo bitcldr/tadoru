@@ -36,8 +36,9 @@ pub enum NoSealingKey {
     Refused,
     #[error("the server stops")]
     Stopping,
-    /// The answer did not come in time. The task can still make the key, and the next ask then gets it.
-    #[error("the key that seals a second factor did not come in time")]
+    /// No answer came: the wait passed, or the task that makes the key ended with no word. The key can still be there,
+    /// and the next ask then gets it.
+    #[error("no answer came for the key that seals a second factor")]
     NoAnswer,
 }
 
@@ -47,7 +48,7 @@ impl SecretControl {
     ///
     /// # Errors
     ///
-    /// Where there is no such key, or none came in time. The log has a line for each.
+    /// Where there is no such key, or no answer came. The log has a line for each.
     pub async fn sealing_key(&self) -> Result<SealingKey, NoSealingKey> {
         let deadline = tokio::time::Instant::now() + self.wait;
         let place = Arc::clone(&self.sealing).acquire_owned();
