@@ -688,6 +688,112 @@ curl -s -X POST --unix-socket $S \
 }
 ```
 
+## Sessions
+
+### DELETE /api/accounts/{account}/sessions
+
+End the sessions of an account: your own, or with `admin` those of any account.
+
+Role: your own, whatever your role, or anybody's with `admin`. With `keep=current`, the session of the
+request stays.
+
+| In | Name | Type | Required | Description |
+| --- | --- | --- | --- | --- |
+| path | `account` | string | yes | The id of the account |
+| query | `keep` | string | no | `current` keeps the session of the request. It takes a session, not a bearer token. |
+| header | `x-csrf-token` | string | no | The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token |
+
+| Answer | Body | Means |
+| --- | --- | --- |
+| 204 | none | The sessions are over |
+| 400 | [`Problem`](#schema-problem) as `application/problem+json` | A query that is not `keep=current`, or `keep=current` with a bearer token. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows. Or: the credential ended while the request ran. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
+| 403 | [`Problem`](#schema-problem) as `application/problem+json` | A session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 404 | [`Problem`](#schema-problem) as `application/problem+json` | There is no such account, or it is another one and the caller has no `admin` |
+| 408 | [`Problem`](#schema-problem) as `application/problem+json` | The body was not whole 10 seconds after the head (`body-too-slow`). |
+| 413 | [`Problem`](#schema-problem) as `application/problem+json` | The body passes the limit of this route, 16 KiB (`body-too-large`). |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 500 | [`Problem`](#schema-problem) as `application/problem+json` | Reading or writing the store failed |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | A read of the accounts did not end within 3 seconds (`accounts-busy`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). |
+
+```bash
+curl -s -X DELETE --unix-socket $S -H "$A" \
+  "http://localhost/api/accounts/b470dfe3a6d01b92/sessions?keep=current"
+```
+
+### GET /api/sessions
+
+The sessions that count now: your own, or with `admin` those of any account.
+
+Role: your own, whatever your role. Another account and `all` take `admin`.
+
+| In | Name | Type | Required | Description |
+| --- | --- | --- | --- | --- |
+| query | `account` | string | no | The id of an account, or `all`. Absent, the own account. Another account and `all` take `admin`. |
+
+| Answer | Body | Means |
+| --- | --- | --- |
+| 200 | [`SessionList`](#schema-sessionlist) as `application/json` | The sessions that did not end, newest first |
+| 400 | [`Problem`](#schema-problem) as `application/problem+json` | A query that is not `account` alone. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 403 | [`Problem`](#schema-problem) as `application/problem+json` | `account=all` without `admin` |
+| 404 | [`Problem`](#schema-problem) as `application/problem+json` | There is no such account, or it is another one and the caller has no `admin` |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 500 | [`Problem`](#schema-problem) as `application/problem+json` | Reading the store failed |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | A read of the accounts did not end within 3 seconds (`accounts-busy`) |
+
+```bash
+curl -s --unix-socket $S -H "$A" \
+  "http://localhost/api/sessions?account=all"
+```
+
+```json
+{
+  "sessions": [
+    {
+      "account": "b470dfe3a6d01b92",
+      "agent": "Mozilla/5.0",
+      "client": "192.0.2.10",
+      "created_at": 1789137416,
+      "current": true,
+      "expires_at": 1789166216,
+      "id": "7a9282af6cc6",
+      "last_used_at": 1789140000
+    }
+  ]
+}
+```
+
+### DELETE /api/sessions/{id}
+
+End one session: your own, or with `admin` any one.
+
+Role: your own, whatever your role, or anybody's with `admin`. The end of the own session is allowed,
+and the next request with it gets 401.
+
+| In | Name | Type | Required | Description |
+| --- | --- | --- | --- | --- |
+| path | `id` | string | yes | The public id of the session, as the list shows it |
+| header | `x-csrf-token` | string | no | The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token |
+
+| Answer | Body | Means |
+| --- | --- | --- |
+| 204 | none | The session is over |
+| 400 | [`Problem`](#schema-problem) as `application/problem+json` | On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows. Or: the credential ended while the request ran. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
+| 403 | [`Problem`](#schema-problem) as `application/problem+json` | A session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 404 | [`Problem`](#schema-problem) as `application/problem+json` | There is no such session, or it is one of another account and the caller has no `admin` |
+| 408 | [`Problem`](#schema-problem) as `application/problem+json` | The body was not whole 10 seconds after the head (`body-too-slow`). |
+| 413 | [`Problem`](#schema-problem) as `application/problem+json` | The body passes the limit of this route, 16 KiB (`body-too-large`). |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 500 | [`Problem`](#schema-problem) as `application/problem+json` | Reading or writing the store failed |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | A read of the accounts did not end within 3 seconds (`accounts-busy`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). |
+
+```bash
+curl -s -X DELETE --unix-socket $S -H "$A" \
+  http://localhost/api/sessions/7a9282af6cc6
+```
+
 ## Configuration
 
 ### GET /api/blocking
@@ -10588,6 +10694,33 @@ The set of one source that is answering queries.
 | `counts` | [`SourceCounts`](#schema-sourcecounts) | yes | What the reader made of that body. |
 | `fetched_at` | integer | no | When the body it was compiled from arrived, in seconds since the epoch. The body's own age. An origin that answers "your copy is current" for a year is checked every hour and its body is a year old, so this and `last_attempt.succeeded_at` are two numbers. Absent where this server cannot say which body is serving, which is a restart after a pass whose write to disk failed. |
 | `rules` | integer | yes | Rules of the action of the source in it: block rules for a block source, and allow rules for an allow source. |
+
+<a id="schema-sessionlist"></a>
+
+### SessionList
+
+The sessions that count now.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `sessions` | array of [`SessionRow`](#schema-sessionrow) | yes | Newest first. |
+
+<a id="schema-sessionrow"></a>
+
+### SessionRow
+
+One session. It has nothing that proves it.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `account` | string | yes | The account of the session, by identifier. |
+| `agent` | string | no | The first 200 characters of `User-Agent` at the login, printable ASCII alone. It is a hint for a person, from whoever logged in, and proves nothing. |
+| `client` | string | no | The address of the login, or `uid:` and the number on the socket. |
+| `created_at` | integer | yes | When the login was, in seconds since the Unix epoch. |
+| `current` | boolean | yes | Whether this is the session of the request. |
+| `expires_at` | integer | yes | When the session ends, in seconds since the Unix epoch. |
+| `id` | string | yes | The public id, which the end of one session names. |
+| `last_used_at` | integer | no | About when the session last proved its caller. The server writes it once an hour and at a stop, so after a crash it can be an hour too old. |
 
 <a id="schema-setasidehealth"></a>
 

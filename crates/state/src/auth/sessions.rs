@@ -1,0 +1,306 @@
+//! The sessions that a person can see and end, and the most that an account has.
+//!
+//! Each delete here asks again, in its own write, whether the credential of the asker stands, what the
+//! asker can do and whose session it is. So a right or a credential that went after the check of the
+//! request ends nothing. Each session that a delete ends while it still counts has its row in the ledger
+//! of the sessions, in the same write, and no session has two.
+
+use std::net::IpAddr;
+
+use rusqlite::{OptionalExtension, Transaction, params};
+use tadoru_core::rights::Touched;
+use tadoru_core::{Acting, UnixSeconds};
+
+use super::session_acts::{SessionAction, write_act};
+use super::{AccountCredential, AuthStore, Session, groups, in_use};
+use crate::error::StoreError;
+
+#[cfg(test)]
+mod tests;
+
+/// The most sessions of one account that count. A login past it ends the oldest one.
+pub const SESSIONS_OF_AN_ACCOUNT: usize = 64;
+
+/// The most characters of `User-Agent` that a session keeps.
+const AGENT_KEPT: usize = 200;
+
+/// Where a login came from, as its session keeps it.
+#[derive(Debug, Clone, Default)]
+pub struct LoginFrom {
+    address: Option<IpAddr>,
+    uid: Option<u32>,
+    agent: Option<String>,
+}
+
+impl LoginFrom {
+    /// The client of a TCP door by its `address`, or the `uid` on the socket, and the octets of
+    /// `User-Agent`. The text of the agent is that of a stranger, so it keeps printable ASCII alone,
+    /// each other octet as `?`, and its first 200 characters. No direction mark and no escape of a
+    /// terminal gets past.
+    pub fn new(address: Option<IpAddr>, uid: Option<u32>, agent: Option<&[u8]>) -> Self {
+        let kept = |octet: &u8| match *octet {
+            0x20..=0x7e => char::from(*octet),
+            _ => '?',
+        };
+        Self {
+            address,
+            uid,
+            agent: agent.map(|octets| octets.iter().take(AGENT_KEPT).map(kept).collect()),
+        }
+    }
+
+    /// The address of a TCP door, which the ledger of the sessions has.
+    pub(super) fn address(&self) -> Option<IpAddr> {
+        self.address
+    }
+
+    /// The client as the session keeps it.
+    fn client(&self) -> Option<String> {
+        self.address
+            .map(|address| address.to_string())
+            .or_else(|| self.uid.map(|uid| format!("uid:{uid}")))
+    }
+}
+
+impl From<Option<IpAddr>> for LoginFrom {
+    fn from(address: Option<IpAddr>) -> Self {
+        Self::new(address, None, None)
+    }
+}
+
+/// A session as a list shows it: nothing that proves it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListedSession {
+    pub id: String,
+    pub account: String,
+    pub created_at: UnixSeconds,
+    pub expires_at: UnixSeconds,
+    /// The later of the stored time and the one that waits for its write.
+    pub last_used_at: Option<UnixSeconds>,
+    pub client: Option<String>,
+    pub agent: Option<String>,
+}
+
+/// Who asks to end sessions: the account and the credential that proved it.
+#[derive(Debug, Clone)]
+pub struct Asker {
+    pub account: String,
+    pub credential: AccountCredential,
+}
+
+/// What an end of sessions did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[must_use]
+pub enum SessionsEnded {
+    /// Done, with the count of the sessions that went.
+    Ended(usize),
+    /// Nothing that the asker can end is there: no such session or account, or one of somebody else
+    /// where the asker is no administrator. Nothing is written.
+    NotThere,
+    /// The credential of the asker is gone, or its account is off. Nothing is written.
+    Unproved,
+}
+
+/// What a session that took keeps of its login, and the end of the sessions of its account past
+/// [`SESSIONS_OF_AN_ACCOUNT`], the oldest first by the time of their start and then by the order of
+/// their rows. The new session stays. Whether a session ended.
+pub(super) fn opened(
+    transaction: &Transaction<'_>,
+    session: &Session,
+    from: &LoginFrom,
+) -> Result<bool, StoreError> {
+    let failed = |error| StoreError::failed("starting a session", &error);
+    transaction
+        .execute(
+            "UPDATE sessions SET client = ?2, agent = ?3 WHERE id = ?1",
+            params![session.id, from.client(), from.agent],
+        )
+        .map_err(failed)?;
+    let others = i64::try_from(SESSIONS_OF_AN_ACCOUNT - 1).unwrap_or(i64::MAX);
+    let past: Vec<String> = transaction
+        .prepare(
+            "SELECT id FROM sessions WHERE account = ?1 AND id <> ?2 AND expires_at > ?3
+             ORDER BY created_at DESC, rowid DESC LIMIT -1 OFFSET ?4",
+        )
+        .map_err(failed)?
+        .query_map(
+            params![
+                session.account,
+                session.id,
+                session.created_at.value(),
+                others
+            ],
+            |row| row.get(0),
+        )
+        .map_err(failed)?
+        .collect::<Result<_, _>>()
+        .map_err(failed)?;
+    // The server ends it by its own rule, not the person who logs in.
+    let by = Acting::server();
+    for id in &past {
+        write_act(
+            transaction,
+            session.created_at,
+            &by,
+            SessionAction::End,
+            &session.account,
+            id,
+        )?;
+        transaction
+            .execute("DELETE FROM sessions WHERE id = ?1", params![id])
+            .map_err(failed)?;
+    }
+    Ok(!past.is_empty())
+}
+
+/// Whether `asker` can administer, by its own role or a group, as the store says now. `None` where its
+/// credential is gone or its account is off.
+fn administers(transaction: &Transaction<'_>, asker: &Asker) -> Result<Option<bool>, StoreError> {
+    if !in_use::stands(transaction, &asker.account, &asker.credential)? {
+        return Ok(None);
+    }
+    let whole = groups::rights_in(transaction, &asker.account, || {})?;
+    Ok(whole.map(|whole| whole.rights().allows(&Touched::AdminOnly { proof: false })))
+}
+
+impl AuthStore {
+    /// The sessions that count at `now`, of the account `of` or of all, newest first.
+    ///
+    /// # Errors
+    ///
+    /// The errors of the store.
+    pub fn sessions(
+        &self,
+        of: Option<&str>,
+        now: UnixSeconds,
+    ) -> Result<Vec<ListedSession>, StoreError> {
+        let failed = |error| StoreError::failed("reading the sessions", &error);
+        let connection = self.locked();
+        let mut statement = connection
+            .prepare(
+                "SELECT id, account, created_at, expires_at, last_used_at, client, agent
+                 FROM sessions
+                 WHERE expires_at > ?1 AND (?2 IS NULL OR account = ?2)
+                   AND account IN (SELECT id FROM accounts WHERE disabled_at IS NULL)
+                 ORDER BY created_at DESC, rowid DESC",
+            )
+            .map_err(failed)?;
+        let rows = statement
+            .query_map(params![now.value(), of], |row| {
+                Ok(ListedSession {
+                    id: row.get(0)?,
+                    account: row.get(1)?,
+                    created_at: UnixSeconds::new(row.get(2)?),
+                    expires_at: UnixSeconds::new(row.get(3)?),
+                    last_used_at: row.get::<_, Option<i64>>(4)?.map(UnixSeconds::new),
+                    client: row.get(5)?,
+                    agent: row.get(6)?,
+                })
+            })
+            .map_err(failed)?;
+        let mut sessions = Vec::new();
+        for row in rows {
+            let mut session = row.map_err(failed)?;
+            let waiting = self.unwritten_use(&AccountCredential::Session(session.id.clone()));
+            session.last_used_at = session.last_used_at.max(waiting);
+            sessions.push(session);
+        }
+        Ok(sessions)
+    }
+
+    /// End the session `id` for `asker`: its own, or any one for an administrator. `by` is who the row
+    /// names.
+    ///
+    /// # Errors
+    ///
+    /// The errors of the store.
+    pub fn end_session(
+        &self,
+        asker: &Asker,
+        id: &str,
+        by: &Acting,
+        now: UnixSeconds,
+    ) -> Result<SessionsEnded, StoreError> {
+        let failed = |error| StoreError::failed("ending a session", &error);
+        self.write(
+            |transaction| {
+                let Some(admin) = administers(transaction, asker)? else {
+                    return Ok(SessionsEnded::Unproved);
+                };
+                let owner: Option<String> = transaction
+                    .query_row(
+                        "SELECT account FROM sessions WHERE id = ?1 AND expires_at > ?2",
+                        params![id, now.value()],
+                        |row| row.get(0),
+                    )
+                    .optional()
+                    .map_err(failed)?;
+                let Some(owner) = owner.filter(|owner| admin || *owner == asker.account) else {
+                    return Ok(SessionsEnded::NotThere);
+                };
+                write_act(transaction, now, by, SessionAction::End, &owner, id)?;
+                transaction
+                    .execute("DELETE FROM sessions WHERE id = ?1", params![id])
+                    .map_err(failed)?;
+                Ok(SessionsEnded::Ended(1))
+            },
+            |ended| matches!(ended, SessionsEnded::Ended(_)),
+        )
+    }
+
+    /// End the sessions of `account` for `asker`, all but `keep`: its own, or those of any account for an
+    /// administrator. A session that ran out goes with no row, because it ended by itself.
+    ///
+    /// # Errors
+    ///
+    /// The errors of the store.
+    pub fn end_sessions_of(
+        &self,
+        asker: &Asker,
+        account: &str,
+        keep: Option<&str>,
+        by: &Acting,
+        now: UnixSeconds,
+    ) -> Result<SessionsEnded, StoreError> {
+        let failed = |error| StoreError::failed("ending the sessions of an account", &error);
+        self.write(
+            |transaction| {
+                let Some(admin) = administers(transaction, asker)? else {
+                    return Ok(SessionsEnded::Unproved);
+                };
+                let stands: bool = transaction
+                    .query_row(
+                        "SELECT EXISTS (SELECT 1 FROM accounts WHERE id = ?1)",
+                        params![account],
+                        |row| row.get(0),
+                    )
+                    .map_err(failed)?;
+                if !stands || !(admin || account == asker.account) {
+                    return Ok(SessionsEnded::NotThere);
+                }
+                let counted: Vec<String> = transaction
+                    .prepare(
+                        "SELECT id FROM sessions
+                         WHERE account = ?1 AND id IS NOT ?2 AND expires_at > ?3
+                         ORDER BY created_at, rowid",
+                    )
+                    .map_err(failed)?
+                    .query_map(params![account, keep, now.value()], |row| row.get(0))
+                    .map_err(failed)?
+                    .collect::<Result<_, _>>()
+                    .map_err(failed)?;
+                for id in &counted {
+                    write_act(transaction, now, by, SessionAction::End, account, id)?;
+                }
+                transaction
+                    .execute(
+                        "DELETE FROM sessions WHERE account = ?1 AND id IS NOT ?2",
+                        params![account, keep],
+                    )
+                    .map_err(failed)?;
+                Ok(SessionsEnded::Ended(counted.len()))
+            },
+            |ended| matches!(ended, SessionsEnded::Ended(_)),
+        )
+    }
+}

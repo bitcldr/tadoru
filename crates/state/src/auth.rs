@@ -1199,14 +1199,18 @@ impl AuthStore {
     /// A second factor that is on refuses the session, whatever the mark is: the password alone proves nobody then.
     /// The write asks for itself, so a factor that came on during the hash refuses it too.
     ///
-    /// The login is in the ledger of the sessions, in the same write, from `client`. The name is the
-    /// one that the account has in that write.
+    /// The login is in the ledger of the sessions, in the same write. The name is the one that the
+    /// account has in that write. The session keeps where it came from, `from`, and the sessions of the
+    /// account past [`SESSIONS_OF_AN_ACCOUNT`] end in that write too.
     pub fn start_session(
         &self,
         session: &Session,
         expected: &AccountMark,
-        client: Option<IpAddr>,
+        from: impl Into<LoginFrom>,
     ) -> Result<PasswordWrite, StoreError> {
+        let from = from.into();
+        // Whether the limit of the sessions ended one, which the cut of the log then has to know.
+        let ended = std::cell::Cell::new(false);
         short_enough("session", &session.id)?;
         short_enough("verifier", &session.verifier)?;
         short_enough("account", &session.account)?;
@@ -1243,7 +1247,7 @@ impl AuthStore {
                         |row| row.get(0),
                     )
                     .map_err(|error| StoreError::failed("reading an account", &error))?;
-                let by = session_acts::own(&session.account, &name, &session.id, client);
+                let by = session_acts::own(&session.account, &name, &session.id, from.address());
                 session_acts::write_act(
                     transaction,
                     session.created_at,
@@ -1252,9 +1256,10 @@ impl AuthStore {
                     &session.account,
                     &session.id,
                 )?;
+                ended.set(sessions::opened(transaction, session, &from)?);
                 Ok(PasswordWrite::Done)
             },
-            |_| false,
+            |_| ended.get(),
         )
     }
 
@@ -2392,6 +2397,8 @@ pub(crate) mod second_factor;
 pub use second_factor::{
     FactorId, NoRandom, NotOpened, NotSealed, SealKey, SealedSeed, SealingKey, SecondFactor,
 };
+mod sessions;
+pub use sessions::{Asker, ListedSession, LoginFrom, SESSIONS_OF_AN_ACCOUNT, SessionsEnded};
 mod session_acts;
 pub use session_acts::{SESSION_ACTS_OF_AN_ACCOUNT, SessionAct, SessionAction};
 

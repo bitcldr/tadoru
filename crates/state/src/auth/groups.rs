@@ -586,52 +586,7 @@ impl AuthStore {
         {
             return Ok(None);
         }
-        let account = snapshot
-            .query_row(
-                "SELECT id, name, role, display, verifier, created_at, updated_at, disabled_at, mark
-                 FROM accounts WHERE id = ?1",
-                params![id],
-                read_account,
-            )
-            .optional()
-            .map_err(|error| StoreError::failed("reading an account", &error))?
-            .transpose()?;
-        between();
-        let Some(account) = account else {
-            return Ok(None);
-        };
-        let groups = groups_where(
-            &snapshot,
-            "WHERE id IN (SELECT account_group FROM group_members WHERE account = ?1)",
-            Some(id),
-        )?;
-        let memberships = count(
-            &snapshot,
-            "SELECT count(*) FROM group_members WHERE account = ?1",
-            Some(id),
-        )?;
-        let refused = |problem| Err(StoreError::unreadable("group_members", id, problem));
-        if memberships > MAX_GROUPS_OF_ACCOUNT {
-            return refused(format!(
-                "{memberships} groups, and {MAX_GROUPS_OF_ACCOUNT} is the most for an account"
-            ));
-        }
-        // The foreign keys hold this for each write. A damaged file can still hold a member of a group
-        // that is not there, and an answer without that group is a part of the rights.
-        if memberships != groups.len() {
-            return refused(String::from("a member of a group that is not there"));
-        }
-        Ok(Some(AccountRights {
-            own: grants_of(&snapshot, Holder::Account(id))?,
-            groups: groups
-                .into_iter()
-                .map(|group| {
-                    let grants = grants_of(&snapshot, Holder::Group(&group.id))?;
-                    Ok((group, grants))
-                })
-                .collect::<Result<_, StoreError>>()?,
-            account,
-        }))
+        rights_in(&snapshot, id, between)
     }
 
     /// Every account by name, each with the names of its groups, in one read. It judges no group, so a list
@@ -728,6 +683,61 @@ fn whole(connection: &Connection, group: AccountGroup) -> Result<WholeGroup, Sto
         members,
         group,
     })
+}
+
+/// [`AuthStore::account_rights`] on `connection`, which holds one transaction, so the reads are of one
+/// moment. `between` runs after the read of the account.
+pub(super) fn rights_in(
+    connection: &Connection,
+    id: &str,
+    between: impl FnOnce(),
+) -> Result<Option<AccountRights>, StoreError> {
+    let account = connection
+        .query_row(
+            "SELECT id, name, role, display, verifier, created_at, updated_at, disabled_at, mark
+             FROM accounts WHERE id = ?1",
+            params![id],
+            read_account,
+        )
+        .optional()
+        .map_err(|error| StoreError::failed("reading an account", &error))?
+        .transpose()?;
+    between();
+    let Some(account) = account else {
+        return Ok(None);
+    };
+    let groups = groups_where(
+        connection,
+        "WHERE id IN (SELECT account_group FROM group_members WHERE account = ?1)",
+        Some(id),
+    )?;
+    let memberships = count(
+        connection,
+        "SELECT count(*) FROM group_members WHERE account = ?1",
+        Some(id),
+    )?;
+    let refused = |problem| Err(StoreError::unreadable("group_members", id, problem));
+    if memberships > MAX_GROUPS_OF_ACCOUNT {
+        return refused(format!(
+            "{memberships} groups, and {MAX_GROUPS_OF_ACCOUNT} is the most for an account"
+        ));
+    }
+    // The foreign keys hold this for each write. A damaged file can still hold a member of a group
+    // that is not there, and an answer without that group is a part of the rights.
+    if memberships != groups.len() {
+        return refused(String::from("a member of a group that is not there"));
+    }
+    Ok(Some(AccountRights {
+        own: grants_of(connection, Holder::Account(id))?,
+        groups: groups
+            .into_iter()
+            .map(|group| {
+                let grants = grants_of(connection, Holder::Group(&group.id))?;
+                Ok((group, grants))
+            })
+            .collect::<Result<_, StoreError>>()?,
+        account,
+    }))
 }
 
 /// One read of the store: everything that it answers is from one moment. It ends with a rollback,

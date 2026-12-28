@@ -77,6 +77,7 @@ const TABLE: &[Row] = &[
     ("GET", "/api/info", Old::Viewer, Some((Section::Node, Level::View)), false),
     ("GET", "/api/session", Old::Own, None, false),
     ("GET", "/api/tokens", Old::Own, None, false),
+    ("GET", "/api/sessions", Old::Own, None, false),
     ("GET", "/api/accounts", Old::Admin, None, false),
     ("GET", "/api/accounts/history", Old::Admin, None, false),
     ("GET", "/api/accounts/{account}/rights", Old::Own, None, false),
@@ -145,6 +146,14 @@ const TABLE: &[Row] = &[
     ("PUT", "/api/accounts/{account}/rights", Old::Admin, None, false),
     ("PUT", "/api/accounts/{account}/password", Old::Own, None, false),
     ("DELETE", "/api/session", Old::Own, None, false),
+    ("DELETE", "/api/sessions/{id}", Old::Own, None, false),
+    (
+        "DELETE",
+        "/api/accounts/{account}/sessions",
+        Old::Own,
+        None,
+        false,
+    ),
     ("POST", "/api/tokens", Old::Own, None, false),
     ("DELETE", "/api/tokens/{token}", Old::Own, None, false),
 ];

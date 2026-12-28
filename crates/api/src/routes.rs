@@ -63,6 +63,8 @@ mod query_path;
 pub(crate) mod revisions;
 #[path = "routes/session.rs"]
 mod session;
+#[path = "routes/sessions.rs"]
+mod sessions;
 #[path = "routes/stats.rs"]
 mod stats;
 #[path = "routes/tokens.rs"]
@@ -111,6 +113,7 @@ pub use query_filter::{QueryPolicy, QuerySource};
 pub use query_path::{QueryPath, QueryStep, QueryStepProtocol, QueryStepPurpose};
 pub use revisions::{RevisionPage, RevisionRow};
 pub use session::Login;
+pub use sessions::{SessionList, SessionRow};
 pub use stats::{
     BlockedRank, Hour, HourTransports, Hours, Kept, Latency, LatencyBand, LatencyOf,
     MAX_HOURLY_HOURS, MAX_RANKED, Rank, TopBlocked, TopBlockedOf, TopKind, TopList, TopOf,
@@ -243,6 +246,15 @@ pub fn router() -> Router<ApiState> {
                 .post(session::log_in)
                 .delete(session::log_out),
         )
+        .route("/sessions", get(sessions::read_sessions))
+        .route(
+            "/sessions/{id}",
+            axum::routing::delete(sessions::end_session),
+        )
+        .route(
+            "/accounts/{account}/sessions",
+            axum::routing::delete(sessions::end_account_sessions),
+        )
         .route(
             "/tokens",
             get(tokens::list_tokens).post(tokens::create_token),
@@ -360,6 +372,9 @@ const OTHER_PATHS: &[&str] = &[
     "/api/revisions/{revision}/changes",
     "/api/setup",
     "/api/session",
+    "/api/sessions",
+    "/api/sessions/{id}",
+    "/api/accounts/{account}/sessions",
     "/api/tokens",
     "/api/tokens/{token}",
     "/api/clients",
@@ -1346,6 +1361,9 @@ pub(crate) fn now_seconds() -> i64 {
         tokens::list_tokens,
         tokens::create_token,
         tokens::revoke_token,
+        sessions::read_sessions,
+        sessions::end_session,
+        sessions::end_account_sessions,
         accounts::set_password,
         files::clients,
         queries::queries,
@@ -1454,6 +1472,8 @@ pub(crate) fn now_seconds() -> i64 {
         Identity,
         Login,
         TokenRow,
+        SessionList,
+        SessionRow,
         NewToken,
         Created,
         NewPassword,

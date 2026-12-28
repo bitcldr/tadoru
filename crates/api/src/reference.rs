@@ -73,6 +73,7 @@ pub fn words(schema: &str) -> &'static [String] {
 const GROUPS: &[&str] = &[
     "health",
     "session",
+    "sessions",
     "configuration",
     "clients",
     "zones",

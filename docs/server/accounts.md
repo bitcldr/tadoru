@@ -334,6 +334,26 @@ rewrite of `__Host-tadoru_session` in Caddy.
 A session stays on the server that issued it. A restore ends the sessions the archive
 carried, and a failover in a later release asks for the password again.
 
+### See and end sessions
+
+`GET /api/sessions` lists your sessions that did not end, newest first. Each row has the public id,
+the account, the start, the end, about the last use, the address of the login and the first 200
+characters of the browser's `User-Agent`. The row of the session that asks has `current: true`. No
+row has a secret. An administrator reads the sessions of one account with `?account=<id>`, and of
+every account with `?account=all`.
+
+The address and the `User-Agent` come from whoever logged in. A `User-Agent` proves nothing, because
+the client chooses it. The server keeps printable ASCII of it alone, and each other byte as `?`.
+
+`DELETE /api/sessions/{id}` ends one session. `DELETE /api/accounts/{account}/sessions` ends all of
+an account, and with `?keep=current` all but the one that asks. You can end your own sessions. An
+administrator can end those of every account. A session or an account of somebody else answers 404
+to any other caller. If you end the session that you use, the next request gets 401. The audit has a row `end-session`
+for each end of a session that did not end by itself.
+
+An account has at most 64 sessions. A login past that ends the oldest one. The row of that end names
+the server.
+
 ### Failed attempts
 
 The server counts failed attempts in a window of one minute. A wrong password, a wrong setup

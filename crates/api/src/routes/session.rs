@@ -68,6 +68,7 @@ pub(super) async fn log_in(
     crate::FromDoor(door): crate::FromDoor,
     crate::auth::FromPeer(from): crate::auth::FromPeer,
     crate::guard::Client(address, _): crate::guard::Client,
+    headers: HeaderMap,
     crate::problem::SecretBody(asked): crate::problem::SecretBody<Login>,
 ) -> axum::response::Response {
     let now = UnixSeconds::new(now_seconds());
@@ -287,7 +288,11 @@ pub(super) async fn log_in(
         let auth = std::sync::Arc::clone(&state.auth);
         let session = session.clone();
         let mark = account.mark.clone();
-        tokio::task::spawn_blocking(move || auth.start_session(&session, &mark, address)).await
+        let agent = headers
+            .get(header::USER_AGENT)
+            .map(|value| value.as_bytes());
+        let came = state::LoginFrom::new(address, from.map(|local| local.uid), agent);
+        tokio::task::spawn_blocking(move || auth.start_session(&session, &mark, came)).await
     };
     match started {
         // The prefix counts as one that logged in only once the session is there: a password

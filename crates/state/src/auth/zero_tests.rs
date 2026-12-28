@@ -241,19 +241,26 @@ fn an_ended_session_leaves_nothing() {
     assert_eq!(found(dir.path(), &kept[1]), ["file", "backup"]);
 }
 
+/// Five accounts, for a test that needs more sessions than one account keeps.
+fn crowd(store: &AuthStore) -> Vec<Account> {
+    (0..5)
+        .map(|n| account(store, &format!("crowd-{n}"), Role::Operator))
+        .collect()
+}
+
 /// A prune of 300 sessions that ran out frees whole pages, and leaves no verifier or forgery token
 /// of them in the file, the log or a backup. Breaks: `FAST` (the freed pages keep their rows,
 /// in the file and in the backup), or no cut after the prune.
 #[test]
 fn a_prune_of_sessions_leaves_nothing_in_the_pages_it_frees() {
     let (dir, store) = store();
-    let bob = account(&store, "bob", Role::Operator);
+    let crowd = crowd(&store);
     let mut markers = Vec::new();
     for n in 0..300 {
         markers.extend(of_session(&session(
             &store,
             &format!("over-{n:03}"),
-            &bob,
+            &crowd[n % crowd.len()],
             150,
         )));
     }
@@ -553,7 +560,7 @@ fn a_cut_after_a_long_reader_ends_within_a_deadline() {
         .query_row("PRAGMA journal_size_limit", [], |row| row.get(0))
         .unwrap();
     assert_eq!(limit, LOG_LIMIT);
-    let bob = account(&store, "bob", Role::Operator);
+    let crowd = crowd(&store);
     assert_eq!(store.cut_log(), LogCut::Cut);
     let reader = held_reader(dir.path());
     let mut markers = Vec::new();
@@ -561,7 +568,7 @@ fn a_cut_after_a_long_reader_ends_within_a_deadline() {
         markers.extend(of_session(&session(
             &store,
             &format!("held-{n:03}"),
-            &bob,
+            &crowd[n % crowd.len()],
             150,
         )));
     }
