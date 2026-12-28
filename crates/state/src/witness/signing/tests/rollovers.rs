@@ -194,6 +194,32 @@ fn a_cancel_keeps_that_the_first_wait_was_over() {
     assert_eq!(found, Some((READY, UnixSeconds::new(NOW))));
 }
 
+/// A step of a ZSK whose version failed leaves its new key file in place, with no version of it served. The
+/// first DS wait that was over stays over with its key and its time, so the next step need not wait again.
+/// Break: the key file alone takes it away.
+#[test]
+fn a_key_file_with_no_version_keeps_that_the_first_wait_was_over() {
+    for step in [
+        TargetRollover::StartZsk,
+        TargetRollover::CancelZsk,
+        TargetRollover::End { ready: None },
+    ] {
+        let (_dir, store) = store();
+        sign(&store, "a.test");
+        first_wait_ended(&store);
+        decides_step(&store, step);
+        let stood = [(apex("a.test"), KeyStood::After)];
+        let now = basis(&store, BEFORE);
+        store
+            .fail_decision(&command("k"), ("p", &stood), &now, later(20))
+            .unwrap();
+        let held = rows(&store).served_signed.remove(0);
+        assert_eq!((held.key, held.brought), (Some(TO), None), "{step:?}");
+        let found = held.ds_ready.map(|of| (of.key, of.at));
+        assert_eq!(found, Some((READY, UnixSeconds::new(NOW))), "{step:?}");
+    }
+}
+
 /// The cancel of the rollover of a ZSK starts the time of the ZSK that stays again, with a goal of a
 /// person and without one, or the next look starts the same rollover. The end of the rollover of another
 /// key keeps the time, whatever its goal is. Only the finish of that one writes the key that is ready.
