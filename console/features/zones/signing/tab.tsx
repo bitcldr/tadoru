@@ -4,16 +4,11 @@ import { Empty, Failure, Loading, PanelSection, StaleProblem } from "@/component
 import { HelpTip } from "@/components/forms/help-tip"
 import { PanelWord } from "@/features/zones/panel-parts"
 import type { SigningRead } from "@/features/zones/reads"
+import { DsRecord } from "@/features/zones/signing/ds-record"
+import { signingDs } from "@/features/zones/signing/ds"
 import { KeysTable } from "@/features/zones/signing/keys-table"
-import {
-  signingKeys,
-  type SigningLine,
-  signingLines,
-  signingSerials,
-  signingWarnings,
-  signingWord,
-} from "@/features/zones/signing/view"
-import { STATE_CLASS } from "@/features/zones/state-class"
+import { Lines } from "@/features/zones/signing/lines"
+import { signingKeys, signingLines, signingSerials, signingWarnings, signingWord } from "@/features/zones/signing/view"
 import type { Problem } from "@/lib/api/problem"
 import { textOf } from "@/lib/phrase"
 
@@ -29,8 +24,8 @@ type SigningTabProps = {
   enabled: boolean
 }
 
-// The tab "Signing" of a primary zone: how far its signing is, what needs a look, its serials and its
-// keys. It is the same for each account that can view the zone. The page reads it when the tab opens.
+// The tab "Signing" of a primary zone: how far its signing is, what needs a look, its serials, its DS
+// records and its keys. It is the same for each account that can view the zone. The page reads it when the tab opens.
 export function SigningTab({ read, problem, busy, onRetry, decides, enabled }: SigningTabProps) {
   const { t, i18n } = useTranslation()
   if (read === null) {
@@ -44,6 +39,7 @@ export function SigningTab({ read, problem, busy, onRetry, decides, enabled }: S
   const lines = signingLines(signing, at, { decides, enabled })
   const warnings = signingWarnings(signing, i18n.language)
   const serials = signingSerials(signing)
+  const records = signingDs(signing, i18n.language)
   const keys = signingKeys(signing)
   return (
     <>
@@ -77,19 +73,10 @@ export function SigningTab({ read, problem, busy, onRetry, decides, enabled }: S
           ))}
         </ul>
       )}
+      {records.map((record) => (
+        <DsRecord key={record.id} record={record} one={records.length === 1} />
+      ))}
       {keys.length === 0 ? null : <KeysTable rows={keys} />}
     </>
   )
-}
-
-function Lines({ lines }: { lines: readonly SigningLine[] }) {
-  const { t } = useTranslation()
-  return lines.map((line) => (
-    <p
-      key={line.key}
-      className={`max-w-prose text-sm wrap-anywhere ${line.tone === null ? "" : STATE_CLASS[line.tone]}`}
-    >
-      {textOf(line, t)}
-    </p>
-  ))
 }

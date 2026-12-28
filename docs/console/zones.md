@@ -1513,6 +1513,61 @@ its own. It also grows when the server makes new signatures and no record change
 A warning is a line in yellow-brown that says what to do. For example, a backup needs a passphrase once the
 server has a key of a zone, and an EXPIRE of the SOA record can be too long for the signatures.
 
+### The DS record
+
+The DS record is the record with which the parent zone names your key. With it, a resolver that checks signatures
+knows that your zone is signed. If the record goes to the parent zone too early, such a resolver refuses the
+zone. So wait until the page says "Add the DS record at the parent zone".
+
+Until then, the title is "Do not add the DS record yet", and the line under it says why:
+
+| What the page says                                    | What to do                                                        |
+| ----------------------------------------------------- | ----------------------------------------------------------------- |
+| Old answers must leave each cache first               | Wait. "The wait is at 2 of 7 days" says how far it is             |
+| A server of the zone does not show the signatures yet | Correct the servers in the list. The wait stands still until then |
+| The server does not know each name server             | Look at the name servers that the parent zone names               |
+| A forwarder or a stub zone covers the parent zone     | Nothing for a private name. The server cannot ask such a parent   |
+| The zone gives no signed answer now                   | Correct the state of the zone first                               |
+| The key file is not the one that signed the zone last | Put that key file back                                            |
+| A key of the zone changes now                         | Wait for the end of that change                                   |
+| The wait for this key did not begin yet               | Wait                                                              |
+| The server cannot read how far the record is          | Read the log of the server                                        |
+
+If you added the record already, leave it there, whatever the reason is. Another reason comes from a newer
+server, and the record must wait then too.
+
+The list has each server that did not confirm the signatures at the last look, the worst first. "Named by" says
+where the server found it, and "Answer" says what is wrong. Lines under the list say what the list leaves out:
+more servers, or servers that your account cannot see. If the look did not judge each server, a server in the
+list can be healthy.
+
+"Compare with the parent zone" opens the record, for a person who added it before. It has no "Copy". Select the
+box "This is a private name, and no public parent has it" to get "Copy". For a record of a key that does not
+sign the zone, there is no box, and no parent zone must get the record.
+
+When the record can go to the parent zone, the page shows it in the four parts that most registrars ask for:
+"Key tag", "Algorithm", "Digest type" and "Digest". "Copy" takes the whole line. If you lowered a TTL of more
+than 4 days right before you signed the zone, wait until that TTL is over.
+
+A line says what the parent zone had at the last look of the server, which can be a day old:
+
+- It has this record: the title is "The DS record is in place". Nobody has to add anything.
+- It has no DS record: add this one. If somebody is stopping the signing, do not add it. The page says how far
+  the wait before a stop is, and a new DS record starts that wait again.
+- It has a DS record of another key, in red: resolvers can refuse the zone. Add this record first, and then
+  delete the other one.
+- It has the record of another key of this zone: add this one too.
+- The server does not know: look at the parent zone yourself.
+
+A private name has no public parent zone. For a name of local use, such as one below `home.arpa`, the title is
+"Give the DS record to your resolvers". Give it to each resolver that checks the zone, as a trust anchor, which is
+a key that a resolver trusts with no parent zone. The server cannot tell another private name, such as
+`corp.lan`, from a public one, so its record stays at "Do not add the DS record yet". Make sure that each
+server has the signed zone, and wait 7 days. Then open "Compare with the parent zone", select the box, and give
+the record to your resolvers. [Signed zones](../server/signing.md) has more about both.
+
+### The keys
+
 The table "Keys" shows each key of the zone:
 
 - "Tag" is the number that names the key.
@@ -1523,7 +1578,7 @@ The table "Keys" shows each key of the zone:
   the signing. A key that is not the one that signed the zone last says "Does not sign".
 
 Click a key to see its DNSKEY record, the public part of the key. Some registrars take this record in place of
-the DS record, the record with which the parent zone names your key. So the panel has "Copy" only when the
+the DS record. So the panel has "Copy" only when the
 server says that the DS record can go to the parent zone. Before that, do not give the key to the parent
 zone. A resolver that checks signatures can then refuse the zone.
 

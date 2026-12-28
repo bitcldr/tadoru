@@ -131,8 +131,12 @@ for (const [name, account] of RIGHTS) {
     assert.equal(tab.getAllByText(words("zones.signing.warning.backup_needs_passphrase")).length, 1)
     assert.equal(tab.getAllByRole("row").length, 2)
     assert.deepEqual(
-      tab.getAllByRole("button").map((button) => button.getAttribute("aria-label")),
-      [words("zones.signing.serialsAbout"), words("zones.signing.openKey", { tag: "60485" })],
+      tab.getAllByRole("button").map((button) => button.getAttribute("aria-label") ?? button.textContent),
+      [
+        words("zones.signing.serialsAbout"),
+        words("yourAccount.copy"),
+        words("zones.signing.openKey", { tag: "60485" }),
+      ],
     )
     page.unmount()
     open([answer(HELD)], account)
@@ -158,14 +162,134 @@ test("a zone that is turned off says that, and not that it waits for signatures"
   assert.equal(within(tab).queryAllByText(words("zones.signing.state.waits")).length, 0)
 })
 
-test("the tab says nothing about a DS record, whatever its state is", async () => {
-  for (const state of ["add_now", "wait"]) {
-    const page = open([answer({ ...SIGNED, ds: [{ ...SIGNED.ds[0], state }] })])
-    const tab = await panel()
-    await within(tab).findByRole("heading", { name: words("zones.signing.state.signed") })
-    assert.doesNotMatch(tab.textContent ?? "", /\bDS\b|60485 13 2/)
+const DS = SIGNED.ds[0]
+const waiting = (wait: Record<string, unknown>, parts: Record<string, unknown> = {}) =>
+  answer({ ...SIGNED, ds: [{ ...DS, state: "wait", wait }], ...parts })
+const LINE = "home.example. IN DS 60485 13 2 D4B7"
+// The section of the DS record, which has the heading `title`.
+async function dsSection(title: string) {
+  const heading = await within(await panel()).findByRole("heading", { name: words(`zones.signing.ds.${title}`) })
+  const section = heading.closest("section")
+  assert.ok(section)
+  return within(section)
+}
+type Section = Awaited<ReturnType<typeof dsSection>>
+const copies = (section: Section) => section.queryAllByRole("button", { name: words("yourAccount.copy") }).length
+const boxes = (section: Section) => section.queryAllByRole("checkbox").length
+const compare = { name: words("zones.signing.ds.compare") }
+
+test("a DS record that can go to the parent zone has its four parts, and Copy takes the whole line", async () => {
+  const user = userEvent.setup()
+  open([answer(SIGNED)])
+  const section = await dsSection("titleAdd")
+  assert.deepEqual(
+    section.getAllByRole("definition").map((part) => part.textContent),
+    ["60485", "13", "2", "D4B7"],
+  )
+  assert.equal(section.queryAllByRole("button", compare).length, 0)
+  await user.click(section.getByRole("button", { name: words("yourAccount.copy") }))
+  assert.equal(await navigator.clipboard.readText(), LINE)
+})
+
+test("a DS record that must wait stands in a folded part, and Copy comes with the box alone", async () => {
+  const user = userEvent.setup()
+  open([
+    waiting({ reason: "caches", proved_seconds: 172_800, needed_seconds: 604_800 }),
+    waiting({ reason: "servers" }),
+  ])
+  const section = await dsSection("titleWait")
+  assert.equal(section.getAllByText("The wait is at 2 of 7 days.").length, 1)
+  assert.equal(section.getByText(LINE).closest("[hidden]") === null, false)
+  assert.equal(section.getByRole("button", compare).getAttribute("aria-expanded"), "false")
+  await user.click(section.getByRole("button", compare))
+  assert.equal(section.getByText(LINE).closest("[hidden]") === null, true)
+  assert.equal(copies(section), 0)
+  await user.click(section.getByRole("checkbox", { name: words("zones.signing.ds.private") }))
+  assert.equal(copies(section), 1)
+  // A new read of the same record keeps the box and the open part.
+  await user.click(screen.getByRole("button", { name: words("zones.readAgain") }))
+  await screen.findByText(words("zones.signing.ds.reason.servers"))
+  const again = await dsSection("titleWait")
+  assert.equal(again.getByRole("checkbox").getAttribute("aria-checked"), "true")
+  assert.equal(copies(again), 1)
+})
+
+test("the box is off for the record of another zone", async () => {
+  const user = userEvent.setup()
+  open([waiting({ reason: "caches" }), waiting({ reason: "servers" }, { zone: "lab" })])
+  const section = await dsSection("titleWait")
+  await user.click(section.getByRole("button", compare))
+  await user.click(section.getByRole("checkbox"))
+  await user.click(screen.getByRole("button", { name: words("zones.readAgain") }))
+  await screen.findByText(words("zones.signing.ds.reason.servers"))
+  const again = await dsSection("titleWait")
+  assert.equal(copies(again), 0)
+  assert.equal(again.getByRole("button", compare).getAttribute("aria-expanded"), "false")
+})
+
+test("no wait of the server gives Copy before the box", async () => {
+  const user = userEvent.setup()
+  for (const reason of ["caches", "servers", "server_list", "parent_routed", "key_change", "facts_unknown", "moon"]) {
+    const page = open([waiting({ reason })])
+    const section = await dsSection("titleWait")
+    await user.click(section.getByRole("button", compare))
+    assert.equal(copies(section), 0, reason)
+    assert.equal(boxes(section), 1, reason)
     page.unmount()
   }
+})
+
+test("a record of a key that does not sign the zone has no box and no Copy, also after the box was on", async () => {
+  const user = userEvent.setup()
+  open([waiting({ reason: "caches" }), waiting({ reason: "other_key_file" })])
+  const section = await dsSection("titleWait")
+  await user.click(section.getByRole("button", compare))
+  await user.click(section.getByRole("checkbox"))
+  await user.click(screen.getByRole("button", { name: words("zones.readAgain") }))
+  const mark = await screen.findByText(words("zones.signing.ds.never"))
+  assert.equal(mark.classList.contains("text-crimson"), true)
+  const again = await dsSection("titleWait")
+  assert.equal(copies(again), 0)
+  assert.equal(boxes(again), 0)
+})
+
+test("the servers of the last look stand in a table, with what the table leaves out under it", async () => {
+  const unconfirmed = [
+    { server: "192.0.2.53:53", reason: "silent", origin: "delegation" },
+    { server: "[2001:db8::53]:53", reason: "behind", origin: "notify" },
+  ]
+  open([
+    waiting({
+      reason: "servers",
+      last_look: { at: 1_766_900_000, whole: false, more: true, withheld: 2, unconfirmed },
+    }),
+  ])
+  const section = await dsSection("titleWait")
+  const table = within(section.getByRole("table", { name: words("zones.signing.ds.lookTitle") }))
+  assert.deepEqual(
+    table.getAllByRole("columnheader").map((head) => head.textContent),
+    ["Address", "Named by", "Answer"],
+  )
+  const rows = table.getAllByRole("row").slice(1)
+  assert.match(rows[0]?.textContent ?? "", /^192\.0\.2\.53:53.*The parent zone.*No answer/)
+  assert.match(rows[1]?.textContent ?? "", /^\[2001:db8::53\]:53.*A notify list.*An older version/)
+  assert.equal(section.getAllByText("2 more servers that this account cannot see").length, 1)
+  assert.equal(section.getAllByText(words("zones.signing.ds.more")).length, 1)
+  assert.equal(section.getAllByText(words("zones.signing.ds.notWhole")).length, 1)
+})
+
+test("two DS records say which key each one names, and one record does not", async () => {
+  const page = open([answer(SIGNED)])
+  await dsSection("titleAdd")
+  assert.equal(screen.queryAllByText(/^This is the record of the key/).length, 0)
+  page.unmount()
+  const second = { tag: 7, record: "7 13 2 AB", state: "wait", wait: { reason: "other_key" } }
+  open([answer({ ...SIGNED, ds: [DS, second] })])
+  await dsSection("titleWait")
+  assert.deepEqual(
+    screen.getAllByText(/^This is the record of the key/).map((line) => line.textContent),
+    ["This is the record of the key 60485.", "This is the record of the key 7."],
+  )
 })
 
 test("a key has Copy in its panel only while its DS record can go to the parent zone", async () => {

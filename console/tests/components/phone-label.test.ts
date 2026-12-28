@@ -144,6 +144,7 @@ const LABELS: Readonly<Record<string, readonly string[]>> = {
     "zones.signing.jobLabel",
     "zones.signing.keyStateLabel",
   ],
+  "features/zones/signing/ds-record.tsx": ["zones.signing.ds.namedBy", "zones.signing.ds.answer"],
   "features/zones/catalog/made-members-panel.tsx": ["zones.made.why"],
   "features/zones/catalog/members-table.tsx": ["zones.catalog.groups", "zones.made.profile", "zones.catalog.label"],
   "features/zones/stub/aname-table.tsx": ["zones.aname.checked", "zones.aname.succeeded"],

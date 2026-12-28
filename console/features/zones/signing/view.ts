@@ -22,13 +22,13 @@ export type SigningLine = Phrase & { tone: "ochre" | "crimson" | null }
 type Tone = StateWord["color"]
 
 // The words of a code, or the sentence for a word that the console does not know.
-function wordOf(part: string, known: Readonly<Record<string, unknown>>, code: string): Phrase {
+export function wordOf(part: string, known: Readonly<Record<string, unknown>>, code: string): Phrase {
   return Object.hasOwn(known, code)
     ? { key: `zones.signing.${part}.${code}`, values: {} }
     : { key: `zones.signing.${part}Other`, values: { word: code } }
 }
 
-const line = (phrase: Phrase, tone: SigningLine["tone"] = null): SigningLine => ({ ...phrase, tone })
+export const line = (phrase: Phrase, tone: SigningLine["tone"] = null): SigningLine => ({ ...phrase, tone })
 
 const STATES = {
   not_signed: null,
@@ -136,7 +136,7 @@ function endLine(signing: ZoneSigning, now: number): SigningLine {
   return line({ key: renews ? "zones.signing.ends" : "zones.signing.endsOnly", values })
 }
 
-const warns = (signing: ZoneSigning, code: SigningWarningCode) =>
+export const warns = (signing: ZoneSigning, code: SigningWarningCode) =>
   signing.warnings.some((warning) => warning.code === code)
 
 // What needs a look, each with what to do.

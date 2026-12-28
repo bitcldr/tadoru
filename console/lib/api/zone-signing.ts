@@ -7,6 +7,13 @@ import type { Problem } from "./problem.ts"
 
 export type ZoneSigning = Gen.ZoneSigning
 export type ZoneKeyRow = Gen.ZoneKeyRow
+export type DsRow = Gen.DsRow
+export type DsWaitCode = Gen.DsWaitCode
+export type LastLookRow = Gen.LastLookRow
+export type ServerDoubtCode = Gen.ServerDoubtCode
+export type ServerOriginCode = Gen.ServerOriginCode
+export type ParentSeenCode = Gen.ParentSeenCode
+export type StopWaitCode = Gen.StopWaitCode
 export type SigningState = Gen.SigningState
 export type SigningStopCode = Gen.SigningStopCode
 export type SigningWarningCode = Gen.SigningWarningCode
