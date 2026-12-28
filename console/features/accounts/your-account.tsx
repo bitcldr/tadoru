@@ -2,6 +2,7 @@ import { useTranslation } from "react-i18next"
 
 import { Page, PageHeader } from "@/components/shell/page-header"
 import { OwnPassword } from "@/features/accounts/own-password"
+import { OwnSessions } from "@/features/accounts/own-sessions"
 import { OwnTokens } from "@/features/accounts/own-tokens"
 import { PageTab } from "@/components/shell/page-tab"
 import { Tabs, TabsContent, TabsList } from "@/components/ui/tabs"
@@ -10,9 +11,9 @@ import { useAddressTab, useOpenTab } from "@/hooks/use-address-tab"
 import { ACCOUNT_TABS, accountTab } from "@/features/accounts/tabs"
 import { rolePhrase } from "@/features/accounts/view"
 
-// Your account: the name and the role of the user, then two tabs. "Password"
-// holds the form that changes the own password, and "Tokens" holds the
-// tokens of the user. Every role opens it.
+// Your account: the name and the role of the user, then three tabs. "Password"
+// holds the form that changes the own password, "Tokens" holds the tokens of
+// the user, and "Sessions" holds the places where the user is logged in. Every role opens it.
 export function YourAccount() {
   const { t } = useTranslation()
   const session = useSession()
@@ -32,9 +33,9 @@ export function YourAccount() {
   )
 }
 
-// The two tabs. The active tab is ?tab= in the address, so a reload keeps
-// it. Both panels stay mounted, so a switch of tab keeps what the user typed
-// and does not read the tokens again.
+// The three tabs. The active tab is ?tab= in the address, so a reload keeps
+// it. The panels stay mounted, so a switch of tab keeps what the user typed
+// and does not read the lists again.
 function AccountTabs({ id, user }: { id: string; user: string }) {
   const { t } = useTranslation()
   const active = useAddressTab(accountTab)
@@ -53,6 +54,9 @@ function AccountTabs({ id, user }: { id: string; user: string }) {
       </TabsContent>
       <TabsContent value="tokens" keepMounted>
         <OwnTokens id={id} />
+      </TabsContent>
+      <TabsContent value="sessions" keepMounted>
+        <OwnSessions id={id} />
       </TabsContent>
     </Tabs>
   )

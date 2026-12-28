@@ -58,6 +58,9 @@ export const keys = {
   accounts: ["accounts", "list"],
   accountHistory: ["accounts", "history"],
   tokens: ["tokens"],
+  // The logins of the accounts. The session of this page has the key above.
+  sessions: ["sessions"],
+  sessionsOf: (of: "own" | "all") => ["sessions", of],
   zones: ["zones", "list"],
   zone: (id: string) => ["zones", "one", id],
   records: (id: string) => ["zones", "records", id],
@@ -97,6 +100,7 @@ export const families: readonly { key: QueryKey; kind: "plain" | "pages" | "rest
   { key: keys.accounts, kind: "plain" },
   { key: keys.accountHistory, kind: "restart" },
   { key: keys.tokens, kind: "plain" },
+  { key: keys.sessions, kind: "plain" },
   { key: keys.zones, kind: "plain" },
   { key: ["zones", "one"], kind: "plain" },
   { key: ["zones", "records"], kind: "pages" },
@@ -130,6 +134,8 @@ export type Change =
   | { kind: "log-clear" }
   | { kind: "account" }
   | { kind: "token" }
+  // The end of one session or of all of an account, or one whose answer did not come.
+  | { kind: "sessions" }
   | { kind: "zone-list" }
   | { kind: "zone"; id: string }
   | { kind: "zone-file"; id: string }
@@ -199,10 +205,13 @@ export function afterChange(change: Change): Action[] {
     case "log-clear":
       return [reset(keys.queries, false), invalidate(keys.stats, false)]
     // A removed account takes its tokens, and the history holds each change of an account and of
-    // a token, so both changes mark the three lists.
+    // a token, so both changes mark the three lists. A removal and a new password also end sessions.
     case "account":
+      return [...afterChange({ kind: "token" }), ...afterChange({ kind: "sessions" })]
     case "token":
       return [invalidate(keys.accounts), invalidate(keys.tokens), restart(keys.accountHistory)]
+    case "sessions":
+      return [invalidate(keys.sessions, false)]
     case "zone-list":
       return [invalidate(keys.zones), ...newRevision()]
     case "zone":

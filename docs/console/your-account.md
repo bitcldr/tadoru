@@ -1,9 +1,9 @@
 # Your Account
 
 Your account is the page of the account that you logged in with. On this page, you change your own
-password, and you make and revoke your own tokens. Every role can open it: administrator, operator and viewer. To open the page, click your
-user name at the bottom of the sidebar, or its first letter when the sidebar is folded, then click
-"Your account".
+password, you make and revoke your own tokens, and you see where you are logged in. Every role can
+open it: administrator, operator and viewer. To open the page, click your user name at the bottom of the
+sidebar, or its first letter when the sidebar is folded, then click "Your account".
 
 ## The header
 
@@ -12,17 +12,18 @@ Administrator".
 
 ## The tabs
 
-Under the header are two tabs:
+Under the header are three tabs:
 
 - "Password": the form that changes your password.
 - "Tokens": your tokens, with "New token" and "Revoke".
+- "Sessions": where you are logged in, with "End session" and "End all other sessions".
 
 The page opens on "Password". When you click a tab, the address of the page changes, such as
 `/account/?tab=tokens`. So a reload, or a link with that address, opens the same tab. "Back" in
-the browser leaves the page, and does not go back to the other tab.
+the browser leaves the page, and does not go back to an earlier tab.
 
-When you change the tab, the page keeps what you typed in the other tab. The page does not read
-your tokens again.
+When you change the tab, the page keeps what you typed in the other tabs. The page does not read
+your tokens or your sessions again.
 
 ## Change your password
 
@@ -163,3 +164,64 @@ server.
 
 The tokens of other accounts are not on this page. An administrator revokes them on the Accounts
 page ([The Accounts](accounts.md)).
+
+## Your sessions
+
+A session is one login. It starts when you log in, and it ends when you log out or when its time is
+over. The tab "Sessions" lists each session of your account, newest first. Look at it when you left a
+browser logged in somewhere, or when you think that another person uses your account.
+
+Each row shows:
+
+- "Address": the address that the login came from. "The machine of the server" means a login over the
+  socket of the server, not over the network. "Not known" means that the server has no address.
+- "Browser": a short name of the browser and its system, such as "Firefox on Linux". When the console
+  does not know the browser, the row shows the text that the browser sent.
+- "Logged in": the date and the time of the login.
+- "Last used": the date and the time of the last request. The server writes it at most once an hour, so
+  it can be up to an hour old. "Not used yet" means that no request came after the login.
+- "Ends": the date and the time at which the session ends by itself.
+
+All times are in the time zone of your browser. The badge "This session" marks the session of the
+browser that you use now. It has no menu, because "Log out" ends it.
+
+If the server is behind a proxy that the setting `api_trust` does not name, the address is the one of the
+proxy.
+
+Click a row to open the session in a panel. The panel also shows "What the browser says": the whole
+text that the browser sent at the login. A person can change that text, so it proves nothing.
+
+On a phone, the browser and the three times show under the address.
+
+The page reads the sessions on open and after each change. To see a login that came later, click
+"Read again".
+
+### End a session
+
+1. In the row of the session, open the menu with the three dots, and click "End session". The panel of
+   the session has the same menu.
+2. The console asks "End this session?", with the address, the browser and the time of the login.
+3. Click "End session". To keep the session, click "Cancel".
+
+A message says "Ended the session". The next request of that browser gets the login page. Your API
+tokens stay. If you do not know the session, also change your password: that ends every session and
+every token of your account.
+
+### End all other sessions
+
+1. Click "End all other sessions". The button is gray when this session is your only one.
+2. The console asks "End all other sessions?", and says how many sessions end.
+3. Click "End sessions". To keep them, click "Cancel".
+
+A message says "Ended all other sessions". You stay logged in here.
+
+### When an end fails
+
+- "That session ended already": the session was over before your click. The list reads again.
+- A message with the words of the server: the server refused, for example because it is busy. The
+  session is still there. Try again.
+- When the list does not load, the tab shows the words of the server and "Try again". If the list
+  loaded before, it stays, with the error above it.
+
+An administrator sees the sessions of every account on the Accounts page
+([The Accounts](accounts.md)). This page shows only your own sessions, also for an administrator.

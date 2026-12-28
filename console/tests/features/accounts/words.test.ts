@@ -51,6 +51,14 @@ test("each yourAccount key of the table has the text of the table", () => {
   }
 })
 
+test("each sessions key of the table has the text of the table", () => {
+  const rows = ACCOUNTS_WORDS.filter(([key]) => key.startsWith("sessions."))
+  assert.ok(rows.length >= 25, `the table gave only ${rows.length} rows`)
+  for (const [key, text] of rows) {
+    assert.equal(english(key), text, key)
+  }
+})
+
 test("no key of the table is both a text and the parent of other keys", () => {
   const keys = ACCOUNTS_WORDS.map(([key]) => key)
   for (const key of keys) {

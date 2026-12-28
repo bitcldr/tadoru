@@ -12,6 +12,9 @@ import {
   ownPasswordChange,
   passwordChange,
   removeChange,
+  sessionEnd,
+  sessionsEnd,
+  sessionsQuery,
   takeSecret,
   tokenAdd,
   tokenRevoke,
@@ -89,31 +92,35 @@ test("the history of a server with no seq offers no older page", async () => {
 
 const ADMIN = { identity: { id: "1", user: "ada", role: "admin" as const }, csrf: "token-1" }
 
-// The Accounts page: the three lists, watched and read once, on a server that answers each change
+// The Accounts page: the four lists, watched and read once, on a server that answers each change
 // with `answers` and each read again with an empty list.
 async function accountsPage(...answers: (() => Response)[]) {
   session.set(ADMIN)
-  const reads = [() => json([]), () => json([]), () => json([])]
+  const reads = [() => json([]), () => json([]), () => json([]), () => json({ sessions: [] })]
   const { lines, send } = server(...reads, ...answers)
   const client = makeQueryClient()
   const stops = [
     new QueryObserver(client, accountsQuery(send)).subscribe(() => undefined),
     new QueryObserver(client, tokensQuery(send)).subscribe(() => undefined),
     new InfiniteQueryObserver(client, accountHistoryQuery(send)).subscribe(() => undefined),
+    new QueryObserver(client, sessionsQuery("all", send)).subscribe(() => undefined),
   ]
   await pause()
   const stop = () => stops.forEach((end) => end())
   // The reads after the changes, in a fixed order.
   const after = () =>
     lines()
-      .slice(3 + answers.length)
+      .slice(4 + answers.length)
       .sort()
   return { client, send, lines, after, stop }
 }
 
 const ALL_THREE = ["GET /api/accounts", "GET /api/accounts/history?limit=200", "GET /api/tokens"]
+const SESSIONS = "GET /api/sessions?account=all"
+const ALL_FOUR = [...ALL_THREE.slice(0, 2), SESSIONS, "GET /api/tokens"]
 const ROW = { id: "2", name: "bob", role: "viewer" }
 const refused = () => problem(422, { type: "/problems/invalid-account", title: "Bad" })
+const gone = () => problem(404, { type: "about:blank", title: "Gone" })
 const noContent = () => new Response(null, { status: 204 })
 // The answer of a new password: the count of the API tokens that it ended.
 const passwordSet = () => json({ tokens_ended: 1 })
@@ -129,23 +136,18 @@ const NEW_TOKEN = { label: undefined, password: PROOF.password }
 const wrongPassword = () =>
   problem(401, { type: "/problems/unauthenticated", title: "That is not the password", setting: "proof" })
 
-// Each change of an account or a token marks the three lists stale: a removed account takes its
-// tokens, and the history holds each change. A change that the server refused changes nothing.
+// Each change of an account marks the four lists stale: a removed account takes its tokens and its
+// sessions, and the history holds each change. A change of a token leaves the sessions, and the end
+// of a session changes only them. A change that the server refused changes nothing.
 const CHANGES: [string, (() => Response)[], (send: typeof fetch) => object, unknown, string[]][] = [
-  ["a new account", [() => json(ROW, 201)], makeChange, NEW_ACCOUNT, ALL_THREE],
+  ["a new account", [() => json(ROW, 201)], makeChange, NEW_ACCOUNT, ALL_FOUR],
   ["a new account that the server refused", [refused], makeChange, NEW_ACCOUNT, []],
   ["a new account with a wrong password of the user", [wrongPassword], makeChange, NEW_ACCOUNT, []],
-  ["an edit", [() => json(ROW)], editChange, { id: "2", change: { role: "operator" } }, ALL_THREE],
+  ["an edit", [() => json(ROW)], editChange, { id: "2", change: { role: "operator" } }, ALL_FOUR],
   ["an edit that the server refused", [refused], editChange, { id: "2", change: { role: "operator" } }, []],
-  ["a password", [passwordSet], passwordChange, SET, ALL_THREE],
-  ["a removal", [noContent], removeChange, "2", ALL_THREE],
-  [
-    "a removal of an account that is gone",
-    [() => problem(404, { type: "about:blank", title: "Gone" })],
-    removeChange,
-    "2",
-    ALL_THREE,
-  ],
+  ["a password", [passwordSet], passwordChange, SET, ALL_FOUR],
+  ["a removal", [noContent], removeChange, "2", ALL_FOUR],
+  ["a removal of an account that is gone", [gone], removeChange, "2", ALL_FOUR],
   [
     "a removal that the server refused",
     [() => problem(409, { type: "/problems/last-admin", title: "No" })],
@@ -153,7 +155,7 @@ const CHANGES: [string, (() => Response)[], (send: typeof fetch) => object, unkn
     "2",
     [],
   ],
-  ["a removal with no answer", [offline], removeChange, "2", ALL_THREE],
+  ["a removal with no answer", [offline], removeChange, "2", ALL_FOUR],
   [
     "a new token",
     [() => json({ id: "t2", token: "secret" }, 201)],
@@ -162,13 +164,7 @@ const CHANGES: [string, (() => Response)[], (send: typeof fetch) => object, unkn
     ALL_THREE,
   ],
   ["a revoke", [noContent], tokenRevoke, "t2", ALL_THREE],
-  [
-    "a revoke of a token that is gone",
-    [() => problem(404, { type: "about:blank", title: "Gone" })],
-    tokenRevoke,
-    "t2",
-    ALL_THREE,
-  ],
+  ["a revoke of a token that is gone", [gone], tokenRevoke, "t2", ALL_THREE],
   [
     "a revoke that the server refused",
     [() => problem(403, { type: "/problems/forbidden", title: "No" })],
@@ -176,10 +172,15 @@ const CHANGES: [string, (() => Response)[], (send: typeof fetch) => object, unkn
     "t2",
     [],
   ],
+  ["the end of a session", [noContent], sessionEnd, "s2", [SESSIONS]],
+  ["the end of a session that is gone", [gone], sessionEnd, "s2", [SESSIONS]],
+  ["the end of a session with no answer", [offline], sessionEnd, "s2", [SESSIONS]],
+  ["the end of a session that the server refused", [refused], sessionEnd, "s2", []],
+  ["the end of every session of an account", [noContent], sessionsEnd, { account: "2", keepThis: false }, [SESSIONS]],
 ]
 
 for (const [name, answers, options, variables, reads] of CHANGES) {
-  test(`${name} reads ${reads.length === 0 ? "nothing" : "the accounts, the tokens and the history"} again`, async () => {
+  test(`${name} reads ${reads.length} lists again`, async () => {
     const { client, send, after, stop } = await accountsPage(...answers)
     const change = new MutationObserver(client, options(send) as never)
     await change.mutate(variables as never)

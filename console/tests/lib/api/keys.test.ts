@@ -81,7 +81,17 @@ const TABLE: [Change, Action[]][] = [
   ],
   [{ kind: "cache-flush" }, [reset(["cache"], false)]],
   [{ kind: "log-clear" }, [reset(["queries"], false), invalidate(["stats"], false)]],
-  [{ kind: "account" }, [invalidate(["accounts", "list"]), invalidate(["tokens"]), restart(["accounts", "history"])]],
+  // A removal and a new password end the sessions of the account too.
+  [
+    { kind: "account" },
+    [
+      invalidate(["accounts", "list"]),
+      invalidate(["tokens"]),
+      restart(["accounts", "history"]),
+      invalidate(["sessions"], false),
+    ],
+  ],
+  [{ kind: "sessions" }, [invalidate(["sessions"], false)]],
   [{ kind: "token" }, [invalidate(["accounts", "list"]), invalidate(["tokens"]), restart(["accounts", "history"])]],
   [{ kind: "zone-list" }, [invalidate(["zones", "list"]), restart(["revisions", "list"])]],
   [
@@ -151,6 +161,7 @@ test("a rollback resets each family of pages and marks every other family but th
     invalidate(["accounts", "list"], false),
     restart(["accounts", "history"], false),
     invalidate(["tokens"], false),
+    invalidate(["sessions"], false),
     invalidate(["zones", "list"], false),
     invalidate(["zones", "one"], false),
     reset(["zones", "records"], false),
@@ -195,6 +206,7 @@ test("each key of the table belongs to one family", () => {
     keys.difference("7"),
     keys.auditPage({ who: "ada" }),
     keys.auditEntry("acts", "7"),
+    keys.sessionsOf("own"),
     keys.zone("z1"),
     keys.records("z1"),
   ]

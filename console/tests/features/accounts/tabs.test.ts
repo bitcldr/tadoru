@@ -4,12 +4,13 @@ import { test } from "node:test"
 import { ACCOUNT_TABS, accountTab } from "../../../features/accounts/tabs.ts"
 import { english } from "../../helpers.ts"
 
-test("Your account has the two tabs that the maintainer asked for, password first", () => {
+test("Your account has its three tabs, password first", () => {
   assert.deepEqual(
     ACCOUNT_TABS.map((tab) => [tab.id, tab.label]),
     [
       ["password", "yourAccount.password"],
       ["tokens", "yourAccount.tokensTab"],
+      ["sessions", "sessions.title"],
     ],
   )
 })
@@ -25,6 +26,7 @@ test("each tab of Your account has a label with English text", () => {
 test("the ?tab= parameter gives its tab", () => {
   assert.equal(accountTab("password"), "password")
   assert.equal(accountTab("tokens"), "tokens")
+  assert.equal(accountTab("sessions"), "sessions")
 })
 
 test("no parameter, and an id that no tab has, give the password tab", () => {

@@ -20,6 +20,7 @@ import { type Result, unwrap } from "../../lib/api/client.ts"
 import { keys, startChange } from "../../lib/api/keys.ts"
 import { NETWORK_PROBLEM_TYPE } from "../../lib/api/problem.ts"
 import { secretChange } from "../../lib/api/secret-change.ts"
+import { endSession, endSessions, readSessions } from "../../lib/api/sessions.ts"
 import { type Created, createToken, readTokens, revokeToken } from "../../lib/api/tokens.ts"
 import { changeOwnPassword, type OwnPasswordOutcome } from "./password-change.ts"
 import { pageBelow } from "../../lib/older-pages.ts"
@@ -42,6 +43,14 @@ export function tokensQuery(send?: typeof fetch) {
   }
 }
 
+// "own" holds the sessions of the user, and "all" those of every account, which only an admin reads.
+export function sessionsQuery(of: "own" | "all", send?: typeof fetch) {
+  return {
+    queryKey: keys.sessionsOf(of),
+    queryFn: async ({ signal }: QueryFunctionContext) => unwrap(await readSessions(of, signal, send)),
+  }
+}
+
 export const seqOf = (change: AccountChangeRow) => change.seq
 
 // The pages of the history. A server that sends no `seq` gives no pages.
@@ -60,10 +69,14 @@ export function accountHistoryQuery(send?: typeof fetch) {
 
 type Apply = ReturnType<typeof startChange>
 
-// One change of an account or a token. It keeps the session of its start (startChange), and the
-// answer of a later session changes nothing. Where `changed` holds, it marks the accounts, the
-// tokens and the history stale ("account" and "token" of keys.ts give all three).
-function change<V, R>(kind: "account" | "token", run: (variables: V) => Promise<R>, changed: (answer: R) => boolean) {
+// One change of an account, a token or the sessions. It keeps the session of its start (startChange), and the
+// answer of a later session changes nothing. Where `changed` holds, it marks the lists of its
+// kind stale (keys.ts).
+function change<V, R>(
+  kind: "account" | "token" | "sessions",
+  run: (variables: V) => Promise<R>,
+  changed: (answer: R) => boolean,
+) {
   return {
     mutationFn: run,
     onMutate: (_variables: V, { client }: MutationFunctionContext): Apply => startChange(client),
@@ -144,4 +157,15 @@ export function takeSecret(answer: { data: Created }, reset: () => void): string
 
 export function tokenRevoke(send?: typeof fetch) {
   return change("token", (id: string) => revokeToken(id, send), gone)
+}
+
+export function sessionEnd(send?: typeof fetch) {
+  return change("sessions", (id: string) => endSession(id, send), gone)
+}
+
+// "keepThis" ends each session of the user but the one of this page.
+export type SessionsEnd = { account: string; keepThis: boolean }
+
+export function sessionsEnd(send?: typeof fetch) {
+  return change("sessions", ({ account, keepThis }: SessionsEnd) => endSessions(account, keepThis, send), gone)
 }

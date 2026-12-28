@@ -65,6 +65,7 @@ export const COPIED_TABS: readonly { page: string; tabs: readonly { id: string; 
     tabs: [
       { id: "password", label: "yourAccount.password" },
       { id: "tokens", label: "yourAccount.tokensTab" },
+      { id: "sessions", label: "sessions.title" },
     ],
   },
 ]
