@@ -25,6 +25,11 @@ impl ConfigManager {
     /// that the first try touched, but for the proof of the person. So a person who lost a right gets no answer
     /// of before. It applies nothing.
     ///
+    /// One limit, which [`ConfigManager::repeat_of`] has too: what the first try touched comes from the
+    /// files of its revision. Where the server no longer keeps them, only the names of the files are asked. Then
+    /// a person who lost the role of an administrator still gets the answer of an own change, which holds its
+    /// revision and no value.
+    ///
     /// Only for a command whose id holds the account, as the one of a request with a key does. The id of a
     /// request without a key names the change alone, so the answer there can be the one of another person.
     ///

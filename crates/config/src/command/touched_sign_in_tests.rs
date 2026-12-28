@@ -1223,6 +1223,75 @@ fn the_early_look_says_what_the_save_asks() {
     }
 }
 
+/// A change that needs two words of an admin tells an operator the first thing that is missing, from the save and
+/// from the early look, and never a stronger word. An admin hears the strongest one at once where the content is
+/// read, as at a rollback. A batch asks for the names of its files first, whoever sends it. Break: each caller
+/// hears the strongest word.
+#[test]
+fn an_operator_hears_of_no_stronger_word() {
+    let (_dir, manager, _) = from_old_to_new(30, 30);
+    let both = |keep_days: u32, url: &str| {
+        let audit = format!("[audit]\nkeep_days = {keep_days}\n");
+        Payload::Batch(vec![
+            replace("server.toml", &audit),
+            replace("node.toml", url),
+        ])
+    };
+    let to = submit(&manager, "with", both(31, URL));
+    submit(&manager, "without", both(32, ""));
+    let wide_audit = replace("server.toml", "[audit]\nkeep_days = 33\n");
+    let wide_file = replace(FILE, &days(90));
+    let to_wide = submit(
+        &manager,
+        "wide",
+        Payload::Batch(vec![wide_audit, wide_file]),
+    );
+    let audit = replace("server.toml", "[audit]\nkeep_days = 34\n");
+    // The text of before, so a rollback to `to` changes nothing of the file.
+    let text = format!("{}# the old one\n", days(30));
+    let narrow = Payload::Batch(vec![audit, replace(FILE, &text)]);
+    submit(&manager, "narrow", narrow);
+    let wide = || Payload::Batch(vec![replace("node.toml", URL), replace(FILE, &days(90))]);
+    let role = Touched::AdminOnly { needs: Word::Role };
+    let cases = [
+        (
+            "the audit and the address",
+            Payload::Rollback { to },
+            role,
+            PROVEN,
+        ),
+        // The file asks for a proof before its keys are read.
+        (
+            "the audit and a wider word",
+            Payload::Rollback { to: to_wide },
+            PROVEN,
+            PHONE,
+        ),
+        ("a batch of files", wide(), PROVEN, PROVEN),
+    ];
+    for (case, change, first, strongest) in cases {
+        for word in [Word::Role, Word::ProofByPhone] {
+            let operator = Authority::Account {
+                rights: Rights::of_role(Role::Operator),
+                word,
+                read: std::time::Instant::now(),
+            };
+            let asked = || on(&operator, "operator", change.clone());
+            let early = manager
+                .word_for(&asked(), Again::Never, NOW)
+                .expect_err("an operator has no word for it");
+            let saved = manager
+                .submit(asked(), NOW)
+                .expect_err("an operator does not save it");
+            assert_eq!(format!("{early:?}"), format!("{saved:?}"), "{case}");
+            assert_eq!(early.to_string(), saved.to_string(), "{case}");
+            assert_eq!(missing(&manager, asked()), first, "{case}, {word:?}");
+        }
+        let bare = on(&admin(Word::Role), "admin", change);
+        assert_eq!(missing(&manager, bare), strongest, "{case}, an admin");
+    }
+}
+
 /// The rule gets narrower between the early look and the save, so the change is a wider one by then. The save
 /// refuses the proof that was enough before. Break: the save takes the word of the early look.
 #[test]

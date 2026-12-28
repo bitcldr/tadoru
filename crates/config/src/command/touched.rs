@@ -143,8 +143,9 @@ pub(in crate::command) fn in_time(authority: &Authority) -> Result<(), CommandEr
 }
 
 /// The first thing of `touched` that `authority` does not allow, or `Ok`. A section goes before a
-/// zone, so a refusal names the part that everybody knows where it can. A refusal for a word names the
-/// strongest one that the change needs, so a person gives one proof and not two.
+/// zone, so a refusal names the part that everybody knows where it can. For an administrator, a refusal for a
+/// word names the strongest one that the change needs, so a person gives one proof and not two. Nobody else
+/// can give a word that is enough, so no other caller hears of it.
 fn ask(authority: &Authority, touched: &[Touched]) -> Result<(), CommandError> {
     let is_zone = |touched: &&Touched| matches!(touched, Touched::Zone(..));
     let parts = touched.iter().filter(|touched| !is_zone(touched));
@@ -158,9 +159,12 @@ fn ask(authority: &Authority, touched: &[Touched]) -> Result<(), CommandError> {
                 Touched::AdminOnly { needs } => Some(*needs),
                 Touched::Section(..) | Touched::Zone(..) => None,
             });
+            let is_admin = authority.allows(&Touched::AdminOnly { needs: Word::Role });
             Err(CommandError::NotAllowed {
                 missing: match (missing, words.max()) {
-                    (Touched::AdminOnly { .. }, Some(needs)) => Touched::AdminOnly { needs },
+                    (Touched::AdminOnly { .. }, Some(needs)) if is_admin => {
+                        Touched::AdminOnly { needs }
+                    }
                     _ => missing.clone(),
                 },
             })

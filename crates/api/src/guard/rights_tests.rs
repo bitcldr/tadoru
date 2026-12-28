@@ -916,6 +916,75 @@ async fn a_change_is_judged_on_the_word_of_its_caller() {
     assert_eq!(status, StatusCode::OK, "{body}");
 }
 
+/// No route gives a proof, so an admin changes neither `sign-in.toml` nor `console_url` through the API: each
+/// way is a 403 that leaves the revision and the ledger alone. The socket does both. Break: the word of a
+/// caller of the API is a proof.
+#[tokio::test]
+async fn an_admin_alone_changes_nothing_of_who_signs_in() {
+    let (_dir, state, token, id) = limited();
+    group_of(&state, &id, Role::Admin, &Grants::default());
+    let manager = Arc::clone(&state.config);
+    let file = |content: &str| {
+        config::Payload::Batch(vec![config::Payload::ReplaceFile {
+            path: settings::sign_in::FILE.into(),
+            content: content.into(),
+        }])
+    };
+    let submit = |name: &str, payload| {
+        let id = config::CommandId::new(name).unwrap();
+        let by = crate::auth::Caller::local(crate::Local {
+            uid: 998,
+            pid: None,
+        });
+        let made = manager
+            .submit(by.command(id, None, payload), UnixSeconds::new(200))
+            .unwrap();
+        made.revision.value()
+    };
+    let old = submit("old", file("outside_login_days = 9\n"));
+    let new = submit("new", file("outside_login_days = 8\n"));
+    let rows = || manager.audit(UnixSeconds::new(0), 100).unwrap().len();
+    let before = rows();
+    let back = format!("/api/revisions/{old}/rollback");
+    let url = "console_url = \"https://dns.example.com\"\n";
+    let json = r#"{"console_url":"https://dns.example.com"}"#;
+    let changes = [
+        ("POST", back.as_str(), "application/json", ""),
+        ("PATCH", "/api/node", "application/json", json),
+        ("PUT", "/api/node", "text/plain", url),
+    ];
+    let api = crate::testing::router(state.clone(), Door::Api);
+    let socket = crate::testing::router(state.clone(), Door::Socket);
+    let asked = |(method, path, kind, body): (&str, &str, &str, &'static str)| {
+        Request::builder()
+            .method(method)
+            .uri(path)
+            .header("content-type", kind)
+            .body(Body::from(body))
+            .unwrap()
+    };
+    for change in changes {
+        let mut request = asked(change);
+        let bearer = format!("Bearer {token}").parse().unwrap();
+        request.headers_mut().insert("authorization", bearer);
+        let (status, body) = answer(&api, request).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{change:?}: {body}");
+        assert!(body.contains("a fresh proof"), "{change:?}: {body}");
+        assert_eq!(rows(), before, "{change:?}");
+        assert_eq!(state.live.revision(), new, "{change:?}");
+    }
+    for change in &changes[..2] {
+        let mut request = asked(*change);
+        request.extensions_mut().insert(crate::Local {
+            uid: 998,
+            pid: None,
+        });
+        let (status, body) = answer(&socket, request).await;
+        assert_eq!(status, StatusCode::OK, "{change:?}: {body}");
+    }
+    assert!(state.live.revision().value() > new);
+}
+
 /// The right to change the zones is enough to make a zone and to convert one, with a key and without.
 /// Break: read the name of the command of a key as a file of another part.
 #[tokio::test]
