@@ -1,4 +1,3 @@
-finding	a	crates/config/src/command/signing/evidence.rs	-	#[cfg_attr(not(all(test, debug_assertions)), allow(dead_code))]
 finding	b	crates/acme/src/client.rs	-	a field under cfg(test): Fixture
 finding	b	crates/acme/src/client.rs	lookup	a statement under cfg(test): Self::Fixture
 finding	b	crates/acme/src/client.rs	open	a statement under cfg(test): Self::Fixture
@@ -1365,9 +1364,9 @@ call	crates/config/src/command/signing/keys/serve.rs	publish_keys	command::signi
 call	crates/config/src/command/signing/pairs.rs	guard_signing	command::signing::guard::hooks::passes	not(test)
 call	crates/config/src/command/signing/pairs.rs	place_name	command::signing::guard::hooks::judged	not(test)
 call	crates/config/src/command/signing/pairs.rs	place_name	command::signing::guard::hooks::permitted	not(test)
-call	crates/config/src/command/signing/preview.rs	preview_override	command::signing::preview::hooks::looks	not(test)
-call	crates/config/src/command/signing/preview.rs	preview_override	command::signing::preview::hooks::looks	not(test)
-call	crates/config/src/command/signing/preview.rs	preview_override	command::signing::preview::hooks::records_read	not(test)
+call	crates/config/src/command/signing/preview.rs	with_stands	command::signing::preview::hooks::looks	not(test)
+call	crates/config/src/command/signing/preview.rs	with_stands	command::signing::preview::hooks::looks	not(test)
+call	crates/config/src/command/signing/preview.rs	with_stands	command::signing::preview::hooks::records_read	not(test)
 call	crates/config/src/command/signing/release.rs	carry_out	command::signing::turn::hooks::hold_ended	not(test)
 call	crates/config/src/command/signing/release.rs	judged_again	command::signing::preview::hooks::records_read	not(test)
 call	crates/config/src/command/signing/release.rs	publish_release	command::signing::turn::hooks::digested	not(test)

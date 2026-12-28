@@ -4826,7 +4826,22 @@ correct.
 A start looks at each name that the server served signed. If the files no longer have a signed zone there, or if
 the key file of the zone is not the one that signed last, the server holds the name. A held name answers
 SERVFAIL, because the parent can still have the DS record of the old key. Put back the files and the key
-file, and leave the name held until a later version can end the hold.
+file.
+
+The server ends one kind of hold by itself. This is the case where the key file in place is the one that
+signed the name last, and the server still knows it. Once an hour, the server then asks the parent of
+the name for its DS records. It ends the hold where all of these are true:
+
+- Each server of the parent answers, and each one shows the same DS records.
+- Each of these DS records is of a key of that key file.
+- The zone is a primary zone with `[signing]` on, and its `algorithm` and `split_keys` fit the file.
+- No `[[forward]]` and no stub covers the name or its parent.
+- The clock of the server lets a wait end.
+
+The zone then serves signed, as with `tadoru zone signing override <apex> --serve`. The audit names
+`server` as the one who ended the hold, and it keeps the DS records that the parent showed. If one server
+of the parent gives no answer or another answer, the name stays held until the next look. A name of
+local use, such as a name under `.internal`, has no parent to ask, so its hold waits for a person.
 
 If the key file is the right one and the table `[signing]` asks for another algorithm or another `split_keys`,
 the zone goes on with its last signed version. The log and `tadoru zone signing show` name the difference, with

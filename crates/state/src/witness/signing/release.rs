@@ -74,10 +74,33 @@ impl SerialWitness {
         basis: &SigningBasis,
         now: UnixSeconds,
     ) -> Result<WitnessRow, StoreError> {
+        self.release_while(release, &|| true, basis, now)
+    }
+
+    /// [`Self::release`] where what the caller judged apart from the store has to stand, such as the
+    /// age of its look. `is_good` runs in the transaction, so no wait for the turn of this write comes
+    /// after it. It calls nothing of this store.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Self::release`], and [`StoreError::SigningStale`] where `is_good` says no. Each
+    /// writes nothing.
+    pub fn release_while(
+        &self,
+        release: &SigningRelease<'_>,
+        is_good: &dyn Fn() -> bool,
+        basis: &SigningBasis,
+        now: UnixSeconds,
+    ) -> Result<WitnessRow, StoreError> {
         let serve = &release.serve;
         let apex = serve.apex.as_slice();
         self.signing_write(Length::Short, |transaction| {
             decide::stands(transaction, basis)?;
+            if !is_good() {
+                return Err(StoreError::SigningStale {
+                    what: "look at the servers",
+                });
+            }
             if serve.judged_in != basis.active {
                 return Err(decide::REVISION);
             }

@@ -1372,8 +1372,9 @@ server. A script must accept such a value in each field that holds a code. It mu
 state of a DS record as `wait`. In the JSON, the state `add now` is `add_now`.
 
 `zone signing override` ends the hold of a signed name, or its signing. The server holds a name where
-nothing says which key the parent zone names, and the name then answers nothing. No program can know if
-the parent zone fits the key file, so a person decides.
+nothing says which key the parent zone names, and the name then answers nothing. A person decides,
+except in one case: where the parent shows DS records of the key file that signed the name last, the
+server ends the hold by itself, as [Configuration](configuration.md) says.
 
 ```bash
 tadoru zone signing override example.org --serve

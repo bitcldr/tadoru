@@ -17,7 +17,7 @@ use std::sync::atomic::Ordering;
 
 use dns_proto::Name;
 use settings::live::{Live, Snapshot};
-use signer::KeyFile;
+use signer::{KeyFile, KeyFileId};
 use state::{
     AuditState, MAX_TEXT, NewOverride, OverrideEnd, OverrideWay, ServedKey, SigningRelease,
     StoreError,
@@ -30,6 +30,7 @@ use zone_store::zone_clock::{NoSigning, SharedClock, SigningTime, stopped_moment
 
 use super::admission::Room;
 use super::ask::{Ask, AskId, Runs};
+use super::hold_evidence::{Rests, served_key};
 use super::preview::{OverrideError, Stands, other_stop};
 use super::renew::{
     End, Filed, NotRenewed, Read, not_made, refused, same_row, shared, waits, wrote_nothing,
@@ -66,6 +67,8 @@ pub(in crate::command) struct NewRelease<'a> {
     pub(in crate::command) apex: &'a Name<'a>,
     pub(in crate::command) ask: &'a AskId,
     pub(in crate::command) teller: Teller<'a>,
+    /// The look at the parent on which the end rests, where no person asked for it.
+    pub(super) rests: Option<Rests<'a>>,
 }
 
 /// The command, the actor, the apex and the way of an override.
@@ -232,6 +235,7 @@ impl SigningHandle<'_> {
             apex,
             ask,
             teller: Teller::Server,
+            rests: None,
         })
     }
 }
@@ -259,6 +263,7 @@ impl StoppedHandle<'_> {
             apex,
             ask,
             teller: Teller::Stopped(clock),
+            rests: None,
         })
     }
 }
@@ -328,6 +333,11 @@ impl Locked<'_> {
         let Some(judged) = self.judge_release(ask.apex, &kept.taken, turn)? else {
             return Ok(None);
         };
+        if let Some(rests) = ask.rests
+            && !self.still_admits(rests, &judged)
+        {
+            return Err(OverrideError::Changed);
+        }
         let clock = match (ask.teller, self.signing_clock.get()) {
             (Teller::Stopped(host), _) => Told::Stopped(host),
             (Teller::Server, Some(clock)) => Told::By(clock),
@@ -373,6 +383,18 @@ impl Locked<'_> {
                 Err(OverrideError::NotSettled(format!("the override {command}")))
             }
             AuditState::Unknown => Err(OverrideError::NotKnown(command.clone())),
+        }
+    }
+
+    /// Whether the look of `rests` still admits the end of the hold that `judged` found.
+    fn still_admits(&self, rests: Rests<'_>, judged: &Judged) -> bool {
+        let (stands, keys) = (&judged.stands, &*judged.keys);
+        let served = served_key(stands.noted.served);
+        match (&stands.noted.hold, &stands.named) {
+            (Some(hold), Some((_, named))) => {
+                self.rests_admit(rests, &stands.apex, hold.word, (keys, served), named)
+            }
+            _ => false,
         }
     }
 
@@ -602,9 +624,11 @@ impl Locked<'_> {
             source,
             head,
             sizes,
+            keys,
             stands,
             ..
         } = judged;
+        let judged_file = keys.identity();
         let noted = stands.noted;
         let now = UnixSeconds::new(self.wall_now());
         let key = apex_key(source.apex());
@@ -670,7 +694,8 @@ impl Locked<'_> {
         };
         // It stands before the write, so no way out of the write loses it.
         self.owe(&id, Some(Open::Release(Arc::clone(&work))));
-        match self.end_hold(&release, &version, clock, now) {
+        let rests = ask.rests.map(|rests| (rests, &id, judged_file));
+        match self.end_hold(&release, &version, clock, now, rests) {
             Ok(Ok(())) => {}
             Ok(Err(error)) => {
                 tracing::error!(
@@ -805,13 +830,20 @@ impl Locked<'_> {
         version: &Version,
         clock: Told<'_>,
         now: UnixSeconds,
+        rests: Option<(Rests<'_>, &ZoneId, KeyFileId)>,
     ) -> Result<Result<(), StoreError>, End> {
+        if let Some((_, id, judged)) = rests {
+            self.still_rests(id, judged)?;
+        }
         let active = release.serve.judged_in.map(Revision::new);
         self.told(clock, &[version.since()], |last| {
             if !version.times().hold_at(last.wall()) {
                 return refused(NotRenewed::NotMade(NotMade::Times));
             }
-            match self.on_store(active, |store, basis| store.release(release, basis, now)) {
+            let is_good = || rests.is_none_or(|(rests, ..)| self.is_young(rests));
+            match self.on_store(active, |store, basis| {
+                store.release_while(release, &is_good, basis, now)
+            }) {
                 Ok(_) => Ok(Ok(())),
                 Err(error) if wrote_nothing(&error) => refused(NotRenewed::Store(error)),
                 Err(error) => Ok(Err(error)),

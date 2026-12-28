@@ -25,6 +25,7 @@ use crate::generation::{BEFORE_POINTER, FAIL_DISCARD};
 
 mod beside;
 mod dry;
+mod ended;
 mod faults;
 mod first_ds;
 mod keys;

@@ -8,6 +8,7 @@
 //! The task publishes what its last look at each zone found, in memory alone.
 
 mod debt;
+mod held;
 mod look;
 mod report;
 mod rows;
@@ -21,7 +22,7 @@ use std::time::Duration;
 use arc_swap::ArcSwap;
 use config::{
     ConfigManager, LookKeyFault, LookNotWritten, LookRead, LookUnread, LookWrite, OldMark,
-    SignedZone,
+    OverrideError, SignedZone,
 };
 use dns_proto::Name;
 use pipeline::{DnsService, NoLook, ParentAsked};
@@ -30,14 +31,14 @@ use resolver::look::{
     Delivery, LookBudget, NamedServer, ParentReply, ServerQuestion, ServerReply, ServersToAsk,
     ZoneAddresses,
 };
-use signer::KeyFileId;
+use signer::{KeyFileId, ParentEvidence};
 use state::SigningWait;
 use tadoru_core::SigningLooks;
 use tokio::sync::{mpsc, watch};
 use tokio::task::{Id, JoinSet};
 use tokio::time::Instant;
 use zone::ZoneId;
-use zone_store::zone_clock::SharedClock;
+use zone_store::zone_clock::{SharedClock, WaitLook};
 
 use debt::Debts;
 use report::Watch;
@@ -159,6 +160,14 @@ trait Store: Send + Sync + 'static {
     fn write_failed(&self, wait: &SigningWait);
     /// A write of the row of `wait` ended.
     fn write_ended(&self, wait: &SigningWait);
+    /// End the hold of the name at `apex` where `seen`, what the look at its parent that began at
+    /// `at` showed, admits that. `Ok(false)` where it admits no end.
+    fn end_hold(
+        &self,
+        apex: &Name<'_>,
+        seen: &ParentEvidence,
+        at: WaitLook,
+    ) -> Result<bool, OverrideError>;
     /// The zones that ask for a look now, each with the number of its ask.
     fn asked_looks(&self) -> Vec<(ZoneId, u64)>;
     /// A look that began while the ask of `zone` had `number` ended.
@@ -205,6 +214,15 @@ impl Store for ConfigManager {
 
     fn write_ended(&self, wait: &SigningWait) {
         self.zones().signing().write_ended(wait);
+    }
+
+    fn end_hold(
+        &self,
+        apex: &Name<'_>,
+        seen: &ParentEvidence,
+        at: WaitLook,
+    ) -> Result<bool, OverrideError> {
+        self.zones().signing().release_by_evidence(apex, seen, at)
     }
 
     fn asked_looks(&self) -> Vec<(ZoneId, u64)> {
@@ -281,6 +299,9 @@ impl SigningLooking {
     }
 }
 
+/// A held name with its zone, as the read gives it.
+type Held = (ZoneId, Name<'static>);
+
 /// What the task keeps from one read to the next.
 #[derive(Default)]
 struct Memory {
@@ -289,6 +310,8 @@ struct Memory {
     /// Each address that the last look of a zone asked and that confirmed.
     confirmed: HashMap<ZoneId, BTreeSet<SocketAddr>>,
     debts: Debts,
+    /// When the next look at the parent of each held name comes.
+    held: HashMap<ZoneId, Instant>,
     /// The fault of each zone that the last read said.
     faults: HashMap<ZoneId, LookKeyFault>,
     /// Whether the last read failed.
@@ -296,6 +319,18 @@ struct Memory {
 }
 
 impl Memory {
+    /// Take the held names that a read gave, and give those that are due now.
+    fn held(&mut self, found: &[Held], busy: &HashSet<ZoneId>) -> VecDeque<Held> {
+        self.held
+            .retain(|zone, _| found.iter().any(|(one, _)| one == zone));
+        let now = Instant::now();
+        let is_due = |(zone, _): &&Held| {
+            let next = self.held.get(zone);
+            !busy.contains(zone) && next.is_none_or(|&next| next <= now)
+        };
+        found.iter().filter(is_due).cloned().collect()
+    }
+
     /// Take what a read gave, and give the zones that are due now, those that waited longest first.
     fn read(
         &mut self,
@@ -356,6 +391,9 @@ async fn run<N: Network, S: Store>(
     let mut memory = Memory::default();
     let mut waiting: VecDeque<SignedZone> = VecDeque::new();
     let mut looks = JoinSet::new();
+    let mut held_waiting: VecDeque<Held> = VecDeque::new();
+    let mut held_looks = JoinSet::new();
+    let mut held_looked: HashMap<Id, ZoneId> = HashMap::new();
     let mut looked: HashMap<Id, (ZoneId, KeyFileId)> = HashMap::new();
     // The number of the ask that each running look answers.
     let mut answers: HashMap<ZoneId, u64> = HashMap::new();
@@ -364,7 +402,21 @@ async fn run<N: Network, S: Store>(
     // Each look holds a sender while a write of it can run.
     let (writes, mut written) = mpsc::channel::<()>(1);
     loop {
-        while looks.len() < MOST_AT_ONCE
+        // A held name answers nothing, so its look comes first.
+        while looks.len() + held_looks.len() < MOST_AT_ONCE
+            && let Some(one) = held_waiting.pop_front()
+        {
+            let zone = one.0.clone();
+            let look = held::look(
+                Arc::clone(&network),
+                Arc::clone(&store),
+                Arc::clone(&clock),
+                one,
+                writes.clone(),
+            );
+            held_looked.insert(held_looks.spawn(look).id(), zone);
+        }
+        while looks.len() + held_looks.len() < MOST_AT_ONCE
             && let Some(zone) = waiting.pop_front()
         {
             let of = (zone.zone.clone(), zone.file.identity());
@@ -429,12 +481,31 @@ async fn run<N: Network, S: Store>(
                     }
                 }
             }
+            Some(ended) = held_looks.join_next_with_id() => {
+                let id = match ended {
+                    Ok((id, ())) => id,
+                    Err(error) => {
+                        tracing::error!(
+                            target: TARGET,
+                            error = &crate::ended(&error) as &(dyn std::error::Error + 'static),
+                            "a look at the parent of a held name panicked, and the next one comes \
+                             in an hour"
+                        );
+                        error.id()
+                    }
+                };
+                if let Some(zone) = held_looked.remove(&id) {
+                    memory.held.insert(zone, Instant::now() + HOUR);
+                }
+            }
             Some((ended, known)) = read_ended(&mut reading) => match ended {
                 Ok(found) => {
                     let busy = looked.values().map(|(zone, _)| zone.clone()).collect();
                     if let Ok(found) = &found {
                         let signed = found.zones.iter().map(|zone| &zone.zone).collect();
                         store.keep_asked_looks(&signed);
+                        let busy = held_looked.values().cloned().collect();
+                        held_waiting = memory.held(&found.held, &busy);
                     }
                     waiting = memory.read(found, &busy, watch);
                 }
@@ -471,6 +542,7 @@ async fn run<N: Network, S: Store>(
     // A read writes nothing, so the stop does not wait for it.
     let ended = async {
         looks.shutdown().await;
+        held_looks.shutdown().await;
         drop(writes);
         written.recv().await
     };

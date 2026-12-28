@@ -230,6 +230,10 @@ struct Disk {
     said_first: Mutex<Vec<bool>>,
     /// The next writes that carry a TTL of a DS record do not end.
     refuses_ttl: AtomicUsize,
+    /// The held names that the read gives.
+    held_names: Mutex<Vec<(ZoneId, Name<'static>)>>,
+    /// Each end of a hold that was asked, with what the parent showed.
+    ends: Mutex<Vec<ParentEvidence>>,
 }
 
 impl Disk {
@@ -254,6 +258,8 @@ impl Disk {
             unsure: Mutex::default(),
             said_first: Mutex::default(),
             refuses_ttl: AtomicUsize::default(),
+            held_names: Mutex::default(),
+            ends: Mutex::default(),
         })
     }
 
@@ -357,6 +363,16 @@ impl Store for Disk {
             .retain(|kind| *kind != wait.kind);
     }
 
+    fn end_hold(
+        &self,
+        _: &Name<'_>,
+        seen: &ParentEvidence,
+        _: WaitLook,
+    ) -> Result<bool, OverrideError> {
+        self.ends.lock().unwrap().push(seen.clone());
+        Ok(true)
+    }
+
     fn asked_looks(&self) -> Vec<(ZoneId, u64)> {
         self.asked.lock().unwrap().clone()
     }
@@ -446,6 +462,7 @@ impl Disk {
         Ok(LookRead {
             zones: here.map(Self::zone).into_iter().collect(),
             faults: Vec::new(),
+            held: self.held_names.lock().unwrap().clone(),
         })
     }
 
@@ -1709,6 +1726,7 @@ async fn the_zone_that_waited_longest_is_looked_at_first() {
     let found = LookRead {
         zones: vec![zone("later"), zone("sooner"), zone("new")],
         faults: Vec::new(),
+        held: Vec::new(),
     };
     let mut watch = Watch::new(Arc::default());
     let due = memory.read(Ok(found), &HashSet::new(), &mut watch);
@@ -2331,4 +2349,96 @@ async fn the_last_write_of_a_look_keeps_the_ttl_of_a_ds_set() {
             if wait.kind == WaitKind::Unsigned && ds_ttl.largest == Some(777))
     };
     assert!(store.wrote().iter().any(keeps), "{:?}", store.wrote());
+}
+
+fn held_name() -> (ZoneId, Name<'static>) {
+    (ZoneId::new("own").unwrap(), name("example.test"))
+}
+
+/// What a server of the parent answers about the DS set: the set of the first key of `file`.
+fn names_key(file: &KeyFile) -> DsAnswer {
+    let ds = file.keys()[0].key().ds(file.apex()).unwrap();
+    DsAnswer::Names(vec![ds])
+}
+
+/// The hold of a name ends by its parent only where every server of it shows the same DS set.
+/// Breaks: a server that is silent, that differs or that was not asked counts for nothing. A parent
+/// with no DS ends a hold.
+#[tokio::test]
+async fn a_hold_ends_only_where_the_whole_parent_shows_the_same_ds_set() {
+    let (file, other) = (csk(), csk());
+    let same = names_key(&file);
+    let cases = [
+        ("same", Some(same.clone()), false, 1),
+        ("one silent", Some(DsAnswer::Silent), false, 0),
+        ("one with no DS", Some(DsAnswer::Absent), false, 0),
+        ("one with another set", Some(names_key(&other)), false, 0),
+        ("one not asked", Some(same.clone()), true, 0),
+        ("no DS at all", None, false, 0),
+    ];
+    for (case, second, lacks, expected) in cases {
+        let dir = tempfile::tempdir().unwrap();
+        let host = Host::new();
+        let clock = host.clock(dir.path());
+        let network = Net::new(&file, &[(1, Shows::Keys)]);
+        {
+            let mut parent = network.parent.lock().unwrap();
+            if let Some(second) = second {
+                parent[0].ds = same.clone();
+                let mut next = parent[0].clone();
+                (next.address, next.ds) = (ip(101), second);
+                parent.push(next);
+            }
+        }
+        if lacks {
+            network.parent_lacks.lock().unwrap().push(ParentMissing {
+                server: name("ns2.example"),
+                address: None,
+                why: Unasked::Spent,
+                is_above: false,
+                has_answered: false,
+            });
+        }
+        let store = Disk::new(None);
+        let (writes, _written) = mpsc::channel(1);
+        held::look(
+            Arc::clone(&network),
+            Arc::clone(&store),
+            clock,
+            held_name(),
+            writes,
+        )
+        .await;
+        let ends = store.ends.lock().unwrap().clone();
+        assert_eq!(ends.len(), expected, "{case}: {ends:?}");
+        assert!(
+            ends.iter()
+                .all(|seen| matches!(seen, ParentEvidence::Names(_))),
+            "{case}"
+        );
+    }
+}
+
+/// The task looks at the parent of a held name soon after its start, and again an hour later.
+/// Breaks: a held name gets no look, or one at each read.
+#[tokio::test(start_paused = true)]
+async fn a_held_name_gets_a_look_at_its_parent_each_hour() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::new();
+    let clock = host.clock(dir.path());
+    let file = csk();
+    let network = Net::new(&file, &[(1, Shows::Keys)]);
+    network.parent.lock().unwrap()[0].ds = names_key(&file);
+    let store = Disk::new(None);
+    store.held_names.lock().unwrap().push(held_name());
+    let report = Arc::new(ArcSwap::<SigningLooks>::default());
+    let looking = started(network, Arc::clone(&store), clock, report);
+    let ends = || store.ends.lock().unwrap().len();
+    pass(&host, MINUTE).await;
+    assert_eq!(ends(), 1);
+    pass(&host, TICK).await;
+    assert_eq!(ends(), 1);
+    pass(&host, HOUR).await;
+    assert_eq!(ends(), 2);
+    looking.stop().await;
 }

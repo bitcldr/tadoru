@@ -17,8 +17,8 @@ use settings::live::Live;
 use settings::zone_defaults::ZoneDefaults;
 use signer::KeyFile;
 use state::{
-    ApexSeen, DsTtlSeen, LookWrite, RunningWait, SigningFact, SigningRollover, SigningServer,
-    SigningWait, StoreError,
+    ApexSeen, DsTtlSeen, HoldWord, LookWrite, RunningWait, SigningFact, SigningRollover,
+    SigningServer, SigningWait, StoreError,
 };
 use tadoru_core::{Revision, UnixSeconds};
 use zone::{Found, Zone, ZoneId};
@@ -93,6 +93,8 @@ pub struct LookRead {
     pub zones: Vec<SignedZone>,
     /// Each served signed zone that is left out because its key file is not there to read.
     pub faults: Vec<(ZoneId, LookKeyFault)>,
+    /// Each name whose hold what its parent shows can end, with its zone.
+    pub held: Vec<(ZoneId, Name<'static>)>,
 }
 
 /// Tells a read of the looks to its caller once, with `None` where the read did not get that far.
@@ -238,6 +240,12 @@ impl SigningHandle<'_> {
         let defaults = published.server.zone_defaults();
         let restore = rows.last_restore.map(state::RestoreId::octets);
         let mut read = LookRead::default();
+        for hold in rows.holds.iter().filter(|hold| hold.word == HoldWord::Node) {
+            let zone = (published.zones.iter())
+                .find(|zone| apex_key(zone.apex()) == hold.apex && is_signed(zone));
+            read.held
+                .extend(zone.map(|zone| (zone.id().clone(), zone.apex().clone())));
+        }
         for (zone, serial, digest) in of_rows {
             let apex = apex_key(zone.apex());
             let Some(served) = rows.served_signed.iter().find(|row| row.apex == apex) else {

@@ -238,7 +238,7 @@ fn a_save_that_changes_the_servers_of_the_zone_refuses_the_look() {
 }
 
 /// The rows of the store, with no read of the looks, which gives no zone that is stopped or held.
-fn rows(disk: &Disk) -> state::SigningRows {
+pub(super) fn rows(disk: &Disk) -> state::SigningRows {
     let store = state::testing::witness(&state_root(&disk.dir)).unwrap();
     *store.read_all().unwrap().signing
 }
@@ -711,7 +711,7 @@ pub(super) fn ds_wait(server: &Server, seen: &SignedZone) -> SigningWait {
 }
 
 /// A public name, which has a parent that the looks ask.
-const PUBLIC: &str = "example.org";
+pub(super) const PUBLIC: &str = "example.org";
 const PUBLIC_META: &str = "zones/example-org/zone.toml";
 const PUBLIC_RECORDS: &str = "zones/example-org/records.zone";
 const PUBLIC_PLAIN: &str = "name = \"example.org\"\nkind = \"primary\"\n";
@@ -721,7 +721,7 @@ fn public_id() -> zone::ZoneId {
 }
 
 /// A disk whose one signed zone has the public name.
-fn public() -> Disk {
+pub(super) fn public() -> Disk {
     let records = records_at(PUBLIC, 1, 8);
     let disk = Disk::with(&[(PUBLIC_META, PUBLIC_PLAIN), (PUBLIC_RECORDS, &records)]);
     disk.keys.put(&public_id(), &key(PUBLIC).0);

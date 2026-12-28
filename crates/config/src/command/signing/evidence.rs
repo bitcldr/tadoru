@@ -1,6 +1,4 @@
 //! Whether what the parent of a held name shows lets a step try to end the hold.
-//!
-//! No step of this build asks the parent and none ends a hold, so nothing here has a caller yet.
 
 use signer::{KeyFile, KeyFileId, ParentEvidence};
 use state::HoldWord;
@@ -19,7 +17,6 @@ mod tests;
 /// `true` ends nothing: that step still compares the version that it wants to serve with `seen`. The key
 /// file has to be the one of the served version, and each DS of the parent has to be one of its keys.
 /// No time is asked, because no hold ends only because it is old.
-#[cfg_attr(not(all(test, debug_assertions)), allow(dead_code))]
 pub(super) fn evidence_admits(
     word: HoldWord,
     (file, served): (&KeyFile, Option<KeyFileId>),

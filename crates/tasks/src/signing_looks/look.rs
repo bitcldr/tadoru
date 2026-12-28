@@ -30,9 +30,9 @@ use crate::zone_seen::{Naming, ParentSource, ServerList, ServerSources, naming};
 const TARGET: &str = "tadoru::signing_looks::look";
 
 /// How long one look can take.
-const LOOK_TIME: Duration = Duration::from_secs(60);
+pub(super) const LOOK_TIME: Duration = Duration::from_secs(60);
 /// The most replies of the servers of a parent that wait to be read.
-const PARENT_REPLIES: usize = 256;
+pub(super) const PARENT_REPLIES: usize = 256;
 const DNS_PORT: u16 = 53;
 
 /// What a look found.
@@ -283,7 +283,7 @@ fn waited_serial(rows: &Rows, zone: &SignedZone) -> Serial {
 
 /// Whether the servers of the parent are all known, and whether the look at them came to its end. A
 /// person can speak for what the first one lacks, and never for what the second one lacks.
-fn halves(asked: &Result<ParentAsked, NoLook>) -> (bool, bool) {
+pub(super) fn halves(asked: &Result<ParentAsked, NoLook>) -> (bool, bool) {
     let is_cut = |one: &ParentMissing| matches!(one.why, Unasked::Spent | Unasked::OverBound);
     match asked {
         Ok(asked) => (

@@ -163,6 +163,21 @@ impl SigningHandle<'_> {
     ///
     /// [`OverrideError`], where no way can be judged. Nothing is written.
     pub fn preview_override(&self, actor: &str, apex: &Name<'_>) -> Result<Preview, OverrideError> {
+        self.with_stands(apex, |stands, locked| {
+            stands.preview(actor, locked.override_asks())
+        })
+    }
+
+    /// Call `then` with what stands at `apex`, its records read, under the lock of the applier.
+    ///
+    /// # Errors
+    ///
+    /// [`OverrideError`], where no way can be judged. Nothing is written.
+    pub(super) fn with_stands<T>(
+        &self,
+        apex: &Name<'_>,
+        then: impl FnOnce(Stands, &Locked<'_>) -> T,
+    ) -> Result<T, OverrideError> {
         let manager = self.manager;
         let apex = apex.clone().into_owned();
         for _ in 0..TRIES {
@@ -217,7 +232,7 @@ impl SigningHandle<'_> {
             stands.row_stop = again.row_stop;
             let now = system_time(manager.wall_now());
             stands.times = stands.times.filter(|times| times.hold_at(now));
-            return Ok(stands.preview(actor, applying.locked().override_asks()));
+            return Ok(then(stands, &applying.locked()));
         }
         Err(OverrideError::NotSettled(format!(
             "{apex} changed each time that its records were read"
@@ -771,7 +786,7 @@ impl Stands {
 
     /// What stands, one fact in each line. No line has the identity of a key file, because an answer
     /// never shows one.
-    fn lines(&self) -> Vec<String> {
+    pub(super) fn lines(&self) -> Vec<String> {
         let mut lines = vec![match &self.noted.hold {
             None => format!("{} is not held.", self.apex),
             Some(hold) => {
@@ -862,7 +877,7 @@ impl Stands {
     }
 
     /// What the server keeps of `way` for `actor`.
-    fn ask(&self, actor: &str, way: OverrideWay, words: &str, lines: &[String]) -> Ask {
+    pub(super) fn ask(&self, actor: &str, way: OverrideWay, words: &str, lines: &[String]) -> Ask {
         Ask {
             actor: String::from(actor),
             apex: apex_key(&self.apex),

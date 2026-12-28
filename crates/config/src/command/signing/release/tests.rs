@@ -77,6 +77,7 @@ impl Server {
             apex: &name(APEX),
             ask,
             teller: Teller::Server,
+            rests: None,
         })
     }
 
@@ -437,6 +438,7 @@ fn a_request_sent_again_during_the_run_is_not_settled() {
                 apex: &name(APEX),
                 ask: &ask,
                 teller: Teller::Server,
+                rests: None,
             });
             hears.borrow_mut().push(says);
         }
@@ -992,6 +994,7 @@ fn a_command_belongs_to_one_override() {
             apex: &name(apex),
             ask: &ask,
             teller: Teller::Server,
+            rests: None,
         });
         assert_eq!(says, Err(OverrideError::OtherCommand(command("r1"))));
     }

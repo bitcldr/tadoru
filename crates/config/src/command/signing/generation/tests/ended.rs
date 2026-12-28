@@ -1,0 +1,130 @@
+//! The end of the hold of a name by what its parent shows, with a zone of a public name.
+
+use dns_proto::Ds;
+use signer::{DsSet, ParentEvidence};
+use zone_store::zone_clock::{Ask, WaitLook};
+
+use super::looks::{PUBLIC, forward, looked_at, public, rows};
+use super::*;
+use crate::command::signing::guard::tests::name;
+use crate::command::signing::rollover::hooks::OLD_AT;
+
+/// The public zone, held with the word of this node.
+struct Held {
+    disk: Disk,
+    /// The DS of its key file, and one that is of no key of it.
+    own: Ds<'static>,
+    other: Ds<'static>,
+}
+
+fn held() -> Held {
+    let disk = public();
+    let server = disk.start(T0);
+    let file = looked_at(&server).file;
+    let ds = |apex: &str| file.keys()[0].key().ds(&name(apex)).unwrap();
+    let (own, other) = (ds(PUBLIC), ds("other.org"));
+    drop(server);
+    let apex = name(PUBLIC);
+    let wire = crate::command::witness::apex_key(&apex);
+    let store = rusqlite::Connection::open(state_root(&disk.dir).join(state::STATE_FILE)).unwrap();
+    let held = store.execute(
+        "INSERT INTO signing_holds (apex, name, word, restore_id, since)
+         VALUES (?1, ?2, 'node', NULL, 1)",
+        rusqlite::params![wire, PUBLIC],
+    );
+    assert_eq!(held.unwrap(), 1);
+    Held { disk, own, other }
+}
+
+/// What a parent with the one record `ds` shows.
+fn shows(ds: &Ds<'static>) -> ParentEvidence {
+    ParentEvidence::Names(DsSet::new(vec![ds.clone()]).unwrap())
+}
+
+fn now(server: &Server) -> WaitLook {
+    let clock = server.manager.signing_clock.get().unwrap();
+    let look = clock.with_signing_time(Ask::default(), |moment| moment.wait);
+    look.unwrap()
+}
+
+fn end(server: &Server, seen: &ParentEvidence, at: WaitLook) -> Result<bool, String> {
+    let signing = server.manager.zones().signing();
+    let ended = signing.release_by_evidence(&name(PUBLIC), seen, at);
+    ended.map_err(|error| error.to_string())
+}
+
+/// The audit rows of the overrides, each with who asked, what was shown and how it ended.
+fn audits(server: &Server) -> Vec<(String, String, String)> {
+    let store = rusqlite::Connection::open(server.manager.control.path()).unwrap();
+    let mut read = store
+        .prepare("SELECT actor, shown, state FROM signing_overrides")
+        .unwrap();
+    let rows = read.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)));
+    rows.unwrap().map(Result::unwrap).collect()
+}
+
+/// A parent that shows the keys of this node ends the hold, and the zone serves signed. The audit row
+/// names the server and says what the parent showed.
+/// Breaks: the hold stays. No row says who ended it, or what was shown.
+#[test]
+fn a_parent_that_shows_the_keys_of_this_node_ends_the_hold() {
+    let Held { disk, own, .. } = held();
+    let server = disk.start(T0);
+    assert_ne!(answers(&server.live, PUBLIC), "serves");
+    let at = now(&server);
+    assert_eq!(end(&server, &shows(&own), at), Ok(true));
+    assert_eq!(answers(&server.live, PUBLIC), "serves");
+    assert!(rows(&disk).holds.is_empty());
+    let audits = audits(&server);
+    let [(actor, shown, state)] = audits.as_slice() else {
+        panic!("{audits:?}");
+    };
+    assert_eq!((actor.as_str(), state.as_str()), ("server", "applied"));
+    let said = format!(
+        "The parent shows these DS records: key tag {} algorithm",
+        own.key_tag()
+    );
+    assert!(shown.starts_with(&said), "{shown}");
+    assert_eq!(end(&server, &shows(&own), at), Ok(false));
+}
+
+/// What does not admit an end leaves the hold, and writes nothing: a set of other keys, a parent with
+/// no DS, a look that is one hour old, a clock that lets no wait end, and a route over the parent.
+/// Breaks: any of these is not asked.
+#[test]
+fn a_hold_stands_where_the_look_admits_no_end() {
+    for case in ["other keys", "absent", "old", "held clock", "routed"] {
+        let Held { disk, own, other } = held();
+        let server = disk.start(T0);
+        let at = now(&server);
+        let mut seen = shows(&own);
+        match case {
+            "other keys" => seen = shows(&other),
+            "absent" => seen = ParentEvidence::Absent,
+            "old" => OLD_AT.set(1),
+            "held clock" => server.hands.wall.store(T0 - 86_400, Ordering::SeqCst),
+            _ => forward(&server, "route", "org"),
+        }
+        assert_eq!(end(&server, &seen, at), Ok(false), "{case}");
+        OLD_AT.set(0);
+        assert_eq!(rows(&disk).holds.len(), 1, "{case}");
+        assert_eq!(audits(&server), [], "{case}");
+    }
+}
+
+/// The age of the look is asked again for the release, and again in the transaction of its write.
+/// Break: the age is asked where the end is judged first, and nowhere after it.
+#[test]
+fn a_look_that_gets_old_on_the_way_ends_no_hold() {
+    for question in [2, 3] {
+        let Held { disk, own, .. } = held();
+        let server = disk.start(T0);
+        let at = now(&server);
+        OLD_AT.set(question);
+        let ended = end(&server, &shows(&own), at);
+        OLD_AT.set(0);
+        assert!(ended.is_err(), "{question}: {ended:?}");
+        assert_eq!(rows(&disk).holds.len(), 1, "{question}");
+        assert_ne!(answers(&server.live, PUBLIC), "serves", "{question}");
+    }
+}
