@@ -228,7 +228,9 @@ export const ACCOUNTS_WORDS: readonly (readonly [string, string])[] = [
   ["accounts.gone", "That account is gone"],
   ["accounts.action.disable", "Turned off the account {{name}}"],
   ["accounts.action.enable", "Turned on the account {{name}}"],
+  ["accounts.action.totpOn", "Turned on the second factor of {{name}}"],
   ["accounts.action.totpOff", "Took the second factor of {{name}} away"],
+  ["accounts.action.recoveryCodes", "Made new recovery codes for {{name}}"],
   ["accounts.endedSessions", "Ended the sessions of {{name}}"],
   ["groups.title", "Groups"],
   [

@@ -176,8 +176,12 @@ function whatOf(change: AccountChangeRow): ChangeWhat {
       return { key: "accounts.action.disable", values: { name } }
     case "enable":
       return { key: "accounts.action.enable", values: { name } }
+    case "totp-on":
+      return { key: "accounts.action.totpOn", values: { name } }
     case "totp-off":
       return { key: "accounts.action.totpOff", values: { name } }
+    case "recovery-codes":
+      return { key: "accounts.action.recoveryCodes", values: { name } }
     case "delete":
       return { key: "accounts.action.delete", values: { name } }
     case "token":

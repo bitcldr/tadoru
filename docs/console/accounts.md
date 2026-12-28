@@ -479,7 +479,10 @@ has three columns:
   - "Set the password of bob"
   - "Turned off the account bob"
   - "Turned on the account bob"
-  - "Took the second factor of bob away", for `tadoru accounts totp-off` on the host of the server
+  - "Turned on the second factor of bob"
+  - "Took the second factor of bob away", for `tadoru accounts totp-off` on the host of the server, or for a
+    setup token that gave bob a new password
+  - "Made new recovery codes for bob"
   - "Removed the account bob"
   - "Made a token for bob: a dashboard", or "Made a token for bob" for a token with no label
   - "Revoked a token of bob"
@@ -493,6 +496,9 @@ has three columns:
   - "Changed the rights of bob"
   - "Changed bob in a way that this server does not know", for a change that a newer server wrote
     before you went back to this version
+
+This version of the server lets nobody turn on a second factor or make new recovery codes yet. So no row
+says one of the two yet.
 
 If the server is newer than this console, a change that the console does not know shows the word of
 the server, then the name, such as "lock: bob". On a phone, the time and who are on the first line of each row, and the change is on

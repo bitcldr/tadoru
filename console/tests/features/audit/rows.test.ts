@@ -32,7 +32,9 @@ test("each action has its words, and no two are the same", () => {
 test("each action of an account that the server can write has its words", () => {
   const { enum: written } = readFixture().components?.schemas?.AccountChangeAction as { enum: string[] }
   assert.deepEqual(new Set(ACTIONS.accounts), new Set(written))
+  assert.equal(actionWords("totp-on", t, "accounts"), "Turned a second factor on")
   assert.equal(actionWords("totp-off", t, "accounts"), "Took a second factor away")
+  assert.equal(actionWords("recovery-codes", t, "accounts"), "Made new recovery codes")
 })
 
 test("an action of a newer server shows as it comes", () => {

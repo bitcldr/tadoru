@@ -30,7 +30,7 @@ import {
   turnedOnPhrase,
 } from "../../../features/accounts/view.ts"
 import { armedLine, cancelWord } from "../../../lib/form-close.ts"
-import { english, laterWord, withZone } from "../../helpers.ts"
+import { english, laterWord, readFixture, withZone } from "../../helpers.ts"
 
 // 2026-10-19 01:40:12 UTC, which is 10-18 21:40:12 in New York.
 const AT = Date.UTC(2026, 9, 19, 1, 40, 12) / 1000
@@ -221,8 +221,21 @@ test("historyRows gives the words of each action", () => {
   for (const action of ["disable", "enable"] as const) {
     assert.deepEqual(what({ action }), { key: `accounts.action.${action}`, values: { name: "bob" } })
   }
+  assert.deepEqual(what({ action: "totp-on" }), { key: "accounts.action.totpOn", values: { name: "bob" } })
   assert.deepEqual(what({ action: "totp-off" }), { key: "accounts.action.totpOff", values: { name: "bob" } })
+  assert.deepEqual(what({ action: "recovery-codes" }), {
+    key: "accounts.action.recoveryCodes",
+    values: { name: "bob" },
+  })
   assert.deepEqual(what({ action: "unknown" }), { key: "accounts.action.unknown", values: { name: "bob" } })
+})
+
+test("historyRows has words for each action that the server can write", () => {
+  const { enum: written } = readFixture().components?.schemas?.AccountChangeAction as { enum: string[] }
+  for (const action of written) {
+    const [row] = historyRows([change({ action: laterWord(action) })])
+    assert.notEqual(row?.what.key, "accounts.action.other", action)
+  }
 })
 
 test("historyRows gives the word of a later server for an action and a role", () => {
