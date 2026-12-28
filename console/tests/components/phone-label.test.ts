@@ -139,6 +139,11 @@ const LABELS: Readonly<Record<string, readonly string[]>> = {
     "sharedKeys.added",
     "sharedKeys.usedBy",
   ],
+  "features/zones/signing/keys-table.tsx": [
+    "zones.signing.algorithm",
+    "zones.signing.jobLabel",
+    "zones.signing.keyStateLabel",
+  ],
   "features/zones/catalog/made-members-panel.tsx": ["zones.made.why"],
   "features/zones/catalog/members-table.tsx": ["zones.catalog.groups", "zones.made.profile", "zones.catalog.label"],
   "features/zones/stub/aname-table.tsx": ["zones.aname.checked", "zones.aname.succeeded"],

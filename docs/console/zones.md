@@ -480,12 +480,14 @@ The header has these buttons:
   If the server refuses, a toast shows its words.
 - A person who can change the zone or its settings also sees a menu button there. [Change a zone](#change-a-zone) describes it.
 
-The page of a primary zone has two tabs under the header:
+The page of a primary zone has these tabs under the header:
 
 - "Records" shows the records, with a search and "Add record" ([The records](#the-records)). The page
   opens on this tab.
 - "Settings" has the panels "Transfers and NOTIFY", "Dynamic updates", "Zone defaults" and
   "Expiry times".
+- "Signing" says how far the DNSSEC signing of the zone is ([Signing](#signing)). It is there only on a
+  server that can sign zones. No release can do that yet, so you do not see the tab.
 
 The address keeps the open tab and the search, so you can send a link or keep a bookmark.
 
@@ -1468,6 +1470,62 @@ The server also refuses a turn on while it does not trust the clock of this mach
 zone is stopped. Each refusal of the setting shows under the switch, with the words of the server
 for these. A refusal of another setting, such as the NS records of the apex, shows above the
 switch, and so does a refusal that the server gives again for a save that it already took.
+
+## Signing
+
+DNSSEC puts a signature on each answer of a zone. The signature proves to a resolver that the answer is
+real and that nobody changed it on the way. This server signs a primary zone by itself, with a key that
+stays on the server. A secondary zone and a catalog zone have no tab "Signing", because this server does
+not sign them.
+
+No release can sign zones yet, so the tab is not there. This section says what it shows on a server that
+can.
+
+The page reads the signing when you open the tab, and on "Read again". Each account that can view the zone
+sees the whole tab. The tab changes nothing.
+
+The first line is the state:
+
+| State                            | What it means                                                                                |
+| -------------------------------- | -------------------------------------------------------------------------------------------- |
+| "This zone is not signed"        | The zone answers with no signatures                                                          |
+| "Not signed, with a key"         | A key is in place, and nothing signs with it yet                                             |
+| "Waits for its first signatures" | The zone asks for signatures and has none yet, so it gives no answer. The next line says why |
+| "Signed"                         | The zone answers with signatures. The next line says when the first one ends                 |
+| "Held"                           | The server does not know which key the parent zone names, so the name gives no answer        |
+| "Stopped"                        | The zone gives no answer. The next line says why                                             |
+
+The server makes new signatures before the first one ends. If its last try failed, a line in yellow-brown
+says why, and the server tries again by itself. If the first signature ended, the line is red: a resolver
+that checks signatures then refuses the answers. If the server cannot read the key file of the zone, a line
+says so.
+
+An administrator decides about a held name, with the command `tadoru zone signing override` on the server.
+[Command Line](../server/cli.md) describes it.
+
+"Clients see 2026122501. Your records have 2026122500." gives two serials. The signed zone has a serial of
+its own. It also grows when the server makes new signatures and no record changed.
+
+A warning is a line in yellow-brown that says what to do. The zone still answers. For example, a backup
+needs a passphrase once the server has a key of a zone, and an EXPIRE of the SOA record can be too long for
+the signatures.
+
+The table "Keys" shows each key of the zone:
+
+- "Tag" is the number that names the key.
+- "Algorithm" is the kind of the key.
+- "Job" says what the key signs: everything, the keys alone, or the records alone.
+- "State" says "In use", or "Comes" and "Goes" while a new key takes the place of an old one. A key of a
+  zone that is not served signed is "In place". A key that is not the one that signed the zone last says
+  "Does not sign".
+
+Click a key to see its DNSKEY record, the public part of the key. Some registrars take this record in place of
+the DS record, the record with which the parent zone names your key. So the panel has "Copy" only when the
+server says that the DS record can go to the parent zone. Before that, do not give the key to the parent
+zone. A resolver that checks signatures can then refuse the zone.
+
+If a change holds the zones for a moment, the page reads the signing once more. If the server is still busy,
+the tab shows its words and "Try again".
 
 ## ANAME records
 

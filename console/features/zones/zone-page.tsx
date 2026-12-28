@@ -20,6 +20,7 @@ import { RecordsPart } from "@/features/zones/records/records-part"
 import type { RecordsEditing } from "@/features/zones/records/records-table"
 import { NsTtlPanel } from "@/features/zones/ns-ttl-panel"
 import { RecordExpiryPanel } from "@/features/zones/record-expiry-panel"
+import { SigningTab } from "@/features/zones/signing/tab"
 import { UpdatesPanel } from "@/features/zones/updates/updates-panel"
 import { consumerOf, madeMembers } from "@/features/zones/catalog/made-members"
 import { MadeMembersPanel } from "@/features/zones/catalog/made-members-panel"
@@ -49,6 +50,7 @@ import { handoffStep } from "@/lib/records-handoff"
 import { useCan } from "@/hooks/use-can"
 import { useSession } from "@/contexts/session"
 import { useZoneRights } from "@/hooks/use-zone-rights"
+import { rightsOf } from "@/lib/session/rights"
 import { menuRights } from "@/features/zones/remove"
 import { useUnsaved } from "@/contexts/unsaved"
 import { importOpen } from "@/features/zones/import/records-import"
@@ -56,12 +58,13 @@ import { useRecordsImport } from "@/features/zones/import/use-records-import"
 import { useRecordsSave } from "@/features/zones/records/use-records-save"
 import { useZoneChange } from "@/features/zones/use-zone-change"
 import { useFindPanel } from "@/features/zones/use-find-panel"
-import { exportChange, recordsQuery, recordsView, zoneQuery } from "@/features/zones/reads"
+import { exportChange, recordsQuery, recordsView, signingQuery, zoneQuery } from "@/features/zones/reads"
 import { keys as cacheKeys } from "@/lib/api/keys"
 import { settingsQuery } from "@/lib/api/settings"
 import { type RecordLine, type ZonesRead, zonesQuery } from "@/lib/api/zones"
 import { downloadText } from "@/lib/download"
 import { failed } from "@/lib/feedback/toast"
+import type { Problem } from "@/lib/api/problem"
 import type { Phrase } from "@/lib/phrase"
 import type { ZonePending } from "@/features/zones/add"
 import { questionKeys } from "@/features/zones/change"
@@ -108,7 +111,7 @@ import { canChangeRecords } from "@/lib/zone-rights"
 
 // The page of one zone, /zones/<id>/: its header, its records page by page,
 // and "Download zone file". A primary zone has its records and its settings in
-// two tabs, and a catalog zone and a secondary catalog their members and their records, so the list that
+// two tabs, with a third one for its signing where the server can sign it, and a catalog zone and a secondary catalog their members and their records, so the list that
 // most visits are for comes first. The id comes from the path. The page does not
 // poll. It reads on open and on "Read again".
 export function ZonePage() {
@@ -186,6 +189,7 @@ function ZoneBody({ id }: { id: string }) {
     clock.clear()
     reload()
     void client.invalidateQueries({ queryKey: cacheKeys.settings("server"), exact: true })
+    void client.invalidateQueries({ queryKey: cacheKeys.zoneSigning(id), exact: true })
   }
   const change = useZoneChange({
     id,
@@ -209,7 +213,11 @@ function ZoneBody({ id }: { id: string }) {
   // a route reads: not a stub, and not a local root. The page reads them
   // itself, so the tag of If-Match and the read of the draft come from the
   // render that shows the records, with no effect between.
-  const gone = error !== null && !reading && zoneGone(error)
+  const signs = zone !== null && zoneTab(zoneTabs(zone.data), tabInAddress) === "signing"
+  // The signing reads when its tab opens. A closed tab sends no read, and keeps what it read.
+  const signing = useQuery({ ...signingQuery(id), enabled: signs })
+  const noZone = (problem: Problem | null, busy: boolean) => problem !== null && !busy && zoneGone(problem)
+  const gone = noZone(error, reading) || noZone(signing.error, signing.isFetching)
   const hasRecords = zone !== null && readsRecords(zone.data.kind) && !gone
   const records = useInfiniteQuery({ ...recordsQuery(id), enabled: hasRecords })
   const view = useMemo(() => recordsView(records.data), [records.data])
@@ -350,7 +358,7 @@ function ZoneBody({ id }: { id: string }) {
     : undefined
   const count = changeCount(draft)
   const waits = draftWaits(zone.data, rights, count)
-  const tabs = zoneTabs(zone.data.kind)
+  const tabs = zoneTabs(zone.data)
   const tab = zoneTab(tabs, tabInAddress)
   // A move of the tab replaces the address, so Back leaves the page.
   const openTab = (next: ZoneTab) =>
@@ -456,6 +464,16 @@ function ZoneBody({ id }: { id: string }) {
         <NsTtlPanel zone={zone.data} tag={zone.etag} />
         <RecordExpiryPanel zone={zone.data} tag={zone.etag} />
       </>
+    ),
+    signing: (
+      <SigningTab
+        read={signing.data ?? null}
+        problem={signing.error}
+        busy={signing.isFetching}
+        onRetry={() => void signing.refetch()}
+        decides={rightsOf(session).admin}
+        enabled={zone.data.enabled}
+      />
     ),
   }
   return (

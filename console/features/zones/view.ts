@@ -372,10 +372,11 @@ export function zoneGone(problem: Problem): boolean {
 }
 
 // The tabs of the page of a zone, the first one open. A kind with one part has none.
-export type ZoneTab = "members" | "records" | "settings"
+// "Signing" is there only where the server says that it can sign the zone.
+export type ZoneTab = "members" | "records" | "settings" | "signing"
 
-export function zoneTabs(kind: string): readonly ZoneTab[] {
-  if (kind === "primary") return ["records", "settings"]
+export function zoneTabs({ kind, can_sign: canSign }: Pick<ZoneRow, "kind" | "can_sign">): readonly ZoneTab[] {
+  if (kind === "primary") return canSign === true ? ["records", "settings", "signing"] : ["records", "settings"]
   return kind === "catalog" || kind === "secondary_catalog" ? ["members", "records"] : []
 }
 

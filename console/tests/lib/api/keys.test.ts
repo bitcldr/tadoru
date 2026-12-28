@@ -107,6 +107,7 @@ const TABLE: [Change, Action[]][] = [
     [
       invalidate(["zones", "list"]),
       invalidate(["zones", "one", "z1"]),
+      invalidate(["zones", "signing", "z1"]),
       invalidate(["health"]),
       restart(["revisions", "list"]),
     ],
@@ -116,6 +117,7 @@ const TABLE: [Change, Action[]][] = [
     [
       invalidate(["zones", "list"]),
       invalidate(["zones", "one", "z1"]),
+      invalidate(["zones", "signing", "z1"]),
       invalidate(["health"]),
       restart(["revisions", "list"]),
       reset(["zones", "records", "z1"]),
@@ -123,7 +125,12 @@ const TABLE: [Change, Action[]][] = [
   ],
   [
     { kind: "records", id: "z1" },
-    [invalidate(["zones", "one", "z1"]), invalidate(["zones", "list"]), reset(["zones", "records", "z1"])],
+    [
+      invalidate(["zones", "one", "z1"]),
+      invalidate(["zones", "signing", "z1"]),
+      invalidate(["zones", "list"]),
+      reset(["zones", "records", "z1"]),
+    ],
   ],
   // The catalog zone lists its members, and the version of its records moves with each member.
   [
@@ -181,6 +188,7 @@ test("a rollback resets each family of pages and marks every other family but th
     invalidate(["zones", "list"], false),
     invalidate(["zones", "one"], false),
     reset(["zones", "records"], false),
+    invalidate(["zones", "signing"], false),
     invalidate(["tsig-keys"], false),
     invalidate(["transfer-identity"], false),
   ])
@@ -227,6 +235,7 @@ test("each key of the table belongs to one family", () => {
     keys.sessionsOf("own"),
     keys.zone("z1"),
     keys.records("z1"),
+    keys.zoneSigning("z1"),
   ]
   for (const key of sample) {
     const owners = families.filter((family) => overlaps(family.key, key) && family.key.length <= key.length)

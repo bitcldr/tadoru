@@ -1,0 +1,31 @@
+// The route of the signing of one zone. The answer has the public part of each key alone.
+// The client sends the forgery token. Tests give their own fetch as the last parameter.
+import { call, type Result } from "./client.ts"
+import { show } from "./gen/sdk.gen.ts"
+import type * as Gen from "./gen/types.gen.ts"
+import type { Problem } from "./problem.ts"
+
+export type ZoneSigning = Gen.ZoneSigning
+export type ZoneKeyRow = Gen.ZoneKeyRow
+export type SigningState = Gen.SigningState
+export type SigningStopCode = Gen.SigningStopCode
+export type SigningWarningCode = Gen.SigningWarningCode
+export type SigningWarningRow = Gen.SigningWarningRow
+export type RenewalFaultCode = Gen.RenewalFaultCode
+export type KeyFaultCode = Gen.KeyFaultCode
+
+// The state of the signing of a zone, its public keys and its DS records.
+export function readZoneSigning(id: string, signal?: AbortSignal, send?: typeof fetch): Promise<Result<ZoneSigning>> {
+  return call(show({ path: { id }, signal, fetch: send }))
+}
+
+// The server gives this answer while a change holds the zones, with the seconds to wait in Retry-After.
+const SIGNING_BUSY = "/problems/signing-busy"
+const LONGEST_WAIT_SECONDS = 10
+
+// How long a page waits before it reads the signing once more, or null where it shows the problem. The
+// first signing-busy of a read alone gets a second read.
+export function signingRetryMs(problem: Problem, tries: number): number | null {
+  if (tries > 0 || problem.status !== 503 || problem.type !== SIGNING_BUSY) return null
+  return Math.min(problem.retry_after ?? 1, LONGEST_WAIT_SECONDS) * 1000
+}

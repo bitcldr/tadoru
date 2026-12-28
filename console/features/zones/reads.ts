@@ -29,6 +29,7 @@ import {
   readRecords,
   readZone,
 } from "../../lib/api/zones.ts"
+import { readZoneSigning, signingRetryMs, type ZoneSigning } from "../../lib/api/zone-signing.ts"
 import { sendKeyed, type SentOutcome } from "../../lib/drafts/save.ts"
 import type { ReadZone } from "./change.ts"
 import { convertReads } from "./convert/convert.ts"
@@ -49,6 +50,21 @@ export function zoneQuery(id: string, send?: typeof fetch, now: () => number = D
       const data = unwrap(result)
       return { data, at: now(), etag: result.ok ? result.etag : undefined }
     },
+  }
+}
+
+// The signing of one zone, with the time of its read, because the end of a signature is compared with it.
+export type SigningRead = { data: ZoneSigning; at: number }
+
+export function signingQuery(id: string, send?: typeof fetch, now: () => number = Date.now) {
+  return {
+    queryKey: keys.zoneSigning(id),
+    queryFn: async ({ signal }: QueryFunctionContext): Promise<SigningRead> => ({
+      data: unwrap(await readZoneSigning(id, signal, send)),
+      at: now(),
+    }),
+    retry: (failures: number, problem: Problem) => signingRetryMs(problem, failures) !== null,
+    retryDelay: (failures: number, problem: Problem) => signingRetryMs(problem, failures) ?? 0,
   }
 }
 

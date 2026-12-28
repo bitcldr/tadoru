@@ -1,0 +1,220 @@
+// The words of the tab "Signing" (features/zones/signing/view.ts). The codes come from the API document,
+// so a new code of the server fails here until it has its words.
+import assert from "node:assert/strict"
+import { test } from "node:test"
+
+import {
+  signingKeys,
+  signingLines,
+  signingSerials,
+  signingWarnings,
+  signingWord,
+} from "../../../../features/zones/signing/view.ts"
+import type {
+  KeyFaultCode,
+  RenewalFaultCode,
+  SigningState,
+  SigningStopCode,
+  SigningWarningCode,
+  ZoneSigning,
+} from "../../../../lib/api/zone-signing.ts"
+import { formatHourOfDate } from "../../../../lib/format.ts"
+import { english, laterWord, readFixture } from "../../../helpers.ts"
+
+const DAY = 86_400
+const NOW = Date.UTC(2026, 11, 28)
+const END = NOW / 1000 + 20 * DAY
+
+function codesOf<T extends string>(schema: string): T[] {
+  const { components } = readFixture() as unknown as { components: { schemas: Record<string, { enum: T[] }> } }
+  return components.schemas[schema]?.enum ?? []
+}
+
+const KEY = { tag: 60485, algorithm: "ecdsap256sha256", role: "csk", state: "active", dnskey: "257 3 13 oJMR" }
+const DS = { tag: 60485, record: "60485 13 2 D4B7", state: "add_now" } as const
+
+const signed = (parts: Partial<ZoneSigning> = {}): ZoneSigning => ({
+  zone: "example-org",
+  name: "example.org.",
+  state: "signed",
+  keys: [KEY],
+  ds: [DS],
+  warnings: [],
+  serial: 2026122501,
+  source_serial: 2026122500,
+  signatures_end: END,
+  renewal: { due_at: END - 15 * DAY },
+  ...parts,
+})
+// A zone that gives no signed answer has no serial, no end and no renewal.
+const unsigned = (state: SigningState, parts: Partial<ZoneSigning> = {}) =>
+  signed({
+    state,
+    serial: undefined,
+    source_serial: undefined,
+    signatures_end: undefined,
+    renewal: undefined,
+    ...parts,
+  })
+
+const lines = (signing: ZoneSigning, decides = false, enabled = true) =>
+  signingLines(signing, NOW, { decides, enabled })
+const keysOf = (signing: ZoneSigning, decides = false) => lines(signing, decides).map((line) => line.key)
+const isText = (key: string) => assert.equal(typeof english(key), "string", key)
+
+test("each state of the API document has its word and its color, and an unknown one shows as it is", () => {
+  const colors: Record<SigningState, string | null> = {
+    not_signed: null,
+    key_ready: null,
+    waits: "ochre",
+    stopped: "crimson",
+    signed: "pine",
+    held: "crimson",
+  }
+  assert.deepEqual(codesOf<SigningState>("SigningState").sort(), Object.keys(colors).sort())
+  for (const [state, color] of Object.entries(colors)) {
+    assert.deepEqual(signingWord(state), { word: { key: `zones.signing.state.${state}`, values: {} }, color })
+    isText(`zones.signing.state.${state}`)
+  }
+  for (const word of ["resting", "constructor"]) {
+    assert.deepEqual(signingWord(word), { word: { key: "zones.signing.stateOther", values: { word } }, color: null })
+  }
+  assert.match(String(english("zones.signing.stateOther")), /\{\{word\}\}/)
+})
+
+test("each stop says why, with a zone that waits and with a stopped one, and an unknown stop shows its word", () => {
+  const stops = codesOf<SigningStopCode>("SigningStopCode")
+  assert.equal(stops.length >= 8, true)
+  for (const state of ["waits", "stopped"] as const) {
+    for (const stop of stops) {
+      assert.deepEqual(keysOf(unsigned(state, { stop })), [`zones.signing.stop.${stop}`])
+      isText(`zones.signing.stop.${stop}`)
+    }
+    assert.deepEqual(lines(unsigned(state, { stop: laterWord("moon") })), [
+      { key: "zones.signing.stopOther", values: { word: "moon" }, tone: null },
+    ])
+  }
+})
+
+test("a zone that is turned off says that, and not that it waits for the server", () => {
+  const off = (stop: SigningStopCode) => lines(unsigned("waits", { stop }), false, false).map((line) => line.key)
+  assert.deepEqual(off("waits_for_signature"), ["zones.signing.off"])
+  assert.deepEqual(off("signing_lost"), ["zones.signing.stop.signing_lost"])
+})
+
+test("a signed zone says when the first signature ends, and promises new ones only where the server can make them", () => {
+  const at = formatHourOfDate(END * 1000)
+  assert.deepEqual(lines(signed()), [{ key: "zones.signing.ends", values: { at }, tone: null }])
+  assert.match(String(english("zones.signing.ends")), /new ones/)
+  assert.deepEqual(keysOf(signed({ renewal: { due_at: END, fault: "disk" } })), [
+    "zones.signing.endsOnly",
+    "zones.signing.renewal.disk",
+    "zones.signing.renewalAgain",
+  ])
+  assert.deepEqual(keysOf(signed({ renewal: {} })), ["zones.signing.endsOnly", "zones.signing.noRenewal"])
+  assert.doesNotMatch(String(english("zones.signing.endsOnly")), /new/)
+  assert.deepEqual(keysOf(signed({ signatures_end: undefined, renewal: undefined })), ["zones.signing.endUnknown"])
+})
+
+test("a signature that ended is crimson, from the second of its end", () => {
+  const ended = (end: number) => lines(signed({ signatures_end: end }))[0]
+  assert.equal(ended(NOW / 1000)?.key, "zones.signing.ended")
+  assert.equal(ended(NOW / 1000)?.tone, "crimson")
+  assert.equal(ended(NOW / 1000 + 1)?.key, "zones.signing.ends")
+})
+
+test("each fault of a renewal and of the key file has its words in ochre, and an unknown one shows its word", () => {
+  for (const fault of codesOf<RenewalFaultCode>("RenewalFaultCode")) {
+    const line = lines(signed({ renewal: { due_at: END, fault } }))[1]
+    assert.deepEqual(line, { key: `zones.signing.renewal.${fault}`, values: {}, tone: "ochre" })
+    isText(`zones.signing.renewal.${fault}`)
+  }
+  for (const fault of codesOf<KeyFaultCode>("KeyFaultCode")) {
+    const line = lines(unsigned("not_signed", { keys: [], ds: [], key_fault: fault }))
+    assert.deepEqual(line, [{ key: `zones.signing.keyFault.${fault}`, values: {}, tone: "ochre" }])
+    isText(`zones.signing.keyFault.${fault}`)
+  }
+  assert.deepEqual(lines(signed({ renewal: { due_at: END, fault: laterWord("moon") } }))[1], {
+    key: "zones.signing.renewalOther",
+    values: { word: "moon" },
+    tone: "ochre",
+  })
+  assert.deepEqual(lines(unsigned("not_signed", { key_fault: laterWord("moon") })), [
+    { key: "zones.signing.keyFaultOther", values: { word: "moon" }, tone: "ochre" },
+  ])
+})
+
+test("a held zone says who decides, by the account", () => {
+  assert.deepEqual(keysOf(unsigned("held")), ["zones.signing.held", "zones.signing.heldAdmin"])
+  assert.deepEqual(keysOf(unsigned("held"), true), ["zones.signing.held", "zones.signing.heldYou"])
+})
+
+test("each warning has its words, and the two with numbers name them", () => {
+  const codes = codesOf<SigningWarningCode>("SigningWarningCode")
+  assert.equal(codes.length >= 7, true)
+  for (const code of codes) {
+    assert.deepEqual(signingWarnings(signed({ warnings: [{ code }] }), "en"), [
+      { key: `zones.signing.warning.${code}`, values: {} },
+    ])
+    isText(`zones.signing.warning.${code}`)
+  }
+  const long = { code: "expire_too_long", expire: 2_419_200, at_most: 1_209_600 } as const
+  assert.deepEqual(signingWarnings(signed({ retired_keys: 2, warnings: [long, { code: "retired_keys" }] }), "en"), [
+    { key: "zones.signing.expireNumbers", values: { expire: 2_419_200, most: 1_209_600, span: "14 days" } },
+    { key: "zones.signing.retiredCount", values: { count: 2 } },
+  ])
+  assert.deepEqual(signingWarnings(signed({ warnings: [{ code: laterWord("moon") }] }), "en"), [
+    { key: "zones.signing.warningOther", values: { word: "moon" } },
+  ])
+})
+
+test("the serials show only where a signed version serves", () => {
+  assert.deepEqual(signingSerials(signed()), {
+    key: "zones.signing.serials",
+    values: { serial: 2026122501, source: 2026122500 },
+  })
+  assert.equal(signingSerials(unsigned("key_ready")), null)
+})
+
+test("a key shows its job and its state, and an unknown word shows as it is", () => {
+  const keys = signingKeys(
+    signed({
+      keys: [
+        { ...KEY, role: "ksk" },
+        { ...KEY, tag: 1, role: "zsk", state: "incoming" },
+        { ...KEY, tag: 2, role: "zsk", state: "outgoing" },
+        { ...KEY, tag: 3, role: "moon", state: "resting" },
+      ],
+    }),
+  )
+  assert.deepEqual(
+    keys.map((key) => [key.job, key.state].map((phrase) => phrase.values.word ?? english(phrase.key))),
+    [
+      ["Signs the keys", "In use"],
+      ["Signs the records", "Comes"],
+      ["Signs the records", "Goes"],
+      ["moon", "resting"],
+    ],
+  )
+  assert.equal(keys[0]?.record, "example.org. IN DNSKEY 257 3 13 oJMR")
+})
+
+test("a key is in use only in a zone that is served signed, and not where another key signed the zone", () => {
+  const stateOf = (signing: ZoneSigning) => english(signingKeys(signing)[0]?.state.key ?? "")
+  assert.equal(stateOf(signed()), "In use")
+  for (const state of ["key_ready", "waits", "stopped", "held"] as const) {
+    assert.equal(stateOf(unsigned(state)), "In place", state)
+  }
+  assert.equal(stateOf(signed({ warnings: [{ code: "other_key_file" }] })), "Does not sign")
+})
+
+test("a person takes a key away only where each DS record of its tag can go to the parent zone", () => {
+  const use = (parts: Partial<ZoneSigning>) => signingKeys(signed(parts))[0]?.use
+  assert.equal(use({}), "copy")
+  for (const state of [...codesOf<string>("DsStateCode"), "ready", "constructor", ""]) {
+    if (state !== "add_now") assert.equal(use({ ds: [{ ...DS, state: laterWord(state) }] }), "wait", state)
+  }
+  assert.equal(use({ ds: [DS, { ...DS, state: "wait" }] }), "wait")
+  assert.equal(use({ ds: [{ ...DS, tag: 7 }] }), null)
+  assert.equal(use({ warnings: [{ code: "other_key_file" }] }), "other")
+})

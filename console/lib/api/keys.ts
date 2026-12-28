@@ -68,6 +68,8 @@ export const keys = {
   zones: ["zones", "list"],
   zone: (id: string) => ["zones", "one", id],
   records: (id: string) => ["zones", "records", id],
+  // The state, the public keys and the DS records of a zone that this server signs.
+  zoneSigning: (id: string) => ["zones", "signing", id],
   // The shared keys of TSIG. No answer of the list holds a secret.
   tsigKeys: ["tsig-keys"],
   // The client identity of zone transfers of this node. No answer holds its key.
@@ -110,6 +112,7 @@ export const families: readonly { key: QueryKey; kind: "plain" | "pages" | "rest
   { key: keys.zones, kind: "plain" },
   { key: ["zones", "one"], kind: "plain" },
   { key: ["zones", "records"], kind: "pages" },
+  { key: ["zones", "signing"], kind: "plain" },
   { key: keys.tsigKeys, kind: "plain" },
   { key: keys.transferIdentity, kind: "plain" },
 ]
@@ -237,11 +240,23 @@ export function afterChange(change: Change): Action[] {
       return [invalidate(keys.zones), invalidate(keys.health), ...newRevision()]
     // The health names each name that gives no answer once its zone is off or gone.
     case "zone":
-      return [invalidate(keys.zones), invalidate(keys.zone(change.id)), invalidate(keys.health), ...newRevision()]
+      return [
+        invalidate(keys.zones),
+        invalidate(keys.zone(change.id)),
+        invalidate(keys.zoneSigning(change.id)),
+        invalidate(keys.health),
+        ...newRevision(),
+      ]
     case "zone-file":
       return [...afterChange({ kind: "zone", id: change.id }), reset(keys.records(change.id))]
+    // The signed zone has a new serial and new signatures.
     case "records":
-      return [invalidate(keys.zone(change.id)), invalidate(keys.zones), reset(keys.records(change.id))]
+      return [
+        invalidate(keys.zone(change.id)),
+        invalidate(keys.zoneSigning(change.id)),
+        invalidate(keys.zones),
+        reset(keys.records(change.id)),
+      ]
     // The catalog zone lists its members, and the version of its records moves with each member, so
     // its records reset. The member changes its zone.toml.
     case "catalog-member":
