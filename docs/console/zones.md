@@ -1521,17 +1521,19 @@ zone. So wait until the page says "Add the DS record at the parent zone".
 
 Until then, the title is "Do not add the DS record yet", and the line under it says why:
 
-| What the page says                                    | What to do                                                        |
-| ----------------------------------------------------- | ----------------------------------------------------------------- |
-| Old answers must leave each cache first               | Wait. "The wait is at 2 of 7 days" says how far it is             |
-| A server of the zone does not show the signatures yet | Correct the servers in the list. The wait stands still until then |
-| The server does not know each name server             | Look at the name servers that the parent zone names               |
-| A forwarder or a stub zone covers the parent zone     | Nothing for a private name. The server cannot ask such a parent   |
-| The zone gives no signed answer now                   | Correct the state of the zone first                               |
-| The key file is not the one that signed the zone last | Put that key file back                                            |
-| A key of the zone changes now                         | Wait for the end of that change                                   |
-| The wait for this key did not begin yet               | Wait                                                              |
-| The server cannot read how far the record is          | Read the log of the server                                        |
+| What the page says                                     | What to do                                                           |
+| ------------------------------------------------------ | -------------------------------------------------------------------- |
+| Old answers must leave each cache first                | Wait. "The wait is at 2 of 7 days" says how far it is                |
+| The server did not look at the servers of the zone yet | Wait for the first look, then click "Read again"                     |
+| The zone is not signed yet                             | Sign the zone first                                                  |
+| A server of the zone does not show the signatures yet  | Correct the servers in the list. The wait stands still until then    |
+| The server does not know each name server              | Look at the name servers that the parent zone names                  |
+| A forwarder or a stub zone covers the parent zone      | Nothing for a private name. The server cannot ask such a parent      |
+| The zone gives no signed answer now                    | Correct the state of the zone first                                  |
+| The key file is not the one that signed the zone last  | Put that key file back                                               |
+| A key of the zone changes                              | Follow the steps of that change. They say what the parent zone needs |
+| The wait for this key did not begin yet                | Wait                                                                 |
+| The server cannot read how far the record is           | Read the log of the server                                           |
 
 If you added the record already, leave it there, whatever the reason is. Another reason comes from a newer
 server, and the record must wait then too.
@@ -1541,13 +1543,18 @@ where the server found it, and "Answer" says what is wrong. Lines under the list
 more servers, or servers that your account cannot see. If the look did not judge each server, a server in the
 list can be healthy.
 
-"Compare with the parent zone" opens the record, for a person who added it before. It has no "Copy". Select the
-box "This is a private name, and no public parent has it" to get "Copy". For a record of a key that does not
-sign the zone, there is no box, and no parent zone must get the record.
+"Compare with the parent zone" opens the record, for a person who added it before. It has no "Copy". Where the
+server can never end the wait of a private name, it has a box. Select the box to say that no public parent has the
+name, that each server of the zone has the signed zone, and that the wait is over since then. Then you get
+"Copy". No other wait has a box, because it ends by itself or something needs a correction first. Never give a
+parent zone the record of a key that does not sign the zone.
 
 When the record can go to the parent zone, the page shows it in the four parts that most registrars ask for:
 "Key tag", "Algorithm", "Digest type" and "Digest". "Copy" takes the whole line. If you lowered a TTL of more
 than 4 days right before you signed the zone, wait until that TTL is over.
+
+If the signatures of the zone ended, the page asks for no DS record and has no "Copy", because a resolver that
+checks signatures refuses the zone then. First the zone needs new signatures.
 
 A line says what the parent zone had at the last look of the server, which can be a day old:
 

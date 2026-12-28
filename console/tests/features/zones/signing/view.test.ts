@@ -217,6 +217,7 @@ test("a key shows its job and its state, and an unknown word shows as it is", ()
         { ...KEY, tag: 3, role: "moon", state: "resting" },
       ],
     }),
+    NOW,
   )
   assert.deepEqual(
     keys.map((key) => [key.job, key.state].map((phrase) => phrase.values.word ?? english(phrase.key))),
@@ -231,7 +232,7 @@ test("a key shows its job and its state, and an unknown word shows as it is", ()
 })
 
 test("a key is in use only in a zone that is served signed, and not where another key signed the zone", () => {
-  const stateOf = (signing: ZoneSigning) => english(signingKeys(signing)[0]?.state.key ?? "")
+  const stateOf = (signing: ZoneSigning) => english(signingKeys(signing, NOW)[0]?.state.key ?? "")
   assert.equal(stateOf(signed()), "In use")
   for (const state of ["key_ready", "waits", "stopped", "held"] as const) {
     assert.equal(stateOf(unsigned(state)), "In place", state)
@@ -242,7 +243,7 @@ test("a key is in use only in a zone that is served signed, and not where anothe
 })
 
 test("a person takes a key away only where each DS record of its tag can go to the parent zone", () => {
-  const use = (parts: Partial<ZoneSigning>) => signingKeys(signed(parts))[0]?.use
+  const use = (parts: Partial<ZoneSigning>) => signingKeys(signed(parts), NOW)[0]?.use
   assert.equal(use({}), "copy")
   for (const state of [...codesOf<string>("DsStateCode"), "ready", "constructor", ""]) {
     if (state !== "add_now") assert.equal(use({ ds: [{ ...DS, state: laterWord(state) }] }), "wait", state)
@@ -250,4 +251,8 @@ test("a person takes a key away only where each DS record of its tag can go to t
   assert.equal(use({ ds: [DS, { ...DS, state: "wait" }] }), "wait")
   assert.equal(use({ ds: [{ ...DS, tag: 7 }] }), null)
   assert.equal(use({ warnings: [{ code: "other_key_file" }] }), "other")
+  // A key of a zone whose signatures ended goes nowhere, except where the parent has its record already.
+  assert.equal(use({ signatures_end: NOW / 1000 }), "wait")
+  const parent = { at: NOW / 1000, seen: "this_key" as const, tags: [KEY.tag] }
+  assert.equal(use({ signatures_end: NOW / 1000, parent }), "copy")
 })

@@ -218,7 +218,10 @@ export const ZONE_SIGNING_WORDS: readonly (readonly [string, string])[] = [
     "zones.signing.ds.reason.other_key_file",
     "The key file of the zone is not the one that signed the zone last, or it is missing. Put that key file back.",
   ],
-  ["zones.signing.ds.reason.key_change", "A key of the zone changes now. Wait for the end of that change."],
+  [
+    "zones.signing.ds.reason.key_change",
+    "A key of the zone changes. The steps of that change say what the parent zone needs.",
+  ],
   ["zones.signing.ds.reason.other_key", "The wait for this key did not begin yet."],
   [
     "zones.signing.ds.reason.facts_unknown",
@@ -308,6 +311,12 @@ export const ZONE_SIGNING_WORDS: readonly (readonly [string, string])[] = [
   ["zones.signing.ds.line", "The whole record"],
   ["zones.signing.ds.compare", "Compare with the parent zone"],
   ["zones.signing.ds.compareHelp", "If the parent zone has a DS record already, compare it with this one."],
-  ["zones.signing.ds.private", "This is a private name, and no public parent has it"],
+  [
+    "zones.signing.ds.private",
+    "This is a private name, and no public parent has it. Each server of the zone has the signed zone, and {{span}} are over since then.",
+  ],
   ["zones.signing.ds.never", "This record is of a key that does not sign the zone. Do not give it to the parent zone."],
+  ["zones.signing.ds.ended", "The signatures of the zone ended. Do not add the record until the zone has new ones."],
+  ["zones.signing.ds.noLook", "The server did not look at the servers of the zone yet."],
+  ["zones.signing.ds.signFirst", "The zone is not signed yet. Sign it first."],
 ]

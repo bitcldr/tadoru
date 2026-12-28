@@ -13,11 +13,13 @@ import type {
 import { formatHourOfDate } from "../../../lib/format.ts"
 import { DAY_MS, HOUR_MS, MINUTE_MS, SECOND_MS } from "../../../lib/hours.ts"
 import type { Phrase } from "../../../lib/phrase.ts"
-import { line, type SigningLine, warns, wordOf } from "./view.ts"
+import { canGo, isEnded, isInPlace, line, type SigningLine, warns, wordOf } from "./view.ts"
 
-// How a person gets the text of a record: `copy` at once, `private` after the person says that the name
-// has no public parent, and `never` for a record of a key that does not sign the zone.
-export type DsGive = "copy" | "private" | "never"
+// How a person gets the text of a record: `copy` at once, and `private` after the person says that the name
+// has no public parent and that the wait is over. That is only where the server can never end the wait of
+// such a name. `wait` gives no copy, because the wait ends by itself or a person has to act first, and
+// `other` is a record of a key that does not sign the zone.
+export type DsGive = "copy" | "private" | "wait" | "other"
 
 // One DS record. `text` is the whole line for the parent, and `parts` are what a registrar asks for one
 // by one, only where the record can go there. `before` stands over the list of the servers, and `after`
@@ -32,6 +34,8 @@ export type DsView = {
   parts: DsParts | null
   text: string
   give: DsGive
+  // How long a person waits by hand for a private name, such as "7 days".
+  span: string
 }
 
 export type DsParts = { tag: string; algorithm: string; digestType: string; digest: string }
@@ -70,10 +74,10 @@ const ORIGINS = {
 const phrase = (key: string, values: Phrase["values"] = {}): Phrase => ({ key: `zones.signing.ds.${key}`, values })
 
 // Each DS record of the zone, in the order of the server.
-export function signingDs(signing: ZoneSigning, lang: string): DsView[] {
+export function signingDs(signing: ZoneSigning, now: number, lang: string): DsView[] {
   const isOther = warns(signing, "other_key_file")
   return signing.ds.map((ds) =>
-    ds.state === "add_now" && !isOther ? addView(signing, ds, lang) : waitView(signing, ds, isOther, lang),
+    canGo(signing, ds, now) && !isOther ? addView(signing, ds, lang) : waitView(signing, ds, now, isOther, lang),
   )
 }
 
@@ -85,7 +89,7 @@ const common = ({ zone, name }: ZoneSigning, { tag, record }: DsRow) => ({
 })
 
 function addView(signing: ZoneSigning, ds: DsRow, lang: string): DsView {
-  const own = { ...common(signing, ds), look: null, parts: partsOf(ds.record), give: "copy" as const }
+  const own = { ...common(signing, ds), look: null, parts: partsOf(ds.record), give: "copy" as const, span: "" }
   if (signing.parent_kind === "local_use") {
     return { ...own, title: phrase("titleLocal"), before: [line(phrase("local")), line(phrase("oldTtl"))], after: [] }
   }
@@ -113,22 +117,27 @@ function addView(signing: ZoneSigning, ds: DsRow, lang: string): DsView {
   }
 }
 
-function waitView(signing: ZoneSigning, ds: DsRow, isOther: boolean, lang: string): DsView {
+function waitView(signing: ZoneSigning, ds: DsRow, now: number, isOther: boolean, lang: string): DsView {
   const { wait } = ds
-  // A record that can go to the parent, of a key that does not sign the zone, is no answer to follow.
-  const reason = ds.state === "add_now" ? "other_key_file" : (wait?.reason ?? ds.state)
+  const { parent_kind: kind } = signing
+  // The two waits of a record that can go to the parent: its key does not sign the zone, or the signatures
+  // of the zone ended.
+  const reason = ds.state !== "add_now" ? (wait?.reason ?? ds.state) : isOther ? "other_key_file" : "ended"
   const look = wait?.last_look
   const isServers = reason === "servers"
-  const before = [line(isServers && look !== undefined && isClean(look) ? phrase("nextLook") : reasonOf(reason))]
+  const hasEnded = ds.state === "add_now" && !isOther && isEnded(signing, now)
+  const before = [line(hasEnded ? phrase("ended") : reasonOf(reason, signing.state, look))]
   const spent = progress(wait, lang)
-  if (spent !== null) before.push(line(phrase(isServers ? "waitStands" : "waitAt", spent)))
+  // The time stands still only while a server does not show the signatures.
+  const stands = isServers && !(look !== undefined && isClean(look))
+  if (spent !== null) before.push(line(phrase(stands ? "waitStands" : "waitAt", spent)))
   const hasList = look !== undefined && look.unconfirmed.length > 0
   const after = [line(phrase(isServers && hasList ? "leaveAndCorrect" : "leave"))]
   // The server cannot tell a private name from a public one, so the text has the condition.
-  if (isServers && signing.parent_kind !== "local_use" && signing.parent_kind !== "routed") {
-    after.push(line(phrase("maybePrivate", { span: spent?.span ?? spanOf(PRIVATE_WAIT_SECONDS, lang).span })))
-  }
-  if (signing.parent_kind !== "local_use") after.push(...parentLines(signing, ds.tag))
+  const span = spent?.span ?? spanOf(PRIVATE_WAIT_SECONDS, lang).span
+  if (isServers && kind !== "local_use" && kind !== "routed") after.push(line(phrase("maybePrivate", { span })))
+  const endless = reason === "parent_routed" || (isServers && kind !== "local_use")
+  if (kind !== "local_use") after.push(...parentLines(signing, ds.tag))
   return {
     ...common(signing, ds),
     title: phrase("titleWait"),
@@ -136,20 +145,21 @@ function waitView(signing: ZoneSigning, ds: DsRow, isOther: boolean, lang: strin
     look: look === undefined ? null : lookOf(look),
     after,
     parts: null,
-    give: isOther || reason === "other_key_file" ? "never" : "private",
+    give: isOther || reason === "other_key_file" ? "other" : endless ? "private" : "wait",
+    span,
   }
 }
 
 // How long an old answer can stay in a cache, where the answer gives no time of its own.
 const PRIVATE_WAIT_SECONDS = (7 * DAY_MS) / SECOND_MS
 
-function reasonOf(reason: string): Phrase {
+// Why a record waits. With the reason `servers`, the last look can be absent, or it can have found nothing
+// wrong. A zone with a key and no signature needs a signature, and no correction.
+function reasonOf(reason: string, state: string, look: LastLookRow | undefined): Phrase {
+  if (reason === "servers" && look === undefined) return phrase("noLook")
+  if (reason === "servers" && look !== undefined && isClean(look)) return phrase("nextLook")
+  if (reason === "not_served" && state === "key_ready") return phrase("signFirst")
   return wordOf("ds.reason", REASONS, reason)
-}
-
-// The record is in place only where each server of the parent showed the record of this very key.
-function isInPlace({ parent }: ZoneSigning, tag: number): boolean {
-  return parent?.seen === "this_key" && parent.tags?.includes(tag) === true
 }
 
 // What the parent showed at the last look, with its time, and no word on what to do. With no look, nothing

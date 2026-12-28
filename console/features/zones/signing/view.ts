@@ -2,6 +2,7 @@
 // serials. A later server can send a word that is not in the API document, so each code that has no
 // words of its own shows as it is, in a sentence that fits each word. No React here.
 import type {
+  DsRow,
   KeyFaultCode,
   RenewalFaultCode,
   SigningState,
@@ -184,7 +185,7 @@ export type SigningKey = {
 const ROLES = { csk: true, ksk: true, zsk: true }
 const KEY_STATES = { active: true, incoming: true, outgoing: true }
 
-export function signingKeys(signing: ZoneSigning): SigningKey[] {
+export function signingKeys(signing: ZoneSigning, now: number): SigningKey[] {
   const isOther = warns(signing, "other_key_file")
   return signing.keys.map((key, index) => ({
     id: `${index} ${key.dnskey}`,
@@ -193,7 +194,7 @@ export function signingKeys(signing: ZoneSigning): SigningKey[] {
     job: wordOf("job", ROLES, key.role),
     state: keyState(key, signing, isOther),
     record: `${signing.name} IN DNSKEY ${key.dnskey}`,
-    use: keyUse(key, signing, isOther),
+    use: keyUse(key, signing, isOther, now),
   }))
 }
 
@@ -206,10 +207,24 @@ function keyState(key: ZoneKeyRow, signing: ZoneSigning, isOther: boolean): Phra
   return wordOf("keyState", KEY_STATES, key.state)
 }
 
+// The record is in place only where each server of the parent showed the record of this very key.
+export function isInPlace({ parent }: ZoneSigning, tag: number): boolean {
+  return parent?.seen === "this_key" && parent.tags?.includes(tag) === true
+}
+
+// Whether the signatures ended, so a resolver that checks them refuses the zone.
+export const isEnded = ({ signatures_end: end }: ZoneSigning, now: number) => end !== undefined && end * 1000 <= now
+
+// Whether a DS record can go to the parent zone: where the server says so, and the zone has signatures that
+// did not end. A record that the parent has already changes nothing there.
+export function canGo(signing: ZoneSigning, { state, tag }: DsRow, now: number): boolean {
+  return state === "add_now" && (!isEnded(signing, now) || isInPlace(signing, tag))
+}
+
 // Two keys can have one tag, so each DS record of the tag must be free to go.
-function keyUse(key: ZoneKeyRow, signing: ZoneSigning, isOther: boolean): KeyUse {
+function keyUse(key: ZoneKeyRow, signing: ZoneSigning, isOther: boolean, now: number): KeyUse {
   if (isOther) return "other"
   const records = signing.ds.filter((ds) => ds.tag === key.tag)
   if (records.length === 0) return null
-  return records.every((ds) => ds.state === "add_now") ? "copy" : "wait"
+  return records.every((ds) => canGo(signing, ds, now)) ? "copy" : "wait"
 }

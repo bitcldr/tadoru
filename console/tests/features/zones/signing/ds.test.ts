@@ -42,8 +42,9 @@ const zone = (ds: Partial<Ds>, parts: Partial<ZoneSigning> = {}): ZoneSigning =>
   parent_kind: "public",
   ...parts,
 })
+const NOW = (AT + 3_600) * 1000
 const only = (signing: ZoneSigning): DsView => {
-  const [view] = signingDs(signing, "en")
+  const [view] = signingDs(signing, NOW, "en")
   assert.ok(view)
   return view
 }
@@ -109,7 +110,7 @@ const REASONS: Record<DsWaitCode, RegExp> = {
   parent_routed: /A forwarder or a stub zone covers the parent zone.*For a private name, that is no fault/,
   not_served: /gives no signed answer now\. Correct its state first/,
   other_key_file: /is not the one that signed the zone last.*Put that key file back/,
-  key_change: /A key of the zone changes now/,
+  key_change: /A key of the zone changes\. The steps of that change say what the parent zone needs/,
   other_key: /The wait for this key did not begin yet/,
   facts_unknown: /Read the log of the server/,
 }
@@ -125,7 +126,6 @@ for (const [reason, words] of Object.entries(REASONS) as [DsWaitCode, RegExp][])
     assert.match(said(view), words)
     assert.equal(said(view).split(LEAVE).length, 2)
     assert.equal(said(view).includes("Correct the server in the list"), reason === "servers")
-    assert.equal(view.give, reason === "other_key_file" ? "never" : "private")
     assert.equal(view.parts, null)
     assert.equal(view.text, `example.org. IN DS ${RECORD}`)
   })
@@ -136,8 +136,57 @@ test("an unknown reason shows its word, and the record still waits", () => {
     const view = waits({ reason: laterWord(word) })
     assert.equal(title(view), WAIT_TITLE)
     assert.match(said(view), new RegExp(`must wait\\. It gives this reason: ${word}\\. ${LEAVE}`))
-    assert.equal(view.give, "private")
+    assert.equal(view.give, "wait")
   }
+})
+
+// The box gives "Copy" before the server says add_now. So it is there only where the server can never end the
+// wait of a private name.
+const GIVES: Record<DsWaitCode, [open: string, localUse: string]> = {
+  servers: ["private", "wait"],
+  parent_routed: ["private", "private"],
+  other_key_file: ["other", "other"],
+  caches: ["wait", "wait"],
+  server_list: ["wait", "wait"],
+  not_served: ["wait", "wait"],
+  key_change: ["wait", "wait"],
+  other_key: ["wait", "wait"],
+  facts_unknown: ["wait", "wait"],
+}
+for (const [reason, [open, localUse]] of Object.entries(GIVES) as [DsWaitCode, [string, string]][]) {
+  for (const kind of ["public", "routed", "local_use", "moon", undefined]) {
+    test(`the wait ${reason} of a name with the parent ${kind ?? "absent"} gives its record as it must`, () => {
+      for (const last_look of [undefined, look(), look({ unconfirmed: [] })]) {
+        const numbers = { proved_seconds: 2 * DAY, needed_seconds: 7 * DAY }
+        const view = waits({ reason, last_look, ...numbers }, { parent_kind: kind })
+        assert.equal(view.give, kind === "local_use" ? localUse : open)
+      }
+    })
+  }
+}
+
+test("the box asks for the time of the server, and for 7 days where it gives none", () => {
+  assert.equal(waits({ reason: "servers" }).span, "7 days")
+  assert.equal(waits({ reason: "servers", proved_seconds: 0, needed_seconds: 10 * DAY }).span, "10 days")
+})
+
+test("a zone whose signatures ended gives no record away, but a record that is in place stays so", () => {
+  const ended = { signatures_end: NOW / 1000 }
+  for (const parts of [{}, parent("none"), parent("other"), parent("this_key", [7]), { parent_kind: "local_use" }]) {
+    const view = adds({ ...ended, ...parts })
+    assert.equal(title(view), WAIT_TITLE)
+    assert.match(said(view), /The signatures of the zone ended\. Do not add the record until the zone has new ones\./)
+    assert.equal(view.give, "wait")
+    assert.doesNotMatch(said(view), ASKS)
+  }
+  assert.equal(title(adds({ ...ended, ...parent("this_key", [TAG]) })), "The DS record is in place")
+  assert.equal(title(adds({ signatures_end: NOW / 1000 + 1 })), ADD_TITLE)
+})
+
+test("a zone that has a key and no signature is to be signed first", () => {
+  const view = waits({ reason: "not_served" }, { state: "key_ready" })
+  assert.match(said(view), /The zone is not signed yet\. Sign it first\./)
+  assert.doesNotMatch(said(view), /Correct its state/)
 })
 
 test("a wait with numbers says how far it is, from the numbers of the server", () => {
@@ -160,6 +209,10 @@ test("a wait with numbers says how far it is, from the numbers of the server", (
 test("the time of a wait stands still only while a server does not show the signatures", () => {
   const numbers = { proved_seconds: 2 * DAY, needed_seconds: 7 * DAY }
   assert.match(said(waits({ reason: "servers", ...numbers })), /2 of 7 days\. It stands still/)
+  assert.match(said(waits({ reason: "servers", ...numbers, last_look: look() })), /2 of 7 days\. It stands still/)
+  const clean = said(waits({ reason: "servers", ...numbers, last_look: look({ unconfirmed: [] }) }))
+  assert.match(clean, /2 of 7 days\./)
+  assert.doesNotMatch(clean, /stands still/)
   assert.doesNotMatch(said(waits({ reason: "caches", ...numbers })), /stands still/)
 })
 
@@ -201,6 +254,7 @@ test("the last look says what its list leaves out", () => {
   assert.deepEqual(notes({ whole: false, unconfirmed: [] }), ["notWholeEmpty"])
   assert.deepEqual(notes({ whole: false }, "server_list"), ["notWhole"])
   assert.equal(waits({ reason: "servers" }).look, null)
+  assert.match(said(waits({ reason: "servers" })), /The server did not look at the servers of the zone yet\./)
 })
 
 test("a look that each server confirmed names no server that needs a correction", () => {
@@ -230,8 +284,8 @@ test("a record of a key that does not sign the zone goes to no parent, whatever 
   const warnings: ZoneSigning["warnings"] = [{ code: "other_key_file" }]
   const view = adds({ warnings })
   assert.equal(title(view), WAIT_TITLE)
-  assert.equal(view.give, "never")
-  assert.equal(waits({ reason: "not_served" }, { warnings }).give, "never")
+  assert.equal(view.give, "other")
+  assert.equal(waits({ reason: "not_served" }, { warnings }).give, "other")
 })
 
 test("the record is in place only where the tag of this very key is in the list of the parent", () => {
@@ -341,12 +395,12 @@ test("a name of local use gives its record to resolvers, with no word on a paren
 test("two records name their keys, and each has a state of its own", () => {
   const signing = zone({})
   const second = { tag: 7, record: "7 13 2 AB", state: "wait" as const, wait: { reason: "other_key" as const } }
-  const views = signingDs({ ...signing, ds: [...signing.ds, second] }, "en")
+  const views = signingDs({ ...signing, ds: [...signing.ds, second] }, NOW, "en")
   assert.deepEqual(
     views.map((view) => [view.tag, view.give]),
     [
       [TAG, "copy"],
-      [7, "private"],
+      [7, "wait"],
     ],
   )
   assert.notEqual(views[0]?.id, views[1]?.id)

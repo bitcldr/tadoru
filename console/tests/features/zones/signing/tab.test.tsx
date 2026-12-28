@@ -194,7 +194,7 @@ test("a DS record that can go to the parent zone has its four parts, and Copy ta
 test("a DS record that must wait stands in a folded part, and Copy comes with the box alone", async () => {
   const user = userEvent.setup()
   open([
-    waiting({ reason: "caches", proved_seconds: 172_800, needed_seconds: 604_800 }),
+    waiting({ reason: "parent_routed", proved_seconds: 172_800, needed_seconds: 604_800 }),
     waiting({ reason: "servers" }),
   ])
   const section = await dsSection("titleWait")
@@ -204,11 +204,11 @@ test("a DS record that must wait stands in a folded part, and Copy comes with th
   await user.click(section.getByRole("button", compare))
   assert.equal(section.getByText(LINE).closest("[hidden]") === null, true)
   assert.equal(copies(section), 0)
-  await user.click(section.getByRole("checkbox", { name: words("zones.signing.ds.private") }))
+  await user.click(section.getByRole("checkbox", { name: words("zones.signing.ds.private", { span: "7 days" }) }))
   assert.equal(copies(section), 1)
   // A new read of the same record keeps the box and the open part.
   await user.click(screen.getByRole("button", { name: words("zones.readAgain") }))
-  await screen.findByText(words("zones.signing.ds.reason.servers"))
+  await screen.findByText(words("zones.signing.ds.noLook"))
   const again = await dsSection("titleWait")
   assert.equal(again.getByRole("checkbox").getAttribute("aria-checked"), "true")
   assert.equal(copies(again), 1)
@@ -216,12 +216,12 @@ test("a DS record that must wait stands in a folded part, and Copy comes with th
 
 test("the box is off for the record of another zone", async () => {
   const user = userEvent.setup()
-  open([waiting({ reason: "caches" }), waiting({ reason: "servers" }, { zone: "lab" })])
+  open([waiting({ reason: "parent_routed" }), waiting({ reason: "servers" }, { zone: "lab" })])
   const section = await dsSection("titleWait")
   await user.click(section.getByRole("button", compare))
   await user.click(section.getByRole("checkbox"))
   await user.click(screen.getByRole("button", { name: words("zones.readAgain") }))
-  await screen.findByText(words("zones.signing.ds.reason.servers"))
+  await screen.findByText(words("zones.signing.ds.noLook"))
   const again = await dsSection("titleWait")
   assert.equal(copies(again), 0)
   assert.equal(again.getByRole("button", compare).getAttribute("aria-expanded"), "false")
@@ -234,14 +234,14 @@ test("no wait of the server gives Copy before the box", async () => {
     const section = await dsSection("titleWait")
     await user.click(section.getByRole("button", compare))
     assert.equal(copies(section), 0, reason)
-    assert.equal(boxes(section), 1, reason)
+    assert.equal(boxes(section), reason === "servers" || reason === "parent_routed" ? 1 : 0, reason)
     page.unmount()
   }
 })
 
 test("a record of a key that does not sign the zone has no box and no Copy, also after the box was on", async () => {
   const user = userEvent.setup()
-  open([waiting({ reason: "caches" }), waiting({ reason: "other_key_file" })])
+  open([waiting({ reason: "parent_routed" }), waiting({ reason: "other_key_file" })])
   const section = await dsSection("titleWait")
   await user.click(section.getByRole("button", compare))
   await user.click(section.getByRole("checkbox"))

@@ -53,15 +53,15 @@ function Parts({ parts }: { parts: DsParts }) {
   )
 }
 
-// The record of a zone that must wait, for a person who added it before. It has "Copy" only after the
-// person says that no public parent has the name. A record of a key that does not sign the zone has no
-// box and no "Copy".
+// The record of a zone that must wait, for a person who added it before. Where the server can never end the
+// wait of a private name, a box gives "Copy": the person says that no public parent has the name, that each
+// server has the signed zone, and that the wait is over. Every other wait has no box and no "Copy".
 function Compare({ record }: { record: DsView }) {
   const { t } = useTranslation()
   const id = useId()
   const [opened, setOpened] = useState(false)
   const [isPrivate, setPrivate] = useState(false)
-  const never = record.give === "never"
+  const gives = record.give === "private"
   return (
     <div className="flex flex-col gap-3">
       <Button
@@ -79,22 +79,26 @@ function Compare({ record }: { record: DsView }) {
         {t("zones.signing.ds.compare")}
       </Button>
       <div id={id} hidden={!opened} className="flex flex-col gap-3 [&[hidden]]:hidden">
-        {never ? (
+        {record.give === "other" ? (
           <p className="text-crimson max-w-prose">{t("zones.signing.ds.never")}</p>
         ) : (
           <>
             <p className="max-w-prose">{t("zones.signing.ds.compareHelp")}</p>
-            <Field orientation="horizontal">
-              <Checkbox
-                id={`${id}-private`}
-                checked={isPrivate}
-                onCheckedChange={(next) => setPrivate(next === true)}
-              />
-              <FieldLabel htmlFor={`${id}-private`}>{t("zones.signing.ds.private")}</FieldLabel>
-            </Field>
+            {gives ? (
+              <Field orientation="horizontal">
+                <Checkbox
+                  id={`${id}-private`}
+                  checked={isPrivate}
+                  onCheckedChange={(next) => setPrivate(next === true)}
+                />
+                <FieldLabel htmlFor={`${id}-private`}>
+                  {t("zones.signing.ds.private", { span: record.span })}
+                </FieldLabel>
+              </Field>
+            ) : null}
           </>
         )}
-        {isPrivate && !never ? (
+        {isPrivate && gives ? (
           <CopyArea id={`${id}-ds`} label={t("zones.signing.ds.line")} text={record.text} prose />
         ) : (
           <p dir="ltr" className="bg-muted rounded-lg p-3 font-mono wrap-anywhere">

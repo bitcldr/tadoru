@@ -39,8 +39,8 @@ export function SigningTab({ read, problem, busy, onRetry, decides, enabled }: S
   const lines = signingLines(signing, at, { decides, enabled })
   const warnings = signingWarnings(signing, i18n.language)
   const serials = signingSerials(signing)
-  const records = signingDs(signing, i18n.language)
-  const keys = signingKeys(signing)
+  const records = signingDs(signing, at, i18n.language)
+  const keys = signingKeys(signing, at)
   return (
     <>
       <StaleProblem problem={problem} />
