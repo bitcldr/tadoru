@@ -78,7 +78,9 @@ const title = (view: DsView) => english(view.title.key)
 const WAIT_TITLE = "Do not add the DS record yet"
 const ADD_TITLE = "Add the DS record at the parent zone"
 const LEAVE = "If you added the record already, leave it there."
-const STOPPING = "If somebody is stopping the signing of this zone, do not add the record."
+const STOPPING =
+  "If somebody is stopping the signing of this zone, do not add the record. If the parent zone has it, delete it there."
+const FOLLOW = 'If somebody is stopping the signing of this zone, follow the steps of "Stop signing" instead.'
 
 // A text that asks a person to give the record to the parent zone. "If you added" asks for nothing.
 const ASKS = /\bAdd (the DS|this) record|Give the (DS )?record to each|give the key/
@@ -125,6 +127,7 @@ for (const [reason, words] of Object.entries(REASONS) as [DsWaitCode, RegExp][])
     assert.equal(title(view), WAIT_TITLE)
     assert.match(said(view), words)
     assert.equal(said(view).split(LEAVE).length, 2)
+    assert.equal(said(view).split(FOLLOW).length, 2)
     assert.equal(said(view).includes("Correct the server in the list"), reason === "servers")
     assert.equal(view.parts, null)
     assert.equal(view.text, `example.org. IN DS ${RECORD}`)
@@ -275,6 +278,7 @@ test("a record that can go to the parent has its four parts and its whole line",
   assert.deepEqual(view.parts, { tag: "60485", algorithm: "13", digestType: "2", digest: RECORD.slice(11) })
   assert.equal(view.text, `example.org. IN DS ${RECORD}`)
   assert.match(said(view), /If the parent zone has the record already, leave it there\. If you lowered a TTL/)
+  assert.equal(said(view).split(STOPPING).length, 2)
   // A digest in two pieces is one digest, and a text of another form has its line alone.
   assert.equal(only(zone({ record: "1 13 2 AB CD" })).parts?.digest, "ABCD")
   assert.equal(only(zone({ record: "1 13 2" })).parts, null)
@@ -378,7 +382,7 @@ test("a zone that waits for its servers can be a private name, and only that wai
   }
 })
 
-test("a name of local use gives its record to resolvers, with no word on a parent or a stop", () => {
+test("a name of local use gives its record to resolvers, with no word on a parent", () => {
   const parts = { parent_kind: "local_use", ...parent("other"), stop_wait: { reason: "local_use" as const } }
   const view = adds(parts)
   assert.equal(title(view), "Give the DS record to your resolvers")
@@ -388,8 +392,11 @@ test("a name of local use gives its record to resolvers, with no word on a paren
   )
   assert.equal(view.give, "copy")
   assert.equal(colors(view).length, 0)
-  assert.doesNotMatch(said(view), /At the last look|stopping|parent zone shows/)
+  assert.doesNotMatch(said(view), /At the last look|parent zone shows/)
   assert.doesNotMatch(said(waits({}, parts)), /At the last look|parent zone shows/)
+  for (const each of [view, waits({}, parts), waits({ reason: "servers" }, parts)]) {
+    assert.equal(said(each).split(FOLLOW).length, 2)
+  }
 })
 
 test("two records name their keys, and each has a state of its own", () => {

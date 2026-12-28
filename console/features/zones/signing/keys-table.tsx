@@ -134,7 +134,12 @@ function KeyPanel({ open, onClose, finalFocus }: KeyPanelProps) {
           ) : (
             <section className="flex flex-col gap-2 text-sm">
               <h3 className="font-semibold">{t("zones.signing.dnskey")}</h3>
-              {key.use === "wait" ? <p className="text-ochre">{t("zones.signing.keyWait")}</p> : null}
+              {key.use === "wait" ? (
+                <>
+                  <p className="text-ochre">{t("zones.signing.keyWait")}</p>
+                  <p>{t("zones.signing.ds.followStop")}</p>
+                </>
+              ) : null}
               {key.use === "other" ? <p className="text-crimson">{t("zones.signing.keyNotSigning")}</p> : null}
               <p dir="ltr" className="bg-muted rounded-lg p-3 font-mono wrap-anywhere">
                 {key.record}

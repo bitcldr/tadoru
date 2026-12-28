@@ -108,6 +108,7 @@ const send = () => drawer().getByRole("button", STOP) as HTMLButtonElement
 const sendButtons = () => drawer().queryAllByRole("button", STOP).length
 const boxes = () => drawer().queryAllByRole("checkbox").length
 const box = () => drawer().getByRole("checkbox", { name: /^The parent zone has no DS record of this zone now/ })
+const again = () => drawer().getByRole("button", { name: "Read again" })
 const isOn = () => box().getAttribute("aria-checked")
 async function openForm(user: UserEvent) {
   await user.click(await (await panel()).findByRole("button", STOP))
@@ -170,9 +171,9 @@ test("only a signed zone has Stop signing", async () => {
   }
 })
 
-test("only the word over gives the box and the red button", async () => {
+test("only the words of a whole wait give the box and the red button", async () => {
   const user = userEvent.setup()
-  const words = ["not_seen", "running", "standing", "parent_routed", "not_last", "old_look", "seen_again", "clock"]
+  const words = ["not_seen", "running", "standing", "parent_routed", "seen_again", "clock"]
   const others = ["facts_unknown", "local_use", "frozen", "moon"]
   for (const reason of [...words, ...others, null]) {
     const page = open([saved], { reads: [reason === null ? SIGNED : waits(reason)] })
@@ -182,9 +183,54 @@ test("only the word over gives the box and the red button", async () => {
     assert.equal(page.sends().length, 0)
     page.unmount()
   }
-  open([saved])
+  for (const reason of ["over", "old_look", "not_last"]) {
+    const page = open([saved], { reads: [waits(reason)] })
+    await openForm(user)
+    assert.deepEqual([boxes(), sendButtons(), send().disabled], [1, 1, true], reason)
+    page.unmount()
+  }
+})
+
+test("a stop after a last look that is too old asks the server for a look, and a later one ends the signing", async () => {
+  const user = userEvent.setup()
+  for (const reason of ["old_look", "not_last"]) {
+    toasts.length = 0
+    const page = open([refuses(422, EARLY), saved], { reads: [waits(reason), waits(reason), OVER, STOPPED] })
+    await openForm(user)
+    assert.equal(await says(/If the server refuses, it looks again now, so try once more in about 10 minutes\.$/), 1)
+    await stop(user)
+    assert.match((await drawer().findByRole("alert")).textContent ?? "", /The last look is more than 1 hour old/)
+    await waitFor(() => assert.equal(page.gets(), 2))
+    assert.deepEqual(toasts, [])
+    assert.equal(behind("Signed"), 1)
+    await waitFor(() => assert.equal((again() as HTMLButtonElement).disabled, false))
+    await user.click(again())
+    assert.equal(await says("The wait is over."), 1)
+    await stop(user)
+    await waitFor(() => assert.equal(drawers(), 0))
+    assert.deepEqual(toasts, ["success: Stopped the signing of home.example"])
+    assert.equal(page.keys()[0] === page.keys()[1], false)
+    page.unmount()
+  }
+})
+
+test("after a read that failed, the box and the red button are off until a read works", async () => {
+  const user = userEvent.setup()
+  const page = open([saved], { reads: [OVER, FAILS, OVER] })
   await openForm(user)
-  assert.deepEqual([boxes(), sendButtons()], [1, 1])
+  await user.click(box())
+  assert.equal(send().disabled, false)
+  await user.click(again())
+  await drawer().findByText("The read broke")
+  await waitFor(() => assert.equal((again() as HTMLButtonElement).disabled, false))
+  assert.equal(send().disabled, true)
+  assert.equal(box().getAttribute("aria-disabled"), "true")
+  fireEvent.submit(send().form as HTMLFormElement)
+  assert.equal(page.sends().length, 0)
+  await user.click(again())
+  await waitFor(() => assert.equal(drawer().queryAllByText("The read broke").length, 0))
+  await stop(user)
+  await waitFor(() => assert.equal(page.sends().length, 1))
 })
 
 test("the red button is off without the box, and the steps stand in their order", async () => {

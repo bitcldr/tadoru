@@ -38,7 +38,7 @@ type StopDrawerProps = {
 }
 
 // "Stop signing" in the form drawer: the steps in their order, and the red button as the last one, where the
-// server says that the wait is over. The server judges the stop again, so only its answer closes the drawer.
+// whole wait went by. The server judges the stop again, so only its answer closes the drawer.
 export function StopDrawer(props: StopDrawerProps) {
   const { t } = useTranslation()
   return (
@@ -67,7 +67,9 @@ function StopSigning({ open, onClose, zone, name, tag, read, problem, reading, o
 
   const plan = isStoppable(shown.data) ? stopPlan(shown.data, i18n.language) : null
   const checked = checkedAt === shown.at
-  const canSend = plan?.isOver === true && checked && !saving && !reading
+  // After a read that failed, the page does not know what stands now, so only "Read again" works.
+  const isOff = saving || reading || problem !== null
+  const canSend = plan?.canAsk === true && checked && !isOff
 
   async function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -92,7 +94,7 @@ function StopSigning({ open, onClose, zone, name, tag, read, problem, reading, o
             plan={plan}
             boxId={`${id}-box`}
             checked={checked}
-            disabled={saving || reading}
+            disabled={isOff}
             onCheckedChange={(next) => setCheckedAt(next ? shown.at : null)}
             readAgain={
               <>
@@ -114,7 +116,7 @@ function StopSigning({ open, onClose, zone, name, tag, read, problem, reading, o
         <Notice id={`${id}-notice`} notice={notice} />
       </FormDrawerBody>
       <FormDrawerFooter edited={false} sending={saving} destructive>
-        {plan?.isOver === true ? (
+        {plan?.canAsk === true ? (
           <>
             <FormDrawerCancel key="cancel" />
             <Button type="submit" variant="destructive" disabled={!canSend} aria-busy={saving}>
@@ -151,7 +153,7 @@ function Steps({ plan, boxId, checked, disabled, onCheckedChange, readAgain }: S
           </div>
         </li>
       ))}
-      {plan.isOver ? (
+      {plan.canAsk ? (
         <li>
           <div className="flex flex-col gap-2">
             <p className="text-ochre">{t("zones.signing.stopSigning.atOnce")}</p>

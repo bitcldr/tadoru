@@ -1,6 +1,7 @@
 // The rules of the form "Stop signing": who gets it, its steps in their order, when it can send, and what each
 // answer of the server means. A stop that comes while a resolver can still have the DS record makes the zone
-// fail there. So only the word `over` of the server opens the last step. No React here.
+// fail there. The server judges each stop, and the last step opens only where the whole wait went by. No React
+// here.
 import { isUnknown, type Problem } from "../../../lib/api/problem.ts"
 import type { Applied } from "../../../lib/api/settings.ts"
 import type { StopWaitCode, ZoneSigning } from "../../../lib/api/zone-signing.ts"
@@ -24,8 +25,8 @@ export const isStoppable = ({ state }: ZoneSigning) => state === "signed"
 // One step of the list. `reads` puts "Read again" under it.
 export type StopPart = { id: "record" | "wait" | "decide"; lines: SigningLine[]; reads: boolean }
 
-// `parts` are the steps to read. `isOver` adds the last step, which has the box and the red button.
-export type StopPlan = { parts: StopPart[]; isOver: boolean }
+// `parts` are the steps to read. `canAsk` adds the last step, which has the box and the red button.
+export type StopPlan = { parts: StopPart[]; canAsk: boolean }
 
 const phrase = (key: string, values: Phrase["values"] = {}): Phrase => ({
   key: `zones.signing.stopSigning.${key}`,
@@ -49,6 +50,10 @@ const REASONS = {
   local_use: null,
 } satisfies Record<StopWaitCode, string | null>
 
+// The words of a whole wait. After it, the server looks once a day alone, and a stop that it refuses is what asks
+// for a look now. So a last look that is too old or not clear opens the last step too.
+const WHOLE: readonly string[] = ["over", "old_look", "not_last"]
+
 const isKnown = (word: string): word is StopWaitCode => Object.hasOwn(REASONS, word)
 
 // Which parent the zone has. The server says it in two places, and the one that asks for more wins. A kind that
@@ -67,7 +72,7 @@ export function stopPlan(signing: ZoneSigning, lang: string): StopPlan {
         { id: "record", lines: [...remove, line(parentLine(signing))], reads: false },
         { id: "wait", lines: waitLines(signing, lang), reads: true },
       ],
-      isOver: signing.stop_wait?.reason === "over",
+      canAsk: signing.stop_wait !== undefined && WHOLE.includes(signing.stop_wait.reason),
     }
   }
   // The server judges no wait here, so only a command of an administrator ends the signing.
@@ -81,7 +86,7 @@ export function stopPlan(signing: ZoneSigning, lang: string): StopPlan {
           { id: "wait", lines: [line(phrase("waitYourself"))], reads: false },
         ]
       : [{ id: "record", lines: [line(phrase("removeLocal"))], reads: false }]
-  return { parts: [...before, decide], isOver: false }
+  return { parts: [...before, decide], canAsk: false }
 }
 
 // What the parent showed at the last look. The look can be a day old, so the line has its time.

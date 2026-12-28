@@ -279,7 +279,14 @@ export const ZONE_SIGNING_WORDS: readonly (readonly [string, string])[] = [
     "At the last look, on {{at}}, the parent zone had the record of a key of this zone. The server does not say which one.",
   ],
   ["zones.signing.ds.parentUnknown", "The server does not know what the parent zone shows."],
-  ["zones.signing.ds.stopping", "If somebody is stopping the signing of this zone, do not add the record."],
+  [
+    "zones.signing.ds.stopping",
+    "If somebody is stopping the signing of this zone, do not add the record. If the parent zone has it, delete it there.",
+  ],
+  [
+    "zones.signing.ds.followStop",
+    'If somebody is stopping the signing of this zone, follow the steps of "Stop signing" instead.',
+  ],
   ["zones.signing.ds.stopWait", "The wait before a stop is at {{done}} of {{span}}. A new DS record starts it again."],
   ["zones.signing.ds.lookAt", "The last look at the servers of the zone ended on {{at}}."],
   ["zones.signing.ds.lookTitle", "Servers that did not confirm the signatures"],
@@ -456,7 +463,7 @@ export const ZONE_SIGNING_WORDS: readonly (readonly [string, string])[] = [
   ],
   [
     "zones.signing.stopSigning.onceMore",
-    "The wait is over, but the server has to look at the parent zone once more. Read again in an hour.",
+    'The wait is over, but the last look at the parent zone is too old or not clear. Select the box and click "Stop signing". If the server refuses, it looks again now, so try once more in about 10 minutes.',
   ],
   [
     "zones.signing.stopSigning.clock",

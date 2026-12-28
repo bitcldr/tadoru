@@ -1,6 +1,6 @@
 // The rules of the form "Stop signing", features/zones/signing/stop.ts. A stop while a resolver can still have
-// the DS record makes the zone fail there, so each word of the server has its text here, and no word but `over`
-// opens the last step.
+// the DS record makes the zone fail there, so each word of the server has its text here, and only the words of a
+// whole wait open the last step.
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
@@ -48,17 +48,18 @@ test("only a signed zone can stop here", () => {
   assert.deepEqual(STOP_BODY, { "signing.enabled": false })
 })
 
-test("only the word over opens the last step", () => {
+test("only the words of a whole wait open the last step", () => {
   assert.equal(REASONS.length, 12)
-  for (const reason of REASONS) assert.equal(plan(waits(reason, 7)).isOver, reason === "over", reason)
-  assert.equal(plan(waits(laterWord("moon"), 7)).isOver, false)
-  assert.equal(plan(waits(laterWord("toString"), 7)).isOver, false)
-  assert.equal(plan().isOver, false)
+  for (const reason of REASONS)
+    assert.equal(plan(waits(reason, 7)).canAsk, ["over", "old_look", "not_last"].includes(reason), reason)
+  assert.equal(plan(waits(laterWord("moon"), 7)).canAsk, false)
+  assert.equal(plan(waits(laterWord("toString"), 7)).canAsk, false)
+  assert.equal(plan().canAsk, false)
   // A whole wait in the numbers says nothing without the word.
-  assert.equal(plan(waits("running", 7)).isOver, false)
+  assert.equal(plan(waits("running", 7)).canAsk, false)
   // A server that can see no parent of the zone judges no wait, whatever its other field says.
   for (const parent_kind of ["routed", "local_use"] as const) {
-    assert.equal(plan({ parent_kind, ...waits("over", 7) }).isOver, false, parent_kind)
+    for (const reason of REASONS) assert.equal(plan({ parent_kind, ...waits(reason, 7) }).canAsk, false, parent_kind)
   }
 })
 
@@ -138,7 +139,7 @@ test("each kind of a parent has its own steps, in the order in which a person do
   assert.deepEqual(linesOf("decide", { parent_kind: "routed" }).at(-1)?.values, { apex: "example.org" })
   for (const parent_kind of [undefined, laterWord<NonNullable<ZoneSigning["parent_kind"]>>("moon")]) {
     const parts = plan({ parent_kind, ...waits("over", 7) })
-    assert.deepEqual([parts.parts.map(({ id }) => id), parts.isOver], [["record", "wait"], true])
+    assert.deepEqual([parts.parts.map(({ id }) => id), parts.canAsk], [["record", "wait"], true])
   }
   // A wait by hand has no read that moves it on.
   assert.equal(

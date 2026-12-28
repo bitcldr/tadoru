@@ -1587,23 +1587,26 @@ record refuses a zone with no signatures:
 3. When the wait is over, a box and the red "Stop signing" show. Look at the parent zone once more. Select the
    box only if it has no DS record and nobody added one today. Then click "Stop signing".
 
-The last step is there only while the server says that the wait is over. Until then, the second step says why:
+The last step is there only after the whole wait. The second step says what the server knows:
 
-| What the page says                                    | What to do                                                                 |
-| ----------------------------------------------------- | -------------------------------------------------------------------------- |
-| The server did not see yet that the DS record is gone | Make sure that you deleted it, and wait for the next look                  |
-| The last look did not show that the record is gone    | Correct the server of the parent zone that does not answer                 |
-| The server saw a DS record again                      | Delete that record too. The wait starts again                              |
-| The server has to look at the parent zone once more   | Click "Read again" in an hour                                              |
-| The server does not trust its clock                   | Correct the date of the machine, then run `tadoru zone clock resume` there |
-| The server cannot say how far the wait is             | Read the log of the server                                                 |
-| The server does not say now how far the wait is       | Click "Read again" in a moment. A change of the signing can be open        |
-| Thaw the zone first                                   | Thaw it, then click "Read again"                                           |
+| What the page says                                       | What to do                                                                 |
+| -------------------------------------------------------- | -------------------------------------------------------------------------- |
+| The server did not see yet that the DS record is gone    | Make sure that you deleted it, and wait for the next look                  |
+| The last look did not show that the record is gone       | Correct the server of the parent zone that does not answer                 |
+| The server saw a DS record again                         | Delete that record too. The wait starts again                              |
+| The last look at the parent zone is too old or not clear | Do the last step. If the server refuses, try once more in about 10 minutes |
+| The server does not trust its clock                      | Correct the date of the machine, then run `tadoru zone clock resume` there |
+| The server cannot say how far the wait is                | Read the log of the server                                                 |
+| The server does not say now how far the wait is          | Click "Read again" in a moment. A change of the signing can be open        |
+| Thaw the zone first                                      | Thaw it, then click "Read again"                                           |
 
 The box is off each time that the form opens and after each new read. The server judges the stop again. If it
-refuses, the form shows its words, and the zone stays signed. After a success, a message says "Stopped the
-signing of" with the name of the zone, and the tab says "This zone is not signed". The key file stays on the
-server under another name.
+refuses, the form shows its words, and the zone stays signed. After the wait, the server looks at the parent zone
+only once a day. A last look can be 1 hour old at most, so the first "Stop signing" often gets a refusal. The
+server then looks again at once. Click "Read again" about 10 minutes later, select the box, and click "Stop
+signing" once more. If "Read again" fails, the box and the button are off until it works. After a success, a
+message says "Stopped the signing of" with the name of the zone, and the tab says "This zone is not signed". The
+key file stays on the server under another name.
 
 For a name of local use, such as one below `home.arpa`, the server cannot see a trust anchor. Where a forwarder
 or a stub zone covers the parent zone, the server cannot see a DS record. It counts no wait for the two, so the
@@ -1634,8 +1637,9 @@ Until then, the title is "Do not add the DS record yet", and the line under it s
 | The wait for this key did not begin yet                | Wait                                                                 |
 | The server cannot read how far the record is           | Read the log of the server                                           |
 
-If you added the record already, leave it there, whatever the reason is. Another reason comes from a newer
-server, and the record must wait then too.
+If you added the record already, leave it there, whatever the reason is. Another reason comes from a newer server,
+and the record must wait then too. This does not hold while somebody stops the signing of the zone. Then follow the
+steps of [Stop signing](#stop-signing), which delete the record.
 
 The list has each server that did not confirm the signatures at the last look, the worst first. "Named by" says
 where the server found it, and "Answer" says what is wrong. Lines under the list say what the list leaves out:
@@ -1658,8 +1662,8 @@ checks signatures refuses the zone then. First the zone needs new signatures.
 A line says what the parent zone had at the last look of the server, which can be a day old:
 
 - It has this record: the title is "The DS record is in place". Nobody has to add anything.
-- It has no DS record: add this one. If somebody is stopping the signing, do not add it. The page says how far
-  the wait before a stop is, and a new DS record starts that wait again.
+- It has no DS record: add this one. If somebody is stopping the signing, do not add it, and delete one that is
+  there. The page says how far the wait before a stop is, and a new DS record starts that wait again.
 - It has a DS record of another key, in red: resolvers can refuse the zone. Add this record first, and then
   delete the other one.
 - It has the record of another key of this zone: add this one too.
@@ -1667,10 +1671,11 @@ A line says what the parent zone had at the last look of the server, which can b
 
 A private name has no public parent zone. For a name of local use, such as one below `home.arpa`, the title is
 "Give the DS record to your resolvers". Give it to each resolver that checks the zone, as a trust anchor, which is
-a key that a resolver trusts with no parent zone. The server cannot tell another private name, such as
-`corp.lan`, from a public one, so its record stays at "Do not add the DS record yet". Make sure that each
-server has the signed zone, and wait 7 days. Then open "Compare with the parent zone", select the box, and give
-the record to your resolvers. [Signed zones](../server/signing.md) has more about both.
+a key that a resolver trusts with no parent zone. If somebody is stopping the signing, do not give it: the steps of
+"Stop signing" remove it. The server cannot tell another private name, such as `corp.lan`, from a public one, so
+its record stays at "Do not add the DS record yet". Make sure that each server has the signed zone, and wait 7
+days. Then open "Compare with the parent zone", select the box, and give the record to your resolvers. [Signed
+zones](../server/signing.md) has more about both.
 
 ### The keys
 

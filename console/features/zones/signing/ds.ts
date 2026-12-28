@@ -91,7 +91,12 @@ const common = ({ zone, name }: ZoneSigning, { tag, record }: DsRow) => ({
 function addView(signing: ZoneSigning, ds: DsRow, lang: string): DsView {
   const own = { ...common(signing, ds), look: null, parts: partsOf(ds.record), give: "copy" as const, span: "" }
   if (signing.parent_kind === "local_use") {
-    return { ...own, title: phrase("titleLocal"), before: [line(phrase("local")), line(phrase("oldTtl"))], after: [] }
+    return {
+      ...own,
+      title: phrase("titleLocal"),
+      before: [line(phrase("local")), line(phrase("followStop")), line(phrase("oldTtl"))],
+      after: [],
+    }
   }
   const { seen } = signing.parent ?? {}
   if (isInPlace(signing, ds.tag)) {
@@ -136,6 +141,8 @@ function waitView(signing: ZoneSigning, ds: DsRow, now: number, isOther: boolean
   // The server cannot tell a private name from a public one, so the text has the condition.
   const span = spent?.span ?? spanOf(PRIVATE_WAIT_SECONDS, lang).span
   if (isServers && kind !== "local_use" && kind !== "routed") after.push(line(phrase("maybePrivate", { span })))
+  // "Stop signing" asks to delete the record, and nothing says that a stop goes on while its form is closed.
+  after.push(line(phrase("followStop")))
   const endless = reason === "parent_routed" || (isServers && kind !== "local_use")
   if (kind !== "local_use") after.push(...parentLines(signing, ds.tag))
   return {

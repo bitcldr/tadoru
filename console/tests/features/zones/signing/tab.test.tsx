@@ -320,6 +320,7 @@ test("a key has Copy in its panel only while its DS record can go to the parent 
   const waits = within(await screen.findByRole("dialog"))
   assert.equal(waits.queryAllByRole("button", { name: words("yourAccount.copy") }).length, 0)
   assert.equal(waits.getAllByText(words("zones.signing.keyWait")).length, 1)
+  assert.equal(waits.getAllByText(words("zones.signing.ds.followStop")).length, 1)
   assert.equal(waits.getAllByText("home.example. IN DNSKEY 257 3 13 oJMR").length, 1)
 })
 
