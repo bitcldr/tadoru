@@ -1,5 +1,5 @@
-// The pages Accounts and Your account, rendered at their routes: AccountsPage of
-// features/accounts/admin-page.tsx and YourAccount of your-account.tsx. They hold the words of
+// The pages Accounts and Your account, rendered at their routes: Accounts of
+// features/accounts/page.tsx and YourAccount of your-account.tsx. They hold the words of
 // each part that a user opens: the tables, the drawers of a new account, an edit and a password,
 // the question of a removal and of a revoke, the history with its older pages, the tabs of Your
 // account, the form of a new password, and a new token, and the words of the toast after each
@@ -13,7 +13,7 @@ import { screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { beforeEach, onTestFinished, test, vi } from "vitest"
 
-import { AccountsPage } from "@/features/accounts/admin-page"
+import { Accounts } from "@/features/accounts/page"
 import { YourAccount } from "@/features/accounts/your-account"
 import i18n from "@/i18n"
 import type { AccountChangeRow, AccountRow } from "@/lib/api/accounts"
@@ -95,7 +95,7 @@ async function pickRevoke(user: ReturnType<typeof userEvent.setup>) {
 }
 
 const openAccounts = (tab = "") =>
-  renderPage(AccountsPage, { route: "settings/accounts", at: `/settings/accounts/${tab && `?tab=${tab}`}` })
+  renderPage(Accounts, { route: "settings/accounts", at: `/settings/accounts/${tab && `?tab=${tab}`}` })
 
 test("Accounts shows its title, its buttons, and a tab for the accounts, the groups, the tokens, the sessions and the history", async () => {
   const user = userEvent.setup()

@@ -1,7 +1,7 @@
 import type { QueryClient } from "@tanstack/react-query"
 import { createRoute, createRouter, lazyRouteComponent, Outlet, redirect } from "@tanstack/react-router"
 
-import { AccountsPage } from "@/features/accounts/admin-page"
+import { Accounts } from "@/features/accounts/page"
 import { YourAccount } from "@/features/accounts/your-account"
 import { Blocklists } from "@/features/blocklists/page"
 import { CacheBrowser } from "@/features/cache/page"
@@ -146,7 +146,7 @@ const blocking = createRoute({
   component: () => <SettingsForm file="blocking" scope={BLOCKING_SCOPE} />,
 })
 const sharedKeys = createRoute({ ...inFrame, path: "settings/keys", component: SharedKeysPage })
-const accounts = createRoute({ ...inFrame, path: "settings/accounts", component: AccountsPage })
+const accounts = createRoute({ ...inFrame, path: "settings/accounts", component: Accounts })
 const audit = createRoute({ ...inFrame, path: "settings/audit", validateSearch: auditSearch, component: AuditPage })
 // The old address of the list of revisions, with its marked revision. It opens the tab "Revisions".
 const history = createRoute({

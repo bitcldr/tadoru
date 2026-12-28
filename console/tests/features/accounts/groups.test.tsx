@@ -7,7 +7,9 @@ import { screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { beforeEach, onTestFinished, test, vi } from "vitest"
 
-import { AccountsPage } from "@/features/accounts/admin-page"
+import { PageGuard } from "@/components/shell/page-guard"
+import { useSession } from "@/contexts/session"
+import { Accounts } from "@/features/accounts/page"
 import i18n from "@/i18n"
 import type { AccountGroup } from "@/lib/api/account-groups"
 
@@ -93,7 +95,7 @@ function playGroups(start: AccountGroup[], refuse?: () => Response) {
 }
 
 type User = ReturnType<typeof userEvent.setup>
-const open = () => renderPage(AccountsPage, { route: "settings/accounts", at: "/settings/accounts/?tab=groups" })
+const open = () => renderPage(Accounts, { route: "settings/accounts", at: "/settings/accounts/?tab=groups" })
 const table = () => screen.findByRole("table", { name: words("groups.title") })
 const namesShown = async () =>
   within(await table())
@@ -473,6 +475,16 @@ test("the search of a long list of members stays while the panel is open", async
   assert.equal(search().value, "lab")
 })
 
+// The page behind the guard of the frame, which closes it when the account is no administrator any more.
+function GuardedAccounts() {
+  const session = useSession()
+  return session === null ? null : (
+    <PageGuard session={session}>
+      <Accounts />
+    </PageGuard>
+  )
+}
+
 test("an administrator who leaves the last group that made them one sees the page close", async () => {
   const user = userEvent.setup()
   let admin = true
@@ -488,7 +500,7 @@ test("an administrator who leaves the last group that made them one sees the pag
     if (path === "/api/sessions") return json({ sessions: [] })
     return json(path === "/api/accounts" ? ACCOUNTS : [])
   })
-  open()
+  renderPage(GuardedAccounts, { route: "settings/accounts", at: "/settings/accounts/?tab=groups" })
   const panel = await openPanel(user, "dns-team")
   await user.click(within(panel).getByRole("button", { name: words("groups.takeOut") }))
   await send(user, await screen.findByRole("alertdialog"), "groups.takeOut")

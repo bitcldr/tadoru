@@ -7,7 +7,7 @@ import { screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { beforeEach, test, vi } from "vitest"
 
-import { AccountsPage } from "@/features/accounts/admin-page"
+import { Accounts } from "@/features/accounts/page"
 import i18n from "@/i18n"
 import type { AccountRow } from "@/lib/api/accounts"
 import type { Problem } from "@/lib/api/problem"
@@ -55,7 +55,7 @@ function playServer(...answers: Answer[]) {
   })
 }
 
-const open = () => renderPage(AccountsPage, { route: "settings/accounts", at: "/settings/accounts/" })
+const open = () => renderPage(Accounts, { route: "settings/accounts", at: "/settings/accounts/" })
 type User = ReturnType<typeof userEvent.setup>
 
 const MENU = words("accounts.actions", { name: NAME })

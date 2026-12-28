@@ -7,7 +7,7 @@ import { screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { beforeEach, test, vi } from "vitest"
 
-import { AccountsPage } from "@/features/accounts/admin-page"
+import { Accounts } from "@/features/accounts/page"
 import { YourAccount } from "@/features/accounts/your-account"
 import i18n from "@/i18n"
 import type { AccountRights } from "@/lib/api/accounts"
@@ -74,7 +74,7 @@ function play(start: AccountRights = RIGHTS, answer?: (request: Request) => Resp
 }
 
 async function openRights(user: User) {
-  renderPage(AccountsPage, { route: "settings/accounts", at: "/settings/accounts/" })
+  renderPage(Accounts, { route: "settings/accounts", at: "/settings/accounts/" })
   await user.click(await screen.findByRole("button", { name: words("accounts.actions", { name: "grace" }) }))
   await user.click(await screen.findByRole("menuitem", { name: words("rights.title") }))
   return screen.findByRole("dialog", { name: words("rights.of", { name: "grace" }) })
@@ -233,7 +233,7 @@ test("the tab Rights of Your account shows the own sum with no change, from the 
 test("the role Limited is a choice of a new account and of an edit, and its help says what comes next", async () => {
   const user = userEvent.setup()
   play()
-  renderPage(AccountsPage, { route: "settings/accounts", at: "/settings/accounts/" })
+  renderPage(Accounts, { route: "settings/accounts", at: "/settings/accounts/" })
   await screen.findByRole("table", { name: words("accounts.title") })
   await user.click(screen.getByRole("button", { name: words("accounts.new") }))
   const made = await screen.findByRole("dialog", { name: words("accounts.new") })

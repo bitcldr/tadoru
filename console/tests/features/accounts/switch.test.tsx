@@ -7,7 +7,7 @@ import { screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { beforeEach, test, vi } from "vitest"
 
-import { AccountsPage } from "@/features/accounts/admin-page"
+import { Accounts } from "@/features/accounts/page"
 import i18n from "@/i18n"
 import type { AccountGroup } from "@/lib/api/account-groups"
 import type { AccountRow } from "@/lib/api/accounts"
@@ -71,7 +71,7 @@ function playServer(
   })
 }
 
-const open = () => renderPage(AccountsPage, { route: "settings/accounts", at: "/settings/accounts/" })
+const open = () => renderPage(Accounts, { route: "settings/accounts", at: "/settings/accounts/" })
 type User = ReturnType<typeof userEvent.setup>
 
 async function pick(user: User, item: string) {
