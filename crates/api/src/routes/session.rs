@@ -11,7 +11,7 @@ use super::accounts::forgetting;
 use super::code::{self, Judge, Judged, Refused, Right, Takes, Whence};
 use super::login::{
     ABSENT_VERIFIER, FACTOR_UNREAD, busy_hashing, factor_refused, factor_unread,
-    factor_unread_again, failed_login, renew_weaker, waiting_to_hash,
+    factor_unread_again, failed_login, is_weaker, renew_weaker, waiting_to_hash,
 };
 use super::{AccountRole, Identity, now_seconds};
 use crate::problem::Problem;
@@ -241,13 +241,14 @@ impl Tried {
                 .as_ref()
                 .map_or_else(String::new, |account| account.id.clone());
             let verdict = check_password(&password, account);
+            // Only a new hash after the login needs the password again. In every other case it ends here.
+            let is_wanted = matches!(&verdict, Ok(Some(good)) if is_weaker(good));
+            let password = is_wanted.then_some(password);
             (verdict, factor_unread_again(&store, &id), permit, password)
         })
         .await;
         let (checked, late, permit, password) = match checked {
-            Ok((verdict, late, permit, password)) => {
-                (Ok(verdict), late, Some(permit), Some(password))
-            }
+            Ok((verdict, late, permit, password)) => (Ok(verdict), late, Some(permit), password),
             Err(error) => (Err(error), true, None, None),
         };
 

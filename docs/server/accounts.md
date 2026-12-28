@@ -546,9 +546,12 @@ of the account in `user`:
 An account that nobody logs in to keeps its old hash. To replace it, set a new password. A hash that is
 stronger than the settings of the release stays, for example after you go back to an older release.
 
-The server removes the old hash from its state file. A backup from before the login still holds it, so
-protect old backups as before. A restore of such a backup brings the old hash back, and the next good
-login replaces it again.
+After the write, the server also cuts the log of the state file, so that the old hash does not stay in
+it. While another program reads the file, the cut can wait, and the server tries again each minute.
+[What a removal leaves in the file](#what-a-removal-leaves-in-the-file) says more.
+
+A backup from before the login still holds the old hash, so protect old backups as before. A restore of
+such a backup brings the old hash back, and the next good login replaces it again.
 
 ## API tokens
 

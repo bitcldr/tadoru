@@ -114,6 +114,12 @@ pub(super) fn busy_hashing() -> Problem {
     )
 }
 
+/// Whether the stored verifier of `account` is weaker than one of this build.
+pub(super) fn is_weaker(account: &state::Account) -> bool {
+    let stored = account.verifier.as_deref();
+    stored.is_some_and(tadoru_core::verifier_is_weaker)
+}
+
 /// Hash the `password` of a good login again, where the stored verifier of `account` is weaker than one of this
 /// build, and store that in its place. The caller checked `password` against that verifier, and the session of
 /// the login is written. So a password with no right code gets nothing here.
@@ -127,8 +133,7 @@ pub(super) fn renew_weaker(
     account: &state::Account,
     password: tadoru_core::Secret,
 ) {
-    let stored = account.verifier.clone();
-    let Some(before) = stored.filter(|stored| tadoru_core::verifier_is_weaker(stored)) else {
+    let Some(before) = account.verifier.clone().filter(|_| is_weaker(account)) else {
         return;
     };
     // Two logins at once make one new hash.
@@ -175,27 +180,29 @@ async fn renewed(
         return Err((End::NoPlace, String::from(cause)));
     };
     let not_stored = |error: state::StoreError| (End::NotStored, error.to_string());
-    let store = std::sync::Arc::clone(&state.auth);
-    let stored = before.clone();
+    // A login that read the account before another one renewed its hash comes here with the old one. The read
+    // has the budget of one request, so a store that does not answer takes the place and the password no longer.
+    let read = crate::auth::read(state, {
+        let id = id.clone();
+        move |store| store.account(&id)
+    });
+    let now = match read.await {
+        Ok(now) => now.map_err(not_stored)?,
+        Err(late) => return Err((End::NotStored, late.title)),
+    };
+    if now.is_none_or(|now| now.verifier.as_ref() != Some(&before)) {
+        return Ok(false);
+    }
     let hashed = tokio::task::spawn_blocking(move || {
-        // A login that read the account before another one renewed its hash comes here with the old one.
-        let now = store.account(&id).map_err(not_stored)?;
-        let is_same = now.is_some_and(|now| now.verifier.as_ref() == Some(&stored));
-        let after = match is_same {
-            true => tadoru_core::hash_password(&password).map(Some),
-            false => Ok(None),
-        };
+        let hashed = tadoru_core::hash_password(&password);
         // The place is for the hash alone, and no write waits with it.
         drop((password, permit));
-        let after = after.map_err(|error| (End::NotHashed, error.to_string()))?;
-        Ok::<_, (End, String)>((id, after))
+        hashed
     });
-    let (id, after) = match hashed.await {
-        Ok(hashed) => hashed?,
+    let after = match hashed.await {
+        Ok(Ok(after)) => after,
+        Ok(Err(error)) => return Err((End::NotHashed, error.to_string())),
         Err(error) => return Err((End::NotHashed, crate::problem::ended(&error).to_string())),
-    };
-    let Some(after) = after else {
-        return Ok(false);
     };
     let (auth, attempts) = (
         std::sync::Arc::clone(&state.auth),

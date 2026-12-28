@@ -16,7 +16,7 @@ pub(crate) enum End {
     NoPlace,
     /// The password could not be hashed.
     NotHashed,
-    /// The store did not write it.
+    /// The store did not write it, or did not say in time what the account has.
     NotStored,
 }
 

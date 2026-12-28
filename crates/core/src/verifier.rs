@@ -36,9 +36,17 @@ pub enum VerifierError {
 /// The parameters are written **into** the hash, in the PHC string format. So
 /// raising them later applies to new passwords and every old one keeps working,
 /// with no migration and no forced reset.
+///
+/// [`verifier_is_weaker`] compares with these same settings, so a change here changes both.
 fn argon2() -> Argon2<'static> {
-    Argon2::new(Algorithm::Argon2id, Version::V0x13, Params::DEFAULT)
+    Argon2::new(ALGORITHM, VERSION, Params::DEFAULT)
 }
+
+/// The algorithm of a new hash.
+const ALGORITHM: Algorithm = Algorithm::Argon2id;
+
+/// The version of the algorithm of a new hash.
+const VERSION: Version = Version::V0x13;
 
 /// A password, as the string that is stored for it.
 ///
@@ -109,7 +117,7 @@ pub fn verifier_is_usable(verifier: &str) -> bool {
 /// A verifier that this build cannot check a password against is not weaker: nobody can prove the password
 /// that it was made from.
 pub fn verifier_is_weaker(verifier: &str) -> bool {
-    is_weaker_than(verifier, &Params::DEFAULT)
+    is_weaker_than(verifier, argon2().params())
 }
 
 /// [`verifier_is_weaker`] against the costs `today`.
@@ -127,8 +135,8 @@ fn is_weaker_than(verifier: &str, today: &Params) -> bool {
         return false;
     };
     // A text with no version is read as the newest one, as the check of a password reads it.
-    let is_older = |version| version < u32::from(Version::V0x13);
-    if algorithm != Algorithm::Argon2id || parsed.version.is_some_and(is_older) {
+    let is_older = |version| version < u32::from(VERSION);
+    if algorithm != ALGORITHM || parsed.version.is_some_and(is_older) {
         return true;
     }
     let strength = |costs: &Params| {

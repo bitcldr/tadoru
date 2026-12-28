@@ -298,7 +298,8 @@ async fn two_logins_at_once_make_one_new_hash() {
     // Another new hash of the second login has its place by now or comes to it, and is seen a moment later.
     tokio::time::sleep(Duration::from_millis(100)).await;
     let all = u32::try_from(crate::HASHING_AT_ONCE).unwrap();
-    drop(state.hashing.acquire_many(all).await.unwrap());
+    let places = tokio::time::timeout(LONG, state.hashing.acquire_many(all)).await;
+    drop(places.expect("each hash gives its place back").unwrap());
     let is_another = || hooks::new_hashes(&id) > 1;
     assert!(!crate::testing::within(Duration::from_millis(500), is_another).await);
     go.send(()).unwrap();
@@ -337,6 +338,30 @@ async fn a_store_that_refuses_the_write_fails_no_login() {
     let line = log.lines().find(|line| line.contains(KEPT)).unwrap();
     assert!(line.contains("WARN") && line.contains("tester"), "{line}");
     assert!(!log.contains("argon2") && !log.contains(PASSWORD), "{log}");
+}
+
+/// A store that does not answer takes the place of the hash and the password only for the budget of a read: while it
+/// is still held, the task ends and every place is free. The log says it, and the account keeps its hash.
+/// Breaks: the second look at the account waits for the store with no end.
+#[tokio::test]
+async fn a_store_that_does_not_answer_holds_no_place() {
+    let (kept, _logging) = crate::testing::capture();
+    let (_dir, mut state, _, id, before) = weak_door();
+    state.auth_reads = Arc::new(crate::auth::Reads::new(4, Duration::from_millis(200)));
+    let account = tester(&state);
+    let places = state.hashing.available_permits();
+    let held = state::auth::testing::hold(&state.auth);
+    let password = tadoru_core::Secret::new(PASSWORD);
+    crate::routes::login::renew_weaker(&state, &account, password);
+    let rehashes = &state.attempts.rehashes;
+    let has_ended = crate::testing::within(Duration::from_secs(10), || !rehashes.runs(&id)).await;
+    let free = state.hashing.available_permits();
+    drop(held);
+    assert!(has_ended, "the task waits for the store");
+    assert_eq!(free, places);
+    assert_eq!(stored(&state), before);
+    assert_eq!(hooks::new_hashes(&id), 0);
+    assert_eq!(lines(&kept, KEPT), 1, "{}", kept.text());
 }
 
 /// Where no place for a hash comes free, the task ends by itself within its wait, with the password that it
