@@ -706,6 +706,73 @@ fn secondary_after_a_try(
     (serial, outcome)
 }
 
+#[cfg(debug_assertions)]
+fn witness_line(clock: &tempfile::NamedTempFile) -> String {
+    format!("clock_synchronized_file = {:?}\n", clock.path())
+}
+
+/// Whether answers carry one key and its signatures.
+#[cfg(debug_assertions)]
+fn signed((_, keys, signatures): (Option<u32>, usize, usize)) -> bool {
+    keys == 1 && signatures > 0
+}
+
+/// A node of `old` that this build signs, the archive of the node from before, and a secondary with the
+/// signed copy of `home.arpa` at the serial `last`. The primary of `upgraded` listens on `port`.
+#[cfg(debug_assertions)]
+struct SignedWithSecondary {
+    port: u16,
+    last: u32,
+    upgraded: PathBuf,
+    copy: PathBuf,
+    archive: PathBuf,
+    clock: tempfile::NamedTempFile,
+}
+
+#[cfg(debug_assertions)]
+fn signed_with_a_secondary(old: &Path, dir: &Path) -> SignedWithSecondary {
+    let (older, port) = (dir.join("older"), common::port());
+    node_with_a_zone(old, &older);
+    edit_home(&older, "[[transfer.allow]]\nfrom = [\"127.0.0.1\"]\n");
+    Server::start_on(old, &older, port, "").stop();
+    let archive = dir.join("older.tar.gz");
+    runs(
+        old,
+        &older,
+        &["backup", "--output", archive.to_str().unwrap()],
+    );
+
+    let clock = tempfile::NamedTempFile::new().unwrap();
+    let lines = witness_line(&clock);
+    let copy = dir.join("copy");
+    std::fs::create_dir_all(copy.join("config/zones/home")).unwrap();
+    std::fs::write(
+        copy.join("config/zones/home/zone.toml"),
+        format!(
+            "name = \"home.arpa\"\nkind = \"secondary\"\nprimaries = [\"127.0.0.1:{port}\"]\n\
+             zonemd = \"off\"\n"
+        ),
+    )
+    .unwrap();
+    let upgraded = dir.join("upgraded");
+    copied(&older, &upgraded);
+    signs_home(&upgraded);
+    let server = Server::start_on(Path::new(NEW), &upgraded, port, &lines);
+    let last = comes(port, signed);
+    let (serial, _) = secondary_after_a_try(&copy, &lines, signed);
+    assert_eq!(serial, last);
+    server.stop();
+
+    SignedWithSecondary {
+        port,
+        last,
+        upgraded,
+        copy,
+        archive,
+        clock,
+    }
+}
+
 /// The way back from a build that signs, for a zone with a secondary: the older build, new roots, its own
 /// archive from before the signing, and a raise to the serial that the secondary has. The secondary then
 /// takes the zone with no key and no signature. Control: with `accept` in place of the raise, the zone
@@ -718,35 +785,15 @@ fn secondary_after_a_try(
 fn a_secondary_of_a_signed_zone_follows_the_way_back() {
     let old = old_binary("TADORU_OLD_BINARY_BEFORE_SIGNING");
     let dir = tempfile::tempdir().unwrap();
-    let (older, port) = (dir.path().join("older"), common::port());
-    node_with_a_zone(&old, &older);
-    edit_home(&older, "[[transfer.allow]]\nfrom = [\"127.0.0.1\"]\n");
-    Server::start_on(&old, &older, port, "").stop();
-    let archive = dir.path().join("older.tar.gz");
-    let archive = archive.to_str().unwrap();
-    runs(&old, &older, &["backup", "--output", archive]);
-
-    let clock = tempfile::NamedTempFile::new().unwrap();
-    let clock = format!("clock_synchronized_file = {:?}\n", clock.path());
-    let copy = dir.path().join("copy");
-    std::fs::create_dir_all(copy.join("config/zones/home")).unwrap();
-    std::fs::write(
-        copy.join("config/zones/home/zone.toml"),
-        format!(
-            "name = \"home.arpa\"\nkind = \"secondary\"\nprimaries = [\"127.0.0.1:{port}\"]\n\
-             zonemd = \"off\"\n"
-        ),
-    )
-    .unwrap();
-    let upgraded = dir.path().join("upgraded");
-    copied(&older, &upgraded);
-    signs_home(&upgraded);
-    let server = Server::start_on(Path::new(NEW), &upgraded, port, &clock);
-    let signed = |(_, keys, signatures): (Option<u32>, usize, usize)| keys == 1 && signatures > 0;
-    let last = comes(port, signed);
-    let (serial, _) = secondary_after_a_try(&copy, &clock, signed);
-    assert_eq!(serial, last);
-    server.stop();
+    let SignedWithSecondary {
+        port,
+        last,
+        upgraded: _,
+        copy,
+        archive,
+        clock,
+    } = signed_with_a_secondary(&old, dir.path());
+    let (archive, clock) = (archive.to_str().unwrap(), witness_line(&clock));
 
     for (command, follows) in [
         (vec!["zone", "witness", "accept"], false),
@@ -773,6 +820,83 @@ fn a_secondary_of_a_signed_zone_follows_the_way_back() {
         assert_eq!((serial, outcome.as_str()), wanted, "{command:?}");
         server.stop();
     }
+}
+
+/// Whether answers with no key and no signature have a serial past `after`.
+#[cfg(debug_assertions)]
+fn unsigned(after: u32) -> impl Fn((Option<u32>, usize, usize)) -> bool {
+    move |found| matches!(found, (Some(serial), 0, 0) if serial > after)
+}
+
+/// The way back as the manual gives it for a signed zone: the signing ends first, here with `--leave`, and
+/// the table `[signing]` goes. The secondary has the unsigned zone before the binary changes. Then the
+/// older build, new roots, its own archive, and the raise to the serial of the secondary.
+/// Breaks: the end of the signing keeps the serial. The raise is left out.
+#[cfg(debug_assertions)]
+#[test]
+#[ignore = "needs an older build, named by TADORU_OLD_BINARY_BEFORE_SIGNING"]
+fn a_zone_whose_signing_ended_follows_the_way_back() {
+    let old = old_binary("TADORU_OLD_BINARY_BEFORE_SIGNING");
+    let dir = tempfile::tempdir().unwrap();
+    let SignedWithSecondary {
+        port,
+        last,
+        upgraded,
+        copy,
+        archive,
+        clock,
+    } = signed_with_a_secondary(&old, dir.path());
+    let clock = witness_line(&clock);
+
+    let server = Server::start_on(Path::new(NEW), &upgraded, port, &clock);
+    let leave = [
+        "zone",
+        "signing",
+        "override",
+        "home.arpa",
+        "--leave",
+        "--confirm",
+        "home.arpa",
+    ];
+    runs(Path::new(NEW), &upgraded, &leave);
+    let ended = comes(port, unsigned(last));
+    let (serial, outcome) = secondary_after_a_try(&copy, &clock, unsigned(last));
+    assert_eq!((serial, outcome.as_str()), (ended, "loaded"));
+    server.stop();
+    let keys = upgraded.join("state/secrets/dnssec/home/keys.toml");
+    assert!(!keys.exists(), "the key file is in its place");
+    let meta = upgraded.join("config/zones/home/zone.toml");
+    let text = std::fs::read_to_string(&meta).unwrap();
+    let (kept, _) = text.split_once("[signing]").expect("the table");
+    std::fs::write(&meta, kept).unwrap();
+    let server = Server::start_on(Path::new(NEW), &upgraded, port, &clock);
+    assert_eq!(comes(port, unsigned(last)), ended);
+    server.stop();
+
+    let fresh = tempfile::tempdir().unwrap();
+    runs(
+        &old,
+        fresh.path(),
+        &["restore", "--yes", archive.to_str().unwrap()],
+    );
+    let raise = ["zone", "witness", "raise", "home.arpa", &ended.to_string()];
+    runs(&old, fresh.path(), &raise);
+    runs(&old, fresh.path(), &["zone", "witness", "accept"]);
+    let server = Server::start_on(&old, fresh.path(), port, "");
+    let served = comes(port, |(serial, ..)| serial.is_some());
+    assert_eq!(served, ended + 1);
+    let (serial, outcome) = secondary_after_a_try(&copy, &clock, unsigned(ended));
+    assert_eq!((serial, outcome.as_str()), (served, "loaded"));
+    server.stop();
+
+    let page = include_str!("../../docs/server/signing.md");
+    let page = page.split_whitespace().collect::<Vec<_>>().join(" ");
+    let words =
+        "1. Turn signing off with this build, and remove the `[signing]` table from `zone.toml`.";
+    assert!(
+        page.contains(words),
+        "the page of the signing says something else"
+    );
 }
 
 /// The uid of this process, as the socket of a server tells it to the server.
