@@ -30,9 +30,12 @@ struct Place {
 fn place() -> Place {
     let (dir, mut state, manager) = four_zones_state(Role::Operator);
     let one = |server: &str, doubt, origin| UnconfirmedServer {
-        server: server.parse().unwrap(),
+        of: ZoneServer {
+            server: server.parse().unwrap(),
+            origin,
+            from_settings: false,
+        },
         doubt,
-        origin,
     };
     let look = ZoneLook {
         apex: String::from("static.test."),

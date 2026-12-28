@@ -134,7 +134,7 @@ pub enum StepServer {
     },
 }
 
-/// A server of the zone in a step, with what says who can see its address.
+/// A server of the zone at a look, with what says who can see its address.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct ZoneServer {
     pub server: SocketAddr,
@@ -238,9 +238,8 @@ pub enum ParentShowed {
 /// A server that did not confirm.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UnconfirmedServer {
-    pub server: SocketAddr,
+    pub of: ZoneServer,
     pub doubt: ServerDoubt,
-    pub origin: ServerOrigin,
 }
 
 /// Why a server did not confirm. A later one says more than an earlier one.

@@ -8,8 +8,8 @@ use arc_swap::ArcSwap;
 use signer::{Missing, Notice};
 use tadoru_core::{
     MOST_MISSING, MOST_UNCONFIRMED, ParentEdit, ParentEdits, RolloverWait, ServerDoubt,
-    ServerOrigin, SigningLooks, SigningTask, StepDoubt, StepMissing, StepServer, UnconfirmedServer,
-    ZoneLook, ZoneServer,
+    SigningLooks, SigningTask, StepDoubt, StepMissing, StepServer, UnconfirmedServer, ZoneLook,
+    ZoneServer,
 };
 use zone::ZoneId;
 
@@ -139,7 +139,7 @@ fn doubt_of(missing: &Missing) -> Option<ServerDoubt> {
 /// second value says whether the bound left a server out.
 pub(super) fn unconfirmed(
     missing: &[Missing],
-    origin: impl Fn(SocketAddr) -> ServerOrigin,
+    of_zone: impl Fn(SocketAddr) -> ZoneServer,
 ) -> (Vec<UnconfirmedServer>, bool) {
     let mut of_server: BTreeMap<SocketAddr, ServerDoubt> = BTreeMap::new();
     for one in missing {
@@ -152,12 +152,11 @@ pub(super) fn unconfirmed(
     let mut servers: Vec<UnconfirmedServer> = of_server
         .into_iter()
         .map(|(server, doubt)| UnconfirmedServer {
-            server,
+            of: of_zone(server),
             doubt,
-            origin: origin(server),
         })
         .collect();
-    servers.sort_by_key(|one| (std::cmp::Reverse(one.doubt), one.server));
+    servers.sort_by_key(|one| (std::cmp::Reverse(one.doubt), one.of.server));
     let cut = servers.len() > MOST_UNCONFIRMED;
     servers.truncate(MOST_UNCONFIRMED);
     (servers, cut)

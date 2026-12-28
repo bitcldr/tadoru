@@ -301,18 +301,18 @@ pub(super) async fn look<N: Network, S: Store>(
         missing.extend(not_shown.into_iter().filter(is_wrong));
     }
     missing.extend(of_rollover);
+    // A root server that the settings name can have the zone too.
+    let of_zone = |server| ZoneServer {
+        server,
+        origin: origin(server),
+        from_settings: settings.contains(&server),
+    };
     if let Some(step) = &mut step {
-        // A root server that the settings name can have the zone too.
-        let of_zone = |server| ZoneServer {
-            server,
-            origin: origin(server),
-            from_settings: settings.contains(&server),
-        };
         let named = step_missing(&of_step_missing, of_zone, &settings);
         (step.missing, step.more_missing) = named;
         step.can_be_stated = can_be_stated.into_iter().map(of_zone).collect();
     }
-    let (unconfirmed, cut) = unconfirmed(&missing, origin);
+    let (unconfirmed, cut) = unconfirmed(&missing, of_zone);
     Looked {
         // A change of a key has no row until its next look confirms. A key that was
         // ready for another key file is not ready for this one.

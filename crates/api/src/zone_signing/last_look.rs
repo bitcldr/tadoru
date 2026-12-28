@@ -9,7 +9,7 @@ use std::net::SocketAddr;
 use serde::Serialize;
 use tadoru_core::rights::Section;
 use tadoru_core::{
-    ParentShowed, ServerDoubt, ServerOrigin, UnconfirmedServer, UnixSeconds, ZoneLook,
+    ParentShowed, ServerDoubt, ServerOrigin, UnconfirmedServer, UnixSeconds, ZoneLook, ZoneServer,
 };
 
 use super::{DsWaitCode, ParentRow, ParentSeenCode, ZoneSigning};
@@ -104,8 +104,12 @@ impl From<ServerOrigin> for ServerOriginCode {
     }
 }
 
-/// The NOTIFY targets of the settings in force that one account can view.
-struct SeenTargets(Vec<SocketAddr>);
+/// Which servers of a look one account can see: the NOTIFY targets of the settings in force that it can view,
+/// and whether it can view the settings of the resolver, which can have root hints.
+struct SeenTargets {
+    targets: Vec<SocketAddr>,
+    has_settings: bool,
+}
 
 impl SeenTargets {
     /// Those of `zone.toml` for each reader of the zone, as `GET /api/zones/{id}` gives them. Those of
@@ -118,19 +122,25 @@ impl SeenTargets {
             .find(|zone| zone.origin() == zone::Origin::Operator && zone.id() == id);
         let own = zone.and_then(|zone| zone.overrides().notify_written());
         let mut seen = own.map_or_else(Vec::new, |list| list.targets().to_vec());
-        if caller.covers(Needs::view(Section::Resolver)) {
+        let has_settings = caller.covers(Needs::view(Section::Resolver));
+        if has_settings {
             seen.extend(view.snapshot.server.zone_defaults().notify().targets());
         }
-        Ok(Self(seen))
+        Ok(Self {
+            targets: seen,
+            has_settings,
+        })
     }
 
-    /// Whether the account can see `server`. The parent zone and the NS records are public, and an
-    /// address that no list of the account names is of no known source.
-    fn shows(&self, server: SocketAddr, origin: ServerOrigin) -> bool {
-        match origin {
-            ServerOrigin::Delegation | ServerOrigin::NsSet | ServerOrigin::History => true,
-            ServerOrigin::NotifyTarget => self.0.contains(&server),
-        }
+    /// Whether the account can see `of`. The parent zone and the NS records are public, and an address that
+    /// no list of the account names is of no known source. One that is also a root hint of the settings is
+    /// theirs, whatever else names it.
+    fn shows(&self, of: &ZoneServer) -> bool {
+        (self.has_settings || !of.from_settings)
+            && match of.origin {
+                ServerOrigin::Delegation | ServerOrigin::NsSet | ServerOrigin::History => true,
+                ServerOrigin::NotifyTarget => self.targets.contains(&of.server),
+            }
     }
 }
 
@@ -156,19 +166,17 @@ fn parent_row(look: &ZoneLook, kind: Option<&str>) -> ParentRow {
 
 fn row(look: &ZoneLook, seen: &SeenTargets) -> LastLookRow {
     type Servers<'a> = Vec<&'a UnconfirmedServer>;
-    let (shown, withheld): (Servers<'_>, Servers<'_>) = look
-        .unconfirmed
-        .iter()
-        .partition(|one| seen.shows(one.server, one.origin));
+    let (shown, withheld): (Servers<'_>, Servers<'_>) =
+        look.unconfirmed.iter().partition(|one| seen.shows(&one.of));
     LastLookRow {
         at: look.at,
         whole: look.whole,
         unconfirmed: shown
             .into_iter()
             .map(|one| UnconfirmedRow {
-                server: one.server.to_string(),
+                server: one.of.server.to_string(),
                 reason: one.doubt.into(),
-                origin: one.origin.into(),
+                origin: one.of.origin.into(),
             })
             .collect(),
         more: look.cut,

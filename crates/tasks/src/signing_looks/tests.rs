@@ -1100,7 +1100,7 @@ async fn an_old_reply_is_stored_before_the_look_reads_on() {
         panic!("{:?}", found.report.unconfirmed);
     };
     assert_eq!(
-        (one.server, one.doubt, one.origin),
+        (one.of.server, one.doubt, one.of.origin),
         (at(1), ServerDoubt::OtherKeys, ServerOrigin::Delegation)
     );
 }
@@ -1325,7 +1325,11 @@ async fn an_old_key_set_marks_the_wait_of_a_change_and_starts_it_again() {
 #[test]
 fn each_server_is_named_once() {
     use signer::Missing;
-    let origin = |_| ServerOrigin::History;
+    let of_zone = |server| tadoru_core::ZoneServer {
+        server,
+        origin: ServerOrigin::History,
+        from_settings: false,
+    };
     let missing = [
         Missing::Silent(at(1)),
         Missing::OtherKeys(at(1)),
@@ -1333,14 +1337,14 @@ fn each_server_is_named_once() {
         Missing::OtherKeys(at(1)),
         Missing::Servers,
     ];
-    let (servers, cut) = unconfirmed(&missing, origin);
+    let (servers, cut) = unconfirmed(&missing, of_zone);
     assert!(!cut);
     assert_eq!(servers.len(), 1);
     assert_eq!(servers[0].doubt, ServerDoubt::OtherKeys);
     let many: Vec<Missing> = (0..=u8::try_from(MOST_UNCONFIRMED).unwrap())
         .map(|last| Missing::Silent(at(last)))
         .collect();
-    let (servers, cut) = unconfirmed(&many, origin);
+    let (servers, cut) = unconfirmed(&many, of_zone);
     assert!(cut && servers.len() == MOST_UNCONFIRMED);
 }
 
@@ -1551,7 +1555,8 @@ async fn a_look_sends_to_the_families_of_the_walk_alone() {
 
     let found = look_once(&network, &store, &host, &clock, Duration::ZERO).await;
     assert!(!found.report.whole);
-    let named: Vec<SocketAddr> = (found.report.unconfirmed.iter().map(|one| one.server)).collect();
+    let named: Vec<SocketAddr> =
+        (found.report.unconfirmed.iter().map(|one| one.of.server)).collect();
     assert_eq!(named, [six]);
     assert!(!network.asked_servers.lock().unwrap().contains(&six));
 }
@@ -1568,7 +1573,8 @@ async fn a_look_with_no_route_to_a_server_is_not_whole() {
     let store = Disk::new(Some(held(file)));
     let found = look_once(&network, &store, &host, &clock, Duration::ZERO).await;
     assert!(!found.report.whole);
-    let named: Vec<SocketAddr> = (found.report.unconfirmed.iter().map(|one| one.server)).collect();
+    let named: Vec<SocketAddr> =
+        (found.report.unconfirmed.iter().map(|one| one.of.server)).collect();
     assert_eq!(named, [at(2)]);
 }
 
