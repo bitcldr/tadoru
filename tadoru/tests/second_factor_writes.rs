@@ -25,6 +25,10 @@ const STEPS: [&str; 2] = ["begin_factor", "confirm_factor"];
 /// The one file that calls them.
 const ROUTES: &str = "crates/api/src/routes/enrollment.rs";
 
+/// The file that gives the two routes their handlers. The handlers have the names of the writes, so there a name after
+/// the module of [`ROUTES`] is no call of the store.
+const ROUTER: &str = "crates/api/src/routes.rs";
+
 const TABLES: [&str; 2] = ["second_factors", "recovery_codes"];
 
 fn root() -> PathBuf {
@@ -110,10 +114,12 @@ fn callers(sources: &[(String, String)]) -> Vec<&str> {
     sources
         .iter()
         .filter(|(shown, _)| *shown != PLACES[2])
-        .filter(|(_, source)| {
-            words(source)
-                .iter()
-                .any(|word| STEPS.contains(&word.as_str()))
+        .filter(|(shown, source)| {
+            let words = words(source);
+            words.iter().enumerate().any(|(at, word)| {
+                let is_handler = shown == ROUTER && at > 0 && words[at - 1] == "enrollment";
+                STEPS.contains(&word.as_str()) && !is_handler
+            })
         })
         .map(|(shown, _)| shown.as_str())
         .collect()
@@ -132,10 +138,14 @@ fn one_file_of_routes_turns_a_second_factor_on() {
         );
     }
     assert_ne!(sources[0].0, ROUTES);
-    let kept = sources[0].1.clone();
-    for call in ["store.begin_factor(new)", "AuthStore::confirm_factor"] {
-        sources[0].1 = format!("{kept}\nfn more() {{ {call}; }}");
-        assert_eq!(callers(&sources).len(), 2, "{call}");
+    let router = sources.iter().position(|(shown, _)| shown == ROUTER);
+    for at in [0, router.unwrap()] {
+        let kept = sources[at].1.clone();
+        for call in ["store.begin_factor(new)", "AuthStore::confirm_factor"] {
+            sources[at].1 = format!("{kept}\nfn more() {{ {call}; }}");
+            assert_eq!(callers(&sources).len(), 2, "{call} in {}", sources[at].0);
+        }
+        sources[at].1 = kept;
     }
 }
 
