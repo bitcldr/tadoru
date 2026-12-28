@@ -13,6 +13,7 @@ use super::thaws::{Frozen, freeze, thaw, try_freeze};
 use super::*;
 use crate::command::signing::run::hooks::at_each_read;
 use crate::command::signing::walk::other_frames::hooks::{Fails, at_each_end};
+use crate::command::signing::walk::tests::UNREAD;
 use crate::command::{Thaw, ThawSerial};
 
 /// The `zone.toml` of the zone once its signing ends, with a policy for updates.
@@ -30,12 +31,16 @@ struct Marked {
 
 impl Marked {
     fn new() -> Self {
+        Self::with(&signed_for(14))
+    }
+
+    /// The zone with the settings `signs` after its first update.
+    fn with(signs: &str) -> Self {
         let disk = Disk::new();
         let server = disk.start(T0);
         server.save("open", replace(META, OPEN)).unwrap();
         server.update_own("first", 20).unwrap();
-        let policy = replace(META, &signed_for(14));
-        server.save("policy", policy).unwrap();
+        server.save("policy", replace(META, signs)).unwrap();
         let serial = server.serves().unwrap();
         drop(server);
         let keys = Store::of(&disk);
@@ -95,6 +100,49 @@ impl Server {
         let update = command_in("example", name, update);
         let made = self.manager.zones().submit_update(update, at(30));
         made.map(|_| ())
+    }
+}
+
+/// A start stops a signed zone, because a change of its signing is open, and a pass ends both. The start
+/// read the whole journal of the zone, so an update is taken then.
+/// Break: the place in the journal is not settled for as long as the process runs.
+#[test]
+fn an_update_follows_a_stop_for_the_signing_alone() {
+    for is_after in [false, true] {
+        let marked = Marked::with(&format!(
+            "{OPEN}[signing]\nenabled = true\nsignature_days = 14\n"
+        ));
+        let server = marked.disk.start(T0);
+        server.update_own("signed", 21).unwrap();
+        match is_after {
+            false => stop_proofs(&marked.disk, None),
+            true => BEFORE_POINTER.with(|hook| {
+                *hook.borrow_mut() = Some(Box::new(|_| fail_pointer_sync_for_tests(true)));
+            }),
+        }
+        let days = format!("{OPEN}[signing]\nenabled = true\nsignature_days = 20\n");
+        let refused = server.save("days", replace(META, &days)).unwrap_err();
+        BEFORE_POINTER.with(|hook| hook.borrow_mut().take());
+        assert!(matches!(refused, CommandError::NotSettled { .. }));
+        drop(server);
+        match is_after {
+            false => let_proofs(&marked.disk),
+            true => fail_pointer_sync_for_tests(false),
+        }
+        UNREAD.set(Some((0, 1)));
+        let server = marked.disk.start(T0);
+        assert!(server.serves().is_err(), "{is_after}");
+        server.update_own("stopped", 22).unwrap_err();
+        pass(&server, 60);
+        assert!(held(&server).is_empty(), "{is_after}");
+        let serial = server.serves().unwrap();
+        server.update_own("after", 23).unwrap();
+        assert!(server.serves().unwrap() > serial, "{is_after}");
+        drop(server);
+        assert!(
+            marked.disk.start(T0).serves().unwrap() > serial,
+            "{is_after}"
+        );
     }
 }
 

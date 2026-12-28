@@ -2763,7 +2763,8 @@ impl crate::command::Locked<'_> {
     /// zone of [`Replayed::stopped`] or of [`Replayed::at_files`] with a head `At` from an update
     /// before the replay gets `Unsettled` at the same place: the zone served can lack the
     /// transaction of that head, and the place stays a witness of the journal. Review found such a
-    /// head taking the next update onto files that did not hold the update before it.
+    /// head taking the next update onto files that did not hold the update before it. A zone of
+    /// [`Replayed::proves`] keeps its head.
     fn settle_replayed(&self, replayed: &Replayed) {
         for (id, head) in &replayed.heads {
             // An append or a publish of this process that did not settle before the replay stays
@@ -2812,7 +2813,8 @@ impl crate::command::Locked<'_> {
         // history that the ledger does not place. Review found the head of such a zone taking the
         // next update.
         for (id, _) in replayed.stopped.iter().chain(&replayed.at_files) {
-            if let Some(Head::At { place, .. }) = self.head(id) {
+            let head = self.head(id).filter(|head| !replayed.proves(id, head));
+            if let Some(Head::At { place, .. }) = head {
                 self.set_head(id, Head::Unsettled { known: place });
             }
         }
@@ -2975,7 +2977,7 @@ impl crate::command::Locked<'_> {
         let signing =
             self.signing_start(&mut snapshot, &replayed, UnixSeconds::new(self.wall_now()))?;
         signing.is_read(again)?;
-        replayed.stopped.extend(signing.stops.iter().cloned());
+        replayed.stops_for_signing(&signing.stops);
         // The seed and the mark of a first start, after the checks and before the publish, so no
         // zone serves before its row. A generation of the start that
         // published a zone waiting for its row is published away here.
@@ -4376,6 +4378,8 @@ pub struct Replayed {
     /// The source of each barred zone that the replay of the start read. One that is not here
     /// proves nothing.
     sources: BTreeMap<ZoneId, Source>,
+    /// The zones of [`Self::stopped`] that the rule of the signed versions stopped.
+    by_signing: HashSet<ZoneId>,
 }
 
 impl Replayed {

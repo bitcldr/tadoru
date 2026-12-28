@@ -14,8 +14,8 @@ use zone_store::journal::lost::{FileReading, Known, Lost, lost, lost_without_led
 use zone_store::journal::{BasePair, FILE, Journal, Tail, base_pair};
 
 use super::{
-    AtFilesReason, Head, OneReplay, ReadFor, Stop, frame_in, frozen_of, history_of, move_aside,
-    thaw_pending, unheld_by_file,
+    AtFilesReason, Head, OneReplay, ReadFor, Replayed, Stop, frame_in, frozen_of, history_of,
+    move_aside, thaw_pending, unheld_by_file,
 };
 use crate::command::ConfigManager;
 use state::JournalPlace;
@@ -32,6 +32,22 @@ impl OneReplay {
     /// Whether the reading has the zone at its files, or leaves a repair of the journal to a start.
     pub(in crate::command) fn is_at_files(&self) -> bool {
         self.at_files.is_some() || self.gone || self.repair.is_some()
+    }
+}
+
+impl Replayed {
+    /// Keep each stop of `stops`, which the rule of the signed versions gives after the replay.
+    pub(super) fn stops_for_signing(&mut self, stops: &[(ZoneId, String)]) {
+        self.stopped.extend(stops.iter().cloned());
+        self.by_signing = stops.iter().map(|(id, _)| id.clone()).collect();
+    }
+
+    /// Whether the replay proved `head`, the place of the stopped zone `id` in its journal: it gave
+    /// this head itself, and the signing gave the only stop. The replay read the journal whole then,
+    /// and each way back of such a zone reads it again.
+    pub(super) fn proves(&self, id: &ZoneId, head: &Head) -> bool {
+        let stops = self.stopped.iter().filter(|(stopped, _)| stopped == id);
+        self.by_signing.contains(id) && stops.count() == 1 && self.head_of(id) == Some(*head)
     }
 }
 
