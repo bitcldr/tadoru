@@ -16093,6 +16093,10 @@ export type PatchNodeData = {
          */
         'idempotency-key'?: string | null;
         /**
+         * Needed where the change sets another `console_url`, and a session alone can send it. The JSON object with `password`, the current password of your own account, and with a second factor `code`, in base64url with no padding, 8 KiB at most. A proof that comes is always checked and used, also where the change does not need it, but for a repeat with the same `Idempotency-Key`, which gets its answer with no proof. It is used once, also where the change then fails
+         */
+        'tadoru-proof'?: string | null;
+        /**
          * The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token
          */
         'x-csrf-token'?: string | null;
@@ -16104,15 +16108,15 @@ export type PatchNodeData = {
 
 export type PatchNodeErrors = {
     /**
-     * A body or a header this cannot read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.
+     * A body or a header this cannot read. Or: `Tadoru-Proof` came twice or is no proof (`bad-request`). Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.
      */
     400: Problem;
     /**
-     * No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * No credentials, or none this server knows. Or: the password in `Tadoru-Proof` is not the one of your account, which counts as a failed login. Or: your account has a second factor, and the proof has no code (`code-needed`), or a wrong or a used one (`code-wrong`). Each of these has `setting` set to `proof`. Or: your account, your role or your session changed during the request, and neither the change nor the code was used. No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     401: Problem;
     /**
-     * An account that is no admin, whose change gives what an admin alone gives (`needs-admin`): `private = true` on a source, a url outside the catalog of known lists through the outbound proxy, or url fetches through a proxy that no list fetch of the revision that runs went through, that the revision that runs does not hold already. Its `sources` lists each source as `id` and `grant`, which is `private`, `proxied` or `proxy`. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * An account that is no admin, whose change gives what an admin alone gives (`needs-admin`): `private = true` on a source, a url outside the catalog of known lists through the outbound proxy, or url fetches through a proxy that no list fetch of the revision that runs went through, that the revision that runs does not hold already. Its `sources` lists each source as `id` and `grant`, which is `private`, `proxied` or `proxy`. Or: an administrator changed who can log in and sent no `Tadoru-Proof` (`proof-needed`, with `setting` set to `proof`). An API token gets the same type with no `setting`, also with a proof. Who is no administrator gets `not-permitted` for such a change. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     403: Problem;
     /**
@@ -16132,11 +16136,11 @@ export type PatchNodeErrors = {
      */
     415: Problem;
     /**
-     * A setting the server cannot use
+     * A setting the server cannot use. Or: the proof has a `code` that is no code (`invalid-code`)
      */
     422: Problem;
     /**
-     * Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait. Or: too many wrong passwords in proofs. Or: your account had 10 wrong codes in the last 24 hours, so no code of a phone is judged (`too-many-codes`). `Retry-After` has the wait. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     429: Problem;
     /**
@@ -16144,7 +16148,7 @@ export type PatchNodeErrors = {
      */
     500: Problem;
     /**
-     * Not settled inside the write timeout, and the outcome is unknown. Or the change waited 20 seconds for its turn (`out-of-time`): it was refused and changed nothing, so send it again. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
+     * Not settled inside the write timeout, and the outcome is unknown. Or the change waited 20 seconds for its turn (`out-of-time`): it was refused and changed nothing, so send it again. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back. Or: a change with the same `Idempotency-Key` runs with a proof (`still-writing`), or the server runs 256 changes with a proof (`changes-busy`). Then the proof of this request was not used. Or: too many passwords are being checked at once. Or: the clock of the server is wrong, so no code of a phone is judged (`clock-wrong`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
      */
     503: Problem;
 };
@@ -16175,6 +16179,10 @@ export type ReplaceNodeData = {
          */
         'idempotency-key'?: string | null;
         /**
+         * Needed where the change sets another `console_url`, and a session alone can send it. The JSON object with `password`, the current password of your own account, and with a second factor `code`, in base64url with no padding, 8 KiB at most. A proof that comes is always checked and used, also where the change does not need it, but for a repeat with the same `Idempotency-Key`, which gets its answer with no proof. It is used once, also where the change then fails
+         */
+        'tadoru-proof'?: string | null;
+        /**
          * The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token
          */
         'x-csrf-token'?: string | null;
@@ -16186,15 +16194,15 @@ export type ReplaceNodeData = {
 
 export type ReplaceNodeErrors = {
     /**
-     * A body or a header this cannot read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.
+     * A body or a header this cannot read. Or: `Tadoru-Proof` came twice or is no proof (`bad-request`). Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.
      */
     400: Problem;
     /**
-     * No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * No credentials, or none this server knows. Or: the password in `Tadoru-Proof` is not the one of your account, which counts as a failed login. Or: your account has a second factor, and the proof has no code (`code-needed`), or a wrong or a used one (`code-wrong`). Each of these has `setting` set to `proof`. Or: your account, your role or your session changed during the request, and neither the change nor the code was used. No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     401: Problem;
     /**
-     * An account that is no admin, whose change gives what an admin alone gives (`needs-admin`): `private = true` on a source, a url outside the catalog of known lists through the outbound proxy, or url fetches through a proxy that no list fetch of the revision that runs went through, that the revision that runs does not hold already. Its `sources` lists each source as `id` and `grant`, which is `private`, `proxied` or `proxy`. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * An account that is no admin, whose change gives what an admin alone gives (`needs-admin`): `private = true` on a source, a url outside the catalog of known lists through the outbound proxy, or url fetches through a proxy that no list fetch of the revision that runs went through, that the revision that runs does not hold already. Its `sources` lists each source as `id` and `grant`, which is `private`, `proxied` or `proxy`. Or: an administrator changed who can log in and sent no `Tadoru-Proof` (`proof-needed`, with `setting` set to `proof`). An API token gets the same type with no `setting`, also with a proof. Who is no administrator gets `not-permitted` for such a change. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     403: Problem;
     /**
@@ -16210,11 +16218,11 @@ export type ReplaceNodeErrors = {
      */
     413: Problem;
     /**
-     * A file the server cannot use
+     * A file the server cannot use. Or: the proof has a `code` that is no code (`invalid-code`)
      */
     422: Problem;
     /**
-     * Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait. Or: too many wrong passwords in proofs. Or: your account had 10 wrong codes in the last 24 hours, so no code of a phone is judged (`too-many-codes`). `Retry-After` has the wait. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     429: Problem;
     /**
@@ -16222,7 +16230,7 @@ export type ReplaceNodeErrors = {
      */
     500: Problem;
     /**
-     * Not settled inside the write timeout, and the outcome is unknown. Or the change waited 20 seconds for its turn (`out-of-time`): it was refused and changed nothing, so send it again. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
+     * Not settled inside the write timeout, and the outcome is unknown. Or the change waited 20 seconds for its turn (`out-of-time`): it was refused and changed nothing, so send it again. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back. Or: a change with the same `Idempotency-Key` runs with a proof (`still-writing`), or the server runs 256 changes with a proof (`changes-busy`). Then the proof of this request was not used. Or: too many passwords are being checked at once. Or: the clock of the server is wrong, so no code of a phone is judged (`clock-wrong`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
      */
     503: Problem;
 };
@@ -17107,6 +17115,10 @@ export type RollbackData = {
          */
         'idempotency-key'?: string | null;
         /**
+         * Needed where the rollback changes `sign-in.toml` or `console_url`, and a session alone can send it. The JSON object with `password`, the current password of your own account, and with a second factor `code`, in base64url with no padding, 8 KiB at most. A proof that comes is always checked and used, also where the change does not need it, but for a repeat with the same `Idempotency-Key`, which gets its answer with no proof. It is used once, also where the change then fails
+         */
+        'tadoru-proof'?: string | null;
+        /**
          * The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token
          */
         'x-csrf-token'?: string | null;
@@ -17123,15 +17135,15 @@ export type RollbackData = {
 
 export type RollbackErrors = {
     /**
-     * On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.
+     * A header this cannot read. Or: `Tadoru-Proof` came twice or is no proof (`bad-request`). Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.
      */
     400: Problem;
     /**
-     * No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * No credentials, or none this server knows. Or: the password in `Tadoru-Proof` is not the one of your account, which counts as a failed login. Or: your account has a second factor, and the proof has no code (`code-needed`), or a wrong or a used one (`code-wrong`). Each of these has `setting` set to `proof`. Or: your account, your role or your session changed during the request, and neither the change nor the code was used. No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     401: Problem;
     /**
-     * An account that is no admin, whose change gives what an admin alone gives (`needs-admin`): `private = true` on a source, a url outside the catalog of known lists through the outbound proxy, or url fetches through a proxy that no list fetch of the revision that runs went through, that the revision that runs does not hold already. Its `sources` lists each source as `id` and `grant`, which is `private`, `proxied` or `proxy`. A rollback needs the right on each part that it changes back, and without one it is `not-permitted`. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * An account that is no admin, whose change gives what an admin alone gives (`needs-admin`): `private = true` on a source, a url outside the catalog of known lists through the outbound proxy, or url fetches through a proxy that no list fetch of the revision that runs went through, that the revision that runs does not hold already. Its `sources` lists each source as `id` and `grant`, which is `private`, `proxied` or `proxy`. A rollback needs the right on each part that it changes back, and without one it is `not-permitted`. Or: an administrator changed who can log in and sent no `Tadoru-Proof` (`proof-needed`, with `setting` set to `proof`). An API token gets the same type with no `setting`, also with a proof. Who is no administrator gets `not-permitted` for such a change. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     403: Problem;
     /**
@@ -17139,7 +17151,7 @@ export type RollbackErrors = {
      */
     408: Problem;
     /**
-     * A revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, a weak tag, or an empty list), a change already refused, a key that names a change of the records of a zone, or a rollback that changes the files of a frozen primary zone (`zone-frozen`). A request with a key that was refused goes again with a new key, or with none
+     * A revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, a weak tag, or an empty list), a change already refused, a key that names a change of the records of a zone, or a rollback that changes the files of a frozen primary zone (`zone-frozen`). A request with a key that was refused goes again with a new key, or with none.
      */
     409: Problem;
     /**
@@ -17147,11 +17159,11 @@ export type RollbackErrors = {
      */
     413: Problem;
     /**
-     * The revision is not one to go back to (`invalid-configuration`), and the `detail` says why: `revision N failed, so a rollback cannot reach it` for a row that says `failed`, or that still says `staged` because the server could not write its refusal, `revision N is already running`, `there is no revision N in the command log` for a revision with no record, a revision that an older build recorded with a file under a name that the walk of the config root skips (`Revision N was recorded with the file`, whose `file` is `generations/N/<path>` and whose `setting` is `generation`), or a directory of its configuration that is gone or does not match its record. A rollback that changes a stub zone which holds the journal of a primary zone, or turns it into a primary, is refused too, its deletion first being the way out: `this stub holds the journal of a primary zone, and this rollback changes it`, whose `file` is the directory of the zone in the configuration root and whose `setting` is `zones`, whether or not that journal ends in a freeze. A rollback to a revision whose `zone.toml` turns `record_expiry` on is refused where the zone, with the changes of its journal, holds an expiry time at or before now (`expiry-past-on`, `setting` `record_expiry`, the records in `detail`), and while the clock gate does not trust the clock (`invalid-configuration`, the same `setting`). A rollback that turns the key off is never refused for its expiry times. A rollback to files whose every NS record of the apex has an expiry time, which a build before that rule took, is refused (`apex-ns-expiry`, `setting` `zones`, the file `records.zone`). The `file` names the directory of the revision, relative to the state root (`generations/N`) for a row that says `failed`, or the configuration root for one that runs, and for the first three the `setting` is `payload`. The refused rollback is a revision of its own, which says `failed`
+     * The revision is not one to go back to (`invalid-configuration`), and the `detail` says why: `revision N failed, so a rollback cannot reach it` for a row that says `failed`, or that still says `staged` because the server could not write its refusal, `revision N is already running`, `there is no revision N in the command log` for a revision with no record, a revision that an older build recorded with a file under a name that the walk of the config root skips (`Revision N was recorded with the file`, whose `file` is `generations/N/<path>` and whose `setting` is `generation`), or a directory of its configuration that is gone or does not match its record. A rollback that changes a stub zone which holds the journal of a primary zone, or turns it into a primary, is refused too, its deletion first being the way out: `this stub holds the journal of a primary zone, and this rollback changes it`, whose `file` is the directory of the zone in the configuration root and whose `setting` is `zones`, whether or not that journal ends in a freeze. A rollback to a revision whose `zone.toml` turns `record_expiry` on is refused where the zone, with the changes of its journal, holds an expiry time at or before now (`expiry-past-on`, `setting` `record_expiry`, the records in `detail`), and while the clock gate does not trust the clock (`invalid-configuration`, the same `setting`). A rollback that turns the key off is never refused for its expiry times. A rollback to files whose every NS record of the apex has an expiry time, which a build before that rule took, is refused (`apex-ns-expiry`, `setting` `zones`, the file `records.zone`). The `file` names the directory of the revision, relative to the state root (`generations/N`) for a row that says `failed`, or the configuration root for one that runs, and for the first three the `setting` is `payload`. The refused rollback is a revision of its own, which says `failed`. Or: the proof has a `code` that is no code (`invalid-code`)
      */
     422: Problem;
     /**
-     * Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait. Or: too many wrong passwords in proofs. Or: your account had 10 wrong codes in the last 24 hours, so no code of a phone is judged (`too-many-codes`). `Retry-After` has the wait. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     429: Problem;
     /**
@@ -17159,7 +17171,7 @@ export type RollbackErrors = {
      */
     500: Problem;
     /**
-     * Not settled inside the write timeout, and the outcome is unknown. Or the change waited 20 seconds for its turn (`out-of-time`): it was refused and changed nothing, so send it again. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
+     * Not settled inside the write timeout, and the outcome is unknown. Or the change waited 20 seconds for its turn (`out-of-time`): it was refused and changed nothing, so send it again. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back. Or: a change with the same `Idempotency-Key` runs with a proof (`still-writing`), or the server runs 256 changes with a proof (`changes-busy`). Then the proof of this request was not used. Or: too many passwords are being checked at once. Or: the clock of the server is wrong, so no code of a phone is judged (`clock-wrong`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
      */
     503: Problem;
 };
