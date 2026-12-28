@@ -14,6 +14,7 @@ use crate::error::DsError;
 use crate::evidence::{Finding, Missing, ParentServerSeen, SeenServers, Word, ZoneAnswers};
 use crate::key::KeyRole;
 use crate::key_file::{KeyFile, RolloverState};
+use crate::pace;
 use crate::rollover::{ClockSays, RolloverGoal, StepIdentity, WaitKind, Waited};
 
 /// How long the wait before the first DS is, for each zone: 4 days for the largest TTL that a signed
@@ -113,7 +114,7 @@ impl FirstDsWait {
     }
 
     pub fn length(&self) -> Duration {
-        FIRST_DS_WAIT
+        pace::of(FIRST_DS_WAIT)
     }
 
     pub fn word(&self) -> Word {
@@ -137,8 +138,8 @@ impl FirstDsWait {
         let is_over = self.found.word == Word::Confirms
             && waited.kind == WaitKind::Dnskey
             && waited.about == self.about
-            && waited.length == FIRST_DS_WAIT
-            && waited.proved >= FIRST_DS_WAIT
+            && waited.length == self.length()
+            && waited.proved >= self.length()
             && waited.clock == ClockSays::MayEnd;
         is_over.then_some(self.key)
     }
@@ -269,4 +270,57 @@ fn names(seen: &ParentServerSeen, key: &Dnskey<'static>) -> bool {
     };
     (set.records().iter())
         .any(|ds| ds.key_tag() == key.key_tag() && ds.algorithm() == key.algorithm())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::key_file::KeyFileId;
+    use crate::pace::tests::{WORD, again};
+
+    /// The wait before the first DS ends at its own length, and not before it: at 7 days, or at 70
+    /// seconds in a process with the pace of a test. A wait that was started with the other length is not
+    /// this one.
+    /// Breaks: the end compares with 7 days in each process. The length alone has the pace.
+    #[test]
+    fn the_wait_ends_at_the_length_that_it_gives() {
+        let about = StepIdentity {
+            file: KeyFileId::from_octets([1; 32]),
+            brought: Serial::new(1),
+            goal: None,
+        };
+        let wait = FirstDsWait {
+            about,
+            found: Finding {
+                word: Word::Confirms,
+                missing: Vec::new(),
+            },
+            key: [2; 32],
+            parent_names_key: false,
+        };
+        let is_paced = std::env::var_os(WORD).is_some();
+        let (own, other) = match is_paced {
+            true => (Duration::from_secs(70), FIRST_DS_WAIT),
+            false => (FIRST_DS_WAIT, Duration::from_secs(70)),
+        };
+        assert_eq!(wait.length(), own);
+        let ends = |length, proved| {
+            wait.ends(&Waited {
+                kind: WaitKind::Dnskey,
+                about,
+                length,
+                proved,
+                clock: ClockSays::MayEnd,
+            })
+        };
+        assert_eq!(ends(own, own), Some([2; 32]));
+        assert_eq!(ends(own, own - Duration::from_millis(1)), None);
+        assert_eq!(ends(other, FIRST_DS_WAIT), None);
+        if !is_paced {
+            again(
+                "first_ds::tests::the_wait_ends_at_the_length_that_it_gives",
+                "1",
+            );
+        }
+    }
 }

@@ -15,7 +15,7 @@ use signer::{
     ClockSays, KeyFile, KeyFileId, KeyRole, Lengths, NewKeyAlgorithm, NewKeyOrigin, NextStep,
     ParentSeen, RolloverChoice, RolloverError, RolloverFacts, RolloverGoal, RolloverState,
     RolloverStatement, RolloverStep, SigningAlgorithm, StatedFact, StepIdentity, StoredKey, Waited,
-    ZoneSeen,
+    ZoneSeen, pace,
 };
 use state::{
     DsTtlSeen, GoalChoice, KeysKind, Recorded, RestsOn, SaidFact, ServedSigned, SigningDecision,
@@ -767,8 +767,10 @@ pub(super) fn is_due(
 fn is_of_age(since: UnixSeconds, days: Option<u16>, now: UnixSeconds) -> bool {
     let age = now.value().checked_sub(since.value());
     let days = days.filter(|days| *days > 0);
-    days.zip(age)
-        .is_some_and(|(days, age)| age >= i64::from(days) * DAY)
+    days.zip(age).is_some_and(|(days, age)| {
+        let length = Duration::from_secs(u64::from(days) * DAY.unsigned_abs());
+        u64::try_from(age).is_ok_and(|age| age >= pace::of(length).as_secs())
+    })
 }
 
 /// The bound of a test on the age of a look, so it needs no look of an hour ago, and what a test runs in

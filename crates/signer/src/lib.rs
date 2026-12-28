@@ -30,6 +30,7 @@ mod input;
 mod key;
 mod key_file;
 mod key_text;
+pub mod pace;
 mod pkcs8;
 mod rollover;
 mod zone_key;

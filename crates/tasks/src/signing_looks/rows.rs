@@ -13,7 +13,7 @@ use dns_proto::Serial;
 use signer::{
     FirstDs, FirstDsError, FirstDsFacts, FirstDsWait, KeyRole, Lengths, ParentEvidence, ParentSeen,
     ParentServerSeen, RolloverChoice, RolloverFacts, RolloverGoal, SeenServers, StepIdentity,
-    Waited, Word, ZoneSeen, first_ds_key, judge_first_ds, judge_rollover,
+    Waited, Word, ZoneSeen, first_ds_key, judge_first_ds, judge_rollover, pace,
 };
 use state::{DsTtlSeen, RestoreId, RunningWait, SigningServer, SigningWait, WaitKind};
 use tadoru_core::UnixSeconds;
@@ -582,7 +582,7 @@ impl<S: Store> Writer<S> {
             return Some(Some(running(wait)));
         };
         let over = wait
-            .ends(HISTORY_WAIT, self.zone.restore, &look, evidence)
+            .ends(pace::of(HISTORY_WAIT), self.zone.restore, &look, evidence)
             .is_ok();
         Some((!over).then(|| running(wait)))
     }

@@ -14,6 +14,7 @@ use zone::sign::{Covered, ZoneKey as _};
 use crate::error::DsError;
 use crate::key::DsDigest;
 use crate::key_file::{KeyFile, StoredKey};
+use crate::pace;
 
 const HOUR: Duration = Duration::from_secs(60 * 60);
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
@@ -294,11 +295,11 @@ pub struct Lengths {
 impl Default for Lengths {
     fn default() -> Self {
         Self {
-            dnskey: HOUR + 3 * DAY,
-            signature: 7 * DAY,
-            ds: 7 * DAY,
-            ds_unread: 10 * DAY,
-            stale: 3 * DAY,
+            dnskey: pace::of(HOUR + 3 * DAY),
+            signature: pace::of(7 * DAY),
+            ds: pace::of(7 * DAY),
+            ds_unread: pace::of(10 * DAY),
+            stale: pace::of(3 * DAY),
         }
     }
 }

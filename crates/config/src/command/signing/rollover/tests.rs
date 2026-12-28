@@ -64,6 +64,32 @@ fn a_key_is_due_after_its_days() {
     assert!(!due(&file, &far, Some(90)));
 }
 
+/// In a process with the pace of a test, a day of a key is 10 seconds.
+/// Break: the age of a key keeps its days there.
+#[test]
+fn a_day_of_a_key_is_short_where_a_test_asks_for_it() {
+    const WORD: &str = "TADORU_TEST_SIGNING_PACE";
+    let old_enough = |age| {
+        let now = UnixSeconds::new(NOW);
+        is_of_age(UnixSeconds::new(NOW - age), Some(30), now)
+    };
+    let is_paced = std::env::var_os(WORD).is_some();
+    assert_eq!(old_enough(300), is_paced);
+    assert!(!old_enough(299));
+    assert!(old_enough(30 * DAY) && !old_enough(-1));
+    if !is_paced {
+        let name =
+            "command::signing::rollover::tests::a_day_of_a_key_is_short_where_a_test_asks_for_it";
+        let run = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([name, "--exact"])
+            .env(WORD, "1")
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&run.stdout);
+        assert!(run.status.success() && said.contains("1 passed"), "{said}");
+    }
+}
+
 /// After a change of keys, and before the next look, the row has the old key with its old time. That
 /// says nothing of the new key, so the new key is not due.
 /// Break: read the time with no look at its key.

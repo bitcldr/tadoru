@@ -983,3 +983,27 @@ fn a_pass_that_owes_a_list_writes_its_record_through_the_fallbacks() {
 // test of its own, so each part names its file under `release_paths/`.
 #[path = "release_paths/witness.rs"]
 mod witness;
+
+/// A release build keeps each wait of a rollover, whatever a test asks: the pace of `signer` gives its
+/// argument. The test runs itself again in a process of its own that has the word of the pace. The run of
+/// the three crates together has the feature `test-support` on, and the run of `config` alone has it off.
+/// Break: the fallback `of` of the pace gives a shorter wait, or it reads the word.
+#[cfg(not(debug_assertions))]
+#[test]
+fn a_release_build_keeps_each_wait_of_a_rollover() {
+    use std::time::Duration;
+    const WORD: &str = "TADORU_TEST_SIGNING_PACE";
+    for seconds in [0, 1, 30, 3_600, 86_400, 864_000] {
+        let length = Duration::from_secs(seconds);
+        assert_eq!(signer::pace::of(length), length);
+    }
+    if std::env::var_os(WORD).is_none() {
+        let run = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["a_release_build_keeps_each_wait_of_a_rollover", "--exact"])
+            .env(WORD, "1")
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&run.stdout);
+        assert!(run.status.success() && said.contains("1 passed"), "{said}");
+    }
+}

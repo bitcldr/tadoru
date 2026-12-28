@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use config::{CommandError, NotRolled};
-use signer::{KeyFileId, RolloverStage};
+use signer::{KeyFileId, RolloverStage, pace};
 use tadoru_core::RolloverWait;
 use tokio::sync::mpsc;
 use tokio::task::{JoinError, JoinHandle};
@@ -30,7 +30,7 @@ const TARGET: &str = "tadoru::signing_looks::steps";
 fn again_after(failures: u32) -> Duration {
     match failures {
         0 | 1 => Duration::ZERO,
-        more => (HOUR * 2_u32.pow((more - 1).min(8))).min(DAY),
+        more => pace::of((HOUR * 2_u32.pow((more - 1).min(8))).min(DAY)),
     }
 }
 

@@ -37,7 +37,7 @@ use resolver::look::{
     Delivery, LookBudget, NamedServer, ParentReply, ServerQuestion, ServerReply, ServersToAsk,
     ZoneAddresses,
 };
-use signer::{KeyFileId, ParentEvidence};
+use signer::{KeyFileId, ParentEvidence, pace};
 use state::SigningWait;
 use tadoru_core::SigningLooks;
 use tokio::sync::{mpsc, watch};
@@ -432,7 +432,7 @@ async fn run<N: Network, S: Store>(
     let mut running: HashMap<Id, Name<'static>> = HashMap::new();
     // The number of the ask that each running look answers.
     let mut answers: HashMap<ZoneId, u64> = HashMap::new();
-    let mut tick = Instant::now() + SOON;
+    let mut tick = Instant::now() + pace::of(SOON);
     let mut reading: Option<Reading> = None;
     // Each look holds a sender while a write of it can run.
     let (writes, mut written) = mpsc::channel::<()>(1);
@@ -524,7 +524,7 @@ async fn run<N: Network, S: Store>(
                     store.look_ended(&zone, number);
                 }
                 let waits = found.as_ref().is_none_or(|found| found.waits_run);
-                let next = Instant::now() + if waits { HOUR } else { DAY };
+                let next = Instant::now() + pace::of(if waits { HOUR } else { DAY });
                 memory.due.insert(zone.clone(), (file, next));
                 match found {
                     Some(found) => {
@@ -563,7 +563,7 @@ async fn run<N: Network, S: Store>(
                             "a look at the parent of a held name panicked, and the next one comes \
                              in an hour"
                         );
-                        (error.id(), HOUR)
+                        (error.id(), pace::of(HOUR))
                     }
                 };
                 running.remove(&id);
@@ -596,7 +596,7 @@ async fn run<N: Network, S: Store>(
                 }
             },
             () = tokio::time::sleep_until(tick), if reading.is_none() => {
-                tick = Instant::now() + TICK;
+                tick = Instant::now() + pace::of(TICK);
                 // The read that starts here gives each zone that asked as one that is due.
                 let now = Instant::now();
                 for (zone, _) in store.asked_looks() {

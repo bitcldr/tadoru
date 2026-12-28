@@ -33,9 +33,10 @@ use super::structure::{
 };
 
 /// The crates whose hooks the rules (e) and (g) read. Each sits in modules `hooks`.
-pub const HOOK_CRATES: [&str; 4] = [
+pub const HOOK_CRATES: [&str; 5] = [
     "crates/config",
     "crates/settings",
+    "crates/signer",
     "crates/state",
     "crates/zone-store",
 ];

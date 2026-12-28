@@ -239,9 +239,11 @@ fn a_release_server_ignores_the_routes_of_a_test() {
 
 /// The texts that only a hook of a test holds: the variables that a hook reads, and the words of
 /// a fault, a stop or a panic of a hook. A release binary holds none of them.
-const HOOK_TEXTS: [&str; 61] = [
+const HOOK_TEXTS: [&str; 62] = [
     // The switch that opens the signing of a zone.
     "TADORU_TEST_SIGNING",
+    // The word that makes the waits of a rollover short.
+    "TADORU_TEST_SIGNING_PACE",
     "TADORU_TEST_REWRITE_FAULT",
     // The routes of the walk.
     "TADORU_TEST_WALK_ROUTES",

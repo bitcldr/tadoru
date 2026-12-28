@@ -30,6 +30,11 @@ toml.workspace = true
 # The benchmark of the cost of a signature per algorithm.
 criterion.workspace = true
 
+[features]
+# The switch that makes the waits of a rollover short, for a test of the whole server. It needs debug
+# assertions too, so no release build holds it. The feature `test-support` of `config` turns this on.
+test-support = []
+
 [lints]
 workspace = true
 
