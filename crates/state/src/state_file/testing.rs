@@ -256,20 +256,39 @@ pub(crate) mod hooks {
     use rusqlite::{Connection, OptionalExtension as _};
 
     /// Make what [`state_file`] makes, where no state file stands, for a test of what comes after a
-    /// start. A root that holds no file gets a copy of the parts that hold no identity and no time
-    /// ([`state_file_where_none`]), and its witness is made in it by its steps, with a lineage of its
-    /// own. Every step of every other part takes most of the time of a short test.
+    /// start. A root that holds no file gets a copy of the files that one make in the process gave, the
+    /// witness with them, and then a lineage and a time of its own in the one row of the witness
+    /// ([`identify`]). The steps of the parts take most of the time of a short test.
     ///
     /// # Errors
     ///
     /// The errors of [`state_file`] and of the open of the witness.
     pub(super) fn state_file_in(state_root: &Path) -> Result<(), StateFileError> {
         if holds_no_file(state_root)? {
-            state_file_where_none(state_root)?;
-            drop(SerialWitness::open(state_root)?);
-            return Ok(());
+            static MADE: std::sync::OnceLock<Vec<Made>> = std::sync::OnceLock::new();
+            copied_into(state_root, &MADE, || made(true))?;
+            let own = "made_at = unixepoch(), lineage = randomblob(16)";
+            return Ok(identify(state_root, own)?);
         }
         state_file(state_root)
+    }
+
+    /// Set the time and the lineage in the one store row of the witness of `state_root`, the only
+    /// identity that the file of a new root holds.
+    fn identify(state_root: &Path, set: &str) -> Result<(), StoreError> {
+        let failed = |error: rusqlite::Error| {
+            StoreError::failed("giving a witness of a test its identity", &error)
+        };
+        let connection = Connection::open(state_root.join(part::FILE)).map_err(failed)?;
+        let rows = connection
+            .execute(&format!("UPDATE store SET {set}"), [])
+            .map_err(failed)?;
+        match rows {
+            1 => Ok(()),
+            _ => Err(StoreError::refused(&format!(
+                "a new witness holds {rows} store rows"
+            ))),
+        }
     }
 
     /// [`state_file`] where no state file stands, and nothing where one does: the step that the binary
@@ -289,7 +308,8 @@ pub(crate) mod hooks {
     /// The errors of [`state_file`] and of [`witness_dropped`], each as a [`StoreError`].
     pub fn state_file_where_none(state_root: &Path) -> Result<(), StoreError> {
         if holds_no_file(state_root)? {
-            return copied_into(state_root);
+            static MADE: std::sync::OnceLock<Vec<Made>> = std::sync::OnceLock::new();
+            return copied_into(state_root, &MADE, || made(false));
         }
         if state_file_made(state_root)? {
             witness_dropped(state_root)?;
@@ -320,12 +340,18 @@ pub(crate) mod hooks {
         bytes: Vec<u8>,
     }
 
-    /// The files that [`state_file_made`] and [`witness_dropped`] leave in an empty state root.
-    fn made() -> Result<Vec<Made>, StoreError> {
+    /// The files that [`state_file_made`] and [`witness_dropped`] leave in an empty state root, and with
+    /// `witness` those that an open of the witness leaves after them.
+    fn made(witness: bool) -> Result<Vec<Made>, StoreError> {
         let failed = |error| StoreError::failed("reading a state root of a test", &error);
         let root = tempfile::tempdir().map_err(failed)?;
         state_file_made(root.path())?;
         witness_dropped(root.path())?;
+        if witness {
+            drop(SerialWitness::open(root.path())?);
+            // A copy that gets no identity of its own shows at once.
+            identify(root.path(), "made_at = 0, lineage = zeroblob(16)")?;
+        }
         let mut files = Vec::new();
         for entry in std::fs::read_dir(root.path()).map_err(failed)? {
             let entry = entry.map_err(failed)?;
@@ -338,15 +364,19 @@ pub(crate) mod hooks {
         Ok(files)
     }
 
-    /// Write the files of [`made`] into `state_root`, each as a new file.
-    fn copied_into(state_root: &Path) -> Result<(), StoreError> {
+    /// Write the files that `kept` holds into `state_root`, each as a new file. The first call for `kept`
+    /// makes them with `make`.
+    fn copied_into(
+        state_root: &Path,
+        kept: &std::sync::OnceLock<Vec<Made>>,
+        make: impl FnOnce() -> Result<Vec<Made>, StoreError>,
+    ) -> Result<(), StoreError> {
         use std::io::Write as _;
-        static MADE: std::sync::OnceLock<Vec<Made>> = std::sync::OnceLock::new();
-        let files = match MADE.get() {
+        let files = match kept.get() {
             Some(files) => files,
             None => {
-                let files = made()?;
-                MADE.get_or_init(|| files)
+                let files = make()?;
+                kept.get_or_init(|| files)
             }
         };
         for made in files {

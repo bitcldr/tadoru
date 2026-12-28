@@ -99,11 +99,12 @@ fn a_copied_root_is_the_one_that_the_steps_make() {
 
 /// A root whose witness is made in a copy holds what a start makes in an empty one, with the witness and
 /// with no mark of a lost one: the modes, the header, the objects of the schema and every row. Two roots
-/// have a lineage of their own, and the time of the make of the witness. The order of the objects is the
-/// one thing that differs, because the witness comes last.
-/// Breaks: the witness is not made. The lineage comes from the copy.
+/// have a lineage of their own, and the time of the make of the witness, which is that of the open. The
+/// order of the objects is the one thing that differs, because the witness comes last.
+/// Breaks: the witness is not made. The lineage comes from the copy. The time comes from the copy.
 #[test]
 fn a_root_with_its_witness_made_in_a_copy_is_the_one_that_a_start_makes() {
+    let began = crate::state_file::serials::now();
     let of = |root: &Path| {
         let (header, mut schema, mut rows) = holds(root);
         schema.sort_by_key(|object| format!("{object:?}"));
@@ -118,7 +119,8 @@ fn a_root_with_its_witness_made_in_a_copy_is_the_one_that_a_start_makes() {
         let [_, made_at @ Value::Integer(_), lineage @ Value::Blob(_), ..] = &mut store[..] else {
             panic!("another store row: {store:?}");
         };
-        *made_at = Value::Null;
+        let at = std::mem::replace(made_at, Value::Null);
+        assert!(matches!(at, Value::Integer(at) if at >= began), "{at:?}");
         let lineage = std::mem::replace(lineage, Value::Null);
         ((modes(root), header, schema, rows), lineage)
     };
