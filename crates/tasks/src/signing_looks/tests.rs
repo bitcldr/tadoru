@@ -668,10 +668,13 @@ enum Shows {
     /// Nothing, because this host has no route to the server.
     NoRoute,
     /// Nothing, because the time of the look ended before the first question.
+    #[cfg(debug_assertions)]
     NotAsked,
     /// SERVFAIL to each question.
+    #[cfg(debug_assertions)]
     Fails,
     /// The keys of the file without the one that signs the records, and nothing else.
+    #[cfg(debug_assertions)]
     OldSet,
 }
 
@@ -790,6 +793,7 @@ impl Net {
                     ..Net::silence(server)
                 };
             }
+            #[cfg(debug_assertions)]
             Shows::NotAsked => {
                 return ServerReply {
                     heard: Heard::NotAsked,
@@ -797,6 +801,7 @@ impl Net {
                     ..Net::silence(server)
                 };
             }
+            #[cfg(debug_assertions)]
             Shows::Fails => {
                 return ServerReply {
                     heard: Heard::Other,
@@ -818,6 +823,7 @@ impl Net {
                 ended: true,
             }),
             Shows::NoKeys => KeysReply::NoSet,
+            #[cfg(debug_assertions)]
             Shows::OldSet => {
                 let old = keys.iter().filter(|key| !signers.contains(key));
                 return ServerReply {
@@ -830,7 +836,7 @@ impl Net {
                     ..Net::silence(server)
                 };
             }
-            Shows::Silent | Shows::NoRoute | Shows::NotAsked | Shows::Fails => {
+            _ => {
                 unreachable!("such a server has no set")
             }
         };
