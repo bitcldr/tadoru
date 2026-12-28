@@ -359,3 +359,68 @@ async fn a_write_with_a_provider_answers_bound_and_names_it() {
         r#"{"reload":"none","bound":true,"issuer":"https://id.example","client_id":"tadoru"}"#;
     assert_eq!(sent, (200, answer.to_owned()));
 }
+
+/// The word of the task about the client secret for `sign_in`.
+async fn word_of(asks: &mpsc::Sender<SecretAsk>, sign_in: &str) -> ClientSecretState {
+    let path = std::path::Path::new(settings::sign_in::FILE);
+    let (reply, answer) = oneshot::channel();
+    let of = Arc::new(settings::sign_in::from_text(sign_in, path).unwrap());
+    let ask = SecretAsk::ClientSecret { of, reply };
+    asks.send(ask).await.unwrap();
+    tokio::time::timeout(DEADLINE, answer)
+        .await
+        .unwrap()
+        .unwrap()
+}
+
+/// The client secret is ready for the three settings that it was set for. Another value of each one alone gives
+/// `other_provider`, and so does a file with no provider, and a secret of before the file named one. With no secret
+/// it is `absent`, and a file that does not read is `unreadable`. Break: the binding leaves `metadata_url` out.
+#[tokio::test]
+async fn the_client_secret_is_ready_for_its_own_provider_alone() {
+    let of = |issuer: &str, client_id: &str, metadata_url: &str| {
+        format!(
+            "[oidc]\nissuer = \"{issuer}\"\nclient_id = \"{client_id}\"\nmetadata_url = \"{metadata_url}\"\n"
+        )
+    };
+    let (issuer, id, metadata) = ("https://id.example", "tadoru", "https://id.example/m");
+    let runs = of(issuer, id, metadata);
+    let others = [
+        of("https://other.example", id, metadata),
+        of(issuer, "other", metadata),
+        of(issuer, id, "https://id.example/n"),
+        of(issuer, id, ""),
+        String::new(),
+    ];
+    for (at_write, ready) in [(runs.as_str(), true), ("", false)] {
+        let configured = crate::secrets::tests::client_secret::configured(at_write);
+        let (asks, waiting) = mpsc::channel(4);
+        let handle = tokio::runtime::Handle::current();
+        let secrets = configured.running.secrets.clone();
+        let forwarder = spawn(&handle, secrets.clone(), waiting);
+        assert_eq!(word_of(&asks, &runs).await, ClientSecretState::Absent);
+        let client = SharedSecret::OidcClientSecret;
+        secrets
+            .write(client, tadoru_core::Secret::new(MARKER))
+            .await
+            .unwrap();
+        let expected = match ready {
+            true => ClientSecretState::Ready,
+            false => ClientSecretState::OtherProvider,
+        };
+        assert_eq!(word_of(&asks, &runs).await, expected);
+        for other in &others {
+            let word = word_of(&asks, other).await;
+            assert_eq!(word, ClientSecretState::OtherProvider, "{other}");
+        }
+        forwarder.stop().await;
+    }
+    let root = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(root.path().join(FILE)).unwrap();
+    let running = started(root.path());
+    let (asks, waiting) = mpsc::channel(4);
+    let handle = tokio::runtime::Handle::current();
+    let forwarder = spawn(&handle, running.secrets.clone(), waiting);
+    assert_eq!(word_of(&asks, &runs).await, ClientSecretState::Unreadable);
+    forwarder.stop().await;
+}

@@ -372,6 +372,9 @@ const SETTINGS_BODY: usize = 1024 * 1024;
 #[allow(clippy::cast_possible_truncation)]
 const LISTS_BODY: usize = settings::MAX_FILE_BYTES as usize;
 
+/// The most body of a change of `sign-in.toml`: its largest valid file with each character escaped.
+const SIGN_IN_BODY: usize = 64 * 1024;
+
 /// The most body of a small change, such as a login or a refresh.
 pub(crate) const SMALL_BODY: usize = 16 * 1024;
 
@@ -545,6 +548,7 @@ pub const ROUTES: &[Route] = &[
     read("/api/server", Needs::view(Section::Resolver), true),
     read("/api/node", Needs::view(Section::Node), true),
     read("/api/blocking", Needs::view(Section::Blocking), true),
+    read("/api/sign-in-settings", Needs::Admin, false),
     read("/api/revisions", Needs::view(Section::History), true),
     read("/api/audit", Needs::view(Section::History), true),
     read(
@@ -663,6 +667,14 @@ pub const ROUTES: &[Route] = &[
         Needs::modify(Section::Node),
         true,
         SETTINGS_BODY,
+        Ledger::Commands,
+    )
+    .with_header_proof(),
+    person_change(
+        Method::PATCH,
+        "/api/sign-in-settings",
+        Needs::Admin,
+        SIGN_IN_BODY,
         Ledger::Commands,
     )
     .with_header_proof(),

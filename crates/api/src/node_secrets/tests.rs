@@ -89,6 +89,9 @@ pub(crate) fn scripted(state: ApiState, wait: Duration) -> (ApiState, Arc<Script
                 SecretAsk::Change(ask) => ask,
                 SecretAsk::Pkcs12(_) => panic!("no route of these tests asks for a pair"),
                 SecretAsk::Sealing(_) => panic!("no route of these tests seals a factor"),
+                SecretAsk::ClientSecret { .. } => {
+                    panic!("no route of these tests asks for its state")
+                }
             };
             let value = match &change {
                 SecretChange::Write(value) => Some(value.expose().to_owned()),

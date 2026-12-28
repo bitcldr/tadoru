@@ -79,9 +79,9 @@ type with no `setting`, and other words, because no password helps it: log in an
 401 with `setting` set to `proof`, and the session goes on. A proof that comes is always checked and used, also where
 the change does not need it. The first password of a new account always needs the proof, whatever the role is.
 
-A change of `console_url`, and a rollback that changes `sign-in.toml` or `console_url`, take the same object in the
-header `Tadoru-Proof`, as base64url with no padding. Only `PATCH /api/node`, `PUT /api/node` and the rollback take
-the header. Each other route answers 422 `proof-not-taken`.
+A change of `console_url` or of the settings of the sign-in, and a rollback that changes `sign-in.toml` or
+`console_url`, take the same object in the header `Tadoru-Proof`, as base64url with no padding. Only `PATCH /api/node`,
+`PUT /api/node`, `PATCH /api/sign-in-settings` and the rollback take the header. Each other route answers 422 `proof-not-taken`.
 [Accounts](accounts.md#your-password-again) has the list of these changes.
 
 Every failure is a problem document (RFC 9457), as `application/problem+json`. That
@@ -2340,6 +2340,111 @@ curl -s -X POST --unix-socket $S -H "$A" \
   "revision": 41,
   "unchanged": false,
   "waits_for_restart": [],
+  "warnings": []
+}
+```
+
+### GET /api/sign-in-settings
+
+The settings of the login at a provider, and the state of the client secret.
+
+`client_secret` says whether the stored secret fits these settings. The answer holds no value of it.
+
+Role: `admin`. An API token of an administrator can read them. The local socket needs a credential too.
+
+This takes no parameters and no body.
+
+| Answer | Body | Means |
+| --- | --- | --- |
+| 200 | [`SignInSettings`](#schema-signinsettings) as `application/json` | The settings that run. Carries `etag`. |
+| 400 | [`Problem`](#schema-problem) as `application/problem+json` | On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 403 | [`Problem`](#schema-problem) as `application/problem+json` | A caller who is not an administrator. An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 500 | [`Problem`](#schema-problem) as `application/problem+json` | The file of the running revision could not be read |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | Nothing answers for the secrets of the server, or the state of the client secret did not come in time (`unavailable`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
+
+```bash
+curl -s --unix-socket $S -H "$A" \
+  http://localhost/api/sign-in-settings
+```
+
+```json
+{
+  "callback": "https://dns1.lan:5343/api/session/oidc/callback",
+  "client_secret": "ready",
+  "settings": {
+    "oidc": {
+      "client_auth": "basic",
+      "client_id": "tadoru",
+      "enabled": false,
+      "groups_claim": "groups",
+      "issuer": "https://id.example.net/",
+      "metadata_url": "",
+      "name": "Company login",
+      "scopes": [
+        "openid",
+        "profile"
+      ],
+      "sign_up": "mapped"
+    },
+    "outside_login_days": 30
+  }
+}
+```
+
+### PATCH /api/sign-in-settings
+
+Change the settings of the login at a provider that this names, and leave the rest of the file alone.
+
+The server judges the change before it looks at the proof. So a value that it does not take is 422, and no
+code is used up. After a change of `issuer`, `client_id` or `metadata_url`, write the client secret again.
+
+Role: `admin`, from a session, with a proof in `Tadoru-Proof`. An API token cannot change them.
+
+| In | Name | Type | Required | Description |
+| --- | --- | --- | --- | --- |
+| header | `if-match` | string | no | The ETag of a read of the configuration, as the read gave it, or a list of such tags. It names the revision and its record. A change written against a tag that does not run is refused with 409 |
+| header | `idempotency-key` | string | no | Names this change, so sending it again answers with the first outcome rather than applying it twice |
+| header | `tadoru-proof` | string | no | Needed for each change, but for a repeat with the same `Idempotency-Key`, which gets its answer with no proof. The JSON object with `password`, the current password of your own account, and with a second factor `code`, in base64url with no padding, 8 KiB at most. It is used once, also where the change then fails |
+| header | `x-csrf-token` | string | no | The forgery token from the session, required for a cookie-authenticated change |
+| body | `oidc.client_auth` | string | no | How this server proves itself at the provider: `"basic"`, in the header of the request, or `"post"`, in its body. The default is `"basic"`. |
+| body | `oidc.client_id` | string | no | The id of this server at the provider. Up to 1,024 characters of printable ASCII. Empty by default. The secret of the client is not in this file. |
+| body | `oidc.enabled` | boolean | no | Whether people can sign in at the provider. `false` by default. `true` needs `name`, `issuer` and `client_id`. |
+| body | `oidc.groups_claim` | string | no | The claim that holds the groups of a person. 1 to 256 bytes. The default is `"groups"`. |
+| body | `oidc.issuer` | string | no | The issuer, as the provider writes it in its tokens, a `/` at the end included. An `https` address with no query, up to 2,048 characters. Empty by default. |
+| body | `oidc.metadata_url` | string | no | Where the metadata are, for a provider that has them at another place than below its issuer. An `https` address, up to 2,048 characters. Empty by default. |
+| body | `oidc.name` | string | no | The name of the provider on the login page. Up to 64 characters, with no control character and no space at an end. Empty by default. |
+| body | `oidc.scopes` | array of string | no | What a login asks for. 1 to 32 scopes with `openid` among them, each once and of 1 to 256 characters. The default is `["openid", "profile"]`. |
+| body | `oidc.sign_up` | string | no | Who gets an account at the first login: `"mapped"`, a person in a group that a group of this server is mapped to, `"off"`, nobody, or `"all"`. The default is `"mapped"`. |
+| body | `outside_login_days` | integer | no | After how many days an account from outside of this server has to sign in there again. 1 to 365, and 30 by default. |
+
+| Answer | Body | Means |
+| --- | --- | --- |
+| 200 | [`Applied`](#schema-applied) as `application/json` | Applied, with the revision it became |
+| 400 | [`Problem`](#schema-problem) as `application/problem+json` | A body or a header this cannot read, or a body that names no setting or one setting twice. Or: `Tadoru-Proof` came twice or is no proof (`bad-request`). Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows. Or: the password in `Tadoru-Proof` is not the one of your account, which counts as a failed login. Or: your account has a second factor, and the proof has no code (`code-needed`), or a wrong or a used one (`code-wrong`). Each of these has `setting` set to `proof`. Or: your account, your role or your session changed during the request, and neither the change nor the code was used. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
+| 403 | [`Problem`](#schema-problem) as `application/problem+json` | A caller who is not an administrator, or a session with no forgery token. Or: no `Tadoru-Proof` came (`proof-needed`, with `setting` set to `proof`). An API token gets the same type with no `setting`, also with a proof. An account that is not allowed to make this change, an API token, which is no person (`proof-needed`), or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
+| 408 | [`Problem`](#schema-problem) as `application/problem+json` | The body was not whole 10 seconds after the head (`body-too-slow`). |
+| 409 | [`Problem`](#schema-problem) as `application/problem+json` | A revision that moved or an If-Match that does not match, or a change already refused |
+| 413 | [`Problem`](#schema-problem) as `application/problem+json` | The body passes the limit of this route, 64 KiB (`body-too-large`). |
+| 415 | [`Problem`](#schema-problem) as `application/problem+json` | The body is not `application/json` |
+| 422 | [`Problem`](#schema-problem) as `application/problem+json` | A setting that this server does not know, or a value that it does not take. It never repeats the value, and no proof was used. Or: the proof has a `code` that is no code (`invalid-code`) |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential, or too many wrong passwords in proofs. Or: your account had 10 wrong codes in the last 24 hours, so no code of a phone is judged (`too-many-codes`). `Retry-After` has the wait. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
+| 500 | [`Problem`](#schema-problem) as `application/problem+json` | Recording the change failed, or reading the credential failed |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | Not settled inside the write timeout, and the outcome is unknown. Or the change waited 20 seconds for its turn (`out-of-time`): it was refused and changed nothing. Or the server is stopping (`stopping`). Or: a change with the same `Idempotency-Key` runs (`still-writing`), or too many changes wait (`too-many-changes`, `changes-busy`). Then the proof of this request was not used. Or: too many passwords are being checked at once. Or: the clock of the server is wrong, so no code of a phone is judged (`clock-wrong`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
+
+```bash
+curl -s -X PATCH --unix-socket $S -H "$A" \
+  -H 'content-type: application/json' \
+  -d '{"oidc.client_id":"tadoru","oidc.issuer":"https://id.example.net/","outside_login_days":14}' \
+  http://localhost/api/sign-in-settings
+```
+
+```json
+{
+  "command": "api:9f31c0a7de54b18e2b7ac641",
+  "revision": 2,
   "warnings": []
 }
 ```
@@ -7628,6 +7733,15 @@ not the text of the file: `file` of the answer holds that.
 | `name` | string | yes | The name a log row carries. `default` is the client every unmatched query gets. |
 | `subnets` | array of string | yes | The prefixes whose addresses are this client, longest first, such as `192.168.20.0/24`. A prefix of one address reads as the address alone, such as `192.0.2.9`. Empty for `default`. |
 
+<a id="schema-clientsecretstate"></a>
+
+### ClientSecretState
+
+Whether the client secret that this server holds fits the settings that run. No value of it and no
+provider that it was set for.
+
+One of `absent`, `ready`, `other_provider`, `unreadable`.
+
 <a id="schema-clients"></a>
 
 ### Clients
@@ -10035,6 +10149,25 @@ memory back after the measure of a redaction.
 
 One of `not_linux`, `no_store_id`, `place_unread`, `place_unwritten`, `place_unrecorded`, `unfit`, `unreachable`, `not_memory`, `ramfs`, `unbounded`, `one_directory`, `open_path`, `directory`, `store_file`, `no_room`, `moved`, `unopenable`, `unmeasured`, `no_thread`, `panicked`, `below_least`, `busy`.
 
+<a id="schema-oidc"></a>
+
+### Oidc
+
+`[oidc]` of `sign-in.toml`: the one provider of OpenID Connect. This version checks these settings
+and keeps them, and offers no login at a provider yet.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `client_auth` | string | no | How this server proves itself at the provider: `"basic"`, in the header of the request, or `"post"`, in its body. The default is `"basic"`. |
+| `client_id` | string | no | The id of this server at the provider. Up to 1,024 characters of printable ASCII. Empty by default. The secret of the client is not in this file. |
+| `enabled` | boolean | no | Whether people can sign in at the provider. `false` by default. `true` needs `name`, `issuer` and `client_id`. |
+| `groups_claim` | string | no | The claim that holds the groups of a person. 1 to 256 bytes. The default is `"groups"`. |
+| `issuer` | string | no | The issuer, as the provider writes it in its tokens, a `/` at the end included. An `https` address with no query, up to 2,048 characters. Empty by default. |
+| `metadata_url` | string | no | Where the metadata are, for a provider that has them at another place than below its issuer. An `https` address, up to 2,048 characters. Empty by default. |
+| `name` | string | no | The name of the provider on the login page. Up to 64 characters, with no control character and no space at an end. Empty by default. |
+| `scopes` | array of string | no | What a login asks for. 1 to 32 scopes with `openid` among them, each once and of 1 to 256 characters. The default is `["openid", "profile"]`. |
+| `sign_up` | string | no | Who gets an account at the first login: `"mapped"`, a person in a group that a group of this server is mapped to, `"off"`, nobody, or `"all"`. The default is `"mapped"`. |
+
 <a id="schema-oldcopyhealth"></a>
 
 ### OldCopyHealth
@@ -11512,6 +11645,48 @@ The body of a write of a secret that all nodes share: one JSON object with the o
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `value` | string | yes | The secret, as a string: 1 to 1024 bytes of printable ASCII, which are the letters, the digits, the punctuation and the space. |
+
+<a id="schema-signin"></a>
+
+### SignIn
+
+`sign-in.toml`: how people sign in, beside the accounts of this server.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `oidc` | [`Oidc`](#schema-oidc) | no | The one provider of OpenID Connect, such as Authentik or Keycloak. |
+| `outside_login_days` | integer | no | After how many days an account from outside of this server has to sign in there again. 1 to 365, and 30 by default. |
+
+<a id="schema-signinpatch"></a>
+
+### SignInPatch
+
+The body of `PATCH /api/sign-in-settings`: the settings of `sign-in.toml` to change, with each key of `[oidc]` by its dotted name. A key that the body leaves out stays as it is, and a key sent as `null` goes back to its default.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `oidc.client_auth` | string | no | How this server proves itself at the provider: `"basic"`, in the header of the request, or `"post"`, in its body. The default is `"basic"`. |
+| `oidc.client_id` | string | no | The id of this server at the provider. Up to 1,024 characters of printable ASCII. Empty by default. The secret of the client is not in this file. |
+| `oidc.enabled` | boolean | no | Whether people can sign in at the provider. `false` by default. `true` needs `name`, `issuer` and `client_id`. |
+| `oidc.groups_claim` | string | no | The claim that holds the groups of a person. 1 to 256 bytes. The default is `"groups"`. |
+| `oidc.issuer` | string | no | The issuer, as the provider writes it in its tokens, a `/` at the end included. An `https` address with no query, up to 2,048 characters. Empty by default. |
+| `oidc.metadata_url` | string | no | Where the metadata are, for a provider that has them at another place than below its issuer. An `https` address, up to 2,048 characters. Empty by default. |
+| `oidc.name` | string | no | The name of the provider on the login page. Up to 64 characters, with no control character and no space at an end. Empty by default. |
+| `oidc.scopes` | array of string | no | What a login asks for. 1 to 32 scopes with `openid` among them, each once and of 1 to 256 characters. The default is `["openid", "profile"]`. |
+| `oidc.sign_up` | string | no | Who gets an account at the first login: `"mapped"`, a person in a group that a group of this server is mapped to, `"off"`, nobody, or `"all"`. The default is `"mapped"`. |
+| `outside_login_days` | integer | no | After how many days an account from outside of this server has to sign in there again. 1 to 365, and 30 by default. |
+
+<a id="schema-signinsettings"></a>
+
+### SignInSettings
+
+The settings of the login at a provider that run, and what a person needs beside them.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `callback` | string | no | The address to register at the provider, where it sends a person back to. `null` where `node.toml` has no `console_url`. |
+| `client_secret` | [`ClientSecretState`](#schema-clientsecretstate) | yes |  |
+| `settings` | [`SignIn`](#schema-signin) | yes | Each setting of `sign-in.toml` with its value, also at its default. An address, a name or an id that is not set is an empty text. |
 
 <a id="schema-signingasked"></a>
 

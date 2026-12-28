@@ -40,6 +40,7 @@ fn a_session_alone_calls_the_changes_with_a_proof() {
     assert_eq!(
         alone,
         [
+            (Method::PATCH, "/api/sign-in-settings"),
             (Method::POST, "/api/tokens"),
             (Method::POST, "/api/accounts/{account}/tokens"),
             (Method::POST, "/api/accounts/{account}/recovery-codes"),
@@ -104,8 +105,9 @@ async fn a_session_alone_is_asked_for_before_the_body() {
             let (status, kind, read) = ask(forged()).await;
             assert_eq!((status, read), (StatusCode::FORBIDDEN, false), "{name}");
             assert_ne!(kind, proof, "{name}");
-            // No body is a body with no proof, which only the handler says. The first code of a seed comes with none.
-            let unread = match route.method == Method::PUT {
+            // No body is a body with no proof, which only the handler says. The first code of a seed comes with none,
+            // and a proof in the header comes with a body that has to read.
+            let unread = match route.method == Method::PUT || route.header_proof {
                 true => (StatusCode::BAD_REQUEST, "/problems/unreadable-body".into()),
                 false => (StatusCode::FORBIDDEN, proof),
             };

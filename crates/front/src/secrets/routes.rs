@@ -19,8 +19,9 @@ use api::node_secrets::{
     ChangeAnswer, ChangeAsk, ChangeDone, ChangeFailed, Pkcs12Answer, Pkcs12Ask, Pkcs12Failed,
     SecretAsk, SecretChange, SecretListing, SecretState,
 };
+use api::routes::ClientSecretState;
 use api::secrets::Listed;
-use tadoru_core::{NodeSecret, ServerSecret};
+use tadoru_core::{NodeSecret, ServerSecret, SharedSecret};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
 use tokio::task::{JoinError, JoinSet};
 
@@ -78,6 +79,9 @@ async fn run(
                 Some(SecretAsk::List(reply)) => {
                     let _ = reply.send(listing(&secrets.book().load()));
                 }
+                Some(SecretAsk::ClientSecret { of, reply }) => {
+                    let _ = reply.send(client_secret(&secrets.book().load(), &of));
+                }
                 Some(SecretAsk::Every(reply)) => {
                     // The permit is taken before the task is made, so the asks of a disk that hangs
                     // cannot pile up, also those of clients that went away.
@@ -108,6 +112,9 @@ async fn run(
         match ask {
             SecretAsk::List(reply) => {
                 let _ = reply.send(listing(&secrets.book().load()));
+            }
+            SecretAsk::ClientSecret { of, reply } => {
+                let _ = reply.send(client_secret(&secrets.book().load(), &of));
             }
             SecretAsk::Every(reply) => {
                 let _ = reply.send(not_looked(&secrets));
@@ -411,6 +418,20 @@ fn failed_word(failed: &ChangeFailed) -> &'static str {
         ChangeFailed::Pending(_) => "pending",
         ChangeFailed::Busy => "busy",
         ChangeFailed::LockMissing => "lock_missing",
+    }
+}
+
+/// Whether the client secret of the book is the one of the provider that `sign_in` names. A secret that was set
+/// for no provider is of none, also where the settings name none.
+fn client_secret(book: &Book, sign_in: &settings::sign_in::SignIn) -> ClientSecretState {
+    let entry = book.entry(SharedSecret::OidcClientSecret);
+    match &entry.held {
+        Held::Unset => ClientSecretState::Absent,
+        Held::Unreadable(_) => ClientSecretState::Unreadable,
+        Held::Set { .. } => match (&entry.binding, super::binding_of(sign_in)) {
+            (Some(set_for), Some(runs)) if *set_for == runs => ClientSecretState::Ready,
+            _ => ClientSecretState::OtherProvider,
+        },
     }
 }
 

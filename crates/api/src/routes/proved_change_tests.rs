@@ -11,6 +11,8 @@ use crate::testing::Hold;
 
 #[path = "proved_change_secret_tests.rs"]
 mod secret;
+#[path = "sign_in_settings_tests.rs"]
+mod sign_in_settings;
 
 const URL: &str = r#"{"console_url":"https://dns.example.com"}"#;
 const FILE: &str = "sign-in.toml";

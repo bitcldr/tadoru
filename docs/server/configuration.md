@@ -3329,10 +3329,19 @@ other key that is not in the table. No refusal, no log line and no history entry
 wrote there. The history gives an address of a provider only where it is a host and a port alone, and says
 of the other texts that they changed. The preview of a rollback shows the same, also to an administrator.
 
-To change this file, edit it by hand: the watcher takes your save, as it does for each file. The API has no route
-that sets it in this version. An administrator can go back to a revision with another `sign-in.toml` through the
-API, with the [password again](accounts.md#your-password-again). For each other account the answer is 403
-`not-permitted`.
+To change this file, edit it by hand: the watcher takes your save, as it does for each file. An administrator can also
+change it through the API with `PATCH /api/sign-in-settings`, or go back to a revision with another `sign-in.toml`.
+Both need the [password again](accounts.md#your-password-again), and each other account is refused with 403. The API
+judges the values first, so a value that it refuses uses no code up.
+
+`GET /api/sign-in-settings` gives an administrator the settings that run, and the address of this server to register
+at the provider as `callback`. Its `client_secret` says in one word whether the secret of the client fits these
+settings:
+
+- `absent`: no secret is set.
+- `ready`: it was set for the `issuer`, the `client_id` and the `metadata_url` that run.
+- `other_provider`: it was set for another provider, or before the file named one. Write it again.
+- `unreadable`: its file is there and does not read. [Health](troubleshooting.md) names the reason.
 
 The whole name is reserved. A directory called `sign-in.toml` and another spelling, such as `Sign-In.toml`, have
 the same protection, and a change cannot add one of them beside the file. An older build can have left one there.

@@ -15,7 +15,7 @@ use axum::response::IntoResponse;
 use config::Payload;
 use serde::Serialize;
 
-use super::proved_change::Showing;
+use super::proved_change::{Asks, Showing};
 use super::{
     Applied, BlockedMode, GroupSources, PrivateRelay, QueryColumn, StillStored, apply,
     apply_and_say, now_seconds, proved_change, tagged,
@@ -792,7 +792,17 @@ pub(super) async fn patch_node(
         Err(problem) => return problem.into_response(),
     };
     match settings_payload(&headers, SettingsFile::Node.path(), &body) {
-        Ok(payload) => proved_change::apply(&state, &headers, payload, &caller, showing).await,
+        Ok(payload) => {
+            proved_change::apply(
+                &state,
+                &headers,
+                payload,
+                &caller,
+                showing,
+                Asks::WhereNeeded,
+            )
+            .await
+        }
         Err(problem) => problem.into_response(),
     }
 }
@@ -905,7 +915,17 @@ pub(super) async fn replace_node(
         Err(problem) => return problem.into_response(),
     };
     match replace_payload(SettingsFile::Node, &body) {
-        Ok(payload) => proved_change::apply(&state, &headers, payload, &caller, showing).await,
+        Ok(payload) => {
+            proved_change::apply(
+                &state,
+                &headers,
+                payload,
+                &caller,
+                showing,
+                Asks::WhereNeeded,
+            )
+            .await
+        }
         Err(problem) => problem.into_response(),
     }
 }
@@ -1624,7 +1644,7 @@ pub(crate) fn names_one_thing_twice<'n>(
 
 /// The first member that one object of the JSON `body` names twice, at any depth, or `None`. A
 /// body that does not read gives `None`: the read of the route refuses it with its own words.
-fn repeated_member(body: &str) -> Option<String> {
+pub(super) fn repeated_member(body: &str) -> Option<String> {
     use serde::de::{Deserializer as _, MapAccess, SeqAccess, Visitor};
 
     /// The first member named twice in a value, where there is one.

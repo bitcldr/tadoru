@@ -11,7 +11,7 @@ use serde::Serialize;
 use tadoru_core::rights::Section;
 use tadoru_core::{Revision, UnixSeconds};
 
-use super::proved_change::{self, Showing};
+use super::proved_change::{self, Asks, Showing};
 use super::{Applied, RevisionOrigin, RevisionState, now_seconds};
 use crate::problem::Problem;
 use crate::{ApiState, auth};
@@ -480,7 +480,15 @@ pub(super) async fn rollback(
     let payload = Payload::Rollback {
         to: Revision::new(revision),
     };
-    proved_change::apply(&state, &headers, payload, &caller, showing).await
+    proved_change::apply(
+        &state,
+        &headers,
+        payload,
+        &caller,
+        showing,
+        Asks::WhereNeeded,
+    )
+    .await
 }
 
 #[cfg(test)]

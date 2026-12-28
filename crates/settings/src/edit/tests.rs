@@ -1476,3 +1476,49 @@ fn the_first_key_of_signing_brings_its_table() {
         assert!(edit_text(path, head, &edit).is_err(), "{setting}");
     }
 }
+
+/// The first key of `[oidc]` brings the table to a `sign-in.toml` that is absent or has none, and the next key joins
+/// it. The file as it ships gives its commented table life. Break: the table does not come with a key.
+#[test]
+fn the_first_key_of_oidc_brings_its_table() {
+    let path = Path::new(crate::sign_in::FILE);
+    let set = |text: &str, setting, value| {
+        let edit = Edit::Set {
+            path,
+            setting,
+            value,
+        };
+        let text = edit_text(path, text, &edit).unwrap();
+        crate::check_file(path, &text).unwrap();
+        text
+    };
+    let first = set("", "oidc.client_id", "\"tadoru\"");
+    assert_eq!(first, "[oidc]\nclient_id = \"tadoru\"\n");
+    let next = set(&first, "oidc.name", "\"Login\"");
+    assert_eq!(next, format!("{first}name = \"Login\"\n"));
+    let above = set(&next, "outside_login_days", "14");
+    let file = crate::sign_in::from_text(&above, path).unwrap();
+    assert_eq!(file.outside_login_days(), 14);
+    assert_eq!(file.oidc().name(), "Login");
+    let days = "outside_login_days = 14 # mine\r\n";
+    assert_eq!(
+        set(days, "oidc.sign_up", "\"off\""),
+        format!("{days}\r\n[oidc]\r\nsign_up = \"off\"\r\n")
+    );
+    let shipped = crate::ConfigFile::SignIn.default_text();
+    let text = set(shipped, "oidc.sign_up", "\"off\"");
+    assert_eq!(text.matches("[oidc]").count(), 1, "{text}");
+    assert!(!text.contains("# [oidc]"), "{text}");
+    // Another file and another table bring nothing.
+    for (path, setting) in [
+        ("server.toml", "oidc.name"),
+        (crate::sign_in::FILE, "x.name"),
+    ] {
+        let edit = Edit::Set {
+            path: Path::new(path),
+            setting,
+            value: "\"a\"",
+        };
+        assert!(edit_text(Path::new(path), "", &edit).is_err(), "{setting}");
+    }
+}

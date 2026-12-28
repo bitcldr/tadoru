@@ -12,6 +12,7 @@ pub(crate) enum SettingsFile {
     Node,
     Blocking,
     Clients,
+    SignIn,
 }
 
 impl SettingsFile {
@@ -22,14 +23,15 @@ impl SettingsFile {
             Self::Node => settings::node::FILE,
             Self::Blocking => settings::blocking::FILE,
             Self::Clients => settings::clients::FILE,
+            Self::SignIn => settings::sign_in::FILE,
         }
     }
 
-    /// Whether a generation can lack the file. An absent `blocking.toml` or `clients.toml` holds
+    /// Whether a generation can lack the file. An absent `blocking.toml`, `clients.toml` or `sign-in.toml` holds
     /// every default, so the text read of it answers empty
     /// text. `validate` refuses a generation without `server.toml` or `node.toml`.
     pub(crate) const fn optional(self) -> bool {
-        matches!(self, Self::Blocking | Self::Clients)
+        matches!(self, Self::Blocking | Self::Clients | Self::SignIn)
     }
 }
 

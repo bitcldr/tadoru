@@ -722,8 +722,7 @@ pub struct Server {
     pub audit: Option<Audit>,
 }
 
-/// `sign-in.toml`: how people sign in, beside the accounts of this server. No route of the API changes
-/// it in this version. An edit of the file by hand does.
+/// `sign-in.toml`: how people sign in, beside the accounts of this server.
 #[derive(Debug, Default, Deserialize, Serialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SignIn {

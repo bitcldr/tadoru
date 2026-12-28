@@ -589,7 +589,7 @@ fn the_schema_of_blocking_says_what_its_checks_say() {
 }
 
 /// The components that take rules, with their tables, and whether they are reads.
-fn components() -> [(&'static str, Vec<Rule>, bool); 18] {
+fn components() -> [(&'static str, Vec<Rule>, bool); 21] {
     let zones = settings::zone_defaults::RULES;
     let patch = [
         settings::Server::RULES,
@@ -622,6 +622,13 @@ fn components() -> [(&'static str, Vec<Rule>, bool); 18] {
         ("ClientsClient", settings::raw::Client::RULES.to_vec(), true),
         ("ClientsGroup", settings::raw::Group::RULES.to_vec(), true),
         ("ClientsPatch", settings::clients::RULES.to_vec(), false),
+        ("SignIn", settings::sign_in::RULES.to_vec(), true),
+        ("Oidc", settings::sign_in::OIDC_RULES.to_vec(), true),
+        (
+            "SignInPatch",
+            [settings::sign_in::RULES, settings::sign_in::OIDC_RULES].concat(),
+            false,
+        ),
         (
             "ZoneTransfer",
             settings::raw::ZoneTransfer::RULES.to_vec(),
@@ -687,6 +694,7 @@ fn each_rule_reaches_its_property() {
             let key = match component {
                 "ZoneDefaults" => rule.setting.trim_start_matches("zones."),
                 "Audit" => rule.setting.trim_start_matches("audit."),
+                "Oidc" => rule.setting.trim_start_matches("oidc."),
                 _ => rule.setting,
             };
             assert!(
@@ -700,6 +708,7 @@ fn each_rule_reaches_its_property() {
                 let setting = match component {
                     "ZoneDefaults" => rule.setting.strip_prefix("zones.").unwrap_or(""),
                     "Audit" => rule.setting.strip_prefix("audit.").unwrap_or(""),
+                    "Oidc" => rule.setting.strip_prefix("oidc.").unwrap_or(""),
                     _ => rule.setting,
                 };
                 setting == key
@@ -919,6 +928,9 @@ fn derived(component: &str) -> Value {
         "ClientsClient" => settings::raw::Client::schema(),
         "ClientsGroup" => settings::raw::Group::schema(),
         "ClientsPatch" => ClientsPatch::schema(),
+        "SignIn" => settings::raw::SignIn::schema(),
+        "Oidc" => settings::raw::Oidc::schema(),
+        "SignInPatch" => crate::routes::SignInPatch::schema(),
         "ZoneTransfer" => settings::raw::ZoneTransfer::schema(),
         "TransferAllow" => settings::raw::TransferAllow::schema(),
         _ => panic!("no type for {component}"),

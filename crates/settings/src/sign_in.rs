@@ -22,6 +22,8 @@ mod tests;
 
 /// The name of this file inside the config root.
 pub const FILE: &str = "sign-in.toml";
+/// The table of the settings of the provider.
+pub(crate) const TABLE: &str = "oidc";
 
 /// The days that `outside_login_days` allows.
 pub const OUTSIDE_LOGIN_DAYS: (u32, u32) = (1, 365);
@@ -216,8 +218,14 @@ pub(crate) fn known_setting(setting: &str) -> Option<&'static str> {
         .iter()
         .chain(OIDC_RULES)
         .map(|rule| rule.setting)
-        .chain(["oidc"])
+        .chain([TABLE])
         .find(named)
+}
+
+/// The one setting that `setting` names, in its own spelling, or `None` for another text and for the table
+/// `oidc`, which holds more than one.
+pub fn one_setting(setting: &str) -> Option<&'static str> {
+    known_setting(setting).filter(|known| *known != TABLE)
 }
 
 /// `setting` as a summary of a change shows it: a setting of this file by its name, and another text by no

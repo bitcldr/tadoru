@@ -665,8 +665,8 @@ These changes need it:
 - a group that gets the role `admin`, also one with no member, and a new group with that role
 - a new member of a group with the role `admin`
 - the password of another account, whatever its role is
-- another `console_url` in `node.toml`, and a rollback that changes `sign-in.toml` or `console_url`, which an
-  administrator alone can make
+- another `console_url` in `node.toml`, each `PATCH /api/sign-in-settings`, and a rollback that changes `sign-in.toml`
+  or `console_url`, which an administrator alone can make
 
 A first password and the password of another account need it for each role, because whoever sets the password can
 log in as that account. The server decides by the accounts and groups at the moment of the write. So if a group gets
@@ -717,8 +717,9 @@ On the host, some of these changes need no proof, because whoever runs a command
 accounts. `tadoru accounts add` makes an account with any role and a first password, `role` changes the role,
 `password` sets the password of any account, and `enable` turns an account on. No command makes an API token or changes
 a group. A program on the management socket cannot make these changes with the word of the kernel alone. The changes
-of the configuration in the last point are the exception: the user of the server and root can write its files, so
-their requests on the socket need no proof.
+of `console_url` and the rollback are the exception: the user of the server and root can write the files of the
+configuration, so these requests on the socket need no proof. `PATCH /api/sign-in-settings` takes no request with
+the word of the kernel, so edit the file there.
 
 ## Changing an account
 

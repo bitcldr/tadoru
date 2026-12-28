@@ -15,8 +15,8 @@ pub(crate) use blocking_read::{BlockingRead, GATE_DEFAULTS, without_gate_default
 ///
 /// The reads, `Server`, `ZoneDefaults`, `Audit`, `Node`, `Forward`, `NegativeTrustAnchor`, `Blocking`,
 /// `BlockingSource`, `BlockingEntry`, `BlockingRegex`, `Clients`, `ClientsClient`,
-/// `ClientsGroup`, `ZoneTransfer` and `TransferAllow`, get the limits and `default`. The bodies, `ServerPatch`, `NodePatch`,
-/// `BlockingPatch` and `ClientsPatch`, get the limits alone: in a body, a key that is left out
+/// `ClientsGroup`, `ZoneTransfer`, `TransferAllow`, `SignIn` and `Oidc`, get the limits and `default`. The bodies, `ServerPatch`, `NodePatch`,
+/// `BlockingPatch`, `ClientsPatch` and `SignInPatch`, get the limits alone: in a body, a key that is left out
 /// means "leave it alone", not "the default". The entries of a list keep their defaults in a body
 /// too, because a list replaces every block, so a key that an entry leaves out takes its default.
 /// `NodePatch` takes `telemetry_memory_mib` from the least room that a change takes, and `Node`
@@ -62,6 +62,13 @@ impl utoipa::Modify for SettingRules {
             "blocking.toml",
             settings::raw::Blocking::from(&settings::Blocking::default()),
         );
+        let sign_in = defaults_of(
+            settings::sign_in::FILE,
+            settings::raw::SignIn::from(&settings::sign_in::SignIn::default()),
+        );
+        let oidc = sign_in.get("oidc").cloned().unwrap_or_default();
+        let sign_in_rules = settings::sign_in::RULES;
+        let oidc_rules = settings::sign_in::OIDC_RULES;
         let zones = server.get("zones").cloned().unwrap_or_default();
         let audit = server.get("audit").cloned().unwrap_or_default();
         let zone_rules = settings::zone_defaults::RULES;
@@ -70,7 +77,7 @@ impl utoipa::Modify for SettingRules {
         let patch_node_rules = patch_node_rules();
         let client = settings::raw::Client::RULES;
         let group = settings::raw::Group::RULES;
-        let tables: [(&str, &[&[Rule]], Defaults); 19] = [
+        let tables: [(&str, &[&[Rule]], Defaults); 22] = [
             ("Server", &[settings::Server::RULES], Defaults::Code(server)),
             ("ZoneDefaults", &[zone_rules], Defaults::Code(zones)),
             ("Audit", &[audit_rules], Defaults::Code(audit)),
@@ -126,6 +133,9 @@ impl utoipa::Modify for SettingRules {
             ("ClientsClient", &[client], Defaults::Rules),
             ("ClientsGroup", &[group], Defaults::Rules),
             ("ClientsPatch", &[settings::clients::RULES], Defaults::None),
+            ("SignIn", &[sign_in_rules], Defaults::Code(sign_in)),
+            ("Oidc", &[oidc_rules], Defaults::Code(oidc)),
+            ("SignInPatch", &[sign_in_rules, oidc_rules], Defaults::None),
         ];
         for (name, rules, defaults) in tables {
             let filled = fill_component(components, name, rules, &defaults);
@@ -269,11 +279,12 @@ fn fill_component(
     };
     let mut filled = 0;
     for rule in rules.iter().flat_map(|table| table.iter()) {
-        // `ZoneDefaults` and `Audit` hold the keys of `[zones]` and `[audit]` without the prefix,
-        // and `ServerPatch` holds them by their dotted names, as the rules do.
+        // `ZoneDefaults`, `Audit` and `Oidc` hold the keys of their tables without the prefix, and
+        // `ServerPatch` and `SignInPatch` hold them by their dotted names, as the rules do.
         let key = match name {
             "ZoneDefaults" => rule.setting.strip_prefix("zones.").unwrap_or(rule.setting),
             "Audit" => rule.setting.strip_prefix("audit.").unwrap_or(rule.setting),
+            "Oidc" => rule.setting.strip_prefix("oidc.").unwrap_or(rule.setting),
             _ => rule.setting,
         };
         let Some(property) = properties.get_mut(key) else {

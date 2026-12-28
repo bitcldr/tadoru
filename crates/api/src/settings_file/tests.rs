@@ -28,6 +28,7 @@ fn named(name: &str) -> SettingsFile {
         "node" => SettingsFile::Node,
         "blocking" => SettingsFile::Blocking,
         "clients" => SettingsFile::Clients,
+        "sign-in" => SettingsFile::SignIn,
         other => panic!("no file {other}"),
     }
 }
@@ -39,6 +40,7 @@ fn route(file: SettingsFile) -> &'static str {
         SettingsFile::Node => "/node",
         SettingsFile::Blocking => "/blocking",
         SettingsFile::Clients => "/clients",
+        SettingsFile::SignIn => "/sign-in",
     }
 }
 

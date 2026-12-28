@@ -144,6 +144,11 @@ pub enum SecretAsk {
     /// What each secret of the server holds that no account holds: the names of the book, and a
     /// look at the files of the keys.
     Every(oneshot::Sender<Vec<crate::secrets::Listed>>),
+    /// Whether the client secret fits the settings `of`, in one word.
+    ClientSecret {
+        of: Arc<settings::sign_in::SignIn>,
+        reply: oneshot::Sender<crate::routes::ClientSecretState>,
+    },
     Change(ChangeAsk),
     /// A new PKCS #12 file and its password, in one revision.
     Pkcs12(Box<Pkcs12Ask>),

@@ -2287,6 +2287,10 @@ const PART_WRITES: &[PartWrite] = &[
                 "a test that takes a role or a session away between the check of a proof and its use",
             ),
             (
+                "crates/api/src/routes/sign_in_settings_tests.rs",
+                "a test that gives a person each role, and the one of an administrator by a group",
+            ),
+            (
                 "crates/api/src/routes/code.rs",
                 "through ApiState::auth: the check of a code, and the audit row of an account with too many wrong ones",
             ),

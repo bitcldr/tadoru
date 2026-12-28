@@ -110,4 +110,35 @@ impl EarlyHandle<'_> {
             }
         })
     }
+
+    /// Whether the check of `command` passes for an account that shows a proof with it, as
+    /// [`ConfigManager::check`] judges it. So a value that the server does not take is refused before a proof is
+    /// judged, and uses none up. `keyed` says whether the request has a key, as for the save.
+    ///
+    /// A repeat of a change that landed or has no end yet passes. What it gets is for the save to say, because the
+    /// id of a request with no key can be the one of another person.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`ConfigManager::check`], but for the answers of a repeat.
+    ///
+    /// [`ConfigManager::check`]: crate::ConfigManager::check
+    pub fn check_before_a_proof(
+        self,
+        command: &Command,
+        keyed: bool,
+        now: UnixSeconds,
+    ) -> Result<(), CommandError> {
+        let shown = on_word(command, Word::ProofByPhone);
+        let checked = match keyed {
+            true => self.manager.check(&shown, false, now),
+            false => self.manager.check_without_key(&shown, now),
+        };
+        match checked.outcome {
+            Ok(_) | Err(CommandError::AlreadyApplied(_) | CommandError::Unfinished { .. }) => {
+                Ok(())
+            }
+            Err(error) => Err(error),
+        }
+    }
 }

@@ -31,6 +31,15 @@ use crate::{ApiState, RequestBound};
 /// The name that a refusal of a proof in the header gives as its `setting`.
 const FIELD: &str = proof::PROOF_FIELD;
 
+/// When a route asks for a proof.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Asks {
+    /// Where the applier says that the change needs one.
+    WhereNeeded,
+    /// For each change, once the applier checked it. So a value that the server does not take uses no proof.
+    Always,
+}
+
 /// What a change takes from its request for the proof.
 pub(super) struct Showing {
     whence: Whence,
@@ -65,8 +74,9 @@ pub(super) async fn apply(
     payload: Payload,
     caller: &Caller,
     showing: Showing,
+    asks: Asks,
 ) -> Response {
-    applied(state, headers, payload, caller, showing)
+    applied(state, headers, payload, caller, showing, asks)
         .await
         .unwrap_or_else(IntoResponse::into_response)
 }
@@ -77,6 +87,7 @@ async fn applied(
     payload: Payload,
     caller: &Caller,
     showing: Showing,
+    asks: Asks,
 ) -> Result<Response, Problem> {
     let Showing {
         whence,
@@ -99,6 +110,8 @@ async fn applied(
     // have a change of it, and its first answer is not for this caller.
     let mut place = None;
     if keyed {
+        // Who needs a proof in any case does not wait for the answer of a try that runs.
+        let waits_not = shown.is_some() || asks == Asks::Always;
         if shown.is_some() {
             place = Some(
                 (state.bodies.running())
@@ -108,9 +121,7 @@ async fn applied(
         } else if state.bodies.running().runs(&command.id) {
             return Err(runs(&command));
         }
-        if let Some(answer) =
-            stored(state, caller, &command, shown.is_some(), charge.as_ref()).await?
-        {
+        if let Some(answer) = stored(state, caller, &command, waits_not, charge.as_ref()).await? {
             return Ok(answer);
         }
     }
@@ -126,13 +137,18 @@ async fn applied(
         keep: charge.clone(),
         warned: Warned::Listed,
     };
+    let early = (keyed, asks, until, charge.as_ref());
     let Some(shown) = shown else {
+        if asks == Asks::Always {
+            let word = needed(state, caller, &command, early).await?;
+            return Err(needs_a_proof(word.max(Word::Proof)));
+        }
         return Ok(answered(
             change_with(state, headers, change(payload), None).await,
         ));
     };
 
-    let word = needed(state, caller, &command, keyed, (until, charge.as_ref())).await?;
+    let word = needed(state, caller, &command, early).await?;
     hooks::looked(&state.auth, &caller.id);
     // A first try with no proof has no place, and it can land while the look above waits for the applier. One
     // window stays: a first try that waits behind that look lands after this one, and then the code is used up
@@ -253,14 +269,18 @@ async fn stored(
     }
 }
 
-/// The word that `command` needs, as the state is now. It waits for the applier as a change does, so it holds a
-/// place among the changes and the charge of its body until it ends, also past the end of the request.
+/// How the early look takes its command: whether a key came, when the route asks, the end of its wait and the charge
+/// of its body.
+type Early<'a> = (bool, Asks, tokio::time::Instant, Option<&'a Arc<Charge>>);
+
+/// The word that `command` needs, as the state is now, once the check passed where the route asks always. It
+/// waits for the applier as a change does, so it holds a place among the changes and the charge of its body until
+/// it ends, also past the end of the request.
 async fn needed(
     state: &ApiState,
     caller: &Caller,
     command: &Arc<Command>,
-    keyed: bool,
-    (until, charge): (tokio::time::Instant, Option<&Arc<Charge>>),
+    (keyed, asks, until, charge): Early<'_>,
 ) -> Result<Word, Problem> {
     let Ok(place) = state.writing.clone().try_acquire_owned() else {
         return Err(too_many_changes());
@@ -273,9 +293,12 @@ async fn needed(
     };
     let asked = tokio::task::spawn_blocking(move || {
         let (_place, _keep) = (place, keep);
-        config
-            .early()
-            .word_for(&command, again, UnixSeconds::new(now_seconds()))
+        let now = UnixSeconds::new(now_seconds());
+        let word = config.early().word_for(&command, again, now)?;
+        if asks == Asks::Always {
+            config.early().check_before_a_proof(&command, keyed, now)?;
+        }
+        Ok::<_, CommandError>(word)
     });
     let Ok(asked) = tokio::time::timeout_at(until, asked).await else {
         return Err(out_of_time());
@@ -313,7 +336,12 @@ fn missing_proof(error: &CommandError) -> Option<Word> {
 }
 
 fn for_a_session(error: &CommandError) -> Option<Problem> {
-    let detail = match missing_proof(error)? {
+    missing_proof(error).map(needs_a_proof)
+}
+
+/// The 403 of a session that sent no proof, or none that is enough for `word`.
+fn needs_a_proof(word: Word) -> Problem {
+    let detail = match word {
         Word::ProofByPhone => {
             "this change now needs a code of your phone. Send your current password and that code in the header \
              `Tadoru-Proof`"
@@ -323,7 +351,7 @@ fn for_a_session(error: &CommandError) -> Option<Problem> {
              code, in the header `Tadoru-Proof`"
         }
     };
-    Some(Problem {
+    Problem {
         setting: Some(String::from(FIELD)),
         ..Problem::new(
             StatusCode::FORBIDDEN,
@@ -331,7 +359,7 @@ fn for_a_session(error: &CommandError) -> Option<Problem> {
             "This needs your password again",
             detail,
         )
-    })
+    }
 }
 
 fn for_a_token(error: &CommandError) -> Option<Problem> {

@@ -75,6 +75,8 @@ mod second_factor;
 mod session;
 #[path = "routes/sessions.rs"]
 mod sessions;
+#[path = "routes/sign_in_settings.rs"]
+mod sign_in_settings;
 #[path = "routes/stats.rs"]
 mod stats;
 #[path = "routes/tokens.rs"]
@@ -129,6 +131,9 @@ pub use revisions::{RevisionPage, RevisionRow};
 pub use second_factor::{FactorOff, NewRecoveryCodes, ProofAlone};
 pub use session::Login;
 pub use sessions::{SessionList, SessionRow};
+#[cfg(test)]
+pub(crate) use sign_in_settings::SignInPatch;
+pub use sign_in_settings::{ClientSecretState, SignInSettings};
 pub use stats::{
     BlockedRank, Hour, HourTransports, Hours, Kept, Latency, LatencyBand, LatencyOf,
     MAX_HOURLY_HOURS, MAX_RANKED, Rank, TopBlocked, TopBlockedOf, TopKind, TopList, TopOf,
@@ -298,6 +303,11 @@ pub fn router() -> Router<ApiState> {
             axum::routing::delete(tokens::revoke_token),
         )
         .route(
+            "/sign-in-settings",
+            get(sign_in_settings::read_sign_in_settings)
+                .patch(sign_in_settings::patch_sign_in_settings),
+        )
+        .route(
             "/clients",
             get(files::clients)
                 .patch(files::patch_clients)
@@ -415,6 +425,7 @@ const OTHER_PATHS: &[&str] = &[
     "/api/tokens/{token}",
     "/api/accounts/{account}/tokens",
     "/api/clients",
+    "/api/sign-in-settings",
     "/api/clients/check",
     "/api/queries",
     "/api/queries/redact",
@@ -1411,6 +1422,8 @@ pub(crate) fn now_seconds() -> i64 {
         files::replace_blocking,
         files::patch_clients,
         files::replace_clients,
+        sign_in_settings::read_sign_in_settings,
+        sign_in_settings::patch_sign_in_settings,
         crate::dry_run::check_server,
         crate::dry_run::check_node,
         crate::dry_run::check_blocking,
@@ -1539,6 +1552,11 @@ pub(crate) fn now_seconds() -> i64 {
         ClientGroup,
         settings::raw::Clients,
         crate::setting_rules::ClientsPatch,
+        SignInSettings,
+        ClientSecretState,
+        settings::raw::SignIn,
+        settings::raw::Oidc,
+        sign_in_settings::SignInPatch,
         RevisionRow,
         crate::audit::AuditList,
         crate::audit::AuditEntry,
