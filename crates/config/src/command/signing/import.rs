@@ -265,7 +265,7 @@ impl ConfigManager {
         let mut key = Some(key);
         let done = self.key_alone(
             &asked,
-            (retires, is_alone),
+            (retires, is_alone, None),
             first_write.as_ref(),
             &mut || self.still(&zone, &way, look(), &moved),
             &mut |base| {
@@ -399,7 +399,7 @@ impl ConfigManager {
             }
         } else if policy.is_some() {
             // A key that waits signs nothing. The change that turns signing on asks.
-            self.has_no_open_end(apex)?;
+            self.has_no_open_end(id, apex)?;
         }
         if let InPlace::Refused(fault) = place {
             return Err(SignOnError::KeyRefused {

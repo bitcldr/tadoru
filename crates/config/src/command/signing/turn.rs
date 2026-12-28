@@ -7,8 +7,8 @@ use std::time::Instant;
 
 use dns_proto::Name;
 use sha2::{Digest as _, Sha256};
-use state::{Permission, SigningHold};
-use tadoru_core::CommandId;
+use state::{EndsMark, Permission, SigningHold};
+use tadoru_core::{Acting, CommandId};
 use zone::{Zone, ZoneId};
 use zone_store::zone_clock::{Ask, SharedClock, SigningTime};
 
@@ -42,6 +42,22 @@ pub(crate) struct Turn<'h> {
     works: RefCell<Vec<Work>>,
     ended: Cell<bool>,
     permit: RefCell<Option<Permit>>,
+    old_ds: RefCell<Option<OldDsGone>>,
+}
+
+/// The word of a person that no parent and no cache has the DS record of an old key of `apex` any more,
+/// for a first signature by `command`.
+#[derive(Debug, Clone)]
+pub(in crate::command) struct OldDsGone {
+    pub(super) command: CommandId,
+    pub(super) apex: Name<'static>,
+    /// The mark of the ends that the person saw.
+    pub(super) mark: EndsMark,
+    pub(super) acting: Acting,
+    /// The id of the audit row of this word.
+    pub(super) audit: [u8; 16],
+    /// The ends, as the person saw them.
+    pub(super) shown: String,
 }
 
 /// What an override permits: its command ends the signing of its name, on the hold that the person saw.
@@ -69,7 +85,21 @@ impl<'h> Turn<'h> {
             works: RefCell::default(),
             ended: Cell::default(),
             permit: RefCell::default(),
+            old_ds: RefCell::default(),
         }
+    }
+
+    /// Let the command of `gone` sign its name first, though its signing ended before.
+    pub(super) fn answers(&self, gone: OldDsGone) {
+        *self.old_ds.borrow_mut() = Some(gone);
+    }
+
+    /// The word of the person who asked for `command`, where this turn has one.
+    pub(super) fn old_ds_gone(&self, command: &CommandId) -> Option<OldDsGone> {
+        let gone = self.old_ds.borrow();
+        gone.as_ref()
+            .filter(|gone| gone.command == *command)
+            .cloned()
     }
 
     /// Let the change of this turn end one signing, by an override that has its audit row.

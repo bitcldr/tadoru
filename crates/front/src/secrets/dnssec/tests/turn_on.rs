@@ -270,6 +270,7 @@ fn a_held_name_gets_a_key_from_an_admin_alone() {
             signature_days: config::SignChoice::Keep,
             new_key: false,
             may_replace: false,
+            old_ds_is_gone: None,
         };
         let by = (
             config::ChangeOrigin::Filesystem,

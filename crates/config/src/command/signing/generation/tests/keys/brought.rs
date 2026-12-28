@@ -154,6 +154,7 @@ impl Server {
         make: Makes<'_>,
     ) -> Saved {
         let keys = BroughtKeys {
+            old_ds: None,
             zone: id(),
             kind: KeysKind::NewKey,
             what,
@@ -829,6 +830,7 @@ fn a_save_with_keys_names_who_saved() {
         ..command("k", policy())
     };
     let keys = BroughtKeys {
+        old_ds: None,
         zone: id(),
         kind: KeysKind::NewKey,
         what: "a first key",
@@ -874,6 +876,7 @@ fn a_repeat_of_a_refused_rollback_with_keys_asks_for_each_section() {
             ..command("k", back())
         };
         let keys = BroughtKeys {
+            old_ds: None,
             zone: id(),
             kind: KeysKind::NewKey,
             what: "a first key",

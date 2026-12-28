@@ -10,6 +10,7 @@ use signer::{KeyFileId, KeyFileVerdict};
 use tadoru_core::Revision;
 use zone::ZoneId;
 
+use super::first::OldDsWay;
 use super::guard::meta_of;
 use super::key_read::Reads;
 use super::on::SignOnError;
@@ -163,13 +164,20 @@ impl ConfigManager {
         })
     }
 
-    /// Refuses where the signing of `apex` ended before and nothing cleared that end.
-    pub(super) fn has_no_open_end(&self, apex: &Name<'static>) -> Result<(), SignOnError> {
+    /// Refuses an import into the zone `id` at `apex`, which waits for its first signature, where the
+    /// signing of that name ended before and nothing cleared that end.
+    pub(super) fn has_no_open_end(
+        &self,
+        id: &ZoneId,
+        apex: &Name<'static>,
+    ) -> Result<(), SignOnError> {
         match self.control.open_ends(&apex_key(apex))? {
             None => Ok(()),
             Some(ends) => Err(SignOnError::OldDs {
+                zone: id.clone(),
                 apex: apex.clone(),
                 ends,
+                way: OldDsWay::ImportFirst,
             }),
         }
     }

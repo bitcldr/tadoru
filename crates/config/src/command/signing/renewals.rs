@@ -2,7 +2,7 @@
 //! the applier and reads no file, because one comes after each publication.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Instant, SystemTime};
 
@@ -43,6 +43,8 @@ pub(in crate::command) struct Marks {
     told: Mutex<BTreeSet<CommandId>>,
     /// The updates that asked for a serial with too few after it.
     serials: Mutex<Refusals>,
+    /// How often a person said that an old DS record is gone, for a zone that waits for that alone.
+    pub(super) old_ds_gone: AtomicUsize,
 }
 
 impl Marks {
@@ -168,6 +170,9 @@ pub struct RenewalState {
     is_free: bool,
     key: Option<KeyFileId>,
     is_lost: bool,
+    /// How often a person said in this process that old DS records are gone. The renewal of a name whose
+    /// signing ended waits for that.
+    old_ds_gone: usize,
 }
 
 /// When a zone needs new signatures.
@@ -269,6 +274,7 @@ impl SigningHandle<'_> {
         };
         // The set of a look can be older than a mark, so a look takes none away.
         let lost = manager.renewal_marks.lost().clone();
+        let old_ds_gone = manager.renewal_marks.old_ds_gone.load(Ordering::Acquire);
         let mut looked: BTreeMap<ZoneId, Seen> = BTreeMap::new();
         let mut renewals: Vec<Renewal> = zones
             .into_iter()
@@ -293,6 +299,7 @@ impl SigningHandle<'_> {
                         .as_ref()
                         .and_then(|facts| facts.served_key(zone.apex())),
                     is_lost: lost.contains(id),
+                    old_ds_gone,
                 };
                 let days = policy.and_then(|policy| SignatureDays::new(policy.signature_days()));
                 let half = (times.zip(days)).map(|(times, days)| days.due_at(times.earliest_end));

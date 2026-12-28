@@ -19,6 +19,8 @@ pub(in crate::command) struct BroughtKeys<'a> {
     /// As in [`NewKeys`].
     pub(in crate::command) retires: Option<KeyFileId>,
     /// As in [`NewKeys`].
+    pub(in crate::command) old_ds: Option<OldDsGone>,
+    /// As in [`NewKeys`].
     pub(in crate::command) asks: &'a dyn Fn() -> Result<(), CommandError>,
     /// As in [`NewKeys`], after the guard passed the new files. A save asks it before it has its row,
     /// and once more after it.
@@ -137,11 +139,13 @@ impl ConfigManager {
         now: UnixSeconds,
     ) -> Result<KeysSaved, CommandError> {
         let (zone, asked, asks) = (keys.zone.clone(), (keys.kind, keys.what), keys.asks);
+        let old_ds = keys.old_ds.clone();
         let kept = RefCell::new((keys, KeptFile::default()));
         let retires = kept.borrow().0.retires;
         let brings = Bringing(zone.clone(), retires, asked, kept);
         self.in_turns_with(&brings, |guard, turn| {
             turn.says(says_of(&zone, asked.1));
+            old_ds.iter().cloned().for_each(|gone| turn.answers(gone));
             let mut tried = match self.hold_asked_with(guard, command, Again::Never) {
                 Ok(tried) => tried,
                 // Another change can be open, and a repeat gets its answer all the same.

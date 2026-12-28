@@ -30,6 +30,7 @@ mod imports;
 mod keeps;
 pub(super) mod leaves;
 mod offline;
+mod old_ds;
 mod on;
 mod rolls;
 mod room;
@@ -521,6 +522,7 @@ impl Server {
         make: &mut dyn FnMut(&KeyBase<'_>) -> Result<KeyFile, CommandError>,
     ) -> Done {
         self.manager.change_keys(NewKeys {
+            old_ds: None,
             command: CommandId::new(name).unwrap(),
             origin: ChangeOrigin::Filesystem,
             acting: tadoru_core::Acting::server(),

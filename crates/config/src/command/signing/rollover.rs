@@ -395,6 +395,7 @@ impl ConfigManager {
         let command = CommandId::new(format!("{names}{number:032x}"))
             .unwrap_or_else(|| unreachable!("letters, digits and two marks"));
         let done = self.change_keys(NewKeys {
+            old_ds: None,
             command,
             origin: ChangeOrigin::Signing {
                 zone: String::from(id.as_str()),

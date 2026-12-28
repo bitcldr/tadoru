@@ -869,6 +869,7 @@ impl Locked<'_> {
         let command = &decision.head.command;
         let failed = self.say_result(decision, current, now)?;
         self.end_override_of(decision, current, now)?;
+        self.end_answer_of(command, now)?;
         if let Some(revision) = failed {
             self.generations.discard(revision)?;
         }

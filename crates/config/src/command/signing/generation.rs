@@ -43,7 +43,7 @@ use super::run::{MadeRun, RunInput, Same, SizeKey, Sizes, SourceKey};
 use super::serial_room::Signs;
 use super::source::Again;
 use super::transition::{self, Pair, Side, Transition};
-use super::turn::{Turn, source_key};
+use super::turn::{OldDsGone, Turn, source_key};
 use super::unsettled::Open;
 use super::version::{NamedFile, NewVersion, NotMade, Sources};
 use super::walk::{OwnProof, Waits, is_settled, zone_of};
@@ -159,6 +159,8 @@ pub(in crate::command) struct Plan {
     time: Option<Time>,
     /// The waits of the looks that the end of a signing in `targets` rests on, each with its zone.
     waited: Vec<(ZoneId, SigningWait)>,
+    /// The word of the person who asked for a first signature, where its name needs one.
+    old_ds: Option<OldDsGone>,
 }
 
 impl Plan {
@@ -730,7 +732,7 @@ impl Locked<'_> {
         turn: &Turn<'_>,
     ) -> Result<Vec<ZoneId>, CommandError> {
         self.needs_a_server(changing)?;
-        self.first_ones(changing, snapshot, |_, _| Ok(()))?;
+        self.first_ones(changing, snapshot, None, |_, _| Ok(()))?;
         for leaving in &changing.2 {
             self.key_end(leaving.id(), leaving.apex())?;
         }
@@ -747,13 +749,14 @@ impl Locked<'_> {
         &self,
         changing: &Changing,
         snapshot: &Snapshot,
+        gone: Option<&OldDsGone>,
         place: impl Fn(&ZoneId, &dns_proto::Name<'_>) -> Result<(), End>,
     ) -> Result<(), CommandError> {
         for one in changing.signed() {
             let Some(zone) = shared(snapshot, &one.id) else {
                 continue;
             };
-            let first = self.may_sign_first(zone, Signs::Change);
+            let first = self.may_sign_first(zone, Signs::Change, gone);
             first
                 .and_then(|()| place(&one.id, zone.apex()))
                 .map_err(|end| self.unsigned(&one.id, end))?;
@@ -949,7 +952,12 @@ impl Locked<'_> {
             self.may_sign_now().map_err(ends)?;
         }
         let place = |id: &ZoneId, apex: &dns_proto::Name<'_>| self.prove_the_place(id, apex, turn);
-        let firsts = self.first_ones(changing, snapshot, place);
+        let firsts = self.first_ones(
+            changing,
+            snapshot,
+            turn.old_ds_gone(command).as_ref(),
+            place,
+        );
         firsts.map_err(Short::Refused)?;
         let sized = self.sized(changing, snapshot, current, turn)?;
         let Some(first) = sized.first() else {
@@ -1035,6 +1043,7 @@ impl Locked<'_> {
             targets,
             time,
             waited,
+            old_ds: turn.old_ds_gone(command),
         })
     }
 
@@ -1324,7 +1333,9 @@ impl Locked<'_> {
         let zones = plan.made.iter().map(|one| one.source.id().clone());
         let zones: Vec<ZoneId> = zones.collect();
         let dropped = |error: CommandError| {
-            self.drop_change(command, &zones, self.recorded_words(&error), now);
+            if self.drop_change(command, &zones, self.recorded_words(&error), now) {
+                self.end_answer(command, now);
+            }
             Err(error)
         };
         let before = flipped.generation.parent_revision;
@@ -1337,6 +1348,12 @@ impl Locked<'_> {
             return dropped(error);
         }
         hooks::crash_before_in_tests(hooks::CrashBefore::Rows);
+        // Right before the decision, so each failure from here on ends this row with the command.
+        if let Some(gone) = &plan.old_ds
+            && let Err(error) = self.keep_answer(gone, now)
+        {
+            return dropped(error.into());
+        }
         let decision = NewDecision {
             command: command.clone(),
             kind: DecisionKind::Generation {

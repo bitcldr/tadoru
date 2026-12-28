@@ -188,6 +188,7 @@ impl ConfigManager {
         let why = RefCell::new(None);
         let what = words(ask.role);
         let done = self.change_keys(NewKeys {
+            old_ds: None,
             command: id.clone(),
             origin: by.0.clone(),
             acting: by.2.clone(),

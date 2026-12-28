@@ -20,6 +20,7 @@ const NOTE: &str = "# a note of a person\n";
 
 pub(super) fn on() -> SignOn {
     SignOn {
+        old_ds_is_gone: None,
         zone: id(),
         algorithm: SignChoice::Keep,
         denial: SignChoice::Keep,
@@ -60,7 +61,7 @@ impl Server {
         self.on_by(name, ask, Authority::Socket)
     }
 
-    fn on_by(&self, name: &str, ask: &SignOn, authority: Authority) -> On {
+    pub(super) fn on_by(&self, name: &str, ask: &SignOn, authority: Authority) -> On {
         turn_on(&self.manager, name, ask, authority)
     }
 
@@ -963,7 +964,7 @@ fn a_name_whose_signing_ended_gets_no_first_signature() {
         for ask in [on(), with_new_key()] {
             let refused = server.refuses(&zone.keys, &ask, "on").to_string();
             assert!(
-                refused.contains("old DS record") && refused.contains("applied"),
+                refused.contains("old key") && refused.contains("by command applied"),
                 "{refused}"
             );
             let ends = server
@@ -986,7 +987,7 @@ fn a_name_whose_signing_ended_gets_no_first_signature() {
         ] {
             let refused = refused.unwrap_err().to_string();
             assert!(
-                refused.contains("old DS record") && refused.contains(&mark),
+                refused.contains("run tadoru zone signing on") && !refused.contains(&mark),
                 "{refused}"
             );
         }
@@ -997,7 +998,7 @@ fn a_name_whose_signing_ended_gets_no_first_signature() {
         ended(&server, "applied", OverrideEnd::Unknown);
         let refused = server.change("k").unwrap_err().to_string();
         assert!(
-            refused.contains("old DS record") && refused.contains("The mark of these ends is"),
+            refused.contains("run tadoru zone signing on") && !refused.contains("The mark"),
             "{refused}"
         );
         let renewed = server.renew(T0);

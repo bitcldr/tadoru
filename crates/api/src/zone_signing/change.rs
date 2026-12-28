@@ -100,6 +100,7 @@ impl SigningAsked {
             signature_days: choice(self.signature_days),
             new_key: self.new_key,
             may_replace,
+            old_ds_is_gone: None,
         }
     }
 }

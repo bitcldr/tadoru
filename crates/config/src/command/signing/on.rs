@@ -7,6 +7,7 @@
 
 use std::cell::RefCell;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use dns_proto::{Algorithm, Name};
 use settings::error::ConfigError;
@@ -14,24 +15,29 @@ use signer::{
     ImportError, KeyFile, KeyFileId, KeyMode, KeyRole, NewKeyAlgorithm, RolloverState,
     SigningAlgorithm, StoredKey,
 };
-use state::{KeysKind, KeysRow, OpenEnds, Recorded};
+use state::{AuditState, EndsMark, KeysKind, KeysRow, OpenEnds, OverrideWay, Recorded};
+use tadoru_core::rights::{Authority, Touched};
 use tadoru_core::{Again, CommandId, CommandState, Revision, UnixSeconds};
 use zone::signed_file::Denial;
 use zone::{PolicyAlgorithm, SigningPolicy, ZoneId};
 
-use super::first::says_old_ds;
+use super::first::{OldDsWay, says_ends, says_old_ds};
 use super::guard::meta_of;
 use super::import::FirstWrite;
 use super::import::{says_in_place, says_no_import};
 use super::keys::brought::{BroughtKeys, is_answer_of, says_of};
 use super::keys::{KeyBase, NewKeys};
+use super::release::bounded;
 use super::serial_room::{SerialsShort, Signs};
 use super::show::word_of;
 use super::stands::{InPlace, Stands};
+use super::turn::OldDsGone;
 use crate::command::StoppedHandle;
 use crate::command::applying::Purpose;
 use crate::command::handles::SigningHandle;
+use crate::command::hooks;
 use crate::command::touched::in_time;
+use crate::command::witness::apex_key;
 use crate::command::{By, Command, CommandError, ConfigManager, KeyFileFault, Locked, Payload};
 
 /// What to do with one setting.
@@ -55,6 +61,9 @@ pub struct SignOn {
     pub new_key: bool,
     /// Whether the caller can retire a key file and change the keys of a held name. That needs an admin.
     pub may_replace: bool,
+    /// The word of the person that the DS record of each old key is gone, for the ends of the signing with
+    /// this mark. Only an admin can give it.
+    pub old_ds_is_gone: Option<EndsMark>,
 }
 
 /// What a change that turned signing on did. A repeat of its command gets the same.
@@ -222,8 +231,13 @@ pub enum SignOnError {
     )]
     NeedsAdmin(ZoneId),
     /// The signing of the name ended before, and the parent can still name the old key.
-    #[error("{}", says_old_ds(.apex, .ends))]
-    OldDs { apex: Name<'static>, ends: OpenEnds },
+    #[error("{}", says_old_ds(.zone, .apex, .ends, *.way))]
+    OldDs {
+        zone: ZoneId,
+        apex: Name<'static>,
+        ends: OpenEnds,
+        way: OldDsWay,
+    },
     /// The zone has no signature, and its serial leaves too few for one.
     #[error("the zone {zone} is not signed: {}", .short.says(.apex, Signs::Change))]
     NoSerialRoom {
@@ -231,6 +245,18 @@ pub enum SignOnError {
         apex: Name<'static>,
         short: SerialsShort,
     },
+    /// The answer came, and no end asks for it.
+    #[error(
+        "no earlier end of the signing of the zone {0} waits for --old-ds-is-gone. Run this again without \
+         it"
+    )]
+    NoOldDs(ZoneId),
+    /// The ledger has the word of the person, and not what became of its command.
+    #[error(
+        "nothing says any more what the command {0} did. Look at the zone with tadoru zone signing show, \
+         and then send the change with an id of its own"
+    )]
+    NotKnown(CommandId),
     #[error(transparent)]
     Command(#[from] CommandError),
 }
@@ -292,6 +318,14 @@ enum Way {
     KeyAlone(NewKey),
 }
 
+/// What a look at the zone found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Found {
+    way: Way,
+    /// The name whose signing ended before, with those ends, where the person answered for them.
+    ends: Option<(Name<'static>, OpenEnds)>,
+}
+
 /// A key that the change makes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct NewKey {
@@ -346,13 +380,17 @@ impl SignOn {
 
     /// The question in words, for the row of a change with a key.
     fn words(&self) -> String {
-        format!(
+        let mut words = format!(
             "signing on: algorithm {}, denial {}, signature days {}, new key {}",
             self.algorithm.map(policy_word).words(),
             self.denial.map(denial_word).words(),
             self.signature_days.words(),
             self.new_key,
-        )
+        );
+        if let Some(mark) = self.old_ds_is_gone {
+            words.push_str(&format!(", old DS records gone {mark}"));
+        }
+        words
     }
 }
 
@@ -459,21 +497,33 @@ impl ConfigManager {
             zone,
             question: (KeysKind::NewKey, &words),
         };
-        let look = || self.way_on(on, &command.payload);
-        let way = match self.starts(&asked, |_| {
-            let way = look()?;
-            if way == Way::Nothing {
+        let look = || self.way_on(on, by, &command.payload);
+        let old_ds = |found: &Found| {
+            let (apex, ends) = found.ends.clone()?;
+            Some(OldDsGone {
+                command: id.clone(),
+                apex,
+                mark: ends.mark,
+                acting: by.2.clone(),
+                audit: rand::random(),
+                shown: bounded(&says_ends(&ends.rows)),
+            })
+        };
+        let found = match self.starts(&asked, |locked| {
+            let found = look()?;
+            if found.way == Way::Nothing {
                 // A repeat after the signing went off again would turn it on again.
-                self.keep_unchanged(&asked)?;
+                locked.keep_nothing_to_do(&asked, old_ds(&found).as_ref())?;
             }
-            Ok(way)
+            Ok(found)
         })? {
             Start::Answered(answer) => return answer,
-            Start::Goes(way) => way,
+            Start::Goes(found) => found,
         };
+        let old_ds = old_ds(&found);
         let moved = RefCell::new(None);
-        let same = || self.still(zone, &way, look(), &moved);
-        let done = match &way {
+        let same = || self.still(zone, &found, look(), &moved);
+        let done = match &found.way {
             Way::Nothing => {
                 return Ok(TurnedOn {
                     revision: None,
@@ -483,6 +533,7 @@ impl ConfigManager {
             }
             Way::Settings(_) => self.in_turns(|guard, turn| {
                 turn.says(says_of(zone, &words));
+                old_ds.iter().cloned().for_each(|gone| turn.answers(gone));
                 let tried = self.hold_asked_with(guard, &command, Again::Never);
                 let mut tried =
                     tried.map_err(|error| self.right_or(&|| self.ask_again(&asked), error))?;
@@ -503,6 +554,7 @@ impl ConfigManager {
                     kind: KeysKind::NewKey,
                     what: &words,
                     retires: key.retires,
+                    old_ds,
                     asks: &|| self.ask_again(&asked),
                     judge: &mut |_| same(),
                     make: &mut |base| self.new_key(zone, key.algorithm, base),
@@ -511,13 +563,8 @@ impl ConfigManager {
             }
             Way::KeyAlone(key) => {
                 let mut make = |base: &KeyBase<'_>| self.new_key(zone, key.algorithm, base);
-                self.key_alone(
-                    &asked,
-                    (key.retires, false),
-                    None,
-                    &mut || same(),
-                    &mut make,
-                )
+                let from = (key.retires, false, old_ds);
+                self.key_alone(&asked, from, None, &mut || same(), &mut make)
             }
         };
         self.ends(&asked, done, moved)
@@ -539,6 +586,7 @@ impl ConfigManager {
         if let Some(answer) = self.turned_on(asked)? {
             return Ok(Start::Answered(answer));
         }
+        self.has_no_answer_alone(asked)?;
         let locked = applying.locked();
         if let Some(command) = locked.owner().bar() {
             return Err(CommandError::NotSettled { command }.into());
@@ -607,7 +655,7 @@ impl ConfigManager {
     pub(super) fn key_alone(
         &self,
         asked: &Asked<'_>,
-        (retires, is_alone): (Option<KeyFileId>, bool),
+        (retires, is_alone, old_ds): (Option<KeyFileId>, bool, Option<OldDsGone>),
         first_write: Option<&FirstWrite>,
         same: &mut dyn FnMut() -> Result<(), CommandError>,
         make: &mut dyn FnMut(&KeyBase<'_>) -> Result<KeyFile, CommandError>,
@@ -622,6 +670,7 @@ impl ConfigManager {
             what,
             retires,
             rests_on: None,
+            old_ds,
             is_alone,
             asks: &|| self.ask_again(asked),
             judge: &mut |_| same(),
@@ -706,9 +755,66 @@ impl ConfigManager {
         Ok(Some(answer(row, keys, zone)))
     }
 
-    /// Which change turns the signing of the zone of `on` on now, where `payload` holds its settings.
-    /// The caller holds the lock of the applier.
-    fn way_on(&self, on: &SignOn, payload: &Payload) -> Result<Way, SignOnError> {
+    /// Refuses where the audit has a row of the command of `asked` and the ledger has none. A cut leaves
+    /// that between the word of a person that an old DS record is gone and a change with nothing to do.
+    fn has_no_answer_alone(&self, asked: &Asked<'_>) -> Result<(), SignOnError> {
+        let command = &asked.command.id;
+        let Some(row) = self.control.signing_override(command)? else {
+            return Ok(());
+        };
+        if row.asked != OverrideWay::Resume {
+            let why = "is not changed: this command id names an override. Send the change with an id of \
+                       its own";
+            return Err(self.not_on(asked.zone, String::from(why)).into());
+        }
+        Err(match row.state {
+            AuditState::Received => CommandError::NotSettled {
+                command: command.clone(),
+            }
+            .into(),
+            AuditState::Failed => CommandError::AlreadyFailed {
+                id: command.clone(),
+                problem: row.result.unwrap_or_default(),
+            }
+            .into(),
+            AuditState::Applied | AuditState::Unknown => SignOnError::NotKnown(command.clone()),
+        })
+    }
+
+    /// The ends of the signing of the name `apex` for which `on` has the word of the person, or `None`
+    /// where the name has none. `authority` is asked in each turn, so an account that lost the role since
+    /// its last read gives no such word.
+    ///
+    /// # Errors
+    ///
+    /// The refusal that asks for this word, and the one of a word that nothing asks for.
+    fn ends_of(
+        &self,
+        on: &SignOn,
+        apex: &Name<'static>,
+        authority: &Authority,
+    ) -> Result<Option<(Name<'static>, OpenEnds)>, SignOnError> {
+        let Some(ends) = self.control.open_ends(&apex_key(apex))? else {
+            return on.has_no_word().map(|()| None);
+        };
+        let way = match on.old_ds_is_gone {
+            _ if !authority.allows(&Touched::AdminOnly { proof: false }) => OldDsWay::AskAnAdmin,
+            Some(mark) if mark == ends.mark => return Ok(Some((apex.clone(), ends))),
+            Some(_) => OldDsWay::AnswerAgain,
+            None => OldDsWay::Answer,
+        };
+        Err(SignOnError::OldDs {
+            zone: on.zone.clone(),
+            apex: apex.clone(),
+            ends,
+            way,
+        })
+    }
+
+    /// Which change turns the signing of the zone of `on` on now for `by`, where `payload` holds its
+    /// settings. The caller holds the lock of the applier.
+    fn way_on(&self, on: &SignOn, by: &By, payload: &Payload) -> Result<Found, SignOnError> {
+        let no_ends = |way| Found { way, ends: None };
         let id = &on.zone;
         let now = self.declares(id)?;
         let has = &now.declared;
@@ -748,7 +854,9 @@ impl ConfigManager {
             if !has_settings {
                 return Err(SignOnError::HeldTable(id.clone()));
             }
-            return on.makes((apex, &policy), &place, true).map(Way::KeyAlone);
+            on.has_no_word()?;
+            let key = on.makes((apex, &policy), &place, true)?;
+            return Ok(no_ends(Way::KeyAlone(key)));
         }
         if self.live.is_none() {
             return Err(SignOnError::NeedsServer);
@@ -763,23 +871,25 @@ impl ConfigManager {
             if on.new_key {
                 return Err(SignOnError::IsSigned(id.clone()));
             }
-            return Ok(match has_settings {
+            on.has_no_word()?;
+            return Ok(no_ends(match has_settings {
                 true => Way::Nothing,
                 false => Way::Settings(reads.identity),
-            });
+            }));
         }
         // The zone serves, so its records are not ahead of its last serial.
         if let Some(short) = self.serials_short(apex, None) {
             let (zone, apex) = (id.clone(), apex.clone());
             return Err(SignOnError::NoSerialRoom { zone, apex, short });
         }
-        self.has_no_open_end(apex)?;
+        let ends = self.ends_of(on, apex, &by.1)?;
+        let found = |way| Found { way, ends };
         match &place {
             InPlace::Reads(reads, _) if !on.new_key && reads.agrees(&policy) => {
-                return Ok(match has_settings {
+                return Ok(found(match has_settings {
                     true => Way::Nothing,
                     false => Way::Settings(reads.identity),
-                });
+                }));
             }
             InPlace::Reads(reads, _) if !on.new_key => {
                 return Err(SignOnError::OtherKeys {
@@ -804,14 +914,50 @@ impl ConfigManager {
             _ => {}
         }
         let key = on.makes((apex, &policy), &place, false)?;
-        Ok(match has_settings {
+        Ok(found(match has_settings {
             true => Way::KeyAlone(key),
             false => Way::Both(key),
-        })
+        }))
+    }
+}
+
+impl Locked<'_> {
+    /// Record that the change which `asked` names has nothing to do, with the word `gone` of the person
+    /// where the zone waits for that alone. The word goes in first, so no cut leaves the command as done
+    /// and the word nowhere. It counts once the command has its row.
+    fn keep_nothing_to_do(
+        &self,
+        asked: &Asked<'_>,
+        gone: Option<&OldDsGone>,
+    ) -> Result<(), SignOnError> {
+        let Some(gone) = gone else {
+            return Ok(self.keep_unchanged(asked)?);
+        };
+        self.ask_again(asked)?;
+        let now = UnixSeconds::new(self.wall_now());
+        let kept = self.keep_answer(gone, now).map_err(SignOnError::from);
+        hooks::crash_before_in_tests(hooks::CrashBefore::Rows);
+        let kept = kept.and_then(|()| Ok(self.keep_unchanged(asked)?));
+        hooks::crash_before_in_tests(hooks::CrashBefore::Mark);
+        self.end_answer(&gone.command, now);
+        kept?;
+        if let Some(live) = &self.live {
+            // The renewal of the zone waits for a change, and a publication wakes it.
+            live.publish_zones(Arc::clone(&live.snapshot().zones), |_| ());
+        }
+        Ok(())
     }
 }
 
 impl SignOn {
+    /// Refuses the word that an old DS record is gone, where nothing asks for it.
+    fn has_no_word(&self) -> Result<(), SignOnError> {
+        match self.old_ds_is_gone {
+            None => Ok(()),
+            Some(_) => Err(SignOnError::NoOldDs(self.zone.clone())),
+        }
+    }
+
     /// The key to make for `policy`, where `place` leaves.
     fn makes(
         &self,

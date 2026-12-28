@@ -37,7 +37,7 @@ use super::renew::{End, Filed, NotRenewed, Read, not_made, refused, shared, wait
 use super::rollover::{Grounds, Rests};
 use super::run::{self, RunInput, Same, SizeKey, SourceKey};
 use super::serial_room::Signs;
-use super::turn::Turn;
+use super::turn::{OldDsGone, Turn};
 use super::unsettled::Open;
 use super::version::{NamedFile, NewVersion, NotMade, Sources, keys_fit};
 use super::walk::{Waits, is_settled};
@@ -74,6 +74,9 @@ pub(in crate::command) struct NewKeys<'a> {
     pub(in crate::command) retires: Option<KeyFileId>,
     /// What a step of a rollover rests on, which is looked at again with the decision.
     pub(in crate::command) rests_on: Option<Rests>,
+    /// The word of the person who asks that the old DS records of the name are gone. Only a first
+    /// signature after an end of the signing needs it.
+    pub(in crate::command) old_ds: Option<OldDsGone>,
     /// Refuses where the caller has no right to the change now. It is asked first under each lock of the
     /// change, so nothing of the key files goes to a caller who lost the right.
     pub(in crate::command) asks: &'a dyn Fn() -> Result<(), CommandError>,
@@ -469,7 +472,7 @@ impl Locked<'_> {
             // Before the change makes a key. The version asks the clock again.
             let zone = &before.zone;
             self.may_sign_now()
-                .and_then(|()| self.may_sign_first(zone, Signs::Server))
+                .and_then(|()| self.may_sign_first(zone, Signs::Server, ask.old_ds.as_ref()))
                 .and_then(|()| self.prove_the_place(&id, apex, turn))
                 .map_err(refused)?;
         }
@@ -567,6 +570,12 @@ impl Locked<'_> {
         match self.fill_keys(&before, &file, signed.as_mut(), files) {
             Ok(made) => work.made = made,
             Err(end) => return drops(&work, refused(end)),
+        }
+        // Right before the decision, so each failure from here on ends this row with the command.
+        if let Some(gone) = ask.old_ds.as_ref().filter(|_| signed.is_some())
+            && let Err(error) = self.keep_answer(gone, now)
+        {
+            return drops(&work, error.into());
         }
         let decision = NewDecision {
             command: command.clone(),
@@ -1160,7 +1169,7 @@ impl Locked<'_> {
         }
         self.control
             .set_state(&work.command, CommandState::Failed, Some(why), now)?;
-        Ok(())
+        self.end_answer_of(&work.command, now)
     }
 
     /// Take the open change of the keys of `id` as far as it goes. Each stage that ended is kept, so
@@ -1325,6 +1334,7 @@ impl Locked<'_> {
                 "the ledger has the end of a change of keys"
             );
         }
+        self.end_answer_of(command, now)?;
         if state != CommandState::Failed {
             self.drop_next_keys(&decision)?;
             self.renewal_marks.key_file_changed();

@@ -296,7 +296,7 @@ impl Locked<'_> {
         self.settle_open(id)?;
         self.end_again();
         let read = self.read_signed(live, id)?;
-        self.may_sign_first(&read.zone, Signs::Server)?;
+        self.may_sign_first(&read.zone, Signs::Server, None)?;
         let is_filed = self.settle_next(&read)?;
         let keys = self.keys_of(&read)?;
 

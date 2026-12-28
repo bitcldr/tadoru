@@ -8,18 +8,22 @@
 //! Without that proof a zone could answer after an end of its hold that a power cut takes back.
 
 use std::collections::BTreeSet;
+use std::sync::atomic::Ordering;
 
 use state::{
-    AuditState, DecisionHead, DecisionKind, DecisionResult, OverrideEnd, OverrideRow, OverrideWay,
-    SerialWitness, SigningBasis, SigningDecision, StoreError, TargetRow, TargetState,
+    AuditState, DecisionHead, DecisionKind, DecisionResult, NewOverride, OverrideEnd, OverrideRow,
+    OverrideWay, SerialWitness, SigningBasis, SigningDecision, StoreError, TargetRow, TargetState,
 };
-use tadoru_core::{CommandId, Revision, UnixSeconds};
+use tadoru_core::{CommandId, CommandState, Revision, UnixSeconds};
 
 use super::debt::sentence_of;
+use super::first::OLD_DS_IS_GONE;
 use super::owed::was_made;
+use super::release::bounded;
+use super::turn::OldDsGone;
 use super::walk::Waits;
 use crate::command::applying::owner::State;
-use crate::command::witness::apex_shown;
+use crate::command::witness::{apex_key, apex_shown};
 use crate::command::{CommandError, Locked};
 
 /// Why an override with no receipt is `failed`.
@@ -33,6 +37,13 @@ fn not_carried_out(row: &OverrideRow) -> String {
 
 /// Why an override is `failed` whose receipt says no reason.
 const ENDED: &str = "a restore ended this before it was carried out";
+
+/// Why an answer to the gate of a first signature is `failed` whose command says no reason.
+const ANSWER_ALONE: &str = "the change that this answer was for was not carried out, so the answer \
+                            counts for nothing";
+
+/// The result of an answer to the gate of a first signature that counts.
+const OLD_DS_ENDED: &str = "the old DS records of the name count as gone";
 
 /// The answer of an override that ended a signing.
 const SIGNING_ENDED: &str = "the signing ended";
@@ -135,6 +146,10 @@ impl Locked<'_> {
     pub(super) fn prove_overrides(&self, now: UnixSeconds) -> Result<(), CommandError> {
         let mut apexes: BTreeSet<Vec<u8>> = BTreeSet::new();
         for row in self.received_overrides() {
+            // The word of a person for a first signature rests on the row of its command alone.
+            if row.asked == OverrideWay::Resume {
+                continue;
+            }
             let decision = self.decision_of(&row.command)?;
             if !decision.is_some_and(|decision| is_by_generation(&row, &decision)) {
                 apexes.insert(row.apex);
@@ -235,6 +250,71 @@ impl Locked<'_> {
         self.end_by_receipt(command, now);
     }
 
+    /// Write the word `gone` of a person into the audit, at `received`. It clears nothing before
+    /// [`Self::end_answer_of`].
+    ///
+    /// # Errors
+    ///
+    /// Each error of the store. The row can stand all the same, so the caller ends it.
+    pub(super) fn keep_answer(&self, gone: &OldDsGone, now: UnixSeconds) -> Result<(), StoreError> {
+        let new = NewOverride {
+            audit: gone.audit,
+            command: &gone.command,
+            apex: &apex_key(&gone.apex),
+            asked: OverrideWay::Resume,
+            actor: gone.acting.id(),
+            by: &gone.acting,
+            shown: &gone.shown,
+            said: OLD_DS_IS_GONE,
+        };
+        self.control.record_resume(&new, gone.mark, now)
+    }
+
+    /// End the word of a person that came with `command`, where one waits, by the end that the ledger has
+    /// of this command. While the command is open, the word waits, and it clears nothing.
+    ///
+    /// # Errors
+    ///
+    /// The ledger that did not take it. A later try ends it, as a start does.
+    pub(super) fn end_answer_of(&self, command: &CommandId, now: UnixSeconds) -> Result<(), Waits> {
+        let row = self.control.signing_override(command)?;
+        let waits = |row: &OverrideRow| {
+            row.asked == OverrideWay::Resume && row.state == AuditState::Received
+        };
+        let Some(row) = row.filter(waits) else {
+            return Ok(());
+        };
+        let recorded = self.control.get(command)?;
+        let problem = recorded
+            .as_ref()
+            .and_then(|recorded| recorded.problem.as_deref());
+        let problem = bounded(problem.unwrap_or(ANSWER_ALONE));
+        let end = match recorded.as_ref().map(|recorded| recorded.state) {
+            Some(CommandState::Activated) => OverrideEnd::Applied(OLD_DS_ENDED),
+            Some(CommandState::Failed) | None => OverrideEnd::Failed(&problem),
+            Some(_) => return Ok(()),
+        };
+        let ended = self.control.settle_override(&row, end, now)?;
+        if ended.state == AuditState::Applied {
+            let marks = &self.renewal_marks.old_ds_gone;
+            marks.fetch_add(1, Ordering::AcqRel);
+        }
+        tracing::info!(
+            %command,
+            zone = apex_shown(&ended.apex),
+            is_applied = ended.state == AuditState::Applied,
+            "the ledger has the end of the answer that the old DS records of a name are gone"
+        );
+        Ok(())
+    }
+
+    /// [`Self::end_answer_of`], where one that fails stays with the owner.
+    pub(super) fn end_answer(&self, command: &CommandId, now: UnixSeconds) {
+        if let Err(Waits(problem)) = self.end_answer_of(command, now) {
+            self.owes_an_end(command, &problem);
+        }
+    }
+
     /// The audit row of `command` did not get its end, for `problem`.
     pub(super) fn owes_an_end(&self, command: &CommandId, problem: &str) {
         self.owner().put(command, Some(State::Result));
@@ -303,6 +383,14 @@ impl Locked<'_> {
             return Err(Waits(String::from("the serial witness is not open")));
         }
         let row = self.control.signing_override(command)?;
+        if row
+            .as_ref()
+            .is_some_and(|row| row.asked == OverrideWay::Resume)
+        {
+            self.end_answer_of(command, now)?;
+            // A decision of the command has an end of its own.
+            return Ok(self.decision_of(command)?.is_none());
+        }
         let receipt = self.decision_of(command)?;
         let own = row.as_ref().zip(receipt.as_ref());
         if own.is_some_and(|(row, receipt)| is_by_generation(row, receipt)) {

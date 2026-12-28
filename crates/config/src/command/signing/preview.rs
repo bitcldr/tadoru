@@ -897,7 +897,7 @@ impl Stands {
     }
 }
 
-fn moment(at: UnixSeconds) -> String {
+pub(super) fn moment(at: UnixSeconds) -> String {
     let since = Duration::from_secs(u64::try_from(at.value()).unwrap_or_default());
     file_io::moment::to_datetime(UNIX_EPOCH + since).to_string()
 }

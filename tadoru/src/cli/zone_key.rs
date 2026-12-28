@@ -253,6 +253,7 @@ pub(super) fn on(roots: &Roots, zone: &str, asks: Settings) -> Result<String, St
         ("tadoru zone signing on ZONE --new-key", WAY_OUT),
     )?;
     let on = SignOn {
+        old_ds_is_gone: None,
         zone: stopped.id.clone(),
         algorithm: choice(asks.algorithm.map(KeyAlgorithm::of_policy)),
         denial: choice(asks.denial.map(|denial| match denial {
