@@ -52,6 +52,7 @@ pub(super) mod start;
 mod thaw;
 mod transition;
 pub(in crate::command) mod turn;
+mod unproven;
 pub(super) mod unsettled;
 pub(super) mod version;
 mod walk;

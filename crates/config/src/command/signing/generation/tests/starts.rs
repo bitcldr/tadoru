@@ -229,7 +229,7 @@ fn a_secondary_takes_the_whole_zone_after_a_change_of_a_start() {
 }
 
 /// The disk takes no write for the proof of one signed zone at a start. The other zones of the server
-/// answer and take their changes, and the zone gives no answer until a restart on a disk that works.
+/// answer and take their changes, and the zone gives no answer while the disk is so.
 /// Break: the start ends with the error.
 #[test]
 fn a_start_with_one_proof_that_fails_serves_the_other_zones() {

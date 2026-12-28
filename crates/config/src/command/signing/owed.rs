@@ -563,6 +563,7 @@ impl Locked<'_> {
         }
         self.retry_leaves(now);
         self.pay_debts(now);
+        self.retry_unproven(now);
     }
 
     /// Try again the step that `command` left in `state`. A change that this process decided goes on

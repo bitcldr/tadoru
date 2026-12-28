@@ -220,7 +220,7 @@ impl Locked<'_> {
     }
 
     /// Whether the clients have the zone `id` stopped for its signed files.
-    pub(super) fn is_stopped_for_files(&self, id: &ZoneId) -> bool {
+    pub(in crate::command::signing) fn is_stopped_for_files(&self, id: &ZoneId) -> bool {
         let Some(live) = &self.live else {
             return false;
         };

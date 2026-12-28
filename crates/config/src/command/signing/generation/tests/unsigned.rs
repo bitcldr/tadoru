@@ -12,6 +12,8 @@ use super::starts::pass;
 use super::thaws::{Frozen, freeze, thaw, try_freeze};
 use super::*;
 use crate::command::signing::run::hooks::at_each_read;
+use crate::command::signing::start::STOP_FILES;
+use crate::command::signing::start::tests::{NO_ROOM_TABLE, TAKES_NONE};
 use crate::command::signing::walk::other_frames::hooks::{Fails, at_each_end};
 use crate::command::signing::walk::tests::UNREAD;
 use crate::command::{Thaw, ThawSerial};
@@ -144,6 +146,57 @@ fn an_update_follows_a_stop_for_the_signing_alone() {
             "{is_after}"
         );
     }
+}
+
+/// A zone whose proof waited for the disk takes each change right after it came back: an update of its
+/// journal and a change of its settings. Another zone stays the very zone that it was through that.
+/// Breaks: the place in the journal is not settled any more. The try publishes the other zones again.
+#[test]
+fn each_change_follows_a_zone_that_came_back() {
+    let days = |days: u16| format!("{OPEN}[signing]\nenabled = true\nsignature_days = {days}\n");
+    let marked = Marked::with(&days(14));
+    let server = marked.start();
+    server.update_own("signed", 21).unwrap();
+    drop(server);
+    std::fs::rename(
+        marked.disk.path(Which::Committed),
+        marked.disk.path(Which::Next),
+    )
+    .unwrap();
+    marked.disk.outside(NO_ROOM_TABLE);
+    marked.disk.outside(&format!(
+        "CREATE TRIGGER no_proof BEFORE UPDATE ON witness WHEN OLD.name LIKE 'example.test%'
+         BEGIN {TAKES_NONE}; END"
+    ));
+    let row = marked.disk.row(APEX).serial.value();
+    let server = marked.start();
+    assert_eq!(server.serves(), Err(String::from(STOP_FILES)));
+    server.update_own("stopped", 22).unwrap_err();
+    server.update("lab", 7).unwrap();
+    let lab = || {
+        let zones = server.live.snapshot().zones.clone();
+        Arc::clone(
+            zones
+                .at_apex(&dns_proto::Name::from_text("lab.test").unwrap())
+                .unwrap(),
+        )
+    };
+    let before = lab();
+    let_proofs(&marked.disk);
+    server.manager.settle_signing(at(60));
+    assert_eq!(server.serves(), Ok(row));
+    assert_eq!(marked.disk.files(), (true, false));
+    assert!(Arc::ptr_eq(&before, &lab()));
+    server.update_own("after", 23).unwrap();
+    let serial = server.serves().unwrap();
+    assert!(serial > row);
+    server.save("days", replace(META, &days(20))).unwrap();
+    server.update("lab2", 8).unwrap();
+    server.update_own("last", 24).unwrap();
+    assert!(server.serves().unwrap() > serial);
+    let last = server.serves();
+    drop(server);
+    assert_eq!(marked.start().serves(), last);
 }
 
 /// The end of the signing of a zone with a journal adds a transaction of the server and

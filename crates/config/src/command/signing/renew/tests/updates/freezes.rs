@@ -34,7 +34,7 @@ impl Updated {
     }
 
     /// Freeze the zone on a disk that keeps the frame and takes no part of it back.
-    fn freeze_with_no_end(&self, name: &str) {
+    pub(super) fn freeze_with_no_end(&self, name: &str) {
         FAIL_NEXT_SYNC.set(true);
         RETRACT_FAILS_AT.set(Some(0));
         let refused = self.freeze(name).unwrap_err().to_string();

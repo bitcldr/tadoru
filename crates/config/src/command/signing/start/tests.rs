@@ -28,6 +28,8 @@ use crate::command::{Command, ConfigManager, Payload};
 use crate::generation::pointer_sync::{fail_pointer_sync_for_tests, taken};
 use tadoru_core::{CommandId, CommandState, Revision};
 
+mod unproven;
+
 const APEX: &str = "example.test";
 const KEY: [u8; 32] = [7; 32];
 
@@ -711,7 +713,7 @@ pub(in crate::command::signing) const TAKES_NONE: &str =
     "INSERT INTO rekey_pending (apex) VALUES (x'00')";
 
 /// Make the disk of `fixture` take no write of a row of the witness, where `when` says so.
-fn stop_writes(fixture: &Fixture, when: &str) {
+pub(in crate::command::signing) fn stop_writes(fixture: &Fixture, when: &str) {
     outside(fixture, NO_ROOM_TABLE);
     fail_writes(fixture, when, TAKES_NONE);
 }
@@ -724,7 +726,7 @@ fn fail_writes(fixture: &Fixture, when: &str, step: &str) {
     );
 }
 
-fn let_writes(fixture: &Fixture) {
+pub(in crate::command::signing) fn let_writes(fixture: &Fixture) {
     outside(fixture, "DROP TRIGGER no_write");
 }
 
@@ -766,9 +768,10 @@ fn prepared(change: &str) -> Fixture {
 
 /// Where the disk takes no write that proves a row or moves it, the zone stops alone: the server
 /// starts, and no file and no row changed. A file that goes because the row does not name it needs that
-/// proof too. The running server changes nothing of the zone, and a restart on a disk that works judges
-/// it again.
-/// Breaks: the start ends with the error. A failed proof counts. The files move before the rows.
+/// proof too. Each later try leaves the zone so while the disk takes no write. The first one after that
+/// gives the clients the zone with no restart, and a restart gives the same.
+/// Breaks: the start ends with the error. A failed proof counts. The files move before the rows. A try
+/// that failed is the last one.
 #[test]
 fn a_zone_with_no_proof_waits_for_the_disk_alone() {
     for change in ["frame", "named", "release", "renewal", "an older frame"] {
@@ -777,24 +780,27 @@ fn a_zone_with_no_proof_waits_for_the_disk_alone() {
         stop_writes(&fixture, "");
         let (manager, live) = fixture.start().unwrap();
         for offset in [0, 20, 40] {
-            if offset == 40 {
-                let_writes(&fixture);
-            }
             if offset > 0 {
                 manager.settle_signing(UnixSeconds::new(NOW + offset));
             }
             let says = answers(&live, APEX);
             assert_eq!(word(&says), STOP_FILES, "{change}: {says}");
             assert!(says.contains("is full"), "{change}: {says}");
-            assert!(says.contains("then restart the server"), "{change}: {says}");
+            assert!(says.contains("with no restart"), "{change}: {says}");
             assert_eq!(fixture.serial(), serial, "{change}");
             assert!(fixture.octets() == before, "{change}");
         }
-        drop(manager);
+        let_writes(&fixture);
+        manager.settle_signing(UnixSeconds::new(NOW + 60));
         let (says, files) = match change {
             "frame" | "named" => ("serves", (true, false)),
             _ => (WAITS, (false, false)),
         };
+        assert_eq!(answers(&live, APEX), says, "{change}");
+        assert_eq!(fixture.files(), files, "{change}");
+        assert_eq!(fixture.serial() == serial, change != "frame", "{change}");
+        assert!(!manager.locked_for_tests(|locked| locked.unsettled().owes()));
+        drop(manager);
         assert_eq!(fixture.answers(), says, "{change}");
         assert_eq!(fixture.files(), files, "{change}");
     }
@@ -1102,11 +1108,11 @@ fn an_open_change_keeps_each_file() {
     }
 }
 
-const ALPHA: &str = "alpha.test";
+pub(in crate::command::signing) const ALPHA: &str = "alpha.test";
 
 /// [`Fixture::new`] with a second signed zone `alpha.test`, whose apex has `more` more addresses. Its
 /// row names the version at its `signed.next`. It gives the second zone and that version.
-fn with_alpha(more: usize) -> (Fixture, Zone, Header) {
+pub(in crate::command::signing) fn with_alpha(more: usize) -> (Fixture, Zone, Header) {
     with_static(ALPHA, more)
 }
 

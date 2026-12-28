@@ -19,6 +19,7 @@ use crate::command::tests::replace;
 use crate::command::witness::lists::DifferenceLists;
 use crate::command::{Client, Command, DoubtShare, Payload, UpdatesWaiting, ZoneState};
 
+mod beside_unproven;
 mod checkpoints;
 mod freezes;
 mod serials;

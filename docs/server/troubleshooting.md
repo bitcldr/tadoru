@@ -1844,10 +1844,12 @@ the signed version stays as it is. The reason names the cause:
 - While the server ran, a write of the row had no known end, and the row then named another version.
   Make sure that no other program writes the state root, then restart the server.
 - The disk did not take the write that proves which signed version counts. Make sure that the disk is
-  healthy and has room, then restart the server.
+  healthy and has room. The server judges the zone again by itself, about once a minute, and no restart
+  is needed for that. If the zone then has another problem, it stays stopped, and its reason names that
+  problem.
 
-The running server does not judge the files of a stopped zone again. So the zone comes back with a
-restart, also where the cause is gone.
+For each other cause, the running server does not judge the files of a stopped zone again. So the zone
+comes back with a restart, also where the cause is gone.
 
 If the rows of the signed zones in the server state do not read at the start, if one of them changed
 while the start read it, or if the server state is damaged, the server does not start. Its last error

@@ -152,6 +152,9 @@ struct Judged {
     stands: Stands,
 }
 
+/// The set that the clients have, and each name that a set withholds.
+pub(super) type Seen<'a> = (&'a Snapshot, &'a [(Name<'static>, Arc<str>)]);
+
 /// What the turn that ends a hold has for its publication, so that it reads nothing again.
 struct Fresh {
     again: Again,
@@ -957,11 +960,31 @@ impl Locked<'_> {
             Filed::Lost => Arc::clone(&again.zone),
             Filed::Named | Filed::Waits => version,
         };
+        let open = match filed {
+            Filed::Waits => Some(Open::Rename(Arc::clone(&work.file))),
+            Filed::Named | Filed::Lost => None,
+        };
+        let seen = (&*published, &*withheld);
+        self.publish_again(live, seen, &again, (&next, filed, open), compared)
+    }
+
+    /// Give the clients the zone of `again` as `next`, in the set of `published`, once each step that says
+    /// what the zone serves is durable. `open` is what its file still needs. The stop of the zone goes
+    /// after the clients have it.
+    pub(super) fn publish_again(
+        &self,
+        live: &Live,
+        (published, withheld): Seen<'_>,
+        again: &Again,
+        (next, filed, open): (&Arc<Zone>, Filed, Option<Open>),
+        compared: Option<Compared>,
+    ) -> Result<(), End> {
+        let id = again.zone.id();
         // Its own room is the one that it takes now.
         self.leave_room_but(Some(id));
-        let set = self.set_of(&published, &next);
+        let set = self.set_of(published, next);
         self.leave_room_but(None);
-        let set = set.map_err(End::Waits)?.with_withheld(&withheld);
+        let set = set.map_err(End::Waits)?.with_withheld(withheld);
         let own = compared.map(|compared| [(id.clone(), compared)]);
         let (zones, emptied) = match &own {
             Some(own) if filed != Filed::Lost => self.listed(set, PublishedAs::Versions(own, &[])),
@@ -975,15 +998,11 @@ impl Locked<'_> {
                 commit.commit_zones(zones);
             }
         });
-        let open = match filed {
-            Filed::Waits => Some(Open::Rename(Arc::clone(&work.file))),
-            Filed::Named | Filed::Lost => None,
-        };
         if filed != Filed::Lost {
             self.renewal_marks.found(id);
         }
         self.owe(id, open);
-        self.runs_again(id, &again, self.head(id));
+        self.runs_again(id, again, self.head(id));
         emptied.log(*self);
         self.end_what_serves(live);
         Ok(())

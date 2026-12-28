@@ -19,6 +19,7 @@ use zone::{Zone, ZoneId};
 use zone_store::journal::Before;
 
 use super::admission::Room;
+use super::unproven::Unproven;
 use super::version::NamedFile;
 use super::write::Ends;
 
@@ -172,6 +173,8 @@ pub(in crate::command) struct Unsettled {
     /// The command of each end of a hold with no signed zone that is not at its end, by the apex in
     /// lowercased wire form. No zone has to be there.
     leaves: Mutex<BTreeMap<Vec<u8>, CommandId>>,
+    /// Each zone that the start stopped because the disk took no write for its proof.
+    unproven: Mutex<BTreeMap<ZoneId, Unproven>>,
     /// What the replay of the start proved of the journal of each zone with a signing policy, and the
     /// last frame of each update since then.
     start: Mutex<Option<Arc<Replayed>>>,
@@ -446,7 +449,29 @@ impl Unsettled {
 
     /// Whether a later try has something to end here.
     pub(in crate::command) fn owes(&self) -> bool {
-        self.has_ends() || !self.held().is_empty() || !self.leaves_held().is_empty()
+        self.has_ends()
+            || !self.held().is_empty()
+            || !self.leaves_held().is_empty()
+            || !self.unproven_held().is_empty()
+    }
+
+    /// Say that the start stopped the zone `id` for a proof that waits for the disk, or that it does not
+    /// wait any more.
+    pub(super) fn put_unproven(&self, id: &ZoneId, unproven: Option<Unproven>) {
+        let mut held = self.unproven_held();
+        match unproven {
+            Some(unproven) => held.insert(id.clone(), unproven),
+            None => held.remove(id),
+        };
+    }
+
+    /// Each zone whose proof waits for the disk.
+    pub(super) fn unproven(&self) -> BTreeMap<ZoneId, Unproven> {
+        self.unproven_held().clone()
+    }
+
+    fn unproven_held(&self) -> std::sync::MutexGuard<'_, BTreeMap<ZoneId, Unproven>> {
+        self.unproven.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Say which command ends the hold of the name `apex` now, or that none does.

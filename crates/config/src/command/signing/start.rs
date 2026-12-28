@@ -28,6 +28,7 @@ use zone_store::signed_zones::{
 
 use super::end::is_no_version;
 use super::guard::Candidate;
+use super::unproven::Unproven;
 use crate::command::journal::updates::{Frame, Replayed, Source};
 use crate::command::witness::{Held, apex_key, witnessed_of};
 use crate::command::{CommandError, Locked};
@@ -99,20 +100,20 @@ enum Next {
 }
 
 /// The version that a zone serves, put on its source.
-struct Version {
-    zone: Zone,
-    header: Header,
+pub(super) struct Version {
+    pub(super) zone: Zone,
+    pub(super) header: Header,
     which: Which,
     /// The frame of the journal names it and the row does not yet, so the row moves.
-    moves: Option<SignedServe>,
+    pub(super) moves: Option<SignedServe>,
 }
 
 /// What the rule says of one zone, before any change.
-struct Judged {
+pub(super) struct Judged {
     id: ZoneId,
     apex: Name<'static>,
     key: Vec<u8>,
-    version: Option<Version>,
+    pub(super) version: Option<Version>,
     next: Next,
     /// `signed.zone` is proven wrong.
     damaged: bool,
@@ -123,7 +124,7 @@ struct Judged {
     /// read.
     proves: bool,
     /// Why the zone stops, where it does more than wait for a signature.
-    stop: Option<String>,
+    pub(super) stop: Option<String>,
     /// Another change owns the zone, or another stop holds it, so no other file is touched.
     left: bool,
     /// The start had no room to read its version. The room of a version that stops after that is
@@ -136,6 +137,13 @@ struct Judged {
 }
 
 impl Judged {
+    /// Why a later look at the same zone can give another answer: a read that failed, or no room.
+    pub(super) fn waits(&self) -> Option<String> {
+        let no_room = "there is no room to read its signed version";
+        let crowded = self.crowded.then(|| String::from(no_room));
+        self.unread.clone().or(crowded)
+    }
+
     /// Leave each file and the row as they are, and stop the zone for `reason`.
     ///
     /// A zone that another stop holds keeps the reason of that one.
@@ -163,8 +171,8 @@ impl Judged {
             .get_or_insert_with(|| format!("zone {}: {error}", self.id));
         self.stopped(&format!(
             "the disk did not take the write that proves which signed version of the zone counts: \
-             {error}. Each of its files stays. Make sure that the disk is healthy and has room, then \
-             restart the server"
+             {error}. Each of its files stays. Make sure that the disk is healthy and has room. The \
+             server judges the zone again about once a minute, with no restart"
         ));
     }
 
@@ -476,6 +484,13 @@ impl Locked<'_> {
             self.finish_files(one);
         }
         snapshot.zones = Arc::new(zones);
+        for one in &judged {
+            let waits = (one.unproven && one.version.is_none()).then(|| Unproven {
+                apex: one.apex.clone(),
+                source: replayed.source_of(&one.id).clone(),
+            });
+            self.unsettled().put_unproven(&one.id, waits);
+        }
         let served = judged.iter().filter(|one| one.version.is_some());
         let served: Vec<ZoneId> = served.map(|one| one.id.clone()).collect();
         for id in &served {
@@ -531,6 +546,12 @@ impl Locked<'_> {
             }
         }
         one
+    }
+
+    /// Judge `zone`, which a start stopped, once more by its source `source` of now and the running
+    /// revision. It changes nothing.
+    pub(super) fn judge_again(&self, zone: &Zone, source: &Source, revision: Revision) -> Judged {
+        self.judge_version(zone, source, revision.value(), &mut hooks::read_room())
     }
 
     /// Judge `zone`, whose change of keys did not end at this start. Its row did not move, so the
@@ -1054,7 +1075,7 @@ impl Locked<'_> {
     /// Give the version of `one` its name, and take away what no fact names. Where a step fails, the
     /// zone serves from memory, because its version was read whole, and the file waits for the next
     /// start.
-    fn finish_files(&self, one: &Judged) {
+    pub(super) fn finish_files(&self, one: &Judged) {
         let root = &self.roots.state.path;
         let waits = |step: &str, error: &dyn std::fmt::Display| {
             tracing::warn!(
