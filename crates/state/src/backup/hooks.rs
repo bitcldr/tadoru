@@ -106,10 +106,16 @@ pub mod stops {
 
     /// End the process at the step `step` of a restore, where `TADORU_TEST_RESTORE_ABORT` names
     /// it, as a crash there would: no unwind, and no close of a database. A line on standard error
-    /// says first that the step was reached, for the test that waits for it.
+    /// says first that the step was reached, for the test that waits for it. No core is written: a
+    /// host that pipes a core to a program reads the whole process first, and the test would wait
+    /// seconds for it.
     pub fn abort_at(step: &str) {
         if std::env::var("TADORU_TEST_RESTORE_ABORT").is_ok_and(|named| named == step) {
             eprintln!("reached {step}");
+            #[cfg(target_os = "linux")]
+            let _ = rustix::process::set_dumpable_behavior(
+                rustix::process::DumpableBehavior::NotDumpable,
+            );
             std::process::abort();
         }
     }

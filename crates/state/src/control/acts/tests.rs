@@ -201,6 +201,9 @@ fn a_child_begins_an_act_and_dies() {
     let store = ControlStore::open(std::path::Path::new(&root)).unwrap();
     let begun = store.begin_act(&act(ActAction::CacheFlush, &alice()));
     assert!(begun.unwrap().is_some());
+    // With no core, for which the test would wait.
+    #[cfg(target_os = "linux")]
+    rustix::process::set_dumpable_behavior(rustix::process::DumpableBehavior::NotDumpable).unwrap();
     std::process::abort();
 }
 
