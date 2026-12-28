@@ -608,6 +608,11 @@ impl Locked<'_> {
             self.finish_ended(command, now)
         });
         let served = ended.and_then(|()| {
+            // An earlier try can have proven the end and then failed to publish. Its record is gone, so
+            // nothing else lets the names go.
+            if let Some(held) = self.witness_lock().as_mut() {
+                held.set_proven(command);
+            }
             self.owner().put(command, Some(State::Publishing));
             Ok(self.serve_again(now)?)
         });

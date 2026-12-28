@@ -266,6 +266,67 @@ fn a_start_goes_on_where_the_change_of_an_override_does_not_read() {
     zoned.serves_after(&server, After::Zone, "the change reads");
 }
 
+/// A change that is at its end, and whose last sentence the ledger does not have, does not read at a start.
+/// The next try reads it, tells the ledger and lets its record go, but the running revision does not read, so
+/// the clients do not get the name. The try after that finds no record of the change. It gives the name to
+/// the clients and lets the owner go. So it is where a person asked for the end by an override.
+/// Break: a try that finds no record of the change leaves the name withheld, and no later try looks at it.
+#[test]
+fn a_try_after_the_record_went_still_gives_the_name_to_the_clients() {
+    for is_asked in [false, true] {
+        let zoned = Zoned::new();
+        let server = zoned.start();
+        // The ledger takes each sentence of the change but the last one, so the record has its end and stays.
+        zoned.disk.outside(
+            "CREATE TRIGGER no_word BEFORE UPDATE ON commands
+             WHEN OLD.state = 'activated'
+             BEGIN SELECT RAISE(ABORT, 'the ledger takes no write, for a test'); END",
+        );
+        if is_asked {
+            let ask = server.offers().unwrap();
+            drop(server.end(&ask));
+        } else {
+            let permitted = Permitted::new();
+            drop(server.save("leave", replace(META, PLAIN)));
+            drop(permitted);
+        }
+        server.manager.settle_signing(at(40));
+        assert_eq!(server.state("leave"), CommandState::Activated, "{is_asked}");
+        drop(server);
+        let decisions = facts(&zoned.disk).decisions;
+        assert_eq!(decisions.len(), 1, "{is_asked}");
+        assert!(decisions[0].end.is_some(), "{is_asked}: {decisions:?}");
+        zoned.disk.outside("DROP TRIGGER no_word");
+        UNREAD.set(Some((0, usize::MAX)));
+        let server = zoned.start();
+        assert_ne!(answers(&server.live, APEX), "serves", "{is_asked}");
+        UNREAD.take().unwrap();
+
+        let try_at = |offset| {
+            let manager = &server.manager;
+            manager.locked_for_tests(|locked| locked.retry_signing(at(offset)));
+        };
+        let generations = &server.manager.generations;
+        let revision = generations.current().unwrap().unwrap();
+        let file = generations.directory(revision).join(META);
+        let aside = zoned.disk.dir.path().join("aside");
+        std::fs::rename(&file, &aside).unwrap();
+        try_at(80);
+        // The record went with this try, so only this process knows that the name waits.
+        assert!(!zoned.disk.is_open(), "{is_asked}");
+        assert_eq!(server.state("leave"), CommandState::Activated, "{is_asked}");
+        assert_ne!(answers(&server.live, APEX), "serves", "{is_asked}");
+        assert!(!held(&server).is_empty(), "{is_asked}");
+
+        std::fs::rename(&aside, &file).unwrap();
+        try_at(85);
+        assert_eq!(answers(&server.live, APEX), "serves", "{is_asked}");
+        zoned.has_left(&server, ("leave", &sentence()), &format!("{is_asked}"));
+        zoned.serves_after(&server, After::Zone, &format!("{is_asked}"));
+        assert_eq!(server.audit("leave"), is_asked.then(applied).flatten());
+    }
+}
+
 /// Make each end of an override fail in the ledger, or let it work again.
 fn stop_the_audit(zoned: &Zoned, stops: bool) {
     zoned.disk.outside(match stops {
