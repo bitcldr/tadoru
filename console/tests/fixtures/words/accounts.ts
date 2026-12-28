@@ -296,7 +296,7 @@ export const ACCOUNTS_WORDS: readonly (readonly [string, string])[] = [
   ["rights.zones", "Zones"],
   [
     "rights.zonesHelp",
-    'A right on a zone says nothing about the zones below it. "Change" is about the records and the state of the zone. Its settings need the part "Every zone".',
+    'A right on a zone says nothing about the zones below it. "Change" lets a person change the records and freeze the zone. To turn the zone off or change its settings, a person needs the part "Every zone".',
   ],
   ["rights.noZones", "No right on a single zone."],
   ["rights.addZone", "Add zone"],
@@ -319,6 +319,8 @@ export const ACCOUNTS_WORDS: readonly (readonly [string, string])[] = [
   ],
   ["rights.movedTo", "{{what}}: now {{level}}."],
   ["rights.movedKept", "{{what}}: now {{level}}. This form keeps {{mine}}."],
+  ["rights.movedMore_one", "And {{count, number}} more change."],
+  ["rights.movedMore", "And {{count, number}} more changes."],
   ["rights.refused", "{{what}}: {{words}}"],
   ["accounts.action.groupCreate", "Made the group {{name}}, as {{role}}"],
   ["accounts.action.groupRename", "Renamed the group {{name}} to {{detail}}"],

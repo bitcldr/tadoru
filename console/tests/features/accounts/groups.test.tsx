@@ -620,6 +620,75 @@ test("a save whose answer got lost counts as saved at the next try", async () =>
   await waitFor(() => assert.deepEqual(toasts, [["saved", words("groups.rightsSaved", { name: "dns-team" })]]))
 })
 
+// A server whose first save lands with no answer. Each other save wants the tag of the read.
+function playLostSave() {
+  const held = { group: GROUP }
+  let saves = 0
+  const played = serve((request, path) => {
+    if (path === "/api/accounts") return json(ACCOUNTS)
+    if (path === "/api/sessions") return json({ sessions: [] })
+    if (path === "/api/account-groups") return json([held.group])
+    if (path !== RIGHTS_PATH) return json([])
+    if (request.headers.get("if-match") !== held.group.tag) return STALE()
+    return (request.clone().json() as Promise<AccountGroup["rights"]>).then((rights) => {
+      const tag = `"s${(saves += 1)}"`
+      held.group = { ...held.group, rights, tag }
+      if (saves === 1) throw new TypeError("Failed to fetch")
+      return json({ rights, tag })
+    })
+  })
+  return { ...played, held }
+}
+
+test("after a save that landed with no answer, a level set back goes out again and is no change of others", async () => {
+  const user = userEvent.setup()
+  const { calls, held } = playLostSave()
+  open()
+  const form = await openRights(user, "dns-team")
+  await pickLevel(user, form, "Cache", "Change")
+  await send(user, form, "rights.save")
+  await within(form).findByRole("alert")
+  assert.equal(held.group.rights.sections.length, 2)
+  await pickLevel(user, form, "Cache", "Nothing")
+  await send(user, form, "rights.save")
+  await waitFor(() => assert.deepEqual(toasts, [["saved", words("groups.rightsSaved", { name: "dns-team" })]]))
+  const bodies = await bodiesOf(calls, "PUT", RIGHTS_PATH)
+  assert.equal(bodies.length, 3)
+  assert.deepEqual(bodies.at(-1), GROUP.rights)
+  assert.deepEqual(held.group.rights, GROUP.rights)
+})
+
+test("a close after a save with no answer asks first, also with the levels set back", async () => {
+  const user = userEvent.setup()
+  playLostSave()
+  open()
+  const form = await openRights(user, "dns-team")
+  await pickLevel(user, form, "Cache", "Change")
+  await send(user, form, "rights.save")
+  await within(form).findByRole("alert")
+  await pickLevel(user, form, "Cache", "Nothing")
+  await user.click(within(form).getByRole("button", { name: words("feedback.cancel") }))
+  assert.equal(within(form).getAllByRole("button", { name: words("feedback.discardChanges") }).length, 1)
+})
+
+test("a long list of changes names each right that the form keeps, 10 others, and how many more", async () => {
+  const user = userEvent.setup()
+  const zones = Array.from({ length: 12 }, (_, at) => ({ zone: `z${at}.lan.`, level: "view" as const }))
+  const { held } = playRights(GROUP, (attempt) => (attempt === 0 ? STALE() : undefined))
+  open()
+  const form = await openRights(user, "dns-team")
+  await pickLevel(user, form, words("rights.levelOf", { zone: "home.lan" }), "View")
+  held.group = { ...GROUP, rights: { sections: [], zones }, tag: '"t2"' }
+  await send(user, form, "rights.save")
+  const box = (await within(form).findByText(words("rights.changed"))).closest("[role=alert]") as HTMLElement
+  const lines = within(box)
+    .getAllByRole("listitem")
+    .map((line) => line.textContent)
+  assert.equal(lines.length, 12)
+  assert.equal(lines[0], words("rights.movedKept", { what: "home.lan", level: "Nothing", mine: "View" }))
+  assert.equal(lines.at(-1), words("rights.movedMore", { count: 3 }))
+})
+
 test("each refusal of the rights shows at its place, and the form keeps its values", async () => {
   const user = userEvent.setup()
   const answers = [

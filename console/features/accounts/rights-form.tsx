@@ -8,6 +8,7 @@ import type { Busy } from "@/features/accounts/form"
 import { sectionPhrase } from "@/features/accounts/group-view"
 import {
   isStale,
+  isUnknown,
   type Moved,
   rebase,
   refusedRow,
@@ -75,7 +76,10 @@ function RightsForm({ open, held, role, busy, setBusy, onClose, ...page }: Right
   const [moved, setMoved] = useState<readonly Moved[] | null>(null)
   const [problem, setProblem] = useState<Problem | null>(null)
   const [error, setError] = useState<RowError | null>(null)
-  const edited = !sameRights(base.rights, rightsOfDraft(draft))
+  // The sets that went out in a save whose outcome is not known. The server can hold one of them, so the form
+  // counts as edited, also where the draft is back at the rights of its read.
+  const [lost, setLost] = useState<readonly RightsList[]>([])
+  const edited = lost.length > 0 || !sameRights(base.rights, rightsOfDraft(draft))
 
   // The fields are off while the save runs, so the focus waits for its end. The focus brings only the control
   // in sight, so the words under it scroll in after it.
@@ -111,7 +115,7 @@ function RightsForm({ open, held, role, busy, setBusy, onClose, ...page }: Right
   }
 
   // The server refused the save because somebody changed the rights. The edits stay, over the rights of now.
-  async function takeNewer(sent: RightsList): Promise<boolean> {
+  async function takeNewer(sent: RightsList, lost: readonly RightsList[]): Promise<boolean> {
     const read = await page.readAgain()
     if (!read.ok) {
       showOnTop(read.problem)
@@ -121,10 +125,18 @@ function RightsForm({ open, held, role, busy, setBusy, onClose, ...page }: Right
       page.onGone()
       return true
     }
+    const now = read.data.rights
     // An earlier save whose answer got lost did the work.
-    if (sameRights(read.data.rights, sent)) {
+    if (sameRights(now, sent)) {
       page.onSaved()
       return true
+    }
+    setLost([])
+    // The rights are those of an earlier save of this form, so nobody else changed them. The draft goes out
+    // again as it shows.
+    if (lost.some((set) => sameRights(now, set))) {
+      setBase(read.data)
+      return send(read.data, [])
     }
     const next = rebase(base.rights, read.data.rights, draft)
     setBase(read.data)
@@ -134,14 +146,15 @@ function RightsForm({ open, held, role, busy, setBusy, onClose, ...page }: Right
     return false
   }
 
-  // Sends the draft. It gives true where the form can close.
-  async function send(): Promise<boolean> {
+  // Sends the draft over a read of the rights. It gives true where the form can close.
+  async function send({ tag }: TaggedRights, lost: readonly RightsList[]): Promise<boolean> {
     const rights = rightsOfDraft(draft)
-    const answer = await page.save(rights, base.tag)
+    const answer = await page.save(rights, tag)
     if (answer.ok) page.onSaved()
     else if (answer.problem.status === 404) page.onGone()
-    else if (isStale(answer.problem)) return takeNewer(rights)
+    else if (isStale(answer.problem)) return takeNewer(rights, lost)
     else {
+      if (isUnknown(answer.problem)) setLost([...lost, rights])
       refuse(answer.problem)
       return false
     }
@@ -164,7 +177,7 @@ function RightsForm({ open, held, role, busy, setBusy, onClose, ...page }: Right
     setProblem(null)
     setError(null)
     setMoved(null)
-    const done = await send().finally(() => setBusy(false))
+    const done = await send(base, lost).finally(() => setBusy(false))
     if (done && !alive().aborted) onClose()
   }
 
@@ -197,14 +210,21 @@ function RightsForm({ open, held, role, busy, setBusy, onClose, ...page }: Right
   )
 }
 
-// What somebody else changed since the form read the rights.
+// The most changes that the list names, beside those of a right that the form keeps.
+const MOVED_LINES = 10
+
+// What somebody else changed since the form read the rights. The rights that the form keeps come first, each
+// one of them, because the next save writes over that change.
 function MovedLines({ moved, id }: { moved: readonly Moved[]; id: string }) {
   const { t } = useTranslation()
+  const others = moved.filter(({ mine }) => mine === null)
+  const lines = [...moved.filter(({ mine }) => mine !== null), ...others.slice(0, MOVED_LINES)]
+  const more = moved.length - lines.length
   return (
     <div id={id} tabIndex={-1} role="alert" className="flex flex-col gap-1 text-sm outline-none">
       <p className="text-ochre">{t("rights.changed")}</p>
       <ul className="flex list-disc flex-col gap-0.5 pl-5 wrap-anywhere">
-        {moved.map(({ what, level, mine }, index) => {
+        {lines.map(({ what, level, mine }, index) => {
           const values = { what: textOf(what, t), level: textOf(level, t) }
           return (
             <li key={index}>
@@ -214,6 +234,7 @@ function MovedLines({ moved, id }: { moved: readonly Moved[]; id: string }) {
             </li>
           )
         })}
+        {more > 0 ? <li>{t("rights.movedMore", { count: more })}</li> : null}
       </ul>
     </div>
   )

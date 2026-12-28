@@ -1801,7 +1801,7 @@
     "roleGivesAll": "The role {{role}} gives everything, so these rights change nothing.",
     "namesZones": "It shows the names of every zone.",
     "zones": "Zones",
-    "zonesHelp": "A right on a zone says nothing about the zones below it. \"Change\" is about the records and the state of the zone. Its settings need the part \"Every zone\".",
+    "zonesHelp": "A right on a zone says nothing about the zones below it. \"Change\" lets a person change the records and freeze the zone. To turn the zone off or change its settings, a person needs the part \"Every zone\".",
     "noZones": "No right on a single zone.",
     "addZone": "Add zone",
     "zoneName": "Name of the zone",
@@ -1820,6 +1820,8 @@
     "changed": "Somebody changed these rights, so nothing was saved. Your edits stay. Look at what changed, then save again.",
     "movedTo": "{{what}}: now {{level}}.",
     "movedKept": "{{what}}: now {{level}}. This form keeps {{mine}}.",
+    "movedMore_one": "And {{count, number}} more change.",
+    "movedMore": "And {{count, number}} more changes.",
     "refused": "{{what}}: {{words}}"
   },
   "tokens": {

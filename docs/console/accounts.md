@@ -290,6 +290,9 @@ If the group has the role "Administrator", the role gives everything, and these 
 If somebody else changed the rights while your form was open, the server saves nothing. The form then lists what
 changed, and it keeps your edits. Look at the list, and click "Save" again.
 
+If the console gets no answer to a save, it does not know whether the server made the change. The form stays
+open. Click "Save" again to send the rights as the form shows them.
+
 If you are a member of the group, the console reads your own rights again after each change of the group. A
 page or a button that you can no longer use then goes away.
 

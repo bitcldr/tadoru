@@ -39,7 +39,7 @@ import { endSession, endSessions, readSessions } from "../../lib/api/sessions.ts
 import { type Created, createToken, readTokens, revokeToken } from "../../lib/api/tokens.ts"
 import { changeOwnPassword, type OwnPasswordOutcome } from "./password-change.ts"
 import { pageBelow } from "../../lib/older-pages.ts"
-import { isStale } from "./rights-draft.ts"
+import { isStale, isUnknown } from "./rights-draft.ts"
 import { FIRST_HISTORY_PAGE, HISTORY_PAGE, pagesHistory } from "./paging.ts"
 
 // send is the fetch of a test. It does not change what a read means, so it stays out of each key.
@@ -212,12 +212,13 @@ export function groupRemove(send?: typeof fetch) {
 
 export type NewRights = { id: string; rights: RightsList; tag: string }
 
-// The whole set of the rights of a group. A set that somebody changed meanwhile makes the list old too.
+// The whole set of the rights of a group. A set that somebody changed meanwhile makes the list old too, and so
+// does a save whose outcome is not known.
 export function groupRights(send?: typeof fetch) {
   return change(
     "account-group",
     ({ id, rights, tag }: NewRights) => setGroupRights(id, rights, tag, send),
-    (answer) => changedLists(answer) || (!answer.ok && isStale(answer.problem)),
+    (answer) => changedLists(answer) || (!answer.ok && (isStale(answer.problem) || isUnknown(answer.problem))),
     send,
   )
 }
