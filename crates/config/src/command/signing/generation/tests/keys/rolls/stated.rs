@@ -52,6 +52,9 @@ fn a_statement_about_other_servers_is_refused() {
                 matches!(refused, SayRefused::OtherServers(_)),
                 "{word:?}: {refused:?}"
             );
+            let words = refused.to_string();
+            assert!(words.contains("Read the zone again"), "{words}");
+            assert!(words.contains("started again since"), "{words}");
             assert!(server.override_row("k").is_none(), "{word:?}");
             assert_eq!(server.facts(), [], "{word:?}");
         }

@@ -114,8 +114,9 @@ pub enum SayRefused {
     /// A name server, its address or a NOTIFY target is another one than at the look that the person saw.
     /// Each address gets this answer, also one that no look asks.
     #[error(
-        "the servers of the zone {0} can be other ones now than at the look that you saw. Look at them \
-         again"
+        "the servers of the zone {0} can be other ones now than at the look that you saw, or the server \
+         started again since. Read the zone again, look at the servers that it shows, and then send the \
+         statement again"
     )]
     OtherServers(ZoneId),
     /// The row of the audit has an answer of its own, or it cannot have one yet.

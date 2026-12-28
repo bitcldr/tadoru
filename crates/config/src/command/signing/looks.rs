@@ -554,7 +554,9 @@ fn names_of(zone: &Zone) -> Vec<(Name<'static>, Vec<IpAddr>)> {
 /// a value that comes twice change nothing. Each list and each part has its length before it.
 ///
 /// A person can get the mark who can not see each of these servers. So it has a random part of this process,
-/// or the person could try each address until the mark fits.
+/// or the person could try each address until the mark fits. It also says whether `zone` has its own list of
+/// targets. Else the person writes a guess into that list, and an equal mark says that the server has the same
+/// target for the zone.
 fn mark_of_sources(zone: &Zone, targets: &[SocketAddr], named: &[Name<'static>]) -> [u8; 32] {
     static OWN: OnceLock<[u8; 32]> = OnceLock::new();
     keyed_mark_of_sources(OWN.get_or_init(rand::random), zone, targets, named)
@@ -598,6 +600,8 @@ pub(in crate::command::signing) fn keyed_mark_of_sources(
             }
         }
     }
+    let has_own_targets = zone.overrides().notify().is_some();
+    field(&[u8::from(has_own_targets)], &mut hasher);
     count(targets.len(), &mut hasher);
     for target in targets {
         field(&target, &mut hasher);

@@ -99,3 +99,34 @@ fn nobody_finds_a_server_by_the_mark() {
     let guess = [[0; 32], [1; 32], [2; 32]];
     assert!(!guess.map(of).contains(&seen.sources_mark()));
 }
+
+/// A zone with no list of its own has the targets of the server, and a person who can change the zone cannot
+/// see each of them. The person writes a guess into the zone, and the mark does not say that it is right. The
+/// servers are the same ones, so the step of a rollover goes on.
+/// Break: the mark says nothing of where the targets come from.
+#[test]
+fn nobody_tries_a_target_of_the_server_in_the_zone() {
+    let target = "notify = [\"192.0.2.77\"]\n";
+    let (disk, _) = Disk::signed();
+    let server = disk.start(T0);
+    let of_server = replace("server.toml", &format!("[zones]\n{target}"));
+    server.save("server", of_server).unwrap();
+    let seen = looked_at(&server);
+    assert_eq!(
+        seen.targets,
+        [std::net::SocketAddr::from(([192, 0, 2, 77], 53))]
+    );
+    let signing = server.manager.zones().signing();
+    let now = || signing.sources_mark(&id(), &[]).unwrap();
+    let mark = seen.sources_mark();
+    assert_eq!(now(), mark);
+    let own = format!("{PLAIN}{target}[signing]\nenabled = true\nsignature_days = 14\n");
+    server.save("guess", replace(META, &own)).unwrap();
+    let guessed = looked_at(&server);
+    assert_eq!(guessed.targets, seen.targets);
+    assert_ne!(now(), mark);
+    assert_eq!(now(), guessed.sources_mark());
+    let published = server.live.snapshot();
+    let zone = published.zones.operator_zone(&id()).unwrap();
+    assert!(seen.has_sources_of(zone, published.server.zone_defaults()));
+}
