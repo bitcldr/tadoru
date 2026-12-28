@@ -234,15 +234,15 @@ pub(in crate::command) mod tests {
     }
 
     /// The bound of the rows asks no clock: past it the oldest change goes at the start and at a tick,
-    /// also where nothing looked at the clock yet or the clock jumped. Break: no batch before the clock
-    /// is steady.
+    /// also where nothing looked at the clock yet or the clock jumped. The oldest one of all is pinned by
+    /// the journal of a zone, so both pass over it. Breaks: no batch before the clock is steady; the start
+    /// with empty bases.
     #[cfg(debug_assertions)]
     #[test]
     fn the_bound_of_the_rows_holds_with_any_clock() {
-        let (_dir, manager, _journal) = serving_a_journal();
-        let changes: Vec<_> = (0..3)
-            .map(|n| kept(&manager, n, ([7; 16], u64::from(n) + 2)))
-            .collect();
+        let (_dir, manager, journal) = serving_a_journal();
+        let mut changes = vec![kept(&manager, 0, (journal, 1))];
+        changes.extend((1..4).map(|n| kept(&manager, n, ([7; 16], u64::from(n) + 2))));
         // The ledger counts its changes in one row, so the test needs no 200,000 of them.
         let past_the_bound = |more: u64| {
             let rows = RECORD_LIMITS.audit_rows.get() + more;
@@ -258,7 +258,7 @@ pub(in crate::command) mod tests {
         past_the_bound(1);
         assert_eq!(tick(&manager, AHEAD, Instant::now()), Ok(1));
         let held: Vec<_> = changes.iter().map(|one| held(&manager, one)).collect();
-        assert_eq!(held, [false, false, true]);
+        assert_eq!(held, [true, false, false, true]);
     }
 
     /// The zone `example-test` served, with one update in its journal, and the id of that journal, after

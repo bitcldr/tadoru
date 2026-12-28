@@ -147,7 +147,8 @@ pub struct Cleaned {
 impl ControlStore {
     /// Whether the clock is steady for long enough. A batch of another store asks it, because the clock
     /// can jump after the last batch of the ledger. `false` where no batch of the ledger looked yet. A
-    /// jump goes to the ledger at once, so a restart does not forget it.
+    /// jump goes to the ledger at once, so a restart does not forget it. The next batch of the ledger
+    /// saves the time that the server ran, so a look with no jump writes nothing.
     pub fn is_steady(
         &self,
         clock: &mut AuditClock,
@@ -158,8 +159,9 @@ impl ControlStore {
         }
         let mut next = *clock;
         let waited = next.waited(None, now.value(), at);
-        if waited >= STEADY_SECONDS {
-            return Ok(true);
+        // Only a jump begins the day again at zero.
+        if waited > 0 {
+            return Ok(waited >= STEADY_SECONDS);
         }
         self.queued(Length::Short, |transaction| {
             save_clock(transaction, now.value(), waited)

@@ -487,6 +487,49 @@ fn nothing_goes_before_a_day_of_a_steady_clock() {
     }
 }
 
+/// A look of another store writes the clock at a jump alone. The time between two batches of the ledger
+/// counts all the same, and a restart after the jump begins the day again.
+/// Breaks: write at each look. Do not write the jump.
+#[test]
+fn a_look_writes_the_clock_at_a_jump_alone() {
+    let (_dir, store) = store();
+    let start = Instant::now();
+    let at = |wall, ran| (UnixSeconds::new(wall), start + Duration::from_secs(ran));
+    let stored = || -> (i64, i64) {
+        let read = "SELECT seen_at, waited FROM audit_clock";
+        let connection = store.lock_for_tests();
+        let row = connection.query_row(read, [], |row| Ok((row.get(0)?, row.get(1)?)));
+        row.unwrap()
+    };
+    let mut clock = AuditClock::default();
+    let batch =
+        |clock: &mut AuditClock, at| store.clean_audit(clock, at, DAYS, &[]).unwrap().steady;
+    assert!(!batch(&mut clock, at(NOW, 0)));
+    for minute in 1..10 {
+        let look = at(NOW + 60 * minute, 60 * minute.unsigned_abs());
+        assert!(!store.is_steady(&mut clock, look).unwrap());
+        assert_eq!(stored(), (NOW, 0), "minute {minute}");
+    }
+    assert!(!batch(&mut clock, at(NOW + 600, 600)));
+    assert_eq!(stored(), (NOW + 600, 600));
+    // The day ends with no batch between.
+    let day = DAY.unsigned_abs();
+    assert!(
+        !store
+            .is_steady(&mut clock, at(NOW + DAY - 1, day - 1))
+            .unwrap()
+    );
+    assert!(store.is_steady(&mut clock, at(NOW + DAY, day)).unwrap());
+    assert_eq!(stored(), (NOW + 600, 600));
+
+    let ahead = NOW + 365 * DAY;
+    assert!(!store.is_steady(&mut clock, at(ahead, day + 60)).unwrap());
+    assert_eq!(stored(), (ahead, 0));
+    clock = AuditClock::default();
+    assert!(!batch(&mut clock, at(ahead + 60, 0)));
+    assert_eq!(stored(), (ahead + 60, 0));
+}
+
 /// An override of a signing that ended before the limit loses who asked for it, and keeps what it was, what
 /// the person saw and how it ended. One that ended later keeps all, also where it was asked for long ago,
 /// and so does one with no end. The next look finds nothing. A row of an older build, which has the
