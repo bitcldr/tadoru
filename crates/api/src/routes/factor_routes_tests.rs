@@ -482,8 +482,9 @@ async fn a_write_that_fails_in_the_middle_changes_nothing() {
 }
 
 /// What the proof stood on goes between the check and the write: the factor, the session, and for another account the
-/// right of the administrator. Each is 401, with no guess in the count, and the write does nothing.
-/// Break: the handler decides alone.
+/// right of the administrator. Each is 401, with no guess in the count, and the write does nothing. Where a login used
+/// the code up in between, the answer is the one of a wrong code. A code of the phone counts once as a wrong code, and
+/// a recovery code once as a failed login. Breaks, each alone: the handler decides alone, a used code counts nothing.
 #[tokio::test]
 async fn the_write_asks_for_the_proof_again() {
     #[derive(Debug, Clone, Copy)]
@@ -491,8 +492,13 @@ async fn the_write_asks_for_the_proof_again() {
         Factor,
         Sessions,
         Right,
+        PhoneCode,
+        RecoveryCode,
     }
     for (route, gone) in [
+        (Route::Codes, Gone::PhoneCode),
+        (Route::Off, Gone::PhoneCode),
+        (Route::Off, Gone::RecoveryCode),
         (Route::Codes, Gone::Factor),
         (Route::Codes, Gone::Sessions),
         (Route::Off, Gone::Factor),
@@ -503,10 +509,38 @@ async fn the_write_asks_for_the_proof_again() {
         let (bob, tester) = (of.before.bob.clone(), of.tester.clone());
         state::auth::testing::put_closed_factor(&of.state.auth, &bob, Some(UnixSeconds::new(7)))
             .unwrap();
+        let typed = match gone {
+            Gone::RecoveryCode => recovery_text(),
+            _ => code(0),
+        };
+        let (mark, text) = (of.mark(), typed.clone());
+        let key = of.state.seal_key.as_ref().and_then(crate::SealKeyNow::get);
         hooks::after_the_judge(&of.tester, move |store| {
             let by = Acting::cli("test", "test");
             let now = UnixSeconds::new(now_seconds());
             match gone {
+                Gone::PhoneCode | Gone::RecoveryCode => {
+                    let first = LoginCode::parse(&text).unwrap();
+                    let first = store.check_code(&tester, &first, key.as_deref(), now);
+                    let Ok(Some(state::CodeVerdict::Right(first))) = first else {
+                        panic!("{first:?}");
+                    };
+                    let session = state::Session {
+                        id: String::from("first"),
+                        verifier: String::from("first"),
+                        account: tester.clone(),
+                        csrf: String::from("first"),
+                        created_at: now,
+                        expires_at: UnixSeconds::new(now.value() + 100),
+                    };
+                    let stands = state::LoginStands::new(&mark, Some(&first));
+                    assert!(
+                        store
+                            .start_session(&session, stands, None)
+                            .unwrap()
+                            .is_done()
+                    );
+                }
                 Gone::Factor => drop(store.remove_factor(&tester, &by, now).unwrap()),
                 Gone::Sessions => drop(store.forget_every_session().unwrap()),
                 Gone::Right => {
@@ -526,17 +560,25 @@ async fn the_write_asks_for_the_proof_again() {
         });
         let account = match gone {
             Gone::Right => bob.clone(),
-            Gone::Factor | Gone::Sessions => of.tester.clone(),
+            _ => of.tester.clone(),
         };
         let session = of.sessions.pop().unwrap();
-        let request = route.asks(session, &account, &body(PASSWORD, Some(&code(0))));
+        let request = route.asks(session, &account, &body(PASSWORD, Some(&typed)));
         let answer = of.ask(request).await;
-        let status = StatusCode::UNAUTHORIZED;
+        let (name, counts) = match gone {
+            Gone::PhoneCode => ("code-wrong", (0, 1)),
+            Gone::RecoveryCode => ("code-wrong", (1, 0)),
+            _ => ("unauthenticated", (0, 0)),
+        };
         assert!(
-            is(&answer, status, "unauthenticated"),
+            is(&answer, StatusCode::UNAUTHORIZED, name),
             "{route:?} {gone:?} {answer:?}"
         );
-        assert_eq!((of.failures(), of.charged()), (0, 0), "{route:?} {gone:?}");
+        assert_eq!((of.failures(), of.charged()), counts, "{route:?} {gone:?}");
+        if !matches!(gone, Gone::Factor) {
+            let own = of.state.auth.factor_on(&of.tester).unwrap();
+            assert!(own.is_some(), "{route:?} {gone:?}");
+        }
         assert!(!of.actions().contains(&NEW_CODES), "{route:?} {gone:?}");
         let removed = of.actions().iter().filter(|one| **one == TOTP_OFF).count();
         assert_eq!(
@@ -653,26 +695,15 @@ async fn a_client_that_goes_away_leaves_a_whole_change() {
     }
 }
 
-/// The password, the codes that came and the codes that went out are in no line of the log at the finest level, in
-/// no row, in no other answer and in no file of the state, and no `Debug` form shows them. Every answer says
-/// `no-store`. Break: one line with the body.
-#[tokio::test]
-async fn no_secret_leaves_but_in_its_answer() {
+/// Both routes with a wrong password, a code of the phone, a recovery code and no proof, and at the end with a new
+/// code: the answers in this order. The first one has the new codes.
+async fn each_ask(typed: &str) -> (Coded, Vec<String>) {
     let mut of = Coded::new();
-    let kept = crate::testing::Kept::default();
-    let sink = kept.clone();
-    let finest = tracing_subscriber::fmt()
-        .with_ansi(false)
-        .with_max_level(tracing::Level::TRACE)
-        .with_writer(move || sink.clone())
-        .finish();
-    let logging = tracing::subscriber::set_default(finest);
-    let typed = code(0);
     let tester = of.tester.clone();
-    let mut asked = vec![(Route::Codes, body(PASSWORD, Some(&typed)))];
+    let mut asked = vec![(Route::Codes, body(PASSWORD, Some(typed)))];
     for route in ROUTES {
-        asked.push((route, body(WRONG, Some(&typed))));
-        asked.push((route, body(PASSWORD, Some(&typed))));
+        asked.push((route, body(WRONG, Some(typed))));
+        asked.push((route, body(PASSWORD, Some(typed))));
         asked.push((route, body(PASSWORD, Some(&recovery_text()))));
         asked.push((route, String::from("{}")));
     }
@@ -689,9 +720,23 @@ async fn no_secret_leaves_but_in_its_answer() {
     let answer = of.ask(request).await;
     assert_eq!(answer.0, StatusCode::OK, "{answer:?}");
     answers.push(answer.1);
-    drop(logging);
+    (of, answers)
+}
 
-    let mut seen = kept.text();
+/// The password, the codes that came and the codes that went out are in no line of the log at the finest level, in
+/// no row, in no other answer and in no file of the state, and no `Debug` form shows them. Every answer says
+/// `no-store`. Breaks, each alone: one line with the body, one line with a new code from the thread of the write.
+#[test]
+fn no_secret_leaves_but_in_its_answer() {
+    let typed = code(0);
+    let mut done = None;
+    let log = crate::node_secrets::tests::traced(false, || async {
+        done = Some(each_ask(&typed).await);
+    });
+    let (of, mut answers) = done.unwrap();
+    let new = codes_of(&answers[0]);
+
+    let mut seen = log.clone();
     assert!(seen.contains("new recovery codes took the place"), "{seen}");
     assert!(seen.contains("a second factor was taken away"), "{seen}");
     answers.drain(1..).for_each(|answer| seen.push_str(&answer));
@@ -728,7 +773,6 @@ async fn no_secret_leaves_but_in_its_answer() {
         assert!(!seen.contains(&bare), "{secret} is there with no sign");
     }
     // Six digits can stand in a file by chance, so the code of the phone is looked for in the text alone.
-    let log = kept.text();
     assert!(!log.contains(&typed), "{log}");
 }
 
@@ -771,6 +815,34 @@ async fn the_reads_say_since_when_a_factor_is_on() {
         let (status, answer) = of.read(builder, path).await;
         assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{answer}");
     }
+}
+
+/// A person whose phone is lost gets through with the longest password that a login takes with a code of the phone,
+/// though a recovery code is longer. Break: the removal has the room of a login.
+#[tokio::test]
+async fn the_longest_password_and_a_recovery_code_take_the_factor_away() {
+    let of = Coded::new();
+    let login =
+        |password: &str| json!({"user": "a", "password": password, "code": "123456"}).to_string();
+    let password = "p".repeat(crate::guard::SMALL_BODY - login("").len());
+    let hash = tadoru_core::hash_password(&tadoru_core::Secret::new(password.clone())).unwrap();
+    let by = Acting::cli("test", "test");
+    let now = UnixSeconds::new(now_seconds());
+    let host = state::Vouch::Host;
+    let set = of
+        .state
+        .auth
+        .set_password(&of.tester, &hash, None, host, &by, now);
+    assert!(matches!(set, Ok(state::Replaced::Applied { .. })));
+    // The new session uses the first recovery code up.
+    let session = of.session_of(&of.tester, now_seconds() + 600);
+    let second = RecoveryCode::new([6; RecoveryCode::LEN]);
+    state::auth::testing::put_recovery_code(&of.state.auth, &of.tester, &second).unwrap();
+    let asks = body(&password, Some(second.text().expose()));
+    assert!(asks.len() > crate::guard::SMALL_BODY, "{}", asks.len());
+    let answer = of.ask(Route::Off.asks(session, &of.tester, &asks)).await;
+    assert_eq!(answer.0, StatusCode::OK, "{answer:?}");
+    assert_eq!(of.state.auth.factor_on(&of.tester).unwrap(), None);
 }
 
 /// The answer with ten codes has the room that it needs, so its buffer never grows and no copy stays. One that does

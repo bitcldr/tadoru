@@ -4919,7 +4919,7 @@ Role: any role for your own account, and `admin` for another one.
 | 404 | [`Problem`](#schema-problem) as `application/problem+json` | There is no such account, which only an administrator learns |
 | 408 | [`Problem`](#schema-problem) as `application/problem+json` | The body was not whole 10 seconds after the head (`body-too-slow`). |
 | 409 | [`Problem`](#schema-problem) as `application/problem+json` | The account has no second factor that is on (`factor-off`) |
-| 413 | [`Problem`](#schema-problem) as `application/problem+json` | The body passes the limit of this route, 16 KiB (`body-too-large`). |
+| 413 | [`Problem`](#schema-problem) as `application/problem+json` | The body passes the limit of this route, 17 KiB (`body-too-large`). |
 | 415 | [`Problem`](#schema-problem) as `application/problem+json` | The content type is not `application/json` |
 | 422 | [`Problem`](#schema-problem) as `application/problem+json` | A `code` that is no code (`invalid-code`), a field of the wrong type or a field that the body does not have |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many wrong passwords from your address, for your account or for all accounts together. Or: your account had 10 wrong codes in the last 24 hours, so no code of a phone is judged (`too-many-codes`). `Retry-After` has the wait, and a recovery code works. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |

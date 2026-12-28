@@ -13670,7 +13670,7 @@ export type TakeFactorErrors = {
      */
     409: Problem;
     /**
-     * The body passes the limit of this route, 16 KiB (`body-too-large`).
+     * The body passes the limit of this route, 17 KiB (`body-too-large`).
      */
     413: Problem;
     /**

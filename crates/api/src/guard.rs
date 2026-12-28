@@ -371,6 +371,10 @@ const LISTS_BODY: usize = settings::MAX_FILE_BYTES as usize;
 /// The most body of a small change, such as a login or a refresh.
 pub(crate) const SMALL_BODY: usize = 16 * 1024;
 
+/// The most body of the removal of a second factor. It has room for the longest password that a login takes with a
+/// code of the phone, beside a recovery code, which is longer. So a person whose phone is lost gets through.
+pub(crate) const REMOVAL_BODY: usize = SMALL_BODY + 1024;
+
 /// The bound of a set of rights: 1,000 zones, each a name of up to 900 bytes with its escapes doubled by
 /// JSON, and the words around them.
 pub(crate) const RIGHTS_BODY: usize = 2 * 1024 * 1024;
@@ -476,14 +480,20 @@ const fn secret_change(
 
 /// A change that a person makes with a proof: [`Route::session_alone`]. The body has the password, and with a
 /// second factor a code, so it is wiped. The word of the kernel never serves it, because it names no person.
-const fn person_change(method: Method, path: &'static str, needs: Needs, ledger: Ledger) -> Route {
+const fn person_change(
+    method: Method,
+    path: &'static str,
+    needs: Needs,
+    body: usize,
+    ledger: Ledger,
+) -> Route {
     Route {
         method,
         path,
         needs,
         socket: SocketWord::Refused,
         socket_alone: false,
-        body: SMALL_BODY,
+        body,
         wiped: true,
         session_alone: true,
         ledger,
@@ -1137,17 +1147,25 @@ pub const ROUTES: &[Route] = &[
         SMALL_BODY,
         Ledger::Sessions,
     ),
-    person_change(Method::POST, "/api/tokens", Needs::Own, Ledger::Accounts),
+    person_change(
+        Method::POST,
+        "/api/tokens",
+        Needs::Own,
+        SMALL_BODY,
+        Ledger::Accounts,
+    ),
     person_change(
         Method::POST,
         "/api/accounts/{account}/tokens",
         Needs::Admin,
+        SMALL_BODY,
         Ledger::Accounts,
     ),
     person_change(
         Method::POST,
         "/api/accounts/{account}/recovery-codes",
         Needs::Own,
+        SMALL_BODY,
         Ledger::Accounts,
     ),
     // An administrator takes the one of another account away, which the handler asks for before it reads.
@@ -1155,6 +1173,7 @@ pub const ROUTES: &[Route] = &[
         Method::DELETE,
         "/api/accounts/{account}/totp",
         Needs::Own,
+        REMOVAL_BODY,
         Ledger::Accounts,
     ),
     change(
