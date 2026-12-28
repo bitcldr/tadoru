@@ -229,6 +229,31 @@ fn a_long_text_is_refused_whole() {
     assert!(LoginCode::parse(&format!("{}005924", " ".repeat(59))).is_none());
 }
 
+/// The link has the name of the account, the seed and the issuer, and nothing else. A name of a new account needs no
+/// escape, and one with a sign of a link in it opens no second part.
+/// Break: leave the escape out.
+#[test]
+fn the_link_names_the_account_and_the_seed() {
+    let seed = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
+    let link = |name: &str| rfc_seed().link(name).expose().to_owned();
+    let taken: String = ('!'..='~')
+        .filter(|sign| crate::account::check_name(&sign.to_string()).is_ok())
+        .collect();
+    assert_eq!(taken, "-.0123456789_abcdefghijklmnopqrstuvwxyz");
+    for name in ["alice", taken.as_str()] {
+        assert_eq!(
+            link(name),
+            format!("otpauth://totp/Tadoru:{name}?secret={seed}&issuer=Tadoru")
+        );
+    }
+    assert_eq!(
+        link("a b?secret=x&é/%"),
+        format!(
+            "otpauth://totp/Tadoru:a%20b%3Fsecret%3Dx%26%C3%A9%2F%25?secret={seed}&issuer=Tadoru"
+        )
+    );
+}
+
 /// Break: derive `Debug` for one of them.
 #[test]
 fn no_debug_text_holds_a_secret() {

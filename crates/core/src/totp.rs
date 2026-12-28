@@ -32,6 +32,9 @@ const TOTP_LEN: usize = 6;
 /// The characters of a recovery code with no `-`.
 const RECOVERY_LEN: usize = 16;
 
+/// What stands before the name of the account, between that and the seed, and after the seed in a link for an app.
+const LINK: [&str; 3] = ["otpauth://totp/Tadoru:", "?secret=", "&issuer=Tadoru"];
+
 /// A number of whole 30-second steps since 1970, the counter that a code is made from.
 ///
 /// It is no secret. Steps compare by time, so a store can keep the newest one that it accepted.
@@ -91,6 +94,35 @@ impl TotpSeed {
     /// The seed as an app reads it: base32 in upper case, 32 characters.
     pub fn base32(&self) -> Secret {
         base32(&self.0[..])
+    }
+
+    /// The link that an app reads this seed from, in a QR code: `otpauth://totp/Tadoru:<account>` with the seed and
+    /// the issuer. `account` is the name of the account.
+    ///
+    /// Every octet of the name that has a meaning in a link is escaped. An archive of an older build can have a name
+    /// that this build does not take for a new account.
+    pub fn link(&self, account: &str) -> Secret {
+        const DIGITS: &[u8; 16] = b"0123456789ABCDEF";
+        let seed = self.base32();
+        // Three characters for each octet of the name is the most, so the text never moves while it grows.
+        let most = LINK.iter().map(|part| part.len()).sum::<usize>()
+            + account.len() * 3
+            + seed.expose().len();
+        let mut link = Zeroizing::new(String::with_capacity(most));
+        link.push_str(LINK[0]);
+        for octet in account.bytes() {
+            if octet.is_ascii_alphanumeric() || b"-_.~".contains(&octet) {
+                link.push(char::from(octet));
+            } else {
+                link.push('%');
+                link.push(char::from(DIGITS[usize::from(octet >> 4)]));
+                link.push(char::from(DIGITS[usize::from(octet & 0x0f)]));
+            }
+        }
+        link.push_str(LINK[1]);
+        link.push_str(seed.expose());
+        link.push_str(LINK[2]);
+        Secret::new(std::mem::take(&mut *link))
     }
 
     /// The code of this seed at `step` (RFC 4226 section 5.3).
