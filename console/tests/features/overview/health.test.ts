@@ -793,10 +793,10 @@ test("each unreadable secret gives its name and reason as a degraded problem tha
   }
 })
 
-// No page of the console writes the client secret of a provider, so its text is
-// no link. Its file is in secrets/shared/, so its texts name that directory, and
+// No page of the console writes the client secret of a provider, so its text opens the list of the
+// secrets, which says how to change it. Its file is in secrets/shared/, so its texts name that directory, and
 // it takes only printable ASCII.
-test("an unreadable oidc_client_secret names its own directory and form, with no link", () => {
+test("an unreadable oidc_client_secret names its own directory and form, and opens the list of the secrets", () => {
   const directory = "secrets/shared/"
   const cases: [SecretReason, string, string][] = [
     ["wrong_mode", "wrong_mode", "mode"],
@@ -815,11 +815,13 @@ test("an unreadable oidc_client_secret names its own directory and form, with no
           level: "degraded",
           values: { name: "oidc_client_secret", directory },
           help: { key: `overview.health.help.secret.${group}`, values: { directory } },
+          href: "/settings/secrets/",
         },
       ],
       reason,
     )
-    assert.equal(problems[0] && problemLink(problems[0], sessionOf("admin")), undefined)
+    assert.equal(problems[0] && problemLink(problems[0], sessionOf("admin")), "/settings/secrets/")
+    assert.equal(problems[0] && problemLink(problems[0], sessionOf("operator")), undefined)
   }
 })
 

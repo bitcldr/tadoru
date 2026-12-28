@@ -216,9 +216,9 @@ server cannot read the secret tls_pkcs12_password: the mode of its file is not 0
 attention. Its link opens the row of the password on the This node page, where an admin can write it again.
 The gray line under it says what the reason means, and in most cases what to change on the machine of the
 server. The console never shows the value of a secret. The problem of `oidc_client_secret`, the secret of
-the server at a provider of logins, is no link, because no page of the console changes it. That file is in
-`secrets/shared/`, and it holds only printable ASCII. The server manual says how to write it with
-[`tadoru secret`](../server/cli.md#tadoru-secret).
+the server at a provider of logins, opens the page [The Secrets](secrets.md), which has the command that
+changes it. For a person who is not an administrator, it is no link. That file is in `secrets/shared/`,
+and it holds only printable ASCII.
 [A secret of the node that is unreadable](../server/troubleshooting.md#a-secret-of-the-node-that-is-unreadable)
 in the server manual lists each reason.
 

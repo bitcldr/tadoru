@@ -12,7 +12,7 @@ import { type Switch, switchAt, switchOf } from "../../lib/blocking/switch.ts"
 import { formatHour, formatHourOfDate } from "../../lib/format.ts"
 import { heldNames, type HeldName } from "../../lib/held-names.ts"
 import { DAY_MS } from "../../lib/hours.ts"
-import { canOpen } from "../../lib/navigation.ts"
+import { canOpen, SECRETS_PATH } from "../../lib/navigation.ts"
 import type { Phrase } from "../../lib/phrase.ts"
 import type { Session } from "../../lib/session/store.ts"
 import { restartProblem } from "./info.ts"
@@ -54,6 +54,7 @@ export type HealthPage =
   | "/settings/audit/"
   | "/settings/keys/"
   | "/settings/accounts/"
+  | "/settings/secrets/"
   | "/account/"
   | "/zones/"
 
@@ -576,7 +577,10 @@ function secretProblem(secret: Secret): HealthProblem {
       key: `overview.health.help.secret.${group}${shared && group === "value" ? "_shared" : ""}`,
       values: { directory },
     },
-    ...(SECRETS.some(({ name }) => name === secret.name) ? { href: "/settings/node/", setting: secret.name } : {}),
+    // A password has its row on This node. The list of the secrets says how to change the other ones.
+    ...(SECRETS.some(({ name }) => name === secret.name)
+      ? { href: "/settings/node/", setting: secret.name }
+      : { href: SECRETS_PATH }),
   }
 }
 

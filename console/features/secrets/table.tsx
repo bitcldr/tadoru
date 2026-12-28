@@ -1,10 +1,14 @@
 import { createColumnHelper, tableFeatures, useTable } from "@tanstack/react-table"
-import { useMemo } from "react"
+import { useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import { type ColumnClass, DataTable } from "@/components/tables/data-table"
+import { OpenRow } from "@/components/tables/open-row"
 import { PhoneLabel } from "@/components/tables/phone-label"
-import { ageOf, type SecretRow, type SecretState } from "@/features/secrets/view"
+import { SecretDrawer } from "@/features/secrets/drawer"
+import { AgeText, StateWord } from "@/features/secrets/state"
+import { type SecretRow, secretRow } from "@/features/secrets/view"
+import type { ListedEntry } from "@/lib/api/secret-list"
 import { textOf } from "@/lib/phrase"
 
 type ColumnId = "secret" | "state" | "changed" | "usedBy"
@@ -17,19 +21,18 @@ const COLUMN_CLASS: Readonly<Record<ColumnId, ColumnClass>> = {
   usedBy: { cell: "whitespace-nowrap max-md:hidden" },
 }
 
-const STATE_CLASS = {
-  set: undefined,
-  notSet: "text-muted-foreground",
-  unreadable: "text-crimson",
-  unknown: "text-ochre",
-} satisfies Record<SecretState, string | undefined>
-
 const features = tableFeatures({})
 const helper = createColumnHelper<typeof features, SecretRow>()
 
-// The secrets in the order of the server. `at` is the time of the read, so an age belongs to its answer.
-export function SecretTable({ rows, at }: { rows: readonly SecretRow[]; at: number }) {
+// The secrets in the order of the server. `at` is the time of the read, so an age belongs to its answer. A
+// click on a row opens the secret in the drawer.
+export function SecretTable({ entries, at }: { entries: readonly ListedEntry[]; at: number }) {
   const { t } = useTranslation()
+  // The name of the open secret, so a new read of the list moves the open panel too.
+  const [openName, setOpenName] = useState<string | null>(null)
+  const opener = useRef<HTMLElement | null>(null)
+  const open = entries.find(({ name }) => name === openName) ?? null
+  const rows = useMemo(() => entries.map(secretRow), [entries])
   const columns = useMemo(
     () =>
       helper.columns([
@@ -38,7 +41,16 @@ export function SecretTable({ rows, at }: { rows: readonly SecretRow[]; at: numb
           header: t("secrets.secret"),
           cell: ({ row: { original: secret } }) => (
             <div className="flex min-w-0 flex-col">
-              <span className="wrap-anywhere">{textOf(secret.label, t)}</span>
+              <OpenRow
+                label={t("secrets.open", { secret: textOf(secret.label, t) })}
+                onClick={(event) => {
+                  opener.current = event.currentTarget
+                  setOpenName(secret.name)
+                }}
+                className="self-start wrap-anywhere"
+              >
+                {textOf(secret.label, t)}
+              </OpenRow>
               <span className="text-muted-foreground flex flex-wrap gap-x-3 text-sm md:hidden">
                 <span>
                   <PhoneLabel text={t("secrets.state")} />
@@ -47,7 +59,7 @@ export function SecretTable({ rows, at }: { rows: readonly SecretRow[]; at: numb
                 {secret.state === "set" ? (
                   <span className="tabular-nums">
                     <PhoneLabel text={t("secrets.changed")} />
-                    <Age row={secret} at={at} />
+                    <AgeText row={secret} at={at} />
                   </span>
                 ) : null}
               </span>
@@ -62,7 +74,7 @@ export function SecretTable({ rows, at }: { rows: readonly SecretRow[]; at: numb
         helper.display({
           id: "changed" satisfies ColumnId,
           header: t("secrets.changed"),
-          cell: ({ row }) => <Age row={row.original} at={at} />,
+          cell: ({ row }) => <AgeText row={row.original} at={at} />,
         }),
         helper.display({
           id: "usedBy" satisfies ColumnId,
@@ -73,17 +85,11 @@ export function SecretTable({ rows, at }: { rows: readonly SecretRow[]; at: numb
     [t, at],
   )
   // The server gives each name once, so the name names the row.
-  const table = useTable({ features, columns, data: rows as SecretRow[], getRowId: (row) => row.name })
-  return <DataTable table={table} label={t("secrets.title")} phone="stack" columns={COLUMN_CLASS} />
-}
-
-function StateWord({ state }: { state: SecretState }) {
-  const { t } = useTranslation()
-  return <span className={STATE_CLASS[state]}>{t(`secrets.stateWord.${state}`)}</span>
-}
-
-function Age({ row, at }: { row: SecretRow; at: number }) {
-  const { t, i18n } = useTranslation()
-  const age = ageOf(row, at, i18n.language)
-  return age === null ? null : <>{textOf(age, t)}</>
+  const table = useTable({ features, columns, data: rows, getRowId: (row) => row.name })
+  return (
+    <>
+      <DataTable table={table} label={t("secrets.title")} phone="stack" columns={COLUMN_CLASS} opens={() => true} />
+      <SecretDrawer open={open} at={at} onClose={() => setOpenName(null)} finalFocus={() => opener.current} />
+    </>
+  )
 }

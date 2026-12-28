@@ -43,6 +43,36 @@ If a row says "Not known", a line over the table says so too. The server looks a
 time, so a second administrator who reads the list at the same moment can get this state. Click "Read
 again" after a moment. If the state stays, look at the disk of the server.
 
+## See what is wrong, and how to change a secret
+
+Click a row to open the secret in a panel. The panel says what the secret is for, its state, the day of
+its last change, and which nodes use it. For a secret that is "Not readable", it says why and what to
+correct, for example "The mode of the file is not 0600.". Where the panel says "Then restart the
+server.", the server reads the file again only at its start. The panel gives the word of the server for
+a reason that this console does not know.
+
+Under "How to change it", the panel gives a link to the page of the console where one changes the
+secret. Where the server has a command for it, the command stands there with "Copy". Run the command on
+the host of the server.
+
+| Secret                              | How to change it                                                                       |
+| ----------------------------------- | -------------------------------------------------------------------------------------- |
+| Password of the PKCS #12 file       | [This node](settings.md), or the command                                               |
+| Proxy password                      | At the proxy first, then on [This node](settings.md) or with the command               |
+| Client secret of the login provider | At the provider first, then with the command                                           |
+| Shared keys                         | [Shared keys](shared-keys.md): add a key, change both servers, then remove the old key |
+| Key of the ACME account             | With the server stopped, the command                                                   |
+| Key of the ACME certificate         | Each renewal of the certificate makes a new key                                        |
+| Key of the self-signed certificate  | With the server stopped, remove `pki/self-signed/`. The next start makes a new key     |
+| Key of the transfer identity        | [This node](settings.md), or the command. Then give the new pin to each primary server |
+| Zone signing keys                   | [The page of the zone](zones.md)                                                       |
+| Setup token                         | Remove the file `setup-token`, then restart the server                                 |
+
+[A key in the list of the secrets that is unreadable](../server/troubleshooting.md#a-key-in-the-list-of-the-secrets-that-is-unreadable)
+in the server manual has more about each reason.
+
+## The secrets of the accounts
+
 The passwords, the API tokens and the second factors of people are not in the list. They are with
 their account, on [The Accounts](accounts.md).
 

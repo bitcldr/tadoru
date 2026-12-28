@@ -130,3 +130,52 @@ test("a 403 after a good read takes the rows away and says who can see the page"
   await screen.findByText(words("accounts.adminOnly"))
   await waitFor(() => assert.equal(screen.queryAllByRole("table").length, 0))
 })
+
+const openSecret = (name: string) =>
+  userEvent.click(
+    screen.getByRole("button", { name: i18n.t("secrets.open", { secret: words(`secrets.name.${name}`) }) }),
+  )
+
+test("a click on a secret opens its detail with its age, its day, its page and its command", async () => {
+  playServer(list)
+  openPage()
+  await findTable()
+  await openSecret("tls_pkcs12_password")
+  const panel = await screen.findByRole("dialog", { name: words("secrets.name.tls_pkcs12_password") })
+  // The panel hides its description, so what the secret is for stands in the text.
+  const [about] = within(panel).queryAllByText(words("secrets.is.tls_pkcs12_password"))
+  assert.equal(about?.className.includes("sr-only"), false)
+  assert.equal(within(panel).queryAllByText("12 days ago").length, 1)
+  assert.equal(within(panel).queryAllByText("2026-12-16 12:00:00").length, 1)
+  assert.equal(within(panel).queryAllByText("This node").length, 1)
+  assert.equal(
+    within(panel).getByRole("link", { name: "Open This node" }).getAttribute("href"),
+    "/settings/node/?setting=tls_pkcs12_password",
+  )
+  const command = within(panel).getByRole("textbox", { name: words("secrets.command") }) as HTMLTextAreaElement
+  assert.equal(command.value, "tadoru secret set tls_pkcs12_password")
+  assert.equal(command.readOnly, true)
+})
+
+test("the detail of a file with a wrong mode says what is wrong and what to correct", async () => {
+  playServer(list)
+  openPage()
+  await findTable()
+  await openSecret("oidc_client_secret")
+  const panel = await screen.findByRole("dialog", { name: words("secrets.name.oidc_client_secret") })
+  assert.equal(within(panel).queryAllByText(words("secrets.wrong.wrong_mode")).length, 1)
+  assert.equal(within(panel).queryAllByText(words("secrets.fix.mode")).length, 1)
+  assert.equal(within(panel).queryAllByRole("link").length, 0)
+})
+
+test("the open detail follows a new read of the list", async () => {
+  playServer(list, () => json({ secrets: SECRET_LIST.map((entry) => ({ ...entry, reason: "unfinished" })) }))
+  const { queryClient } = openPage()
+  await findTable()
+  await openSecret("tsig_keys")
+  const panel = await screen.findByRole("dialog", { name: words("secrets.name.tsig_keys") })
+  assert.equal(within(panel).queryAllByText("Set").length, 1)
+  await queryClient.invalidateQueries()
+  await within(panel).findByText("Not known")
+  assert.equal(within(panel).queryAllByText("Set").length, 0)
+})
