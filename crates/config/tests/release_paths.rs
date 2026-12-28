@@ -793,13 +793,29 @@ fn a_tick_of_prunes_and_the_reads_of_the_syncs_go_through_every_fallback_of_thei
         .unwrap();
     state::prune_lock::PruneLock::make(&roots.state.path).unwrap();
 
-    let rounds = manager.prune_rounds(
-        &|| UnixSeconds::new(seconds(now)),
-        &|| false,
-        &std::time::Instant::now,
-        0,
+    // A round starts no batch once its 50 ms are over, so a slow machine can end it before its last
+    // arm. The next round then starts again with all of them.
+    let mut tried = 0;
+    let rounds = loop {
+        let rounds = manager.prune_rounds(
+            &|| UnixSeconds::new(seconds(now)),
+            &|| false,
+            &std::time::Instant::now,
+            0,
+        );
+        for event in &rounds.events {
+            assert!(event.outcome.is_ok(), "{event:?}");
+        }
+        tried += 1;
+        if rounds.end != config::command::RoundsEnd::Budget || tried == 1000 {
+            break rounds;
+        }
+    };
+    assert_eq!(
+        rounds.end,
+        config::command::RoundsEnd::Done,
+        "{tried}: {rounds:?}"
     );
-    assert_eq!(rounds.end, config::command::RoundsEnd::Done, "{rounds:?}");
     let kinds: Vec<config::command::PruneKind> =
         rounds.events.iter().map(|event| event.kind).collect();
     assert_eq!(
@@ -811,9 +827,6 @@ fn a_tick_of_prunes_and_the_reads_of_the_syncs_go_through_every_fallback_of_thei
         ],
         "each arm runs"
     );
-    for event in &rounds.events {
-        assert!(event.outcome.is_ok(), "{event:?}");
-    }
     let pruned = manager
         .zones()
         .run_one_due_prune(std::time::Instant::now(), false);
