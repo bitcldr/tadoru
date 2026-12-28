@@ -234,6 +234,7 @@ async fn an_own_change_that_goes_on_is_recorded() {
             let told = refusal(&state, &caller, (&id, (&own(), again)), error.into());
             assert_eq!(told.status, 409, "{told:?}");
             assert!(told.kind.ends_with("/not-settled"), "{told:?}");
+            assert_eq!(told.title, "A change has not settled");
             told
         };
         for again in [SentAgain::ByKey, SentAgain::IsNew] {
@@ -282,12 +283,56 @@ async fn a_change_that_failed_can_have_its_key_in_its_place() {
             hears
         );
         let named = told("secrets/dnssec/static-zone/keys.toml does not read (why)");
-        assert_eq!(named.contains("is in the way"), hears, "{named}");
+        assert_eq!(named.contains(ONLY_COPY), hears, "{named}");
         assert!(
             !names_a_key_file(&named) && !named.contains("(why)"),
             "{named}"
         );
     }
+}
+
+const ONLY_COPY: &str = "Do not delete one, because it can be the only copy of a key. The log of the \
+                         server has the reason and the next step";
+
+/// The words of a reason that the ledger no longer keeps come to each account as they are, with no pointer
+/// to a log that has nothing more.
+/// Break: the reason that is gone comes as a reason that the account cannot read.
+#[tokio::test]
+async fn a_reason_that_is_gone_points_to_no_log() {
+    let (_dir, state, _manager) = four_zones_state(Role::Operator);
+    let (limited, _) = limited_with(&state, &on("static.test", Level::Modify));
+    let id = ZoneId::new("static-zone").unwrap();
+    for token in [crate::testing::TOKEN, &limited] {
+        let caller = caller_of(&state, token).await;
+        let error = CommandError::AlreadyFailed {
+            id: own(),
+            problem: String::from(state::REASON_GONE),
+        };
+        let sent = (&own(), SentAgain::ByKey);
+        let told = refusal(&state, &caller, (&id, sent), error.into());
+        assert!(told.detail.ends_with(state::REASON_GONE), "{told:?}");
+        assert!(told.detail.contains("can be in its place"), "{told:?}");
+        assert!(!told.detail.contains("log of the server"), "{told:?}");
+    }
+}
+
+/// A zone can have the name of a key file. The refusal of its held name keeps its words and its way out.
+/// Break: the look for the names of key files at a refusal that has words of its own.
+#[tokio::test]
+async fn an_apex_is_no_key_file() {
+    let (_dir, state, _manager) = four_zones_state(Role::Operator);
+    let caller = caller_of(&state, crate::testing::TOKEN).await;
+    let zone = ZoneId::new("static-zone").unwrap();
+    let apex = dns_proto::Name::from_text("keys.toml.").unwrap();
+    let error = SignOnError::IsHeld {
+        zone: zone.clone(),
+        apex,
+    };
+    let words = error.to_string();
+    let sent = (&own(), SentAgain::ByKey);
+    let told = refusal(&state, &caller, (&zone, sent), error);
+    assert_eq!(told.detail, words);
+    assert!(words.contains("override keys.toml."), "{words}");
 }
 
 fn names_a_key_file(text: &str) -> bool {

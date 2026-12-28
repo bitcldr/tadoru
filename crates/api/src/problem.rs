@@ -296,6 +296,17 @@ impl Problem {
         }
     }
 
+    /// A change that is not at its end, this one or an earlier one. The title is the same for both, and
+    /// `detail` says which.
+    pub(crate) fn not_settled(detail: impl Into<String>) -> Self {
+        Self::new(
+            StatusCode::CONFLICT,
+            "not-settled",
+            "A change has not settled",
+            detail,
+        )
+    }
+
     fn status(&self) -> StatusCode {
         StatusCode::from_u16(self.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR)
     }
@@ -485,12 +496,7 @@ impl Problem {
             ),
             // An earlier change of signed zones is on its way to its end, and the change wrote
             // nothing. A 409, because the same change can go through once that one ended.
-            CommandError::NotSettled { .. } => Self::new(
-                StatusCode::CONFLICT,
-                "not-settled",
-                "An earlier change has not settled",
-                error.to_string(),
-            ),
+            CommandError::NotSettled { .. } => Self::not_settled(error.to_string()),
             // The change wrote nothing. A 409, because the same change goes through once the runs of
             // the other ones ended.
             CommandError::Busy => Self::new(

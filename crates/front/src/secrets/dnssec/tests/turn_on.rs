@@ -363,7 +363,11 @@ fn a_refused_key_file_has_no_name_in_the_answer() {
             ("mode", ON, "cannot be used"),
             ("mode", NEW, "cannot be used"),
             ("damaged", ON, "is damaged"),
-            ("next", ON, "is in the way"),
+            (
+                "next",
+                ON,
+                "Do not delete one, because it can be the only copy of a key",
+            ),
         ] {
             let (status, answer) = asks.put(zone, body, Some(&one)).await;
             assert!([409, 422].contains(&status), "{zone} {body}: {answer}");

@@ -321,14 +321,7 @@ pub async fn turn_on(
             );
             ([(header::CACHE_CONTROL, "no-store")], Json(answer)).into_response()
         }
-        Ok(Err(error)) => {
-            let told = refusal(&state, &caller, (&id, sent), error);
-            Problem {
-                detail: without_key_files(&id, told.detail),
-                ..told
-            }
-            .into_response()
-        }
+        Ok(Err(error)) => refusal(&state, &caller, (&id, sent), error).into_response(),
         Err(answer) => answer,
     }
 }
@@ -393,15 +386,19 @@ fn refused(detail: impl Into<String>) -> Problem {
     )
 }
 
-/// `words`, or fixed words where they name a file of the keys. Then the log has them: `GET` on this path
-/// names no such file either. A reason of the ledger, and a prepared file of another change, come this way.
+/// The free text `words`, such as a reason of the ledger, or fixed words where it names a file of the keys.
+/// Then the log has it: `GET` on this path names no such file either. A refusal with words of its own does
+/// not come here, because an apex can have the name of a file.
 fn without_key_files(id: &ZoneId, words: String) -> String {
     let names = ["secrets/", "keys.toml", "keys.retired"];
     if !names.iter().any(|name| words.contains(name)) {
         return words;
     }
     in_the_log(id, &words);
-    format!("a key file of the zone {id} is in the way of this change. {LOG_HAS_IT}")
+    format!(
+        "the key files of the zone {id} do not stand as this change needs them. Do not delete one, because \
+         it can be the only copy of a key. {LOG_HAS_IT} and the next step"
+    )
 }
 
 /// Where a person finds the words that an answer leaves out.
@@ -426,15 +423,10 @@ fn goes_on(again: SentAgain) -> Problem {
              can make one more key"
         }
     };
-    Problem::new(
-        StatusCode::CONFLICT,
-        "not-settled",
-        "This change has not settled",
-        format!(
-            "this change is recorded and goes on, so its settings and its new key can still come. Read \
-             the signing of the zone with GET on this path. {next}"
-        ),
-    )
+    Problem::not_settled(format!(
+        "this change is recorded and goes on, so its settings and its new key can still come. Read the \
+         signing of the zone with GET on this path. {next}"
+    ))
 }
 
 /// The answer of `error` for `caller` to the command `own`. The words of a stop can name another zone and
@@ -451,12 +443,16 @@ fn refusal(
         }
         // A change can fail after its key came into its place.
         SignOnError::Command(ref failed @ CommandError::AlreadyFailed { ref problem, .. }) => {
+            // The clean-up of the ledger took the reason, so the log has none either.
+            let reason = match problem == state::REASON_GONE {
+                true => problem.clone(),
+                false => without_key_files(id, caller.reason(problem)),
+            };
             Problem {
                 detail: format!(
                     "this change failed, and its new key can be in its place all the same. Read the \
                      signing of the zone with GET on this path before you send another request. The \
-                     reason: {}",
-                    without_key_files(id, caller.reason(problem))
+                     reason: {reason}"
                 ),
                 ..caller.told(state, failed)
             }
@@ -476,6 +472,14 @@ fn refusal(
                 ..told
             }
         }
+        // A prepared key file of another change is refused by the check of the settings.
+        SignOnError::Command(error @ CommandError::Invalid(_)) => {
+            let told = caller.told(state, &error);
+            Problem {
+                detail: without_key_files(id, told.detail),
+                ..told
+            }
+        }
         SignOnError::Command(error) => caller.told(state, &error),
         SignOnError::NoZone { .. } => crate::zones::absent(id),
         SignOnError::NotOpen => {
@@ -489,15 +493,12 @@ fn refusal(
             // An earlier change that was decided can come to its end before this look.
             Problem::forbidden(format!("{error}. Nothing of this request changed"))
         }
-        SignOnError::NotSettled(_) | SignOnError::StartFirst(_) => Problem::new(
-            StatusCode::CONFLICT,
-            "not-settled",
-            "An earlier change has not settled",
-            error.to_string(),
-        ),
+        SignOnError::NotSettled(_) | SignOnError::StartFirst(_) => {
+            Problem::not_settled(error.to_string())
+        }
         SignOnError::Stopped { reason, .. } => refused(format!(
             "the zone {id} is stopped: {}",
-            caller.reason(&reason)
+            without_key_files(id, caller.reason(&reason))
         )),
         SignOnError::KeyRefused { .. } => {
             in_the_log(id, &error.to_string());

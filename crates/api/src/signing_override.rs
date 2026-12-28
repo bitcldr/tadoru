@@ -430,12 +430,7 @@ fn refusal(error: &OverrideError) -> Problem {
             "Nothing is held at this name",
             error.to_string(),
         ),
-        OverrideError::NotSettled(_) => Problem::new(
-            StatusCode::CONFLICT,
-            "not-settled",
-            "An earlier change has not settled",
-            error.to_string(),
-        ),
+        OverrideError::NotSettled(_) => Problem::not_settled(error.to_string()),
         OverrideError::Changed => Problem::new(
             StatusCode::CONFLICT,
             "signing-changed",
