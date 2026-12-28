@@ -100,8 +100,11 @@ const isForbidden = ({ status, type }: Problem) => status === 403 && type === "/
 // What the form says over a new preview.
 export type DecideNotice =
   | { kind: "line"; phrase: Phrase }
-  // The words of the server.
-  | { kind: "problem"; problem: Problem }
+  // The words of the server, after a line of the console where an earlier try can have worked.
+  | { kind: "problem"; problem: Problem; first?: Phrase }
+
+// The question before a move away while nobody knows what became of a decision.
+export const DECIDE_WORDS = { title: "unsaved.title", text: "zones.signing.decide.leaveText" }
 
 // A decision whose outcome nobody knows. The same request goes again, and no other one.
 export type HeldDecision = { shown: OverrideShown; way: string; typed: string; body: OverrideAsked; problem: Problem }
@@ -136,7 +139,10 @@ export function decideStep(
     if (problem.type === CHANGED) return again(wasUnsure ? "notTaken" : "changed")
     if (problem.type === LOST) return again("lost")
     // It says no more than its words: the server uses it too where it cannot read what became of the decision.
-    if (problem.type === REFUSED) return { kind: "again", notice: { kind: "problem", problem } }
+    if (problem.type === REFUSED) {
+      const notice: DecideNotice = { kind: "problem", problem }
+      return { kind: "again", notice: wasUnsure ? { ...notice, first: phrase("earlier") } : notice }
+    }
   }
   const isOpen = outcome.kind === "unknown" || isUnknown(problem) || problem.type === NOT_SETTLED
   if (isOpen || wasUnsure) return { kind: "unsure", problem }

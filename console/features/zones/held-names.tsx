@@ -4,13 +4,10 @@ import { useTranslation } from "react-i18next"
 import { NavLink } from "@/components/nav/link"
 import { Button } from "@/components/ui/button"
 import { useUnsaved } from "@/contexts/unsaved"
-import type { HeldDecision } from "@/features/zones/signing/decide"
+import { DECIDE_WORDS, type HeldDecision } from "@/features/zones/signing/decide"
 import { DecideDrawer } from "@/features/zones/signing/decide-drawer"
 import { type HeldName, isDecidable } from "@/lib/held-names"
 import { textOf } from "@/lib/phrase"
-
-// The question before a move away while nobody knows what became of a decision.
-const UNKNOWN_WORDS = { title: "unsaved.title", text: "zones.signing.decide.leaveText" }
 
 type HeldNamesProps = {
   names: readonly HeldName[]
@@ -28,7 +25,7 @@ export function HeldNames({ names, decides }: HeldNamesProps) {
   // The decisions whose outcome nobody knows, by their name. Such a name keeps its way back to the same request,
   // also where the server lists it no more.
   const [unsure, setUnsure] = useState<ReadonlyMap<string, HeldDecision>>(new Map())
-  useUnsaved(unsure.size, UNKNOWN_WORDS)
+  useUnsaved(unsure.size, DECIDE_WORDS)
   const left = [...unsure.keys()].filter((name) => !names.some((held) => held.name === name))
 
   function hold(name: string, held: HeldDecision | null) {

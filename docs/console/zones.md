@@ -1506,7 +1506,8 @@ that checks signatures then refuses the answers. If the server cannot read the k
 says so.
 
 An administrator decides about a held name with "Decide", which
-[Decide about a held name](#decide-about-a-held-name) describes.
+[Decide about a held name](#decide-about-a-held-name) describes. If the held zone is turned off, the line says
+"Turn on the zone first." for each account.
 
 "Clients see 2026122501. Your records have 2026122500." gives two serials. The signed zone has a serial of
 its own. It also grows when the server makes new signatures and no record changed.
@@ -1646,7 +1647,11 @@ If all of it worked, a message says what was done, and the form closes. If the f
 this was done", click the red button again. The console sends the same decision, and the server does not act twice.
 You cannot change the choice or the name until the server gives an answer. If you close the form, the page keeps a
 red line with "Decide", which opens the form in this state. If you leave the page, the console asks first, because
-it then forgets the decision. The [Audit](audit.md) page says what became of it.
+it then forgets the decision. It asks while a decision is on its way too. The [Audit](audit.md) page says what
+became of it.
+
+If the form says "An earlier try of this decision can have worked", the server refused the second try and did not say
+what became of the first one. Look at the Audit page and at what stands now before you choose again.
 
 The form gives a name no new key. That stays a command on the server, which the end of
 [Make a new key](#make-a-new-key) names.

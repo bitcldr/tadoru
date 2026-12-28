@@ -105,8 +105,10 @@ export function signingLines(
   if (state === "key_ready") lines.push(line({ key: "zones.signing.keyReady", values: {} }))
   if (state === "held") {
     lines.push(line({ key: "zones.signing.held", values: {} }))
-    lines.push(line({ key: decides ? "zones.signing.heldYou" : "zones.signing.heldAdmin", values: {} }))
-    if (decides) lines.push(line({ key: "zones.signing.heldNewKey", values: { zone: signing.zone } }))
+    // The zone goes on again first. Only then does the server say what stands at the name.
+    const next = decides ? "zones.signing.heldYou" : "zones.signing.heldAdmin"
+    lines.push(line({ key: enabled ? next : "zones.signing.sign.turnOn", values: {} }))
+    if (decides && enabled) lines.push(line({ key: "zones.signing.heldNewKey", values: { zone: signing.zone } }))
   }
   if ((state === "waits" || state === "stopped") && stop !== undefined) {
     const isOff = !enabled && (stop === "waits_for_signature" || stop === "not_served")

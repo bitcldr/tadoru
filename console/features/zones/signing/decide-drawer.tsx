@@ -10,9 +10,11 @@ import { Field, FieldDescription, FieldLabel, FieldLegend, FieldSet } from "@/co
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group"
+import { useUnsaved } from "@/contexts/unsaved"
 import { decideChange, readOverride } from "@/features/zones/reads"
 import {
   bodyOf,
+  DECIDE_WORDS,
   type DecideNotice,
   decideStep,
   type HeldDecision,
@@ -114,6 +116,8 @@ function Decide({ open, onClose, name, zone, intro = [], held, onHold }: DecideD
   const chosen = ways.find((each) => each.id === way)?.take ?? null
   const unsure = held !== null
   const locked = sending || unsure
+  // The decision can reach the server at any moment of a send. The page itself counts one that it keeps.
+  useUnsaved(sending && !unsure ? 1 : 0, DECIDE_WORDS)
   const canSend = !sending && (unsure || (shown !== null && chosen !== null && isTyped(typed, shown.apex)))
 
   function onSubmit(event: FormEvent<HTMLFormElement>) {
@@ -131,7 +135,8 @@ function Decide({ open, onClose, name, zone, intro = [], held, onHold }: DecideD
         if (step.kind === "unsure") {
           onHold({ shown, way, typed, body, problem: step.problem })
           setFocus((count) => count + 1)
-          return changed
+          // A read of a zone that is gone takes its page away, and the only request that can go again with it.
+          return body.action === "delete" ? { kind: "zone-list" } : changed
         }
         onHold(null)
         switch (step.kind) {
@@ -326,7 +331,16 @@ function Ways({ id, ways, value, locked, onChange }: WaysProps) {
 function Notice({ id, notice }: { id: string; notice: DecideNotice | null }) {
   const { t } = useTranslation()
   if (notice === null) return null
-  if (notice.kind === "problem") return <ProblemLines id={id} problem={notice.problem} />
+  if (notice.kind === "problem") {
+    return notice.first === undefined ? (
+      <ProblemLines id={id} problem={notice.problem} />
+    ) : (
+      <div id={id} tabIndex={-1} role="alert" className="flex flex-col gap-2 text-sm outline-none">
+        <p className="text-crimson">{textOf(notice.first, t)}</p>
+        <ProblemLines problem={notice.problem} live={false} />
+      </div>
+    )
+  }
   return (
     <p id={id} tabIndex={-1} role="alert" className="text-ochre text-sm outline-none">
       {textOf(notice.phrase, t)}

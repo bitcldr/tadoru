@@ -61,7 +61,7 @@ const noAnswer = () => {
 
 type Account = { role?: Role; rights?: Rights }
 type Play = {
-  takes?: readonly (() => Response)[]
+  takes?: readonly (() => Response | Promise<Response>)[]
   checks?: readonly (() => Response)[]
   signing?: readonly object[]
   zone?: object
@@ -69,6 +69,8 @@ type Play = {
   // The names of the health on the Zones page, one list for each read, and the zones of its list.
   names?: readonly (readonly object[])[]
   list?: readonly object[]
+  // Whether the server has no zone after the first decision.
+  goneAfterTake?: boolean
 }
 
 function mount(place: "zone" | "zones", play: Play) {
@@ -83,6 +85,7 @@ function mount(place: "zone" | "zones", play: Play) {
     if (path === "/api/zones") return json(list)
     if (path === "/api/health")
       return json({ live: true, revision: 7, listen: [], withheld_names: at(names, "health") })
+    if (play.goneAfterTake && counts.take > 0 && path.startsWith("/api/zones/home")) return refuses(404, "not-found")()
     if (path === "/api/zones/home") return json({ ...ZONE, ...zone }, 200, { etag: '"7.zone"' })
     if (path === "/api/zones/home/records") return json({ records: [], version: "v1", zone: "home" })
     if (path === "/api/zones/home/signing" && request.method === "GET") return json(at(signing, "signing"))
@@ -108,6 +111,9 @@ const DIALOG = { name: "Decide about home.example" }
 const drawers = () => screen.queryAllByRole("dialog", DIALOG).length
 const drawer = () => within(screen.getByRole("dialog", DIALOG))
 const text = () => screen.getByRole("dialog", DIALOG).textContent ?? ""
+// A name of the health that no zone has, and another zone in the list.
+const GONE = [{ name: "home.example.", reason: "signed_before" }]
+const ZONE_ROW = { ...ZONE, id: "other", name: "other.example." }
 const RED = /^(End the hold|Stop signing now|Delete the zone)$/
 const red = () => drawer().getByRole("button", { name: RED }) as HTMLButtonElement
 const reds = () => drawer().queryAllByRole("button", { name: RED }).length
@@ -151,23 +157,30 @@ const zones = (level: "view" | "modify" | "delete"): Rights => ({
   sections: [{ section: "zones", level }],
   zones: [],
 })
-const RIGHTS: readonly [string, Account, boolean][] = [
-  ["the role viewer", { role: "viewer" }, false],
-  ["the role operator", { role: "operator" }, false],
-  ["delete on zones", { role: "limited", rights: zones("delete") }, false],
-  ["the rights of an administrator from a group", { role: "limited", rights: { ...zones("view"), admin: true } }, true],
-  ["the role admin", { role: "admin" }, true],
+// Each account, whether it decides, and whether it sees the held names of the Zones page.
+const RIGHTS: readonly [string, Account, boolean, boolean][] = [
+  ["the role viewer", { role: "viewer" }, false, true],
+  ["the role operator", { role: "operator" }, false, true],
+  ["delete on zones", { role: "limited", rights: zones("delete") }, false, false],
+  [
+    "the rights of an administrator from a group",
+    { role: "limited", rights: { ...zones("view"), admin: true } },
+    true,
+    true,
+  ],
+  ["the role admin", { role: "admin" }, true, true],
 ]
-for (const [name, account, can] of RIGHTS) {
+for (const [name, account, can, sees] of RIGHTS) {
   test(`an account with ${name} ${can ? "gets" : "does not get"} the decision, and no page asks for it alone`, async () => {
     const page = mount("zone", { account })
     await screen.findByRole("heading", { name: "Held" })
     assert.equal(screen.queryAllByRole("button", { name: "Decide" }).length, can ? 1 : 0)
     assert.equal(page.checked(), 0)
     page.unmount()
-    if (account.role === "viewer" || account.role === "limited") return
-    const list = mount("zones", { account, names: [[{ name: "home.example.", reason: "signed_before" }]] })
-    await screen.findByText("home.example")
+    const list = mount("zones", { account, list: [ZONE_ROW], names: [GONE] })
+    await screen.findByRole("link", { name: "other.example" })
+    if (sees) await screen.findByText("home.example")
+    assert.equal(screen.queryAllByRole("heading", { name: "Held names" }).length, sees ? 1 : 0)
     assert.equal(screen.queryAllByRole("button", DIALOG).length, can ? 1 : 0)
     assert.equal(list.checked(), 0)
   })
@@ -333,6 +346,85 @@ test("an unknown outcome is named as unknown, and only the same request goes aga
   assert.equal(screen.queryAllByText(words("decide.unsureClosed", { name: "home.example" })).length, 0)
 })
 
+test("while a decision is on its way, a move away and a reload ask, on both pages", async () => {
+  const user = userEvent.setup()
+  const never = () => new Promise<Response>(() => {})
+  for (const place of ["zone", "zones"] as const) {
+    const page = mount(place, { takes: [never], names: [GONE] })
+    // What the history of a browser asks each blocker before a reload. The history of a test has no such event.
+    const reloadAsks = () =>
+      page.router.history
+        ._getBlockers()
+        .some(({ enableBeforeUnload: asks }) => (typeof asks === "function" ? asks() : (asks ?? true)))
+    if (place === "zone") await openForm(user)
+    else await user.click(await screen.findByRole("button", DIALOG))
+    await screen.findByRole("dialog", DIALOG)
+    await pick(user, SERVE)
+    await user.type(field(), "home.example")
+    assert.equal(reloadAsks(), false, place)
+    await user.click(red())
+    await waitFor(() => assert.equal(page.asks().length, 1))
+    assert.equal(reloadAsks(), true, place)
+    const from = page.router.state.location.pathname
+    void page.router.navigate({ to: "/audit/" as never })
+    const question = await screen.findByRole("alertdialog")
+    assert.equal(within(question).getAllByText(words("decide.leaveText")).length, 1)
+    assert.equal(page.router.state.location.pathname, from)
+    page.unmount()
+  }
+})
+
+test("the question keeps its words while an unknown decision goes again", async () => {
+  const user = userEvent.setup()
+  const page = mount("zone", {
+    takes: [refuses(500, "internal"), () => new Promise<Response>(() => {})],
+  })
+  await openForm(user)
+  await decide(user)
+  await drawer().findByText(words("decide.unsure"))
+  await user.click(red())
+  await waitFor(() => assert.equal(page.asks().length, 2))
+  void page.router.navigate({ to: "/audit/" as never })
+  const question = await screen.findByRole("alertdialog")
+  assert.equal(within(question).getAllByText(words("decide.leaveText")).length, 1)
+})
+
+test("a refusal after a lost try says first that the earlier try can have worked, and the form is free", async () => {
+  const user = userEvent.setup()
+  const page = mount("zone", {
+    takes: [refuses(500, "internal"), refuses(409, "signing-refused", "the clock stands")],
+  })
+  await openForm(user)
+  await decide(user)
+  await drawer().findByText(words("decide.unsure"))
+  await user.click(red())
+  await startsAgain(page, 2)
+  const says = drawer().getByRole("alert").textContent ?? ""
+  assert.equal(says, `${words("decide.earlier")}The title of signing-refusedthe clock stands`)
+  assert.match(says, /^An earlier try/)
+  assert.equal(document.activeElement?.getAttribute("role"), "alert")
+})
+
+test("an unknown deletion keeps the page and its decision, also where the zone is gone", async () => {
+  const user = userEvent.setup()
+  const ways = [{ action: "delete", ask: "delete-1", words: "The records go." }]
+  const page = mount("zone", {
+    takes: [refuses(500, "internal"), done("delete")],
+    checks: [() => json(preview(1, { ways }))],
+    goneAfterTake: true,
+  })
+  await openForm(user)
+  await decide(user, "Delete the zone with its files")
+  await drawer().findByText(words("decide.unsure"))
+  // A read that starts now has its time to end.
+  await new Promise((go) => setTimeout(go, 100))
+  assert.equal(drawers(), 1)
+  await user.click(red())
+  await waitFor(() => assert.equal(page.router.state.location.pathname, "/zones/"))
+  assert.deepEqual(page.asks(), ["delete-1", "delete-1"])
+  assert.deepEqual(toasts, ["success: Deleted the zone home.example | the hold ended with the serial 9"])
+})
+
 test("the way back to an unknown decision stays while the tab shows another state", async () => {
   const user = userEvent.setup()
   mount("zone", { takes: [refuses(500, "internal"), done("serve")], signing: [HELD, SIGNED] })
@@ -423,7 +515,6 @@ test("an administrator goes from Stop signing to the decision, and nobody else s
   }
 })
 
-const GONE = [{ name: "home.example.", reason: "signed_before" }]
 test("a name with no zone has the decision on the Zones page, and it goes from the block after a success", async () => {
   const user = userEvent.setup()
   const page = mount("zones", { names: [GONE, []], takes: [done("leave")] })

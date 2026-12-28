@@ -7,7 +7,7 @@ import { Button } from "@/components/ui/button"
 import { useUnsaved } from "@/contexts/unsaved"
 import { PanelWord } from "@/features/zones/panel-parts"
 import type { SigningRead } from "@/features/zones/reads"
-import { canDecide, type HeldDecision } from "@/features/zones/signing/decide"
+import { canDecide, DECIDE_WORDS, type HeldDecision } from "@/features/zones/signing/decide"
 import { DecideDrawer } from "@/features/zones/signing/decide-drawer"
 import { DsRecord } from "@/features/zones/signing/ds-record"
 import { signingDs } from "@/features/zones/signing/ds"
@@ -30,8 +30,6 @@ import { textOf } from "@/lib/phrase"
 
 // The question before a move away while nobody knows what became of the last send.
 const UNKNOWN_WORDS = { title: "unsaved.title", text: "zones.signing.sign.leaveText" }
-
-const DECIDE_WORDS = { title: "unsaved.title", text: "zones.signing.decide.leaveText" }
 
 const CLOSED = { open: false, intro: [] }
 

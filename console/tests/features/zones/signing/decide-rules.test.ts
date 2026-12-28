@@ -144,10 +144,17 @@ test("each refusal asks for a new preview, with words that say no more than the 
   assert.deepEqual(step(failed(409, "signing-changed"), true), line("notTaken"))
   assert.deepEqual(step(failed(409, "signing-unknown")), line("lost"))
   for (const unsure of [false, true]) {
-    const problem = refusal(409, "/problems/signing-refused")
-    assert.deepEqual(step({ kind: "failed", problem }, unsure), { kind: "again", notice: { kind: "problem", problem } })
     assert.equal(step(failed(404, "nothing-held"), unsure)?.kind, "gone")
   }
+  // The server gives this type too where it cannot read what became of the decision.
+  const refused = refusal(409, "/problems/signing-refused")
+  const outcome = { kind: "failed", problem: refused } as const
+  const earlier = { key: `${WORDS}earlier`, values: {} }
+  const plain = { kind: "again", notice: { kind: "problem", problem: refused } }
+  const late = { kind: "again", notice: { kind: "problem", problem: refused, first: earlier } }
+  assert.deepEqual(step(outcome), plain)
+  assert.deepEqual(step(outcome, true), late)
+  assert.deepEqual(step({ ...outcome, afterNoAnswer: true }), late)
   const bad = refusal(400, "/problems/bad-request")
   assert.deepEqual(step({ kind: "failed", problem: bad }), { kind: "again", notice: { kind: "problem", problem: bad } })
   assert.equal(step(failed(403, "forbidden"))?.kind, "forbidden")

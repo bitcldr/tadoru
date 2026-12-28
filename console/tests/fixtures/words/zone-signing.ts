@@ -551,6 +551,10 @@ export const ZONE_SIGNING_WORDS: readonly (readonly [string, string])[] = [
     "zones.signing.decide.changed",
     "Something changed since you read this, so the server did nothing. Below is what stands now.",
   ],
+  [
+    "zones.signing.decide.earlier",
+    "An earlier try of this decision can have worked. The Audit page says what became of it. Below is what stands now.",
+  ],
   ["zones.signing.decide.notTaken", "The server did not take this decision. Below is what stands now."],
   [
     "zones.signing.decide.lost",

@@ -194,6 +194,13 @@ test("a held zone says who decides, by the account", () => {
   ])
 })
 
+test("a held zone that is turned off says to turn it on first, and gives nobody a decision", () => {
+  for (const decides of [false, true]) {
+    const keys = lines(unsigned("held"), decides, false).map(({ key }) => key)
+    assert.deepEqual(keys, ["zones.signing.held", "zones.signing.sign.turnOn"])
+  }
+})
+
 test("each warning has its words, and the two with numbers name them", () => {
   const codes = codesOf<SigningWarningCode>("SigningWarningCode")
   assert.equal(codes.length >= 7, true)

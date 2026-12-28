@@ -4678,6 +4678,7 @@
         "notSettled": "A change of this name is not at its end. Read again in a moment.",
         "forbidden": "Only an administrator decides about this name.",
         "changed": "Something changed since you read this, so the server did nothing. Below is what stands now.",
+        "earlier": "An earlier try of this decision can have worked. The Audit page says what became of it. Below is what stands now.",
         "notTaken": "The server did not take this decision. Below is what stands now.",
         "lost": "A restore of the server ended this decision, and nobody knows if it was done. Below is what stands now.",
         "unsure": "It is not known yet if this was done. The red button sends the same decision again, and the server does not act twice.",
