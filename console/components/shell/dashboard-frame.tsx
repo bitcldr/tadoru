@@ -67,7 +67,7 @@ export function DashboardFrame({ children }: Readonly<{ children: React.ReactNod
         {/* The primitive gives the panel a left margin when the sidebar
             hides fully. The rail of icons keeps its own room, so the margin
             goes, and the icons have 1rem on each side. */}
-        <SidebarInset className="md:peer-data-[variant=inset]:peer-data-[state=collapsed]:peer-data-[collapsible=icon]:ml-0">
+        <SidebarInset className="min-w-0 md:peer-data-[variant=inset]:peer-data-[state=collapsed]:peer-data-[collapsible=icon]:ml-0">
           <ContractLine className="md:rounded-t-xl" />
           <BlockingProvider>
             <CrumbProvider>
