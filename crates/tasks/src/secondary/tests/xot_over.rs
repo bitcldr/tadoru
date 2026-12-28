@@ -189,20 +189,32 @@ async fn two_entries_at_one_port_each_name_their_own_transport() {
     }
 }
 
+/// A primary that answers REFUSED to every query of `catalog.test`, so a try of that zone ends at
+/// once. A primary that does not answer holds a try for three sends of 2 seconds each.
+async fn refuses() -> Primary {
+    let served = Served {
+        refused: true,
+        ..Served::at(1)
+    };
+    Primary::new(&[("catalog.test", served)]).await
+}
+
 /// A member of a secondary catalog zone whose `[member]` writes a TLS list asks that list over
 /// TLS: the refresh task loads its copy over TLS, the header names the transport, and no octet
 /// that the member sent shows its name in clear. The member's own file writes no primaries, and
-/// the catalog fetches its own copy over plain DNS from a primary that does not answer. Break: the
+/// the catalog asks for its own copy over plain DNS, from a primary that refuses. Break: the
 /// channel of a member read from its own file, which asks the TLS address over plain DNS.
 #[tokio::test]
 async fn a_member_of_a_tls_table_loads_over_tls() {
     let source = source(10).await;
+    let refuses = refuses().await;
     let (authority, clients) = trusted();
     let tls = TlsPrimary::start(ip(2), &source, dot(&authority)).await;
     let catalog = format!(
-        "name = \"catalog.test\"\nkind = \"secondary_catalog\"\nprimaries = [\"127.0.0.9:9\"]\n\
+        "name = \"catalog.test\"\nkind = \"secondary_catalog\"\nprimaries = [\"{}\"]\n\
          member_names = [\"copy.test\"]\nmin_retry = 3600\nmax_retry = 3600\n\
          [member]\nprimaries = [\"{}\"]\n",
+        refuses.address,
         tls.entry()
     );
     let member = String::from(
@@ -228,6 +240,7 @@ async fn a_member_of_a_tls_table_loads_over_tls() {
 /// Break: the channel of a member kept from an older revision, which asks with the old pins.
 #[tokio::test]
 async fn a_member_asks_with_the_rotated_pins_of_its_table() {
+    let refuses = refuses().await;
     for profile in [false, true] {
         let source = source(10).await;
         let (authority, clients) = trusted();
@@ -241,9 +254,12 @@ async fn a_member_asks_with_the_rotated_pins_of_its_table() {
             )
         };
         let catalog = |pin: dns_proto::KeyPin| {
-            let head = "name = \"catalog.test\"\nkind = \"secondary_catalog\"\n\
-                        primaries = [\"127.0.0.9:9\"]\nmember_names = [\"copy.test\"]\n\
-                        min_retry = 3600\nmax_retry = 3600\n";
+            let head = format!(
+                "name = \"catalog.test\"\nkind = \"secondary_catalog\"\n\
+                 primaries = [\"{}\"]\nmember_names = [\"copy.test\"]\n\
+                 min_retry = 3600\nmax_retry = 3600\n",
+                refuses.address
+            );
             let slow = "min_retry = 3600\nmax_retry = 3600\n";
             match profile {
                 false => format!("{head}[member]\n{}{slow}", list(pin)),
