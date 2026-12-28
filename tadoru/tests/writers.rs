@@ -1728,26 +1728,52 @@ fn a_prefixed_raw_string_is_blanked_whole() {
     assert!(faults("crates/state/src/x.rs", c, &mut BTreeSet::new()).is_empty());
 }
 
-/// The files that say that the key of the second factors is durable, so that it can seal: the function with its own
-/// tests, the one caller of the product, and a test. The compiler cannot hold that duty of the caller.
-const DURABLE_KEYS: [&str; 4] = [
-    "crates/state/src/auth/second_factor.rs",
+/// The tests that say that a key of the second factors is durable, so that it can seal, with no file of it.
+const DURABLE_IN_TESTS: [&str; 2] = [
     "crates/state/src/auth/second_factor/tests.rs",
-    "crates/front/src/secrets/seal_key.rs",
     "crates/api/src/routes/second_factor_tests.rs",
 ];
 
-/// No other file names `SealingKey::of_durable`, and each of these does. Break: a call of it in a route.
+/// The files outside [`DURABLE_IN_TESTS`] that name `SealingKey::of_durable`, each once for each use. The
+/// function itself is no use.
+fn durable_keys(files: &[(String, String)]) -> Vec<&str> {
+    let word = |text: &str| Token::Word(String::from(text));
+    let mut found = Vec::new();
+    for (shown, source) in files {
+        if DURABLE_IN_TESTS.contains(&shown.as_str()) {
+            continue;
+        }
+        let tokens = tokens(&code(source));
+        for (at, token) in tokens.iter().enumerate() {
+            let declared = at > 0 && tokens[at - 1] == word("fn");
+            if *token == word("of_durable") && !declared {
+                found.push(shown.as_str());
+            }
+        }
+    }
+    found
+}
+
+/// The product calls a key of the second factors durable at one place, in the owner of its file. The compiler cannot
+/// hold that duty of the caller. Break: a second call, in a route or in a file that has the word already.
 #[test]
 fn only_the_owner_of_its_file_calls_a_seal_key_durable() {
-    let named: BTreeSet<String> = files(&root())
-        .into_iter()
-        .filter(|(_, source)| {
-            tokens(&code(source)).contains(&Token::Word(String::from("of_durable")))
-        })
-        .map(|(shown, _)| shown)
-        .collect();
-    assert_eq!(named, DURABLE_KEYS.map(String::from).into());
+    let owner = "crates/front/src/secrets/seal_key.rs";
+    let made = "crates/state/src/auth/second_factor.rs";
+    let mut files = files(&root());
+    assert_eq!(durable_keys(&files), [owner]);
+    for test in DURABLE_IN_TESTS {
+        assert!(files.iter().any(|(shown, _)| shown == test), "{test}");
+    }
+    for more in [owner, made, "crates/api/src/routes/login.rs"] {
+        let at = files.iter().position(|(shown, _)| shown == more).unwrap();
+        let kept = files[at].1.clone();
+        files[at]
+            .1
+            .push_str("fn more(key: Arc<SealKey>) { SealingKey::of_durable(key); }");
+        assert_eq!(durable_keys(&files).len(), 2, "{more}");
+        files[at].1 = kept;
+    }
 }
 
 /// The crates whose files name no owner type of a part. `state` holds the owner types, and

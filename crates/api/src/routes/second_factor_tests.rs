@@ -218,6 +218,24 @@ async fn a_factor_that_comes_on_during_the_hash_answers_as_a_wrong_password() {
     }
 }
 
+/// A wrong password gets the second ask for the factor too, on each route, so the ask itself tells nothing by its
+/// time. Break: ask again only where the password was right, in one of the three routes.
+#[tokio::test]
+async fn a_wrong_password_gets_the_second_ask_too() {
+    for uses in USES {
+        let (_dir, state, router) = door();
+        for password in [WRONG, PASSWORD] {
+            let request = uses.asks(&state, password);
+            let (asked, asks) = std::sync::mpsc::channel();
+            hooks::after_the_second_ask(&tester(&state), move |_| asked.send(()).unwrap());
+            let (status, answer) = call(&router, request).await;
+            let right = password == PASSWORD;
+            assert_eq!(status == StatusCode::OK, right, "{uses:?}: {answer}");
+            assert_eq!(asks.try_recv(), Ok(()), "{uses:?}, right: {right}");
+        }
+    }
+}
+
 /// The factor comes on after the second ask, or the store fails then. The write finds it, so there is no session,
 /// no token and no new password, and the answer, the count and the reason in the log are again those of a wrong
 /// password. Breaks, each alone: the condition out of the write of a session; out of the check that the other two

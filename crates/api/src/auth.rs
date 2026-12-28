@@ -1910,8 +1910,9 @@ impl Attempts {
     /// A login checks here before it waits for the hashing permit, so a stranger past a limit
     /// costs no hash, and it reserves after the permit. So the permits bound the tries
     /// that hash, and a flood of logins that wait cannot fill the room of the tries in flight that a
-    /// token or a session needs. A try with a right password stays open past its permit, until its
-    /// write ends. Found by review.
+    /// token or a session needs. A try with a right password that goes on to its write stays open
+    /// past its permit, until the write ends. One that the second look at the factor refuses is
+    /// counted before the permit of a login is back. Found by review.
     pub fn check(&self, keys: &[Key]) -> Result<(), Problem> {
         let keys = normal(keys);
         // The lock is released at the end of this block, before the line is written.
