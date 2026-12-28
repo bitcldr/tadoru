@@ -657,13 +657,11 @@ async fn two_session_cookies_are_refused_before_anything_is_read() {
         assert_eq!(body["type"], "/problems/two-session-cookies", "{uri}");
     }
     assert_eq!(reads(), before, "a store was read");
-    for key in [
-        "cred 192.0.2.9",
-        "login 192.0.2.9",
-        "id feedfacecafe",
-        "id testtoken",
-    ] {
+    for key in ["cred 192.0.2.9", "login 192.0.2.9"] {
         assert_eq!(state.attempts.count(key), (0, 0), "{key}");
+    }
+    for id in ["feedfacecafe", "testtoken"] {
+        assert_eq!(state.attempts.count_of_id(id), (0, 0), "{id}");
     }
     // The name of the other door, twice, is no session cookie of the door.
     let other = Request::builder()

@@ -1538,8 +1538,11 @@ impl Key {
     /// The keys of one attempt of `class` at `what`, from `address`.
     ///
     /// `what` is the name or the identifier. On a TCP door, the address is the client's, and the
-    /// key of a login's name carries its prefix. So a stranger who locks a name from one address
-    /// leaves it open from another. No key counts one name across addresses: such a key lets any
+    /// key of the name or the identifier carries its prefix. So a stranger who locks a name from one
+    /// address leaves it open from another, and so does somebody with an old cookie, which has the
+    /// identifier of the session and a secret that is not good any more. The secret of a credential
+    /// has 32 random bytes, so guesses from many addresses find none. No key counts one name across
+    /// addresses: such a key lets any
     /// stranger lock that name out for everybody. The count of each account over every address
     /// ([`Attempts::account_open`]) is no key, and it holds a login only from a prefix that did not
     /// log in to that account lately. With no address, which is the socket, there is
@@ -1556,7 +1559,7 @@ impl Key {
         let mut keys = vec![Self {
             text: match class {
                 Class::Login => format!("name {origin} {what}"),
-                Class::Credential => format!("id {what}"),
+                Class::Credential => format!("id {origin} {what}"),
             },
             limit: FAILURES,
             clears: true,
@@ -1631,8 +1634,7 @@ impl std::fmt::Display for Prefix {
 fn shown(text: &str) -> &str {
     let mut words = text.splitn(3, ' ');
     match (words.next(), words.next()) {
-        (Some("id"), _) => "id",
-        (Some("name"), Some(origin)) => &text[..5 + origin.len()],
+        (Some(kind @ ("id" | "name")), Some(origin)) => &text[..kind.len() + 1 + origin.len()],
         _ => text,
     }
 }
@@ -2009,13 +2011,25 @@ impl Attempts {
     /// The failures that are done for the identifier `what` on the socket, for a test.
     #[cfg(test)]
     fn failures(&self, what: &str) -> u32 {
-        self.count(&format!("id {what}")).0
+        self.count(&format!("id socket {what}")).0
     }
 
     /// The reservations in flight for the identifier `what` on the socket, for a test.
     #[cfg(test)]
     fn reserved(&self, what: &str) -> u32 {
-        self.count(&format!("id {what}")).1
+        self.count(&format!("id socket {what}")).1
+    }
+
+    /// The failures and the reservations of the identifier `id` over every address, for a test.
+    #[cfg(test)]
+    pub(crate) fn count_of_id(&self, id: &str) -> (u32, u32) {
+        let end = format!(" {id}");
+        self.locked()
+            .iter()
+            .filter(|(key, _)| key.starts_with("id ") && key.ends_with(&end))
+            .fold((0, 0), |(failures, reserved), (_, count)| {
+                (failures + count.failures, reserved + count.reserved)
+            })
     }
 
     /// The failures and the reservations of the key whose text is `text`, for a test.
@@ -2712,7 +2726,7 @@ mod tests {
             .allow_ids(&["fresh", "b"])
             .expect_err("b is at its limit");
         assert_eq!(attempts.locked().len(), TRACKED);
-        assert!(!attempts.locked().contains_key("id fresh"));
+        assert!(!attempts.locked().contains_key("id socket fresh"));
         assert_eq!(
             attempts.failures("t0"),
             1,
@@ -2810,7 +2824,7 @@ mod tests {
         assert!(lines[0].contains(r#"refusal="in_flight""#), "{logged}");
         assert!(lines[1].contains(r#"refusal="attempts""#), "{logged}");
         assert!(
-            lines.iter().all(|line| line.contains(r#"key="id""#)),
+            lines.iter().all(|line| line.contains(r#"key="id socket""#)),
             "{logged}"
         );
     }
@@ -2912,7 +2926,7 @@ mod tests {
         assert_eq!(attempts.reserved("first"), 0);
         assert_eq!(attempts.failures("first"), 0);
         assert!(
-            !attempts.locked().contains_key("id first"),
+            !attempts.locked().contains_key("id socket first"),
             "an empty entry stayed"
         );
 
@@ -2977,7 +2991,11 @@ mod tests {
         );
         assert_eq!(
             texts(Class::Credential, "2001:db8:1:2:3:4:5:6", "tok"),
-            ["id tok", "cred 2001:db8:1:2::/64", "cred 2001:db8:1::/48"]
+            [
+                "id 2001:db8:1:2::/64 tok",
+                "cred 2001:db8:1:2::/64",
+                "cred 2001:db8:1::/48"
+            ]
         );
         assert_eq!(texts(Class::Login, "::1", "x")[0], "name ::/64 x");
         let socket: Vec<String> = Key::of(Class::Login, None, "uid:1000 alice")

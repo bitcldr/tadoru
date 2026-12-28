@@ -287,10 +287,10 @@ async fn each_refused_token_counts_with_its_door() {
     let metrics = recorder.handle();
     let _recorder = metrics::set_default_local_recorder(&recorder);
     let (_dir, state, _manager, _) = crate::testing::served();
-    // The socket shares the key of the identifier, so all of its tries are refused too.
+    // The socket has a count of the identifier of its own, apart from the one of an address.
     let statuses = [
         (Door::Console, [StatusCode::UNAUTHORIZED; 10].as_slice(), 2),
-        (Door::Socket, &[], 12),
+        (Door::Socket, &[StatusCode::UNAUTHORIZED; 10], 2),
     ];
     for (door, unauthorized, refused) in statuses {
         let router = crate::testing::router(state.clone(), door);

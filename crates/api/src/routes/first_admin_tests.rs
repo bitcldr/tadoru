@@ -223,7 +223,7 @@ async fn the_setup_state_is_open_on_every_door() {
             let (body, _) = answer(read(Some(credential.clone()))).await;
             assert_eq!(body, usable, "{door:?} {credential:?}");
         }
-        assert_eq!(attempts.count("id testtoken"), (0, 0), "{door:?}");
+        assert_eq!(attempts.count_of_id("testtoken"), (0, 0), "{door:?}");
         assert_eq!(attempts.count("cred 192.0.2.9"), (0, 0), "{door:?}");
 
         // A missing token is not usable, and the answer names no path.

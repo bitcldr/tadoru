@@ -447,7 +447,7 @@ async fn a_session_that_ends_while_its_read_waits_is_refused() {
         .and_then(|(_, value)| value.split_once('.'))
         .map(|(id, _)| id)
         .unwrap();
-    assert_eq!(state.attempts.count(&format!("id {id}")), (1, 0));
+    assert_eq!(state.attempts.count_of_id(id), (1, 0));
 
     assert_eq!(proving(&state).await.unwrap().unwrap_err().status, 401);
 }
@@ -508,11 +508,11 @@ async fn a_credential_that_waited_counts_no_failure() {
         (503, "/problems/accounts-busy")
     );
     let (id, _) = wrong.split_once('.').unwrap();
-    assert_eq!(state.attempts.count(&format!("id {id}")), (0, 0));
+    assert_eq!(state.attempts.count_of_id(id), (0, 0));
     // The control: the same token with the store free counts one failure.
     let refused = crate::auth::prove(&state, &asked, None, || 1000, crate::auth::Changes::No).await;
     assert_eq!(refused.map(|_| ()).unwrap_err().status, 401);
-    assert_eq!(state.attempts.count(&format!("id {id}")), (1, 0));
+    assert_eq!(state.attempts.count_of_id(id), (1, 0));
 }
 
 /// Sixteen proofs of one token at once, all waiting for a held store, all prove the caller once
@@ -875,7 +875,7 @@ async fn a_burst_at_one_identifier_judges_ten() {
     let answers = answers_of_a_burst(&state, vec![(token.clone(), None); 40], 40).await;
     assert_eq!((of(&answers, 401), of(&answers, 429)), (10, 30));
     let (id, _) = token.split_once('.').unwrap();
-    assert_eq!(state.attempts.count(&format!("id {id}")), (10, 0));
+    assert_eq!(state.attempts.count_of_id(id), (10, 0));
     until("the places came back", || state.auth_reads.free() == 256).await;
 }
 

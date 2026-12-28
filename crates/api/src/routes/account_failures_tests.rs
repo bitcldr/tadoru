@@ -799,3 +799,42 @@ async fn the_alarm_of_an_account_is_one_row_of_the_audit() {
         Some("100 failed logins in an hour")
     );
 }
+
+/// Ten requests with the cookie of before from one address: the session with its new secret still works from another
+/// address. From the first address it waits, though the secret is good, and a success elsewhere does not clear that.
+/// Breaks, each alone: one count for all addresses, no count of the session.
+#[tokio::test]
+async fn an_old_cookie_locks_the_session_out_from_its_own_address_alone() {
+    let (_dir, router, state, tester) = door();
+    let (secret, old) = [(); 2].map(|()| tadoru_core::Secret::generate(32)).into();
+    let now = crate::routes::now_seconds();
+    let session = state::Session {
+        id: String::from("feedfacecafe"),
+        verifier: tadoru_core::hash_token(&secret),
+        account: tester.clone(),
+        csrf: String::from("the-forgery-token"),
+        created_at: UnixSeconds::new(now),
+        expires_at: UnixSeconds::new(now + 600),
+    };
+    let mark = state.auth.account(&tester).unwrap().unwrap().mark;
+    let stands = state::LoginStands::new(&mark, None);
+    let started = state.auth.start_session(&session, stands, None).unwrap();
+    assert!(started.is_done());
+    let ask = |client: &str, secret: &tadoru_core::Secret| {
+        let name = crate::auth::cookie_name(crate::Door::Api);
+        let request = Request::builder()
+            .uri("/api/session")
+            .header("x-forwarded-for", client)
+            .header("cookie", format!("{name}=feedfacecafe.{}", secret.expose()))
+            .body(Body::empty())
+            .unwrap();
+        status_of(&router, request)
+    };
+    let (here, there) = ("198.51.100.7", "198.51.100.8");
+    for _ in 0..10 {
+        assert_eq!(ask(here, &old).await, StatusCode::UNAUTHORIZED);
+    }
+    assert_eq!(ask(here, &old).await, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(ask(there, &secret).await, StatusCode::OK);
+    assert_eq!(ask(here, &secret).await, StatusCode::TOO_MANY_REQUESTS);
+}

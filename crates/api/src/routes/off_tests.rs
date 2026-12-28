@@ -98,13 +98,13 @@ async fn no_credential_of_an_account_that_is_off_works() {
             .split('.')
             .next()
             .unwrap();
-        let before = state.attempts.count(&format!("id {id}"));
+        let before = state.attempts.count_of_id(id);
         let (status, _, body) = answered(&router, read_with("authorization", &bearer)).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED, "{door:?} {body}");
         let unknown = "Bearer feedfacecafe.0011223344";
         let (_, _, stranger) = answered(&router, read_with("authorization", unknown)).await;
         assert_eq!(body, stranger, "the answer says that the account is off");
-        assert_ne!(state.attempts.count(&format!("id {id}")), before);
+        assert_ne!(state.attempts.count_of_id(id), before);
         let (status, _, body) = answered(&router, read_with("cookie", &cookie)).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED, "{door:?} {body}");
         if door == crate::Door::Socket {

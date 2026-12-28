@@ -389,7 +389,7 @@ never use up the budget of a login.
 | Failed logins of one name from one address            | 10             |
 | Every failed login from one address                   | 30             |
 | Every failed login from one IPv6 `/48`                | 120            |
-| Failed tries of one token or one session              | 10             |
+| Failed tries of one token or session from one address | 10             |
 | Every failed token or session from one address        | 30             |
 | Every failed token or session from one IPv6 `/48`     | 120            |
 
@@ -403,8 +403,9 @@ and all the changes together. The rows of an address count both. Past a
 limit, the answer is 429 and says
 how many seconds to wait. A try that answers 503 `accounts-busy`, because the accounts did not
 answer in time, counts no failure. A good password or token clears the count of its name or
-token. The count of the address stays until its minute ends. So a stranger who guesses at your
-name from another address does not lock you out.
+token from that address. The count of the address stays until its minute ends. So a stranger who guesses at your
+name from another address does not lock you out. A program that still sends an old cookie of your session from another
+address does not lock you out either.
 
 Each failed login writes the line `a login failed` at `INFO`, with the door, the client and the
 uid. The line names a name only where an account has that name, as the stored name of that
