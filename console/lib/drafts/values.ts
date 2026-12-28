@@ -113,7 +113,6 @@ export function canReset(field: Field, value: unknown): boolean {
   if (field.ruled !== true || field.readOnly || field.onIsDefault === true) return false
   if (field.kind === "table" || field.kind === "sharedKey") return false
   if (value === null || value === undefined) return false
-  if (field.initial === undefined && field.unsaidDefault === true) return false
   if (field.initial === undefined) return value !== "" && !(Array.isArray(value) && value.length === 0)
   return !sameSetting(field, value, field.initial)
 }

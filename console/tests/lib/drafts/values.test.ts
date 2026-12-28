@@ -250,17 +250,11 @@ test("valueOf of null is null, which puts the setting back to its default", () =
   assert.deepEqual(valueOf(ruled("hedge"), null), { ok: true, value: null })
 })
 
-// The schema gives audit.keep_days no default, so the form cannot show the number of the server.
-test("canReset gives no button for a default that the schema does not say, until it says one", () => {
-  const field = ruled("audit.keep_days")
-  assert.equal(canReset(field, 90), false)
-  assert.equal(canReset({ ...field, initial: 365 }, 90), true)
-  assert.equal(canReset({ ...field, initial: 365 }, 365), false)
-})
-
 test("canReset offers the default only for a value that differs from it", () => {
   assert.equal(canReset(ruled("max_retries"), 4), true)
   assert.equal(canReset(ruled("max_retries"), 2), false)
+  assert.equal(canReset(ruled("audit.keep_days"), 90), true)
+  assert.equal(canReset(ruled("audit.keep_days"), 365), false)
   assert.equal(canReset(ruled("hedge"), false), true)
   assert.equal(canReset(ruled("hedge"), true), false)
   // The switch Blocking goes back to its default by the switch.

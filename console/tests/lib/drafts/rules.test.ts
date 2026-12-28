@@ -160,12 +160,6 @@ test("each default of a whole field is a whole number within its limits", () => 
       assert.deepEqual(rules, { restart: false, least: 64, most: 65536 }, entry.key)
       continue
     }
-    // The help of the field names its range and its default, because the schema does not. A schema
-    // that gives them fails here, and unsaidDefault of the field then goes.
-    if (entry.unsaidDefault === true) {
-      assert.deepEqual([entry.key, rules], ["audit.keep_days", { restart: false, least: 0 }])
-      continue
-    }
     if (entry.inherits !== undefined) {
       assert.equal(fallback, undefined, entry.key)
       assert.equal(Object.hasOwn(rules, "initial"), false, entry.key)

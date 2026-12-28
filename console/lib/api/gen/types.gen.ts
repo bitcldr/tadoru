@@ -318,6 +318,16 @@ export type AsideReason = 'full' | 'bytes' | 'names' | 'unfinished' | 'failed';
 export type AsideRoomState = 'unlisted' | 'trimmed';
 
 /**
+ * The algorithm of the key of a zone.
+ */
+export type AskedAlgorithm = 'ecdsap256sha256' | 'ed25519' | 'rsasha256';
+
+/**
+ * How a zone proves that a name is not there.
+ */
+export type AskedDenial = 'nsec' | 'nsec3';
+
+/**
  * What the last pass over one blocklist source ended as.
  */
 export type AttemptState = 'read' | 'unchanged' | 'recompiled' | 'refused' | 'unreachable' | 'failed';
@@ -9578,6 +9588,28 @@ export type SharedSecretValue = {
 };
 
 /**
+ * How the zone is to be signed. A setting that is absent keeps what `zone.toml` says, and `null` takes
+ * the setting out of it, which gives the default.
+ */
+export type SigningAsked = {
+    algorithm?: AskedAlgorithm | null;
+    denial?: AskedDenial | null;
+    /**
+     * Whether the zone is signed. This version takes `true` alone.
+     */
+    enabled: boolean;
+    /**
+     * Make a new key also where a key file is in its place, and keep that file under another name. It
+     * needs an admin then.
+     */
+    new_key?: boolean;
+    /**
+     * How many days a signature lasts.
+     */
+    signature_days?: number | null;
+};
+
+/**
  * The clock of the signing, where it needs a person.
  */
 export type SigningClockHealth = {
@@ -9614,6 +9646,32 @@ export type SigningHoldRow = {
 };
 
 /**
+ * What the change did with the key of the zone.
+ */
+export type SigningKeyDone = {
+    /**
+     * The algorithm of a new key, as in `keys` of `GET` on this path. Present with `made` alone.
+     */
+    algorithm?: string;
+    outcome: SigningKeyOutcome;
+    /**
+     * The name that the key file of before has now, in the directory of the keys of the zone. Absent
+     * where there was none.
+     */
+    retired?: string;
+    /**
+     * The key tag of a new key. Present with `made` alone.
+     */
+    tag?: number;
+};
+
+/**
+ * Whether the zone has a new key. A later server can add a value. A client treats one that it does not
+ * know as `not_known`.
+ */
+export type SigningKeyOutcome = 'made' | 'in_place_before' | 'not_in_place' | 'not_known';
+
+/**
  * Where the signing of a zone stands. A later server can add a value, so a client accepts one that it
  * does not know.
  */
@@ -9624,6 +9682,21 @@ export type SigningState = 'not_signed' | 'key_ready' | 'waits' | 'stopped' | 's
  * does not know.
  */
 export type SigningStopCode = 'signing_held' | 'signed_before' | 'signing_lost' | 'signing_owed' | 'signing_files' | 'waits_for_signature' | 'not_served' | 'other';
+
+/**
+ * What the change did. A repeat with the same `Idempotency-Key` gets the same.
+ */
+export type SigningTurnedOn = {
+    key: SigningKeyDone;
+    /**
+     * What of the change did not come, for a person. The new settings can be in force all the same.
+     */
+    problem?: string;
+    /**
+     * The revision with the new settings. Absent where they were there already.
+     */
+    revision?: number;
+};
 
 /**
  * What a warning is about. A later server can add a value, so a client accepts one that it does not
@@ -19431,6 +19504,90 @@ export type ShowResponses = {
 };
 
 export type ShowResponse = ShowResponses[keyof ShowResponses];
+
+export type TurnSigningOnData = {
+    body: SigningAsked;
+    headers?: {
+        /**
+         * Names this change, so sending it again answers what the first one did rather than changing the zone again
+         */
+        'idempotency-key'?: string | null;
+        /**
+         * The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token
+         */
+        'x-csrf-token'?: string | null;
+    };
+    path: {
+        /**
+         * The id of the zone, the name of its directory under `zones/`
+         */
+        id: string;
+    };
+    query?: never;
+    url: '/api/zones/{id}/signing';
+};
+
+export type TurnSigningOnErrors = {
+    /**
+     * The id is not the id of a zone, a body that is not JSON, `new_key` with `enabled` as `false`, the request sends `If-Match`, which this route does not take, or a key that does not read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.
+     */
+    400: Problem;
+    /**
+     * No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    401: Problem;
+    /**
+     * The account lacks the right that the route needs (`forbidden`, or `not-permitted` with what is missing), a key file would leave its place or a held name would get a key and the account is not an admin (`forbidden`), or a session cookie came without its forgery token. Nothing of this request changed. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     */
+    403: Problem;
+    /**
+     * The running revision holds no zone of an operator with this id, or the id is that of a stub zone or of the local root, which this route does not serve. A zone that the account cannot view answers the same
+     */
+    404: Problem;
+    /**
+     * The body was not whole 10 seconds after the head (`body-too-slow`).
+     */
+    408: Problem;
+    /**
+     * The zone cannot be signed as it stands, or this version cannot sign it (`signing-refused`), and the detail says why and what to do. Nothing of this request changed then. Or an earlier change is not at its end (`not-settled`), so send the request again. Or this change is recorded and not at its end (`not-settled`, and the detail says so): read `GET` on this path, and a request with the same key gets its answer. Or other changes sign zones now (`signing-busy`). Or this change failed (`already-refused`). Its new key can be in its place all the same, so read `GET` on this path before you send another request
+     */
+    409: Problem;
+    /**
+     * The body passes the limit of this route, 16 KiB (`body-too-large`).
+     */
+    413: Problem;
+    /**
+     * The body is not `application/json`
+     */
+    415: Problem;
+    /**
+     * The body is JSON and not one that this route can use (`unreadable-body`), or a setting that `zone.toml` does not take, such as `signature_days` out of its range, and the problem names it
+     */
+    422: Problem;
+    /**
+     * Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    429: Problem;
+    /**
+     * The store of the state failed, or reading the credential failed. After a failed store it is not known if the change came, so read `GET` on this path
+     */
+    500: Problem;
+    /**
+     * The zones are not published yet, too many changes wait, the change did not settle inside the write timeout and goes on (`still-writing`), or the server is stopping. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
+     */
+    503: Problem;
+};
+
+export type TurnSigningOnError = TurnSigningOnErrors[keyof TurnSigningOnErrors];
+
+export type TurnSigningOnResponses = {
+    /**
+     * The change ran. A key that does not apply is absent, never null. With `not_in_place` and `not_known` the change is no success, and `problem` says what did not happen. The new settings can be in force then, so this is no refusal
+     */
+    200: SigningTurnedOn;
+};
+
+export type TurnSigningOnResponse = TurnSigningOnResponses[keyof TurnSigningOnResponses];
 
 export type ThawData = {
     /**

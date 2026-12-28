@@ -501,17 +501,13 @@ test("the help of console_url says which form of the address the server takes", 
   assert.ok(help.includes("https, the host in lower case and the port alone, with no / at the end and no :443"))
 })
 
-// The schema gives keep_days a lower limit of 0 alone and no default, so no
-// line says "At least 0 days", and the help gives the range and the default.
-test("audit.keep_days is days for an admin alone, with no restart, and its help says the limits", () => {
+test("audit.keep_days is days for an admin alone, with no restart, and the line under it gives its limits", () => {
   const field = fieldOf("audit.keep_days")
   assert.deepEqual([field.kind, field.unit, field.restart, field.adminOnly], ["whole", "days", false, true])
-  assert.deepEqual(limitsPhrase(field), [])
   const help = String(english("settingsFields.server.audit.keep_days.help"))
-  assert.ok(help.includes("30 to 3650 days, and 365 by default"))
   assert.ok(help.includes("records of a zone goes after 90 days, whatever this number is"))
   assert.ok(help.includes("deletes nothing until the server ran for a day with a steady clock"))
-  assert.deepEqual(limitsPhrase({ ...field, least: 30, most: 3650, fallback: 365 }), [
+  assert.deepEqual(limitsPhrase(withRules(field, rulesOf(readFixture(), "server"))), [
     { key: "settings.limits.rangeUnit", values: { least: 30, most: 3650, unit: "days" } },
     { key: "settings.limits.fallback", values: { value: 365 } },
   ])

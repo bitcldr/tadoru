@@ -56,10 +56,6 @@ export type Field = {
   // The server takes a change of this setting from an admin alone. Every
   // other account sees the value.
   adminOnly?: true
-  // The setting has a default that the schema of the server does not give, so
-  // the form cannot show it, and "Use the default" would say "Not set". The
-  // button is away until the schema gives the default. The help names it.
-  unsaidDefault?: true
   // The key of the field of the same file whose value this setting takes
   // while the file leaves it out, such as upstream_timeout_ms for
   // forwarder_timeout_ms. The line under the limits names that value
@@ -76,10 +72,9 @@ export type Field = {
   inWords?: true
 }
 
-type Entry = Pick<
-  Field,
-  "key" | "kind" | "unit" | "inherits" | "onIsDefault" | "inWords" | "adminOnly" | "unsaidDefault"
-> & { readOnly?: true }
+type Entry = Pick<Field, "key" | "kind" | "unit" | "inherits" | "onIsDefault" | "inWords" | "adminOnly"> & {
+  readOnly?: true
+}
 
 // One tab of a settings page: its id in ?tab=, the key of its label in
 // common.json, and its sections in the order of the page. The maintainer
@@ -264,7 +259,7 @@ export const FIELDS: readonly Field[] = [
     whole("keep_one_row_in"),
   ]),
   // How long the audit keeps who did what. Live, with no restart.
-  ...section("server", "audit", [{ ...whole("audit.keep_days", "days"), adminOnly: true, unsaidDefault: true }]),
+  ...section("server", "audit", [{ ...whole("audit.keep_days", "days"), adminOnly: true }]),
   ...section("server", "zones", [
     whole("zones.default_ttl", "seconds"),
     whole("zones.expire", "seconds"),

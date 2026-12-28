@@ -968,9 +968,7 @@ alone does not start it again. So after such a jump or time off, old entries can
 A change of the records of a zone does not wait for this day.
 
 Only an administrator can change this setting. An operator sees the number, and the line "An admin can
-change this setting." If you enter a number out of the range, the server refuses the change, and its words
-show under the field. The form does not show the range or the button "Use the default" here, because the
-server does not send them for this setting. To go back to the default, enter 365.
+change this setting."
 
 ## The This node page
 
