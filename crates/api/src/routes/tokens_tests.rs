@@ -280,6 +280,7 @@ fn the_debug_of_a_new_token_shows_no_password() {
     let asked = NewToken {
         label: Some(String::from("a script")),
         proof: serde_json::from_str(r#"{"password": "hunter2-password"}"#).unwrap(),
+        expires_in_days: None,
     };
     let shown = format!("{asked:?}");
     assert!(

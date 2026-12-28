@@ -4745,6 +4745,57 @@ curl -s -X PUT --unix-socket $S -H "$A" \
 
 ## Tokens
 
+### POST /api/accounts/{account}/tokens
+
+Make a token that acts for an account.
+
+It needs `admin`, a session, and the current password of your own account, in `proof`. The token acts
+with the rights of its account, not with yours. The account needs no password of its own, so a script
+can have an account that nobody can log in to. The list of tokens names you as `made_by`. The token
+works on when your password changes or your account goes, and it ends with the password of its own
+account. A wrong password counts as a failed login. An API token cannot make one.
+
+Role: `admin`.
+
+| In | Name | Type | Required | Description |
+| --- | --- | --- | --- | --- |
+| path | `account` | string | yes | The id of the account that the token acts as |
+| header | `x-csrf-token` | string | yes | The forgery token from the session, which this route always needs, because it takes a session alone |
+| body | `expires_in_days` | integer | no | After how many days the token stops working, from 1 to 3,650. Absent, it has no end. |
+| body | `label` | string | no | What it is for, in your words, at most 200 characters. Shown in the list, so that revoking the right one does not need a guess. |
+| body | `proof` | [`Proof`](#schema-proof) | yes | Required: a session alone cannot make a token, so a stolen cookie does not become a token that outlives the session. |
+
+| Answer | Body | Means |
+| --- | --- | --- |
+| 200 | [`Created`](#schema-created) as `application/json` | The token, shown this once only |
+| 400 | [`Problem`](#schema-problem) as `application/problem+json` | A body that is not JSON (`unreadable-body`). Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | `proof.password` is not the password of your account, which counts as a failed login, with `setting` set to `proof`. Or: your account changed while the token was made, or you are no administrator any more, and no token was made. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
+| 403 | [`Problem`](#schema-problem) as `application/problem+json` | The caller has no `admin`. Or (`proof-needed`): no `proof`, with `setting` set to `proof`, or an API token asked. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
+| 404 | [`Problem`](#schema-problem) as `application/problem+json` | There is no such account |
+| 408 | [`Problem`](#schema-problem) as `application/problem+json` | The body was not whole 10 seconds after the head (`body-too-slow`). |
+| 409 | [`Problem`](#schema-problem) as `application/problem+json` | The account is off (`account-off`) |
+| 413 | [`Problem`](#schema-problem) as `application/problem+json` | The body passes the limit of this route, 16 KiB (`body-too-large`). |
+| 415 | [`Problem`](#schema-problem) as `application/problem+json` | The content type is not `application/json` |
+| 422 | [`Problem`](#schema-problem) as `application/problem+json` | A label longer than 200 characters, a number of days outside 1 to 3,650 (`invalid-expiry`), or a field of the wrong type |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many wrong passwords from your address, for your account or for all accounts together. Each count is a fixed window, and the answer says how long to wait. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
+| 500 | [`Problem`](#schema-problem) as `application/problem+json` | Reading the account or writing the token failed, or the stored password of your account is damaged |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | Too many passwords are being checked at once. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). |
+
+```bash
+curl -s -X POST --unix-socket $S -H "cookie: $JAR" -H "x-csrf-token: $CSRF" \
+  -H 'content-type: application/json' \
+  -d '{"expires_in_days":90,"label":"a script","proof":{"password":"a long enough passphrase"}}' \
+  http://localhost/api/accounts/b470dfe3a6d01b92/tokens
+```
+
+```json
+{
+  "expires_at": 1796913404,
+  "id": "7a9282af6cc6",
+  "token": "7a9282af6cc6.9c459c458bee553bf742646574ac3299e0d29315c25230cfbabc28950e8c0f3a"
+}
+```
+
 ### GET /api/tokens
 
 The tokens that act for you.
@@ -4783,7 +4834,7 @@ curl -s --unix-socket $S -H "$A" \
 Make a token that acts for you.
 
 It needs a session and the current password of your account, in `proof`. A session alone does
-not make one: a token never expires, and a session cookie that somebody stole must not become a
+not make one: a token can live with no end, and a session cookie that somebody stole must not become a
 token of its own account that outlives the session. An API token cannot make another one, even
 with the right password, so a script logs in first. A wrong
 password counts as a failed login, as a wrong current password on a change of your own
@@ -4794,6 +4845,7 @@ Role: any role. The token acts as you, so it carries your role.
 | In | Name | Type | Required | Description |
 | --- | --- | --- | --- | --- |
 | header | `x-csrf-token` | string | yes | The forgery token from the session, which this route always needs, because it takes a session alone |
+| body | `expires_in_days` | integer | no | After how many days the token stops working, from 1 to 3,650. Absent, it has no end. |
 | body | `label` | string | no | What it is for, in your words, at most 200 characters. Shown in the list, so that revoking the right one does not need a guess. |
 | body | `proof` | [`Proof`](#schema-proof) | yes | Required: a session alone cannot make a token, so a stolen cookie does not become a token that outlives the session. |
 
@@ -7538,6 +7590,7 @@ A new token, shown once.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
+| `expires_at` | integer | no | When it stops working, in seconds since the Unix epoch. Absent for a token with no end. |
 | `id` | string | yes | The public half, which is what the list shows and what revoking it names. |
 | `token` | string | yes | The only copy that will ever exist. It is not stored and cannot be read again. |
 
@@ -9291,6 +9344,7 @@ What a new token is asked for.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
+| `expires_in_days` | integer | no | After how many days the token stops working, from 1 to 3,650. Absent, it has no end. |
 | `label` | string | no | What it is for, in your words, at most 200 characters. Shown in the list, so that revoking the right one does not need a guess. |
 | `proof` | [`Proof`](#schema-proof) | yes | Required: a session alone cannot make a token, so a stolen cookie does not become a token that outlives the session. |
 
@@ -11464,6 +11518,17 @@ What a thaw answers.
 | `revision` | integer | yes | The revision that the thaw made, with the files of the zone in it. |
 | `zone` | string | yes | The id of the zone. |
 
+<a id="schema-tokenmaker"></a>
+
+### TokenMaker
+
+The administrator who made a token for another account.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `id` | string | yes | The id of the account. |
+| `name` | string | no | Its name now. Absent where the account is gone. |
+
 <a id="schema-tokenrow"></a>
 
 ### TokenRow
@@ -11474,8 +11539,11 @@ A token, as the list shows it. Never the token itself.
 | --- | --- | --- | --- |
 | `account` | string | yes | Which account it acts as, by identifier. |
 | `created_at` | integer | yes | When it was made, in seconds since the Unix epoch. |
+| `expires_at` | integer | no | When it stops working, in seconds since the Unix epoch. Absent for a token with no end. |
 | `id` | string | yes | The public half of the token, which is what a log records and what revoking one names. Never the secret half. |
 | `label` | string | no | What it is for, in the words whoever made it used. |
+| `last_used_at` | integer | no | About when it last proved its caller. The server writes it once an hour and at a stop, so after a crash it can be an hour too old. Absent for a token that never did. |
+| `made_by` | [`TokenMaker`](#schema-tokenmaker) | no | The administrator who made it. Absent for a token that its account made itself. |
 
 <a id="schema-topblocked"></a>
 

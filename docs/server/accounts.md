@@ -475,8 +475,37 @@ into a token of that account that outlives the session. An API token cannot make
 makes tokens logs in first and sends the session cookie with its forgery token.
 [API Reference](api.md) has the call.
 
-A token does not expire. A new password of its account ends it, with every other token of that
-account, so a script needs a new token after a change of the password.
+A new password of its account ends a token, with every other token of that account, so a script
+needs a new token after a change of the password.
+
+### The end of a token
+
+A token has no end unless you ask for one. Give `expires_in_days`, from 1 to 3650, to
+`POST /api/tokens`. The answer and the list of tokens show the end as `expires_at`, in seconds since
+1970. The server refuses the token from that second on. The row stays in the list until somebody
+revokes it.
+
+The server counts the end from its own clock, and compares it with that clock at each request. If
+the clock is wrong when you make a token, the end is wrong by the same amount. If the clock steps
+back past the end, the token works again until the clock reaches the end once more. To end a token
+for good, revoke it.
+
+### A token for another account
+
+A script can have an account of its own, with only the role and the rights that it needs, and with
+no password, so nobody can log in to it. An administrator makes its token:
+
+1. Make the account with `POST /api/accounts`, with no password.
+2. Give it its role, or its [rights](#groups-and-rights).
+3. Send `POST /api/accounts/{account}/tokens` from a session, with your own password in `proof`.
+
+The token acts with the role and the rights of its account, and not with yours. The list of tokens
+names you as `made_by`, to you, to other administrators and to the account of the token. The history
+names the two accounts. An account that is off gets 409 `account-off`.
+
+The token does not end with your account. It works on when you change your password, when somebody
+turns your account off and when your account goes. So when an administrator leaves, read the list of
+tokens for `made_by`, and revoke what you no longer want.
 
 ## Your password again
 

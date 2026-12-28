@@ -6,7 +6,7 @@ use std::sync::Arc;
 use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
-use axum::response::IntoResponse;
+use axum::response::{IntoResponse, Response};
 use serde::Serialize;
 use tadoru_core::UnixSeconds;
 
@@ -31,6 +31,30 @@ pub struct TokenRow {
     /// When it was made, in seconds since the Unix epoch.
     #[schema(value_type = i64)]
     pub created_at: UnixSeconds,
+    /// When it stops working, in seconds since the Unix epoch. Absent for a token with no end.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<i64>)]
+    pub expires_at: Option<UnixSeconds>,
+    /// About when it last proved its caller. The server writes it once an hour and at a stop, so after a
+    /// crash it can be an hour too old. Absent for a token that never did.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<i64>)]
+    pub last_used_at: Option<UnixSeconds>,
+    /// The administrator who made it. Absent for a token that its account made itself.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub made_by: Option<TokenMaker>,
+}
+
+/// The administrator who made a token for another account.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct TokenMaker {
+    /// The id of the account.
+    pub id: String,
+    /// Its name now. Absent where the account is gone.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub name: Option<String>,
 }
 
 /// What a new token is asked for.
@@ -45,6 +69,10 @@ pub struct NewToken {
     #[serde(default)]
     #[schema(required = true, nullable = false)]
     pub proof: Option<Proof>,
+    /// After how many days the token stops working, from 1 to 3,650. Absent, it has no end.
+    #[serde(default)]
+    #[schema(minimum = 1, maximum = 3650, nullable = false, example = 90)]
+    pub expires_in_days: Option<i64>,
 }
 
 /// A new token, shown once.
@@ -55,6 +83,10 @@ pub struct Created {
     /// The only copy that will ever exist. It is not stored and cannot be read
     /// again.
     pub token: String,
+    /// When it stops working, in seconds since the Unix epoch. Absent for a token with no end.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<i64>)]
+    pub expires_at: Option<UnixSeconds>,
 }
 
 /// The tokens that act for you.
@@ -82,23 +114,30 @@ pub(super) async fn list_tokens(
         Err(problem) => return problem.into_response(),
     };
 
-    match auth::read(&state, |store| store.tokens()).await {
+    match auth::read(&state, |store| store.listed_tokens()).await {
         Ok(Ok(tokens)) => {
             // Yours, unless you are an administrator. A token is a credential, so
             // the list of somebody else's is not an operator's business.
             let rows: Vec<TokenRow> = tokens
                 .into_iter()
-                .filter(|token| token.kind == state::TokenKind::Api)
-                .filter(|token| {
+                .filter(|listed| listed.token.kind == state::TokenKind::Api)
+                .filter(|listed| {
                     // By identifier. A name can be renamed, and a token belongs to
                     // the account rather than to whatever it is called today.
-                    caller.administers() || token.account.as_deref() == Some(caller.id.as_str())
+                    caller.administers()
+                        || listed.token.account.as_deref() == Some(caller.id.as_str())
                 })
-                .map(|token| TokenRow {
-                    id: token.id,
-                    label: token.label,
-                    account: token.account.unwrap_or_default(),
-                    created_at: token.created_at,
+                .map(|listed| TokenRow {
+                    id: listed.token.id,
+                    label: listed.token.label,
+                    account: listed.token.account.unwrap_or_default(),
+                    created_at: listed.token.created_at,
+                    expires_at: listed.token.expires_at,
+                    last_used_at: listed.last_used_at,
+                    made_by: listed.made_by.map(|id| TokenMaker {
+                        id,
+                        name: listed.made_by_name,
+                    }),
                 })
                 .collect();
             Json(rows).into_response()
@@ -111,7 +150,7 @@ pub(super) async fn list_tokens(
 /// Make a token that acts for you.
 ///
 /// It needs a session and the current password of your account, in `proof`. A session alone does
-/// not make one: a token never expires, and a session cookie that somebody stole must not become a
+/// not make one: a token can live with no end, and a session cookie that somebody stole must not become a
 /// token of its own account that outlives the session. An API token cannot make another one, even
 /// with the right password, so a script logs in first. A wrong
 /// password counts as a failed login, as a wrong current password on a change of your own
@@ -159,35 +198,12 @@ pub(super) async fn create_token(
     if let Err(problem) = proof::session_alone(&caller) {
         return problem.into_response();
     }
-    // No body is a body with no password, and gets the same answer.
-    if body.is_empty() {
-        return proof::needed().into_response();
-    }
-    let asked: NewToken = match crate::problem::secret_json_of(&headers, &body) {
+    let asked = match asked(&headers, &body) {
         Ok(asked) => asked,
-        Err(problem) => return problem.into_response(),
+        Err(answer) => return answer,
     };
-    let Some(proof) = asked.proof else {
-        return proof::needed().into_response();
-    };
-    let label = asked.label;
-    // Checked here, because past this the store refuses it and the caller sees a failure
-    // that reads like a broken database. A label is for a person to recognise a token by,
-    // and this is far past what anybody types.
-    if let Some(label) = &label
-        && label.chars().count() > LABEL_LENGTH
-    {
-        return Problem::new(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "invalid-label",
-            "That label is too long",
-            format!("a token's label is at most {LABEL_LENGTH} characters"),
-        )
-        .into_response();
-    }
-
     let Person { proved, attempt } =
-        match proof::proved(&state, &caller, client, charge.clone(), proof).await {
+        match proof::proved(&state, &caller, client, charge.clone(), asked.proof).await {
             Ok(person) => person,
             Err(problem) => return problem.into_response(),
         };
@@ -195,33 +211,14 @@ pub(super) async fn create_token(
     let auth = std::sync::Arc::clone(&state.auth);
     let by = actor(&caller);
     let held = Held::of(charge);
+    let (label, days) = (asked.label, asked.days);
     let made = tokio::task::spawn_blocking(move || {
         let _held = held.begin();
-        // Hashed with SHA-256 rather than argon2id, and `verifier.rs` says why: this
-        // is 32 random bytes, so guessing it is not the threat, and a slow hash would
-        // cost every request that presents it.
-        let (presented, whole) = tadoru_core::Presented::generate();
-        let clock = || UnixSeconds::new(now_seconds());
-        let token = state::Token {
-            id: presented.id.clone(),
-            verifier: tadoru_core::hash_token(&presented.secret),
-            kind: state::TokenKind::Api,
-            label,
-            account: Some(proved.account().to_string()),
-            created_at: clock(),
-            // Deliberately none. A token that expires breaks an automation at a moment
-            // nobody chose, so rotation is an operator's decision. A new password of the
-            // account ends it.
-            expires_at: None,
-            spent_at: None,
-        };
+        let (token, created) = new_token(label, proved.account().to_string(), days);
         // Only while all that the proof stood on holds, so a token made with a password that changed
         // during the hash, or for a session that ended, does not outlive the change.
+        let clock = || UnixSeconds::new(now_seconds());
         let written = auth.put_api_token(&token, &proved, &by, clock)?;
-        let created = Created {
-            id: presented.id,
-            token: whole.expose().to_string(),
-        };
         Ok::<_, state::StoreError>((written, created))
     })
     .await;
@@ -239,6 +236,97 @@ pub(super) async fn create_token(
         Err(error) => Problem::storage("Writing the token failed", crate::problem::ended(&error))
             .into_response(),
     }
+}
+
+/// The most days until the end of a token.
+const MOST_DAYS: i64 = 3650;
+
+/// What the body of a new token asks for, once it is checked.
+pub(super) struct Asked {
+    pub(super) label: Option<String>,
+    pub(super) days: Option<i64>,
+    pub(super) proof: Proof,
+}
+
+/// Read the body of a new token, before any hash of a password.
+pub(super) fn asked(headers: &HeaderMap, body: &[u8]) -> Result<Asked, Response> {
+    // No body is a body with no password, and gets the same answer.
+    if body.is_empty() {
+        return Err(proof::needed().into_response());
+    }
+    let asked: NewToken =
+        crate::problem::secret_json_of(headers, body).map_err(IntoResponse::into_response)?;
+    let Some(proof) = asked.proof else {
+        return Err(proof::needed().into_response());
+    };
+    // Checked here, because past this the store refuses it and the caller sees a failure
+    // that reads like a broken database. A label is for a person to recognise a token by,
+    // and this is far past what anybody types.
+    if asked
+        .label
+        .as_ref()
+        .is_some_and(|label| label.chars().count() > LABEL_LENGTH)
+    {
+        return Err(Problem::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "invalid-label",
+            "That label is too long",
+            format!("a token's label is at most {LABEL_LENGTH} characters"),
+        )
+        .into_response());
+    }
+    if asked
+        .expires_in_days
+        .is_some_and(|days| !(1..=MOST_DAYS).contains(&days))
+    {
+        return Err(Problem {
+            setting: Some(String::from("expires_in_days")),
+            ..Problem::new(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "invalid-expiry",
+                "That is not a time a token can last",
+                format!("a token lasts from 1 to {MOST_DAYS} days, or has no end"),
+            )
+        }
+        .into_response());
+    }
+    Ok(Asked {
+        label: asked.label,
+        days: asked.expires_in_days,
+        proof,
+    })
+}
+
+/// A new API token of `account`, as the store takes it and as its maker sees it once.
+pub(super) fn new_token(
+    label: Option<String>,
+    account: String,
+    days: Option<i64>,
+) -> (state::Token, Created) {
+    // Hashed with SHA-256 rather than argon2id, and `verifier.rs` says why: this
+    // is 32 random bytes, so guessing it is not the threat, and a slow hash would
+    // cost every request that presents it.
+    let (presented, whole) = tadoru_core::Presented::generate();
+    let now = now_seconds();
+    // With no end unless it was asked for. A token that expires breaks an automation at a moment
+    // nobody chose.
+    let expires_at = days.map(|days| UnixSeconds::new(now.saturating_add(days * 24 * 60 * 60)));
+    let token = state::Token {
+        id: presented.id.clone(),
+        verifier: tadoru_core::hash_token(&presented.secret),
+        kind: state::TokenKind::Api,
+        label,
+        account: Some(account),
+        created_at: UnixSeconds::new(now),
+        expires_at,
+        spent_at: None,
+    };
+    let created = Created {
+        id: presented.id,
+        token: whole.expose().to_string(),
+        expires_at,
+    };
+    (token, created)
 }
 
 /// Revoke a token.

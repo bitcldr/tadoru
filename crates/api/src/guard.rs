@@ -1109,6 +1109,14 @@ pub const ROUTES: &[Route] = &[
         Ledger::Accounts,
     ),
     change(
+        Method::POST,
+        "/api/accounts/{account}/tokens",
+        Needs::Admin,
+        false,
+        SMALL_BODY,
+        Ledger::Accounts,
+    ),
+    change(
         Method::DELETE,
         "/api/tokens/{token}",
         Needs::Own,

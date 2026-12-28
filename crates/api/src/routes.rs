@@ -33,6 +33,8 @@ use crate::{ApiState, WRITE_TIMEOUT, auth, setup as setup_token};
 
 #[path = "routes/account_groups.rs"]
 mod account_groups;
+#[path = "routes/account_tokens.rs"]
+mod account_tokens;
 #[path = "routes/accounts.rs"]
 mod accounts;
 #[path = "routes/blocking_sources.rs"]
@@ -121,7 +123,7 @@ pub use stats::{
     MAX_HOURLY_HOURS, MAX_RANKED, Rank, TopBlocked, TopBlockedOf, TopKind, TopList, TopOf,
 };
 use stats::{hourly, latency, top, top_blocked};
-pub use tokens::{Created, NewToken, TokenRow};
+pub use tokens::{Created, NewToken, TokenMaker, TokenRow};
 pub use vocabulary::{
     AccountChangeAction, AccountRole, AttemptState, BlockedMode, BlockingSwitch,
     CertificateHealthState, ClockHealthState, DiscoveryUpgradeKind, GroupSources,
@@ -258,6 +260,10 @@ pub fn router() -> Router<ApiState> {
             axum::routing::delete(sessions::end_account_sessions),
         )
         .route(
+            "/accounts/{account}/tokens",
+            axum::routing::post(account_tokens::create_account_token),
+        )
+        .route(
             "/tokens",
             get(tokens::list_tokens).post(tokens::create_token),
         )
@@ -379,6 +385,7 @@ const OTHER_PATHS: &[&str] = &[
     "/api/accounts/{account}/sessions",
     "/api/tokens",
     "/api/tokens/{token}",
+    "/api/accounts/{account}/tokens",
     "/api/clients",
     "/api/clients/check",
     "/api/queries",
@@ -1366,6 +1373,7 @@ pub(crate) fn now_seconds() -> i64 {
         sessions::read_sessions,
         sessions::end_session,
         sessions::end_account_sessions,
+        account_tokens::create_account_token,
         accounts::set_password,
         files::clients,
         queries::queries,
@@ -1476,6 +1484,7 @@ pub(crate) fn now_seconds() -> i64 {
         TokenRow,
         SessionList,
         SessionRow,
+        TokenMaker,
         NewToken,
         Created,
         Proof,
@@ -1722,6 +1731,7 @@ impl utoipa::Modify for HealthIsEither {
 ///   current password of the caller, or it answers 403 `proof-needed`. `POST /api/tokens` takes the same
 ///   object in place of `password`. `POST /api/accounts` takes a first password, `PATCH
 ///   /api/accounts/{account}` takes `disabled`, and an account that is off has `disabled_at`.
+///   `POST /api/accounts/{account}/tokens` is new and takes the same object.
 pub const CONTRACT_VERSION: &str = "7";
 
 #[cfg(test)]
