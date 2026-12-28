@@ -110,8 +110,12 @@ In the menu of the row, click "Rights". A panel opens. It shows:
   can stand there. One that gives less than the row says has its level after it, such as "Role Viewer: View".
 - "Own rights": how many rights the account has of its own, with "Edit own rights".
 
-If a right on "Every zone" gives more than the right on a single zone, the row of that zone shows the higher
-level and names "Every zone". With more than 25 rows, the list has a search and pages.
+A right on "Every zone" also holds for each single zone. If the account has that right, the row of a single
+zone names "Every zone" too, and shows the higher level of the two. With more than 25 rows, the list has a
+search and pages.
+
+If the account is off, the panel says "This account is off. It can do none of this until you turn it on." The
+list then shows what the account can do again after "Turn on".
 
 For an administrator, the panel says "bob is an administrator and can do everything.", and it names the role
 or the group that makes it so.

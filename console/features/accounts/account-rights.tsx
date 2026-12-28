@@ -96,6 +96,8 @@ function Rights({ account, rights, open, onFormShown }: PanelBodyProps & { right
       </dl>
       <section className="flex flex-col gap-2 border-t pt-4">
         <h3 className="text-sm font-semibold wrap-anywhere">{t("rights.canDo", { name })}</h3>
+        {/* The server keeps the rights of an account that is off, and refuses each of its requests. */}
+        {account.disabled_at === undefined ? null : <p className="text-sm">{t("rights.off")}</p>}
         <RightsSum rights={rights} name={name} />
       </section>
       <section className="flex flex-col gap-2 border-t pt-4">

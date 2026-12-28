@@ -323,6 +323,7 @@ export const ACCOUNTS_WORDS: readonly (readonly [string, string])[] = [
   ["rights.of", "Rights of {{name}}"],
   ["rights.about", "What one account can do, and what gives it."],
   ["rights.canDo", "What {{name}} can do"],
+  ["rights.off", "This account is off. It can do none of this until you turn it on."],
   ["rights.what", "Part or zone"],
   ["rights.level", "Level"],
   ["rights.from", "From"],

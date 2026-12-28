@@ -67,17 +67,21 @@ test("a group gives by its role and by its rights, and stands in a row once with
   ])
 })
 
-test("the row of a zone takes the higher level of Every zone, and names it", () => {
+test("the row of a zone takes the higher level of the two, and names Every zone at each level", () => {
   const zones = (level: "view" | "modify" | "delete"): Set["zones"] => [{ zone: "home.lan.", level }]
-  const play = (every: "view" | "modify", own: "view" | "delete") =>
+  const sections = (level: "view" | "modify" | null): Set["sections"] =>
+    level === null ? [] : [{ section: "zones", level }]
+  const play = (every: "view" | "modify" | null, own: "view" | "delete") =>
     rows(
       rightsOf({
-        own: { sections: [{ section: "zones", level: every }], zones: zones(own) },
-        effective: { admin: false, sections: [{ section: "zones", level: every }], zones: zones(own) },
+        own: { sections: sections(every), zones: zones(own) },
+        effective: { admin: false, sections: sections(every), zones: zones(own) },
       }),
-    )[1]
+    ).at(-1)
   assert.deepEqual(play("modify", "view"), ["home.lan", "groups.level.modify", "zones, Own < groups.level.view"])
-  assert.deepEqual(play("view", "delete"), ["home.lan", "groups.level.delete", "Own"])
+  assert.deepEqual(play("view", "delete"), ["home.lan", "groups.level.delete", "zones < groups.level.view, Own"])
+  assert.deepEqual(play("view", "view"), ["home.lan", "groups.level.view", "zones, Own"])
+  assert.deepEqual(play(null, "view"), ["home.lan", "groups.level.view", "Own"])
 })
 
 test("a part and a level of a newer server show as they come, with their giver", () => {

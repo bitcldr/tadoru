@@ -1799,6 +1799,7 @@
     "of": "Rights of {{name}}",
     "about": "What one account can do, and what gives it.",
     "canDo": "What {{name}} can do",
+    "off": "This account is off. It can do none of this until you turn it on.",
     "what": "Part or zone",
     "level": "Level",
     "from": "From",

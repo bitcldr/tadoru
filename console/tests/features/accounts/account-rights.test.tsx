@@ -3,7 +3,7 @@
 // of the rights in groups.test.tsx. Each assert compares a text, a number or a boolean, never an element.
 import assert from "node:assert/strict"
 
-import { screen, waitFor, within } from "@testing-library/react"
+import { cleanup, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { beforeEach, test, vi } from "vitest"
 
@@ -98,6 +98,21 @@ const rowsOf = async (box: HTMLElement) =>
       const [what, level] = within(row).getAllByRole("cell")
       return [level?.textContent, what?.textContent?.split(`${words("rights.from")} `)[1]]
     })
+
+test("the panel of an account that is off says so above its rights, and the panel of another one does not", async () => {
+  const user = userEvent.setup()
+  const { held } = play()
+  held.accounts = held.accounts.map((each) => (each.id === "2" ? { ...each, disabled_at: AT } : each))
+  const panel = await openRights(user)
+  const line = await within(panel).findByText(words("rights.off"))
+  const table = within(panel).getByRole("table", { name: words("rights.title") })
+  assert.equal(Boolean(line.compareDocumentPosition(table) & Node.DOCUMENT_POSITION_FOLLOWING), true)
+  cleanup()
+  play()
+  const other = await openRights(user)
+  assert.equal((await rowsOf(other)).length, 2)
+  assert.equal(within(other).queryAllByText(words("rights.off")).length, 0)
+})
 
 test("Rights of an account shows what it can do, what gives each right, its groups and its own rights", async () => {
   const user = userEvent.setup()

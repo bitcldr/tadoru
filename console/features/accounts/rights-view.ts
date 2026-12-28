@@ -54,7 +54,7 @@ function givers(section: string | null, sum: string, given: readonly { name: Nam
 }
 
 // The rows of the sum in the order of the server, the parts first. A right on every zone also holds for a zone
-// with a lower right of its own, so the row of that zone says the higher level and names "Every zone".
+// with a right of its own, so the row of that zone says the higher level and names "Every zone" first.
 export function sumRows(rights: AccountRights): SumRow[] {
   const from = sources(rights)
   const { sections, zones } = rights.effective
@@ -74,12 +74,12 @@ export function sumRows(rights: AccountRights): SumRow[] {
       const name = plainZone(zone)
       const level = higherLevel(own, everyZone) ?? own
       const single = from.map((source) => ({ name: source.name, level: source.onZone(name) }))
-      const every = level === own ? [] : [{ name: { who: sectionPhrase("zones") }, level }]
+      const every = { name: { who: sectionPhrase("zones") }, level: everyZone }
       return {
         id: `zone-${name}`,
         what: zoneName(zone),
         level: levelPhrase(null, level),
-        from: givers(null, level, [...every, ...single]),
+        from: givers(null, level, [every, ...single]),
       }
     }),
   ]
