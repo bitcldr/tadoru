@@ -90,6 +90,13 @@ failing, and "Blocking is off until 21:40" needs your attention.
 | "The copy of the zone partner expired, so it cannot answer" | No primary answered for too long, so the old copy no longer serves                                                             |
 | "The signatures in the copy of the zone partner end soon"   | The zone answers, and its primary has to sign it again before the end                                                          |
 | "Signatures in the copy of the zone partner ended"          | The zone answers, but a resolver that checks DNSSEC signatures refuses each answer that has no good signature left             |
+| "A signature of the zone home ended"                        | The zone answers, but a resolver that checks DNSSEC signatures refuses each answer that has no good signature left             |
+| "A signature of the zone home begins later than now"        | The clock of the server was wrong, so a resolver that checks signatures refuses the signature                                  |
+| "The new signatures of the zone home are late"              | The zone answers, and its old signatures still hold. The server could not make new ones                                        |
+| "Nothing makes new signatures for the zone home"            | The zone answers, but the part of the server that signs it stopped                                                             |
+| "The EXPIRE of the zone home is too long ..."               | A secondary with no contact to this server can answer with signatures that ended                                               |
+| "The server has no room to change the key of the zone home" | The zone answers, and there is no room for a change of its key                                                                 |
+| "The zone home needs your attention: ..."                   | A newer server gives a state of the zone that the console does not know                                                        |
 | "The copy of the zone partner loaded with no check"         | The zone answers, but nothing checked the signed copy of this secondary zone                                                   |
 | "The resolver answers every public address in 0.0.0.0/0"    | "Who can use the resolver" lets in every public address of that range, and the server listens at a public address              |
 | "No rate limit holds any public address in ::/0"            | "No rate limit for" holds every public address of that range, so no limit holds those clients                                  |
@@ -133,6 +140,13 @@ answering when its copy expires, so look at the page of the zone after the chang
 signatures in the copy of the zone partner end soon", the line says that only the primary of the zone
 can make new signatures. It goes away when a copy with new signatures loads. Under the local root, the
 words of the server say why the resolver does not read the copy.
+
+Six of the lines are about a zone that this server signs itself. A signature proves to other resolvers that an
+answer is real, and it works only from its start to its end. In each of the six states, the zone still
+answers. The words of the server stand in gray under the line, and say why and what to do. "A signature of the
+zone home ended" and "A signature of the zone home begins later than now" are failing, because a resolver that checks signatures refuses the answers. The other four need your attention. The
+server manual lists each state in
+[A zone that answers SERVFAIL, or takes no update](../server/troubleshooting.md#a-zone-that-answers-servfail-or-takes-no-update).
 
 The server records the serials that each zone served, in its serial witness. A serial is the number
 that tells other servers that a zone changed. When the witness stops a zone, numbered steps under

@@ -207,9 +207,23 @@ const EXPOSURE_SETTINGS = new Set<string>(["allow_recursion", "rate_bypass"] sat
 
 // The states of a zone that takes no update, each with its line of help: a
 // zone turned off answers no name, a stopped zone answers SERVFAIL, and the
-// others answer from their files or as before. A newer state gets `other`. The states of the copy of
-// a secondary zone have lines of their own.
-const ZONE_STATES = new Set(["stopped", "at_files", "unsettled", "frozen"])
+// others answer from their files or as before. The states of the copy of a secondary zone and of the
+// signing have lines of their own, and a newer state has the line of `zoneOther`.
+type ZoneState = NonNullable<Health["zones"]>[number]["state"]
+const ZONE_STATES = new Set<string>(["stopped", "at_files", "unsettled", "frozen"] satisfies ZoneState[])
+
+// What the signing of a zone of this server needs. The zone answers as before, and none of these states
+// says that it takes no update. A resolver that checks signatures refuses one that ended or that begins
+// later than now, so these two fail, as the end of a signature of a copy does.
+const SIGNING_STATES = {
+  zone_signatures_ended: "failing",
+  signatures_from_the_future: "failing",
+  renewal_failing: "degraded",
+  not_renewed: "degraded",
+  expire_too_long: "degraded",
+  no_room_for_rollover: "degraded",
+} satisfies Partial<Record<ZoneState, HealthProblem["level"]>>
+const isSigning = (state: string): state is keyof typeof SIGNING_STATES => Object.hasOwn(SIGNING_STATES, state)
 
 // The causes of a stop of the serial witness, the record of the serials that each zone served. Each
 // has its own way out on the host, so each has its own line of help, and its steps in the order in
@@ -304,7 +318,27 @@ export function healthProblems(health: Health, now: number, current: Switch | nu
       })
       continue
     }
-    const state = ZONE_STATES.has(zone.state) ? zone.state : "other"
+    if (isSigning(zone.state)) {
+      problems.push({
+        key: `overview.health.zoneSigning.${zone.state}`,
+        level: SIGNING_STATES[zone.state],
+        values: { zone: zone.zone },
+        zone: zone.zone,
+        detail: zone.reason,
+        help: { key: `overview.health.help.zoneSigning.${zone.state}`, values: {} },
+      })
+      continue
+    }
+    // Nothing says what a state of a newer server does, so its line says only that somebody has to look.
+    if (!ZONE_STATES.has(zone.state)) {
+      problems.push({
+        key: "overview.health.zoneOther",
+        level: "degraded",
+        values: { zone: zone.zone, reason: zone.reason },
+        zone: zone.zone,
+      })
+      continue
+    }
     const stop = zone.witness_stop
     const steps = stop !== undefined && Object.hasOwn(WITNESS_STEPS, stop) ? WITNESS_STEPS[stop] : null
     problems.push({
@@ -312,7 +346,7 @@ export function healthProblems(health: Health, now: number, current: Switch | nu
       level: "degraded",
       values: { zone: zone.zone, reason: zone.reason },
       zone: zone.zone,
-      help: { key: `overview.health.help.${steps ? `witness.${stop}` : `zone.${state}`}`, values: {} },
+      help: { key: `overview.health.help.${steps ? `witness.${stop}` : `zone.${zone.state}`}`, values: {} },
       ...(steps
         ? { steps: steps.map((step) => ({ key: `overview.health.help.witnessSteps.${step}`, values: {} })) }
         : {}),

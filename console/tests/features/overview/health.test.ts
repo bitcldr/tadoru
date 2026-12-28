@@ -15,7 +15,7 @@ import {
   problemLink,
 } from "../../../features/overview/health.ts"
 import { faultGroup } from "../../../features/shared-keys/view.ts"
-import { english, laterWord, sessionOf, withZone } from "../../helpers.ts"
+import { english, laterWord, readFixture, sessionOf, withZone } from "../../helpers.ts"
 
 // 2026-10-18 21:00:00 UTC. The tests run with TZ=UTC.
 const NOW = Date.UTC(2026, 9, 18, 21, 0, 0)
@@ -628,8 +628,7 @@ test("the line of help of a problem keeps its name and its values", () => {
 })
 
 // A zone that takes no update gets the line of help of its state, because a stopped zone answers
-// SERVFAIL, and the others still answer. A state that a newer
-// server gives gets the line of other.
+// SERVFAIL, and the others still answer.
 test("the line of help of a zone follows its state", () => {
   type ZoneState = NonNullable<Health["zones"]>[number]["state"]
   const cases: [ZoneState, string][] = [
@@ -637,7 +636,6 @@ test("the line of help of a zone follows its state", () => {
     ["at_files", "at_files"],
     ["unsettled", "unsettled"],
     ["frozen", "frozen"],
-    [laterWord<ZoneState>("paused"), "other"],
   ]
   for (const [state, name] of cases) {
     const health: Health = { ...BASE, zones: [{ zone: "home.arpa", state, reason: "a reason" }] }
@@ -1745,5 +1743,62 @@ test("API tokens that end soon are one degraded problem, whose link and help fol
   for (const session of [sessionOf("operator"), sessionOf("viewer"), sessionOf("limited")]) {
     assert.equal(problemLink(problem, session), "/account/", session.identity.role)
     assert.deepEqual(problemHelp(problem, session), { ...help("tokensOwn"), values: {} }, session.identity.role)
+  }
+})
+
+// None of these states says that the zone takes no update, so no line says it.
+test("each state of the signing of a zone has its own line, with the words of the server under it", () => {
+  for (const [state, level] of [
+    ["zone_signatures_ended", "failing"],
+    ["signatures_from_the_future", "failing"],
+    ["renewal_failing", "degraded"],
+    ["not_renewed", "degraded"],
+    ["expire_too_long", "degraded"],
+    ["no_room_for_rollover", "degraded"],
+  ] as const) {
+    const health: Health = { ...BASE, zones: [{ zone: "home", state, reason: "a reason" }] }
+    assert.deepEqual(healthProblems(health, NOW, null), [
+      {
+        key: `overview.health.zoneSigning.${state}`,
+        level,
+        values: { zone: "home" },
+        zone: "home",
+        detail: "a reason",
+        help: { key: `overview.health.help.zoneSigning.${state}`, values: {} },
+      },
+    ])
+    const text = String(english(`overview.health.zoneSigning.${state}`))
+    assert.doesNotMatch(text, /takes no update/)
+  }
+})
+
+test("a state of a zone that the console does not know says only that the zone needs a look", () => {
+  type ZoneState = NonNullable<Health["zones"]>[number]["state"]
+  const state = laterWord<ZoneState>("rollover_paused")
+  const [problem, ...others] = healthProblems(
+    { ...BASE, zones: [{ zone: "home", state, reason: "a reason" }] },
+    NOW,
+    null,
+  )
+  assert.deepEqual(problem, {
+    key: "overview.health.zoneOther",
+    level: "degraded",
+    values: { zone: "home", reason: "a reason" },
+    zone: "home",
+  })
+  assert.equal(others.length, 0)
+  assert.equal(english("overview.health.zoneOther"), "The zone {{zone}} needs your attention: {{reason}}")
+})
+
+// Each state of the API document has a line that the console knows, so a new state in the document fails
+// here until it has its words.
+test("no state of the API document gets the line of an unknown state", () => {
+  const document = readFixture() as unknown as { components: { schemas: { ZoneHealthState: { enum: string[] } } } }
+  const states = document.components.schemas.ZoneHealthState.enum
+  assert.ok(states.length >= 16)
+  for (const state of states) {
+    const zones = [{ zone: "home", state, reason: "a reason" }] as Health["zones"]
+    const keys = healthProblems({ ...BASE, zones }, NOW, null).map(({ key }) => key)
+    assert.equal(keys.includes("overview.health.zoneOther"), false, state)
   }
 })

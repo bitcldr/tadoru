@@ -187,7 +187,22 @@ test("each problem that the helpers give has its line of help", () => {
       }),
     ),
     zones: [
-      ...(["off", "stopped", "at_files", "unsettled", "frozen", laterWord("paused")] as const).map((state) => ({
+      ...(
+        [
+          "off",
+          "stopped",
+          "at_files",
+          "unsettled",
+          "frozen",
+          "zone_signatures_ended",
+          "signatures_from_the_future",
+          "renewal_failing",
+          "not_renewed",
+          "expire_too_long",
+          "no_room_for_rollover",
+          laterWord("paused"),
+        ] as const
+      ).map((state) => ({
         zone: "example.com.",
         state,
         reason: "no key",
@@ -244,7 +259,13 @@ test("each problem that the helpers give has its line of help", () => {
     "certificate.selfSigned.expires_soon",
     "certificate.selfSigned.renewal_failing",
     "zone.stopped",
-    "zone.other",
+    "zoneOther",
+    "zoneSigning.zone_signatures_ended",
+    "zoneSigning.signatures_from_the_future",
+    "zoneSigning.renewal_failing",
+    "zoneSigning.not_renewed",
+    "zoneSigning.expire_too_long",
+    "zoneSigning.no_room_for_rollover",
     "witness.bound",
     "witness.fenced",
     "witness.history_lost",

@@ -33,6 +33,13 @@ export const OVERVIEW_WORDS: readonly (readonly [string, string])[] = [
   ["overview.health.certificate.waiting_for_files", "The certificate {{file}} waits for its first read"],
   ["overview.health.certificate.other", "The certificate {{file}} is in the state {{state}}"],
   ["overview.health.zone", "The zone {{zone}} takes no update: {{reason}}"],
+  ["overview.health.zoneOther", "The zone {{zone}} needs your attention: {{reason}}"],
+  ["overview.health.zoneSigning.zone_signatures_ended", "A signature of the zone {{zone}} ended"],
+  ["overview.health.zoneSigning.signatures_from_the_future", "A signature of the zone {{zone}} begins later than now"],
+  ["overview.health.zoneSigning.renewal_failing", "The new signatures of the zone {{zone}} are late"],
+  ["overview.health.zoneSigning.not_renewed", "Nothing makes new signatures for the zone {{zone}}"],
+  ["overview.health.zoneSigning.expire_too_long", "The EXPIRE of the zone {{zone}} is too long for its signatures"],
+  ["overview.health.zoneSigning.no_room_for_rollover", "The server has no room to change the key of the zone {{zone}}"],
   ["overview.health.tokens_one", "{{count, number}} API token ends within 14 days"],
   ["overview.health.tokens", "{{count, number}} API tokens end within 14 days"],
   ["overview.health.localRoot", "The resolver does not use its local copy of the root zone"],
@@ -644,8 +651,40 @@ export const OVERVIEW_WORDS: readonly (readonly [string, string])[] = [
     "Somebody froze the zone to edit its files. It answers as before, and refuses each dynamic update until its thaw. A dynamic update is a change that a program sends over DNS, such as a DHCP server, the program that gives each device its address. Thaw it on the Zones page.",
   ],
   [
-    "overview.health.help.zone.other",
-    "A newer server gives a state of the zone that this console does not know. Zones shows the zone.",
+    "overview.health.help.zoneOther",
+    "A newer server gives a state of the zone that this console does not know. The words after the colon say what it is. Zones shows the zone.",
+  ],
+  [
+    "overview.health.help.zoneSigning.zone_signatures_ended",
+    "A signature proves to other resolvers that an answer of the zone is real, and it works only until its end. The zone still answers, but a resolver that checks DNSSEC signatures refuses each answer that has no good signature left. This server signs the zone, so its log says why no new signature came. This line goes away when the zone has new signatures.",
+  ],
+  [
+    "overview.health.help.zoneSigning.signatures_from_the_future",
+    "A signature proves to other resolvers that an answer of the zone is real, and it works only from its start. The zone still answers, but a resolver that checks DNSSEC signatures refuses it. The clock of this machine went back, or it was ahead when the server signed the zone. Set the time, or start a time client, a program that sets the clock from the internet, such as systemd-timesyncd. The server then makes new signatures.",
+  ],
+  [
+    "overview.health.help.zoneSigning.renewal_failing",
+    "A signature proves to other resolvers that an answer of the zone is real, and it works only until its end. The zone still answers, and its old signatures still hold. The gray words above say why the server made no new ones. If nobody fixes the cause before the old ones end, resolvers that check signatures refuse the answers.",
+  ],
+  [
+    "overview.health.help.zoneSigning.not_renewed",
+    "A signature proves to other resolvers that an answer of the zone is real, and it works only until its end. The zone still answers. The part of the server that makes new signatures stopped, or cannot look at the zones. Read the log of the server. If this line is still here after a few minutes, restart the server.",
+  ],
+  [
+    "overview.health.help.zoneSigning.expire_too_long",
+    "EXPIRE is a number in the SOA record of the zone. It says how long a secondary, a server that holds a copy of the zone, answers with no contact to this server. The zone still answers here. A secondary with no contact can go on with signatures that ended, and resolvers that check signatures refuse its answers. Make EXPIRE shorter.",
+  ],
+  [
+    "overview.health.help.zoneSigning.no_room_for_rollover",
+    "The zone still answers, and its signatures still hold. A change of its key needs each signature twice for a time, and the signed zones then pass the most records that this server holds. Take records out of a zone.",
+  ],
+  [
+    "overview.health.help.tokens",
+    "An API token is a secret that a script uses in place of a password. A script stops when its token ends. Find who uses the token, make a new token, and put it in the script before that day.",
+  ],
+  [
+    "overview.health.help.tokensOwn",
+    "An API token is a secret that a script uses in place of a password. A script stops when its token ends. The count is over all accounts, so the token can be of another account. If it is yours, make a new token, and put it in the script before that day.",
   ],
   [
     "overview.health.help.localRoot",
