@@ -3830,8 +3830,11 @@ value of `zonemd` decides:
 To turn signing off, use this order. If you take the signatures out first, validators refuse the
 zone.
 
-1. Delete the DS record at the parent.
-2. Wait for the TTL of the DS record.
+1. Delete the DS record of the zone at the parent zone.
+2. From the moment when each server of the parent zone no longer has it, wait 7 days, or the TTL of
+   that record and 3 days where that is longer. Do this also where the parent zone shows no DS record
+   now and an old one went less than that time ago. A resolver that cannot reach the servers can serve
+   an old answer for up to three days past its TTL.
 3. Turn signing off at the primary, with a newer serial.
 
 To make a primary of a secondary with a signed copy, do these three steps first. Then wait until

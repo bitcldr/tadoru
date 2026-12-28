@@ -406,7 +406,9 @@ fn each_fault_has_its_place_and_its_way_out() {
             assert!(risk > said.find("copy").unwrap(), "{said}");
             for word in [
                 "answer with no signature",
-                "remove the DS record",
+                "remove the DS record at the parent. Then wait 7 days from the moment when each \
+                 server of the parent zone no longer has it, or the TTL of the record and 3 days \
+                 where that is longer",
                 "turned off, and let no other zone and no forward answer for its names",
             ] {
                 assert!(said[risk..].contains(word), "{word}: {said}");

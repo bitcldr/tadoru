@@ -521,8 +521,13 @@ impl ConfigManager {
                 "kind",
                 format!(
                     "zone {id} holds a signed copy, and a primary made of it has no signature. \
-                     Remove the DS record at the parent and wait for its TTL. Then turn signing off \
-                     at the primary with a newer serial, wait for that copy here, and convert again"
+                     A resolver that validates and still has the DS record of the zone refuses each \
+                     answer of that primary. So delete the DS record of the zone at the parent zone. \
+                     From the moment when each server of the parent zone no longer has it, wait 7 \
+                     days, or the TTL of that record and 3 days where that is longer. Do this also \
+                     where the parent zone shows no DS record now and an old one went less than that \
+                     time ago. Then turn signing off at the primary with a newer serial, wait for \
+                     that copy here, and convert again"
                 ),
             )
             .with_rule(Rule::ZoneSigned);

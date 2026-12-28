@@ -86,8 +86,9 @@ impl Evidence {
 const LAST_STEP: &str = "If no good copy is left, you can give the file another name with the server \
      stopped. The zone of that file can then answer with no signature, and a resolver that validates \
      refuses such an answer while the parent holds the DS record of the zone. So first remove the DS \
-     record at the parent and wait until its TTL is over. Or leave the zone turned off, and let no \
-     other zone and no forward answer for its names";
+     record at the parent. Then wait 7 days from the moment when each server of the parent zone no \
+     longer has it, or the TTL of the record and 3 days where that is longer. Or leave the zone \
+     turned off, and let no other zone and no forward answer for its names";
 
 /// Where the list of the key files, or the key file `at` of a zone, gave `fault`, and the way out. A good
 /// copy of a file comes first, and a move of a file last.

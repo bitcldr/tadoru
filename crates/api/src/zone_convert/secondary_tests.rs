@@ -161,8 +161,11 @@ async fn a_secondary_with_a_signed_copy_is_409_zone_signed() {
         assert_eq!(answer["type"], "/problems/zone-signed", "{answer}");
         assert!(answer.get("setting").is_none_or(Value::is_null), "{answer}");
         let detail = answer["detail"].as_str().unwrap();
-        let order =
-            "Remove the DS record at the parent and wait for its TTL. Then turn signing off";
+        let order = "So delete the DS record of the zone at the parent zone. From the moment when \
+                     each server of the parent zone no longer has it, wait 7 days, or the TTL of \
+                     that record and 3 days where that is longer. Do this also where the parent \
+                     zone shows no DS record now and an old one went less than that time ago. Then \
+                     turn signing off";
         assert!(detail.contains(order), "{detail}");
     }
     served.load(7, "");
