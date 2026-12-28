@@ -225,11 +225,18 @@ function madeByOf(maker: TokenRow["made_by"]): Phrase | string {
   return maker.name ?? { key: "tokens.madeByGone", values: {} }
 }
 
-// The rows of the tokens, in the order of the server, which is newest first. `now` is the time of the read,
-// in epoch milliseconds.
+// The tokens that end soon, the first end at the top, because they wait for the user. Then all the others in
+// the order of the server, which is newest first.
+function soonFirst(tokens: readonly TokenRow[], now: number): TokenRow[] {
+  const isSoon = ({ expires_at }: TokenRow) => endMark(expires_at, now) === "soon"
+  const soon = tokens.filter(isSoon).sort((one, other) => (one.expires_at ?? 0) - (other.expires_at ?? 0))
+  return [...soon, ...tokens.filter((token) => !isSoon(token))]
+}
+
+// The rows of the tokens, in the order of `soonFirst`. `now` is the time of the read, in epoch milliseconds.
 export function tokenRows(tokens: readonly TokenRow[], accounts: readonly AccountRow[], now: number): TokenViewRow[] {
   const names = new Map(accounts.map((account) => [account.id, account.name]))
-  return tokens.map((token) => {
+  return soonFirst(tokens, now).map((token) => {
     const timeOr = (key: string, seconds: number | null | undefined, format: (ms: number) => string) =>
       seconds == null ? { key, values: {} } : format(seconds * SECOND_MS)
     return {

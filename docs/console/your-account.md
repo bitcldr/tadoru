@@ -83,7 +83,8 @@ The password of another account is not on this page. An administrator sets it on
 
 A token is a long secret text. A script sends it to the API of the server, and the server then
 treats the script as you. The token has your role. The tab "Tokens" lists your own tokens under
-"New token", newest first. Each row shows:
+"New token". The tokens that end soon come first, the first end at the top, and then the others, newest first.
+Each row shows:
 
 - "Token": the first part of the token, before the dot. It names the token. It is not the secret.
 - "Label": the words that you gave the token, such as "a dashboard". A token can have no label.

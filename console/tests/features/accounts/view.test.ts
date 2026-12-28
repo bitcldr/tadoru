@@ -336,6 +336,27 @@ test("a token has a mark from 14 days before its end, and another one from the s
     })
 })
 
+test("the tokens that end soon come first, the first end at the top, and the others keep their order", () => {
+  const ends: [string, number | undefined][] = [
+    ["new", undefined],
+    ["ended", AT - DAY],
+    ["soon-late", AT + 9 * DAY],
+    ["later", AT + 60 * DAY],
+    ["soon-first", AT + DAY],
+    ["soon-late-older", AT + 9 * DAY],
+    ["ended-first", AT - 9 * DAY],
+  ]
+  const tokens = ends.map(([id, expires_at]) => token({ id, expires_at }))
+  const order = (now: number) => tokenRows(tokens, [], now).map(({ id }) => id)
+  const rest = ["new", "ended", "later", "ended-first"]
+  assert.deepEqual(order(NOW), ["soon-first", "soon-late", "soon-late-older", ...rest])
+  // The list of the read stays as it was.
+  assert.deepEqual(
+    tokens.map(({ id }) => id),
+    ends.map(([id]) => id),
+  )
+})
+
 test("a token names its maker, or says that the account of the maker is gone", () => {
   withZone("UTC", () => {
     const makerOf = (made_by: TokenRow["made_by"]) => tokenRows([token({ made_by })], [], NOW)[0]?.madeBy

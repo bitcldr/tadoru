@@ -316,6 +316,8 @@ newest first:
   writes this time about once an hour, so it can be an hour too old. A window under 1280 pixels leaves this
   column out.
 
+The tokens that end soon come first, the first end at the top, and then the others, newest first.
+
 On a phone, the token and its menu are on the first line of each row, and the other parts are under it. If
 no account has a token, the tab says "No tokens yet."
 
