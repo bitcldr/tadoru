@@ -254,6 +254,7 @@ fn applied_answer(
             still_stored: Vec::new(),
             waits_for_restart: crate::routes::running_waits(state),
             warnings: caller.warned(state, state.live.warnings()),
+            dropped_freeze: None,
         }),
     )
         .into_response()

@@ -531,11 +531,10 @@ impl ConfigManager {
                 .frozen
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .get(zone)
-                .copied();
+                .of(zone);
             return match frozen {
-                Some(frozen) => Held::Frozen(frozen),
-                None => self.doubt_held(zone).map_or(Held::Free, Held::Doubted),
+                Held::Frozen(frozen) => Held::Frozen(frozen),
+                held => self.doubt_held(zone).map_or(held, Held::Doubted),
             };
         }
         hooks::journal_read();
@@ -592,6 +591,7 @@ impl ConfigManager {
             Held::Frozen(frozen) => WaitKey::Frozen(frozen.sequence),
             Held::Unread(_) => WaitKey::Unread,
             Held::Doubted(_) => WaitKey::Doubted,
+            Held::Stopped(frozen) => WaitKey::Stopped(frozen.sequence),
         };
         self.first_logged(zone, key)
     }
@@ -944,6 +944,7 @@ pub(crate) enum WaitKey {
     Frozen(u64),
     Unread,
     Doubted,
+    Stopped(u64),
     Clock,
 }
 
@@ -961,6 +962,85 @@ pub(crate) enum Held {
     /// its stop and its way out. Its files wait for a statement of the operator and a
     /// start, because the journal can have lost a freeze.
     Doubted(String),
+    /// The journal of the zone ends in this freeze, and this process stops the zone, for whatever
+    /// cause. Its files wait as those of a frozen zone, but it takes no thaw while it is stopped. Only
+    /// its deletion passes, because a stop that comes back at each start leaves no other way.
+    Stopped(Frozen),
+}
+
+/// The freezes in which the journals of the zones end. The map of the zones that are not stopped is
+/// what each trigger reads, and the one of the stopped zones holds their files alone.
+#[derive(Debug, Default)]
+pub(in crate::command) struct Freezes {
+    standing: std::collections::HashMap<zone::ZoneId, Frozen>,
+    stopped: std::collections::HashMap<zone::ZoneId, Frozen>,
+}
+
+impl Freezes {
+    /// Take `all`, the freezes that the journals say, in the place of the ones before.
+    pub(in crate::command) fn replace(
+        &mut self,
+        all: &[(zone::ZoneId, Frozen)],
+        is_stopped: impl Fn(&zone::ZoneId) -> bool,
+    ) {
+        let all = all.iter().cloned();
+        (self.stopped, self.standing) = all.partition(|(zone, _)| is_stopped(zone));
+    }
+
+    /// Whether the files of `zone` wait for a freeze here.
+    fn of(&self, zone: &zone::ZoneId) -> Held {
+        let standing = self.standing.get(zone).copied().map(Held::Frozen);
+        let stopped = || self.stopped.get(zone).copied().map(Held::Stopped);
+        standing.or_else(stopped).unwrap_or(Held::Free)
+    }
+
+    pub(in crate::command) fn insert(&mut self, zone: zone::ZoneId, frozen: Frozen) {
+        self.stopped.remove(&zone);
+        self.standing.insert(zone, frozen);
+    }
+
+    /// Take note that this process stops `zone`. A frozen one keeps its files, and gives up its
+    /// triggers.
+    pub(in crate::command) fn stop(&mut self, zone: &zone::ZoneId) {
+        self.stopped.extend(self.standing.remove_entry(zone));
+    }
+
+    /// Forget each zone that `keep` does not name. A stopped one goes with its freeze, so the log says
+    /// it: no refusal told a person to thaw it first.
+    pub(in crate::command) fn retain(&mut self, keep: impl Fn(&zone::ZoneId) -> bool) {
+        self.standing.retain(|zone, _| keep(zone));
+        self.stopped.retain(|zone, frozen| {
+            let stays = keep(zone);
+            if !stays {
+                tracing::warn!(
+                    %zone,
+                    serial = frozen.serial.value(),
+                    "a stopped zone was deleted with its freeze, and with each edit of its files that \
+                     waited for a thaw"
+                );
+            }
+            stays
+        });
+    }
+}
+
+impl ZonesHandle<'_> {
+    /// The serial of the freeze that a deletion of `zone` drops: the one of a zone that is stopped. A
+    /// frozen zone that is not stopped is not deleted.
+    pub fn freeze_that_a_deletion_drops(self, zone: &zone::ZoneId) -> Option<dns_proto::Serial> {
+        match self.manager.files_held(zone) {
+            Held::Stopped(frozen) => Some(frozen.serial),
+            _ => None,
+        }
+    }
+}
+
+impl std::ops::Deref for Freezes {
+    type Target = std::collections::HashMap<zone::ZoneId, Frozen>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.standing
+    }
 }
 
 impl Held {

@@ -233,6 +233,10 @@ impl crate::command::Locked<'_> {
         let reason: Arc<str> = Arc::from(reason);
         tracing::error!(zone = %id, %reason, "the zone is stopped");
         self.zone_book().stop(id, Arc::clone(&reason));
+        self.frozen
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .stop(id);
         if let Some(Head::At { place, .. }) = self.head(id) {
             self.set_head(id, Head::Unsettled { known: place });
         }

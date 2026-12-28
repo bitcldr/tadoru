@@ -2056,6 +2056,7 @@ item	crates/config/src/command/hooks.rs	command::hooks::state	use	any(test, all(
 item	crates/config/src/command/hooks.rs	command::hooks::state_file_of_a_test	fn	all(any(test, all(debug_assertions, feature = "test-support")), not(test))
 item	crates/config/src/command/hooks.rs	command::hooks::std	use	any(test, all(debug_assertions, feature = "test-support"))
 item	crates/config/src/command/hooks.rs	command::hooks::std	use	any(test, all(debug_assertions, feature = "test-support"))
+item	crates/config/src/command/hooks.rs	command::hooks::stop_zone_for_tests	fn	all(any(test, all(debug_assertions, feature = "test-support")), any(test, all(debug_assertions, feature = "test-support")))
 item	crates/config/src/command/hooks.rs	command::hooks::super	use	all(any(test, all(debug_assertions, feature = "test-support")), any(test, all(debug_assertions, feature = "test-support")))
 item	crates/config/src/command/hooks.rs	command::hooks::super	use	any(test, all(debug_assertions, feature = "test-support"))
 item	crates/config/src/command/hooks.rs	command::hooks::super	use	any(test, all(debug_assertions, feature = "test-support"))

@@ -79,6 +79,43 @@ async fn a_frozen_zone_is_a_conflict_and_stays() {
     assert!(ids(&router).await.contains(&String::from("frozen-zone")));
 }
 
+/// A frozen zone that is stopped takes no change of its settings, and its deletion passes and names
+/// the serial of the freeze that goes with it. A repeat with the key leaves that out, and so does the
+/// deletion of a zone that was not frozen. Break: the answer reads the freeze after the deletion.
+#[tokio::test]
+async fn a_deletion_of_a_stopped_frozen_zone_names_its_freeze() {
+    let (_dir, router, manager) = four_zones_as(Role::Operator);
+    let (status, _, body) = call(&router, get("/api/zones/frozen-zone")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let row: serde_json::Value = serde_json::from_str(&body).unwrap();
+    config::stop_zone_for_tests(&manager, &zone::ZoneId::new("frozen-zone").unwrap());
+
+    let off = r#"{"enabled": false}"#;
+    let json = [("content-type", "application/json")];
+    let patch = send("PATCH", "/api/zones/frozen-zone", &json, off);
+    let (status, _, body) = call(&router, patch).await;
+    assert_ne!(status, StatusCode::OK, "{body}");
+    assert!(body.contains("ends in a freeze"), "{body}");
+
+    let keyed = [("idempotency-key", "delete-frozen")];
+    let delete = || send("DELETE", "/api/zones/frozen-zone", &keyed, "");
+    let (status, _, body) = call(&router, delete()).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let first: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(first["dropped_freeze"], row["serial"], "{body} {row}");
+    assert!(first["dropped_freeze"].is_u64(), "{body}");
+
+    let (status, _, body) = call(&router, delete()).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let again: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(again["revision"], first["revision"]);
+    assert_eq!(again.get("dropped_freeze"), None, "{body}");
+
+    let (status, _, body) = call(&router, send("DELETE", "/api/zones/static-zone", &[], "")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(!body.contains("dropped_freeze"), "{body}");
+}
+
 /// A zone that the revision does not hold is a 404. Without a key nothing is recorded. With a
 /// key the refusal is recorded, so the same key again is the 409 `already-refused`. A deletion
 /// sent again with its key answers with its first outcome.

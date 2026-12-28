@@ -150,6 +150,12 @@ impl ConfigManager {
                         ),
                     ));
                 }
+                Held::Stopped(_) if stays => {
+                    let what = "takes no change of its files";
+                    return Err(refusal(self, &id, &self.says_stopped_in_freeze(&id, what)));
+                }
+                // The deletion passes, and the log and the route say what goes with it.
+                Held::Stopped(_) => {}
                 Held::Doubted(_) if !stays && goes == Some(&id) => {}
                 // A zone whose freeze state is in doubt can be frozen, so a command meets the hold
                 // of its files as it meets a freeze, before and after the replay.
@@ -291,6 +297,10 @@ impl ConfigManager {
                              tadoru zone thaw {id}"
                         ),
                     ));
+                }
+                Held::Stopped(_) => {
+                    let what = "takes no change of its files";
+                    return Err(refusal(self, &id, &self.says_stopped_in_freeze(&id, what)));
                 }
                 Held::Doubted(way_out) => {
                     return Err(refusal(
@@ -518,6 +528,7 @@ impl ConfigManager {
             let doubted = match &held {
                 Held::Frozen(_) => None,
                 Held::Doubted(way_out) => Some(way_out.clone()),
+                Held::Stopped(_) => Some(self.says_stopped_in_freeze(&id, "waits")),
                 // Before the replay, a zone with a journal can still be frozen.
                 Held::Unread(why) if self.holds_witness() => Some(format!(
                     "Nothing of it is taken before the replay of the start reads its journal \
@@ -719,6 +730,11 @@ impl ConfigManager {
             for id in ids {
                 match self.files_held(&id) {
                     Held::Frozen(_) => return Err(frozen(self, &id, &blind(&id, "is frozen"))),
+                    Held::Stopped(_) => {
+                        let what = "takes no rollback, and the record of the running revision cannot \
+                                    be read, so nothing proves that this one leaves its files";
+                        return Err(refusal(self, &id, &self.says_stopped_in_freeze(&id, what)));
+                    }
                     Held::Unread(why) => {
                         let why =
                             format!("has a journal that does not say whether it is frozen ({why})");
@@ -822,7 +838,12 @@ impl ConfigManager {
                 // A zone that the rollback makes meets its journal as a command that makes a zone
                 // does: the replay of the generation publishes it frozen. The next zone is checked
                 // all the same.
-                Held::Frozen(_) if makes => {}
+                Held::Frozen(_) | Held::Stopped(_) if makes => {}
+                Held::Stopped(_) if !files.contains_key(&meta) => {}
+                Held::Stopped(_) => {
+                    let what = "takes no rollback of its files";
+                    return Err(refusal(self, &id, &self.says_stopped_in_freeze(&id, what)));
+                }
                 // No thaw takes a zone that the record does not hold, so the words name the entry
                 // and the start, after which the freeze is read from what the replay published.
                 Held::Frozen(_) if unrecorded => {
@@ -1060,18 +1081,9 @@ impl crate::command::Locked<'_> {
             // but a cut back to the freeze keeps it, so the next start finds the zone frozen. The
             // message names the cut only where the cut works.
             let problem = match self.freeze_cut(id) {
-                FreezeCut::Keeps => format!(
-                    "zone {id} is stopped ({reason}) and its journal ends in a freeze, so it takes \
-                     no hand edit. With the server stopped, cut the journal back to the freeze with \
-                     tadoru zone journal cut {}: the next start finds the zone frozen, and its \
-                     thaw takes the edit",
-                    super::witness::zone_argument(id)
-                ),
-                FreezeCut::Refused(why) => format!(
-                    "zone {id} is stopped ({reason}) and its journal ends in a freeze, so it takes \
-                     no hand edit. A remake would drop that freeze, and the cut back to it \
-                     refuses: {why}"
-                ),
+                cut @ (FreezeCut::Keeps | FreezeCut::Refused(_)) => {
+                    stopped_in_freeze(id, &reason, &cut, "takes no hand edit")
+                }
                 // The stop of the start for the place gives its words already.
                 FreezeCut::Unread(place) if reason.contains(place.as_str()) => {
                     format!("zone {id} is stopped ({reason}), so it takes no hand edit")
@@ -1138,6 +1150,20 @@ impl crate::command::Locked<'_> {
 }
 
 impl ConfigManager {
+    /// The words of a refusal of zone `id` for [`Held::Stopped`]: `what` it takes not.
+    pub(super) fn says_stopped_in_freeze(&self, id: &zone::ZoneId, what: &str) -> String {
+        let published = self.live.as_ref().map(|live| live.snapshot());
+        let zones = published.as_ref().map(|published| published.zones.iter());
+        let zone = zones.and_then(|mut zones| zones.find(|zone| zone.id() == id));
+        let reason = zone.and_then(zone::Zone::explicit_stop);
+        stopped_in_freeze(
+            id,
+            reason.unwrap_or("see its state"),
+            &self.freeze_cut(id),
+            what,
+        )
+    }
+
     /// What a cut does for the freeze in which the whole frames of the journal of zone `id` end. It
     /// keeps the freeze where every check of the cut passes ([`ConfigManager::cut_of`]) and its
     /// default point is that freeze. The server can run here, so the zone is read with no write
@@ -1335,6 +1361,24 @@ fn waits_for_the_clock(id: &zone::ZoneId) -> String {
 /// takes not, then the way out of its stop, `way_out`.
 pub(super) fn doubted(id: &zone::ZoneId, what: &str, way_out: &str) -> String {
     format!("zone {id} {what} while its freeze state is not certain: {way_out}")
+}
+
+/// The words of a refusal of zone `id`, which is stopped for `reason` and whose journal ends in a freeze:
+/// `what` it takes not, then what `cut` says of the way back to the freeze.
+fn stopped_in_freeze(id: &zone::ZoneId, reason: &str, cut: &FreezeCut, what: &str) -> String {
+    let stands =
+        format!("zone {id} is stopped ({reason}) and its journal ends in a freeze, so it {what}");
+    match cut {
+        FreezeCut::Keeps => format!(
+            "{stands}. With the server stopped, cut the journal back to the freeze with tadoru zone \
+             journal cut {}: the next start finds the zone frozen, and its thaw takes the edit",
+            super::witness::zone_argument(id)
+        ),
+        FreezeCut::Refused(why) => format!(
+            "{stands}. A remake would drop that freeze, and the cut back to it refuses: {why}"
+        ),
+        FreezeCut::Unread(_) | FreezeCut::NoFreeze => stands,
+    }
 }
 
 /// The words of a refusal of zone `id` before the replay of a process that holds the serial witness

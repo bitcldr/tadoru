@@ -1115,7 +1115,9 @@ a primary in one file (`kind`).
 record of one name server. `--name-server` names that server, and without it the command takes
 `zones.name_server` of `server.toml`. Give `--address` once for each address of the name server,
 where the name server is inside the zone. `zone delete` deletes the directory of a zone, in one
-revision. It refuses a frozen zone, so thaw it first. `zone enable` and `zone disable` set `enabled`
+revision. It refuses a frozen zone, so thaw it first. A frozen zone that is stopped takes no thaw, so
+`zone delete` deletes it, and says at which serial the freeze was that went with it. A removal of the
+directory by hand does not delete such a zone. `zone enable` and `zone disable` set `enabled`
 in the `zone.toml` of a zone. A zone turned off answers no name, and its names go to the next route.
 The two commands read the zone, and send the change with the revision that they read. A zone that is
 on or off already changes nothing, and the command says so. `zone delete` deletes a stub zone too,

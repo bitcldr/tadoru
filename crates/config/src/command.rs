@@ -595,7 +595,7 @@ pub use hooks::{
     admit_any_count_for_tests, crash_next_stage_for_tests, hold_applier_for_tests,
     hold_every_zone_for_tests, hold_witness_for_tests, limit_files_for_tests, note_due_for_tests,
     open_change_for_tests, publish_view_for_tests, set_checkpoint_limits_for_tests,
-    set_room_for_tests, uncheck_hand_edits_for_tests,
+    set_room_for_tests, stop_zone_for_tests, uncheck_hand_edits_for_tests,
 };
 #[cfg(all(debug_assertions, any(test, feature = "test-support")))]
 pub use hooks::{older_build_for_tests, refuse_dry_judge_for_tests, sign_by_the_host_for_tests};
@@ -770,7 +770,7 @@ pub struct ConfigManager {
     /// generation.
     /// It stays out of the book of the zones: the trace of a journal reaches it with no gate, in
     /// [`StoppedHandle::stubs_at_restore`] and in the read of a zone (`holds_journal_trace`).
-    frozen: Mutex<std::collections::HashMap<zone::ZoneId, zone::journal::Frozen>>,
+    frozen: Mutex<zone_files::freeze::Freezes>,
     /// The state of each zone with the live snapshot, which the applier publishes as it lets its
     /// lock go, so a reader of the zones takes no lock (`command/view.rs`).
     /// It stays out of the book of the zones: its readers take no lock and no gate.

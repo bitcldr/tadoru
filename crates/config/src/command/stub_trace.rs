@@ -59,7 +59,7 @@ impl ConfigManager {
         let found = |words: &str| Some(Trace::Found(words.to_string()));
         match self.files_held(id) {
             Held::Free => {}
-            Held::Frozen(_) => return found("a journal that ends in a freeze"),
+            Held::Frozen(_) | Held::Stopped(_) => return found("a journal that ends in a freeze"),
             Held::Unread(why) => return found(&format!("a journal that is not read yet: {why}")),
             Held::Doubted(why) => return found(&format!("a freeze state in doubt: {why}")),
         }

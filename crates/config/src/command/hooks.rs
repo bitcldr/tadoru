@@ -448,6 +448,12 @@ pub fn publish_view_for_tests(manager: &ConfigManager, view: super::view::ZoneVi
     manager.view.store(Some(std::sync::Arc::new(view)));
 }
 
+/// Stop zone `zone` in the process of `manager`, as a journal that does not read any more stops it.
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+pub fn stop_zone_for_tests(manager: &ConfigManager, zone: &zone::ZoneId) {
+    manager.hold_plain().locked().stop_zone(zone, "a test");
+}
+
 /// Note that zone `zone` is due for a checkpoint now in `manager`, for a test of the binary, which
 /// cannot send a thousand updates.
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]

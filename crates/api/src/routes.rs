@@ -564,6 +564,11 @@ pub struct Applied {
     /// first gives the list of its revision. A repeat of a change gets the list of now too. Present
     /// also where it is empty.
     pub warnings: Vec<settings::revision_warnings::RevisionWarning>,
+    /// The serial of the freeze that went with a deleted zone. Present only where the zone was stopped
+    /// while it was frozen, because each other frozen zone is not deleted. Each edit of its files that
+    /// waited for a thaw is gone too. A repeat of the deletion does not have it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dropped_freeze: Option<u32>,
 }
 
 /// Whether an answer [`Applied`] lists the warnings of the revision that runs.
@@ -571,6 +576,8 @@ pub struct Applied {
 pub(crate) enum Warned {
     /// The answer lists them, as every route of a save does.
     Listed,
+    /// The same, for the deletion of a zone that takes the freeze at this serial with it.
+    Deleted(Option<u32>),
     /// The answer leaves them out, for a route that reads the answer back and gives an answer of
     /// its own, such as a convert. A list with no cap on the exposures can pass the bound of that
     /// read, so the route would answer 500 for a change that landed.
@@ -586,8 +593,15 @@ impl Warned {
         caller: &auth::Caller,
     ) -> Vec<settings::revision_warnings::RevisionWarning> {
         match self {
-            Self::Listed => caller.warned(state, state.live.warnings()),
+            Self::Listed | Self::Deleted(_) => caller.warned(state, state.live.warnings()),
             Self::Unlisted => Vec::new(),
+        }
+    }
+
+    const fn dropped_freeze(self) -> Option<u32> {
+        match self {
+            Self::Deleted(serial) => serial,
+            Self::Listed | Self::Unlisted => None,
         }
     }
 }
@@ -880,6 +894,7 @@ fn refused(
                 // A fact about now too, as the field says of every answer.
                 waits_for_restart: running_waits(state),
                 warnings: warned.warnings(state, caller),
+                dropped_freeze: None,
             }),
         )
             .into_response(),
@@ -1282,6 +1297,7 @@ pub(crate) async fn change_on(state: &ApiState, headers: &HeaderMap, change: Cha
                 waits_for_restart: running_waits(state),
                 // The same, of the revision that runs.
                 warnings: warned.warnings(state, caller),
+                dropped_freeze: warned.dropped_freeze(),
             }),
         )
             .into_response(),

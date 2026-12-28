@@ -271,7 +271,7 @@ crates/config/src/command/zone_files/checkpoint.rs	%reason	3
 crates/config/src/command/zone_files/checkpoint.rs	%zone	8
 crates/config/src/command/zone_files/freeze.rs	%command	1
 crates/config/src/command/zone_files/freeze.rs	%error	1
-crates/config/src/command/zone_files/freeze.rs	%zone	1
+crates/config/src/command/zone_files/freeze.rs	%zone	2
 crates/config/src/command/zone_files/thaw.rs	%apex	1
 crates/config/src/command/zone_files/thaw.rs	%error	1
 crates/config/src/command/zone_files/thaw.rs	%problem	1
@@ -300,7 +300,7 @@ crates/config/src/watcher.rs	%reason	2
 crates/config/src/watcher.rs	%source_path	1
 crates/config/src/watcher.rs	%way_out	2
 crates/config/src/watcher.rs	%why	3
-crates/config/src/watcher.rs	%zone	5
+crates/config/src/watcher.rs	%zone	6
 crates/front/src/certificates.rs	%file	1
 crates/front/src/certificates.rs	%note	1
 crates/front/src/listeners.rs	%address	16

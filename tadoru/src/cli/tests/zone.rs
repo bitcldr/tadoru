@@ -702,6 +702,24 @@ fn a_create_sends_the_zone_and_no_condition() {
     );
 }
 
+/// `zone delete` names the freeze that went with a stopped zone, and says nothing of one otherwise.
+#[test]
+fn a_delete_says_what_went_with_a_stopped_frozen_zone() {
+    let id = zone::ZoneId::new("lab").unwrap();
+    let said = super::deleted(&id, 7, r#"{"revision": 7, "dropped_freeze": 12}"#);
+    assert!(
+        said.starts_with("deleted zone lab as revision 7. "),
+        "{said}"
+    );
+    assert!(said.contains("frozen at serial 12"), "{said}");
+    for body in [r#"{"revision": 7}"#, "no json"] {
+        assert_eq!(
+            super::deleted(&id, 7, body),
+            "deleted zone lab as revision 7"
+        );
+    }
+}
+
 /// `zone delete` sends `DELETE` with no `If-Match` and no key, and a zone that is not there is
 /// refused with the note that a delete sent before can have landed. It names no stub zone,
 /// because the server deletes a stub as it deletes a zone. An older server that answers a stub

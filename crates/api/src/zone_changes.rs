@@ -1445,12 +1445,12 @@ pub(crate) async fn repeated(
         ("x-csrf-token" = Option<String>, Header, description = "The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token"),
     ),
     responses(
-        (status = 200, body = crate::routes::Applied, description = "Deleted, with the revision it became. A repeat of a request with its key gets this answer of its first try. An account whose right is on this zone alone gets `404` for the repeat, because the zone is not there any more", example = json!({"revision": 7, "command": "api:9f31c0a7de54b18e2b7ac641", "warnings": []})),
+        (status = 200, body = crate::routes::Applied, description = "Deleted, with the revision it became. `dropped_freeze` is there where the zone was frozen and stopped, and it gives the serial of the freeze that went with the zone. A repeat of a request with its key gets this answer of its first try, without `dropped_freeze`. An account whose right is on this zone alone gets `404` for the repeat, because the zone is not there any more", example = json!({"revision": 7, "command": "api:9f31c0a7de54b18e2b7ac641", "warnings": []})),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "The id is not the id of a zone, or a header this cannot read"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows, and not the server's own uid or root on the socket"),
         (status = 403, body = Problem, content_type = "application/problem+json", description = "The account lacks the right that the route needs (`forbidden`, or `not-permitted` with what is missing), or a session cookie came without its forgery token"),
         (status = 404, body = Problem, content_type = "application/problem+json", description = "The running revision holds no zone of an operator, no stub zone and no local root with this id. A zone that the account cannot view answers the same"),
-        (status = 409, body = Problem, content_type = "application/problem+json", description = "The zone is frozen (`zone-frozen`): thaw it first. Zones name this catalog zone in `catalog` or `catalog_leaving` (`catalog-in-use`, with their ids in `zones`): take the key out of each first. A secondary catalog zone lists the zone (`catalog-member`): remove it at the producer of the catalog, or remove the catalog. Or a revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, a weak tag, or an empty list), or a change already refused. A request with a key keeps its first refusal, the 404, 409 and 422 of the checks of this route included, so it goes again with a new key, or with none"),
+        (status = 409, body = Problem, content_type = "application/problem+json", description = "The zone is frozen (`zone-frozen`): thaw it first. A frozen zone that is stopped takes no thaw, so it is deleted. Zones name this catalog zone in `catalog` or `catalog_leaving` (`catalog-in-use`, with their ids in `zones`): take the key out of each first. A secondary catalog zone lists the zone (`catalog-member`): remove it at the producer of the catalog, or remove the catalog. Or a revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, a weak tag, or an empty list), or a change already refused. A request with a key keeps its first refusal, the 404, 409 and 422 of the checks of this route included, so it goes again with a new key, or with none"),
         (status = 422, body = Problem, content_type = "application/problem+json", description = "The configuration without the zone would not be valid"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "Recording the change failed, reading the credential failed, or the files of the zone could not be listed, in which case nothing was submitted"),
@@ -1616,6 +1616,9 @@ pub async fn delete(
                 .map(|path| config::Payload::DeleteFile { path })
                 .collect(),
         );
+        // Before the change, because the freeze goes with the zone.
+        let dropped = state.config.zones().freeze_that_a_deletion_drops(&id);
+        let dropped = dropped.map(dns_proto::Serial::value);
         let change = crate::routes::Change {
             payload,
             identity: Some(&identity),
@@ -1631,7 +1634,7 @@ pub async fn delete(
             base: Some(base.value()),
             deadline: Some(deadline),
             keep: None,
-            warned: crate::routes::Warned::Listed,
+            warned: crate::routes::Warned::Deleted(dropped),
         };
         if let Step::Answer(answer) = crate::routes::change_on(&state, &headers, change).await {
             return answer;

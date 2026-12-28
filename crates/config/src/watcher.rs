@@ -397,6 +397,12 @@ impl Reconciler {
                     "the freeze state of the zone is not certain, so its files wait for a \
                      statement of its freeze state and a start"
                 ),
+                Held::Stopped(frozen) => tracing::warn!(
+                    %zone,
+                    serial = frozen.serial.value(),
+                    "a stopped zone was frozen before its stop, so its files wait until the stop ends \
+                     and a thaw takes them"
+                ),
                 Held::Free => {}
             }
         }

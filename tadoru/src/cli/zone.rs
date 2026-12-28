@@ -2583,8 +2583,22 @@ fn delete_zone(roots: &Roots, zone: &str) -> Result<(), String> {
         return Err(zone_refused(&answer, "delete", &id));
     }
     let revision = landed(&answer, "the zone was deleted")?;
-    println!("deleted zone {id} as revision {revision}");
+    println!("{}", deleted(&id, revision, &answer.body));
     Ok(())
+}
+
+/// What `zone delete` of zone `id` says, from the `body` of the answer to its change. A zone that was
+/// stopped while it was frozen goes with its freeze, so this names what went with it.
+fn deleted(id: &zone::ZoneId, revision: u64, body: &str) -> String {
+    let said = format!("deleted zone {id} as revision {revision}");
+    let body = serde_json::from_str::<serde_json::Value>(body).ok();
+    match body.and_then(|body| body.get("dropped_freeze")?.as_u64()) {
+        Some(serial) => format!(
+            "{said}. The zone was stopped while it was frozen at serial {serial}, so its freeze and \
+             each edit of its files that waited for a thaw went with it"
+        ),
+        None => said,
+    }
 }
 
 /// `zone enable` and `zone disable`: read the zone (`GET /api/zones/{id}`), and send

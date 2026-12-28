@@ -435,6 +435,7 @@ fn a_frozen_zone_that_the_start_stops_is_not_kept_frozen() {
     // The marks of the journal across a hand edit of a dynamic zone.
     crate::command::hand_edit::uncheck_hand_edits();
     let (dir, manager, _live) = serving();
+    let made = manager.generations.current().unwrap().unwrap();
     let delegated =
         format!("{ZONE_RECORDS}iot IN NS ns.iot.example.test.\nns.iot IN A 192.0.2.53\n");
     generation(
@@ -482,15 +483,27 @@ fn a_frozen_zone_that_the_start_stops_is_not_kept_frozen() {
     assert!(manager.frozen.lock().unwrap().is_empty());
     assert_eq!(example_served(&live).frozen(), None);
 
+    // Its files wait all the same, and a deletion names the freeze that it drops.
+    let held = manager.files_held(&example_test());
+    assert_eq!(
+        held,
+        crate::command::zone_files::freeze::Held::Stopped(freeze_at(serial))
+    );
+
     let edit = crate::command::tests::replace(
         "zones/example-test/records.zone",
         &format!("{ZONE_RECORDS}host IN A 192.0.2.89\n"),
     );
     // The check of a hand edit is off on this thread alone.
-    let refused = std::thread::scope(|scope| {
-        let edit = scope.spawn(|| refused_edit(&manager, "whole", edit));
-        edit.join().unwrap()
-    });
+    let on_another = |name, payload| {
+        std::thread::scope(|scope| {
+            let refused = scope.spawn(|| refused_edit(&manager, name, payload));
+            refused.join().unwrap()
+        })
+    };
+    let back = on_another("back", Payload::Rollback { to: made });
+    assert!(back.contains("takes no rollback of its files"), "{back}");
+    let refused = on_another("whole", edit);
     assert!(refused.contains("ends in a freeze"), "{refused}");
     drop(manager);
     let manager = stopped(&dir);

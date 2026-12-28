@@ -383,6 +383,9 @@ impl ConfigManager {
                 Held::Doubted(way_out) => {
                     return Err(refusal(self, id, &doubted(id, what, &way_out)));
                 }
+                Held::Stopped(_) => {
+                    return Err(refusal(self, id, &self.says_stopped_in_freeze(id, what)));
+                }
                 Held::Unread(why) if self.holds_witness() => {
                     return Err(refusal(self, id, &unreplayed(id, what, &why)));
                 }

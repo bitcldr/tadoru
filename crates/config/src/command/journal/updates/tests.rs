@@ -43,6 +43,8 @@ mod secondaries;
 mod secondary_journals;
 mod serials;
 mod states_of_zones;
+#[cfg(debug_assertions)]
+mod stopped_freezes;
 mod stops;
 mod stub_patch;
 mod stub_property;

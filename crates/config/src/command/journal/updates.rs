@@ -2449,19 +2449,11 @@ impl crate::command::Locked<'_> {
                 self.zone_book()
                     .differing_extend(replay.differing.iter().cloned());
                 // The freezes as the journals of this generation say, which every operator's zone
-                // of it was read for, and no zone that this process holds stopped. The map is a
-                // cache of them for the triggers.
-                let mut frozen = self
-                    .frozen
+                // of it was read for. The ones of zones that this process holds stopped stay apart.
+                self.frozen
                     .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                frozen.clear();
-                for (id, freeze) in &replay.frozen {
-                    if !stopped.contains_key(id) {
-                        frozen.insert(id.clone(), *freeze);
-                    }
-                }
-                drop(frozen);
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .replace(&replay.frozen, |id| stopped.contains_key(id));
                 self.frozen_read
                     .store(true, std::sync::atomic::Ordering::Release);
             },
@@ -2549,7 +2541,7 @@ impl crate::command::Locked<'_> {
         self.frozen
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .retain(|id, _| held(id));
+            .retain(held);
         self.checkpoints
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -2794,17 +2786,10 @@ impl crate::command::Locked<'_> {
         // this process. The map is a cache for the triggers, so a freeze that the reconcile of the
         // start cached goes where the replay stops its zone.
         self.zone_book().with_stopped(|stopped| {
-            let mut frozen = self
-                .frozen
+            self.frozen
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            frozen.clear();
-            for (id, freeze) in &replayed.frozen {
-                if !stopped.contains_key(id) {
-                    frozen.insert(id.clone(), *freeze);
-                }
-            }
-            drop(frozen);
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .replace(&replayed.frozen, |id| stopped.contains_key(id));
             self.frozen_read
                 .store(true, std::sync::atomic::Ordering::Release);
         });
