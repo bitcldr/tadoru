@@ -1,4 +1,4 @@
-//! Random rollovers of the ZSK on the real parts: the look of the task, the clock of the waits, the
+//! Random rollovers on the real parts, those of the ZSK here and those of the other keys in [`named`]: the look of the task, the clock of the waits, the
 //! store on a disk, the manager and its steps. The network, the key files and the clock of the host
 //! are of the test, and [`truth::Truth`] says what is true outside, with no word of the code.
 //!
@@ -9,7 +9,10 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use config::{NotRenewed, Payload, Renewed, Roots, Source, ThawSerial};
 use settings::live::Live;
-use signer::{RolloverStage, ZoneAnswers};
+use signer::{
+    ClockSays, NextStep, Notice, ParentServerSeen, RolloverChoice, RolloverFacts, RolloverStage,
+    StatedFact, Waited, ZoneAnswers, ZoneSeen, judge_rollover,
+};
 use state::{HoldWord, OverrideWay, RanBefore, RanPointer, RestoreId, RestoreSigning};
 use tadoru_core::rights::Authority;
 use tadoru_core::{Acting, ChangeOrigin, CommandId};
@@ -23,6 +26,7 @@ use truth::{Content, DAY, HOUR as TRUE_HOUR, Minutes, Truth};
 
 mod doubt;
 mod keys;
+mod named;
 mod support;
 #[path = "../../../../signer/tests/rollover_model/truth.rs"]
 mod truth;
@@ -61,9 +65,8 @@ struct Wire {
     shows: Vec<(SocketAddr, ZoneAnswers)>,
     /// A server is missing in the list, and the look knows it.
     lacks_one: bool,
-    ds: Vec<dns_proto::Ds<'static>>,
-    /// The TTL of the DS set, in seconds.
-    ds_ttl: u32,
+    /// The DS set of each server of the parent with its TTL in seconds, `None` for one that is silent.
+    parents: Vec<Option<(Vec<dns_proto::Ds<'static>>, u32)>>,
 }
 
 struct Scripted(Mutex<Wire>);
@@ -112,26 +115,36 @@ impl Network for Scripted {
         _: std::time::Instant,
         replies: mpsc::Sender<ParentReply>,
     ) -> Result<ParentAsked, NoLook> {
-        let (ds, ttl) = {
-            let wire = self.0.lock().unwrap();
-            (wire.ds.clone(), wire.ds_ttl)
-        };
-        let reply = ParentReply {
-            address: ip(100),
-            ds: DsAnswer::Names(ds),
-            referred: None,
-            delegated: Delegated::Referral {
-                names: vec![name("ns1.example.org")],
-                glue: Vec::new(),
-            },
-            ttl: DsTtl {
-                largest: dns_proto::Ttl::new(ttl),
-                not_known: false,
-            },
-            has_spoken: true,
-            all_asked: true,
-        };
-        replies.send(reply).await.unwrap();
+        let parents = self.0.lock().unwrap().parents.clone();
+        let addresses: Vec<_> = (100..).take(parents.len()).map(ip).collect();
+        for (shown, address) in parents.into_iter().zip(&addresses) {
+            let has_spoken = shown.is_some();
+            let (ds, largest) = match shown {
+                None => (DsAnswer::Silent, None),
+                Some((ds, _)) if ds.is_empty() => (DsAnswer::Absent, None),
+                Some((ds, ttl)) => (DsAnswer::Names(ds), dns_proto::Ttl::new(ttl)),
+            };
+            let delegated = match has_spoken {
+                true => Delegated::Referral {
+                    names: vec![name("ns1.example.org")],
+                    glue: Vec::new(),
+                },
+                false => Delegated::Unknown,
+            };
+            let reply = ParentReply {
+                address: *address,
+                ds,
+                referred: None,
+                delegated,
+                ttl: DsTtl {
+                    largest,
+                    not_known: false,
+                },
+                has_spoken,
+                all_asked: true,
+            };
+            replies.send(reply).await.unwrap();
+        }
         Ok(ParentAsked {
             servers: ParentServers {
                 zone: name("org"),
@@ -139,7 +152,7 @@ impl Network for Scripted {
                     name: name("a.org"),
                     delegated: true,
                     at_apex: true,
-                    addresses: vec![ip(100)],
+                    addresses,
                 }],
                 missing: Vec::new(),
             },
@@ -318,6 +331,12 @@ struct World {
     was_clean: bool,
     /// What the last look said.
     last: String,
+    /// What the last look asks a person to change at the parent.
+    notice: Option<Notice>,
+    /// The time at which each server of the parent has the last edit.
+    edited: Minutes,
+    /// No step that a look gives is taken.
+    takes_no_step: bool,
     _open: settings::SigningOpen,
 }
 
@@ -341,12 +360,27 @@ enum Ended {
 }
 
 impl World {
+    /// A zone with a KSK and a ZSK that is due at once.
     fn new(servers: usize, seed: u64) -> Self {
+        Self::of(KeyRole::Zsk, (servers, 1), seed)
+    }
+
+    /// A zone for a rollover of the key `role`. In one of the KSK, the ZSK stays for ever.
+    fn of(role: KeyRole, (servers, parents): (usize, usize), seed: u64) -> Self {
         let open = settings::open_signing_for_tests();
         let algorithm = NewKeyAlgorithm::Ed25519;
         let key = |role| StoredKey::generate(algorithm, role, RolloverState::Active).unwrap();
-        let keys = vec![key(KeyRole::Ksk), key(KeyRole::Zsk)];
-        let mode = KeyMode::KskZsk;
+        let (mode, keys, policy) = match role {
+            KeyRole::Csk => (KeyMode::Csk, vec![key(KeyRole::Csk)], ""),
+            KeyRole::Ksk | KeyRole::Zsk => (
+                KeyMode::KskZsk,
+                vec![key(KeyRole::Ksk), key(KeyRole::Zsk)],
+                match role == KeyRole::Zsk {
+                    true => "split_keys = true\nzsk_days = 30\n",
+                    false => "split_keys = true\nzsk_days = 0\n",
+                },
+            ),
+        };
         let file = KeyFile::new(1, &name(APEX), algorithm.into(), mode, keys).unwrap();
         let wall = SystemTime::now() - AGO;
         let host = Host(Arc::new(Mutex::new(Reading::new(
@@ -367,7 +401,7 @@ impl World {
             network: Arc::new(Scripted(Mutex::default())),
             runtime: runtime.enable_time().build().unwrap(),
             running: None,
-            truth: Truth::new(copy(&file), content.clone(), named, (servers, 1)),
+            truth: Truth::new(copy(&file), content.clone(), named, (servers, parents)),
             before: content,
             commands: 0,
             steps: 0,
@@ -377,6 +411,9 @@ impl World {
             doubt: Doubt::default(),
             was_clean: true,
             last: String::new(),
+            notice: None,
+            edited: 0,
+            takes_no_step: false,
             _open: open,
         };
         let roots = world.roots();
@@ -387,10 +424,12 @@ impl World {
             path: std::path::PathBuf::from(format!("zones/example-org/{path}")),
             content,
         };
-        let policy = "name = \"example.org\"\nkind = \"primary\"\n[signing]\nenabled = true\n\
-                      split_keys = true\nzsk_days = 30\nalgorithm = \"ed25519\"\n";
+        let policy = format!(
+            "name = \"example.org\"\nkind = \"primary\"\n[signing]\nenabled = true\n{policy}\
+             algorithm = \"ed25519\"\n"
+        );
         world.submit(Payload::Batch(vec![
-            file("zone.toml", String::from(policy)),
+            file("zone.toml", policy),
             file("records.zone", records(1, 1)),
         ]));
         // The servers have the first signed version from the start.
@@ -425,6 +464,17 @@ impl World {
 
     fn manager(&self) -> &ConfigManager {
         &self.running().process.manager
+    }
+
+    fn read_zone(&self) -> SignedZone {
+        let read = Store::zones(self.manager(), &|_| {}).unwrap();
+        read.zones.into_iter().next().unwrap()
+    }
+
+    /// The goal of now is the one of the store. Each wait begins again with a new one.
+    fn takes_the_goal(&mut self) {
+        self.truth.forget();
+        self.truth.goal = self.read_zone().rollover_goal();
     }
 
     fn command(&mut self) -> CommandId {
@@ -565,9 +615,10 @@ impl World {
             }
             self.before = self.truth.current.clone();
             self.truth.file = Some(copy(&file));
-            self.truth.forget();
+            self.takes_the_goal();
             self.truth.brought = Some(serial);
-            if self.steps == 1 {
+            // The end of a rollover leaves the key that stays ready, unless the first DS wait was open.
+            if self.steps == 1 || self.ready.is_some() && self.truth.is_idle() {
                 self.ready = first_ds_key(&file).ok();
             }
         }
@@ -581,12 +632,19 @@ impl World {
     fn look(&mut self, delays: &[Minutes]) -> Ended {
         self.truth.look_at_the_truth();
         let zone = self.truth.zone();
-        let parent = &self.truth.parents[0];
+        // It keeps the largest TTL that a server of the parent showed.
+        let parent = self.truth.parent();
+        let shown = parent.now.servers.iter().zip(&self.truth.parents);
+        let parents = shown.map(|((_, seen), parent)| {
+            let names = parent.names.iter().map(|of| truth::ds(*of)).collect();
+            (*seen != ParentServerSeen::Silent).then(|| (names, seconds(parent.ttl)))
+        });
+        let (parents, seen) = (parents.collect(), self.truth.zone());
+        self.notice = None;
         *self.network.0.lock().unwrap() = Wire {
             shows: zone.servers,
             lacks_one: !zone.is_listed,
-            ds: parent.names.iter().map(|of| truth::ds(*of)).collect(),
-            ds_ttl: seconds(parent.ttl),
+            parents,
         };
         let running = self.running.as_mut().unwrap();
         let (store, clock) = (Arc::clone(&running.process), Arc::clone(&running.clock));
@@ -613,6 +671,11 @@ impl World {
             return Ended::Cut;
         }
         self.agrees();
+        self.notice = self.asks(seen, &parent);
+        if self.takes_no_step {
+            return Ended::Look;
+        }
+        let store = Arc::clone(&self.running().process);
         let took = catch_unwind(AssertUnwindSafe(|| match &found.next {
             Next::Nothing => None,
             Next::Start => Some(store.start_zsk(&zone_id())),
@@ -626,14 +689,71 @@ impl World {
                 self.settle(delays);
                 Ended::Step
             }
-            Some(Err(NotRolled::DsNotReady)) | None => Ended::Look,
+            // A ZSK that stays for ever is never due.
+            Some(Err(NotRolled::DsNotReady | NotRolled::NotDue)) | None => Ended::Look,
             Some(Err(error)) => panic!("{error:?}\n{}", self.story()),
+        }
+    }
+
+    /// What a person has to change at the parent, by the rows as they are after the look that saw `zone`
+    /// and `parent`. No report has it yet.
+    fn asks(
+        &self,
+        zone: signer::SeenServers<ZoneAnswers>,
+        parent: &signer::ParentSeen,
+    ) -> Option<Notice> {
+        let read = self.read_zone();
+        let zone = ZoneSeen {
+            servers: zone,
+            without_key: Vec::new(),
+            not_ended: Vec::new(),
+            lacks_parent_alone: false,
+        };
+        let stated = read.statements();
+        let judged = judge_rollover(&RolloverFacts {
+            file: &read.file,
+            brought: read.brought,
+            goal: read.rollover_goal(),
+            zone: &zone,
+            parent,
+            stated: &stated,
+            ready: read.ready,
+            is_new_zsk_unused: read.is_new_zsk_unused,
+            lengths: Lengths::default(),
+        });
+        let judged = judged.unwrap();
+        let waited = |need: &signer::Need| {
+            let kind = match need.kind() {
+                signer::WaitKind::Dnskey => WaitKind::Dnskey,
+                signer::WaitKind::Signature => WaitKind::Signature,
+                signer::WaitKind::Ds => WaitKind::Ds,
+            };
+            let about = need.about();
+            let row = read.waits.iter().find(|row| {
+                row.kind == kind
+                    && row.key_identity == Some(*about.file.octets())
+                    && row.serial == Some(about.brought.value())
+                    && row.goal == about.goal.map_or(0, |goal| goal.number)
+            })?;
+            Some(Waited {
+                kind: need.kind(),
+                about,
+                length: Duration::from_millis(row.needed_ms),
+                proved: Duration::from_millis(row.proved_ms),
+                clock: ClockSays::MayEnd,
+            })
+        };
+        let waited: Vec<Waited> = judged.needs().iter().filter_map(waited).collect();
+        match judged.next(&waited) {
+            NextStep::AskPerson { notice, .. } => Some(notice),
+            NextStep::Step { notice, .. } => notice,
+            _ => None,
         }
     }
 
     /// No row has more time than what is true. While no write ends, a look owes what it saw, and the next
     /// one that can write pays it before it counts any time.
-    fn agrees(&self) {
+    fn agrees(&mut self) {
         if self
             .running
             .as_ref()
@@ -645,14 +765,31 @@ impl World {
         let Some(zone) = read.zones.first() else {
             return;
         };
-        if self.steps > 0 {
-            assert_eq!(zone.ready, self.ready, "{}", self.story());
+        let first = first_ds_key(&zone.file).ok();
+        if self.steps > 0 && zone.ready != self.ready {
+            // A cancel makes the old key ready again once each server had it for the whole wait.
+            let is_cancel =
+                (self.truth.goal).is_some_and(|goal| goal.choice == RolloverChoice::Cancel);
+            assert!(
+                is_cancel && self.ready.is_none() && zone.ready == first,
+                "{}",
+                self.story()
+            );
+            self.ready = first;
         }
         let own = Some(*zone.file.identity().octets());
-        for row in zone.waits.iter().filter(|row| row.key_identity == own) {
-            let kind = match row.kind {
-                WaitKind::Dnskey if self.truth.own_stage() == RolloverStage::ZskPublished => 0,
-                WaitKind::Signature => 1,
+        let (stage, goal) = (self.truth.own_stage(), self.truth.goal);
+        let number = goal.map_or(0, |goal| goal.number);
+        let is_finish = goal.is_none_or(|goal| goal.choice == RolloverChoice::Finish);
+        let is_own = |row: &&SigningWait| row.key_identity == own && row.goal == number;
+        for row in zone.waits.iter().filter(is_own) {
+            // In a cancel, the row of the DNSKEY set is the first DS wait of the old key.
+            let kind = match (row.kind, stage) {
+                (_, RolloverStage::Idle) => continue,
+                (WaitKind::Dnskey, RolloverStage::ZskReplaced) => continue,
+                (WaitKind::Dnskey, _) if is_finish => 0,
+                (WaitKind::Signature, _) => 1,
+                (WaitKind::Ds, RolloverStage::KskDoubled | RolloverStage::CskDoubled) => 2,
                 _ => continue,
             };
             let truth = self.truth.proved(kind) * 60_000;
@@ -725,7 +862,8 @@ impl World {
             .unwrap();
         self.settle(&[0]);
         // Whether the wait for the first DS goes on is the matter of the restore, and not of a rollover.
-        self.ready = Store::zones(self.manager(), &|_| {}).unwrap().zones[0].ready;
+        self.ready = self.read_zone().ready;
+        self.takes_the_goal();
     }
 
     /// A freeze of the zone for `hours`, with a look in each hour.
@@ -1074,18 +1212,13 @@ fn random(seed: u64, counts: &mut Counts) {
     world.passes();
 }
 
-/// In random rollovers with the real parts, no validator refuses what a cache can hold, each step has
-/// the whole time of its wait behind it in truth, no row says more time than is true, and each rollover
-/// ends once the faults do. The number of seeds comes from `TADORU_ROLLOVER_SEEDS` for a longer run.
-#[test]
-fn no_random_rollover_takes_a_step_too_early() {
-    let seeds = std::env::var("TADORU_ROLLOVER_SEEDS").map_or(4, |seeds| seeds.parse().unwrap());
-    let begun = std::time::Instant::now();
+/// Run `one` for each seed from 1 to `seeds`, and count what the scripts met.
+fn in_threads(seeds: u64, one: impl Fn(u64, &mut Counts) + Sync) -> Counts {
     // Each thread opens signing for itself.
     let run = |first: u64| {
         let mut counts = Counts::new();
         for seed in (first..=seeds).step_by(THREADS) {
-            random(seed, &mut counts);
+            one(seed, &mut counts);
         }
         counts
     };
@@ -1100,6 +1233,17 @@ fn no_random_rollover_takes_a_step_too_early() {
             }
         }
     });
+    counts
+}
+
+/// In random rollovers with the real parts, no validator refuses what a cache can hold, each step has
+/// the whole time of its wait behind it in truth, no row says more time than is true, and each rollover
+/// ends once the faults do. The number of seeds comes from `TADORU_ROLLOVER_SEEDS` for a longer run.
+#[test]
+fn no_random_rollover_takes_a_step_too_early() {
+    let seeds = std::env::var("TADORU_ROLLOVER_SEEDS").map_or(4, |seeds| seeds.parse().unwrap());
+    let begun = std::time::Instant::now();
+    let counts = in_threads(seeds, random);
     println!("{seeds} seeds in {:?}: {counts:?}", begun.elapsed());
     // Too few seeds do not meet each kind of fault, and a long run has to.
     if seeds >= 100 {
