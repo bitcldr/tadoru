@@ -2528,7 +2528,7 @@ mod last_use;
 mod rehash;
 mod vouch;
 pub use in_use::{
-    AccountCredential, AccountMark, PasswordChecked, PasswordWrite, PersonProved, Stood,
+    AccountCredential, AccountMark, PasswordChecked, PasswordWrite, PersonProved, ProvedBy, Stood,
 };
 pub use vouch::{Unproved, Vouch};
 pub(crate) mod outside;
@@ -2539,7 +2539,7 @@ pub use second_factor::enroll::{
     SeedWaiting, WaitingSeed,
 };
 pub use second_factor::{
-    FactorId, FactorOn, NoRandom, NotOpened, NotSealed, SealKey, SealedSeed, SealingKey,
+    Factor, FactorId, FactorOn, NoRandom, NotOpened, NotSealed, SealKey, SealedSeed, SealingKey,
     SecondFactor,
 };
 mod factor_off;

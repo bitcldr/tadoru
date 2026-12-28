@@ -1010,10 +1010,10 @@ pub(crate) async fn prove(
     };
     let id = proof.account().to_string();
     let asked = id.clone();
-    let credential = proof.credential();
+    let proved = proof.proved_by();
     let before = std::time::Instant::now();
-    let account = match read(state, move |store| store.rights_behind(&asked, &credential)).await? {
-        Ok(account) => account,
+    let account = match read(state, move |store| store.rights_behind(&asked, &proved)).await? {
+        Ok(behind) => behind.map(|behind| behind.rights),
         Err(error) => return Err(rights_unread(state, &id, &error)),
     };
     // The read of the account can wait too, and a session or a token can end while it does.
@@ -1123,8 +1123,9 @@ fn answered(
     // configuration and the credential from the store, and a token whose account had
     // been renamed in between named nobody.
     let Some(account) = account else {
-        // The credential proved somebody a moment ago. Since then it was revoked or ended, or its
-        // account went or was turned off. The words are those of a credential that nobody knows.
+        // The credential proved somebody a moment ago. Since then it was revoked or ended, an enrollment
+        // gave its cookie a new secret, or its account went or was turned off. The words are those of a
+        // credential that nobody knows.
         return Err(match proof {
             Proof::Token { .. } => unknown_token(),
             Proof::Session(_) => no_session(),
@@ -1178,7 +1179,15 @@ impl Proof {
         }
     }
 
-    /// The credential itself, for the read that asks it again.
+    /// What the read of the rights asks again: the credential, and the verifier that the cookie of a session met.
+    fn proved_by(&self) -> state::ProvedBy {
+        match self {
+            Self::Token { id, .. } => state::ProvedBy::token(id),
+            Self::Session(session) => state::ProvedBy::session(session),
+        }
+    }
+
+    /// The credential itself, for the note of its use.
     fn credential(&self) -> state::AccountCredential {
         match self {
             Self::Token { id, .. } => state::AccountCredential::Token(id.clone()),

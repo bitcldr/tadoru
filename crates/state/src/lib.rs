@@ -61,16 +61,16 @@ pub use state_file::testing;
 pub mod witness;
 
 pub use auth::groups::{
-    AccountGroup, AccountRights, GrantProblem, Grants, GroupChanged, GroupLabel, GroupMade,
+    AccountGroup, AccountRights, Behind, GrantProblem, Grants, GroupChanged, GroupLabel, GroupMade,
     GroupMember, Holder, MAX_GROUPS, MAX_GROUPS_OF_ACCOUNT, MAX_ZONE_RIGHTS, MAX_ZONES_OF_HOLDER,
     MemberAdded, RightsSet, WholeGroup,
 };
 pub use auth::{
     Account, AccountAction, AccountChange, AccountCredential, AccountMark, Asker, AuthStore,
-    Change, Changed, CodeChecked, CodeVerdict, CodesRenewed, Confirming, FactorBegun,
+    Change, Changed, CodeChecked, CodeVerdict, CodesRenewed, Confirming, Factor, FactorBegun,
     FactorConfirmed, FactorId, FactorOn, FactorRemoved, FactorTaken, FactorsRemoved, ListedSession,
     ListedToken, LogCut, LoginFrom, LoginStands, NewFactor, NoRandom, NoSeed, NotOpened, NotSealed,
-    PasswordChecked, PasswordWrite, PersonProved, RecoveryCodes, Removed, Replaced,
+    PasswordChecked, PasswordWrite, PersonProved, ProvedBy, RecoveryCodes, Removed, Replaced,
     SESSION_ACTS_OF_AN_ACCOUNT, SESSIONS_OF_AN_ACCOUNT, SealKey, SealedSeed, SealingKey,
     SecondFactor, SeedChecked, SeedWaiting, Session, SessionAct, SessionAction, SessionsEnded,
     SetUp, Stood, Switched, Token, TokenKind, TokenMade, Unproved, Vouch, WaitingSeed,

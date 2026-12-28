@@ -456,6 +456,28 @@ impl AuthStore {
     }
 }
 
+/// The second factor of an account, as the read of the rights of a request found it.
+#[derive(Debug)]
+pub enum Factor {
+    /// It is on. A seal that does not open is on too.
+    On,
+    /// None is on. A seed that waits for its first code is not on.
+    Off,
+    /// The store does not say. The caller must not take it for one of the other two.
+    Unread(StoreError),
+}
+
+impl Factor {
+    /// The factor of `account`, in the transaction that `connection` holds. The caller has the error to log.
+    pub(super) fn of(connection: &Connection, account: &str) -> Self {
+        match is_on(connection, account) {
+            Ok(true) => Self::On,
+            Ok(false) => Self::Off,
+            Err(error) => Self::Unread(error),
+        }
+    }
+}
+
 /// Whether a write that a password proved must not run, because the second factor of `account` is on. Asked in the
 /// transaction of that write. Where the store does not say, the factor counts as on, and the log has the error.
 pub(super) fn refuses_password(connection: &Connection, account: &str) -> bool {

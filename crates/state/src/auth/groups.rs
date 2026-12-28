@@ -17,7 +17,8 @@ use rusqlite::{Connection, OptionalExtension as _, Transaction, params};
 use tadoru_core::rights::{Level, Rights, Section};
 use tadoru_core::{Acting, Role, UnixSeconds};
 
-use super::in_use::{self, AccountCredential};
+use super::in_use::ProvedBy;
+use super::second_factor::Factor;
 use super::vouch::{Unproved, Vouch};
 use super::{
     ACCOUNT_ID_BYTES, Account, AccountAction, AuthStore, IDENTIFIER_TRIES, allowed_name,
@@ -211,6 +212,13 @@ pub struct AccountRights {
     pub own: Grants,
     /// Each group that it is in, with the rights of the group.
     pub groups: Vec<(AccountGroup, Grants)>,
+}
+
+/// The account behind a request, from one read: what gives it a right, and its second factor.
+#[derive(Debug)]
+pub struct Behind {
+    pub rights: AccountRights,
+    pub factor: Factor,
 }
 
 impl AccountRights {
@@ -571,39 +579,50 @@ impl AuthStore {
     /// know, of the account or of a group that it is in, and for a set past its bounds. Then nothing
     /// of the rest is given.
     pub fn account_rights(&self, id: &str) -> Result<Option<AccountRights>, StoreError> {
-        self.account_rights_with(id, None, || {})
+        self.account_rights_with(id, || {})
     }
 
-    /// The rights of the account `id` for a request that stands on `credential`. It reads the credential
-    /// again in the same read, so `None` is also a credential that is gone and an account that is off. So a
-    /// session that was read before does not act where the account went off and on again in between. A
-    /// token only rested, so it does.
+    /// The rights and the second factor of the account `id` for a request that `proved` proves. It reads the
+    /// credential again in the same read, so `None` is also a credential that is gone, a session whose cookie got
+    /// a new secret, and an account that is off. So a session that was read before does not act where the account
+    /// went off and on again in between. A token only rested, so it does.
     ///
     /// # Errors
     ///
-    /// Those of [`AuthStore::account_rights`].
-    pub fn rights_behind(
+    /// Those of [`AuthStore::account_rights`]. A second factor that does not read is none: [`Factor::Unread`] has
+    /// it, because not every caller needs the factor.
+    pub fn rights_behind(&self, id: &str, proved: &ProvedBy) -> Result<Option<Behind>, StoreError> {
+        self.rights_behind_with(id, proved, || {})
+    }
+
+    /// [`AuthStore::rights_behind`], with a call between the read of the rights and that of the factor.
+    pub(super) fn rights_behind_with(
         &self,
         id: &str,
-        credential: &AccountCredential,
-    ) -> Result<Option<AccountRights>, StoreError> {
-        self.account_rights_with(id, Some(credential), || {})
+        proved: &ProvedBy,
+        between: impl FnOnce(),
+    ) -> Result<Option<Behind>, StoreError> {
+        let connection = self.locked();
+        let snapshot = snapshot(&connection)?;
+        if !proved.stands(&snapshot, id)? {
+            return Ok(None);
+        }
+        let Some(rights) = rights_in(&snapshot, id, || {})? else {
+            return Ok(None);
+        };
+        between();
+        let factor = Factor::of(&snapshot, id);
+        Ok(Some(Behind { rights, factor }))
     }
 
     /// [`AuthStore::account_rights`], with a call between the read of the account and the rest.
     fn account_rights_with(
         &self,
         id: &str,
-        credential: Option<&AccountCredential>,
         between: impl FnOnce(),
     ) -> Result<Option<AccountRights>, StoreError> {
         let connection = self.locked();
         let snapshot = snapshot(&connection)?;
-        if let Some(credential) = credential
-            && !in_use::stands(&snapshot, id, credential)?
-        {
-            return Ok(None);
-        }
         rights_in(&snapshot, id, between)
     }
 

@@ -856,3 +856,68 @@ fn the_answers_of_both_steps_fit_their_rooms() {
     let text = rendered(&on, TURNED_ON_ROOM).unwrap();
     assert_eq!(codes_of(std::str::from_utf8(&text).unwrap()).len(), 10);
 }
+
+/// The enrollment commits while a request with the old cookie waits between the read of its session and the read of
+/// its rights: in the guard, which reads first, in the handler, and in the health of a TCP door, which has no guard. The
+/// request is 401, and it is no failed try, because its cookie was right. An API token passes the same stop.
+/// Break: the second read compares the id of the session alone.
+#[cfg(debug_assertions)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_old_cookie_does_not_pass_beside_the_enrollment() {
+    use crate::Door::{Api, Socket};
+    use std::sync::atomic::Ordering::SeqCst;
+    for (door, path, read, token) in [
+        (Socket, "/api/session", 2, false),
+        (Socket, "/api/session", 4, false),
+        (Socket, "/api/tokens", 2, false),
+        (Socket, "/api/tokens", 4, false),
+        (Api, "/api/health", 2, false),
+        (Socket, "/api/tokens", 2, true),
+        (Socket, "/api/tokens", 4, true),
+        (Api, "/api/health", 2, true),
+    ] {
+        let case = format!("{door:?} {path} {read} {token}");
+        let mut of = enrolling();
+        let person = of.person();
+        let shown = of.waits(&person).await;
+        let asks = if token {
+            signed()
+        } else {
+            let mut asks = person.asks();
+            let cookie = person.0["cookie"].to_str().unwrap();
+            if door == Api {
+                let cookie = format!("__Host-{cookie}").parse().unwrap();
+                asks.headers_mut().unwrap().insert("cookie", cookie);
+            }
+            asks
+        };
+        let failed = || -> u32 {
+            let tries = of.state.attempts.count_all();
+            tries.values().map(|(failures, _)| failures).sum()
+        };
+        assert_eq!(failed(), 0, "{case}");
+
+        let reads = &of.state.auth_reads;
+        let (arrived, go) = reads.stop_at(reads.started.load(SeqCst) + read);
+        let router = crate::testing::router(of.state.clone(), door);
+        let request = asks.uri(path).body(Body::empty()).unwrap();
+        let asked = tokio::spawn(async move { call(&router, request).await });
+        tokio::task::spawn_blocking(move || arrived.recv_timeout(Duration::from_secs(20)))
+            .await
+            .unwrap()
+            .expect("the read of the rights reached its gate");
+        let confirms = of.confirms(person.asks(), &of.tester, &first(&shown.id, &shown.code(0)));
+        let on = of.ask(confirms).await;
+        assert_eq!(on.0, StatusCode::OK, "{case}: {on:?}");
+        go.send(()).unwrap();
+
+        let answer = asked.await.unwrap();
+        if token {
+            assert_eq!(answer.0, StatusCode::OK, "{case}: {answer:?}");
+        } else {
+            let refused = is(&answer, StatusCode::UNAUTHORIZED, "unauthenticated");
+            assert!(refused, "{case}: {answer:?}");
+        }
+        assert_eq!(failed(), 0, "{case}");
+    }
+}

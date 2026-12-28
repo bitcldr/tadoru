@@ -4,7 +4,7 @@
 use rusqlite::Connection;
 use tadoru_core::{Acting, Role, UnixSeconds};
 
-use super::{AccountCredential, AccountMark, PasswordChecked, PersonProved, Stood};
+use super::{AccountCredential, AccountMark, PasswordChecked, PersonProved, ProvedBy, Stood};
 use crate::Vouch;
 use crate::auth::{
     Account, AuthStore, Change, Changed, CodeChecked, Removed, Replaced, Session, SetUp, Switched,
@@ -272,14 +272,11 @@ fn a_credential_that_ended_in_between_has_no_rights() {
     store.put_token(&token("t-1", &alice), &by(), NOW).unwrap();
     open(&store, "s-1", &alice);
     let (cookie, key) = (
-        AccountCredential::Session(String::from("s-1")),
-        AccountCredential::Token(String::from("t-1")),
+        ProvedBy::session(&session("s-1", &alice)),
+        ProvedBy::token("t-1"),
     );
-    let has = |account: &Account, credential: &AccountCredential| {
-        store
-            .rights_behind(&account.id, credential)
-            .unwrap()
-            .is_some()
+    let has = |account: &Account, proved: &ProvedBy| {
+        store.rights_behind(&account.id, proved).unwrap().is_some()
     };
     assert!(has(&alice, &cookie) && has(&alice, &key));
     assert!(

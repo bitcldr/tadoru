@@ -140,6 +140,55 @@ pub(super) fn stands(
         .map_err(|error| StoreError::failed("reading a credential again", &error))
 }
 
+/// What proved the caller of a request: the token, or the session together with the verifier that its cookie met.
+///
+/// An enrollment gives a session a new verifier and keeps its identifier, so the identifier alone does not say
+/// that the cookie of the request still opens the session. It has no `Debug`, because it holds the verifier.
+pub struct ProvedBy {
+    credential: AccountCredential,
+    verifier: Option<String>,
+}
+
+impl ProvedBy {
+    /// The API token `id`. A token keeps its secret for as long as it is there.
+    pub fn token(id: &str) -> Self {
+        Self {
+            credential: AccountCredential::Token(id.to_owned()),
+            verifier: None,
+        }
+    }
+
+    /// The session, as the read that the cookie was compared with gave it.
+    pub fn session(session: &Session) -> Self {
+        Self {
+            credential: AccountCredential::Session(session.id.clone()),
+            verifier: Some(session.verifier.clone()),
+        }
+    }
+
+    /// Whether it still proves `account`. `connection` holds the transaction of the read that stands on it.
+    pub(super) fn stands(
+        &self,
+        connection: &Connection,
+        account: &str,
+    ) -> Result<bool, StoreError> {
+        if !stands(connection, account, &self.credential)? {
+            return Ok(false);
+        }
+        let (AccountCredential::Session(id), Some(verifier)) = (&self.credential, &self.verifier)
+        else {
+            return Ok(true);
+        };
+        connection
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM sessions WHERE id = ?1 AND verifier = ?2)",
+                params![id, verifier],
+                |row| row.get(0),
+            )
+            .map_err(|error| StoreError::failed("reading a session again", &error))
+    }
+}
+
 /// What became of a write that the password of an account proves.
 ///
 /// The caller must not take the last three for one. It answers a write that found the factor on as a wrong

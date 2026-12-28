@@ -7,11 +7,13 @@ use tadoru_core::Role;
 use tadoru_core::totp::LoginCode;
 
 use super::*;
+use crate::auth::groups::Behind;
 use crate::auth::in_use::tests::{proved_by, proved_with};
+use crate::auth::second_factor::Factor;
 use crate::auth::zero_tests::{held_reader, places};
 use crate::auth::{
     Account, AccountCredential, Change, CodeChecked, CodeVerdict, FactorTaken, LogCut, LoginStands,
-    PasswordChecked, Replaced, SetUp, Stood, Token, TokenKind, Vouch,
+    PasswordChecked, ProvedBy, Replaced, SetUp, Stood, Token, TokenKind, Vouch,
 };
 
 /// In the middle of step 40.
@@ -1182,4 +1184,89 @@ fn a_session_of_a_provider_confirms_nothing() {
         matches!(confirmed, FactorConfirmed::On { .. }),
         "{confirmed:?}"
     );
+}
+
+impl Fixture {
+    fn behind(&self, account: &Account, proved: &ProvedBy) -> Option<Behind> {
+        self.store.rights_behind(&account.id, proved).unwrap()
+    }
+
+    fn proved_by_session(&self, id: &str) -> ProvedBy {
+        ProvedBy::session(&self.store.session(id).unwrap().unwrap())
+    }
+}
+
+/// The session keeps its id through the enrollment and gets a new verifier. A request that proved the old one has
+/// no rights any more, and the new one and the token have those of the account, with the factor on. A seed that
+/// waits is a factor that is off. Break: compare the id of the session alone.
+#[test]
+fn a_session_with_a_new_secret_leaves_the_old_cookie_no_rights() {
+    let of = Fixture::new();
+    let (old, token) = (of.proved_by_session("s-bob"), ProvedBy::token("t-bob"));
+    let begun = of.begin(&of.bob);
+    for proved in [&old, &token] {
+        let behind = of.behind(&of.bob, proved).unwrap();
+        assert_eq!(behind.rights.account, of.bob);
+        assert!(matches!(behind.factor, Factor::Off), "{behind:?}");
+    }
+
+    let checked = of.checked(&of.bob, &begun);
+    let codes = RecoveryCodes::generate().unwrap();
+    let on = of.confirm_at(&of.bob, &checked, &codes, NOW);
+    assert!(matches!(on, FactorConfirmed::On { .. }), "{on:?}");
+    let new = of.proved_by_session("s-bob");
+    assert!(of.behind(&of.bob, &old).is_none());
+    for proved in [&new, &token] {
+        let behind = of.behind(&of.bob, proved).unwrap();
+        assert_eq!(behind.rights.account, of.now(&of.bob));
+        assert!(matches!(behind.factor, Factor::On), "{behind:?}");
+    }
+    assert!(of.behind(&of.alice, &new).is_none(), "of another account");
+}
+
+/// The rights and the factor are of one moment: what another process commits between the two reads shows in none of
+/// them, and in both the next time. Break: read the factor outside of the transaction.
+#[test]
+fn the_rights_and_the_factor_are_of_one_moment() {
+    let of = Fixture::new();
+    let other = crate::state_file::testing::command_store(of.dir.path()).unwrap();
+    let token = ProvedBy::token("t-bob");
+    let during = of
+        .store
+        .rights_behind_with(&of.bob.id, &token, || {
+            // A thread of its own, as another request has: one thread holds one copy of the part.
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    let change = Change {
+                        role: Some(Role::Operator),
+                        ..Change::default()
+                    };
+                    let changed =
+                        other.change_account(&of.bob.id, &change, Vouch::Host, &by(), NOW);
+                    changed.unwrap();
+                    crate::auth::hooks::put_closed_factor(&other, &of.bob.id, Some(NOW)).unwrap();
+                });
+            });
+        })
+        .unwrap()
+        .unwrap();
+    assert_eq!(during.rights.account, of.bob);
+    assert!(matches!(during.factor, Factor::Off), "{during:?}");
+    let after = of.behind(&of.bob, &token).unwrap();
+    assert_eq!(after.rights.account.role, Role::Operator);
+    assert!(matches!(after.factor, Factor::On), "{after:?}");
+}
+
+/// A table of the factors that does not read costs no request its rights, and the factor says that nobody knows it.
+/// Breaks, each alone: the error ends the read, or it counts as off or as on.
+#[test]
+fn a_factor_that_does_not_read_is_neither_on_nor_off() {
+    let of = Fixture::new();
+    let session = of.proved_by_session("s-bob");
+    crate::state_file::testing::break_table(of.dir.path(), "second_factors").unwrap();
+    for proved in [session, ProvedBy::token("t-bob")] {
+        let behind = of.behind(&of.bob, &proved).unwrap();
+        assert_eq!(behind.rights.account, of.bob);
+        assert!(matches!(behind.factor, Factor::Unread(_)), "{behind:?}");
+    }
 }
