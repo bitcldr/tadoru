@@ -40,6 +40,7 @@ use super::owed::was_made;
 use super::pairs::Quiet;
 use super::renew::{End, Filed, NotRenewed, Read, not_made, refused, shared, waits};
 use super::run::{MadeRun, RunInput, Same, SizeKey, Sizes, SourceKey};
+use super::serial_room::Signs;
 use super::source::Again;
 use super::transition::{self, Pair, Side, Transition};
 use super::turn::{Turn, source_key};
@@ -752,7 +753,7 @@ impl Locked<'_> {
             let Some(zone) = shared(snapshot, &one.id) else {
                 continue;
             };
-            let first = self.may_sign_first(zone.apex());
+            let first = self.may_sign_first(zone, Signs::Change);
             first
                 .and_then(|()| place(&one.id, zone.apex()))
                 .map_err(|end| self.unsigned(&one.id, end))?;

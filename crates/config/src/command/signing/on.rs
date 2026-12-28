@@ -24,7 +24,7 @@ use super::guard::meta_of;
 use super::import::{says_in_place, says_no_import};
 use super::keys::brought::{BroughtKeys, is_answer_of, says_of};
 use super::keys::{KeyBase, NewKeys};
-use super::serial_room::SerialsShort;
+use super::serial_room::{SerialsShort, Signs};
 use super::show::word_of;
 use super::stands::{InPlace, Stands};
 use crate::command::StoppedHandle;
@@ -224,7 +224,7 @@ pub enum SignOnError {
     #[error("{}", says_old_ds(.apex, .ends))]
     OldDs { apex: Name<'static>, ends: OpenEnds },
     /// The zone has no signature, and its serial leaves too few for one.
-    #[error("the zone {zone} is not signed: {}", .short.says(.apex))]
+    #[error("the zone {zone} is not signed: {}", .short.says(.apex, Signs::Change))]
     NoSerialRoom {
         zone: ZoneId,
         apex: Name<'static>,
@@ -759,7 +759,8 @@ impl ConfigManager {
                 false => Way::Settings(reads.identity),
             });
         }
-        if let Some(short) = self.serials_short(apex) {
+        // The zone serves, so its records are not ahead of its last serial.
+        if let Some(short) = self.serials_short(apex, None) {
             let (zone, apex) = (id.clone(), apex.clone());
             return Err(SignOnError::NoSerialRoom { zone, apex, short });
         }

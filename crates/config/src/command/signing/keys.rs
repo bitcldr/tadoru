@@ -35,6 +35,7 @@ use super::on::SignOnError;
 use super::renew::{End, Filed, NotRenewed, Read, not_made, refused, shared, waits};
 use super::rollover::{Grounds, Rests};
 use super::run::{self, RunInput, Same, SizeKey, SourceKey};
+use super::serial_room::Signs;
 use super::turn::Turn;
 use super::unsettled::Open;
 use super::version::{NamedFile, NewVersion, NotMade, Sources, keys_fit};
@@ -462,8 +463,9 @@ impl Locked<'_> {
         (ask.judge)(&base)?;
         if let Gets::Version(_) = &before.gets {
             // Before the change makes a key. The version asks the clock again.
-            let first = self.may_sign_now().and_then(|()| self.may_sign_first(apex));
-            first
+            let zone = &before.zone;
+            self.may_sign_now()
+                .and_then(|()| self.may_sign_first(zone, Signs::Server))
                 .and_then(|()| self.prove_the_place(&id, apex, turn))
                 .map_err(refused)?;
         }

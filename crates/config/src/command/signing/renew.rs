@@ -32,6 +32,7 @@ use super::run::{
     Attempt, Hands, NotRun, Outcome, RunFile, RunInput, Same, SizeKey, SourceKey, TurnBudget,
     Turned,
 };
+use super::serial_room::Signs;
 use super::start::{header_of, is_on, is_refusal, names};
 use super::turn::{Ended, Turn};
 use super::unsettled::{Open, RowWork};
@@ -295,7 +296,7 @@ impl Locked<'_> {
         self.settle_open(id)?;
         self.end_again();
         let read = self.read_signed(live, id)?;
-        self.may_sign_first(read.zone.apex())?;
+        self.may_sign_first(&read.zone, Signs::Server)?;
         let is_filed = self.settle_next(&read)?;
         let keys = self.keys_of(&read)?;
 

@@ -450,6 +450,12 @@ impl Witnessed {
             .find(|next| is_inside_bound(*next, self.first))
     }
 
+    /// Whether a version of a source keeps its serial `source`: it is ahead of the row and inside the
+    /// bound.
+    pub fn keeps(&self, source: Serial) -> bool {
+        source.is_ahead_of(self.serial) && is_inside_bound(source, self.first)
+    }
+
     /// The serial with which a source of the serial `source` is signed on this row. The first
     /// version of a source keeps its serial, where that is ahead of the row and inside the bound.
     /// Any other version takes [`Self::next`].
@@ -459,7 +465,7 @@ impl Witnessed {
         scheme: SerialScheme,
         now: SystemTime,
     ) -> Option<Serial> {
-        match source.is_ahead_of(self.serial) && is_inside_bound(source, self.first) {
+        match self.keeps(source) {
             true => Some(source),
             false => self.next(scheme, now),
         }

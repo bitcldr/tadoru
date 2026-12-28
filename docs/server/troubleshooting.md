@@ -2293,7 +2293,9 @@ serials would be `left`, how many are `needed`, and how many updates were `refus
 zone that has fewer left still takes an SOA with the serial that the server would give next.
 
 A zone with no signature is not turned on for signing where its serial leaves fewer than 33,554,432 serials.
-The refusal names the serial, how many serials it leaves, and the way out: a new history, as below.
+The refusal names the serial, how many serials it leaves, and the way out. Where it is the last serial of
+the zone, the way out is a new history, as below. Where only the SOA record in the file has that serial,
+write one closer to the last serial of the zone.
 
 A serial that grows by the date, such as `2026110401`, takes centuries to get there. A jump of the
 serial by hand, or a scheme that adds a large step, gets there sooner. Plan a new history before the

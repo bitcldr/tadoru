@@ -12,6 +12,7 @@ use zone_store::secondary_copies::PlaceError;
 use zone_store::signed_zones::can_sign_here;
 
 use super::renew::{End, NotRenewed, refused, waits};
+use super::serial_room::Signs;
 use super::turn::Turn;
 use super::version::NotMade;
 use crate::command::ConfigManager;
@@ -36,14 +37,16 @@ pub(super) fn says_old_ds(apex: &Name<'_>, ends: &OpenEnds) -> String {
 impl ConfigManager {
     /// Refuse a signature of the zone at `apex` where it is the first one, or the first one after an
     /// end of its signing that nothing cleared, or where its serial leaves too few for a signed zone.
+    /// `zone` is the source of the version, and `signs` says what signs it after a refusal.
     ///
     /// The caller holds the lock of the applier.
-    pub(super) fn may_sign_first(&self, apex: &Name<'_>) -> Result<(), End> {
+    pub(super) fn may_sign_first(&self, zone: &Zone, signs: Signs) -> Result<(), End> {
+        let apex = zone.apex();
         if self.protected().was_served_signed(apex) {
             return Ok(());
         }
-        if let Some(short) = self.serials_short(apex) {
-            return refused(NotRenewed::NoSerials(short.says(apex)));
+        if let Some(short) = self.serials_short(apex, Some(zone.soa().serial)) {
+            return refused(NotRenewed::NoSerials(short.says(apex, signs)));
         }
         match self.control.open_ends(&apex_key(apex)) {
             Ok(None) => Ok(()),

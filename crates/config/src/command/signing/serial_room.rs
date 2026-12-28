@@ -20,18 +20,47 @@ const LINE_EVERY: Duration = Duration::from_secs(60);
 pub struct SerialsShort {
     serial: Serial,
     left: u32,
+    /// The last serial of the zone, where `serial` is the one of its records and is ahead of it.
+    ahead_of: Option<Serial>,
+}
+
+/// What signs the zone once its serials are enough.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Signs {
+    /// The change that was refused, sent again.
+    Change,
+    /// The server by itself, because the zone waits for its first signature.
+    Server,
 }
 
 impl SerialsShort {
-    /// The words of a refusal to sign the zone at `apex`, with the way out.
-    pub(super) fn says(self, apex: &Name<'_>) -> String {
-        format!(
-            "{apex} serves serial {}, which leaves {} serials for later changes, and a signed zone needs \
-             {SIGNED_ROOM} for its signatures. Start its serial history again first: stop the server, run \
-             tadoru zone witness reset {apex}, which says what each secondary needs, and start the \
-             server. Then turn the signing on",
-            self.serial, self.left
-        )
+    /// The words of a refusal to sign the zone at `apex`, with the way out and with what `signs` it then.
+    pub(super) fn says(self, apex: &Name<'_>, signs: Signs) -> String {
+        let Self { serial, left, .. } = self;
+        let whose = match self.ahead_of {
+            None => "last serial",
+            Some(_) => "serial in the records",
+        };
+        let short = format!(
+            "the {whose} of {apex} is {serial}, which leaves {left} serials for later changes, and a \
+             signed zone needs {SIGNED_ROOM} for its signatures"
+        );
+        let then = match signs {
+            Signs::Change => "Then turn the signing on",
+            Signs::Server => "Then the server signs the zone",
+        };
+        match self.ahead_of {
+            None => format!(
+                "{short}. Start its serial history again first: stop the server, run tadoru zone \
+                 witness reset {apex}, which says what each secondary needs, and start the server. \
+                 {then}"
+            ),
+            // A new history would begin at the last serial, so this one would leave as few.
+            Some(last) => format!(
+                "{short}. The last serial of the zone is {last}: write one closer to it into the SOA \
+                 record. {then}"
+            ),
+        }
     }
 }
 
@@ -71,17 +100,29 @@ impl Refusals {
 }
 
 impl ConfigManager {
-    /// The serial of the zone at `apex` where it leaves too few for the later versions of a signed
-    /// zone. An apex with no row begins its history with the first version, so it has them all.
-    pub(super) fn serials_short(&self, apex: &Name<'_>) -> Option<SerialsShort> {
+    /// The serial from which the first version of the zone at `apex` would start, where it leaves too
+    /// few for the later versions: the last one of the zone, or `source`, the one of its records, where
+    /// a version keeps that. An apex with no row begins its history with the first version, so it has
+    /// them all.
+    pub(super) fn serials_short(
+        &self,
+        apex: &Name<'_>,
+        source: Option<Serial>,
+    ) -> Option<SerialsShort> {
         let held = self.witness_lock();
         let row = held.as_ref()?.row_at(&apex_key(apex));
         let row = row.and_then(witnessed_of)?;
-        let serial = row.serial();
-        (!row.has_signed_room(serial)).then(|| SerialsShort {
-            serial,
-            left: row.room_after(serial),
-        })
+        let last = row.serial();
+        let short = |serial, ahead_of| {
+            (!row.has_signed_room(serial)).then(|| SerialsShort {
+                serial,
+                left: row.room_after(serial),
+                ahead_of,
+            })
+        };
+        // The last serial first, because a lower one in the records gives no room back.
+        let kept = source.filter(|source| row.keeps(*source));
+        short(last, None).or_else(|| short(kept?, Some(last)))
     }
 
     /// Refuse `write` where its SOA asks for a serial that leaves the zone of `read` too few serials for
