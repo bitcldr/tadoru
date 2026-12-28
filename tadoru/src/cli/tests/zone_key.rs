@@ -1,7 +1,6 @@
 //! Tests of the commands that change the key file of a zone. The changes themselves are in the tests of the
 //! whole server.
 
-use std::io::Read as _;
 use std::os::fd::OwnedFd;
 use std::os::unix::fs::PermissionsExt as _;
 

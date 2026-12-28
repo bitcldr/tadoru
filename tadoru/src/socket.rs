@@ -319,8 +319,10 @@ impl Running {
             request = request.header("idempotency-key", key);
         }
         let request = request
+            // Wiped when the request goes, because a body can be a private key. The buffers of
+            // hyper are not.
             .body(http_body_util::Full::new(std::io::Cursor::new(
-                body.unwrap_or_default().to_vec(),
+                zeroize::Zeroizing::new(body.unwrap_or_default().to_vec()),
             )))
             .map_err(|error| format!("this request cannot be built: {error}"))?;
 

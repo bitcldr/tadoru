@@ -73,7 +73,7 @@ one command's own.
 | `zone clock resume` | Works. The server resumes its [zone clock](glossary.md#zone-clock)                        |
 | `zone signing show` | Works. It asks the server for the keys and the state of the signing |
 | `zone signing override` | Works. The server ends the hold of the name, or the signing of its zone |
-| `zone signing import` | Refused. It writes the key file of a zone with the server stopped |
+| `zone signing import` | Works. It sends the key to the server over its socket, or writes the key file with the server stopped |
 | `zone signing on`   | Refused in this version, which cannot sign zones yet. A build that can sign asks the server |
 | `zone journal remake` | Refused. It writes the journal that the server holds         |
 | `zone journal cut`  | Refused. It writes the journal that the server holds            |
@@ -1426,11 +1426,19 @@ tadoru zone signing import home-arpa --key-file key.pem
 tadoru zone signing import home-arpa --key-file - < key.pem
 ```
 
-Run the command as the user that owns the state root, which is the user of the server, as in `sudo -u tadoru
-tadoru zone signing import`. For each other user, also for root, it refuses, because the server cannot open
-a key file of another user. The command needs the server stopped. It takes the lock of the state root before
-it reads the key, and it refuses while a restore is not finished. After such a refusal, each octet of the
-input is still there.
+The command works with the server running and with it stopped.
+
+While the server runs, the command sends the key to the server over the socket, and the server puts it in its
+place. Run it as the user of the server or as root. It reads the key after the server showed the signing of the
+zone. If the answer of the server is lost, the command sends the same request again, and the key comes into its
+place once. Keep your key file until the import is done. If the command says that it is not known if the key came
+into its place, run `tadoru zone signing show <zone-id>`. Another run of the import is safe, because it changes
+nothing where the key is in its place.
+
+With the server stopped, run the command as the user that owns the state root, as in `sudo -u tadoru tadoru
+zone signing import`. For each other user, also for root, it refuses, because the server cannot open a key file
+of another user. It takes the lock of the state root before it reads the key, and it refuses while a restore is
+not finished. After such a refusal, each octet of the input is still there.
 
 The key is one PKCS #8 key with no encryption, in PEM or DER, of at most 8 KiB. `openssl genpkey`
 writes this form. No option takes the text of a key, because the process list and the history of the
@@ -1456,14 +1464,14 @@ What the import does depends on the zone:
 | -------- | -------------------- |
 | It asks for no signing | The key comes into its place, and signs nothing |
 | Its name is held | Its `zone.toml` must have `[signing]` with `enabled = true`, and the algorithm there must be the one of the key. The key comes into its place, and the hold stays. Then do the steps for a held name below |
-| It asks for signing, and was never signed | Refused, because only the running server makes the first signature. Do the steps for the first signature below |
+| It asks for signing, and was never signed | With the server running, the server makes the first signature with the key. With the server stopped it is refused. Start the server, or do the steps for the first signature below |
 | It is signed | Refused, because a new key at once would make the zone wrong for each resolver that checks signatures |
-| It is frozen | Refused. Start the server, run `tadoru zone thaw`, stop the server, then import the key. This is also the order for a held name |
+| It is frozen | Refused. Start the server, run `tadoru zone thaw`, then import the key. This is also the order for a held name |
 
 For a held name, the parent zone decides when resolvers accept the zone again:
 
-1. If the zone is frozen, start the server, run `tadoru zone thaw`, and stop the server.
-2. With the server stopped, import the key. The command prints the DS record of the key.
+1. If the zone is frozen, start the server and run `tadoru zone thaw`.
+2. Import the key. The command prints the DS record of the key.
 3. Compare that record with the DS records of the parent zone. If the parent zone had the DS record of
    this key alone for the whole time that step 4 names, go to step 5. If it has a DS record of another key,
    delete that record there.
@@ -1472,7 +1480,7 @@ For a held name, the parent zone decides when resolvers accept the zone again:
    had, because a resolver can still have it from before a lower one. If a server of the parent zone shows
    the old record again, begin the wait again. Do this also where the parent zone shows
    no DS record now, and an old one went less than that time ago.
-5. Start the server, and run `tadoru zone signing override <apex> --serve`.
+5. If the server is stopped, start it. Then run `tadoru zone signing override <apex> --serve`.
 6. If the parent zone has no DS record of this key, wait until each server of the zone serves the new
    signed version. Wait 7 days from then. Only then add the DS record at the parent zone.
 
@@ -1480,7 +1488,8 @@ The waits are this long because a resolver that cannot reach the servers can ser
 three days past its TTL. If you add the DS record too early, a resolver that checks signatures refuses each
 answer of the zone that has no signature of the new key.
 
-For a zone that asks for signing and was never signed, take the table out before the import:
+For a zone that asks for signing and was never signed, the import with the server running is one step. To import
+with the server stopped, take the table out before the import:
 
 1. Take the `[signing]` table out with `tadoru config edit zones/<zone-id>/zone.toml`, which puts the
    change in force. A change of the file alone does not count, because the import reads the running
@@ -1495,8 +1504,8 @@ A key file that is in its place already is not deleted. It gets the name
 parent zone can name its key. The same key again changes nothing. After the import the command prints the
 same lines as `zone signing show`.
 
-If the command says that it is not known if the key came into its place, start the server. The start ends
-the change. Until then, each later import into the zone is refused. A rollback with the server stopped is
+If an import with the server stopped says that it is not known if the key came into its place, start the server.
+The start ends the change. Until then, each later import into the zone is refused. A rollback with the server stopped is
 refused too where it changes the files of this zone.
 
 `zone signing on` turns the signing of a zone on. The server must run, because it makes the signatures. The

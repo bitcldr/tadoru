@@ -1,7 +1,9 @@
-//! `tadoru zone signing on` while the server runs: `PUT` on the signing of the zone, over the socket. The
-//! server makes the key and the signatures, and it judges what stands at the zone.
+//! `tadoru zone signing on` and `import` while the server runs: `PUT` on the signing of the zone and
+//! `POST` on its key import, over the socket. The server makes the key and the signatures, and it judges
+//! what stands at the zone.
 
 use serde_json::{Value, json};
+use zeroize::Zeroizing;
 use zone::ZoneId;
 
 use super::{DenialKind, KeyAlgorithm, Settings, held_steps};
@@ -11,15 +13,20 @@ use crate::cli::zone_change::{Gave, Waits, named, tries};
 use crate::cli::zone_command::zone_signing::{lines, online as shown};
 use crate::socket::{Answer, Running};
 
+/// The word of `algorithm` in the routes.
+const fn word_of(algorithm: KeyAlgorithm) -> &'static str {
+    match algorithm {
+        KeyAlgorithm::Ecdsap256sha256 => "ecdsap256sha256",
+        KeyAlgorithm::Ed25519 => "ed25519",
+        KeyAlgorithm::Rsasha256 => "rsasha256",
+    }
+}
+
 /// The settings as the route takes them. One that is not asked is absent, so it stays as it is.
 fn body(asks: Settings) -> String {
     let mut body = json!({"enabled": true, "new_key": asks.new_key});
     if let Some(algorithm) = asks.algorithm {
-        body["algorithm"] = json!(match algorithm {
-            KeyAlgorithm::Ecdsap256sha256 => "ecdsap256sha256",
-            KeyAlgorithm::Ed25519 => "ed25519",
-            KeyAlgorithm::Rsasha256 => "rsasha256",
-        });
+        body["algorithm"] = json!(word_of(algorithm));
     }
     if let Some(denial) = asks.denial {
         body["denial"] = json!(match denial {
@@ -174,6 +181,123 @@ fn next(now: &Value) -> Option<String> {
         "held" => format!("\n{}", held_steps(apex, true)),
         _ => String::new(),
     })
+}
+
+/// Give the zone the key that `key` reads, over the socket. It reads the key after the server showed the
+/// signing of the zone. Each try of a run has the same key of its command, so one run imports once.
+pub(super) fn import(
+    server: &Running,
+    id: &ZoneId,
+    algorithm: Option<KeyAlgorithm>,
+    key: impl FnOnce() -> Result<Zeroizing<Vec<u8>>, String>,
+    waits: Waits,
+    report: &mut dyn FnMut(&str),
+) -> Result<String, String> {
+    shown(server, id)
+        .map_err(|why| format!("nothing changed: {why}. Nothing was read from the key"))?;
+    let octets = key()?;
+    let mut route = format!("/api/zones/{id}/signing/keys/import");
+    if let Some(algorithm) = algorithm {
+        route.push_str(&format!("?algorithm={}", word_of(algorithm)));
+    }
+    let command = random_key("zone-signing-import")?;
+    let mut is_unsure = false;
+    let (answer, lost) = tries(
+        waits,
+        report,
+        "Sending it again with the same key of the command, which answers what a try that landed got",
+        || {
+            let got = asking(server.change_keyed_bytes("POST", &route, &octets, None, &command))
+                .and_then(settled)
+                // An earlier try of this run can hold the one place of the imports.
+                .and_then(|answer| match is_unsure && answer.status == 429 {
+                    true => Err(named(&answer)),
+                    false => Ok(answer),
+                });
+            is_unsure |= got.as_ref().map_or(true, |answer| answer.status >= 500);
+            got
+        },
+        true,
+    )
+    .map_err(|gave| no_answer_of_import(id, &gave))?;
+    drop(octets);
+    if !answer.ok() {
+        return Err(refused_import(id, &answer, lost));
+    }
+    let (first, is_whole) = imported(id, &answer.body)?;
+    let now = shown(server, id).ok();
+    let said = match now.and_then(|now| Some((next(&now)?, lines(&now)?))) {
+        Some((next, lines)) => format!("{first}\n{}{next}", lines.join("\n")),
+        None => format!(
+            "{first}\nThe signing of the zone did not read. Run `tadoru zone signing show {id}`"
+        ),
+    };
+    super::ended(id, said, is_whole)
+}
+
+fn import_not_known(id: &ZoneId) -> String {
+    format!(
+        "It is not known if the key came into its place. Keep your key file until the import is done. Run \
+         `tadoru zone signing show {id}`, which says what stands now"
+    )
+}
+
+/// [`no_answer`] for an import.
+fn no_answer_of_import(id: &ZoneId, gave: &Gave) -> String {
+    match gave.landed {
+        true => format!("{}. The last try: {}", import_not_known(id), gave.named),
+        false => format!(
+            "the server gave no settled answer: {}. Nothing changed. Run this again later",
+            gave.last
+        ),
+    }
+}
+
+/// [`refused`] for an import.
+fn refused_import(id: &ZoneId, answer: &Answer, lost: bool) -> String {
+    let kind = crate::cli::problem_type(answer);
+    let problem = answer.problem();
+    match kind.as_deref() {
+        Some("/problems/already-refused") => format!("{problem}. {}", import_not_known(id)),
+        _ if answer.status == 500 => format!(
+            "{}. The last try: {}. The log of the server says why",
+            import_not_known(id),
+            named(answer)
+        ),
+        _ if lost => format!("{}. The last try: {}", import_not_known(id), named(answer)),
+        _ => format!("nothing changed: {problem}"),
+    }
+}
+
+/// [`said`] for an import.
+fn imported(id: &ZoneId, body: &str) -> Result<(String, bool), String> {
+    let unread = || {
+        format!(
+            "the server did this, and its answer has no form that this build reads: {body}. {}",
+            import_not_known(id)
+        )
+    };
+    let done = serde_json::from_str::<Value>(body).map_err(|_| unread())?;
+    let key = done.get("key").ok_or_else(unread)?;
+    let problem = done.get("problem").and_then(Value::as_str);
+    let mut said = match key.get("outcome").and_then(Value::as_str) {
+        Some("made") => {
+            let tag = key.get("tag").and_then(Value::as_u64).ok_or_else(unread)?;
+            super::in_place(id, tag, key.get("retired").and_then(Value::as_str))
+        }
+        Some("in_place_before") if problem.is_none() => {
+            format!("zone {id}: this key is in its place already, so nothing changed")
+        }
+        Some("in_place_before") => format!("zone {id}: the key that was in its place stays"),
+        _ => {
+            let why = problem.unwrap_or("the server gave no reason");
+            return Err(format!("{why}. {}", import_not_known(id)));
+        }
+    };
+    if let Some(problem) = problem {
+        said.push_str(&format!("\n{problem}"));
+    }
+    Ok((said, problem.is_none()))
 }
 
 #[cfg(test)]

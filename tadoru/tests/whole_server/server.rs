@@ -346,6 +346,12 @@ impl Whole<'_> {
         self.end.min(Instant::now() + limit)
     }
 
+    /// What the server logged up to now.
+    #[cfg(debug_assertions)]
+    pub fn logged(&self) -> String {
+        self.log.text()
+    }
+
     /// `what`, and then what the server logged.
     fn said(&self, what: &str) -> String {
         format!("{what}:\n{}", self.log.text())

@@ -1,11 +1,11 @@
 //! `tadoru zone signing import` and `tadoru zone signing on`. With the server stopped, both change a key
-//! file under the lock of the state root. While it runs, `on` asks it over the socket ([`online`]).
+//! file under the lock of the state root. While it runs, both ask it over the socket ([`online`]).
 //!
-//! A private key comes from a file or from standard input, straight from the descriptor into the one
-//! wiped buffer of [`Import`]. It is read after each look that needs no key, so a server that runs and a
-//! restore that did not finish leave the input as it is. No text here has an octet of it.
+//! A private key comes from a file or from standard input, straight from the descriptor into one wiped
+//! buffer. It is read after each look that needs no key, so a refusal of such a look leaves the input as
+//! it is. No text here has an octet of it.
 
-use std::io::Write;
+use std::io::{Read as _, Write};
 use std::os::fd::{AsFd as _, BorrowedFd};
 use std::path::Path;
 use std::sync::Arc;
@@ -17,6 +17,7 @@ use serde_json::Value;
 use signer::{Import, ImportError, SigningAlgorithm};
 use state::Owner;
 use tadoru_core::rights::Authority;
+use zeroize::Zeroizing;
 use zone::signed_file::Denial;
 use zone::{PolicyAlgorithm, ZoneId};
 
@@ -29,9 +30,9 @@ use crate::cli::{Roots, answering, claim, open};
 
 mod online;
 
-/// What an import says where another process holds the state root.
-const IMPORT_WAY_OUT: &str = "Stop the process that holds it, which is usually the server. Run this \
-                              again, and start the server afterwards. Nothing was read from the key";
+/// What an import says where another process holds the state root and no server answers.
+const IMPORT_WAY_OUT: &str = "Wait until the other command ends or the server answers, then run this \
+                              again. Nothing was read from the key";
 
 /// What a build says that signs no zone.
 const CLOSED: &str = "this version cannot sign zones yet, so it takes no key and makes none. Nothing was \
@@ -199,6 +200,18 @@ pub(super) fn import(
     input: BorrowedFd<'_>,
     notes: &mut dyn Write,
 ) -> Result<String, String> {
+    let id = zone_id(zone)?;
+    is_open()?;
+    if let Some(server) = answering(roots)? {
+        return online::import(
+            &server,
+            &id,
+            algorithm,
+            || octets(file, input, notes),
+            Waits::RUN,
+            &mut |note| eprintln!("tadoru zone signing import: {note}"),
+        );
+    }
     let stopped = Stopped::open(
         roots,
         zone,
@@ -380,6 +393,45 @@ fn is_input(file: &Path) -> bool {
 
 /// The key of `file`, or of `input` for `-`.
 fn read_key(file: &Path, input: BorrowedFd<'_>, notes: &mut dyn Write) -> Result<Import, String> {
+    Import::read_from(&mut opened(file, input, notes)?).map_err(|why| no_key(file, &why))
+}
+
+/// The octets of `file`, or of `input` for `-`, for the server, which reads the key in them.
+fn octets(
+    file: &Path,
+    input: BorrowedFd<'_>,
+    notes: &mut dyn Write,
+) -> Result<Zeroizing<Vec<u8>>, String> {
+    let mut from = opened(file, input, notes)?;
+    // One octet past the limit shows a longer input, and the buffer never grows.
+    let mut octets = Zeroizing::new(vec![0; Import::MAX_OCTETS + 1]);
+    let mut filled = 0;
+    while filled < octets.len() {
+        match from.read(&mut octets[filled..]) {
+            Ok(0) => break,
+            Ok(read) => filled += read,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(no_key(file, &ImportError::Unread(error.kind()))),
+        }
+    }
+    if filled > Import::MAX_OCTETS {
+        return Err(no_key(file, &ImportError::TooLarge));
+    }
+    octets.truncate(filled);
+    Ok(octets)
+}
+
+fn no_key(file: &Path, why: &ImportError) -> String {
+    let source = source(file);
+    format!("nothing changed: {source} gives no key: {}", unread(why))
+}
+
+/// `file`, or `input` for `-`, as a file to read from, after each look that needs no octet of it.
+fn opened(
+    file: &Path,
+    input: BorrowedFd<'_>,
+    notes: &mut dyn Write,
+) -> Result<std::fs::File, String> {
     let source = source(file);
     let failed = |what: &str, errno: rustix::io::Errno| {
         let error = std::io::Error::from(errno);
@@ -406,8 +458,7 @@ fn read_key(file: &Path, input: BorrowedFd<'_>, notes: &mut dyn Write) -> Result
             "note: other users of this host can have access to {source}. Delete that copy after the import"
         );
     }
-    Import::read_from(&mut std::fs::File::from(descriptor))
-        .map_err(|why| format!("nothing changed: {source} gives no key: {}", unread(&why)))
+    Ok(std::fs::File::from(descriptor))
 }
 
 /// Why an input gives no key, with what makes it one.

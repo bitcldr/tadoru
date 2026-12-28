@@ -47,10 +47,10 @@ pub enum ZoneSigningCommand {
     },
     /// Give a zone a private key of your own. This version refuses it, because it cannot sign zones yet.
     ///
-    /// The server must be stopped. The key is one PKCS #8 file with no encryption, in PEM or DER. A key
-    /// file that is in its place already stays under another name. Delete your copy of the key after the
-    /// import. The command takes the lock of the state root before it reads the key. A signed zone keeps
-    /// its key, so the command refuses it.
+    /// While the server runs, the command sends the key to it over the socket. With the server stopped, it
+    /// takes the lock of the state root before it reads the key. The key is one PKCS #8 file with no
+    /// encryption, in PEM or DER. A key file that is in its place already stays under another name. Delete
+    /// your copy of the key after the import. A signed zone keeps its key, so the command refuses it.
     Import {
         /// The zone, by the name of its directory under `zones/`.
         #[arg(value_name = "ZONE")]

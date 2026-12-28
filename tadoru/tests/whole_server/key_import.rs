@@ -1,6 +1,6 @@
-//! `tadoru zone signing import` and `on --new-key` in the binary, with a stopped server before and after.
+//! `tadoru zone signing import` and `on --new-key` in the binary, with the server running and stopped.
 
-use std::io::{PipeReader, Read as _, Write as _};
+use std::io::{PipeReader, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -8,7 +8,7 @@ use base64::Engine as _;
 use dns_proto::Name;
 
 use crate::held::{APEX, command as end_hold, hold, refuses};
-use crate::lists::NEW;
+use crate::lists::{self, NEW};
 use crate::resign::{META, RECORDS, put_key, signed_serial};
 use crate::server::Root;
 
@@ -136,11 +136,9 @@ fn shows_nothing(root: &Root, keys: &[&Own], said: &str, case: &str) {
 }
 
 /// A key comes from a file and from standard input while no server runs. The key that is there keeps its
-/// file under another name. A server that runs refuses the command, and each octet of the key is still in
-/// the pipe. No key is in an output, a log, the ledger or a temporary file, after a good import and after
-/// each bad one.
-/// Breaks: the key is read before the lock. The words of a bad key have a part of it. The file of before
-/// goes.
+/// file under another name. No key is in an output, a log, the ledger or a temporary file, after a good
+/// import and after each bad one.
+/// Breaks: the words of a bad key have a part of it. The file of before goes.
 #[test]
 fn a_key_comes_with_the_server_stopped_and_shows_nowhere() {
     let own = tempfile::tempdir().expect("a directory");
@@ -157,21 +155,11 @@ fn a_key_comes_with_the_server_stopped_and_shows_nowhere() {
     };
     let place = root.state().join("secrets/dnssec/example-test");
 
-    let server = root.start();
-    let (input, mut left) = piped(&first.pem);
+    // A start makes the state root, and the stopped command needs one.
+    root.start().stop();
     let words = ["import", "example-test", "--key-file", "-"];
-    let (done, said) = signing(&root, &words, input.into());
-    assert!(!done && said.contains("Stop the process"), "{said}");
-    let mut whole = String::new();
-    left.read_to_string(&mut whole).expect("the pipe");
-    assert!(whole == first.pem, "the command read the key");
-    assert!(!place.join("keys.toml").exists());
-    server.stop();
 
     let body = first.body();
-    let block = |label: &str, body: &str| {
-        format!("-----BEGIN {label}-----\n{body}\n-----END {label}-----\n")
-    };
     let bad = [
         (
             "encrypted",
@@ -241,6 +229,147 @@ fn a_key_comes_with_the_server_stopped_and_shows_nowhere() {
     assert!(done && said.contains("its key is in its place"), "{said}");
     server.stop();
     shows_nothing(&root, &keys, &said, "a start");
+}
+
+/// One block of PEM with `body`.
+fn block(label: &str, body: &str) -> String {
+    format!("-----BEGIN {label}-----\n{body}\n-----END {label}-----\n")
+}
+
+/// The status and the body of `POST` of `key` on the import of the zone, on the socket.
+fn post(root: &Root, headers: &[(&str, &str)], key: &[u8]) -> (u16, String) {
+    let path = "/api/zones/example-test/signing/keys/import";
+    let (status, _, answer) = lists::request(&root.node.socket(), "POST", path, headers, key);
+    (status, answer)
+}
+
+/// While the server runs, the command sends the key to it over the socket, and so does a program of the
+/// user of the server. The same key again changes nothing, and another key file under the command id of
+/// the first one is refused. A signed zone takes no key. No answer of a route of the signing, no output
+/// of a command, no log line of the server at its most detailed, and no file but the key files has a part
+/// of a private key, or of an input that was refused.
+/// Breaks: a refusal holds its input. The identity of the command holds the body, or nothing of the key.
+/// The command takes the way of a stopped server first. A token on the socket imports.
+#[test]
+fn a_key_comes_over_the_socket_and_shows_nowhere() {
+    let own = tempfile::tempdir().expect("a directory");
+    let (first, second) = (Own::new(own.path(), "a.pem"), Own::new(own.path(), "b.pem"));
+    let third = Own::new(own.path(), "c.pem");
+    let keys = [&first, &second, &third];
+    let witness = tempfile::NamedTempFile::new().expect("a file");
+    let line = format!("clock_synchronized_file = {:?}\n", witness.path());
+    let zone = [
+        ("zones/example-test/zone.toml", PLAIN),
+        ("zones/example-test/records.zone", RECORDS),
+    ];
+    let mut root = Root::new(&line, &zone);
+    root.variable("TADORU_TEST_SIGNING", String::from("1"));
+    root.variable("TADORU_LOG", String::from("trace"));
+    let place = root.state().join("secrets/dnssec/example-test");
+    let server = root.start();
+    // Each answer and each output of the whole test, for one search at its end.
+    let mut all = String::new();
+
+    // A broken file that holds a part of a key.
+    let file = own.path().join("bad.pem");
+    let body = first.body();
+    for (text, way) in [
+        (
+            block("ENCRYPTED PRIVATE KEY", body),
+            "Take the encryption off",
+        ),
+        (block("PRIVATE KEY", &body[..100]), "it with --algorithm"),
+        (first.pem.repeat(2), "the private key alone"),
+        (
+            format!("{}{}", first.pem, " ".repeat(9000)),
+            "the private key alone",
+        ),
+    ] {
+        std::fs::write(&file, &text).expect("the bad key");
+        let (done, said) = import(&root, &file, &[]);
+        assert!(!done && said.contains(way), "{said}");
+        all.push_str(&said);
+        let (status, answer) = post(&root, &[], text.as_bytes());
+        assert!(status == 422 || status == 413, "{status} {answer}");
+        all.push_str(&answer);
+    }
+    assert!(!place.join("keys.toml").exists());
+
+    let words = ["import", "example-test", "--key-file", "-"];
+    let (input, _left) = piped(&first.pem);
+    let (done, said) = signing(&root, &words, input.into());
+    assert!(done && said.contains("is in its place\n"), "{said}");
+    assert!(said.contains("needs a passphrase"), "{said}");
+    all.push_str(&said);
+    let (done, said) = import(&root, &first.path, &[]);
+    assert!(done && said.contains("in its place already"), "{said}");
+    all.push_str(&said);
+
+    let named = [("Idempotency-Key", "one")];
+    let (status, made) = post(&root, &named, second.pem.as_bytes());
+    assert_eq!(status, 200, "{made}");
+    assert!(made.contains(r#""outcome":"made""#), "{made}");
+    assert!(made.contains("backup-needs-passphrase"), "{made}");
+    let before = std::fs::read(place.join("keys.toml")).expect("the key file");
+    // The same key in DER is the same request.
+    let der = base64::engine::general_purpose::STANDARD.decode(second.body());
+    let again = post(&root, &named, &der.expect("base64"));
+    assert_eq!(again, (200, made.clone()));
+    let (status, other) = post(&root, &named, third.pem.as_bytes());
+    assert_eq!(status, 422, "{other}");
+    assert!(other.contains("names another command"), "{other}");
+    assert!(std::fs::read(place.join("keys.toml")).expect("the key file") == before);
+    all.push_str(&made);
+    all.push_str(&other);
+
+    let (done, said) = signing(&root, &["on", "example-test"], Stdio::null());
+    assert!(done, "{said}");
+    signed_serial(&server).expect("the signed version");
+    all.push_str(&said);
+    let (done, said) = import(&root, &first.path, &[]);
+    assert!(!done && said.contains("is a rollover"), "{said}");
+    all.push_str(&said);
+    let (status, refused) = post(&root, &[], first.pem.as_bytes());
+    assert_eq!(status, 409, "{refused}");
+    all.push_str(&refused);
+
+    let credential = server.administrator();
+    let (status, refused) = post(
+        &root,
+        &[(credential.0, credential.1.as_str())],
+        first.pem.as_bytes(),
+    );
+    assert_eq!(status, 403, "{refused}");
+    all.push_str(&refused);
+
+    for path in [
+        "/api/zones/example-test/signing",
+        "/api/audit",
+        "/api/revisions",
+        "/api/health",
+        "/api/debug-report?log_text=true",
+    ] {
+        let (status, answer) = server.request("GET", path, "");
+        assert_eq!(status, 200, "{path}: {answer}");
+        all.push_str(&answer);
+    }
+    let (status, answer) = server.request(
+        "POST",
+        "/api/zone-signing/override/check",
+        &format!("{{\"apex\":\"{APEX}\"}}"),
+    );
+    assert_eq!(status, 200, "{answer}");
+    all.push_str(&answer);
+    let (done, said) = signing(&root, &["show", "example-test"], Stdio::null());
+    assert!(done, "{said}");
+    all.push_str(&said);
+    all.push_str(&server.logged());
+    assert!(
+        all.contains("an import of a signing key ended"),
+        "the log was not read"
+    );
+    server.stop();
+    shows_nothing(&root, &keys, &all, "over the socket");
 }
 
 /// A held name with no key file gets a new key while no server runs. The hold stays, and the zone is

@@ -825,8 +825,8 @@ as the keys of its zone, sealed with the passphrase. The next and the older key 
 out. The backup names each key file that it leaves out, with the cause. That can be a key file that
 the server took away while the backup ran.
 
-`tadoru zone signing import` puts a key of your own there, in a build that can sign zones
-([`tadoru zone`](cli.md#tadoru-zone)). Once a key file is there, a backup without a passphrase is
+`tadoru zone signing import` puts a key of your own there, in a build that can sign zones, with the server
+running or stopped ([`tadoru zone`](cli.md#tadoru-zone)). Once a key file is there, a backup without a passphrase is
 refused. Make a backup after each import, because an older archive holds the older key or none. A key file
 with a name such as `keys.retired-1.toml` is in no backup. If the parent zone can still name its key, copy
 that file to a safe place yourself.

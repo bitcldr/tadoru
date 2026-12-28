@@ -2235,8 +2235,7 @@ order of the steps keeps the zone from an answer that resolvers refuse:
    server of the parent zone shows the old record again, begin the wait again. Do this also where the parent
    zone shows no DS record now, and an old one went less than that time ago.
 2. If the zone is frozen, start the server and run `tadoru zone thaw <zone-id>`.
-3. Give the zone the new key. The import needs the server stopped, and `zone signing on` works with the
-   server running too.
+3. Give the zone the new key. `zone signing import` and `zone signing on` work with the server running.
 4. If the server is stopped, start it. Then run `tadoru zone signing override <apex> --serve`.
 5. Wait until each server of the zone serves the new signed version, and then 7 days more. Only then add
    the DS record of the new key at the parent zone.
@@ -2251,10 +2250,9 @@ These lines come from `zone signing import` and `zone signing on`:
 | The line says | What to do |
 | ------------- | ---------- |
 | `this version cannot sign zones yet` | Nothing was read or changed. No option opens the command in this version |
-| `this needs the state root to itself`, from `zone signing import` | Stop the server, run the command again, and start the server afterwards |
-| `this needs the state root to itself`, from `zone signing on` | Do not stop the server for it. Wait until the other command ends or the server answers, then run the command again |
+| `this needs the state root to itself` | Do not stop the server for it. Wait until the other command ends or the server answers, then run the command again |
 | `is not settled. Start the server first` | An earlier change did not end. Start the server, which ends it, then stop it and run the command again |
-| `it is not known if the key` | The key can be in its place. If the line says that the store does not read, repair that first. Then start the server, and run `tadoru zone signing show <zone-id>` |
+| `it is not known if the key` | The key can be in its place. Keep your key file. If the line says that the store does not read, repair that first. Start the server if it is stopped, and run `tadoru zone signing show <zone-id>` |
 | `not known if the change came` | The server can have done it. Run `tadoru zone signing show <zone-id>`, which says what stands now. Do not run the command again before that, because a new run with `--new-key` can make one more key |
 | `This is no success, because not all of the change came` | The key is in its place, and the text says what did not come. Run `tadoru zone signing show <zone-id>`, and correct that reason |
 | `is not held, so turning its signing on makes signatures` | Start the server, and run the same command again |
