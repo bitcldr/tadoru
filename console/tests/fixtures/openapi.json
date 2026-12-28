@@ -174,7 +174,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or none this server knows. Or: The password in `proof` is not the one of your account, which counts as a failed login, with `setting` set to `proof`. Or: your account changed during the request, and nothing was written. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "No credentials, or none this server knows. Or: The password in `proof` is not the one of your account, which counts as a failed login, with `setting` set to `proof`. Or: your account changed during the request, and nothing was written. Or: the password is right, and the account has a second factor: `proof` has no code (`code-needed`), or a wrong or a used one (`code-wrong`), with `setting` set to `proof`. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -234,7 +234,7 @@
             }
           },
           "422": {
-            "description": "A name or a role that the server cannot use (`invalid-group`), or a body that does not read",
+            "description": "A name or a role that the server cannot use (`invalid-group`), or a body that does not read. Or: a `code` that is no code (`invalid-code`)",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -244,7 +244,7 @@
             }
           },
           "429": {
-            "description": "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait. Or: the account had 10 wrong codes in the last 24 hours, so no code of a phone is judged (`too-many-codes`). `Retry-After` has the wait, and a recovery code works. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -264,7 +264,7 @@
             }
           },
           "503": {
-            "description": "Too many passwords are being checked at once. Or: a read of the accounts did not end within 3 seconds (`accounts-busy`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
+            "description": "Too many passwords are being checked at once. Or: a read of the accounts did not end within 3 seconds (`accounts-busy`). Or: the clock of the server is wrong, so no code of a phone is judged (`clock-wrong`). A recovery code works. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -460,7 +460,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or none this server knows. Or: The password in `proof` is not the one of your account, which counts as a failed login, with `setting` set to `proof`. Or: your account changed during the request, and nothing was written. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "No credentials, or none this server knows. Or: The password in `proof` is not the one of your account, which counts as a failed login, with `setting` set to `proof`. Or: your account changed during the request, and nothing was written. Or: the password is right, and the account has a second factor: `proof` has no code (`code-needed`), or a wrong or a used one (`code-wrong`), with `setting` set to `proof`. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -530,7 +530,7 @@
             }
           },
           "422": {
-            "description": "A name or a role that the server cannot use (`invalid-group`), or a body that does not read",
+            "description": "A name or a role that the server cannot use (`invalid-group`), or a body that does not read. Or: a `code` that is no code (`invalid-code`)",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -540,7 +540,7 @@
             }
           },
           "429": {
-            "description": "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait. Or: the account had 10 wrong codes in the last 24 hours, so no code of a phone is judged (`too-many-codes`). `Retry-After` has the wait, and a recovery code works. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -560,7 +560,7 @@
             }
           },
           "503": {
-            "description": "Too many passwords are being checked at once. Or: a read of the accounts did not end within 3 seconds (`accounts-busy`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
+            "description": "Too many passwords are being checked at once. Or: a read of the accounts did not end within 3 seconds (`accounts-busy`). Or: the clock of the server is wrong, so no code of a phone is judged (`clock-wrong`). A recovery code works. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -645,7 +645,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or none this server knows. Or: The password in `proof` is not the one of your account, which counts as a failed login, with `setting` set to `proof`. Or: your account changed during the request, and nothing was written. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "No credentials, or none this server knows. Or: The password in `proof` is not the one of your account, which counts as a failed login, with `setting` set to `proof`. Or: your account changed during the request, and nothing was written. Or: the password is right, and the account has a second factor: `proof` has no code (`code-needed`), or a wrong or a used one (`code-wrong`), with `setting` set to `proof`. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -715,7 +715,7 @@
             }
           },
           "422": {
-            "description": "A body that does not read",
+            "description": "A body that does not read. Or: a `code` that is no code (`invalid-code`)",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -725,7 +725,7 @@
             }
           },
           "429": {
-            "description": "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait. Or: the account had 10 wrong codes in the last 24 hours, so no code of a phone is judged (`too-many-codes`). `Retry-After` has the wait, and a recovery code works. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -745,7 +745,7 @@
             }
           },
           "503": {
-            "description": "Too many passwords are being checked at once. Or: a read of the accounts did not end within 3 seconds (`accounts-busy`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
+            "description": "Too many passwords are being checked at once. Or: a read of the accounts did not end within 3 seconds (`accounts-busy`). Or: the clock of the server is wrong, so no code of a phone is judged (`clock-wrong`). A recovery code works. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1250,7 +1250,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or none this server knows. Or: The password in `proof` is not the one of your account, which counts as a failed login, with `setting` set to `proof`. Or: your account changed during the request, and nothing was written. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "No credentials, or none this server knows. Or: The password in `proof` is not the one of your account, which counts as a failed login, with `setting` set to `proof`. Or: your account changed during the request, and nothing was written. Or: the password is right, and the account has a second factor: `proof` has no code (`code-needed`), or a wrong or a used one (`code-wrong`), with `setting` set to `proof`. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1310,7 +1310,7 @@
             }
           },
           "422": {
-            "description": "A name, a role or a first password the server cannot use",
+            "description": "A name, a role or a first password the server cannot use. Or: a `code` that is no code (`invalid-code`)",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1320,7 +1320,7 @@
             }
           },
           "429": {
-            "description": "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait. Or: the account had 10 wrong codes in the last 24 hours, so no code of a phone is judged (`too-many-codes`). `Retry-After` has the wait, and a recovery code works. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1340,7 +1340,7 @@
             }
           },
           "503": {
-            "description": "Too many passwords are being checked at once. Or: a read of the accounts did not end within 3 seconds (`accounts-busy`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
+            "description": "Too many passwords are being checked at once. Or: a read of the accounts did not end within 3 seconds (`accounts-busy`). Or: the clock of the server is wrong, so no code of a phone is judged (`clock-wrong`). A recovery code works. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1686,7 +1686,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or none this server knows. Or: The password in `proof` is not the one of your account, which counts as a failed login, with `setting` set to `proof`. Or: your account changed during the request, and nothing was written. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "No credentials, or none this server knows. Or: The password in `proof` is not the one of your account, which counts as a failed login, with `setting` set to `proof`. Or: your account changed during the request, and nothing was written. Or: the password is right, and the account has a second factor: `proof` has no code (`code-needed`), or a wrong or a used one (`code-wrong`), with `setting` set to `proof`. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1756,7 +1756,7 @@
             }
           },
           "422": {
-            "description": "A name or a role the server cannot use",
+            "description": "A name or a role the server cannot use. Or: a `code` that is no code (`invalid-code`)",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1766,7 +1766,7 @@
             }
           },
           "429": {
-            "description": "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait. Or: the account had 10 wrong codes in the last 24 hours, so no code of a phone is judged (`too-many-codes`). `Retry-After` has the wait, and a recovery code works. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1786,7 +1786,7 @@
             }
           },
           "503": {
-            "description": "Too many passwords are being checked at once. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). Or: The bodies in flight filled their budget for 5 seconds (`busy`).",
+            "description": "Too many passwords are being checked at once. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). Or: the clock of the server is wrong, so no code of a phone is judged (`clock-wrong`). A recovery code works. Or: The bodies in flight filled their budget for 5 seconds (`busy`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1866,7 +1866,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or the current password is wrong. Or: your account changed while the password was set, and no password was set. Or: The password in `proof` is not the one of your account, which counts as a failed login, with `setting` set to `proof`. Or: your account changed during the request, and nothing was written. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "No credentials, or the current password is wrong. Or: your account changed while the password was set, and no password was set. Or: The password in `proof` is not the one of your account, which counts as a failed login, with `setting` set to `proof`. Or: your account changed during the request, and nothing was written. Or: the password is right, and the account has a second factor: the body or `proof` has no code (`code-needed`), or a wrong or a used one (`code-wrong`), with `setting` set to `code` or `proof`. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1926,7 +1926,7 @@
             }
           },
           "422": {
-            "description": "A password too short to be one. Or: `proof` came with a change of your own password, where `current` is the proof (`proof-not-taken`, with `setting` set to `proof`)",
+            "description": "A password too short to be one. Or: `proof` came with a change of your own password, where `current` is the proof (`proof-not-taken`, with `setting` set to `proof`). Or: a `code` that is no code (`invalid-code`)",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1936,7 +1936,7 @@
             }
           },
           "429": {
-            "description": "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait. Or: the account had 10 wrong codes in the last 24 hours, so no code of a phone is judged (`too-many-codes`). `Retry-After` has the wait, and a recovery code works. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1956,7 +1956,7 @@
             }
           },
           "503": {
-            "description": "Too many passwords are being checked at once. The check is deliberately slow, so a few run at a time. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). Or: The bodies in flight filled their budget for 5 seconds (`busy`).",
+            "description": "Too many passwords are being checked at once. The check is deliberately slow, so a few run at a time. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). Or: the clock of the server is wrong, so no code of a phone is judged (`clock-wrong`). A recovery code works. Or: The bodies in flight filled their budget for 5 seconds (`busy`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2509,7 +2509,7 @@
             }
           },
           "401": {
-            "description": "`proof.password` is not the password of your account, which counts as a failed login, with `setting` set to `proof`. Or: your account changed while the token was made, or you are no administrator any more, and no token was made. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "`proof.password` is not the password of your account, which counts as a failed login, with `setting` set to `proof`. Or: your account changed while the token was made, or you are no administrator any more, and no token was made. Or: the password is right, and your account has a second factor: `proof` has no code (`code-needed`), or a wrong or a used one (`code-wrong`), with `setting` set to `proof`. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2579,7 +2579,7 @@
             }
           },
           "422": {
-            "description": "A label longer than 200 characters, a number of days outside 1 to 3,650 (`invalid-expiry`), a field of the wrong type or a field that the body does not have",
+            "description": "A label longer than 200 characters, a number of days outside 1 to 3,650 (`invalid-expiry`), a field of the wrong type or a field that the body does not have. Or: a `code` that is no code (`invalid-code`)",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2589,7 +2589,7 @@
             }
           },
           "429": {
-            "description": "Too many wrong passwords from your address, for your account or for all accounts together. Each count is a fixed window, and the answer says how long to wait. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "Too many wrong passwords from your address, for your account or for all accounts together. Each count is a fixed window, and the answer says how long to wait. Or: your account had 10 wrong codes in the last 24 hours, so no code of a phone is judged (`too-many-codes`). `Retry-After` has the wait, and a recovery code works. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2609,7 +2609,7 @@
             }
           },
           "503": {
-            "description": "Too many passwords are being checked at once. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). Or: the request took too long, and then the token can exist. The list of tokens shows it. Or: The bodies in flight filled their budget for 5 seconds (`busy`).",
+            "description": "Too many passwords are being checked at once. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). Or: the clock of the server is wrong, so no code of a phone is judged (`clock-wrong`). A recovery code works. Or: the request took too long, and then the token can exist. The list of tokens shows it. Or: The bodies in flight filled their budget for 5 seconds (`busy`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -11084,7 +11084,7 @@
             }
           },
           "401": {
-            "description": "Those are not credentials this server knows. Or: the account changed while the login ran, so log in again",
+            "description": "Those are not credentials this server knows. Or: the account changed while the login ran, so log in again. Or: the password is right, and the account has a second factor: the body has no code (`code-needed`), or a wrong or a used one (`code-wrong`)",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -11123,8 +11123,18 @@
               }
             }
           },
+          "422": {
+            "description": "A `code` that is no code (`invalid-code`)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
           "429": {
-            "description": "Too many failed attempts for that name from this caller. The count is per caller, so one caller cannot lock a name out for another. Or: 100 failed logins or more at that name in the last hour, from every address together, and this address has not logged in with it in the last 30 days. Such an address waits, and an address that has logged in with it does not",
+            "description": "Too many failed attempts for that name from this caller. The count is per caller, so one caller cannot lock a name out for another. Or: 100 failed logins or more at that name in the last hour, from every address together, and this address has not logged in with it in the last 30 days. Such an address waits, and an address that has logged in with it does not. Or: the account had 10 wrong codes in the last 24 hours, so no code of a phone is judged (`too-many-codes`). `Retry-After` has the wait, and a recovery code works",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -11144,7 +11154,7 @@
             }
           },
           "503": {
-            "description": "Too many passwords are being checked at once. The check is deliberately slow, so a few run at a time. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). Or: The bodies in flight filled their budget for 5 seconds (`busy`).",
+            "description": "Too many passwords are being checked at once. The check is deliberately slow, so a few run at a time. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). Or: the clock of the server is wrong, so no code of a phone is judged (`clock-wrong`). A recovery code works. Or: The bodies in flight filled their budget for 5 seconds (`busy`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -12546,7 +12556,7 @@
             }
           },
           "401": {
-            "description": "The password in `proof` is not the one of your account, which counts as a failed login, with `setting` set to `proof`. Or: your account changed while the token was made, and no token was made. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "The password in `proof` is not the one of your account, which counts as a failed login, with `setting` set to `proof`. Or: your account changed while the token was made, and no token was made. Or: the password is right, and the account has a second factor: `proof` has no code (`code-needed`), or a wrong or a used one (`code-wrong`), with `setting` set to `proof`. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -12596,7 +12606,7 @@
             }
           },
           "422": {
-            "description": "A label longer than 200 characters, a number of days outside 1 to 3,650 (`invalid-expiry`), a field of the wrong type or a field that the body does not have",
+            "description": "A label longer than 200 characters, a number of days outside 1 to 3,650 (`invalid-expiry`), a field of the wrong type or a field that the body does not have. Or: a `code` that is no code (`invalid-code`)",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -12606,7 +12616,7 @@
             }
           },
           "429": {
-            "description": "Too many wrong passwords from your address, for your account or for all accounts together. Each count is a fixed window, and the answer says how long to wait. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "Too many wrong passwords from your address, for your account or for all accounts together. Each count is a fixed window, and the answer says how long to wait. Or: the account had 10 wrong codes in the last 24 hours, so no code of a phone is judged (`too-many-codes`). `Retry-After` has the wait, and a recovery code works. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -12626,7 +12636,7 @@
             }
           },
           "503": {
-            "description": "Too many passwords are being checked at once. The check is deliberately slow, so a few run at a time. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). Or: the request took too long, and then the token can exist. The list of tokens shows it. Or: The bodies in flight filled their budget for 5 seconds (`busy`).",
+            "description": "Too many passwords are being checked at once. The check is deliberately slow, so a few run at a time. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). Or: the clock of the server is wrong, so no code of a phone is judged (`clock-wrong`). A recovery code works. Or: the request took too long, and then the token can exist. The list of tokens shows it. Or: The bodies in flight filled their budget for 5 seconds (`busy`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -21697,6 +21707,23 @@
           }
         }
       },
+      "GuessedCodes": {
+        "type": "object",
+        "description": "An account whose second factor somebody guesses at, with the right password.",
+        "required": ["account", "wrong_codes"],
+        "properties": {
+          "account": {
+            "type": "string",
+            "description": "The name of the account."
+          },
+          "wrong_codes": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The wrong codes since its last good one.",
+            "minimum": 0
+          }
+        }
+      },
       "Health": {
         "type": "object",
         "description": "Whether the server is answering, and what it is answering with.",
@@ -21788,6 +21815,13 @@
               "$ref": "#/components/schemas/GuessedAccount"
             },
             "description": "Each account whose failed logins in the last hour, over every address and door together,\nreached 100, by name. While it has, a login of the account gets 429 from an address that did\nnot log in with it in the last 30 days, and an address that did still logs in. The server\nkeeps the failures and those addresses in memory alone, so a restart forgets both. It names\naccounts, so only an admin reads it, and on the socket a caller whom the kernel names. Absent\nwhere no account has, and on the answer that needs no credential."
+          },
+          "guessed_codes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/GuessedCodes"
+            },
+            "description": "Each account whose second factor got 10 wrong codes or more since its last good one, by name. Every one of\nthem came with the right password, so somebody has it, and a new password ends that. The server keeps the\ncount in memory alone, so a restart forgets it. It names accounts, so only an admin reads it, and on the\nsocket a caller whom the kernel names. Absent where no account has, and on the answer that needs no\ncredential."
           },
           "last_failure": {
             "oneOf": [
@@ -22192,6 +22226,11 @@
             "type": "string",
             "description": "The account's immutable identifier, which is what a change to this account\nnames."
           },
+          "recovery_codes_left": {
+            "type": "integer",
+            "description": "Only on the answer of a login of an account with a second factor: how many recovery codes are not used yet.",
+            "minimum": 0
+          },
           "rights": {
             "$ref": "#/components/schemas/EffectiveRights",
             "description": "Everything that the account can do, so a page hides what it cannot. The server judges each request\nby itself. Absent where no session started."
@@ -22203,6 +22242,12 @@
           "user": {
             "type": "string",
             "description": "The name that account logs in with."
+          },
+          "wrong_codes_before": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Only on the answer of a login of an account with a second factor: how many wrong codes came with the right\npassword since the last good one, from anybody. If they are not yours, somebody has the password, so change\nit. The server keeps the count in memory, so a restart forgets it.",
+            "minimum": 0
           }
         }
       },
@@ -23472,6 +23517,11 @@
         "description": "What a login is asked for.",
         "required": ["user", "password"],
         "properties": {
+          "code": {
+            "type": "string",
+            "description": "The code of the second factor, where the account has one: the six digits that the app on your phone shows, or\na recovery code. Spaces and `-` in it count for nothing. Each code works once. An account with no second\nfactor ignores it, and this version of the server lets nobody turn one on yet.",
+            "example": "123 456"
+          },
           "password": {
             "type": "string",
             "description": "The password. A wrong one costs the same time as a name that does not exist."
@@ -23767,6 +23817,11 @@
         "description": "What a password change is asked for.",
         "required": ["password"],
         "properties": {
+          "code": {
+            "type": "string",
+            "description": "The code of the second factor, beside `current`, where your account has one: the six digits that the app on\nyour phone shows, or a recovery code. An account with no second factor ignores it, and this version of the\nserver lets nobody turn one on yet. For the password of another account, the code is in `proof`.",
+            "example": "123 456"
+          },
           "current": {
             "type": ["string", "null"],
             "description": "The password being replaced. Required for your own password, and ignored for\nan administrator setting somebody else's."
@@ -25469,9 +25524,14 @@
       },
       "Proof": {
         "type": "object",
-        "description": "What you show again before a change that outlives your session: the current password of your own account.\nA wrong one counts as a failed login. The server checks a proof that comes also where the change does not need\nit, and a proof that works once is used up then.",
+        "description": "What you show again before a change that outlives your session: the current password of your own account. A\nwrong one counts as a failed login. An account with a second factor needs a code too. The server checks a\nproof that comes also where the change does not need it, and a proof that works once is used up then.",
         "required": ["password"],
         "properties": {
+          "code": {
+            "type": "string",
+            "description": "The code of the second factor, where your account has one: the six digits that the app on your phone shows,\nor a recovery code. Each code works once, and a change that is refused does not use it up. An account with no\nsecond factor ignores it, and this version of the server lets nobody turn one on yet.",
+            "example": "123 456"
+          },
           "password": {
             "type": "string",
             "description": "The current password of the account that you are logged in with, not the one of the account that you change.",

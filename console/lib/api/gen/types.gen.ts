@@ -3605,6 +3605,20 @@ export type GuessedAccount = {
 };
 
 /**
+ * An account whose second factor somebody guesses at, with the right password.
+ */
+export type GuessedCodes = {
+    /**
+     * The name of the account.
+     */
+    account: string;
+    /**
+     * The wrong codes since its last good one.
+     */
+    wrong_codes: number;
+};
+
+/**
  * Whether the server is answering, and what it is answering with.
  */
 export type Health = {
@@ -3655,6 +3669,14 @@ export type Health = {
      * where no account has, and on the answer that needs no credential.
      */
     guessed_accounts?: Array<GuessedAccount>;
+    /**
+     * Each account whose second factor got 10 wrong codes or more since its last good one, by name. Every one of
+     * them came with the right password, so somebody has it, and a new password ends that. The server keeps the
+     * count in memory alone, so a restart forgets it. It names accounts, so only an admin reads it, and on the
+     * socket a caller whom the kernel names. Absent where no account has, and on the answer that needs no
+     * credential.
+     */
+    guessed_codes?: Array<GuessedCodes>;
     last_failure?: Failure | null;
     /**
      * Each entry of `listen`, as `node.toml` writes it back: the address with its port, and `@`
@@ -4036,6 +4058,10 @@ export type Identity = {
      */
     id: string;
     /**
+     * Only on the answer of a login of an account with a second factor: how many recovery codes are not used yet.
+     */
+    recovery_codes_left?: number;
+    /**
      * Everything that the account can do, so a page hides what it cannot. The server judges each request
      * by itself. Absent where no session started.
      */
@@ -4048,6 +4074,12 @@ export type Identity = {
      * The name that account logs in with.
      */
     user: string;
+    /**
+     * Only on the answer of a login of an account with a second factor: how many wrong codes came with the right
+     * password since the last good one, from anybody. If they are not yours, somebody has the password, so change
+     * it. The server keeps the count in memory, so a restart forgets it.
+     */
+    wrong_codes_before?: number;
 };
 
 /**
@@ -5058,6 +5090,12 @@ export type LogPlace = {
  */
 export type Login = {
     /**
+     * The code of the second factor, where the account has one: the six digits that the app on your phone shows, or
+     * a recovery code. Spaces and `-` in it count for nothing. Each code works once. An account with no second
+     * factor ignores it, and this version of the server lets nobody turn one on yet.
+     */
+    code?: string;
+    /**
      * The password. A wrong one costs the same time as a name that does not exist.
      */
     password: string;
@@ -5331,6 +5369,12 @@ export type NewGroupMember = {
  * What a password change is asked for.
  */
 export type NewPassword = {
+    /**
+     * The code of the second factor, beside `current`, where your account has one: the six digits that the app on
+     * your phone shows, or a recovery code. An account with no second factor ignores it, and this version of the
+     * server lets nobody turn one on yet. For the password of another account, the code is in `proof`.
+     */
+    code?: string;
     /**
      * The password being replaced. Required for your own password, and ignored for
      * an administrator setting somebody else's.
@@ -6890,11 +6934,17 @@ export type ProfileTransferRow = {
 };
 
 /**
- * What you show again before a change that outlives your session: the current password of your own account.
- * A wrong one counts as a failed login. The server checks a proof that comes also where the change does not need
- * it, and a proof that works once is used up then.
+ * What you show again before a change that outlives your session: the current password of your own account. A
+ * wrong one counts as a failed login. An account with a second factor needs a code too. The server checks a
+ * proof that comes also where the change does not need it, and a proof that works once is used up then.
  */
 export type Proof = {
+    /**
+     * The code of the second factor, where your account has one: the six digits that the app on your phone shows,
+     * or a recovery code. Each code works once, and a change that is refused does not use it up. An account with no
+     * second factor ignores it, and this version of the server lets nobody turn one on yet.
+     */
+    code?: string;
     /**
      * The current password of the account that you are logged in with, not the one of the account that you change.
      */
@@ -12163,7 +12213,7 @@ export type CreateAccountGroupErrors = {
      */
     400: Problem;
     /**
-     * No credentials, or none this server knows. Or: The password in `proof` is not the one of your account, which counts as a failed login, with `setting` set to `proof`. Or: your account changed during the request, and nothing was written. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * No credentials, or none this server knows. Or: The password in `proof` is not the one of your account, which counts as a failed login, with `setting` set to `proof`. Or: your account changed during the request, and nothing was written. Or: the password is right, and the account has a second factor: `proof` has no code (`code-needed`), or a wrong or a used one (`code-wrong`), with `setting` set to `proof`. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     401: Problem;
     /**
@@ -12187,11 +12237,11 @@ export type CreateAccountGroupErrors = {
      */
     415: Problem;
     /**
-     * A name or a role that the server cannot use (`invalid-group`), or a body that does not read
+     * A name or a role that the server cannot use (`invalid-group`), or a body that does not read. Or: a `code` that is no code (`invalid-code`)
      */
     422: Problem;
     /**
-     * Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait. Or: the account had 10 wrong codes in the last 24 hours, so no code of a phone is judged (`too-many-codes`). `Retry-After` has the wait, and a recovery code works. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     429: Problem;
     /**
@@ -12199,7 +12249,7 @@ export type CreateAccountGroupErrors = {
      */
     500: Problem;
     /**
-     * Too many passwords are being checked at once. Or: a read of the accounts did not end within 3 seconds (`accounts-busy`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
+     * Too many passwords are being checked at once. Or: a read of the accounts did not end within 3 seconds (`accounts-busy`). Or: the clock of the server is wrong, so no code of a phone is judged (`clock-wrong`). A recovery code works. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
      */
     503: Problem;
 };
@@ -12307,7 +12357,7 @@ export type PatchAccountGroupErrors = {
      */
     400: Problem;
     /**
-     * No credentials, or none this server knows. Or: The password in `proof` is not the one of your account, which counts as a failed login, with `setting` set to `proof`. Or: your account changed during the request, and nothing was written. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * No credentials, or none this server knows. Or: The password in `proof` is not the one of your account, which counts as a failed login, with `setting` set to `proof`. Or: your account changed during the request, and nothing was written. Or: the password is right, and the account has a second factor: `proof` has no code (`code-needed`), or a wrong or a used one (`code-wrong`), with `setting` set to `proof`. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     401: Problem;
     /**
@@ -12335,11 +12385,11 @@ export type PatchAccountGroupErrors = {
      */
     415: Problem;
     /**
-     * A name or a role that the server cannot use (`invalid-group`), or a body that does not read
+     * A name or a role that the server cannot use (`invalid-group`), or a body that does not read. Or: a `code` that is no code (`invalid-code`)
      */
     422: Problem;
     /**
-     * Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait. Or: the account had 10 wrong codes in the last 24 hours, so no code of a phone is judged (`too-many-codes`). `Retry-After` has the wait, and a recovery code works. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     429: Problem;
     /**
@@ -12347,7 +12397,7 @@ export type PatchAccountGroupErrors = {
      */
     500: Problem;
     /**
-     * Too many passwords are being checked at once. Or: a read of the accounts did not end within 3 seconds (`accounts-busy`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
+     * Too many passwords are being checked at once. Or: a read of the accounts did not end within 3 seconds (`accounts-busy`). Or: the clock of the server is wrong, so no code of a phone is judged (`clock-wrong`). A recovery code works. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
      */
     503: Problem;
 };
@@ -12463,7 +12513,7 @@ export type AddGroupMemberErrors = {
      */
     400: Problem;
     /**
-     * No credentials, or none this server knows. Or: The password in `proof` is not the one of your account, which counts as a failed login, with `setting` set to `proof`. Or: your account changed during the request, and nothing was written. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * No credentials, or none this server knows. Or: The password in `proof` is not the one of your account, which counts as a failed login, with `setting` set to `proof`. Or: your account changed during the request, and nothing was written. Or: the password is right, and the account has a second factor: `proof` has no code (`code-needed`), or a wrong or a used one (`code-wrong`), with `setting` set to `proof`. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     401: Problem;
     /**
@@ -12491,11 +12541,11 @@ export type AddGroupMemberErrors = {
      */
     415: Problem;
     /**
-     * A body that does not read
+     * A body that does not read. Or: a `code` that is no code (`invalid-code`)
      */
     422: Problem;
     /**
-     * Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait. Or: the account had 10 wrong codes in the last 24 hours, so no code of a phone is judged (`too-many-codes`). `Retry-After` has the wait, and a recovery code works. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     429: Problem;
     /**
@@ -12503,7 +12553,7 @@ export type AddGroupMemberErrors = {
      */
     500: Problem;
     /**
-     * Too many passwords are being checked at once. Or: a read of the accounts did not end within 3 seconds (`accounts-busy`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
+     * Too many passwords are being checked at once. Or: a read of the accounts did not end within 3 seconds (`accounts-busy`). Or: the clock of the server is wrong, so no code of a phone is judged (`clock-wrong`). A recovery code works. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
      */
     503: Problem;
 };
@@ -12667,7 +12717,7 @@ export type CreateAccountErrors = {
      */
     400: Problem;
     /**
-     * No credentials, or none this server knows. Or: The password in `proof` is not the one of your account, which counts as a failed login, with `setting` set to `proof`. Or: your account changed during the request, and nothing was written. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * No credentials, or none this server knows. Or: The password in `proof` is not the one of your account, which counts as a failed login, with `setting` set to `proof`. Or: your account changed during the request, and nothing was written. Or: the password is right, and the account has a second factor: `proof` has no code (`code-needed`), or a wrong or a used one (`code-wrong`), with `setting` set to `proof`. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     401: Problem;
     /**
@@ -12691,11 +12741,11 @@ export type CreateAccountErrors = {
      */
     415: Problem;
     /**
-     * A name, a role or a first password the server cannot use
+     * A name, a role or a first password the server cannot use. Or: a `code` that is no code (`invalid-code`)
      */
     422: Problem;
     /**
-     * Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait. Or: the account had 10 wrong codes in the last 24 hours, so no code of a phone is judged (`too-many-codes`). `Retry-After` has the wait, and a recovery code works. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     429: Problem;
     /**
@@ -12703,7 +12753,7 @@ export type CreateAccountErrors = {
      */
     500: Problem;
     /**
-     * Too many passwords are being checked at once. Or: a read of the accounts did not end within 3 seconds (`accounts-busy`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
+     * Too many passwords are being checked at once. Or: a read of the accounts did not end within 3 seconds (`accounts-busy`). Or: the clock of the server is wrong, so no code of a phone is judged (`clock-wrong`). A recovery code works. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
      */
     503: Problem;
 };
@@ -12870,7 +12920,7 @@ export type PatchAccountErrors = {
      */
     400: Problem;
     /**
-     * No credentials, or none this server knows. Or: The password in `proof` is not the one of your account, which counts as a failed login, with `setting` set to `proof`. Or: your account changed during the request, and nothing was written. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * No credentials, or none this server knows. Or: The password in `proof` is not the one of your account, which counts as a failed login, with `setting` set to `proof`. Or: your account changed during the request, and nothing was written. Or: the password is right, and the account has a second factor: `proof` has no code (`code-needed`), or a wrong or a used one (`code-wrong`), with `setting` set to `proof`. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     401: Problem;
     /**
@@ -12898,11 +12948,11 @@ export type PatchAccountErrors = {
      */
     415: Problem;
     /**
-     * A name or a role the server cannot use
+     * A name or a role the server cannot use. Or: a `code` that is no code (`invalid-code`)
      */
     422: Problem;
     /**
-     * Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait. Or: the account had 10 wrong codes in the last 24 hours, so no code of a phone is judged (`too-many-codes`). `Retry-After` has the wait, and a recovery code works. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     429: Problem;
     /**
@@ -12910,7 +12960,7 @@ export type PatchAccountErrors = {
      */
     500: Problem;
     /**
-     * Too many passwords are being checked at once. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). Or: The bodies in flight filled their budget for 5 seconds (`busy`).
+     * Too many passwords are being checked at once. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). Or: the clock of the server is wrong, so no code of a phone is judged (`clock-wrong`). A recovery code works. Or: The bodies in flight filled their budget for 5 seconds (`busy`).
      */
     503: Problem;
 };
@@ -12950,7 +13000,7 @@ export type SetPasswordErrors = {
      */
     400: Problem;
     /**
-     * No credentials, or the current password is wrong. Or: your account changed while the password was set, and no password was set. Or: The password in `proof` is not the one of your account, which counts as a failed login, with `setting` set to `proof`. Or: your account changed during the request, and nothing was written. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * No credentials, or the current password is wrong. Or: your account changed while the password was set, and no password was set. Or: The password in `proof` is not the one of your account, which counts as a failed login, with `setting` set to `proof`. Or: your account changed during the request, and nothing was written. Or: the password is right, and the account has a second factor: the body or `proof` has no code (`code-needed`), or a wrong or a used one (`code-wrong`), with `setting` set to `code` or `proof`. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     401: Problem;
     /**
@@ -12974,11 +13024,11 @@ export type SetPasswordErrors = {
      */
     415: Problem;
     /**
-     * A password too short to be one. Or: `proof` came with a change of your own password, where `current` is the proof (`proof-not-taken`, with `setting` set to `proof`)
+     * A password too short to be one. Or: `proof` came with a change of your own password, where `current` is the proof (`proof-not-taken`, with `setting` set to `proof`). Or: a `code` that is no code (`invalid-code`)
      */
     422: Problem;
     /**
-     * Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait. Or: the account had 10 wrong codes in the last 24 hours, so no code of a phone is judged (`too-many-codes`). `Retry-After` has the wait, and a recovery code works. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     429: Problem;
     /**
@@ -12986,7 +13036,7 @@ export type SetPasswordErrors = {
      */
     500: Problem;
     /**
-     * Too many passwords are being checked at once. The check is deliberately slow, so a few run at a time. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). Or: The bodies in flight filled their budget for 5 seconds (`busy`).
+     * Too many passwords are being checked at once. The check is deliberately slow, so a few run at a time. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). Or: the clock of the server is wrong, so no code of a phone is judged (`clock-wrong`). A recovery code works. Or: The bodies in flight filled their budget for 5 seconds (`busy`).
      */
     503: Problem;
 };
@@ -13240,7 +13290,7 @@ export type CreateAccountTokenErrors = {
      */
     400: Problem;
     /**
-     * `proof.password` is not the password of your account, which counts as a failed login, with `setting` set to `proof`. Or: your account changed while the token was made, or you are no administrator any more, and no token was made. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * `proof.password` is not the password of your account, which counts as a failed login, with `setting` set to `proof`. Or: your account changed while the token was made, or you are no administrator any more, and no token was made. Or: the password is right, and your account has a second factor: `proof` has no code (`code-needed`), or a wrong or a used one (`code-wrong`), with `setting` set to `proof`. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     401: Problem;
     /**
@@ -13268,11 +13318,11 @@ export type CreateAccountTokenErrors = {
      */
     415: Problem;
     /**
-     * A label longer than 200 characters, a number of days outside 1 to 3,650 (`invalid-expiry`), a field of the wrong type or a field that the body does not have
+     * A label longer than 200 characters, a number of days outside 1 to 3,650 (`invalid-expiry`), a field of the wrong type or a field that the body does not have. Or: a `code` that is no code (`invalid-code`)
      */
     422: Problem;
     /**
-     * Too many wrong passwords from your address, for your account or for all accounts together. Each count is a fixed window, and the answer says how long to wait. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * Too many wrong passwords from your address, for your account or for all accounts together. Each count is a fixed window, and the answer says how long to wait. Or: your account had 10 wrong codes in the last 24 hours, so no code of a phone is judged (`too-many-codes`). `Retry-After` has the wait, and a recovery code works. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     429: Problem;
     /**
@@ -13280,7 +13330,7 @@ export type CreateAccountTokenErrors = {
      */
     500: Problem;
     /**
-     * Too many passwords are being checked at once. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). Or: the request took too long, and then the token can exist. The list of tokens shows it. Or: The bodies in flight filled their budget for 5 seconds (`busy`).
+     * Too many passwords are being checked at once. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). Or: the clock of the server is wrong, so no code of a phone is judged (`clock-wrong`). A recovery code works. Or: the request took too long, and then the token can exist. The list of tokens shows it. Or: The bodies in flight filled their budget for 5 seconds (`busy`).
      */
     503: Problem;
 };
@@ -17106,7 +17156,7 @@ export type LogInErrors = {
      */
     400: Problem;
     /**
-     * Those are not credentials this server knows. Or: the account changed while the login ran, so log in again
+     * Those are not credentials this server knows. Or: the account changed while the login ran, so log in again. Or: the password is right, and the account has a second factor: the body has no code (`code-needed`), or a wrong or a used one (`code-wrong`)
      */
     401: Problem;
     /**
@@ -17122,7 +17172,11 @@ export type LogInErrors = {
      */
     415: Problem;
     /**
-     * Too many failed attempts for that name from this caller. The count is per caller, so one caller cannot lock a name out for another. Or: 100 failed logins or more at that name in the last hour, from every address together, and this address has not logged in with it in the last 30 days. Such an address waits, and an address that has logged in with it does not
+     * A `code` that is no code (`invalid-code`)
+     */
+    422: Problem;
+    /**
+     * Too many failed attempts for that name from this caller. The count is per caller, so one caller cannot lock a name out for another. Or: 100 failed logins or more at that name in the last hour, from every address together, and this address has not logged in with it in the last 30 days. Such an address waits, and an address that has logged in with it does not. Or: the account had 10 wrong codes in the last 24 hours, so no code of a phone is judged (`too-many-codes`). `Retry-After` has the wait, and a recovery code works
      */
     429: Problem;
     /**
@@ -17130,7 +17184,7 @@ export type LogInErrors = {
      */
     500: Problem;
     /**
-     * Too many passwords are being checked at once. The check is deliberately slow, so a few run at a time. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). Or: The bodies in flight filled their budget for 5 seconds (`busy`).
+     * Too many passwords are being checked at once. The check is deliberately slow, so a few run at a time. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). Or: the clock of the server is wrong, so no code of a phone is judged (`clock-wrong`). A recovery code works. Or: The bodies in flight filled their budget for 5 seconds (`busy`).
      */
     503: Problem;
 };
@@ -17721,7 +17775,7 @@ export type CreateTokenErrors = {
      */
     400: Problem;
     /**
-     * The password in `proof` is not the one of your account, which counts as a failed login, with `setting` set to `proof`. Or: your account changed while the token was made, and no token was made. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * The password in `proof` is not the one of your account, which counts as a failed login, with `setting` set to `proof`. Or: your account changed while the token was made, and no token was made. Or: the password is right, and the account has a second factor: `proof` has no code (`code-needed`), or a wrong or a used one (`code-wrong`), with `setting` set to `proof`. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     401: Problem;
     /**
@@ -17741,11 +17795,11 @@ export type CreateTokenErrors = {
      */
     415: Problem;
     /**
-     * A label longer than 200 characters, a number of days outside 1 to 3,650 (`invalid-expiry`), a field of the wrong type or a field that the body does not have
+     * A label longer than 200 characters, a number of days outside 1 to 3,650 (`invalid-expiry`), a field of the wrong type or a field that the body does not have. Or: a `code` that is no code (`invalid-code`)
      */
     422: Problem;
     /**
-     * Too many wrong passwords from your address, for your account or for all accounts together. Each count is a fixed window, and the answer says how long to wait. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * Too many wrong passwords from your address, for your account or for all accounts together. Each count is a fixed window, and the answer says how long to wait. Or: the account had 10 wrong codes in the last 24 hours, so no code of a phone is judged (`too-many-codes`). `Retry-After` has the wait, and a recovery code works. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     429: Problem;
     /**
@@ -17753,7 +17807,7 @@ export type CreateTokenErrors = {
      */
     500: Problem;
     /**
-     * Too many passwords are being checked at once. The check is deliberately slow, so a few run at a time. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). Or: the request took too long, and then the token can exist. The list of tokens shows it. Or: The bodies in flight filled their budget for 5 seconds (`busy`).
+     * Too many passwords are being checked at once. The check is deliberately slow, so a few run at a time. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). Or: the clock of the server is wrong, so no code of a phone is judged (`clock-wrong`). A recovery code works. Or: the request took too long, and then the token can exist. The list of tokens shows it. Or: The bodies in flight filled their budget for 5 seconds (`busy`).
      */
     503: Problem;
 };
