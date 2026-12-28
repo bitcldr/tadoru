@@ -2,11 +2,11 @@
 
 The Accounts page shows every account of the server. An account is a name and a role that a person
 or a script uses to log in. On this page, an administrator makes new accounts, changes them, sets
-their passwords and removes them. The page also shows the tokens of every account and the history
-of the accounts. To open the page, click "Accounts" in the sidebar, under "Settings".
+their passwords and removes them. The page also shows the tokens of every account, where every
+account is logged in, and the history of the accounts. To open the page, click "Accounts" in the sidebar, under "Settings".
 
-The page reads the accounts, the tokens and the history at three times: on open, after a click on
-"Read again", and after each change. It does not read again by itself.
+The page reads the accounts, the tokens, the sessions and the history at three times: on open, after a
+click on "Read again", and after each change. It does not read again by itself.
 
 ## Who can open the page
 
@@ -22,15 +22,27 @@ The three roles are:
 
 ## The header
 
-The header says "Accounts". On the right are two buttons:
+The header says "Accounts". The button "Read again" at the right reads all four lists again, for
+example after another administrator changed an account.
 
-- "New account": opens the panel that makes a new account.
-- "Read again": reads the accounts, the tokens and the history again, for example after another
-  administrator changed an account.
+## The tabs
+
+Under the header are four tabs:
+
+- "Accounts": the accounts, with "New account".
+- "Tokens": the tokens of every account, with "Revoke".
+- "Sessions": where every account is logged in, with "End session".
+- "History": each change of the accounts.
+
+The page opens on "Accounts". When you click a tab, the address of the page changes, such as
+`/settings/accounts/?tab=sessions`. So a reload, or a link with that address, opens the same tab.
+"Back" in the browser leaves the page, and does not go back to an earlier tab. When you change the
+tab, the page does not read the lists again.
 
 ## The table
 
-The table has one row for each account, sorted by name:
+The tab "Accounts" has the button "New account" at the right, and one row for each account, sorted by
+name:
 
 - "Name": the name that the account uses to log in. Your own row says "(you)" after the name, such
   as "dana (you)".
@@ -43,8 +55,8 @@ The table has one row for each account, sorted by name:
 - "Changed": the date and the time of the last change of the account, in the time zone of your
   browser.
 
-At the end of each row is a menu button with three dots. It holds "Edit", "Set password" and
-"Remove". Your own row has no menu. It has the link "Your account" instead. There you change your
+At the end of each row is a menu button with three dots. It holds "Edit", "Set password",
+"Show sessions", "End all sessions" and "Remove". Your own row has no menu. It has the link "Your account" instead. There you change your
 own password.
 
 On a phone, the name and the menu are on the first line of each row. The shown name, the role, the
@@ -53,7 +65,7 @@ password and the time of the last change are on the second line. Each one has it
 
 ## Make a new account
 
-1. Click "New account". A panel opens at the right side of the page, beside the table. On a phone,
+1. On the tab "Accounts", click "New account". A panel opens at the right side of the page, beside the table. On a phone,
    it rises from the bottom.
 2. Type the name in "Name". The name holds lower case letters, digits, `-`, `_` and `.`, and at
    most 64 characters.
@@ -95,7 +107,7 @@ the person who uses the account must log in again with the new password. A scrip
 token of the account stops too, and needs a new token. The console makes the same checks as for a
 new account. When the change works, a message says how many tokens ended, such as "Set the password
 of bob, and ended its 2 tokens". With no token to end, it says "Set the password of bob". The row
-shows "Set", the tokens of the account go from the part "Tokens", and the part "History" shows a
+shows "Set", the tokens of the account go from the tab "Tokens", and the tab "History" shows a
 row "Revoked a token of bob" for each token that ended.
 
 ## Your password
@@ -135,7 +147,7 @@ uses in place of a password. The tokens of the account stop working.
 ## The tokens
 
 A token is a key that a script uses in place of a password. It acts as its account, with the role
-of that account. Under the accounts table, the part "Tokens" shows the tokens of every account,
+of that account. The tab "Tokens" shows the tokens of every account,
 newest first:
 
 - "Token": the public part of the token, such as `7a9282af6cc6`. The server shows the full token
@@ -146,7 +158,7 @@ newest first:
 - "Made": the date and the time of the new token.
 
 On a phone, the token and "Revoke" are on the first line of each row. The label, the account and
-the time are on the second line. If no account has a token, the part says "No tokens yet."
+the time are on the second line. If no account has a token, the tab says "No tokens yet."
 
 This page does not make tokens. Each user makes their own tokens on "Your account", with the
 password of their account. An administrator too can make a token only for their own account.
@@ -161,9 +173,51 @@ When the revoke works, a message says "Revoked the token 7a9282af6cc6", and the 
 that uses the token stops working. A revoke that fails shows a message with the words of the
 server, and the token stays.
 
+## The sessions
+
+A session is one login. It starts when a person logs in, and it ends when they log out or when its time
+is over. The tab "Sessions" shows the sessions of every account, newest first. Use it to find a login
+that nobody knows, or a browser that a person left logged in.
+
+Each row shows the address of the login, the account, the browser, the time of the login and of the last
+use, and the time at which the session ends. [Your sessions](your-account.md#your-sessions) tells what
+each column means. The badge "This session" marks the session of the browser that you use now. It has no
+menu, because "Log out" ends it.
+
+Click a row to open the session in a panel, with the whole text that the browser sent.
+
+- To find a session, type in "Find a session". The list follows while you type. It finds a part of the
+  address, of the account and of the browser. A line says how many sessions match.
+- To see the sessions of one account, open the menu of the account on the tab "Accounts", and click "Show
+  sessions". The tab "Sessions" opens, and beside the search is a button such as "Account: bob". Click
+  that button to see every account again.
+- With more than 25 sessions, the list has pages. Click "Next" and "Previous" under it.
+
+### End a session
+
+1. In the row of the session, open the menu with the three dots, and click "End session". The panel of
+   the session has the same menu.
+2. The console asks "End this session?", with the account, the address, the browser and the time of the
+   login.
+3. Click "End session". To keep the session, click "Cancel".
+
+A message says "Ended the session". The next request of that browser gets the login page. The tokens of
+the account stay. "That session ended already" means that the session was over before your click.
+
+### End all sessions of an account
+
+1. On the tab "Accounts", open the menu of the account, and click "End all sessions".
+2. Read the question, such as "End all sessions of bob?". The text under it says how many sessions end.
+3. Click "End sessions". To keep them, click "Cancel".
+
+A message says "Ended the sessions of bob". The person can log in again with the same password. If
+another person knows the password, set a new one instead: that ends every session and every token of the
+account. To end the other sessions of your own account, open
+[Your Account](your-account.md#end-all-other-sessions).
+
 ## The history
 
-Under the tokens, the part "History" shows each change of the accounts, newest first. The table
+The tab "History" shows each change of the accounts, newest first. The table
 has three columns:
 
 - "When": the date and the time of the change.
@@ -183,7 +237,7 @@ has three columns:
 
 If the server is newer than this console, a change that the console does not know shows the word of
 the server, then the name, such as "lock: bob". On a phone, the time and who are on the first line of each row, and the change is on
-the second line. If the server has no changes to show, the part says "No changes yet."
+the second line. If the server has no changes to show, the tab says "No changes yet."
 
 ### Older changes
 
@@ -231,6 +285,6 @@ nothing changed. Wait a moment, then try again.
 
 ## When a list does not load
 
-The page reads the accounts, the tokens and the history in three requests. If the page cannot read one of
-them, that part shows the words of the server and "Try again". Click "Try again" to read that part
-again. Did the list load before? Then the page keeps it and shows the error above it.
+The page reads the accounts, the tokens, the sessions and the history in four requests. If the page
+cannot read one of them, its tab shows the words of the server and "Try again". Click "Try again" to read
+that list again. Did the list load before? Then the page keeps it and shows the error above it.

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
-import { ACCOUNT_TABS, accountTab } from "../../../features/accounts/tabs.ts"
+import { ACCOUNT_TABS, ACCOUNTS_TABS, accountsTab, accountTab } from "../../../features/accounts/tabs.ts"
 import { english } from "../../helpers.ts"
 
 test("Your account has its three tabs, password first", () => {
@@ -34,4 +34,18 @@ test("no parameter, and an id that no tab has, give the password tab", () => {
   assert.equal(accountTab(""), "password")
   assert.equal(accountTab("Tokens"), "password")
   assert.equal(accountTab("history"), "password")
+})
+
+test("the Accounts page has four tabs, the accounts first, each with a label", () => {
+  assert.deepEqual(
+    ACCOUNTS_TABS.map((tab) => [tab.id, english(tab.label)]),
+    [
+      ["accounts", "Accounts"],
+      ["tokens", "Tokens"],
+      ["sessions", "Sessions"],
+      ["history", "History"],
+    ],
+  )
+  for (const { id } of ACCOUNTS_TABS) assert.equal(accountsTab(id), id)
+  for (const value of [null, "", "password"]) assert.equal(accountsTab(value), "accounts")
 })

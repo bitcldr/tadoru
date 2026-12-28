@@ -6,7 +6,7 @@
 
 import type { Translate } from "../feedback/problem-message.ts"
 import { FIELDS, SECRETS, type SettingsFile, TABS } from "../drafts/fields.ts"
-import { ACCOUNT_PATH, canOpen, findPage, navigation } from "../navigation.ts"
+import { ACCOUNT_PATH, ACCOUNTS_PATH, canOpen, findPage, navigation } from "../navigation.ts"
 import { stringifySearch } from "../nav-target.ts"
 import { zoneName } from "../record-line.ts"
 import type { Role } from "../session/store.ts"
@@ -48,9 +48,10 @@ const SETTINGS_PAGES: Record<SettingsFile, string> = {
   blocking: "/settings/blocking/",
 }
 
-// The tabs of Rules and Your account. They are data of their features, which
+// The tabs of Rules, Your account and Accounts. They are data of their features, which
 // the core cannot import. So this is a copy, and
-// tests/lib/places/table.test.ts holds it to RULE_TABS and ACCOUNT_TABS.
+// tests/lib/places/table.test.ts holds it to RULE_TABS, ACCOUNT_TABS and
+// ACCOUNTS_TABS.
 export const COPIED_TABS: readonly { page: string; tabs: readonly { id: string; label: string }[] }[] = [
   {
     page: "/rules/",
@@ -66,6 +67,15 @@ export const COPIED_TABS: readonly { page: string; tabs: readonly { id: string; 
       { id: "password", label: "yourAccount.password" },
       { id: "tokens", label: "yourAccount.tokensTab" },
       { id: "sessions", label: "sessions.title" },
+    ],
+  },
+  {
+    page: ACCOUNTS_PATH,
+    tabs: [
+      { id: "accounts", label: "accounts.title" },
+      { id: "tokens", label: "tokens.title" },
+      { id: "sessions", label: "sessions.title" },
+      { id: "history", label: "accounts.history" },
     ],
   },
 ]

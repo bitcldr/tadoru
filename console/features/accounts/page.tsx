@@ -1,32 +1,44 @@
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { useMemo, useState } from "react"
+import { useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import { Page, PageHeader } from "@/components/shell/page-header"
+import { PageTab } from "@/components/shell/page-tab"
+import { AllSessions } from "@/features/accounts/all-sessions"
 import { EditAccountDialog } from "@/features/accounts/edit-form"
 import { HistoryTable } from "@/features/accounts/history"
 import { NewAccountDialog } from "@/features/accounts/new-form"
 import { PasswordDialog } from "@/features/accounts/password-form"
 import { AccountTable, type RowActions } from "@/features/accounts/table"
+import { useEndAccountSessions } from "@/features/accounts/sessions"
 import { TokenTable, useRevoke } from "@/features/accounts/tokens"
 import { Ask } from "@/components/feedback/ask"
 import { OlderFooter } from "@/components/feedback/older-pages"
 import { Failure, Loading, PanelState, StaleProblem } from "@/components/feedback/states"
 import { Button } from "@/components/ui/button"
+import { Tabs, TabsContent, TabsList } from "@/components/ui/tabs"
 import { useSession } from "@/contexts/session"
 import { pagesHistory } from "@/features/accounts/paging"
-import { accountHistoryQuery, accountsQuery, removeChange, seqOf, tokensQuery } from "@/features/accounts/reads"
+import {
+  accountHistoryQuery,
+  accountsQuery,
+  removeChange,
+  seqOf,
+  sessionsQuery,
+  tokensQuery,
+} from "@/features/accounts/reads"
+import { ACCOUNTS_TABS, accountsTab } from "@/features/accounts/tabs"
 import { accountRows, historyRows, tokenRows } from "@/features/accounts/view"
+import { useAddressTab, useOpenTab } from "@/hooks/use-address-tab"
 import { keys, restartPages } from "@/lib/api/keys"
 import { failed, saved } from "@/lib/feedback/toast"
 import { pagesLoaded } from "@/lib/older-pages"
 
-// The Accounts page of an admin: the accounts table, "New account", and
-// the menu of each row with "Edit", "Set password" and "Remove". Under it
-// are the tokens of every account, with "Revoke", and the history of the
-// accounts. The page does not poll. It reads the three lists on open, on
-// "Read again", and after each change. "Load older changes" adds the page
-// below the history.
+// The Accounts page of an admin, in four tabs: the accounts with "New account" and the menu of each
+// row, the tokens of every account with "Revoke", the sessions of every account with "End session",
+// and the history of the accounts. The page does not poll. It reads the four lists on open, on "Read
+// again" and after each change, and the panels stay mounted, so a switch of tab reads nothing.
+// "Load older changes" adds the page below the history.
 export function Accounts() {
   const { t } = useTranslation()
   const me = useSession()?.identity.id ?? ""
@@ -35,8 +47,9 @@ export function Accounts() {
   const accountsRead = useQuery(accountsQuery())
   const tokens = useQuery(tokensQuery())
   const history = useInfiniteQuery(accountHistoryQuery())
+  const { data: sessions, isFetching: readingSessions, refetch: sessionsAgain } = useQuery(sessionsQuery("all"))
   const readingHistory = history.isFetching && !history.isFetchingNextPage
-  const reading = accountsRead.isFetching || tokens.isFetching || readingHistory
+  const reading = accountsRead.isFetching || tokens.isFetching || readingSessions || readingHistory
   const accounts = accountsRead.data
   const rows = useMemo(() => (accounts ? accountRows(accounts, me) : null), [accounts, me])
   // A token names its account by id. Until the accounts arrive, it shows
@@ -55,14 +68,15 @@ export function Accounts() {
   const changes = historyList?.rows ?? null
   const historyViews = useMemo(() => (changes ? historyRows(changes) : null), [changes])
 
-  // A change can touch all three lists: a removed account takes its tokens
-  // with it, and each change adds a row to the history.
+  // A change can touch every list: a removed account takes its tokens and its sessions with it, and
+  // each change adds a row to the history.
   const { refetch: accountsAgain } = accountsRead
   const { refetch: tokensAgain } = tokens
   const historyAgain = () => void restartPages(client, { queryKey: keys.accountHistory, exact: true })
   const readAgain = () => {
     void accountsAgain()
     void tokensAgain()
+    void sessionsAgain()
     historyAgain()
   }
 
@@ -75,22 +89,34 @@ export function Accounts() {
   const { mutateAsync: sendRemove, isPending: removeBusy } = useMutation(removeChange())
   const byId = (id: string | null) => (id === null ? null : (accounts?.find((account) => account.id === id) ?? null))
   const toRemove = byId(removing)
+  const endAll = useEndAccountSessions()
+  // The account whose sessions the tab "Sessions" shows, or null for every account.
+  const [only, setOnly] = useState<string | null>(null)
+  const active = useAddressTab(accountsTab)
+  const openTab = useOpenTab()
+  const sessionsTab = useRef<HTMLButtonElement>(null)
   // An admin revokes the token of any account.
   const revoke = useRevoke()
-  const busy = removeBusy || revoke.busy
+  const busy = removeBusy || endAll.busy || revoke.busy
 
-  const actions = useMemo<RowActions>(
-    () => ({
-      onEdit: setEditing,
-      onPassword: setSettingPassword,
-      onRemove: (id) => {
-        setRemoving(id)
-        setAsking(true)
-      },
-      waiting: reading || busy,
-    }),
-    [reading, busy],
-  )
+  const actions: RowActions = {
+    onEdit: setEditing,
+    onPassword: setSettingPassword,
+    onSessions: (id) => {
+      setOnly(id)
+      openTab("sessions")
+    },
+    sessionsTab,
+    onEndSessions: (id) => {
+      const count = sessions?.filter((each) => each.account === id).length ?? 0
+      endAll.ask(id, byId(id)?.name ?? id, count)
+    },
+    onRemove: (id) => {
+      setRemoving(id)
+      setAsking(true)
+    },
+    waiting: reading || busy,
+  }
 
   // The tokens and the sessions of the account end with it. The server
   // refuses to remove the last administrator who can log in.
@@ -125,59 +151,72 @@ export function Accounts() {
         title={t("accounts.title")}
         about={t("accounts.intro")}
         actions={
-          <>
-            <Button variant="outline" size="sm" disabled={reading || busy} onClick={readAgain}>
-              {t("accounts.readAgain")}
-            </Button>
+          <Button variant="outline" size="sm" disabled={reading || busy} onClick={readAgain}>
+            {t("accounts.readAgain")}
+          </Button>
+        }
+      />
+      <Tabs value={active} onValueChange={(value) => openTab(String(value))} className="gap-6">
+        <TabsList aria-label={t("accounts.tabs")}>
+          {ACCOUNTS_TABS.map((tab) => (
+            <PageTab key={tab.id} value={tab.id} ref={tab.id === "sessions" ? sessionsTab : undefined}>
+              {t(tab.label)}
+            </PageTab>
+          ))}
+        </TabsList>
+        <TabsContent value="accounts" keepMounted className="flex flex-col gap-3">
+          <div className="flex justify-end">
             <Button size="sm" disabled={rows === null} onClick={() => setMaking(true)}>
               {t("accounts.new")}
             </Button>
-          </>
-        }
-      />
-      {body}
-      <section className="flex flex-col gap-3" aria-labelledby="accounts-tokens">
-        <h2 id="accounts-tokens" className="font-semibold">
-          {t("tokens.title")}
-        </h2>
-        <StaleProblem problem={tokenViews ? tokens.error : null} />
-        <PanelState
-          panel={{ data: tokenViews, problem: tokens.error }}
-          retry={{ onRetry: () => void tokensAgain(), busy: tokens.isFetching }}
-          loadingRows={2}
-          loadingClass="h-10"
-          empty={{ when: (list) => list.length === 0, text: t("tokens.empty") }}
-        >
-          {(list) => <TokenTable rows={list} onRevoke={revoke.ask} waiting={reading || busy} />}
-        </PanelState>
-      </section>
-      <section className="flex flex-col gap-3" aria-labelledby="accounts-history">
-        <h2 id="accounts-history" className="font-semibold">
-          {t("accounts.history")}
-        </h2>
-        <StaleProblem problem={historyViews && history.isRefetchError ? historyError : null} />
-        <PanelState
-          panel={{ data: historyViews, problem: isFetchNextPageError ? null : historyError }}
-          retry={{ onRetry: historyAgain, busy: readingHistory }}
-          loadingRows={4}
-          loadingClass="h-10"
-          empty={{ when: (list) => list.length === 0, text: t("accounts.historyEmpty") }}
-        >
-          {(list) => (
-            <>
-              <HistoryTable rows={list} />
-              {historyList ? (
-                <OlderFooter
-                  list={historyList}
-                  loading={history.isFetchingNextPage || readingHistory}
-                  onMore={() => void history.fetchNextPage({ cancelRefetch: false })}
-                  words={{ more: t("accounts.historyOlder"), end: t("accounts.historyOldest") }}
-                />
-              ) : null}
-            </>
-          )}
-        </PanelState>
-      </section>
+          </div>
+          {body}
+        </TabsContent>
+        <TabsContent value="tokens" keepMounted className="flex flex-col gap-3">
+          <StaleProblem problem={tokenViews ? tokens.error : null} />
+          <PanelState
+            panel={{ data: tokenViews, problem: tokens.error }}
+            retry={{ onRetry: () => void tokensAgain(), busy: tokens.isFetching }}
+            loadingRows={2}
+            loadingClass="h-10"
+            empty={{ when: (list) => list.length === 0, text: t("tokens.empty") }}
+          >
+            {(list) => <TokenTable rows={list} onRevoke={revoke.ask} waiting={reading || busy} />}
+          </PanelState>
+        </TabsContent>
+        <TabsContent value="sessions" keepMounted>
+          <AllSessions
+            accounts={accounts ?? []}
+            only={byId(only)?.id ?? null}
+            onShowAll={() => setOnly(null)}
+            waiting={reading || busy}
+          />
+        </TabsContent>
+        <TabsContent value="history" keepMounted className="flex flex-col gap-3">
+          <StaleProblem problem={historyViews && history.isRefetchError ? historyError : null} />
+          <PanelState
+            panel={{ data: historyViews, problem: isFetchNextPageError ? null : historyError }}
+            retry={{ onRetry: historyAgain, busy: readingHistory }}
+            loadingRows={4}
+            loadingClass="h-10"
+            empty={{ when: (list) => list.length === 0, text: t("accounts.historyEmpty") }}
+          >
+            {(list) => (
+              <>
+                <HistoryTable rows={list} />
+                {historyList ? (
+                  <OlderFooter
+                    list={historyList}
+                    loading={history.isFetchingNextPage || readingHistory}
+                    onMore={() => void history.fetchNextPage({ cancelRefetch: false })}
+                    words={{ more: t("accounts.historyOlder"), end: t("accounts.historyOldest") }}
+                  />
+                ) : null}
+              </>
+            )}
+          </PanelState>
+        </TabsContent>
+      </Tabs>
       <NewAccountDialog open={making} onOpenChange={setMaking} />
       <EditAccountDialog account={byId(editing)} onClose={() => setEditing(null)} />
       <PasswordDialog account={byId(settingPassword)} onClose={() => setSettingPassword(null)} />
@@ -191,6 +230,7 @@ export function Accounts() {
           onConfirm={() => void remove(toRemove.id, toRemove.name)}
         />
       ) : null}
+      {endAll.dialog}
       {revoke.dialog}
     </Page>
   )

@@ -3,11 +3,11 @@ import { useId, useMemo, useRef } from "react"
 import { useTranslation } from "react-i18next"
 
 import { PanelSection } from "@/components/feedback/states"
+import { FoundRows } from "@/components/tables/found-rows"
 import { type ColumnClass, DataTable } from "@/components/tables/data-table"
 import { PhoneLabel } from "@/components/tables/phone-label"
 import { Button } from "@/components/ui/button"
 import { useSession } from "@/contexts/session"
-import { FoundRows } from "@/features/zones/catalog/found-rows"
 import type { MadeMembers, RefusedMember } from "@/features/zones/catalog/made-members"
 import { MembersTable } from "@/features/zones/catalog/members-table"
 import { EditScope } from "@/features/zones/catalog/scope-edit"
@@ -122,7 +122,12 @@ export function MadeMembersPanel({ id, name, made, tag, primaries }: MadeMembers
           <FoundRows
             rows={made.refused}
             texts={(row) => [row.name]}
-            words={{ find: t("zones.made.findRefused"), pages: t("zones.made.refusedPages") }}
+            words={{
+              find: t("zones.made.findRefused"),
+              pages: t("zones.made.refusedPages"),
+              found: (count) => t("zones.list.found", { count }),
+            }}
+            mono
           >
             {(shown) => <RefusedTable rows={shown} />}
           </FoundRows>

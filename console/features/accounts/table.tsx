@@ -1,6 +1,6 @@
 import { RiMoreLine } from "@remixicon/react"
 import { createColumnHelper, tableFeatures, useTable } from "@tanstack/react-table"
-import { createContext, useContext, useMemo } from "react"
+import { createContext, type RefObject, useContext, useMemo, useRef } from "react"
 import { useTranslation } from "react-i18next"
 
 import { NavLink } from "@/components/nav/link"
@@ -26,7 +26,8 @@ type ColumnId = "name" | "display" | "role" | "password" | "changed" | "actions"
 // under it, and the menu at the end of the first line.
 const COLUMN_CLASS: Readonly<Record<ColumnId, ColumnClass>> = {
   name: { cell: "min-w-0 max-md:flex-1 md:whitespace-nowrap" },
-  display: { cell: "w-full min-w-0 break-words max-md:hidden" },
+  // A shown name can hold 128 characters. The row stays one line, and "Edit" has the rest.
+  display: { cell: "w-full max-w-0 min-w-32 truncate max-md:hidden" },
   role: { cell: "whitespace-nowrap max-md:hidden" },
   password: { cell: "whitespace-nowrap max-md:hidden" },
   changed: { cell: "whitespace-nowrap tabular-nums max-md:hidden" },
@@ -40,6 +41,10 @@ const helper = createColumnHelper<typeof features, AccountViewRow>()
 export type RowActions = {
   onEdit: (id: string) => void
   onPassword: (id: string) => void
+  // Opens the tab "Sessions", which takes the focus, because the menu button of the row is then hidden.
+  onSessions: (id: string) => void
+  sessionsTab: RefObject<HTMLElement | null>
+  onEndSessions: (id: string) => void
   onRemove: (id: string) => void
   // A read or a change runs, so the menus wait for it.
   waiting: boolean
@@ -52,7 +57,7 @@ const RowActionsOf = createContext<RowActions | null>(null)
 
 // The accounts by name. The row of the user says "(you)", has no menu, and
 // links to Your account. Every other row has the menu "Edit", "Set
-// password" and "Remove".
+// password", "Show sessions", "End all sessions" and "Remove".
 export function AccountTable({ rows, actions }: { rows: AccountViewRow[]; actions: RowActions }) {
   const { t } = useTranslation()
   const columns = useMemo(() => {
@@ -135,9 +140,10 @@ export function AccountTable({ rows, actions }: { rows: AccountViewRow[]; action
         table={table}
         label={t("accounts.title")}
         phone="stack"
+        size="line"
         columns={COLUMN_CLASS}
         opens={(row) => !row.original.mine && !actions.waiting}
-        rowClass="align-middle max-md:items-start max-md:gap-x-3"
+        rowClass="align-middle md:h-10 max-md:items-start max-md:gap-x-3"
       />
     </RowActionsOf>
   )
@@ -165,7 +171,14 @@ function AccountName({ account }: { account: AccountViewRow }) {
 function RowMenu({ id, name }: { id: string; name: string }) {
   const { t } = useTranslation()
   const actions = useContext(RowActionsOf)
+  // The user picked "Show sessions".
+  const left = useRef(false)
   if (actions === null) throw new Error("A row menu of the accounts table needs its AccountTable.")
+  const focusAfter = () => {
+    if (!left.current) return true
+    left.current = false
+    return actions.sessionsTab.current
+  }
   return (
     <DropdownMenu>
       <DropdownMenuTrigger
@@ -174,9 +187,18 @@ function RowMenu({ id, name }: { id: string; name: string }) {
       >
         <RiMoreLine aria-hidden="true" />
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="w-44">
+      <DropdownMenuContent align="end" className="w-44" finalFocus={focusAfter}>
         <DropdownMenuItem onClick={() => actions.onEdit(id)}>{t("accounts.edit")}</DropdownMenuItem>
         <DropdownMenuItem onClick={() => actions.onPassword(id)}>{t("accounts.setPassword")}</DropdownMenuItem>
+        <DropdownMenuItem
+          onClick={() => {
+            left.current = true
+            actions.onSessions(id)
+          }}
+        >
+          {t("accounts.showSessions")}
+        </DropdownMenuItem>
+        <DropdownMenuItem onClick={() => actions.onEndSessions(id)}>{t("accounts.endSessions")}</DropdownMenuItem>
         <DropdownMenuSeparator />
         <DropdownMenuItem variant="destructive" onClick={() => actions.onRemove(id)}>
           {t("accounts.remove")}

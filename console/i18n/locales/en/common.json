@@ -57,7 +57,8 @@
       "search": "Search",
       "searchOf": "Search {{name}}",
       "none": "No choice matches."
-    }
+    },
+    "clearSearch": "Clear the search"
   },
   "problem": {
     "status": {
@@ -1592,8 +1593,9 @@
     "account": "Your account"
   },
   "accounts": {
-    "intro": "Who can log in to this console, and the tokens of programs that use the server.",
+    "intro": "Who can log in, where they are logged in, and the tokens of programs.",
     "title": "Accounts",
+    "tabs": "Parts of the accounts",
     "adminOnly": "Only an administrator can see this page",
     "readAgain": "Read again",
     "new": "New account",
@@ -1614,6 +1616,8 @@
     "edit": "Edit",
     "setPassword": "Set password",
     "setPasswordOf": "Set the password of {{name}}",
+    "showSessions": "Show sessions",
+    "endSessions": "End all sessions",
     "remove": "Remove",
     "newPassword": "Password",
     "passwordAgain": "Password again",
@@ -1632,6 +1636,12 @@
     "removeDescription": "Its tokens and its sessions end too.",
     "removeAction": "Remove account",
     "removed": "Removed the account {{name}}",
+    "endSessionsTitle": "End all sessions of {{name}}?",
+    "endSessionsDescription_one": "Its {{count, number}} session ends, and that browser has to log in again. The API tokens stay.",
+    "endSessionsDescription": "Its {{count, number}} sessions end, and those browsers have to log in again. The API tokens stay.",
+    "endSessionsNoCount": "Each browser that uses the account has to log in again. The API tokens stay.",
+    "endSessionsAction": "End sessions",
+    "endedSessions": "Ended the sessions of {{name}}",
     "tooShort": "At least 12 characters",
     "noMatch": "The two passwords do not match",
     "history": "History",
@@ -1675,8 +1685,10 @@
   "sessions": {
     "title": "Sessions",
     "about": "Where you are logged in. The time of the last use can be up to an hour old.",
+    "aboutAll": "Where every account is logged in. The time of the last use can be up to an hour old.",
     "readAgain": "Read again",
     "address": "Address",
+    "account": "Account",
     "browser": "Browser",
     "loggedIn": "Logged in",
     "lastUsed": "Last used",
@@ -1689,6 +1701,7 @@
     "browserOn": "{{browser}} on {{system}}",
     "open": "Show the session: {{what}}",
     "what": "{{address}}, {{browser}}, {{time}}",
+    "whatOf": "{{account}}, {{address}}, {{browser}}, {{time}}",
     "actions": "Actions for the session: {{what}}",
     "panel": {
       "title": "Session",
@@ -1706,7 +1719,13 @@
     "endOthersDescription_one": "{{count, number}} other session ends, and its browser has to log in again. Your API tokens stay.",
     "endOthersDescription": "{{count, number}} other sessions end, and their browsers have to log in again. Your API tokens stay.",
     "endOthersAction": "End sessions",
-    "endedOthers": "Ended all other sessions"
+    "endedOthers": "Ended all other sessions",
+    "find": "Find a session",
+    "pages": "Pages of sessions",
+    "found_one": "{{count, number}} session matches",
+    "found": "{{count, number}} sessions match",
+    "only": "Account: {{name}}",
+    "showAll": "Show the sessions of every account"
   },
   "yourAccount": {
     "title": "Your account",
@@ -2111,7 +2130,9 @@
     "newest": "Back to newest",
     "previous": "Previous",
     "next": "Next",
-    "first": "Back to the first page"
+    "first": "Back to the first page",
+    "size": "Rows per page",
+    "place": "{{first, number}}–{{last, number}} of {{total, number}}"
   },
   "overview": {
     "intro": "What this server answered and blocked, and whether it runs well.",

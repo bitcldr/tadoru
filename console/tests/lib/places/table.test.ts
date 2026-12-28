@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import { test } from "node:test"
 
-import { ACCOUNT_TABS } from "../../../features/accounts/tabs.ts"
+import { ACCOUNT_TABS, ACCOUNTS_TABS } from "../../../features/accounts/tabs.ts"
 import { RULE_TABS } from "../../../features/rules/view.ts"
 import { FIELDS, SECRETS, TABS } from "../../../lib/drafts/fields.ts"
 import { tabOf } from "../../../lib/drafts/tabs.ts"
@@ -113,10 +113,11 @@ test("a viewer gets each setting, because a viewer reads them on the settings pa
   assert.equal(settings.length, FIELDS.length + SECRETS.length)
 })
 
-test("the copies of the tabs of Rules and Your account are the tabs of those features", () => {
+test("the copies of the tabs of Rules, Your account and Accounts are the tabs of those features", () => {
   const copy = (page: string) => COPIED_TABS.find((entry) => entry.page === page)?.tabs
   assert.deepEqual(copy("/rules/"), RULE_TABS)
   assert.deepEqual(copy("/account/"), ACCOUNT_TABS)
+  assert.deepEqual(copy("/settings/accounts/"), ACCOUNTS_TABS)
 })
 
 test("the address of a setting opens its page and its tab, and names the setting", () => {

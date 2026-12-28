@@ -4,13 +4,13 @@ import { createContext, useContext, useMemo } from "react"
 import { useTranslation } from "react-i18next"
 
 import { CodeTip } from "@/components/feedback/code-tip"
+import { FoundRows } from "@/components/tables/found-rows"
 import { NavLink } from "@/components/nav/link"
 import { type ColumnClass, DataTable } from "@/components/tables/data-table"
 import { PhoneLabel } from "@/components/tables/phone-label"
 import { Button } from "@/components/ui/button"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import type { MemberRow } from "@/features/zones/catalog/catalog"
-import { FoundRows } from "@/features/zones/catalog/found-rows"
 import { zoneHref } from "@/features/zones/view"
 import { textOf } from "@/lib/phrase"
 
@@ -82,7 +82,12 @@ export function MembersTable({ rows, onAsk, profiles = false }: MembersTableProp
       <FoundRows
         rows={rows}
         texts={(row) => [row.name, row.zone, ...row.groups]}
-        words={{ find: t("zones.catalog.find"), pages: t("zones.catalog.pages") }}
+        words={{
+          find: t("zones.catalog.find"),
+          pages: t("zones.catalog.pages"),
+          found: (count) => t("zones.list.found", { count }),
+        }}
+        mono
       >
         {(shown) => <Rows rows={shown} asks={onAsk !== undefined} profiles={profiles} />}
       </FoundRows>

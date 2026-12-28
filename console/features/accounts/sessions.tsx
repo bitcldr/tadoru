@@ -12,19 +12,20 @@ import { PhoneLabel } from "@/components/tables/phone-label"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
-import { sessionEnd } from "@/features/accounts/reads"
+import { sessionEnd, sessionsEnd } from "@/features/accounts/reads"
 import type { SessionViewRow } from "@/features/accounts/session-view"
 import { useKept } from "@/hooks/use-kept"
 import type { Translate } from "@/lib/feedback/problem-message"
 import { failed, info, saved } from "@/lib/feedback/toast"
 import { textOf } from "@/lib/phrase"
 
-type ColumnId = "address" | "browser" | "loggedIn" | "lastUsed" | "ends" | "actions"
+type ColumnId = "address" | "account" | "browser" | "loggedIn" | "lastUsed" | "ends" | "actions"
 
 // The class of the cells of each column. On a phone, the header goes, and each row holds two cells:
 // the address, with the other parts on more lines under it, and the menu at the end of the first line.
 const COLUMN_CLASS: Readonly<Record<ColumnId, ColumnClass>> = {
   address: { cell: "min-w-0 max-md:flex-1 md:whitespace-nowrap" },
+  account: { cell: "whitespace-nowrap max-md:hidden" },
   // A script can name itself in 200 characters. The row stays one line, and the panel has the rest.
   browser: { cell: "w-full max-w-0 min-w-32 truncate max-md:hidden" },
   loggedIn: { cell: "whitespace-nowrap tabular-nums max-md:hidden" },
@@ -36,9 +37,11 @@ const COLUMN_CLASS: Readonly<Record<ColumnId, ColumnClass>> = {
 const features = tableFeatures({})
 const helper = createColumnHelper<typeof features, SessionViewRow>()
 
-// The words that tell one session from the others: its address, its browser and its login.
-function whatOf(row: SessionViewRow, t: Translate): string {
-  return t("sessions.what", { address: textOf(row.address, t), browser: textOf(row.browser, t), time: row.loggedIn })
+// The words that tell one session from the others: its address, its browser and its login, after its
+// account in the list of every account.
+function whatOf(row: SessionViewRow, withAccount: boolean, t: Translate): string {
+  const values = { address: textOf(row.address, t), browser: textOf(row.browser, t), time: row.loggedIn }
+  return withAccount ? t("sessions.whatOf", { account: row.account, ...values }) : t("sessions.what", values)
 }
 
 type RowParts = {
@@ -46,6 +49,7 @@ type RowParts = {
   onEnd: (row: SessionViewRow) => void
   // A read or a change runs, so "End session" waits for it.
   waiting: boolean
+  withAccount: boolean
 }
 
 // The parts of the rows that change with each read, so the columns stay the same and an open menu
@@ -59,58 +63,67 @@ function useRowParts(): RowParts {
 }
 
 type SessionTableProps = {
-  rows: SessionViewRow[]
+  rows: readonly SessionViewRow[]
   // Opens the question of "End session".
   onEnd: (row: SessionViewRow) => void
   waiting: boolean
+  // The Accounts page shows the account of each session. Your account shows only those of the user.
+  withAccount?: boolean
 }
 
 // The sessions, newest first, in the order of the server. A click on a row opens the session in full.
 // The session of this page has the badge "This session" and no menu, because "Log out" ends it.
-export function SessionTable({ rows, onEnd, waiting }: SessionTableProps) {
+export function SessionTable({ rows, onEnd, waiting, withAccount = false }: SessionTableProps) {
   const { t } = useTranslation()
   const [open, setOpen] = useState<string | null>(null)
   const opened = rows.find((row) => row.id === open) ?? null
   const columns = useMemo(
     () =>
-      helper.columns([
-        helper.display({
-          id: "address" satisfies ColumnId,
-          header: t("sessions.address"),
-          cell: ({ row }) => <AddressCell session={row.original} />,
-        }),
-        helper.display({
-          id: "browser" satisfies ColumnId,
-          header: t("sessions.browser"),
-          cell: ({ row }) => textOf(row.original.browser, t),
-        }),
-        helper.display({
-          id: "loggedIn" satisfies ColumnId,
-          header: t("sessions.loggedIn"),
-          cell: ({ row }) => row.original.loggedIn,
-        }),
-        helper.display({
-          id: "lastUsed" satisfies ColumnId,
-          header: t("sessions.lastUsed"),
-          cell: ({ row }) => textOf(row.original.lastUsed, t),
-        }),
-        helper.display({
-          id: "ends" satisfies ColumnId,
-          header: t("sessions.ends"),
-          cell: ({ row }) => row.original.ends,
-        }),
-        helper.display({
-          id: "actions" satisfies ColumnId,
-          header: "",
-          cell: ({ row }) => (row.original.current ? null : <RowMenu session={row.original} />),
-        }),
-      ]),
-    [t],
+      helper
+        .columns([
+          helper.display({
+            id: "address" satisfies ColumnId,
+            header: t("sessions.address"),
+            cell: ({ row }) => <AddressCell session={row.original} />,
+          }),
+          helper.display({
+            id: "account" satisfies ColumnId,
+            header: t("sessions.account"),
+            cell: ({ row }) => <span className="font-mono">{row.original.account}</span>,
+          }),
+          helper.display({
+            id: "browser" satisfies ColumnId,
+            header: t("sessions.browser"),
+            cell: ({ row }) => textOf(row.original.browser, t),
+          }),
+          helper.display({
+            id: "loggedIn" satisfies ColumnId,
+            header: t("sessions.loggedIn"),
+            cell: ({ row }) => row.original.loggedIn,
+          }),
+          helper.display({
+            id: "lastUsed" satisfies ColumnId,
+            header: t("sessions.lastUsed"),
+            cell: ({ row }) => textOf(row.original.lastUsed, t),
+          }),
+          helper.display({
+            id: "ends" satisfies ColumnId,
+            header: t("sessions.ends"),
+            cell: ({ row }) => row.original.ends,
+          }),
+          helper.display({
+            id: "actions" satisfies ColumnId,
+            header: "",
+            cell: ({ row }) => (row.original.current ? null : <RowMenu session={row.original} />),
+          }),
+        ])
+        .filter((column) => withAccount || column.id !== ("account" satisfies ColumnId)),
+    [t, withAccount],
   )
   // The server gives each session once, so its public id names the row.
   const table = useTable({ features, columns, data: rows, getRowId: (row) => row.id })
   return (
-    <RowPartsOf value={{ onOpen: (row) => setOpen(row.id), onEnd, waiting }}>
+    <RowPartsOf value={{ onOpen: (row) => setOpen(row.id), onEnd, waiting, withAccount }}>
       <DataTable
         table={table}
         label={t("sessions.title")}
@@ -123,6 +136,7 @@ export function SessionTable({ rows, onEnd, waiting }: SessionTableProps) {
       <SessionPanel
         session={opened}
         waiting={waiting}
+        withAccount={withAccount}
         onEnd={(row) => {
           setOpen(null)
           onEnd(row)
@@ -135,12 +149,12 @@ export function SessionTable({ rows, onEnd, waiting }: SessionTableProps) {
 
 function AddressCell({ session }: { session: SessionViewRow }) {
   const { t } = useTranslation()
-  const { onOpen } = useRowParts()
+  const { onOpen, withAccount } = useRowParts()
   return (
     <div className="flex min-w-0 flex-col">
       <span className="flex items-center gap-x-2 max-md:flex-wrap">
         <OpenRow
-          label={t("sessions.open", { what: whatOf(session, t) })}
+          label={t("sessions.open", { what: whatOf(session, withAccount, t) })}
           onClick={() => onOpen(session)}
           className={typeof session.address === "string" ? "font-mono max-md:break-all" : undefined}
         >
@@ -150,6 +164,12 @@ function AddressCell({ session }: { session: SessionViewRow }) {
       </span>
       {/* On a phone, the other columns follow under the address. */}
       <span className="text-muted-foreground flex min-w-0 flex-wrap gap-x-3 text-sm md:hidden">
+        {withAccount ? (
+          <span className="font-mono">
+            <PhoneLabel text={t("sessions.account")} />
+            {session.account}
+          </span>
+        ) : null}
         <span className="line-clamp-1 break-all">{textOf(session.browser, t)}</span>
         <span className="tabular-nums">
           <PhoneLabel text={t("sessions.loggedIn")} />
@@ -170,12 +190,16 @@ function AddressCell({ session }: { session: SessionViewRow }) {
 
 function RowMenu({ session }: { session: SessionViewRow }) {
   const { t } = useTranslation()
-  const { onEnd, waiting } = useRowParts()
+  const { onEnd, waiting, withAccount } = useRowParts()
   return (
     <DropdownMenu>
       <DropdownMenuTrigger
         render={
-          <Button variant="ghost" size="icon-sm" aria-label={t("sessions.actions", { what: whatOf(session, t) })} />
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            aria-label={t("sessions.actions", { what: whatOf(session, withAccount, t) })}
+          />
         }
         disabled={waiting}
       >
@@ -194,12 +218,13 @@ type SessionPanelProps = {
   // The session of the open panel, or null while it is closed.
   session: SessionViewRow | null
   waiting: boolean
+  withAccount: boolean
   onEnd: (row: SessionViewRow) => void
   onClose: () => void
 }
 
 // One session in full, with the whole text of its browser. It closes when the session leaves the list.
-function SessionPanel({ session, waiting, onEnd, onClose }: SessionPanelProps) {
+function SessionPanel({ session, waiting, withAccount, onEnd, onClose }: SessionPanelProps) {
   const { t } = useTranslation()
   // The panel keeps its last session while it closes, so its text does not go away during the animation.
   const shown = useKept(session)
@@ -221,6 +246,12 @@ function SessionPanel({ session, waiting, onEnd, onClose }: SessionPanelProps) {
     >
       {shown === null ? null : (
         <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-6 gap-y-2 text-sm">
+          {withAccount ? (
+            <>
+              <dt className="text-muted-foreground">{t("sessions.account")}</dt>
+              <dd className="font-mono wrap-anywhere">{shown.account}</dd>
+            </>
+          ) : null}
           <dt className="text-muted-foreground">{t("sessions.address")}</dt>
           <dd className="flex flex-wrap items-center gap-x-2 wrap-anywhere">
             <span className={typeof shown.address === "string" ? "font-mono" : undefined}>
@@ -267,11 +298,11 @@ export type EndSession = {
 
 // "End session" of Your account and of the Accounts page: the question first, then
 // DELETE /api/sessions/{id} and a toast. The change marks the lists stale, also where the session
-// ended already (404) or no answer came. The row stays after the question closes, so its words do not
+// ended already (404) or no answer came. Its words stay after the question closes, so they do not
 // go blank during the close animation.
-export function useEndSession(): EndSession {
+export function useEndSession(withAccount = false): EndSession {
   const { t } = useTranslation()
-  const [ending, setEnding] = useState<SessionViewRow | null>(null)
+  const [ending, setEnding] = useState<{ id: string; what: string } | null>(null)
   const [asking, setAsking] = useState(false)
   const { mutateAsync: send, isPending: busy } = useMutation(sessionEnd())
 
@@ -283,7 +314,7 @@ export function useEndSession(): EndSession {
   }
 
   const ask = (row: SessionViewRow) => {
-    setEnding(row)
+    setEnding({ id: row.id, what: whatOf(row, withAccount, t) })
     setAsking(true)
   }
 
@@ -292,9 +323,53 @@ export function useEndSession(): EndSession {
       open={asking}
       onOpenChange={setAsking}
       question={t("sessions.endTitle")}
-      description={t("sessions.endDescription", { what: whatOf(ending, t) })}
+      description={t("sessions.endDescription", { what: ending.what })}
       action={t("sessions.end")}
       onConfirm={() => void end(ending.id)}
+    />
+  ) : null
+
+  return { ask, busy, dialog }
+}
+
+export type EndAccountSessions = {
+  // Opens the question for the account. `count` is how many sessions the page knows, or 0.
+  ask: (id: string, name: string, count: number) => void
+  busy: boolean
+  dialog: ReactNode
+}
+
+// "End all sessions" of one account on the Accounts page: the question first, then
+// DELETE /api/accounts/{account}/sessions and a toast.
+export function useEndAccountSessions(): EndAccountSessions {
+  const { t } = useTranslation()
+  const [ending, setEnding] = useState<{ id: string; name: string; count: number } | null>(null)
+  const [asking, setAsking] = useState(false)
+  const { mutateAsync: send, isPending: busy } = useMutation(sessionsEnd())
+
+  const end = async (id: string, name: string) => {
+    const answer = await send({ account: id, keepThis: false })
+    if (answer.ok) saved(t("accounts.endedSessions", { name }))
+    else failed(answer.problem, t)
+  }
+
+  const ask = (id: string, name: string, count: number) => {
+    setEnding({ id, name, count })
+    setAsking(true)
+  }
+
+  const dialog = ending ? (
+    <Ask
+      open={asking}
+      onOpenChange={setAsking}
+      question={t("accounts.endSessionsTitle", { name: ending.name })}
+      description={
+        ending.count === 0
+          ? t("accounts.endSessionsNoCount")
+          : t("accounts.endSessionsDescription", { count: ending.count })
+      }
+      action={t("accounts.endSessionsAction")}
+      onConfirm={() => void end(ending.id, ending.name)}
     />
   ) : null
 

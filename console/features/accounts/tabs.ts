@@ -1,4 +1,4 @@
-// The tabs of Your account, and the tab of the ?tab= parameter.
+// The tabs of Your account and of the Accounts page, and the tab of the ?tab= parameter.
 
 export type AccountTabId = "password" | "tokens" | "sessions"
 
@@ -17,4 +17,18 @@ export const ACCOUNT_TABS: readonly AccountTab[] = [
 // give the first tab.
 export function accountTab(value: string | null): AccountTabId {
   return ACCOUNT_TABS.find((tab) => tab.id === value)?.id ?? "password"
+}
+
+export type AccountsTabId = "accounts" | "tokens" | "sessions" | "history"
+
+// The tabs of the Accounts page, in its order.
+export const ACCOUNTS_TABS: readonly { id: AccountsTabId; label: string }[] = [
+  { id: "accounts", label: "accounts.title" },
+  { id: "tokens", label: "tokens.title" },
+  { id: "sessions", label: "sessions.title" },
+  { id: "history", label: "accounts.history" },
+]
+
+export function accountsTab(value: string | null): AccountsTabId {
+  return ACCOUNTS_TABS.find((tab) => tab.id === value)?.id ?? "accounts"
 }

@@ -54,6 +54,7 @@ test("the rows keep the order of the server, with the name of the account and th
   const rows = withZone("UTC", () => sessionRows(sessions, accounts))
   assert.deepEqual(rows[0], {
     id: "b",
+    accountId: "2",
     account: "grace",
     address: "192.168.1.20",
     browser: "curl/8.5.0",

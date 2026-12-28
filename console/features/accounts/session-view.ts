@@ -11,6 +11,7 @@ import type { Phrase } from "../../lib/phrase.ts"
 // of the account, or its id when the accounts do not hold it.
 export type SessionViewRow = {
   id: string
+  accountId: string
   account: string
   address: Phrase | string
   browser: Phrase | string
@@ -68,6 +69,7 @@ export function sessionRows(sessions: readonly SessionRow[], accounts: readonly 
   const names = new Map(accounts.map((account) => [account.id, account.name]))
   return sessions.map((session) => ({
     id: session.id,
+    accountId: session.account,
     account: names.get(session.account) ?? session.account,
     address: addressOf(session.client),
     browser: browserName(session.agent),

@@ -66,6 +66,7 @@ function playServer({
     if (write) return write()
     if (path === "/api/accounts" && request.method === "GET") return json(ACCOUNTS)
     if (path === "/api/tokens" && request.method === "GET") return json(tokens)
+    if (path === "/api/sessions") return json({ sessions: [] })
     if (path === "/api/tokens" && request.method === "POST") return json({ id: "tk_new", token: SECRET }, 201)
     if (path === "/api/accounts/history") {
       return json(new URL(request.url).searchParams.has("before") ? [] : changes)
@@ -86,9 +87,11 @@ const headsOf = (table: HTMLElement) =>
     .getAllByRole("columnheader")
     .map((head) => head.textContent)
 
-const openAccounts = () => renderPage(AccountsPage, { route: "settings/accounts", at: "/settings/accounts/" })
+const openAccounts = (tab = "") =>
+  renderPage(AccountsPage, { route: "settings/accounts", at: `/settings/accounts/${tab && `?tab=${tab}`}` })
 
-test("Accounts shows its title, its buttons, and the accounts, the tokens and the history with their columns", async () => {
+test("Accounts shows its title, its buttons, and a tab for the accounts, the tokens, the sessions and the history", async () => {
+  const user = userEvent.setup()
   playServer()
   openAccounts()
   await screen.findByRole("heading", { level: 1, name: words("accounts.title") })
@@ -106,20 +109,19 @@ test("Accounts shows its title, its buttons, and the accounts, the tokens and th
     within(accounts).getByRole("link", { name: words("accounts.yourAccount") }).textContent,
     words("accounts.yourAccount"),
   )
-  assert.equal(
-    screen.getByRole("heading", { level: 2, name: words("tokens.title") }).textContent,
-    words("tokens.title"),
+  const tabs = within(screen.getByRole("tablist", { name: words("accounts.tabs") }))
+  assert.deepEqual(
+    tabs.getAllByRole("tab").map((tab) => tab.textContent),
+    ["accounts.title", "tokens.title", "sessions.title", "accounts.history"].map((key) => words(key)),
   )
+  await user.click(tabs.getByRole("tab", { name: words("tokens.title") }))
   const tokens = await screen.findByRole("table", { name: words("tokens.title") })
   assert.deepEqual(
     headsOf(tokens).slice(0, 4),
     ["tokens.token", "tokens.label", "tokens.account", "tokens.made"].map((key) => words(key)),
   )
   assert.equal(within(tokens).getByRole("button", { name: words("tokens.revoke") }).textContent, words("tokens.revoke"))
-  assert.equal(
-    screen.getByRole("heading", { level: 2, name: words("accounts.history") }).textContent,
-    words("accounts.history"),
-  )
+  await user.click(tabs.getByRole("tab", { name: words("accounts.history") }))
   const history = await screen.findByRole("table", { name: words("accounts.history") })
   assert.deepEqual(
     headsOf(history),
@@ -130,8 +132,9 @@ test("Accounts shows its title, its buttons, and the accounts, the tokens and th
 test("Accounts says that it has no token, and loads older changes until the end of the history", async () => {
   const user = userEvent.setup()
   playServer({ tokens: [] })
-  openAccounts()
+  openAccounts("tokens")
   assert.equal((await screen.findByText(words("tokens.empty"))).textContent, words("tokens.empty"))
+  await user.click(screen.getByRole("tab", { name: words("accounts.history") }))
   await user.click(await screen.findByRole("button", { name: words("accounts.historyOlder") }))
   assert.equal((await screen.findByText(words("accounts.historyOldest"))).tagName, "P")
 })
@@ -203,7 +206,7 @@ test("the menu of a row opens Edit, Set password and Remove with their words", a
 test("Revoke asks about the token by its id", async () => {
   const user = userEvent.setup()
   playServer()
-  openAccounts()
+  openAccounts("tokens")
   await user.click(await screen.findByRole("button", { name: words("tokens.revoke") }))
   const ask = await screen.findByRole("alertdialog", { name: words("tokens.revokeTitle", { id: "tk_7f3a9c" }) })
   assert.equal(within(ask).getAllByRole("button", { name: words("tokens.revokeAction") }).length, 1)
@@ -285,7 +288,7 @@ const PASSWORD = "a long password of the test"
 
 test("an empty history says that it has no change yet", async () => {
   playServer({ changes: [] })
-  openAccounts()
+  openAccounts("history")
   assert.equal((await screen.findByText(words("accounts.historyEmpty"))).textContent, words("accounts.historyEmpty"))
   assert.equal(screen.queryByRole("table", { name: words("accounts.history") }) === null, true)
 })
@@ -548,7 +551,7 @@ test("Remove account removes the account and says so", async () => {
 test("Revoke token revokes the token and says so by its id", async () => {
   const user = userEvent.setup()
   playServer({ writes: { "DELETE /api/tokens/tk_7f3a9c": done } })
-  openAccounts()
+  openAccounts("tokens")
   await user.click(await screen.findByRole("button", { name: words("tokens.revoke") }))
   const ask = await screen.findByRole("alertdialog", { name: words("tokens.revokeTitle", { id: "tk_7f3a9c" }) })
   await user.click(within(ask).getByRole("button", { name: words("tokens.revokeAction") }))
