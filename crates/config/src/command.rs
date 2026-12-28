@@ -823,11 +823,9 @@ pub struct ConfigManager {
     renewal_marks: signing::Marks,
     /// The zones whose edits by hand wait for that clock, from the last pass of the watcher.
     clock_waits: Mutex<std::collections::BTreeSet<zone::ZoneId>>,
-    /// The frame of the ledger arm of the prunes for this process (`command/prune/ledger_prune.rs`), set
-    /// at its first batch, under the lock of the applier.
+    /// The frame of the ledger prunes of this process, from its first batch, under the lock of the applier.
     ledger_frame: Mutex<Option<state::LedgerFrame>>,
-    /// The clock of the clean-ups of the audit, one for the whole process. Taken under the lock of the
-    /// applier.
+    /// The clock of the clean-ups of the audit of this process, taken under the lock of the applier.
     audit_clock: Mutex<state::AuditClock>,
     /// The serial witness and its rows, from [`WitnessHandle::open_witness`] at the start of the
     /// server (`command/witness.rs`). `None` for the command line, which never opens it. It stays
