@@ -419,39 +419,135 @@ fn run(seed: u64, steps: u64, faults: bool, seen: &mut Seen) {
     }
 }
 
-/// Over random runs, a time that the server shows is the true time of the record. With no failure
-/// and nothing taken back, every change after the store opened shows its time, through every
-/// restart. With failures, a change shows its time where the process had no failure since its start
-/// and no generation of it met the zone stopped. Breaks: prove every point; keep the rows of a zone
-/// with no proof; leave a zone with no proof unrepaired at the start.
-#[test]
-fn a_time_that_shows_is_the_true_one() {
-    let mut seen = Seen::default();
-    for seed in 1..=RUNS {
-        run(seed, 30, false, &mut seen);
+/// What a group of runs can show: that a kind of step landed, by its number in [`STEPS`], then the
+/// counts of [`Seen`] that are no steps.
+const KINDS: usize = STEPS.len() + BESIDE.len();
+const BESIDE: [&str; 5] = [
+    "a time that shows in a run with no failure",
+    "a time that shows in a run with failures",
+    "a step with a write or a deletion that failed",
+    "a start from a store that lost writes",
+    "a new time that shows after a failure and a start",
+];
+
+impl Seen {
+    /// How often each of the [`KINDS`] came, with its name.
+    fn counts(&self) -> Vec<(&'static str, usize)> {
+        let beside = [
+            self.shown[0],
+            self.shown[1],
+            self.failed,
+            self.lost,
+            self.after,
+        ];
+        let names = STEPS.into_iter().chain(BESIDE);
+        names.zip(self.landed.into_iter().chain(beside)).collect()
     }
-    for seed in 1..=RUNS_WITH_FAILURES {
-        run(seed, 30, true, &mut seen);
-    }
-    let report: Vec<String> = STEPS
-        .iter()
-        .zip(seen.landed)
-        .map(|(step, count)| format!("{step}: {count}"))
-        .collect();
-    assert!(
-        seen.landed.iter().all(|count| *count > 0)
-            && seen.shown.iter().all(|count| *count > 0)
-            && [seen.failed, seen.lost, seen.after]
-                .iter()
-                .all(|count| *count > 0),
-        "{report:?}, shown {:?}, failed {}, lost {}, after {}",
-        seen.shown,
-        seen.failed,
-        seen.lost,
-        seen.after
-    );
 }
 
-/// The runs of [`a_time_that_shows_is_the_true_one`] with no failure, and those with failures.
-const RUNS: u64 = 5;
-const RUNS_WITH_FAILURES: u64 = 24;
+/// The steps of each run.
+const STEPS_OF_A_RUN: u64 = 30;
+
+/// The seeds of one test: those of its runs with no failure, or those of its runs with failures.
+struct Group {
+    faults: bool,
+    seeds: std::ops::RangeInclusive<u64>,
+    /// The kinds that the runs must show, by their place in [`Seen::counts`]. Each came five times or
+    /// more in the group when the groups were made, and the prune of the journal four times, so a small
+    /// change of the runs takes none away.
+    shows: &'static [usize],
+}
+
+impl Group {
+    /// Over random runs, a time that the server shows is the true time of the record. With no failure
+    /// and nothing taken back, every change after the store opened shows its time, through every
+    /// restart. With failures, a change shows its time where the process had no failure since its start
+    /// and no generation of it met the zone stopped. Breaks: prove every point; keep the rows of a zone
+    /// with no proof; leave a zone with no proof unrepaired at the start.
+    fn holds(&self) {
+        let mut seen = Seen::default();
+        for seed in self.seeds.clone() {
+            run(seed, STEPS_OF_A_RUN, self.faults, &mut seen);
+        }
+        let counts = seen.counts();
+        for kind in self.shows {
+            let (name, count) = counts[*kind];
+            assert!(count > 0, "no run shows {name}: {counts:?}");
+        }
+    }
+}
+
+/// The runs in groups, because all of them after each other take most of a minute.
+mod a_time_that_shows_is_the_true_one {
+    use super::*;
+
+    macro_rules! groups {
+        ($($test:ident: $group:expr,)*) => {
+            $(
+                #[test]
+                fn $test() {
+                    $group.holds();
+                }
+            )*
+
+            const GROUPS: &[Group] = &[$($group),*];
+        };
+    }
+
+    groups! {
+        with_no_failure: Group {
+            faults: false,
+            seeds: 1..=5,
+            shows: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 12],
+        },
+        with_failures_of_seeds_1_to_5: Group {
+            faults: true,
+            seeds: 1..=5,
+            shows: &[0, 1, 3, 4, 7, 8, 10, 11, 13, 14, 15],
+        },
+        with_failures_of_seeds_6_to_10: Group {
+            faults: true,
+            seeds: 6..=10,
+            shows: &[0, 1, 3, 4, 5, 8, 9, 10, 11, 13, 14, 15, 16],
+        },
+        with_failures_of_seeds_11_to_15: Group {
+            faults: true,
+            seeds: 11..=15,
+            shows: &[0, 1, 3, 4, 5, 7, 8, 10, 11, 13, 14, 15, 16],
+        },
+        with_failures_of_seeds_16_to_20: Group {
+            faults: true,
+            seeds: 16..=20,
+            shows: &[0, 1, 3, 7, 8, 10, 11, 13, 14, 15, 16],
+        },
+        with_failures_of_seeds_21_to_24: Group {
+            faults: true,
+            seeds: 21..=24,
+            shows: &[0, 1, 3, 4, 5, 9, 10, 13, 14, 15, 16],
+        },
+    }
+
+    /// The groups hold the seeds 1 to 5 with no failure and 1 to 24 with failures, each once.
+    /// Breaks: a seed left out; a seed in two groups.
+    #[test]
+    fn the_groups_hold_each_seed_once() {
+        let seeds = |faults: bool| -> Vec<u64> {
+            let groups = GROUPS.iter().filter(|group| group.faults == faults);
+            groups.flat_map(|group| group.seeds.clone()).collect()
+        };
+        assert_eq!(seeds(false), (1..=5).collect::<Vec<_>>());
+        assert_eq!(seeds(true), (1..=24).collect::<Vec<_>>());
+        assert_eq!(STEPS_OF_A_RUN, 30);
+    }
+
+    /// Every kind is one that some group must show. Break: a kind that no group names.
+    #[test]
+    fn the_groups_show_every_kind() {
+        let shown: BTreeSet<usize> = GROUPS
+            .iter()
+            .flat_map(|group| group.shows)
+            .copied()
+            .collect();
+        assert_eq!(shown, (0..KINDS).collect());
+    }
+}
