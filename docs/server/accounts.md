@@ -99,9 +99,12 @@ The override of the signing of a name goes on with no proof of the parent zone, 
 name unreachable for clients that validate. `POST /api/zone-signing/override/check` shows what
 stands and the risk of each way, and `POST /api/zone-signing/override` takes one way: to serve the
 zone signed again, to end its signing, also where only the hold of the name is left, or to delete a
-signed zone whose records do not read. A change of the configuration cannot end a signing on its
-own, so an account that can edit the zone and is no admin cannot do it either. Both routes need an
-admin. On the management socket, root and the user of the server use both with no account, because
+signed zone whose records do not read. A change of the configuration ends a signing only after the
+server saw, for the whole wait, that the parent zone has no DS record. Such a change needs no admin. It
+needs the right that the change always needs: `modify` on the section `zones` for the settings of the
+zone, or `delete` for a deletion of the zone. A rollback also needs `modify` on `history`. Before the wait
+ends, and for a name of local use such as `home.arpa`, the server refuses the change, and only the
+override ends the signing. Both routes need an admin. On the management socket, root and the user of the server use both with no account, because
 they can write the keys and the state of the signing on the disk already. A token or a session on
 the socket is judged by its role, so an operator's token there can do neither. The audit names the
 account, or `uid:N` for a caller on the socket, and keeps what the preview showed.
