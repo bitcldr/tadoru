@@ -123,7 +123,8 @@ const RIGHTS: readonly [string, Opened][] = [
   ["administrator", { role: "admin" }],
 ]
 for (const [name, account] of RIGHTS) {
-  test(`an account with ${name} sees the whole tab of a signed zone, with no button that changes it`, async () => {
+  const stops = name === "modify on zones" || name === "administrator"
+  test(`an account with ${name} sees the whole tab of a signed zone, ${stops ? "with" : "without"} Stop signing`, async () => {
     const page = open([answer(SIGNED)], account)
     const tab = within(await panel())
     await tab.findByRole("heading", { name: words("zones.signing.state.signed") })
@@ -134,6 +135,7 @@ for (const [name, account] of RIGHTS) {
       tab.getAllByRole("button").map((button) => button.getAttribute("aria-label") ?? button.textContent),
       [
         words("zones.signing.serialsAbout"),
+        ...(stops ? ["Stop signing"] : []),
         words("yourAccount.copy"),
         words("zones.signing.openKey", { tag: "60485" }),
       ],

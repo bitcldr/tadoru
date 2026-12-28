@@ -475,6 +475,7 @@ function ZoneBody({ id }: { id: string }) {
         enabled={zone.data.enabled}
         changes={rights.settings}
         frozen={zone.data.state === "frozen"}
+        tag={zone.etag}
         zone={id}
         name={header.name}
       />

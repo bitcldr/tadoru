@@ -13,6 +13,8 @@ import { KeysTable } from "@/features/zones/signing/keys-table"
 import { Lines } from "@/features/zones/signing/lines"
 import { signOffer } from "@/features/zones/signing/sign"
 import { type HeldSend, SignDrawer } from "@/features/zones/signing/sign-drawer"
+import { isStoppable } from "@/features/zones/signing/stop"
+import { StopDrawer } from "@/features/zones/signing/stop-drawer"
 import { signingKeys, signingLines, signingSerials, signingWarnings, signingWord } from "@/features/zones/signing/view"
 import type { Problem } from "@/lib/api/problem"
 import { textOf } from "@/lib/phrase"
@@ -34,14 +36,16 @@ type SigningTabProps = {
   changes: boolean
   // Whether the zone is frozen, so it takes no change.
   frozen: boolean
+  // The tag of the read of the zone, which "Stop signing" sends.
+  tag: string | undefined
   // The id of the zone, and its name as the page shows it.
   zone: string
   name: string
 }
 
 // The tab "Signing" of a primary zone: how far its signing is, what needs a look, its serials, its DS
-// records and its keys. Each account that can view the zone sees all of it, and "Sign zone" is there for one
-// that can change the zone. The page reads it when the tab opens.
+// records and its keys. Each account that can view the zone sees all of it. "Sign zone" and "Stop signing" are
+// there for one that can change the zone. The page reads it when the tab opens.
 export function SigningTab({
   read,
   problem,
@@ -51,11 +55,13 @@ export function SigningTab({
   enabled,
   changes,
   frozen,
+  tag,
   zone,
   name,
 }: SigningTabProps) {
   const { t, i18n } = useTranslation()
   const [signs, setSigns] = useState(false)
+  const [stops, setStops] = useState(false)
   // The last send of "Sign zone", while nobody knows what became of it.
   const [held, setHeld] = useState<HeldSend | null>(null)
   useUnsaved(held === null ? 0 : 1, UNKNOWN_WORDS)
@@ -79,7 +85,11 @@ export function SigningTab({
     setHeld(null)
   }
   const action =
-    offer === "sign" ? (
+    changes && isStoppable(signing) ? (
+      <Button type="button" variant="outline" className="self-start" onClick={() => setStops(true)}>
+        {t("zones.signing.stopSigning.open")}
+      </Button>
+    ) : offer === "sign" ? (
       <Button type="button" className="self-start" onClick={() => setSigns(true)}>
         {t("zones.signing.sign.open")}
       </Button>
@@ -133,6 +143,17 @@ export function SigningTab({
         reading={busy}
         held={held}
         onHold={setHeld}
+      />
+      <StopDrawer
+        open={stops}
+        onClose={() => setStops(false)}
+        zone={zone}
+        name={name}
+        tag={tag}
+        read={read}
+        problem={problem}
+        reading={busy}
+        onRead={onRetry}
       />
     </>
   )

@@ -417,4 +417,85 @@ export const ZONE_SIGNING_WORDS: readonly (readonly [string, string])[] = [
     "zones.signing.sign.retiredCopy",
     "No backup has that file. If the parent zone names its key, copy it to a safe place yourself.",
   ],
+  ["zones.signing.stopSigning.open", "Stop signing"],
+  ["zones.signing.stopSigning.sending", "Stopping"],
+  [
+    "zones.signing.stopSigning.remove",
+    "Delete the DS record of this zone at the parent zone. If a resolver has the key of this zone as a trust anchor, remove it there too.",
+  ],
+  [
+    "zones.signing.stopSigning.tellOthers",
+    "The tab goes on to show the record until the signing ends. Tell each person who manages this zone not to add it again.",
+  ],
+  [
+    "zones.signing.stopSigning.removeLocal",
+    "Remove the trust anchor of this zone from each resolver. The server cannot see a trust anchor.",
+  ],
+  ["zones.signing.stopSigning.parentNone", "At the last look, on {{at}}, the parent zone showed no DS record."],
+  ["zones.signing.stopSigning.parentHad", "At the last look, on {{at}}, the parent zone had a DS record of this zone."],
+  ["zones.signing.stopSigning.parentUnknown", "The server does not know what the parent zone shows."],
+  [
+    "zones.signing.stopSigning.wait",
+    "Wait. The server looks at the parent zone at least once a day, and each hour after it sees that the record is gone.",
+  ],
+  ["zones.signing.stopSigning.least", "The wait is 7 days or more."],
+  ["zones.signing.stopSigning.waitAt", "The wait is at {{done}} of {{span}}."],
+  [
+    "zones.signing.stopSigning.waitYourself",
+    "The server cannot see the parent zone, so it counts no wait. From the moment when no server of the parent zone has the DS record, wait 7 days yourself. If the largest TTL of that record and 3 days are longer, wait that time.",
+  ],
+  ["zones.signing.stopSigning.over", "The wait is over."],
+  ["zones.signing.stopSigning.notSeen", "The server did not see yet that the DS record is gone."],
+  [
+    "zones.signing.stopSigning.standing",
+    "The last look did not show that the record is gone, so the time stands still. Make sure that each server of the parent zone answers.",
+  ],
+  [
+    "zones.signing.stopSigning.seenAgain",
+    "The server saw a DS record again, so the wait starts again. Delete that record too.",
+  ],
+  [
+    "zones.signing.stopSigning.onceMore",
+    "The wait is over, but the server has to look at the parent zone once more. Read again in an hour.",
+  ],
+  [
+    "zones.signing.stopSigning.clock",
+    "The wait is over, but the server does not trust its clock. Make sure that the date of its machine is right. Then run tadoru zone clock resume there.",
+  ],
+  ["zones.signing.stopSigning.unknown", "The server cannot say how far the wait is. Read the log of the server."],
+  [
+    "zones.signing.stopSigning.absent",
+    "The server does not say now how far the wait is. Read again in a moment. If this stays, read the log of the server.",
+  ],
+  [
+    "zones.signing.stopSigning.other",
+    "The server cannot say how far the wait is. It gives this reason: {{word}}. Read the log of the server.",
+  ],
+  ["zones.signing.stopSigning.frozen", "Thaw the zone first."],
+  [
+    "zones.signing.stopSigning.decideLocal",
+    "Only then, an administrator ends the signing with this command on the server: tadoru zone signing override {{apex}} --leave. If a resolver still has the trust anchor, it refuses the zone.",
+  ],
+  [
+    "zones.signing.stopSigning.decideRouted",
+    "Only then, an administrator ends the signing with this command on the server: tadoru zone signing override {{apex}} --leave. If they run it earlier, each resolver that still has the record refuses the zone.",
+  ],
+  ["zones.signing.stopSigning.box", "The parent zone has no DS record of this zone now, and nobody added one today"],
+  [
+    "zones.signing.stopSigning.atOnce",
+    "This stops the signing at once. If somebody added a DS record, each resolver that checks signatures then refuses the zone. A resolver that still has the trust anchor refuses it too.",
+  ],
+  [
+    "zones.signing.stopSigning.moved",
+    "Another change of the server came first, so the signing did not stop. Read the steps again, and then try again.",
+  ],
+  [
+    "zones.signing.stopSigning.sent",
+    "It is not known yet if the signing stopped. The steps show what the server says now. If the zone is still signed, try again. A second try does no harm.",
+  ],
+  [
+    "zones.signing.stopSigning.gone",
+    "The state of the signing changed, so there is nothing to stop here now. The tab says what stands.",
+  ],
+  ["zones.signing.stopSigning.stopped", "Stopped the signing of {{name}}"],
 ]

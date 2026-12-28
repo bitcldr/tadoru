@@ -89,7 +89,8 @@ export type ZoneClockResumed = Gen.ZoneClockResumed
 // the rules of zone transfers and the notify list of a primary or a catalog
 // zone, or the defaults of a primary for a new record, a new NS set and its serial, or whether the records of a
 // primary take expiry times, or the member keys of a primary that a catalog
-// zone lists, where null takes the key out of the file. The
+// zone lists, where null takes the key out of the file. `signing.enabled` ends the signing of a primary, and
+// only the route of the signing turns it on. The
 // schema types the body as any object, so the console names the keys that it
 // sends.
 export type ZoneChange =
@@ -97,6 +98,7 @@ export type ZoneChange =
   | { "transfer.allow"?: TransferRuleBody[] | null; notify?: string[] | null }
   | { default_ttl?: number | null; ns_ttl?: number | null; serial?: SerialScheme | null }
   | { record_expiry?: boolean }
+  | { "signing.enabled": false }
   | {
       "update.allow"?: UpdateAllowRow[]
       "update.aging"?: null

@@ -200,7 +200,7 @@ function lookOf(look: LastLookRow): DsLook {
 // "2" and "7 days" of a wait, in the largest unit that fits the whole wait. The part that is over rounds
 // down and the whole rounds up, so the two are the same only where the whole wait is over. Null where the
 // answer has no numbers.
-function progress(
+export function progress(
   wait: { proved_seconds?: number; needed_seconds?: number } | undefined,
   lang: string,
 ): { done: string; span: string } | null {

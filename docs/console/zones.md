@@ -1485,7 +1485,8 @@ No release can sign zones yet, so the tab is not there. This section says what i
 can.
 
 The page reads the signing when you open the tab, and on "Read again". Each account that can view the zone
-sees the whole tab. One button changes the zone, "Sign zone". It needs the right `modify` on `zones`.
+sees the whole tab. Two buttons change the zone, "Sign zone" and "Stop signing". Each needs the right `modify`
+on `zones`.
 
 The first line is the state:
 
@@ -1571,6 +1572,45 @@ A signed zone has no such switch, because a new key there is a change of its key
 file back before the signatures end. A stopped zone that was signed before has no switch either: the parent zone
 can still name its key, so put the file back. A held name takes a new key with `tadoru zone signing on <zone-id> --new-key`
 on the server. [Signed zones](../server/signing.md) describes it.
+
+### Stop signing
+
+"Stop signing" is there for a signed zone. Its steps have an order, because a resolver that still has the DS
+record refuses a zone with no signatures:
+
+1. Delete the DS record at the parent zone. If a resolver has the key of the zone as a trust anchor, remove it
+   there too. The tab goes on to show the record until the signing ends, so tell each person who manages the
+   zone not to add it again. A line says what the parent zone had at the last look of the server.
+2. Wait. The server looks at the parent zone at least once a day, and each hour after it sees that the record is
+   gone. "The wait is at 2 of 7 days." says how far it is. The wait is longer where the server does not know the
+   TTL of the record, or where that TTL is long. "Read again" asks the server.
+3. When the wait is over, a box and the red "Stop signing" show. Look at the parent zone once more. Select the
+   box only if it has no DS record and nobody added one today. Then click "Stop signing".
+
+The last step is there only while the server says that the wait is over. Until then, the second step says why:
+
+| What the page says                                    | What to do                                                                 |
+| ----------------------------------------------------- | -------------------------------------------------------------------------- |
+| The server did not see yet that the DS record is gone | Make sure that you deleted it, and wait for the next look                  |
+| The last look did not show that the record is gone    | Correct the server of the parent zone that does not answer                 |
+| The server saw a DS record again                      | Delete that record too. The wait starts again                              |
+| The server has to look at the parent zone once more   | Click "Read again" in an hour                                              |
+| The server does not trust its clock                   | Correct the date of the machine, then run `tadoru zone clock resume` there |
+| The server cannot say how far the wait is             | Read the log of the server                                                 |
+| The server does not say now how far the wait is       | Click "Read again" in a moment. A change of the signing can be open        |
+| Thaw the zone first                                   | Thaw it, then click "Read again"                                           |
+
+The box is off each time that the form opens and after each new read. The server judges the stop again. If it
+refuses, the form shows its words, and the zone stays signed. After a success, a message says "Stopped the
+signing of" with the name of the zone, and the tab says "This zone is not signed". The key file stays on the
+server under another name.
+
+For a name of local use, such as one below `home.arpa`, the server cannot see a trust anchor. Where a forwarder
+or a stub zone covers the parent zone, the server cannot see a DS record. It counts no wait for the two, so the
+form has no box. It says what to remove and how long to wait by hand. After that, an administrator ends the
+signing with `tadoru zone signing override <apex> --leave` on the server. If they run it earlier, each resolver
+that still has the DS record or the trust anchor refuses the zone. [Signed zones](../server/signing.md)
+describes both.
 
 ### The DS record
 

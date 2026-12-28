@@ -18,11 +18,12 @@ import type { NsTtlStep } from "@/features/zones/ns-ttl"
 import { runZoneChange, zoneChange } from "@/features/zones/reads"
 import { noTagProblem } from "@/features/zones/remove"
 import type { CheckStep } from "@/features/zones/secondary-check/check"
+import type { StopStep } from "@/features/zones/signing/stop"
 import { transfersPendingAfter, type TransfersStep } from "@/features/zones/transfers/transfers"
 import { outcomeAfter } from "@/features/zones/unknown-outcome"
 import type { UpdatesStep } from "@/features/zones/updates/updates-edit"
 
-type Step = TransfersStep | NsTtlStep | CheckStep | ScopeStep | UpdatesStep | MemberStep | LeaveStep
+type Step = TransfersStep | NsTtlStep | CheckStep | ScopeStep | UpdatesStep | MemberStep | LeaveStep | StopStep
 
 type Options<S extends Step> = {
   id: string
@@ -31,7 +32,7 @@ type Options<S extends Step> = {
   // The form or the question shows.
   open: boolean
   // What the drawer does with an outcome: transfersStep, nsTtlStep,
-  // checkStep, scopeStep, updatesStep, memberStep or leaveStep.
+  // checkStep, scopeStep, updatesStep, memberStep, leaveStep or stopStep.
   step: (outcome: SentOutcome<Applied>, name: string) => S
   // The zone that a save changes, where it is not the zone of the page: a
   // member, from the page of its catalog zone. The tag still comes from the
