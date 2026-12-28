@@ -30812,7 +30812,7 @@
           },
           "signed": {
             "type": "boolean",
-            "description": "Whether the zone serves a signed version now. It is false for a zone that asks for a\nsignature and serves none, for a held name, and for a zone turned off or stopped."
+            "description": "Whether the zone serves a signed version now. It is also true for a secondary zone whose\nprimary signs it. It is false for a zone that asks for a signature and serves none, for a held\nname, and for a zone turned off or stopped."
           },
           "state": {
             "$ref": "#/components/schemas/ZoneEdits",
@@ -30839,7 +30839,7 @@
         "properties": {
           "algorithm": {
             "type": "string",
-            "description": "The algorithm that `[signing]` of `zone.toml` asks for, with the default filled in, also\nwhere it asks for no signature. Present for a primary zone, as `denial` and `signature_days`.",
+            "description": "The algorithm that `[signing]` of `zone.toml` asks for, with the default filled in, also\nwhere it asks for no signature. Present for a primary zone, as `denial` and `signature_days`.\nThe three are absent where `zone.toml` does not read.",
             "example": "ecdsap256sha256"
           },
           "denial": {
@@ -30875,7 +30875,7 @@
           },
           "parent": {
             "$ref": "#/components/schemas/ParentRow",
-            "description": "What the parent showed at the last look at this zone and this key file. Absent until a look\nran since the start of the server."
+            "description": "What the parent showed at the last look at this zone and this key file. Absent until a look\nran since the start of the server. Also absent for a held name and where the key file does not\nread, and an absent one then says nothing of the parent."
           },
           "parent_kind": {
             "type": "string",
@@ -30924,7 +30924,7 @@
           },
           "stop_wait": {
             "$ref": "#/components/schemas/StopWaitRow",
-            "description": "Where a change that ends the signing stands, judged as that change is. The read asks for no\nlook at the parent. Present while the server runs, for a zone that asks for a signature and\nwhose name was served signed or is held."
+            "description": "Where a change that ends the signing stands, judged as that change is. The read asks for no\nlook at the parent. Present while the server runs, for a zone that asks for a signature and\nwhose name was served signed or is held. Also absent while a change of the signing is open and\nwhere the facts of the signing are not known. A client reads an absent one as a wait that is\nnot over."
           },
           "warnings": {
             "type": "array",

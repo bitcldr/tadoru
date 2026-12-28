@@ -11833,8 +11833,9 @@ export type ZoneRow = {
      */
     serving?: ZoneState;
     /**
-     * Whether the zone serves a signed version now. It is false for a zone that asks for a
-     * signature and serves none, for a held name, and for a zone turned off or stopped.
+     * Whether the zone serves a signed version now. It is also true for a secondary zone whose
+     * primary signs it. It is false for a zone that asks for a signature and serves none, for a held
+     * name, and for a zone turned off or stopped.
      */
     signed: boolean;
     /**
@@ -11871,6 +11872,7 @@ export type ZoneSigning = {
     /**
      * The algorithm that `[signing]` of `zone.toml` asks for, with the default filled in, also
      * where it asks for no signature. Present for a primary zone, as `denial` and `signature_days`.
+     * The three are absent where `zone.toml` does not read.
      */
     algorithm?: string;
     /**
@@ -11900,7 +11902,8 @@ export type ZoneSigning = {
     name: string;
     /**
      * What the parent showed at the last look at this zone and this key file. Absent until a look
-     * ran since the start of the server.
+     * ran since the start of the server. Also absent for a held name and where the key file does not
+     * read, and an absent one then says nothing of the parent.
      */
     parent?: ParentRow;
     /**
@@ -11943,7 +11946,9 @@ export type ZoneSigning = {
     /**
      * Where a change that ends the signing stands, judged as that change is. The read asks for no
      * look at the parent. Present while the server runs, for a zone that asks for a signature and
-     * whose name was served signed or is held.
+     * whose name was served signed or is held. Also absent while a change of the signing is open and
+     * where the facts of the signing are not known. A client reads an absent one as a wait that is
+     * not over.
      */
     stop_wait?: StopWaitRow;
     /**
