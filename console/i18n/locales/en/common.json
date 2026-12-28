@@ -167,7 +167,8 @@
     "superseded": "A newer request replaced this one.",
     "commandRefused": "The Audit page shows that the server refused this change.",
     "tokenUnknown": "The server can have made the token.",
-    "logoutUnknown": "The console does not know if you are logged out. Log out once more."
+    "logoutUnknown": "The console does not know if you are logged out. Log out once more.",
+    "cookieUnknown": "The console does not know if you are logged out. Load this page again. If it opens your account, log out there."
   },
   "nav": {
     "monitor": "Monitor",

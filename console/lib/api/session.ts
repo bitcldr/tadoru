@@ -14,6 +14,7 @@ import { secretChange } from "./secret-change.ts"
 import {
   BAD_BODY_PROBLEM_TYPE,
   consoleProblem,
+  COOKIE_UNKNOWN_PROBLEM_TYPE,
   endsSession,
   FORGERY_TOKEN_PROBLEM_TYPE,
   LOGOUT_UNKNOWN_PROBLEM_TYPE,
@@ -351,15 +352,14 @@ export function logOut(send?: typeof fetch): Promise<Result<undefined>> {
 // console cannot learn that, the logout did not work, and it says so. On any other
 // refusal, the store stays. While the request runs, the
 // store marks the logout. So a clear in that time ends the session with the
-// reason "logout", and the dashboard opens the login page with no next. The
-// answer acts only on the session that sent the request. A newer login stops
-// the request, and the answer gives a superseded problem.
+// reason "logout", and the dashboard opens the login page with no next. A newer login stops
+// the request, and the answer gives a superseded problem and touches nothing. Any other answer acts on the
+// session of that moment, because another read can renew the session while the logout runs.
 async function endSession(signal: AbortSignal, send?: typeof fetch): Promise<Result<undefined>> {
   const account = session.get()?.identity.id
   session.beginLogout()
   if (isRenewing()) await renewed()
   if (signal.aborted) return SUPERSEDED
-  const generation = session.generation()
   // The end of the session is the matter of this function, so the handler of a 401 does not run.
   const leave = (csrf?: string) =>
     call(
@@ -381,18 +381,24 @@ async function endSession(signal: AbortSignal, send?: typeof fetch): Promise<Res
       if (!answer.ok && answer.problem.type === FORGERY_TOKEN_PROBLEM_TYPE) answer = LOGOUT_UNKNOWN
     }
   }
+  if (signal.aborted) return SUPERSEDED
   if (answer.ok || answer.problem.status === 401) {
-    session.clear(generation)
+    if (session.get()?.identity.id === account) session.clear()
     return { ok: true, data: undefined, etag: undefined }
   }
-  if (signal.aborted) return SUPERSEDED
-  if (session.generation() === generation) session.cancelLogout()
-  return answer
+  session.cancelLogout()
+  return answer === LOGOUT_UNKNOWN && session.get() === null ? COOKIE_UNKNOWN : answer
 }
 
 const LOGOUT_UNKNOWN: Result<never> = {
   ok: false,
   problem: consoleProblem(LOGOUT_UNKNOWN_PROBLEM_TYPE, "the server did not say whose session the cookie opens"),
+}
+
+// The same after the end of the session: the login page has no "Log out".
+const COOKIE_UNKNOWN: Result<never> = {
+  ok: false,
+  problem: consoleProblem(COOKIE_UNKNOWN_PROBLEM_TYPE, "the server did not say whose session the cookie opens"),
 }
 
 // The forgery token of the session that the cookie of the browser opens. "none" where it opens no session of

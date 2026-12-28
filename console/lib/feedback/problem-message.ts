@@ -3,6 +3,7 @@
 import {
   BAD_BODY_PROBLEM_TYPE,
   COMMAND_REFUSED_PROBLEM_TYPE,
+  COOKIE_UNKNOWN_PROBLEM_TYPE,
   NETWORK_PROBLEM_TYPE,
   type Problem,
   SUPERSEDED_PROBLEM_TYPE,
@@ -37,6 +38,7 @@ const CONSOLE_PROBLEMS = new Map<string, string>([
   [COMMAND_REFUSED_PROBLEM_TYPE, "problem.commandRefused"],
   [TOKEN_UNKNOWN_PROBLEM_TYPE, "problem.tokenUnknown"],
   [LOGOUT_UNKNOWN_PROBLEM_TYPE, "problem.logoutUnknown"],
+  [COOKIE_UNKNOWN_PROBLEM_TYPE, "problem.cookieUnknown"],
 ])
 
 // A problem document of the server gives its title and detail as they are.

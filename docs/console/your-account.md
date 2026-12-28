@@ -117,7 +117,9 @@ in no message, in no address and not in the storage of the browser. When you lea
 
 If you log out while the server looks at your first code, the console waits for that answer first. It then logs
 out the session that the browser has now. If it cannot learn which one that is, it says "The console does not know
-if you are logged out. Log out once more."
+if you are logged out. Log out once more." If your session on the page is over by then, the login page shows. The
+message then says "The console does not know if you are logged out. Load this page again. If it opens your
+account, log out there."
 
 To close the panel before the end:
 

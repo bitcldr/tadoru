@@ -4,7 +4,7 @@ import { afterEach, test } from "node:test"
 import { setUnauthorizedHandler } from "../../../lib/api/client.ts"
 import { readHealth } from "../../../lib/api/health.ts"
 import { askFactor, beginFactor, turnFactorOn } from "../../../lib/api/second-factor.ts"
-import { logOut } from "../../../lib/api/session.ts"
+import { logOut, readOwnRights } from "../../../lib/api/session.ts"
 import * as session from "../../../lib/session/store.ts"
 import { type Call, headersOf, heldFetch, json, problem, stalledFetch, stubFetch } from "../../helpers.ts"
 
@@ -314,6 +314,48 @@ test("a logout that cannot learn whose cookie the browser has did not work, and 
     assert.equal(!answer.ok && answer.problem.type, "console/logout-unknown")
     assert.equal(session.state().kind, "active")
   }
+})
+
+test("a logout ends the session that another read renewed while it ran, and a refused one gives it back", async () => {
+  for (const [last, ends] of [
+    [() => new Response(null, { status: 204 }), true],
+    [() => problem(503, { type: "about:blank", title: "Busy" }), false],
+  ] as const) {
+    start()
+    const mine = waiting()
+    const { calls, send } = server({
+      "DELETE session": () => (calls.at(-1)?.csrf === "token-2" ? last() : FORGERY()),
+      "GET session": mine.answer,
+    })
+    const out = logOut(send)
+    await settled()
+    assert.equal(calls.at(-1)?.route, "GET session")
+    assert.equal(await readOwnRights(server({ "GET session": () => json(ADA_ON) }).send), "read")
+    assert.deepEqual([session.state().kind, session.get()?.csrf], ["leaving", "token-2"])
+    mine.give(json(ADA_ON))
+    assert.equal((await out).ok, ends)
+    if (ends) assert.deepEqual(session.state(), { kind: "none", reason: "logout" })
+    else assert.equal(session.state().kind, "active")
+  }
+})
+
+test("a logout whose session ended first, and that learns nothing, does not ask for another logout", async () => {
+  start()
+  const first = waiting()
+  const busy = () => problem(503, { type: "about:blank", title: "Busy" })
+  const { calls, send } = server({ "PUT totp": first.answer, "GET session": busy })
+  const on = turnFactorOn("1", FIRST, send)
+  await readHealth(undefined, stubFetch(NO_SESSION).send)
+  const out = logOut(send)
+  first.lose()
+  await on
+  const answer = await out
+  assert.equal(session.get(), null)
+  assert.equal(!answer.ok && answer.problem.type, "console/cookie-unknown")
+  assert.deepEqual(
+    calls.map((call) => call.route),
+    ["PUT totp", "GET session", "GET session"],
+  )
 })
 
 test("a logout leaves the cookie of another account that logged in with another tab", async () => {
