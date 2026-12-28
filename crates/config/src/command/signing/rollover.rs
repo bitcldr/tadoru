@@ -274,13 +274,18 @@ impl Rests {
         }
     }
 
-    /// Whether the look is still young enough by `clock`. The transaction of the decision asks it, after
-    /// the wait for the turn of its write. A start has no look.
-    pub(super) fn is_good(&self, clock: &SharedClock) -> bool {
+    /// Whether the look is still young enough by `clock` and no look said since [`Self::hold`] that
+    /// it saw the old keys, which `marks` do not hold back. The transaction of the decision asks it,
+    /// after the wait for the turn of its write. A start has no look.
+    pub(super) fn is_good(&self, clock: &SharedClock, marks: Option<&HeldMarks<'_>>) -> bool {
         hooks::in_write();
         match self {
             Self::Ready => true,
-            Self::Looked(looked) => is_fresh(clock.age_of(&looked.look)),
+            Self::Looked(looked) => {
+                let is_stopped =
+                    |marks: &HeldMarks<'_>| looked.waits.iter().any(|wait| marks.stop(wait));
+                is_fresh(clock.age_of(&looked.look)) && !marks.is_some_and(is_stopped)
+            }
         }
     }
 }

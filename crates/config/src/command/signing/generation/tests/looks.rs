@@ -1046,9 +1046,11 @@ fn a_look_that_is_too_old_ends_nothing_and_asks_for_another() {
 }
 
 /// The right to end is asked again where the decision is written: a DS that a look saw, a write of
-/// the look that did not end, the age of the look, also in the transaction, and the clock.
+/// the look that did not end, the age of the look, and the clock. A look says the first two and its
+/// age passes also while the write waits for its turn. A clock that lets no wait end asks for no
+/// look.
 /// Breaks: the marks are not asked again, or are not held to the write. The age or the clock is not
-/// asked again.
+/// asked again. The transaction asks for no word of a look. The clock refusal asks for a look.
 #[test]
 fn what_permits_the_end_is_asked_again_at_the_write() {
     #[derive(Debug, Clone, Copy)]
@@ -1057,6 +1059,8 @@ fn what_permits_the_end_is_asked_again_at_the_write() {
         NotWritten,
         Age,
         AgeInTheWrite,
+        ComingInTheWrite,
+        NotWrittenInTheWrite,
         HeldClock,
     }
     for comes in [
@@ -1064,6 +1068,8 @@ fn what_permits_the_end_is_asked_again_at_the_write() {
         Comes::NotWritten,
         Comes::Age,
         Comes::AgeInTheWrite,
+        Comes::ComingInTheWrite,
+        Comes::NotWrittenInTheWrite,
         Comes::HeldClock,
     ] {
         let disk = public();
@@ -1078,14 +1084,29 @@ fn what_permits_the_end_is_asked_again_at_the_write() {
                 Comes::NotWritten => signing.write_failed(&wait),
                 Comes::Age => OLD_AT.set(1),
                 Comes::AgeInTheWrite => IN_WRITE.set(Some(Box::new(|| OLD_AT.set(1)))),
+                Comes::ComingInTheWrite => {
+                    let manager = Arc::clone(&manager);
+                    IN_WRITE.set(Some(Box::new(move || {
+                        manager.zones().signing().old_coming(&wait);
+                    })));
+                }
+                Comes::NotWrittenInTheWrite => {
+                    let manager = Arc::clone(&manager);
+                    IN_WRITE.set(Some(Box::new(move || {
+                        manager.zones().signing().write_failed(&wait);
+                    })));
+                }
                 Comes::HeldClock => hands.wall.store(T0 - 86_400, Ordering::SeqCst),
             }
         });
         let refused = public_off(&server, "off").unwrap_err();
-        assert!(
-            refused.contains("not for what stands now"),
-            "{comes:?}: {refused}"
-        );
+        let (said, asked) = match comes {
+            Comes::HeldClock => ("lets no wait end now", 0),
+            _ => ("not for what stands now", 1),
+        };
+        assert!(refused.contains(said), "{comes:?}: {refused}");
+        let looks = server.manager.zones().signing().asked_looks();
+        assert_eq!(looks.len(), asked, "{comes:?}");
         assert_eq!(rows(&disk).served_signed.len(), 1, "{comes:?}");
         IN_WRITE.set(None);
         OLD_AT.set(0);

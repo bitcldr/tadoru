@@ -225,6 +225,11 @@ struct Disk {
     asked: Mutex<Vec<(ZoneId, u64)>>,
     /// The waits whose row lacks what a look found.
     unsure: Mutex<Vec<WaitKind>>,
+    /// For each write that takes the last look of the wait before an end of signing away, whether
+    /// its word was said when the write began.
+    said_first: Mutex<Vec<bool>>,
+    /// The next writes that carry a TTL of a DS record do not end.
+    refuses_ttl: AtomicUsize,
 }
 
 impl Disk {
@@ -247,6 +252,8 @@ impl Disk {
             confirmed: Mutex::default(),
             asked: Mutex::default(),
             unsure: Mutex::default(),
+            said_first: Mutex::default(),
+            refuses_ttl: AtomicUsize::default(),
         })
     }
 
@@ -401,6 +408,29 @@ impl Store for Disk {
             if let LookWrite::SawParent { begun, .. } = &mut write {
                 begun.boot_id = [0; 16];
             }
+        }
+        if let LookWrite::PutWait { wait, .. } = &write
+            && wait.kind == WaitKind::Unsigned
+            && wait.boot_id == [0; 16]
+        {
+            let is_said = self.unsure.lock().unwrap().contains(&wait.kind);
+            self.said_first.lock().unwrap().push(is_said);
+        }
+        let has_ttl = match &write {
+            LookWrite::PutWait { ds_ttl, .. } | LookWrite::SawParent { ds_ttl, .. } => {
+                ds_ttl.is_seen()
+            }
+            _ => false,
+        };
+        let is_refused = has_ttl
+            && self
+                .refuses_ttl
+                .try_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+                    left.checked_sub(1)
+                })
+                .is_ok();
+        if is_refused {
+            return Err(LookNotWritten::Changed);
         }
         self.store_write(seen, write)
     }
@@ -2239,9 +2269,11 @@ fn a_ds_mark_is_said_before_its_write_has_a_thread() {
     });
 }
 
-/// A write that takes the last look of the wait before an end of signing away and does not end says
-/// so, until a write of that row ends.
-/// Breaks: a failed write says nothing. A later write does not take it back.
+/// A write that takes the last look of the wait before an end of signing away says so before it
+/// begins, so a save that waits behind it is refused where it does not end, until a write of that row
+/// ends.
+/// Breaks: the word comes after the write. A failed write says nothing. A later write does not take
+/// it back.
 #[tokio::test]
 async fn a_cut_that_is_not_written_is_said_until_a_write_ends() {
     let dir = tempfile::tempdir().unwrap();
@@ -2259,8 +2291,44 @@ async fn a_cut_that_is_not_written_is_said_until_a_write_ends() {
     look_once(&network, &store, &host, &clock, hour).await;
     let unsure = store.unsure.lock().unwrap().clone();
     assert!(unsure.contains(&WaitKind::Unsigned), "{unsure:?}");
+    let said = store.said_first.lock().unwrap().clone();
+    assert!(
+        !said.is_empty() && said.iter().all(|said| *said),
+        "{said:?}"
+    );
 
     *store.refuses.lock().unwrap() = Refuses::Nothing;
     look_once(&network, &store, &host, &clock, hour).await;
     assert!(!store.unsure.lock().unwrap().contains(&WaitKind::Unsigned));
+}
+
+/// The TTL of a DS record that the earlier writes of a look could not keep is stored with the last
+/// write of the wait before an end of signing.
+/// Break: that write stores no TTL.
+#[tokio::test]
+async fn the_last_write_of_a_look_keeps_the_ttl_of_a_ds_set() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::new();
+    let clock = host.clock(dir.path());
+    let file = csk();
+    let network = Net::new(&file, &[(1, Shows::Keys)]);
+    let store = Disk::new(Some(held(file)));
+    look_once(&network, &store, &host, &clock, Duration::ZERO).await;
+    {
+        let mut parent = network.parent.lock().unwrap();
+        parent[0].ds = DsAnswer::TooMany;
+        parent[0].ttl = DsTtl {
+            largest: dns_proto::Ttl::new(777),
+            not_known: false,
+        };
+    }
+    // The new start, the write of the TTL alone, and the write of the list.
+    store.refuses_ttl.store(3, Ordering::SeqCst);
+    look_once(&network, &store, &host, &clock, Duration::from_secs(3_600)).await;
+    assert_eq!(store.refuses_ttl.load(Ordering::SeqCst), 0);
+    let keeps = |one: &Wrote| {
+        matches!(one, Wrote::Put { wait, ds_ttl, .. }
+            if wait.kind == WaitKind::Unsigned && ds_ttl.largest == Some(777))
+    };
+    assert!(store.wrote().iter().any(keeps), "{:?}", store.wrote());
 }

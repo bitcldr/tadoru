@@ -108,7 +108,7 @@ impl OldSeen {
         self.unsure().contains(&About::of(wait))
     }
 
-    fn say(&self, wait: &SigningWait) {
+    pub(super) fn say(&self, wait: &SigningWait) {
         let about = About::of(wait);
         let mut coming = self.coming();
         if !coming.contains(&about) {
@@ -220,8 +220,8 @@ impl SigningHandle<'_> {
         self.manager.renewal_marks.old_seen.written(mark);
     }
 
-    /// Say that the write which takes the last look of `wait` away did not end, so its row still
-    /// holds what an earlier look found. Nothing ends on it until [`Self::write_ended`].
+    /// Say that a write which takes the last look of `wait` away begins. Until [`Self::write_ended`]
+    /// its row can hold what an earlier look found, and nothing ends on it.
     pub fn write_failed(self, wait: &SigningWait) {
         self.manager.renewal_marks.old_seen.set_unsure(wait, true);
     }

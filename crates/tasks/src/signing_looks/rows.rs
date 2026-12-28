@@ -150,6 +150,11 @@ impl<S: Store> Writer<S> {
             }
             _ => None,
         };
+        // A write that takes the last look away says so first. A save that waits behind the write
+        // then finds the word, also before this task hears that the write did not end.
+        if let Some(wait) = ds_wait.as_ref().filter(|wait| wait.boot_id == [0; 16]) {
+            self.store.write_failed(wait);
+        }
         match self.store.write(&self.zone, write, &owes) {
             Ok(revision) => {
                 if let Some(wait) = &ds_wait {
@@ -168,10 +173,6 @@ impl<S: Store> Writer<S> {
                         error = &error as &(dyn std::error::Error + 'static),
                         "a look at a signed zone could not write what it saw"
                     );
-                }
-                // A write that takes the last look away did not end, so the row says too much.
-                if let Some(wait) = ds_wait.filter(|wait| wait.boot_id == [0; 16]) {
-                    self.store.write_failed(&wait);
                 }
                 self.debts.cut(zone);
                 None
@@ -462,7 +463,7 @@ impl<S: Store> Writer<S> {
                     goal: 0,
                     revision: 0,
                 };
-                self.put(rows, with_time(next, begun), old, DsTtlSeen::default());
+                self.put(rows, with_time(next, begun), old, parent.ds_ttl());
             }
             return;
         };
@@ -481,7 +482,7 @@ impl<S: Store> Writer<S> {
             needed_ms: row.needed_ms.max(needed),
             ..with_time(row, running(run))
         };
-        self.put(rows, next, old, DsTtlSeen::default());
+        self.put(rows, next, old, parent.ds_ttl());
     }
 
     /// The length of the wait before the zone can go unsigned, in milliseconds: as long as a

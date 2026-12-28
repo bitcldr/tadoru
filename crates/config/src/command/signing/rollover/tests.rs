@@ -3,6 +3,7 @@ use signer::{KeyMode, KeyRole, NewKeyAlgorithm, RolloverState, SigningAlgorithm,
 use state::ActiveZsk;
 
 use super::*;
+use crate::command::witness::tests::sweeps::clock_with;
 
 const NOW: i64 = 1_800_000_000;
 
@@ -160,4 +161,47 @@ fn a_look_is_good_for_an_hour() {
     assert!(is_fresh(Some(hour - Duration::from_nanos(1))));
     assert!(!is_fresh(Some(hour)));
     assert!(!is_fresh(None));
+}
+
+/// The transaction of a step asks again for a look that spoke after the marks were held: it says so
+/// with no wait for them.
+/// Breaks: the transaction asks for the age alone, or for the first wait alone.
+#[test]
+fn a_look_that_speaks_while_the_marks_are_held_takes_the_step_back() {
+    let (_dir, clock) = clock_with(
+        u64::try_from(NOW).unwrap(),
+        tadoru_core::Clock::Synchronized,
+    );
+    let now = clock.with_signing_time(Ask::default(), |moment| moment.wait);
+    let now = now.unwrap();
+    let wait = SigningWait {
+        apex: b"\x01a\x04test\x00".to_vec(),
+        kind: WaitKind::Dnskey,
+        restore: None,
+        key_identity: None,
+        serial: None,
+        needed_ms: 0,
+        proved_ms: 0,
+        boot_id: [0; 16],
+        boot_ms: 0,
+        goal: 0,
+        revision: 1,
+    };
+    let other = SigningWait {
+        kind: WaitKind::Signature,
+        ..wait.clone()
+    };
+    let rests = Rests::Looked(Box::new(Looked {
+        waits: vec![other, wait.clone()],
+        goal: 0,
+        facts: Vec::new(),
+        ds_ttl: DsTtlSeen::default(),
+        look: now,
+        ends: Ends::Nothing,
+    }));
+    let seen = OldSeen::default();
+    let marks = rests.hold(&seen, &now).unwrap();
+    assert!(rests.is_good(&clock, marks.as_ref()));
+    seen.say(&wait);
+    assert!(!rests.is_good(&clock, marks.as_ref()));
 }

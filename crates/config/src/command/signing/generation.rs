@@ -29,7 +29,7 @@ use zone::{
 use zone_store::zone_clock::{Ask, SharedClock, SigningTime, WaitLook};
 
 use super::admission::{NoPass, Room};
-use super::ds_gone::Judged;
+use super::ds_gone::{Judged, NotStanding, NotYet};
 use super::rollover::is_fresh;
 
 use super::guard::{Candidate, Cause, Changed, Kind, Policied, kind_of, meta_of};
@@ -1459,23 +1459,29 @@ impl Locked<'_> {
             };
             let marks = match self.still_gone(&waits, look) {
                 Ok(marks) => marks,
-                Err(id) => return changed(id),
+                Err(NotStanding::Wait(id)) => return changed(id),
+                // Another look does not help, so none is asked for.
+                Err(NotStanding::Clock(id)) => {
+                    ended.set(Some(id));
+                    return Err(End::Waits(NotYet::Clock.says()));
+                }
             };
             // Asked in the transaction, so no wait for the turn of this write comes after it.
-            let aged = Cell::new(None);
+            let gone = Cell::new(None);
             let is_good = || {
                 super::rollover::hooks::in_write();
-                let old = waits
-                    .iter()
-                    .find(|(_, wait)| !is_fresh(clock.age_of_row(wait.boot_id, wait.boot_ms)));
-                aged.set(old.map(|&(id, _)| id.clone()));
-                old.is_none()
+                let taken = waits.iter().find(|(_, wait)| {
+                    self.is_taken_back(&marks, wait)
+                        || !is_fresh(clock.age_of_row(wait.boot_id, wait.boot_ms))
+                });
+                gone.set(taken.map(|&(id, _)| id.clone()));
+                taken.is_none()
             };
             let written = self.on_store(before, |store, basis| {
                 store.decide_while(decision, &is_good, basis, now)
             });
             drop(marks);
-            match aged.take() {
+            match gone.take() {
                 Some(id) => changed(id),
                 None => Ok(written),
             }

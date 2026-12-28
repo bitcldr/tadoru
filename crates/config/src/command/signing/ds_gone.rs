@@ -139,6 +139,14 @@ pub(super) enum NotYet {
     Unconfirmed,
 }
 
+/// Why no end of signing rests on a judged wait any more, with the first zone that it is about.
+pub(super) enum NotStanding {
+    /// The clock of the server lets no wait end now, so no look helps.
+    Clock(ZoneId),
+    /// A look says that the wait does not stand.
+    Wait(ZoneId),
+}
+
 impl NotYet {
     /// What a refusal says to the person, as whole sentences.
     pub(super) fn says(self) -> String {
@@ -317,24 +325,32 @@ impl Locked<'_> {
 
     /// The marks, held for the decision that rests on `waits`, where the clock at `now` lets a wait
     /// end and no look says that one of them does not stand. The caller keeps them until the decision
-    /// is written or refused, and asks the age of each look in the transaction of the write.
+    /// is written or refused, and asks [`Self::is_taken_back`] and the age of each look in the
+    /// transaction of the write.
     ///
     /// # Errors
     ///
-    /// The zone of the first wait that does not stand. It asks for a look at that zone.
+    /// [`NotStanding`].
     pub(super) fn still_gone<'m>(
         &'m self,
         waits: &[(&ZoneId, &SigningWait)],
         now: &WaitLook,
-    ) -> Result<HeldMarks<'m>, ZoneId> {
-        let marks = self.renewal_marks.old_seen.hold();
-        let stands = |wait: &SigningWait| {
-            now.end().is_ok() && !marks.stop(wait) && !self.renewal_marks.old_seen.is_unsure(wait)
-        };
-        match waits.iter().find(|(_, wait)| !stands(wait)) {
-            None => Ok(marks),
-            Some(&(id, _)) => Err(id.clone()),
+    ) -> Result<HeldMarks<'m>, NotStanding> {
+        if let Some(&(id, _)) = waits.first().filter(|_| now.end().is_err()) {
+            return Err(NotStanding::Clock(id.clone()));
         }
+        let marks = self.renewal_marks.old_seen.hold();
+        let taken = (waits.iter()).find(|(_, wait)| self.is_taken_back(&marks, wait));
+        match taken {
+            None => Ok(marks),
+            Some(&(id, _)) => Err(NotStanding::Wait(id.clone())),
+        }
+    }
+
+    /// Whether a look says that `wait` does not stand. A look says it with no wait for `marks`, so
+    /// the transaction of a write asks this again.
+    pub(super) fn is_taken_back(&self, marks: &HeldMarks<'_>, wait: &SigningWait) -> bool {
+        marks.stop(wait) || self.renewal_marks.old_seen.is_unsure(wait)
     }
 
     /// Refuse a change that ends a signing by what the looks judged, where the routes of

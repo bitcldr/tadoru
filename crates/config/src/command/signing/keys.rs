@@ -988,7 +988,8 @@ impl Locked<'_> {
                     .or_else(waits)?,
                 None => None,
             };
-            let is_good = || rests_on.as_ref().is_none_or(|rests| rests.is_good(clock));
+            let is_good =
+                || (rests_on.as_ref()).is_none_or(|rests| rests.is_good(clock, marks.as_ref()));
             let written = write(&is_good);
             // The write is the point of the decision, also where it gives an error with no known end.
             // The proof after such an error only syncs and reads what this write left. So a mark that
