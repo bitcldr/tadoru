@@ -371,6 +371,18 @@ impl Seal {
     }
 }
 
+/// Whether [`remove`] can get to the key file: the path of the state root still names the one that `owner` holds,
+/// and each directory above the file stands as the server makes it, or is not there. A command that removes the
+/// second factors first asks here before it, so it does not end with the factors gone and the key in place. It
+/// changes nothing.
+///
+/// # Errors
+///
+/// Why [`remove`] gives that error too.
+pub fn removable(owner: &state::owner::Owner) -> Result<(), Failed> {
+    Files::pinned(owner)?.walk(Leaf::Accounts, false).map(drop)
+}
+
 /// Take the key file away, for a command that removed every second factor first. `true` where a key was there.
 ///
 /// No server runs beside it, because `owner` holds the state root. The file goes by its name alone and nothing

@@ -585,9 +585,10 @@ The routes take the account's identifier rather than its name, because a name mo
 identifier never does. `GET /api/accounts` answers with both, so a person works by name and
 a program works by identifier.
 
-Or use `tadoru accounts`, which works whether or not the server is running. It refuses while a
-restore of the state root runs, and after a restore that stopped half-way, because a restore can
-replace the accounts with those of its archive. It then reads and changes no account.
+Or use `tadoru accounts`, which works whether or not the server is running, except `totp-off --all`.
+That one needs the server stopped. Each of them refuses while a restore of the state root runs, and
+after a restore that stopped half-way, because a restore can replace the accounts with those of its
+archive. It then reads and changes no account.
 [The command line](cli.md) has every subcommand and flag.
 
 ### Turn an account off
@@ -626,7 +627,8 @@ A new password does not turn the account on.
 
 ### Take a second factor away
 
-No page and no route of this build sets up a second factor yet. The command for the way back comes first.
+No page and no route of this build sets up a second factor or takes one away yet. The command for the way back comes
+first, and it works on the host alone.
 
 If a person lost the phone and the recovery codes, take the second factor away on the host of the server. The server can
 run:
@@ -635,20 +637,26 @@ run:
 tadoru accounts totp-off bob
 ```
 
-The password alone opens the account after that. The command also removes the recovery codes and ends the sessions of the
-account. The API tokens, the role and the password stay. It needs no proof, because whoever runs it can write the file of
-the accounts. The history has a row `totp-off`.
+A login to the account asks for no second factor after that. If the account is off, it stays off. If it has no
+password, set one with `tadoru accounts password` before the person logs in. The command also removes the recovery codes
+and ends the sessions of the account. The API tokens, the role and the password stay. It needs no proof, because whoever
+runs it can write the file of the accounts. The history has a row `totp-off`.
 
 If the file `secrets/accounts/seal.key` leaked, somebody can compute the codes of every phone. Then take all second
 factors away and remove the key:
 
 1. Stop the server.
-2. Run `tadoru accounts totp-off --all`.
+2. Run the command as the user of the server: `sudo -u tadoru tadoru accounts totp-off --all`.
 3. Start the server, and have each person set up a second factor again.
 4. Look through the API tokens, because the command keeps them. Revoke each one that you do not know.
 
-The command removes the second factors first and the key last. If it stops in between, run it again. It keeps the key
-while a second factor is left. The next second factor that somebody sets up makes a new key.
+Before it changes anything, the command makes sure that it can remove the key. If it cannot, for example because root
+runs it, it refuses and changes nothing. It removes the second factors first and the key last. If it stops in between, run it again. If it
+names a fault, such as a directory in the place of the key file, correct that first.
+
+It keeps the key while a second factor is left. It also keeps the key while another program reads `state.sqlite`, because
+`state.sqlite-wal` can then hold older copies of the second factors. Stop that program, and run the command again. The
+next second factor that somebody sets up makes a new key.
 
 An archive from before the command holds the old second factors, and one with a passphrase can hold the old key. So run
 `tadoru accounts totp-off --all` again after a restore of such an archive.

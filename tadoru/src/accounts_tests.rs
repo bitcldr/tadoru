@@ -859,9 +859,7 @@ fn a_stop_between_the_rows_and_the_key_ends_at_the_next_run() {
     let stopped = {
         let roots = roots.clone();
         std::thread::spawn(move || {
-            HELD.with(|hook| {
-                *hook.borrow_mut() = Some(Box::new(|| panic!("the stop of the test")));
-            });
+            hold_with(|| panic!("the stop of the test"));
             with_store(every_factor(), &roots, 200)
         })
     };
@@ -877,12 +875,10 @@ fn a_stop_between_the_rows_and_the_key_ends_at_the_next_run() {
 fn a_factor_that_is_left_keeps_the_key() {
     let (_dir, roots, key) = two_factors();
     let again = roots.clone();
-    HELD.with(|hook| {
-        *hook.borrow_mut() = Some(Box::new(move || {
-            let store = AuthStore::open(&again.state.path).unwrap();
-            let bob = store.account_named("bob").unwrap().unwrap();
-            state::auth::testing::put_closed_factor(&store, &bob.id, None).unwrap();
-        }));
+    hold_with(move || {
+        let store = AuthStore::open(&again.state.path).unwrap();
+        let bob = store.account_named("bob").unwrap().unwrap();
+        state::auth::testing::put_closed_factor(&store, &bob.id, None).unwrap();
     });
     let refused = with_store(every_factor(), &roots, 200).unwrap_err();
     HELD.with(|hook| *hook.borrow_mut() = None);
@@ -908,25 +904,173 @@ fn a_key_that_stays_is_said() {
     assert_eq!((holders_in(&roots), key.exists()), (0, true));
 }
 
-/// `--all` waits for a backup that copies the state root, and changes nothing until that ends. Break: leave out
-/// the lock that a backup holds.
+/// How long a test waits for a step that must come.
+const SOON: std::time::Duration = std::time::Duration::from_secs(60);
+
+fn hold_with(hook: impl FnMut() + 'static) {
+    HELD.with(|held| *held.borrow_mut() = Some(Box::new(hook)));
+}
+
+/// A share of the lock that a backup holds while it copies.
+fn a_backup(roots: &Roots) -> state::prune_lock::PruneLock {
+    state::prune_lock::PruneLock::make(&roots.state.path).unwrap();
+    state::prune_lock::PruneLock::share(&roots.state.path)
+        .unwrap()
+        .expect("the lock of a backup")
+}
+
+/// `--all` waits for a backup that copies the state root, and changes nothing until that ends. The command itself
+/// says when it waits. Break: leave out the lock that a backup holds.
 #[test]
 fn every_factor_waits_for_a_backup() {
     let (_dir, roots, key) = two_factors();
-    state::prune_lock::PruneLock::make(&roots.state.path).unwrap();
-    let backup = state::prune_lock::PruneLock::share(&roots.state.path)
-        .unwrap()
-        .expect("the lock of a backup");
+    let backup = a_backup(&roots);
+    let (waits, waiting) = std::sync::mpsc::channel();
+    let (ends, ended) = std::sync::mpsc::channel();
     let command = {
         let roots = roots.clone();
-        std::thread::spawn(move || with_store(every_factor(), &roots, 200))
+        std::thread::spawn(move || {
+            // The first word comes from the wait. A command that does not wait sends its first one after the rows went.
+            hold_with(move || {
+                let _ = waits.send(());
+            });
+            ends.send(with_store(every_factor(), &roots, 200)).unwrap();
+        })
     };
-    std::thread::sleep(std::time::Duration::from_millis(500));
-    assert!(!command.is_finished());
+    waiting
+        .recv_timeout(SOON)
+        .expect("the command never waited");
     assert_eq!((holders_in(&roots), key.exists()), (2, true));
+    assert!(ended.try_recv().is_err(), "it ended beside the backup");
     drop(backup);
-    command.join().unwrap().unwrap();
+    ended
+        .recv_timeout(SOON)
+        .expect("the command never ended")
+        .unwrap();
+    command.join().unwrap();
     assert_eq!((holders_in(&roots), key.exists()), (0, false));
+}
+
+/// Where a directory above the key does not stand as the server makes it, `--all` refuses before it waits for a
+/// backup and before a row goes. Breaks: ask for the directories after the rows alone, or after the wait alone.
+#[test]
+fn a_key_that_could_not_go_keeps_every_factor() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let (_dir, roots, key) = two_factors();
+    let _backup = a_backup(&roots);
+    hold_with(|| panic!("the command came to its wait"));
+    let accounts = key.parent().unwrap();
+    for directory in [accounts, accounts.parent().unwrap()] {
+        let mode = |mode| {
+            std::fs::set_permissions(directory, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        mode(0o755);
+        let refused = with_store(every_factor(), &roots, 200).unwrap_err();
+        mode(0o700);
+        assert!(
+            refused.contains("is not 0700. Nothing changed. Correct that, then run this again"),
+            "{refused}"
+        );
+        assert_eq!((holders_in(&roots), key.exists()), (2, true));
+    }
+    HELD.with(|hook| *hook.borrow_mut() = None);
+}
+
+/// A state root that moved away while the command waited, with another one at its path, keeps its factors and its
+/// key, and so does the other one. Break: do not ask again once the store is open.
+#[test]
+fn a_state_root_that_moved_loses_nothing() {
+    let (dir, roots, key) = two_factors();
+    let (_other_dir, other, _) = two_factors();
+    let mut backup = Some(a_backup(&roots));
+    let (path, away) = (roots.state.path.clone(), dir.path().join("away"));
+    let moved = away.clone();
+    hold_with(move || {
+        if let Some(backup) = backup.take() {
+            std::fs::rename(&path, &moved).unwrap();
+            std::fs::rename(&other.state.path, &path).unwrap();
+            drop(backup);
+        }
+    });
+    let refused = with_store(every_factor(), &roots, 200).unwrap_err();
+    HELD.with(|hook| *hook.borrow_mut() = None);
+    assert!(
+        refused.contains("Nothing changed. Put the state root back at its path"),
+        "{refused}"
+    );
+    assert!(away.exists(), "the root moved");
+    assert_eq!((holders_in(&roots), key.exists()), (2, true), "the other");
+    let mut first = roots.clone();
+    first.state.path = away.clone();
+    assert_eq!(holders_in(&first), 2);
+    assert!(away.join("secrets/accounts/seal.key").exists());
+}
+
+/// While a reader keeps the log of the store from its cut, the factors go and the key stays, also in a run that
+/// finds no factor. Once the reader ends, the next run takes the key. Breaks: go on where the cut waits, or ask for
+/// the cut only where a row went.
+#[test]
+fn the_key_stays_until_the_log_is_cut() {
+    let (_dir, roots, key) = two_factors();
+    let file = roots.state.path.join(state::STATE_FILE);
+    let reader = rusqlite::Connection::open(&file).unwrap();
+    reader.execute_batch("BEGIN").unwrap();
+    let _: i64 = reader
+        .query_row("SELECT count(*) FROM second_factors", [], |row| row.get(0))
+        .unwrap();
+    for run in 0..2 {
+        let refused = with_store(every_factor(), &roots, 200).unwrap_err();
+        assert!(
+            refused.starts_with("no account has a second factor now, but the write-ahead log of ")
+                && refused.contains("so the key that sealed them stays")
+                && refused.ends_with("then run this again"),
+            "{run}: {refused}"
+        );
+        assert_eq!((holders_in(&roots), key.exists()), (0, true), "{run}");
+    }
+    drop(reader);
+    with_store(every_factor(), &roots, 300).unwrap();
+    assert!(!key.exists());
+}
+
+/// What comes next is said by each run that removed something, also by one that found the key alone. Break: say it
+/// only where a factor went.
+#[test]
+fn what_comes_next_is_said_with_the_key_alone_too() {
+    for (accounts, key, said) in [
+        (2, true, true),
+        (2, false, true),
+        (0, true, true),
+        (0, false, false),
+    ] {
+        let line = what_comes_next(accounts, key);
+        assert_eq!(line.is_some(), said, "{accounts} {key}");
+        assert!(
+            line.is_none_or(|line| line.contains("set up a second factor again")
+                && line.contains("after a restore of one"))
+        );
+    }
+}
+
+/// The words after a fault fit it: another user is told to run the command as the owner, and not to change the
+/// directory. Break: give the words of a wrong mode.
+#[test]
+fn a_wrong_owner_is_told_to_change_the_user() {
+    use front::secrets::{Cause, Failed, Step};
+
+    let words = |step, cause| way_on(&Failed { step, cause });
+    let judged = |fault| words(Step::OpenDirectory, Cause::Judged(fault));
+    let owner = judged(tadoru_core::SecretFault::DirectoryWrongOwner);
+    assert!(
+        owner.contains("as the user that owns the state root")
+            && owner.contains("sudo -u tadoru tadoru accounts totp-off --all"),
+        "{owner}"
+    );
+    assert!(!owner.contains("Correct"), "{owner}");
+    let mode = judged(tadoru_core::SecretFault::DirectoryWrongMode);
+    assert!(mode.starts_with("Correct that"), "{mode}");
+    assert!(words(Step::RootMoved, Cause::System(None)).starts_with("Put the state root back"));
 }
 
 /// The command takes a name or `--all`, and not both or none. Break: take none for all.

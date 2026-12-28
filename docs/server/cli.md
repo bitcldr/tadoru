@@ -504,7 +504,7 @@ list and in the shell's history. `add` without one makes an account that cannot 
 until somebody sets a password.
 
 Each of them works while the server runs, except `totp-off --all`. The API does the same over HTTP, for a browser or a
-script that has a token.
+script that has a token. In this build, `totp-off` has no route, so it works on the host alone.
 
 `accounts password` sets a password without the one being replaced, which is what makes it
 the recovery path. Over the API, changing your own password takes the current one. Either way,
@@ -520,8 +520,15 @@ the exit code is 0. The last administrator who can log in cannot be turned off, 
 `accounts totp-off <name>` takes the second factor and the recovery codes of the account away and ends its sessions.
 Its API tokens stay. If the account has no second factor, the line says so, nothing changes, and the exit code is 0.
 `accounts totp-off --all` does it for every account, and then removes the key that seals the second factors. It needs
-the server stopped, and it waits for a backup that runs. It first says how many accounts have a second factor or a
-recovery code. If a step fails, the exit code is 1, and a second run ends the work.
+the server stopped. Run it as the user of the server, as in `sudo -u tadoru tadoru accounts totp-off --all`. If
+the user that runs it cannot remove the key, it refuses and changes nothing. That holds for root too. It first says how
+many accounts have a second factor or a recovery code.
+
+A backup that started with the server stopped holds the state root, so the command refuses at once. Run it again after
+that backup. For a backup that started beside a running server, the command waits.
+
+If a step fails, the exit code is 1, and the line says what is done and what stays. If the line names a fault, correct
+that. Then run the command again, and it ends the work.
 [Take a second factor away](accounts.md#take-a-second-factor-away) says when to use each.
 
 ## `tadoru audit`

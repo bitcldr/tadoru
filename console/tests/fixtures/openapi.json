@@ -17231,6 +17231,7 @@
           "group-right",
           "disable",
           "enable",
+          "totp-off",
           "unknown"
         ]
       },
@@ -17245,7 +17246,7 @@
           },
           "action": {
             "$ref": "#/components/schemas/AccountChangeAction",
-            "description": "What was done: `create`, `rename`, `role`, `display`, `password`, `disable` or `enable` for an account\nthat went off or on, `delete`, `token` or `revoke-token`, and `right` for one right of the account. For a group of accounts:\n`group-create`, `group-rename`, `group-role`, `group-delete`, `group-right`, and `member-add` and\n`member-remove` for an account that came into a group or went. `unknown` for a change that this\nbuild cannot name, which a newer build wrote."
+            "description": "What was done: `create`, `rename`, `role`, `display`, `password`, `disable` or `enable` for an account\nthat went off or on, `totp-off` where the host took its second factor away, `delete`, `token` or `revoke-token`, and `right` for one right of the account. For a group of accounts:\n`group-create`, `group-rename`, `group-role`, `group-delete`, `group-right`, and `member-add` and\n`member-remove` for an account that came into a group or went. `unknown` for a change that this\nbuild cannot name, which a newer build wrote."
           },
           "actor": {
             "type": "string",

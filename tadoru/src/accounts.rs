@@ -8,7 +8,7 @@
 //! and no file: on a state root or a state file that no start made, they refuse, and say to start
 //! the server once. A command that made the file would hide a lost one.
 //!
-//! These subcommands take no lock of the state root, so they run while the server runs.
+//! These subcommands take no lock of the state root, except `totp-off --all`, so they run while the server runs.
 //! SQLite orders their statements against the server's own. Each one holds
 //! `auth.lock` shared for the whole command, after it passes `auth.gate`, and refuses at once where
 //! a restore holds either or where a restore stopped half-way, because a restore can replace
@@ -72,12 +72,13 @@ pub enum AccountCommand {
     /// Take the second factor away from an account, or from every account.
     ///
     /// This is the way back where a phone is lost. The recovery codes of the account go too, and its
-    /// sessions end. The password alone opens the account then. Its API tokens stay.
+    /// sessions end. A login then asks for no second factor. Its API tokens stay, an account that is off
+    /// stays off, and one with no password still needs one.
     TotpOff {
         #[arg(required_unless_present = "all")]
         name: Option<String>,
         /// Every account, and the key that seals the second factors. This is for after a leak of that
-        /// key, and it needs the server stopped.
+        /// key, and it needs the server stopped. Run it as the user that owns the state root.
         #[arg(long, conflicts_with = "name")]
         all: bool,
     },
@@ -314,12 +315,13 @@ fn restore_unfinished(roots: &Roots) -> String {
 #[cfg(test)]
 thread_local! {
     /// What a test runs at the end of an account command on this thread, with the lock and the store
-    /// still held, so it can pause a real command there.
+    /// still held, so it can pause a real command there. `totp-off --all` runs it also where it waits
+    /// for a backup, before it opens the store.
     pub(crate) static HELD: std::cell::RefCell<Option<Box<dyn FnMut()>>> =
         const { std::cell::RefCell::new(None) };
 }
 
-/// The end of an account command, where a test pauses it with the lock and the store still held.
+/// The end of an account command, or its wait for a backup, where a test pauses it.
 /// Outside tests it does nothing.
 fn held_for_tests() {
     #[cfg(test)]
@@ -600,8 +602,8 @@ fn factor_off(store: &AuthStore, name: &str, now: i64) -> Result<(), String> {
             who(name, &account)
         ),
         state::FactorRemoved::Applied { account, sessions } => println!(
-            "{} has no second factor now, and no recovery code. {}, and the API tokens stay. The password \
-             alone opens the account",
+            "{} has no second factor now, and no recovery code. {}, and the API tokens stay. A login to the \
+             account asks for no second factor",
             who(name, &account),
             sessions_ended(sessions)
         ),
@@ -610,15 +612,17 @@ fn factor_off(store: &AuthStore, name: &str, now: i64) -> Result<(), String> {
 }
 
 /// The way out where a server holds the state root.
-const FACTORS_WAY_OUT: &str = "Stop the server, then run this command again. To take the second factor of one \
-                               account away, use `tadoru accounts totp-off NAME`, which works beside the server";
+const FACTORS_WAY_OUT: &str = "Stop the server, or let the backup or the restore that holds it end, then run this \
+                               command again. To take the second factor of one account away, use `tadoru accounts \
+                               totp-off NAME`, which works beside the server";
 
 /// Take the second factor of every account away, and then the key that seals them. The rows go first: a stop
 /// between the two leaves a key that seals nothing, and a second run removes it. The other order leaves factors
-/// that nothing opens.
+/// that nothing opens. The key goes only once the log of the store holds no older copy of a row that it opens.
 fn every_factor_off(roots: &Roots, now: i64) -> Result<(), String> {
     // The locks of a restore, in its order. With the first one, no server runs and none starts.
     let owner = crate::cli::claim(roots, FACTORS_WAY_OUT)?;
+    can_take_the_key(&owner)?;
     let _held = beside_no_restore(roots)?;
     // A backup copies the accounts first and the key later, so this waits for one that copies.
     let state_root = &roots.state.path;
@@ -628,10 +632,13 @@ fn every_factor_off(roots: &Roots, now: i64) -> Result<(), String> {
              backup to finish",
             state_root.join(state::prune_lock::FILE).display()
         );
+        held_for_tests();
     })
     .map_err(|error| error.to_string())?;
 
     let store = AuthStore::open(state_root).map_err(|error| error.to_string())?;
+    // Again, because the store opens by its path. In a state root that somebody put there since, no row goes.
+    can_take_the_key(&owner)?;
     println!(
         "{}",
         holding(store.factor_holders().map_err(|error| error.to_string())?)
@@ -645,22 +652,63 @@ fn every_factor_off(roots: &Roots, now: i64) -> Result<(), String> {
             sessions_ended(removed.sessions)
         );
     }
-    if let Some(line) = tasks::auth_log::pending_line(&store) {
-        eprintln!("tadoru accounts: {line}");
+    // Also where this run found no row: the run before it can have left the log as it was.
+    if let state::LogCut::Pending(reason) = store.cut_log() {
+        return Err(log_not_cut(store.path(), &reason));
     }
     held_for_tests();
-    key_off(&store, &owner)?;
-    if removed.accounts > 0 {
-        println!(
-            "start the server, and have each person set up a second factor again. An archive from before this \
-             brings the old ones back, so run this again after a restore of one"
-        );
+    let key = key_off(&store, &owner)?;
+    if let Some(line) = what_comes_next(removed.accounts, key) {
+        println!("{line}");
     }
     Ok(())
 }
 
-/// Take the key away that seals the second factors, once no row stands under it.
-fn key_off(store: &AuthStore, owner: &state::owner::Owner) -> Result<(), String> {
+/// Refuse where the key could not go after the rows. Nothing changed yet.
+fn can_take_the_key(owner: &state::owner::Owner) -> Result<(), String> {
+    front::secrets::seal_key::removable(owner).map_err(|failed| {
+        format!(
+            "the key that seals the second factors cannot be removed: {failed}. Nothing changed. {}",
+            way_on(&failed)
+        )
+    })
+}
+
+/// What to do about a key that cannot go.
+fn way_on(failed: &front::secrets::Failed) -> &'static str {
+    use front::secrets::{Cause, Step};
+
+    match (failed.step, failed.cause) {
+        (_, Cause::Judged(tadoru_core::SecretFault::DirectoryWrongOwner)) => {
+            "Run this command as the user that owns the state root, as in `sudo -u tadoru tadoru accounts \
+             totp-off --all`"
+        }
+        (Step::RootMoved, _) => "Put the state root back at its path, then run this again",
+        _ => "Correct that, then run this again",
+    }
+}
+
+/// The words of a run whose removal stands and whose cut of the log did not end.
+fn log_not_cut(store: &Path, reason: &str) -> String {
+    format!(
+        "no account has a second factor now, but the write-ahead log of {} was not cut ({reason}). It can keep \
+         older copies of the second factors, so the key that sealed them stays. Stop the program that reads the \
+         file, then run this again",
+        store.display()
+    )
+}
+
+/// What the operator does after a run that removed something. A run that found only the key ends the work of one
+/// that stopped, which did not say it.
+fn what_comes_next(accounts: usize, key: bool) -> Option<&'static str> {
+    (accounts > 0 || key).then_some(
+        "start the server, and have each person set up a second factor again. An archive from before this brings \
+         the old ones back, so run this again after a restore of one",
+    )
+}
+
+/// Take the key away that seals the second factors, once no row stands under it. `true` where a key was there.
+fn key_off(store: &AuthStore, owner: &state::owner::Owner) -> Result<bool, String> {
     let left = store.factor_holders().map_err(|error| {
         format!("whether a second factor is left could not be read, so the key stays: {error}")
     })?;
@@ -672,8 +720,8 @@ fn key_off(store: &AuthStore, owner: &state::owner::Owner) -> Result<(), String>
     }
     let key = front::secrets::seal_key::remove(owner).map_err(|failed| {
         format!(
-            "no account has a second factor now, but the key that sealed them can still be there: {failed}. \
-             Correct that, then run this again"
+            "no account has a second factor now, but the key that sealed them can still be there: {failed}. {}",
+            way_on(&failed)
         )
     })?;
     println!(
@@ -684,7 +732,7 @@ fn key_off(store: &AuthStore, owner: &state::owner::Owner) -> Result<(), String>
             false => "no key that seals second factors was there",
         }
     );
-    Ok(())
+    Ok(key)
 }
 
 /// How many accounts have something of a second factor.

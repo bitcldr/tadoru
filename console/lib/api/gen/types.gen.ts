@@ -21,7 +21,7 @@ export type Accepting = {
 /**
  * What one change of the account history did.
  */
-export type AccountChangeAction = 'create' | 'rename' | 'role' | 'display' | 'password' | 'delete' | 'token' | 'revoke-token' | 'group-create' | 'group-rename' | 'group-role' | 'group-delete' | 'member-add' | 'member-remove' | 'right' | 'group-right' | 'disable' | 'enable' | 'unknown';
+export type AccountChangeAction = 'create' | 'rename' | 'role' | 'display' | 'password' | 'delete' | 'token' | 'revoke-token' | 'group-create' | 'group-rename' | 'group-role' | 'group-delete' | 'member-add' | 'member-remove' | 'right' | 'group-right' | 'disable' | 'enable' | 'totp-off' | 'unknown';
 
 /**
  * One account change, as a read answers it.
@@ -33,7 +33,7 @@ export type AccountChangeRow = {
     account: string;
     /**
      * What was done: `create`, `rename`, `role`, `display`, `password`, `disable` or `enable` for an account
-     * that went off or on, `delete`, `token` or `revoke-token`, and `right` for one right of the account. For a group of accounts:
+     * that went off or on, `totp-off` where the host took its second factor away, `delete`, `token` or `revoke-token`, and `right` for one right of the account. For a group of accounts:
      * `group-create`, `group-rename`, `group-role`, `group-delete`, `group-right`, and `member-add` and
      * `member-remove` for an account that came into a group or went. `unknown` for a change that this
      * build cannot name, which a newer build wrote.

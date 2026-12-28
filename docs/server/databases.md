@@ -162,10 +162,10 @@ session zeroes the bytes it frees, and the server cuts the `-wal` after it.
 
 An account can be off. Nobody logs in to it, its sessions are gone, and its API tokens rest until it is on again.
 `tadoru accounts disable` turns an account off, and `tadoru accounts enable` turns it on again, as
-[Turn an account off](accounts.md#turn-an-account-off) says. `tadoru accounts totp-off` deletes the rows of an account
-in `second_factors` and `recovery_codes`, and with `--all` those of every account. A `PATCH` of the account with `disabled` does the same. A
-setup token that repairs an administrator also turns that account on. If a restore puts the accounts of an archive in
-place, each account is on or off as the archive has it. So one that was on in the archive is on again, also if somebody
+[Turn an account off](accounts.md#turn-an-account-off) says. A `PATCH` of the account with
+`disabled` does the same. `tadoru accounts totp-off` deletes the rows of an account in `second_factors` and
+`recovery_codes`, and with `--all` those of every account. A setup token that repairs an administrator also turns that
+account on. If a restore puts the accounts of an archive in place, each account is on or off as the archive has it. So one that was on in the archive is on again, also if somebody
 turned it off after the backup.
 
 This build moves the part `auth` to version 9 at its first start, or at a restore before that. An older build refuses the file after that, so make a
