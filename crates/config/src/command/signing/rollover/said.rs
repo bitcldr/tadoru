@@ -241,7 +241,7 @@ pub(super) struct Step {
 }
 
 impl Step {
-    fn goal_number(&self) -> u64 {
+    pub(super) fn goal_number(&self) -> u64 {
         self.goal.as_ref().map_or(0, |goal| goal.goal)
     }
 

@@ -15,19 +15,19 @@ use super::*;
 use crate::guard::zone_tests::{limited_with, on};
 use crate::zones::tests::four_zones_state;
 
-const DEFAULT: &str = "198.51.100.1:53";
+pub(in crate::zone_signing) const DEFAULT: &str = "198.51.100.1:53";
 const GONE: &str = "198.51.100.9:53";
 
-struct Place {
+pub(in crate::zone_signing) struct Place {
     _dir: tempfile::TempDir,
-    state: ApiState,
+    pub(in crate::zone_signing) state: ApiState,
     manager: std::sync::Arc<config::ConfigManager>,
     saves: std::cell::Cell<u32>,
 }
 
 /// Four zones, a NOTIFY target in `[zones]`, and a look at `static.test` that five servers did not
 /// confirm: one for each origin, and one NOTIFY target that no list names.
-fn place() -> Place {
+pub(in crate::zone_signing) fn place() -> Place {
     let (dir, mut state, manager) = four_zones_state(Role::Operator);
     let one = |server: &str, doubt, origin| UnconfirmedServer {
         of: ZoneServer {
@@ -106,12 +106,12 @@ impl Place {
         self.save("server.toml", format!("[zones]\n{keys}"));
     }
 
-    fn own(&self, keys: &str) {
+    pub(in crate::zone_signing) fn own(&self, keys: &str) {
         let text = format!("name = \"static.test\"\nkind = \"primary\"\n{keys}");
         self.save("zones/static-zone/zone.toml", text);
     }
 
-    async fn caller(&self, grants: &Grants) -> Caller {
+    pub(in crate::zone_signing) async fn caller(&self, grants: &Grants) -> Caller {
         let (token, _) = limited_with(&self.state, grants);
         let mut headers = HeaderMap::new();
         headers.insert("authorization", format!("Bearer {token}").parse().unwrap());
@@ -129,7 +129,7 @@ impl Place {
         let mut shown = bare("static.test", ShownState::Signed);
         shown.ds = vec![(ds, DsState::Wait(wait))];
         shown.key_file = Some([7; 32]);
-        let answer = answered(&self.state, caller, &id, &shown)?;
+        let answer = answered(&self.state, caller, (&id, &shown), UnixSeconds::new(500))?;
         Ok(serde_json::to_value(answer).unwrap()["ds"][0]["wait"]["last_look"].take())
     }
 
@@ -142,7 +142,7 @@ impl Place {
     }
 }
 
-fn zone_and_resolver() -> Grants {
+pub(in crate::zone_signing) fn zone_and_resolver() -> Grants {
     let apex = dns_proto::Name::from_text("static.test").unwrap();
     Grants::new([(Section::Resolver, Level::View)], [(apex, Level::View)]).unwrap()
 }
@@ -266,7 +266,7 @@ async fn the_answer_says_what_the_parent_showed() {
         let mut shown = bare("static.test", ShownState::Signed);
         shown.key_file = Some(key_file);
         shown.parent_kind = kind;
-        let answer = answered(&state, &caller, &id, &shown).unwrap();
+        let answer = answered(&state, &caller, (&id, &shown), UnixSeconds::new(500)).unwrap();
         serde_json::to_value(answer).unwrap()["parent"].take()
     };
     assert_eq!(

@@ -1293,7 +1293,8 @@ fn serving_never_says_frozen_and_the_health_entry_does() {
             "not_renewed",
             "expire_too_long",
             "no_room_for_rollover",
-            "rollover_waits"
+            "rollover_waits",
+            "key_change_waits"
         ]
     );
 }

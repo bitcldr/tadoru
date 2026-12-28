@@ -87,8 +87,8 @@ pub struct Health {
     /// that has a set whose last good signature ends soon or ended, as `signatures_end_soon` and
     /// `signatures_ended` say. A zone that this server signs answers as before, with an entry where its
     /// signatures need a look: `zone_signatures_ended`, `signatures_from_the_future`,
-    /// `renewal_failing`, `not_renewed`, `expire_too_long`, `no_room_for_rollover` or
-    /// `rollover_waits`. Absent where no zone has a state to name.
+    /// `renewal_failing`, `not_renewed`, `expire_too_long`, `no_room_for_rollover`,
+    /// `rollover_waits` or `key_change_waits`. Absent where no zone has a state to name.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub zones: Vec<ZoneHealth>,
     /// Each name that gives SERVFAIL for its signing, with no zone that is on there: the zone is gone or
@@ -668,6 +668,11 @@ pub struct ZoneHealth {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub witness_stop: Option<crate::zones::WitnessStopCode>,
+    /// Why the change of a key needs a person: a code that a client reads in place of the words of `reason`.
+    /// Present with `key_change_waits` alone.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub key_change: Option<crate::signing_health::KeyChangeCode>,
     /// What to look at, for a zone frozen for more than a day: a freeze that was forgotten refuses
     /// every dynamic update of the zone, such as those of a DHCP server, with no other sign. A zone
     /// in another state that is frozen too carries it in that entry. The time of the freeze is on
@@ -761,6 +766,10 @@ pub enum ZoneHealthState {
     /// As before: the ZSK of a zone that this server signs is due and does not change, or its change
     /// took no step for two weeks. The answers stay valid.
     RolloverWaits,
+    /// As before: the change of a key that the parent zone names, a KSK or a CSK, needs a person. Nobody
+    /// chose which key stays, its step failed twice or more, or it runs for more than two weeks. The answers
+    /// stay valid.
+    KeyChangeWaits,
 }
 
 /// The `zones` list of the health answer, in the order given. A zone of `secondaries` stopped with
@@ -797,6 +806,7 @@ fn zone_health(
                 witness_stop: (status == config::ZoneState::Stopped)
                     .then(|| crate::zones::WitnessStopCode::of(&reason))
                     .flatten(),
+                key_change: None,
                 note: None,
             }
         })
@@ -847,6 +857,7 @@ fn with_frozen(
                 state: ZoneHealthState::Frozen,
                 reason: String::from("frozen, so it takes no update until its thaw"),
                 witness_stop: None,
+                key_change: None,
                 note: note(freeze.since),
             }),
         }
@@ -880,6 +891,7 @@ fn with_unchecked(
                  of its parent",
         ),
         witness_stop: None,
+        key_change: None,
         note: None,
     }));
     listed
@@ -926,6 +938,7 @@ fn with_ends(
             state,
             reason: String::from(reason),
             witness_stop: None,
+            key_change: None,
             note: None,
         })
     }));

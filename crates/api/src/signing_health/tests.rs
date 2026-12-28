@@ -640,3 +640,218 @@ async fn the_words_of_a_rollover_name_nothing_and_no_other_zone() {
         assert!(seen.insert(reason.to_owned()), "{reason}");
     }
 }
+
+/// What the last look saw of the step of a KSK, whose goal a person chose `days` days ago.
+fn step_of(days: Option<i64>) -> StepLook {
+    StepLook {
+        seen: String::from("a step"),
+        is_of_parent: true,
+        chosen_at: days.map(|days| at(NOW - days * DAY)),
+        failing: false,
+        waits: Vec::new(),
+        missing: Vec::new(),
+        more_missing: 0,
+        lacks_parent_servers: false,
+        lacks_servers_by_parent: false,
+        can_be_stated: Vec::new(),
+        edits: None,
+    }
+}
+
+fn edits(parent_seen: bool) -> tadoru_core::ParentEdits {
+    tadoru_core::ParentEdits {
+        parent_seen,
+        parent_judged: true,
+        edits: Vec::new(),
+        only_after: None,
+        look_at_types: false,
+    }
+}
+
+/// The look of a running task at each zone of `ids`, by its id and its apex, with `step`. Its last tries of a step gave `why`.
+fn looks_with(ids: &[(&str, &str)], step: &StepLook, why: Option<RolloverWait>) -> SigningLooks {
+    let zones: Vec<_> = ids.iter().map(|&(id, apex)| (id, apex, why)).collect();
+    let mut looks = looks(SigningTask::Running, &zones);
+    for look in looks.zones.values_mut() {
+        look.step = Some(step.clone());
+    }
+    looks
+}
+
+/// The change of a key that the parent names has an entry at once where nobody chose, or where its step fails, and
+/// else after two weeks from the choice. The code says the first cause of the list. The words about a ZSK never stand
+/// for it, and the ones of a ZSK stay. A frozen zone has no entry.
+/// Breaks: the limit is not asked. A failed step has the state of a ZSK. The missing servers come before an edit. An
+/// edit of a parent that nobody saw counts. The freeze is not asked.
+#[test]
+fn a_key_change_that_needs_a_person_is_named() {
+    use tadoru_core::{StepDoubt, StepMissing};
+    let missing = |doubt| StepMissing {
+        doubt,
+        server: None,
+    };
+    let (of_zone, of_parent) = (missing(StepDoubt::Silent), missing(StepDoubt::ParentSilent));
+    let of = |zone: zone::Zone, step: &StepLook, why| {
+        let report = report(SigningTask::Running, &[("a", healthy())]);
+        let looks = looks_with(&[("a", "a.test.")], step, why);
+        let entries = zones_of(&set(vec![zone]), &report, Some(&looks), at(NOW), true);
+        let entries = entries.into_iter();
+        entries
+            .map(|entry| (entry.state, entry.key_change))
+            .collect::<Vec<_>>()
+    };
+    let zone = || signed(plain("a", "a.test"), SERVED);
+    let long = |missing: Vec<StepMissing>, edits| StepLook {
+        missing,
+        edits,
+        ..step_of(Some(15))
+    };
+    let exact = StepLook {
+        chosen_at: Some(at(NOW - 14 * DAY)),
+        ..step_of(None)
+    };
+    let past = StepLook {
+        chosen_at: Some(at(NOW - 14 * DAY - 1)),
+        ..step_of(None)
+    };
+    let failing = StepLook {
+        failing: true,
+        ..step_of(None)
+    };
+    let fresh = StepLook {
+        missing: vec![of_zone],
+        edits: Some(edits(true)),
+        ..step_of(Some(13))
+    };
+    for (case, step, why) in [
+        ("13 days", fresh, None),
+        ("14 days", exact, None),
+        ("the future", step_of(Some(-1)), None),
+        ("a second more", past, Some(KeyChangeCode::Waits)),
+        ("no goal", step_of(None), Some(KeyChangeCode::Goal)),
+        ("failing", failing, Some(KeyChangeCode::Failing)),
+        (
+            "an edit",
+            long(vec![of_zone, of_parent], Some(edits(true))),
+            Some(KeyChangeCode::ParentEdit),
+        ),
+        (
+            "nobody saw the parent",
+            long(vec![of_parent], Some(edits(false))),
+            Some(KeyChangeCode::ParentServer),
+        ),
+        (
+            "both",
+            long(vec![of_parent, of_zone], None),
+            Some(KeyChangeCode::ZoneServer),
+        ),
+    ] {
+        let expected: Vec<_> = why
+            .map(|why| (ZoneHealthState::KeyChangeWaits, Some(why)))
+            .into_iter()
+            .collect();
+        for of_step in [None, Some(RolloverWait::Failing)] {
+            assert_eq!(of(zone(), &step, of_step), expected, "{case}");
+        }
+    }
+    let frozen = zone::journal::Frozen {
+        sequence: 1,
+        serial: Serial::new(SERVED),
+        since: 1,
+    };
+    let frozen = zone().with_frozen(Some(frozen));
+    assert_eq!(of(frozen, &step_of(None), None), []);
+    let zsk = StepLook {
+        is_of_parent: false,
+        ..step_of(None)
+    };
+    let waits = (ZoneHealthState::RolloverWaits, None);
+    assert_eq!(of(zone(), &zsk, Some(RolloverWait::Failing)), [waits]);
+    assert_eq!(of(zone(), &zsk, None), []);
+}
+
+/// With no credential, each cause has words of its own that name no server, no time and no serial, and an account of
+/// one zone reads them for that zone alone.
+/// Breaks: two causes share words. The filter of the zones is not asked. The code is left out.
+#[tokio::test]
+async fn the_words_of_a_key_change_name_nothing_and_no_other_zone() {
+    use tadoru_core::{StepDoubt, StepMissing, StepServer};
+    let missing = |doubt| {
+        let server = Some(StepServer::OfZone(tadoru_core::ZoneServer {
+            server: "192.0.2.77:53".parse().unwrap(),
+            origin: tadoru_core::ServerOrigin::NotifyTarget,
+            from_settings: false,
+        }));
+        vec![StepMissing { doubt, server }]
+    };
+    let cases = [
+        (
+            "failing",
+            StepLook {
+                failing: true,
+                ..step_of(Some(1))
+            },
+        ),
+        ("goal", step_of(None)),
+        (
+            "parent_edit",
+            StepLook {
+                edits: Some(edits(true)),
+                ..step_of(Some(15))
+            },
+        ),
+        (
+            "zone_server",
+            StepLook {
+                missing: missing(StepDoubt::Silent),
+                ..step_of(Some(15))
+            },
+        ),
+        (
+            "parent_server",
+            StepLook {
+                missing: missing(StepDoubt::ParentSilent),
+                ..step_of(Some(15))
+            },
+        ),
+        ("waits", step_of(Some(15))),
+    ];
+    let mut seen = std::collections::BTreeSet::new();
+    let apex = Name::from_text("static.test").unwrap();
+    for (code, step) in cases {
+        let (_dir, mut state) = served(from_now(healthy()));
+        let both = [
+            ("static-zone", "static.test."),
+            ("dynamic-zone", "dynamic.test."),
+        ];
+        // The route reads the clock of the host.
+        let mut step = step;
+        let ago = step.chosen_at.map(|chosen| NOW - chosen.value());
+        step.chosen_at = ago.map(|ago| at(crate::routes::now_seconds() - ago));
+        let looks = arc_swap::ArcSwap::from_pointee(looks_with(&both, &step, None));
+        state.signing_looks = Some(crate::Published::new(Arc::new(looks)));
+        let rights = state::Grants::new(
+            [(Section::Node, Level::View)],
+            [(apex.clone(), Level::View)],
+        );
+        let (one, _) = limited_with(&state, &rights.unwrap());
+        let router = crate::testing::router(state.clone(), crate::Door::Api);
+        let (_, _, body) = send(&router, &one, (&Method::GET, "/api/health"), &[], "").await;
+        let part: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(entries_of(&part, "dynamic-zone").len(), 0, "{part}");
+        let health = open_health(state).await;
+        assert_eq!(entries_of(&health, "dynamic-zone").len(), 1, "{health}");
+        let entries = entries_of(&health, "static-zone");
+        let [entry] = entries[..] else {
+            panic!("{entries:?}");
+        };
+        assert_eq!(entry["state"], "key_change_waits");
+        assert_eq!(entry["key_change"], code);
+        assert_eq!(entry, entries_of(&part, "static-zone")[0]);
+        let reason = entry["reason"].as_str().unwrap();
+        assert!(reason.contains("valid"), "{reason}");
+        let names = |octet: char| octet.is_ascii_digit() || "/\\@`".contains(octet);
+        assert!(!reason.contains(names), "{reason}");
+        assert!(seen.insert(reason.to_owned()), "{reason}");
+    }
+}

@@ -18033,7 +18033,7 @@
       "get": {
         "tags": ["zones"],
         "summary": "The signing of one zone: its state, its public keys and the DS records for the parent zone.",
-        "description": "It changes nothing. The answer has no private key and no name of a key file. A client accepts a\nvalue that it does not know in each field that is a code, and it treats an unknown state of a DS\nrecord as `wait`.\n\n`stop_wait` says where the end of the signing stands, and the read asks for no look at the parent.\nIts reason `over` is no promise: the change that ends the signing is judged again, and the last\nlook can be too old by then.\n\n`parent` says what the parent zone showed of the keys of the zone at the last look. A DS record of\n`ds` is at the parent only where its tag is in `parent.tags`.\n\nRole: `admin`, `operator` or `viewer`, or the right `view` on `zones` or on this zone, or the server's own uid or root on the socket.",
+        "description": "It changes nothing. The answer has no private key and no name of a key file. A client accepts a\nvalue that it does not know in each field that is a code, and it treats an unknown state of a DS\nrecord as `wait`.\n\n`stop_wait` says where the end of the signing stands, and the read asks for no look at the parent.\nIts reason `over` is no promise: the change that ends the signing is judged again, and the last\nlook can be too old by then.\n\nWhile a key changes, `rollover` says how far that is, what a person can do, and what to change at the\nparent zone. Read it again right before each change there.\n\n`parent` says what the parent zone showed of the keys of the zone at the last look. A DS record of\n`ds` is at the parent only where its tag is in `parent.tags`.\n\nRole: `admin`, `operator` or `viewer`, or the right `view` on `zones` or on this zone, or the server's own uid or root on the socket.",
         "operationId": "show",
         "parameters": [
           {
@@ -23371,7 +23371,7 @@
             "items": {
               "$ref": "#/components/schemas/ZoneHealth"
             },
-            "description": "Each zone that takes no dynamic update as its journal says, with the reason, and each zone\nturned off. A zone turned off answers no name, a stopped zone answers SERVFAIL for every\nname in it, a zone at its files answers from its files, and the answers of an unsettled zone\ncan hold an update that did not finish. A secondary zone with no copy yet, or whose copy\nexpired, answers SERVFAIL for every name in it, as `unloaded` and `expired` say. A frozen\nzone answers as before until its thaw, and carries a note where it has been frozen for more\nthan a day. None of them takes a dynamic update. A secondary zone whose signed copy loaded\nwith `zonemd` `off` answers from it, as `zonemd_off` says. So does one with a signed copy\nthat has a set whose last good signature ends soon or ended, as `signatures_end_soon` and\n`signatures_ended` say. A zone that this server signs answers as before, with an entry where its\nsignatures need a look: `zone_signatures_ended`, `signatures_from_the_future`,\n`renewal_failing`, `not_renewed`, `expire_too_long`, `no_room_for_rollover` or\n`rollover_waits`. Absent where no zone has a state to name."
+            "description": "Each zone that takes no dynamic update as its journal says, with the reason, and each zone\nturned off. A zone turned off answers no name, a stopped zone answers SERVFAIL for every\nname in it, a zone at its files answers from its files, and the answers of an unsettled zone\ncan hold an update that did not finish. A secondary zone with no copy yet, or whose copy\nexpired, answers SERVFAIL for every name in it, as `unloaded` and `expired` say. A frozen\nzone answers as before until its thaw, and carries a note where it has been frozen for more\nthan a day. None of them takes a dynamic update. A secondary zone whose signed copy loaded\nwith `zonemd` `off` answers from it, as `zonemd_off` says. So does one with a signed copy\nthat has a set whose last good signature ends soon or ended, as `signatures_end_soon` and\n`signatures_ended` say. A zone that this server signs answers as before, with an entry where its\nsignatures need a look: `zone_signatures_ended`, `signatures_from_the_future`,\n`renewal_failing`, `not_renewed`, `expire_too_long`, `no_room_for_rollover`,\n`rollover_waits` or `key_change_waits`. Absent where no zone has a state to name."
           }
         }
       },
@@ -23995,6 +23995,11 @@
           }
         ],
         "description": "One setting that differs."
+      },
+      "KeyChangeCode": {
+        "type": "string",
+        "description": "Why the change of a key that the parent zone names needs a person. Where there is more than one cause, the\nfirst of these stands. A later server can add a value, so a client accepts one that it does not know.",
+        "enum": ["failing", "goal", "parent_edit", "zone_server", "parent_server", "waits"]
       },
       "KeyFaultCode": {
         "type": "string",
@@ -26869,6 +26874,37 @@
           }
         }
       },
+      "ParentActionCode": {
+        "type": "string",
+        "description": "What an edit does. A client that does not know a value shows no edit from there on.",
+        "enum": ["add", "withdraw"]
+      },
+      "ParentEditsRow": {
+        "type": "object",
+        "description": "What a person changes at the parent zone. Read it again right before each change.",
+        "required": ["parent_seen", "steps", "look_at_set"],
+        "properties": {
+          "look_at_set": {
+            "type": "boolean",
+            "description": "The last look did not judge the DS records of each server of the parent, and a step takes one away. A\nrecord of neither key can be there that no step names, and a resolver can be left with that one alone.\nAfter the step `add` and before the first `withdraw`, a person looks at the DS records at each server of\nthe parent. First take out each record that is of neither key. Only then take out those of the key that\ngoes. For a record of a type that this server cannot compute, `look_at_types` says what to do."
+          },
+          "look_at_types": {
+            "type": "string",
+            "description": "The data of the DS record that each server of the parent has to show first, as in `records` of a step.\nThe name is not in it: it is the apex of the zone. Present where a DS record of a digest\ntype that this server cannot compute has to go and the server does not know each record of that type.\nThen a person looks at the DS records at each server of the parent. If one of such a type has to go,\nall records of that type go in one change, after the edit `add`."
+          },
+          "parent_seen": {
+            "type": "boolean",
+            "description": "`false` where no server of the parent answered. The parent can be right already, so look at its DS\nrecords first."
+          },
+          "steps": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ParentStepRow"
+            },
+            "description": "The edits, in the order in which a person does them. A client never sorts, joins or splits them: in\nanother order, resolvers can refuse the zone."
+          }
+        }
+      },
       "ParentRow": {
         "type": "object",
         "description": "What the servers of the parent showed at one look.",
@@ -26898,6 +26934,28 @@
         "type": "string",
         "description": "What the parent showed of the keys of a zone. A later server can add a value, so a client treats one\nthat it does not know as `unknown`.",
         "enum": ["this_key", "other", "none", "unknown"]
+      },
+      "ParentStepRow": {
+        "type": "object",
+        "description": "One edit at the parent zone.",
+        "required": ["action", "records"],
+        "properties": {
+          "action": {
+            "$ref": "#/components/schemas/ParentActionCode"
+          },
+          "only_after": {
+            "type": "string",
+            "description": "Do this edit only after each server of the parent shows the DS record with this data. The name is not in\nit: it is the apex of the zone. Present with `withdraw` alone."
+          },
+          "records": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The data of each DS record in its text form, as `record` of `ds`. The name is not in it: it is the\napex of the zone. All of them go in one change.",
+            "example": ["60485 13 2 D4B7D520E7BB5F0F67674A0CCEB1E3E0614B93C4F9E99B8383F6A1E4469DA50A"]
+          }
+        }
       },
       "PassedState": {
         "type": "string",
@@ -28309,6 +28367,227 @@
           }
         },
         "additionalProperties": false
+      },
+      "RolloverActionCode": {
+        "type": "string",
+        "description": "What a person can do at a step. A later server can add a value, so a client accepts one that it does not\nknow.",
+        "enum": ["finish", "cancel", "confirm_server", "confirm_parent"]
+      },
+      "RolloverFactCode": {
+        "type": "string",
+        "description": "What a fact says. A later server can add a value, and a client leaves out one that it does not know.",
+        "enum": ["server_is_current", "parent_names_staying_key"]
+      },
+      "RolloverFactRow": {
+        "type": "object",
+        "description": "A fact that a person can state.",
+        "required": ["fact", "words"],
+        "properties": {
+          "fact": {
+            "$ref": "#/components/schemas/RolloverFactCode"
+          },
+          "names_servers": {
+            "type": "boolean",
+            "description": "Whether `words` also speak of the name servers that the parent names. Present with\n`parent_names_staying_key` alone. The statement sends it back."
+          },
+          "server": {
+            "type": "string",
+            "description": "The server that the fact is about, as in `missing`. Present with `server_is_current` alone."
+          },
+          "stated_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When a person stated this for the step of now, in seconds since 1970. The next look counts it. Absent\nwhere nobody did. A statement with `names_servers` false does not count for one with true."
+          },
+          "words": {
+            "type": "string",
+            "description": "What the person states and what to look at first. Show it as it is, before the person agrees."
+          }
+        }
+      },
+      "RolloverGoalCode": {
+        "type": "string",
+        "description": "Which key of a rollover stays.",
+        "enum": ["finish", "cancel"]
+      },
+      "RolloverLookCode": {
+        "type": "string",
+        "description": "Whether a look is there that a person can act on. A later server can add a value, and a client treats one\nthat it does not know as `none`.",
+        "enum": ["now", "none", "stopped"]
+      },
+      "RolloverMissingCode": {
+        "type": "string",
+        "description": "Why something does not confirm a step. A later server can add a value, so a client accepts one that it\ndoes not know.",
+        "enum": [
+          "server_list",
+          "not_ended",
+          "silent",
+          "unjudged",
+          "changing",
+          "behind",
+          "other_signer",
+          "other_keys",
+          "names_neither",
+          "unread_digest",
+          "too_many",
+          "names_leaving"
+        ]
+      },
+      "RolloverMissingRow": {
+        "type": "object",
+        "description": "What keeps a step from its end.",
+        "required": ["of", "reason"],
+        "properties": {
+          "of": {
+            "$ref": "#/components/schemas/RolloverSideCode"
+          },
+          "origin": {
+            "$ref": "#/components/schemas/ServerOriginCode",
+            "description": "What names the server. Present for a server of the zone alone."
+          },
+          "reason": {
+            "$ref": "#/components/schemas/RolloverMissingCode"
+          },
+          "server": {
+            "type": "string",
+            "description": "The address and the port, such as `192.0.2.53:53` or `[2001:db8::53]:53`. Absent where the reason is\nabout no single server."
+          }
+        }
+      },
+      "RolloverNextCode": {
+        "type": "string",
+        "description": "What comes now in a rollover. A later server can add a value, so a client accepts one that it does not know.",
+        "enum": ["version", "goal", "waits", "parent", "last_step"]
+      },
+      "RolloverRow": {
+        "type": "object",
+        "description": "The change of a key of a zone that runs now.\n\n`waits`, `missing` and `looked_at` come from the last look at this step, and they are absent before the\nfirst one. `facts` and `parent_edits` are there with `look` `now` alone.",
+        "required": ["role", "stage", "can", "look", "failing"],
+        "properties": {
+          "can": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RolloverActionCode"
+            },
+            "description": "What a person can do at this step now. A change asks for a right of its own."
+          },
+          "facts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RolloverFactRow"
+            },
+            "description": "What a person can state now, because no look can see it. Absent where there is nothing."
+          },
+          "failing": {
+            "type": "boolean",
+            "description": "The step is due, and its last tries failed, two in a row or more. The log of the server says why."
+          },
+          "goal": {
+            "$ref": "#/components/schemas/RolloverGoalCode",
+            "description": "Which key stays. Absent where nobody chose, as after a restore: a person has to choose then. Also\nabsent where `seen` is."
+          },
+          "goal_since": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When a person chose the goal, in seconds since 1970. Absent where nobody did."
+          },
+          "hidden": {
+            "type": "integer",
+            "description": "How many are left out of `missing`, because a setting that the account cannot view names the server, or\nbecause no setting names it any more. Absent for 0.",
+            "minimum": 0
+          },
+          "look": {
+            "$ref": "#/components/schemas/RolloverLookCode"
+          },
+          "looked_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When the look behind the rest ended, in seconds since 1970."
+          },
+          "missing": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RolloverMissingRow"
+            },
+            "description": "Who does not confirm the step, at most 16. What is about no single server comes first, then the servers\nof the zone and those of the parent. Absent where it is empty."
+          },
+          "more": {
+            "type": "integer",
+            "description": "How many more there are than the server keeps. Absent for 0.",
+            "minimum": 0
+          },
+          "next": {
+            "$ref": "#/components/schemas/RolloverNextCode",
+            "description": "What comes now. `version` and `goal` are there with each `look`, and the others with `look` `now`\nalone. Absent where nothing says it."
+          },
+          "parent_edits": {
+            "$ref": "#/components/schemas/ParentEditsRow",
+            "description": "What to change at the parent zone. Absent where nothing is to do, where it is too early, and where\n`look` is `none`."
+          },
+          "role": {
+            "type": "string",
+            "description": "The role of the key that changes: `csk`, `ksk` or `zsk`. A client accepts a value that it does not\nknow.",
+            "example": "csk"
+          },
+          "seen": {
+            "type": "string",
+            "description": "The mark of the step, 32 hex digits. A change of the rollover sends it back. Absent where the server\ncannot read how far the step is, and then nobody can change it."
+          },
+          "stage": {
+            "$ref": "#/components/schemas/RolloverStageCode"
+          },
+          "waits": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RolloverWaitRow"
+            },
+            "description": "The waits of the step. Absent where none is known."
+          }
+        }
+      },
+      "RolloverSideCode": {
+        "type": "string",
+        "description": "Whose servers a reason is about.",
+        "enum": ["zone", "parent"]
+      },
+      "RolloverStageCode": {
+        "type": "string",
+        "description": "How far a rollover is. A later server can add a value, so a client accepts one that it does not know.",
+        "enum": ["published", "replaced", "doubled"]
+      },
+      "RolloverWaitCode": {
+        "type": "string",
+        "description": "What a wait waits for. A later server can add a value, so a client accepts one that it does not know.",
+        "enum": ["dnskey", "signature", "ds", "old_key"]
+      },
+      "RolloverWaitRow": {
+        "type": "object",
+        "description": "A wait of a step.",
+        "required": ["kind", "proved_seconds", "needed_seconds", "running", "over"],
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/RolloverWaitCode"
+          },
+          "needed_seconds": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How long the whole wait is, in seconds. It can get longer.",
+            "minimum": 0
+          },
+          "over": {
+            "type": "boolean"
+          },
+          "proved_seconds": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How much of the wait is proved, in seconds.",
+            "minimum": 0
+          },
+          "running": {
+            "type": "boolean",
+            "description": "The time of the wait counts now. It stands still where a server did not confirm, where the wait is over,\nand where `look` is not `now`. In a freeze, `old_key` alone counts. While the clock of the host is in\ndoubt, a wait can count, but none ends."
+          }
+        }
       },
       "Search": {
         "type": "object",
@@ -32245,6 +32524,10 @@
         "description": "A zone that takes no dynamic update as its journal says, a zone that `zone.toml` turns off, or a\nsecondary zone whose signed copy nothing checked, or has a set whose last good signature ended or\nends soon. Or a zone that this server signs, whose signatures need a look. A zone can have more\nthan one entry.",
         "required": ["zone", "state", "reason"],
         "properties": {
+          "key_change": {
+            "$ref": "#/components/schemas/KeyChangeCode",
+            "description": "Why the change of a key needs a person: a code that a client reads in place of the words of `reason`.\nPresent with `key_change_waits` alone."
+          },
           "note": {
             "type": ["string", "null"],
             "description": "What to look at, for a zone frozen for more than a day: a freeze that was forgotten refuses\nevery dynamic update of the zone, such as those of a DHCP server, with no other sign. A zone\nin another state that is frozen too carries it in that entry. The time of the freeze is on\n`GET /api/zones`, which needs a credential, as `frozen_since`."
@@ -32287,7 +32570,8 @@
           "not_renewed",
           "expire_too_long",
           "no_room_for_rollover",
-          "rollover_waits"
+          "rollover_waits",
+          "key_change_waits"
         ]
       },
       "ZoneKeyRow": {
@@ -32545,6 +32829,11 @@
             "$ref": "#/components/schemas/KeyFaultCode",
             "description": "Why the key file gave no key. Absent where the file read, and where none is there."
           },
+          "key_file": {
+            "type": "string",
+            "description": "The mark of the key file, 32 hex digits. The start of a change of a key sends it back. It says\nnothing of a key. Absent while such a change runs, and where no key file reads.",
+            "example": "3f1c0a9b5d7e42886a01c4e29b7d5f60"
+          },
           "keys": {
             "type": "array",
             "items": {
@@ -32573,6 +32862,10 @@
             "type": "integer",
             "description": "How many old key files stay on the disk of the server. Absent where the list of them failed.",
             "minimum": 0
+          },
+          "rollover": {
+            "$ref": "#/components/schemas/RolloverRow",
+            "description": "The change of a key that runs. Absent where none runs. Each DS record of `ds` waits while the key of a\nDS record changes, and `rollover.parent_edits` alone says what to do at the parent then."
           },
           "serial": {
             "type": "integer",

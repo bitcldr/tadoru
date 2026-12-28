@@ -106,6 +106,7 @@ pub(super) const HEALTH: &[Row] = &[
         Rule::Table(&[
             ZONE,
             row("state", Rule::Word("ZoneHealthState")),
+            row("key_change", Rule::Word("KeyChangeCode")),
             row("witness_stop", Rule::Word("WitnessStopCode")),
             row("reason", Rule::Out),
             row("note", Rule::Out),

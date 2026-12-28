@@ -3883,8 +3883,8 @@ export type Health = {
      * that has a set whose last good signature ends soon or ended, as `signatures_end_soon` and
      * `signatures_ended` say. A zone that this server signs answers as before, with an entry where its
      * signatures need a look: `zone_signatures_ended`, `signatures_from_the_future`,
-     * `renewal_failing`, `not_renewed`, `expire_too_long`, `no_room_for_rollover` or
-     * `rollover_waits`. Absent where no zone has a state to name.
+     * `renewal_failing`, `not_renewed`, `expire_too_long`, `no_room_for_rollover`,
+     * `rollover_waits` or `key_change_waits`. Absent where no zone has a state to name.
      */
     zones?: Array<ZoneHealth>;
 };
@@ -4350,6 +4350,12 @@ export type KeptSetting = KeptChange & {
      */
     setting: string;
 };
+
+/**
+ * Why the change of a key that the parent zone names needs a person. Where there is more than one cause, the
+ * first of these stands. A later server can add a value, so a client accepts one that it does not know.
+ */
+export type KeyChangeCode = 'failing' | 'goal' | 'parent_edit' | 'zone_server' | 'parent_server' | 'waits';
 
 /**
  * Why the key file of a zone gave no key. A later server can add a value, so a client accepts one
@@ -6948,6 +6954,43 @@ export type OverrideWayShown = {
 };
 
 /**
+ * What an edit does. A client that does not know a value shows no edit from there on.
+ */
+export type ParentActionCode = 'add' | 'withdraw';
+
+/**
+ * What a person changes at the parent zone. Read it again right before each change.
+ */
+export type ParentEditsRow = {
+    /**
+     * The last look did not judge the DS records of each server of the parent, and a step takes one away. A
+     * record of neither key can be there that no step names, and a resolver can be left with that one alone.
+     * After the step `add` and before the first `withdraw`, a person looks at the DS records at each server of
+     * the parent. First take out each record that is of neither key. Only then take out those of the key that
+     * goes. For a record of a type that this server cannot compute, `look_at_types` says what to do.
+     */
+    look_at_set: boolean;
+    /**
+     * The data of the DS record that each server of the parent has to show first, as in `records` of a step.
+     * The name is not in it: it is the apex of the zone. Present where a DS record of a digest
+     * type that this server cannot compute has to go and the server does not know each record of that type.
+     * Then a person looks at the DS records at each server of the parent. If one of such a type has to go,
+     * all records of that type go in one change, after the edit `add`.
+     */
+    look_at_types?: string;
+    /**
+     * `false` where no server of the parent answered. The parent can be right already, so look at its DS
+     * records first.
+     */
+    parent_seen: boolean;
+    /**
+     * The edits, in the order in which a person does them. A client never sorts, joins or splits them: in
+     * another order, resolvers can refuse the zone.
+     */
+    steps: Array<ParentStepRow>;
+};
+
+/**
  * What the servers of the parent showed at one look.
  */
 export type ParentRow = {
@@ -6974,6 +7017,23 @@ export type ParentRow = {
  * that it does not know as `unknown`.
  */
 export type ParentSeenCode = 'this_key' | 'other' | 'none' | 'unknown';
+
+/**
+ * One edit at the parent zone.
+ */
+export type ParentStepRow = {
+    action: ParentActionCode;
+    /**
+     * Do this edit only after each server of the parent shows the DS record with this data. The name is not in
+     * it: it is the apex of the zone. Present with `withdraw` alone.
+     */
+    only_after?: string;
+    /**
+     * The data of each DS record in its text form, as `record` of `ds`. The name is not in it: it is the
+     * apex of the zone. All of them go in one change.
+     */
+    records: Array<string>;
+};
 
 /**
  * A state of a zone that the expiry sweep passes over.
@@ -8266,6 +8326,192 @@ export type RightsList = {
      * Always there, for the same reason. At most 1,000.
      */
     zones: Array<ZoneRight>;
+};
+
+/**
+ * What a person can do at a step. A later server can add a value, so a client accepts one that it does not
+ * know.
+ */
+export type RolloverActionCode = 'finish' | 'cancel' | 'confirm_server' | 'confirm_parent';
+
+/**
+ * What a fact says. A later server can add a value, and a client leaves out one that it does not know.
+ */
+export type RolloverFactCode = 'server_is_current' | 'parent_names_staying_key';
+
+/**
+ * A fact that a person can state.
+ */
+export type RolloverFactRow = {
+    fact: RolloverFactCode;
+    /**
+     * Whether `words` also speak of the name servers that the parent names. Present with
+     * `parent_names_staying_key` alone. The statement sends it back.
+     */
+    names_servers?: boolean;
+    /**
+     * The server that the fact is about, as in `missing`. Present with `server_is_current` alone.
+     */
+    server?: string;
+    /**
+     * When a person stated this for the step of now, in seconds since 1970. The next look counts it. Absent
+     * where nobody did. A statement with `names_servers` false does not count for one with true.
+     */
+    stated_at?: number;
+    /**
+     * What the person states and what to look at first. Show it as it is, before the person agrees.
+     */
+    words: string;
+};
+
+/**
+ * Which key of a rollover stays.
+ */
+export type RolloverGoalCode = 'finish' | 'cancel';
+
+/**
+ * Whether a look is there that a person can act on. A later server can add a value, and a client treats one
+ * that it does not know as `none`.
+ */
+export type RolloverLookCode = 'now' | 'none' | 'stopped';
+
+/**
+ * Why something does not confirm a step. A later server can add a value, so a client accepts one that it
+ * does not know.
+ */
+export type RolloverMissingCode = 'server_list' | 'not_ended' | 'silent' | 'unjudged' | 'changing' | 'behind' | 'other_signer' | 'other_keys' | 'names_neither' | 'unread_digest' | 'too_many' | 'names_leaving';
+
+/**
+ * What keeps a step from its end.
+ */
+export type RolloverMissingRow = {
+    of: RolloverSideCode;
+    /**
+     * What names the server. Present for a server of the zone alone.
+     */
+    origin?: ServerOriginCode;
+    reason: RolloverMissingCode;
+    /**
+     * The address and the port, such as `192.0.2.53:53` or `[2001:db8::53]:53`. Absent where the reason is
+     * about no single server.
+     */
+    server?: string;
+};
+
+/**
+ * What comes now in a rollover. A later server can add a value, so a client accepts one that it does not know.
+ */
+export type RolloverNextCode = 'version' | 'goal' | 'waits' | 'parent' | 'last_step';
+
+/**
+ * The change of a key of a zone that runs now.
+ *
+ * `waits`, `missing` and `looked_at` come from the last look at this step, and they are absent before the
+ * first one. `facts` and `parent_edits` are there with `look` `now` alone.
+ */
+export type RolloverRow = {
+    /**
+     * What a person can do at this step now. A change asks for a right of its own.
+     */
+    can: Array<RolloverActionCode>;
+    /**
+     * What a person can state now, because no look can see it. Absent where there is nothing.
+     */
+    facts?: Array<RolloverFactRow>;
+    /**
+     * The step is due, and its last tries failed, two in a row or more. The log of the server says why.
+     */
+    failing: boolean;
+    /**
+     * Which key stays. Absent where nobody chose, as after a restore: a person has to choose then. Also
+     * absent where `seen` is.
+     */
+    goal?: RolloverGoalCode;
+    /**
+     * When a person chose the goal, in seconds since 1970. Absent where nobody did.
+     */
+    goal_since?: number;
+    /**
+     * How many are left out of `missing`, because a setting that the account cannot view names the server, or
+     * because no setting names it any more. Absent for 0.
+     */
+    hidden?: number;
+    look: RolloverLookCode;
+    /**
+     * When the look behind the rest ended, in seconds since 1970.
+     */
+    looked_at?: number;
+    /**
+     * Who does not confirm the step, at most 16. What is about no single server comes first, then the servers
+     * of the zone and those of the parent. Absent where it is empty.
+     */
+    missing?: Array<RolloverMissingRow>;
+    /**
+     * How many more there are than the server keeps. Absent for 0.
+     */
+    more?: number;
+    /**
+     * What comes now. `version` and `goal` are there with each `look`, and the others with `look` `now`
+     * alone. Absent where nothing says it.
+     */
+    next?: RolloverNextCode;
+    /**
+     * What to change at the parent zone. Absent where nothing is to do, where it is too early, and where
+     * `look` is `none`.
+     */
+    parent_edits?: ParentEditsRow;
+    /**
+     * The role of the key that changes: `csk`, `ksk` or `zsk`. A client accepts a value that it does not
+     * know.
+     */
+    role: string;
+    /**
+     * The mark of the step, 32 hex digits. A change of the rollover sends it back. Absent where the server
+     * cannot read how far the step is, and then nobody can change it.
+     */
+    seen?: string;
+    stage: RolloverStageCode;
+    /**
+     * The waits of the step. Absent where none is known.
+     */
+    waits?: Array<RolloverWaitRow>;
+};
+
+/**
+ * Whose servers a reason is about.
+ */
+export type RolloverSideCode = 'zone' | 'parent';
+
+/**
+ * How far a rollover is. A later server can add a value, so a client accepts one that it does not know.
+ */
+export type RolloverStageCode = 'published' | 'replaced' | 'doubled';
+
+/**
+ * What a wait waits for. A later server can add a value, so a client accepts one that it does not know.
+ */
+export type RolloverWaitCode = 'dnskey' | 'signature' | 'ds' | 'old_key';
+
+/**
+ * A wait of a step.
+ */
+export type RolloverWaitRow = {
+    kind: RolloverWaitCode;
+    /**
+     * How long the whole wait is, in seconds. It can get longer.
+     */
+    needed_seconds: number;
+    over: boolean;
+    /**
+     * How much of the wait is proved, in seconds.
+     */
+    proved_seconds: number;
+    /**
+     * The time of the wait counts now. It stands still where a server did not confirm, where the wait is over,
+     * and where `look` is not `now`. In a freeze, `old_key` alone counts. While the clock of the host is in
+     * doubt, a wait can count, but none ends.
+     */
+    running: boolean;
 };
 
 /**
@@ -11852,6 +12098,11 @@ export type ZoneExpiryRow = {
  */
 export type ZoneHealth = {
     /**
+     * Why the change of a key needs a person: a code that a client reads in place of the words of `reason`.
+     * Present with `key_change_waits` alone.
+     */
+    key_change?: KeyChangeCode;
+    /**
      * What to look at, for a zone frozen for more than a day: a freeze that was forgotten refuses
      * every dynamic update of the zone, such as those of a DHCP server, with no other sign. A zone
      * in another state that is frozen too carries it in that entry. The time of the freeze is on
@@ -11886,7 +12137,7 @@ export type ZoneHealth = {
  * `serving` of a zone row gives, and a freeze. It is a type of its own, because `serving` never
  * says `frozen`: a zone row says that in its `state`.
  */
-export type ZoneHealthState = 'off' | 'stopped' | 'at_files' | 'unsettled' | 'unloaded' | 'expired' | 'frozen' | 'zonemd_off' | 'signatures_end_soon' | 'signatures_ended' | 'zone_signatures_ended' | 'signatures_from_the_future' | 'renewal_failing' | 'not_renewed' | 'expire_too_long' | 'no_room_for_rollover' | 'rollover_waits';
+export type ZoneHealthState = 'off' | 'stopped' | 'at_files' | 'unsettled' | 'unloaded' | 'expired' | 'frozen' | 'zonemd_off' | 'signatures_end_soon' | 'signatures_ended' | 'zone_signatures_ended' | 'signatures_from_the_future' | 'renewal_failing' | 'not_renewed' | 'expire_too_long' | 'no_room_for_rollover' | 'rollover_waits' | 'key_change_waits';
 
 /**
  * The public part of a key of a zone. A client accepts a value of `algorithm`, `role` and `state` that
@@ -12191,6 +12442,11 @@ export type ZoneSigning = {
      */
     key_fault?: KeyFaultCode;
     /**
+     * The mark of the key file, 32 hex digits. The start of a change of a key sends it back. It says
+     * nothing of a key. Absent while such a change runs, and where no key file reads.
+     */
+    key_file?: string;
+    /**
      * The public part of each key, in the order of the key file.
      */
     keys: Array<ZoneKeyRow>;
@@ -12219,6 +12475,11 @@ export type ZoneSigning = {
      * How many old key files stay on the disk of the server. Absent where the list of them failed.
      */
     retired_keys?: number;
+    /**
+     * The change of a key that runs. Absent where none runs. Each DS record of `ds` waits while the key of a
+     * DS record changes, and `rollover.parent_edits` alone says what to do at the parent then.
+     */
+    rollover?: RolloverRow;
     /**
      * The serial that the server serves. Absent where no signed version serves.
      */

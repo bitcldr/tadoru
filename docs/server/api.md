@@ -3832,6 +3832,9 @@ record as `wait`.
 Its reason `over` is no promise: the change that ends the signing is judged again, and the last
 look can be too old by then.
 
+While a key changes, `rollover` says how far that is, what a person can do, and what to change at the
+parent zone. Read it again right before each change there.
+
 `parent` says what the parent zone showed of the keys of the zone at the last look. A DS record of
 `ds` is at the parent only where its tag is in `parent.tags`.
 
@@ -9018,7 +9021,7 @@ Whether the server is answering, and what it is answering with.
 | `tsig_keys` | [`TsigKeysHealth`](#schema-tsigkeyshealth) | no | Why the key file of TSIG, `secrets/tsig/keys.toml` under the state root, does not read. While it does not, the server holds no TSIG key at all, and a change of the keys is refused until a read of the file passes again. Fix the owner, the mode or the text of the file, or remove it. A fix by hand takes effect at the next start, or at the next change of the keys, which reads the file again first. `unsettled` clears the same way: the next start or the next change of the keys reads the disk again. Absent where the file reads or is absent, and on the answer that needs no credential. |
 | `upstreams` | integer | no | How many upstreams are configured. Absent for an account that cannot view `resolver`. |
 | `withheld_names` | array of [`WithheldName`](#schema-withheldname) | no | Each name that gives SERVFAIL for its signing, with no zone that is on there: the zone is gone or it is turned off. An account that cannot view every zone does not get the list. Absent where there is no such name. |
-| `zones` | array of [`ZoneHealth`](#schema-zonehealth) | no | Each zone that takes no dynamic update as its journal says, with the reason, and each zone turned off. A zone turned off answers no name, a stopped zone answers SERVFAIL for every name in it, a zone at its files answers from its files, and the answers of an unsettled zone can hold an update that did not finish. A secondary zone with no copy yet, or whose copy expired, answers SERVFAIL for every name in it, as `unloaded` and `expired` say. A frozen zone answers as before until its thaw, and carries a note where it has been frozen for more than a day. None of them takes a dynamic update. A secondary zone whose signed copy loaded with `zonemd` `off` answers from it, as `zonemd_off` says. So does one with a signed copy that has a set whose last good signature ends soon or ended, as `signatures_end_soon` and `signatures_ended` say. A zone that this server signs answers as before, with an entry where its signatures need a look: `zone_signatures_ended`, `signatures_from_the_future`, `renewal_failing`, `not_renewed`, `expire_too_long`, `no_room_for_rollover` or `rollover_waits`. Absent where no zone has a state to name. |
+| `zones` | array of [`ZoneHealth`](#schema-zonehealth) | no | Each zone that takes no dynamic update as its journal says, with the reason, and each zone turned off. A zone turned off answers no name, a stopped zone answers SERVFAIL for every name in it, a zone at its files answers from its files, and the answers of an unsettled zone can hold an update that did not finish. A secondary zone with no copy yet, or whose copy expired, answers SERVFAIL for every name in it, as `unloaded` and `expired` say. A frozen zone answers as before until its thaw, and carries a note where it has been frozen for more than a day. None of them takes a dynamic update. A secondary zone whose signed copy loaded with `zonemd` `off` answers from it, as `zonemd_off` says. So does one with a signed copy that has a set whose last good signature ends soon or ended, as `signatures_end_soon` and `signatures_ended` say. A zone that this server signs answers as before, with an entry where its signatures need a look: `zone_signatures_ended`, `signatures_from_the_future`, `renewal_failing`, `not_renewed`, `expire_too_long`, `no_room_for_rollover`, `rollover_waits` or `key_change_waits`. Absent where no zone has a state to name. |
 
 <a id="schema-heldcounts"></a>
 
@@ -9236,6 +9239,15 @@ One setting that differs.
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `setting` | string | yes | The dotted name, up to the setting that hides what is below it. |
+
+<a id="schema-keychangecode"></a>
+
+### KeyChangeCode
+
+Why the change of a key that the parent zone names needs a person. Where there is more than one cause, the
+first of these stands. A later server can add a value, so a client accepts one that it does not know.
+
+One of `failing`, `goal`, `parent_edit`, `zone_server`, `parent_server`, `waits`.
 
 <a id="schema-keyfaultcode"></a>
 
@@ -10325,6 +10337,27 @@ One way out. It is open where it has `ask` and `words`, and closed where it has 
 | `reason` | string | no | Why this way is closed. |
 | `words` | string | no | The risk of this way, to show before the person confirms. |
 
+<a id="schema-parentactioncode"></a>
+
+### ParentActionCode
+
+What an edit does. A client that does not know a value shows no edit from there on.
+
+One of `add`, `withdraw`.
+
+<a id="schema-parenteditsrow"></a>
+
+### ParentEditsRow
+
+What a person changes at the parent zone. Read it again right before each change.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `look_at_set` | boolean | yes | The last look did not judge the DS records of each server of the parent, and a step takes one away. A record of neither key can be there that no step names, and a resolver can be left with that one alone. After the step `add` and before the first `withdraw`, a person looks at the DS records at each server of the parent. First take out each record that is of neither key. Only then take out those of the key that goes. For a record of a type that this server cannot compute, `look_at_types` says what to do. |
+| `look_at_types` | string | no | The data of the DS record that each server of the parent has to show first, as in `records` of a step. The name is not in it: it is the apex of the zone. Present where a DS record of a digest type that this server cannot compute has to go and the server does not know each record of that type. Then a person looks at the DS records at each server of the parent. If one of such a type has to go, all records of that type go in one change, after the edit `add`. |
+| `parent_seen` | boolean | yes | `false` where no server of the parent answered. The parent can be right already, so look at its DS records first. |
+| `steps` | array of [`ParentStepRow`](#schema-parentsteprow) | yes | The edits, in the order in which a person does them. A client never sorts, joins or splits them: in another order, resolvers can refuse the zone. |
+
 <a id="schema-parentrow"></a>
 
 ### ParentRow
@@ -10345,6 +10378,18 @@ What the parent showed of the keys of a zone. A later server can add a value, so
 that it does not know as `unknown`.
 
 One of `this_key`, `other`, `none`, `unknown`.
+
+<a id="schema-parentsteprow"></a>
+
+### ParentStepRow
+
+One edit at the parent zone.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `action` | [`ParentActionCode`](#schema-parentactioncode) | yes |  |
+| `only_after` | string | no | Do this edit only after each server of the parent shows the DS record with this data. The name is not in it: it is the apex of the zone. Present with `withdraw` alone. |
+| `records` | array of string | yes | The data of each DS record in its text form, as `record` of `ds`. The name is not in it: it is the apex of the zone. All of them go in one change. |
 
 <a id="schema-passedstate"></a>
 
@@ -11098,6 +11143,150 @@ A set of rights: at most one level for each section and for each zone.
 | --- | --- | --- | --- |
 | `sections` | array of [`SectionRight`](#schema-sectionright) | yes | Always there, so an empty body takes no right away. |
 | `zones` | array of [`ZoneRight`](#schema-zoneright) | yes | Always there, for the same reason. At most 1,000. |
+
+<a id="schema-rolloveractioncode"></a>
+
+### RolloverActionCode
+
+What a person can do at a step. A later server can add a value, so a client accepts one that it does not
+know.
+
+One of `finish`, `cancel`, `confirm_server`, `confirm_parent`.
+
+<a id="schema-rolloverfactcode"></a>
+
+### RolloverFactCode
+
+What a fact says. A later server can add a value, and a client leaves out one that it does not know.
+
+One of `server_is_current`, `parent_names_staying_key`.
+
+<a id="schema-rolloverfactrow"></a>
+
+### RolloverFactRow
+
+A fact that a person can state.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `fact` | [`RolloverFactCode`](#schema-rolloverfactcode) | yes |  |
+| `names_servers` | boolean | no | Whether `words` also speak of the name servers that the parent names. Present with `parent_names_staying_key` alone. The statement sends it back. |
+| `server` | string | no | The server that the fact is about, as in `missing`. Present with `server_is_current` alone. |
+| `stated_at` | integer | no | When a person stated this for the step of now, in seconds since 1970. The next look counts it. Absent where nobody did. A statement with `names_servers` false does not count for one with true. |
+| `words` | string | yes | What the person states and what to look at first. Show it as it is, before the person agrees. |
+
+<a id="schema-rollovergoalcode"></a>
+
+### RolloverGoalCode
+
+Which key of a rollover stays.
+
+One of `finish`, `cancel`.
+
+<a id="schema-rolloverlookcode"></a>
+
+### RolloverLookCode
+
+Whether a look is there that a person can act on. A later server can add a value, and a client treats one
+that it does not know as `none`.
+
+One of `now`, `none`, `stopped`.
+
+<a id="schema-rollovermissingcode"></a>
+
+### RolloverMissingCode
+
+Why something does not confirm a step. A later server can add a value, so a client accepts one that it
+does not know.
+
+One of `server_list`, `not_ended`, `silent`, `unjudged`, `changing`, `behind`, `other_signer`, `other_keys`, `names_neither`, `unread_digest`, `too_many`, `names_leaving`.
+
+<a id="schema-rollovermissingrow"></a>
+
+### RolloverMissingRow
+
+What keeps a step from its end.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `of` | [`RolloverSideCode`](#schema-rolloversidecode) | yes |  |
+| `origin` | [`ServerOriginCode`](#schema-serverorigincode) | no | What names the server. Present for a server of the zone alone. |
+| `reason` | [`RolloverMissingCode`](#schema-rollovermissingcode) | yes |  |
+| `server` | string | no | The address and the port, such as `192.0.2.53:53` or `[2001:db8::53]:53`. Absent where the reason is about no single server. |
+
+<a id="schema-rollovernextcode"></a>
+
+### RolloverNextCode
+
+What comes now in a rollover. A later server can add a value, so a client accepts one that it does not know.
+
+One of `version`, `goal`, `waits`, `parent`, `last_step`.
+
+<a id="schema-rolloverrow"></a>
+
+### RolloverRow
+
+The change of a key of a zone that runs now.
+
+`waits`, `missing` and `looked_at` come from the last look at this step, and they are absent before the
+first one. `facts` and `parent_edits` are there with `look` `now` alone.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `can` | array of [`RolloverActionCode`](#schema-rolloveractioncode) | yes | What a person can do at this step now. A change asks for a right of its own. |
+| `facts` | array of [`RolloverFactRow`](#schema-rolloverfactrow) | no | What a person can state now, because no look can see it. Absent where there is nothing. |
+| `failing` | boolean | yes | The step is due, and its last tries failed, two in a row or more. The log of the server says why. |
+| `goal` | [`RolloverGoalCode`](#schema-rollovergoalcode) | no | Which key stays. Absent where nobody chose, as after a restore: a person has to choose then. Also absent where `seen` is. |
+| `goal_since` | integer | no | When a person chose the goal, in seconds since 1970. Absent where nobody did. |
+| `hidden` | integer | no | How many are left out of `missing`, because a setting that the account cannot view names the server, or because no setting names it any more. Absent for 0. |
+| `look` | [`RolloverLookCode`](#schema-rolloverlookcode) | yes |  |
+| `looked_at` | integer | no | When the look behind the rest ended, in seconds since 1970. |
+| `missing` | array of [`RolloverMissingRow`](#schema-rollovermissingrow) | no | Who does not confirm the step, at most 16. What is about no single server comes first, then the servers of the zone and those of the parent. Absent where it is empty. |
+| `more` | integer | no | How many more there are than the server keeps. Absent for 0. |
+| `next` | [`RolloverNextCode`](#schema-rollovernextcode) | no | What comes now. `version` and `goal` are there with each `look`, and the others with `look` `now` alone. Absent where nothing says it. |
+| `parent_edits` | [`ParentEditsRow`](#schema-parenteditsrow) | no | What to change at the parent zone. Absent where nothing is to do, where it is too early, and where `look` is `none`. |
+| `role` | string | yes | The role of the key that changes: `csk`, `ksk` or `zsk`. A client accepts a value that it does not know. |
+| `seen` | string | no | The mark of the step, 32 hex digits. A change of the rollover sends it back. Absent where the server cannot read how far the step is, and then nobody can change it. |
+| `stage` | [`RolloverStageCode`](#schema-rolloverstagecode) | yes |  |
+| `waits` | array of [`RolloverWaitRow`](#schema-rolloverwaitrow) | no | The waits of the step. Absent where none is known. |
+
+<a id="schema-rolloversidecode"></a>
+
+### RolloverSideCode
+
+Whose servers a reason is about.
+
+One of `zone`, `parent`.
+
+<a id="schema-rolloverstagecode"></a>
+
+### RolloverStageCode
+
+How far a rollover is. A later server can add a value, so a client accepts one that it does not know.
+
+One of `published`, `replaced`, `doubled`.
+
+<a id="schema-rolloverwaitcode"></a>
+
+### RolloverWaitCode
+
+What a wait waits for. A later server can add a value, so a client accepts one that it does not know.
+
+One of `dnskey`, `signature`, `ds`, `old_key`.
+
+<a id="schema-rolloverwaitrow"></a>
+
+### RolloverWaitRow
+
+A wait of a step.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `kind` | [`RolloverWaitCode`](#schema-rolloverwaitcode) | yes |  |
+| `needed_seconds` | integer | yes | How long the whole wait is, in seconds. It can get longer. |
+| `over` | boolean | yes |  |
+| `proved_seconds` | integer | yes | How much of the wait is proved, in seconds. |
+| `running` | boolean | yes | The time of the wait counts now. It stands still where a server did not confirm, where the wait is over, and where `look` is not `now`. In a freeze, `old_key` alone counts. While the clock of the host is in doubt, a wait can count, but none ends. |
 
 <a id="schema-search"></a>
 
@@ -12910,6 +13099,7 @@ than one entry.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
+| `key_change` | [`KeyChangeCode`](#schema-keychangecode) | no | Why the change of a key needs a person: a code that a client reads in place of the words of `reason`. Present with `key_change_waits` alone. |
 | `note` | string | no | What to look at, for a zone frozen for more than a day: a freeze that was forgotten refuses every dynamic update of the zone, such as those of a DHCP server, with no other sign. A zone in another state that is frozen too carries it in that entry. The time of the freeze is on `GET /api/zones`, which needs a credential, as `frozen_since`. |
 | `reason` | string | yes | Why, in plain words. An account that cannot view every zone reads fixed words where the reason can name another zone. |
 | `state` | [`ZoneHealthState`](#schema-zonehealthstate) | yes | What the zone answers, and why it takes no update: its journal, `zone.toml` that turns it off, or a freeze. Or `zonemd_off`, for a copy that nothing checked, `signatures_end_soon` or `signatures_ended`. Or what the signatures of a zone that this server signs need. A later server can add a value, so a client accepts one that it does not know. |
@@ -12924,7 +13114,7 @@ What a zone of the health report answers, and why it takes no update: the states
 `serving` of a zone row gives, and a freeze. It is a type of its own, because `serving` never
 says `frozen`: a zone row says that in its `state`.
 
-One of `off`, `stopped`, `at_files`, `unsettled`, `unloaded`, `expired`, `frozen`, `zonemd_off`, `signatures_end_soon`, `signatures_ended`, `zone_signatures_ended`, `signatures_from_the_future`, `renewal_failing`, `not_renewed`, `expire_too_long`, `no_room_for_rollover`, `rollover_waits`.
+One of `off`, `stopped`, `at_files`, `unsettled`, `unloaded`, `expired`, `frozen`, `zonemd_off`, `signatures_end_soon`, `signatures_ended`, `zone_signatures_ended`, `signatures_from_the_future`, `renewal_failing`, `not_renewed`, `expire_too_long`, `no_room_for_rollover`, `rollover_waits`, `key_change_waits`.
 
 <a id="schema-zonekeyrow"></a>
 
@@ -13018,12 +13208,14 @@ The signing of one zone.
 | `ds` | array of [`DsRow`](#schema-dsrow) | yes | The DS records for the parent zone. |
 | `hold` | [`SigningHoldRow`](#schema-signingholdrow) | no | The hold of the name. Where `warnings` has `facts_unknown`, an absent hold does not say that none is there. |
 | `key_fault` | [`KeyFaultCode`](#schema-keyfaultcode) | no | Why the key file gave no key. Absent where the file read, and where none is there. |
+| `key_file` | string | no | The mark of the key file, 32 hex digits. The start of a change of a key sends it back. It says nothing of a key. Absent while such a change runs, and where no key file reads. |
 | `keys` | array of [`ZoneKeyRow`](#schema-zonekeyrow) | yes | The public part of each key, in the order of the key file. |
 | `name` | string | yes | The apex of the zone, with its final dot. |
 | `parent` | [`ParentRow`](#schema-parentrow) | no | What the parent showed at the last look at this zone and this key file. Absent until a look ran since the start of the server. Also absent for a held name and where the key file does not read, and an absent one then says nothing of the parent. |
 | `parent_kind` | string | no | Which parent the zone has for the looks of the server: `public`, `local_use`, a name of private use with no parent to ask, or `routed`, where a `[[forward]]` or a stub covers the name or its parent. A private name such as `corp.lan` reads as `public`. Present for a primary zone while the server runs. A client accepts a value that it does not know. |
 | `renewal` | [`RenewalRow`](#schema-renewalrow) | no | The next new signatures. Absent where `signatures_end` is. |
 | `retired_keys` | integer | no | How many old key files stay on the disk of the server. Absent where the list of them failed. |
+| `rollover` | [`RolloverRow`](#schema-rolloverrow) | no | The change of a key that runs. Absent where none runs. Each DS record of `ds` waits while the key of a DS record changes, and `rollover.parent_edits` alone says what to do at the parent then. |
 | `serial` | integer | no | The serial that the server serves. Absent where no signed version serves. |
 | `signature_days` | integer | no | How many days a signature holds by `[signing]`. |
 | `signatures_end` | integer | no | When the first signature of the zone ends, in seconds since 1970. Absent where no signed version serves, where the server is stopped, and for a moment after a change of the zone. |

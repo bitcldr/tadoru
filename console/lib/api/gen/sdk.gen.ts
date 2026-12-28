@@ -2457,6 +2457,9 @@ export const refresh = <ThrowOnError extends boolean = false>(options: Options<R
  * Its reason `over` is no promise: the change that ends the signing is judged again, and the last
  * look can be too old by then.
  *
+ * While a key changes, `rollover` says how far that is, what a person can do, and what to change at the
+ * parent zone. Read it again right before each change there.
+ *
  * `parent` says what the parent zone showed of the keys of the zone at the last look. A DS record of
  * `ds` is at the parent only where its tag is in `parent.tags`.
  *

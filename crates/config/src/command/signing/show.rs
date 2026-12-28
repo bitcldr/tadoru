@@ -120,11 +120,7 @@ impl PublicKey {
     }
 
     pub const fn role_word(&self) -> &'static str {
-        match self.role {
-            KeyRole::Csk => "csk",
-            KeyRole::Ksk => "ksk",
-            KeyRole::Zsk => "zsk",
-        }
+        role_word(self.role)
     }
 
     pub const fn state_word(&self) -> &'static str {
@@ -133,6 +129,15 @@ impl PublicKey {
             RolloverState::Active => "active",
             RolloverState::Outgoing => "outgoing",
         }
+    }
+}
+
+/// The word of `role` in an answer.
+pub(super) const fn role_word(role: KeyRole) -> &'static str {
+    match role {
+        KeyRole::Csk => "csk",
+        KeyRole::Ksk => "ksk",
+        KeyRole::Zsk => "zsk",
     }
 }
 

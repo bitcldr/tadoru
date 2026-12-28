@@ -31,8 +31,16 @@ use crate::{ApiState, auth};
 pub mod change;
 pub mod import;
 mod last_look;
+mod rollover_shown;
 
 pub use last_look::{LastLookRow, ServerDoubtCode, ServerOriginCode, UnconfirmedRow};
+pub(crate) use rollover_shown::side_of;
+pub use rollover_shown::{
+    ParentActionCode, ParentEditsRow, ParentStepRow, RolloverActionCode, RolloverFactCode,
+    RolloverFactRow, RolloverGoalCode, RolloverLookCode, RolloverMissingCode, RolloverMissingRow,
+    RolloverNextCode, RolloverRow, RolloverSideCode, RolloverStageCode, RolloverWaitCode,
+    RolloverWaitRow,
+};
 
 /// The signing of one zone.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
@@ -117,6 +125,16 @@ pub struct ZoneSigning {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub stop_wait: Option<StopWaitRow>,
+    /// The mark of the key file, 32 hex digits. The start of a change of a key sends it back. It says
+    /// nothing of a key. Absent while such a change runs, and where no key file reads.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false, example = "3f1c0a9b5d7e42886a01c4e29b7d5f60")]
+    pub key_file: Option<String>,
+    /// The change of a key that runs. Absent where none runs. Each DS record of `ds` waits while the key of a
+    /// DS record changes, and `rollover.parent_edits` alone says what to do at the parent then.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub rollover: Option<RolloverRow>,
 }
 
 /// What the servers of the parent showed at one look.
@@ -609,6 +627,8 @@ impl ZoneSigning {
                 proved_seconds: wait.times.map(|times| times.proved),
                 needed_seconds: wait.times.map(|times| times.needed),
             }),
+            key_file: None,
+            rollover: None,
         }
     }
 }
@@ -676,6 +696,9 @@ const LOOK: Duration = Duration::from_secs(2);
 /// Its reason `over` is no promise: the change that ends the signing is judged again, and the last
 /// look can be too old by then.
 ///
+/// While a key changes, `rollover` says how far that is, what a person can do, and what to change at the
+/// parent zone. Read it again right before each change there.
+///
 /// `parent` says what the parent zone showed of the keys of the zone at the last look. A DS record of
 /// `ds` is at the parent only where its tag is in `parent.tags`.
 ///
@@ -724,7 +747,8 @@ pub async fn show(
     };
     match shown_to(&state, &caller, &id, read).await {
         Ok(shown) => {
-            let answer = match answered(&state, &caller, &id, &shown) {
+            let now = UnixSeconds::new(now_seconds());
+            let answer = match answered(&state, &caller, (&id, &shown), now) {
                 Ok(answer) => answer,
                 Err(refused) => return refused.into_response(),
             };
@@ -734,19 +758,21 @@ pub async fn show(
     }
 }
 
-/// The answer of `shown` for `caller`, with what the two tasks of the signing last knew.
+/// The answer of `shown`, the signing of the zone `id`, for `caller` at `now`, with what the two tasks of
+/// the signing last knew.
 fn answered(
     state: &ApiState,
     caller: &auth::Caller,
-    id: &zone::ZoneId,
-    shown: &SigningShown,
+    (id, shown): (&zone::ZoneId, &SigningShown),
+    now: UnixSeconds,
 ) -> Result<ZoneSigning, Problem> {
     let answer = ZoneSigning::of(id, shown);
     let answer = match &state.signing {
         Some(report) => answer.with_renewal(&report.load()),
         None => answer,
     };
-    answer.with_last_look(state, caller, id, shown.key_file)
+    let answer = answer.with_last_look(state, caller, id, shown.key_file)?;
+    answer.with_rollover(state, caller, (id, shown), now)
 }
 
 /// The signing of the zone `id` for `caller`, as `read` gives it on a blocking thread, or the answer that

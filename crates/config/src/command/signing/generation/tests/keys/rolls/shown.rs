@@ -1,8 +1,9 @@
 //! What the page of the signing says of the rollover of a zone.
 
-use state::GoalChoice;
+use state::{GoalChoice, SaidFact};
 
-use super::named::MODES;
+use super::named::{AT_ZONE, MODES, address};
+use super::said::{current, parent};
 use super::*;
 use crate::command::{RolloverShown, SigningShown, StageShown};
 
@@ -15,6 +16,12 @@ impl Server {
 
     fn rollover(&self) -> RolloverShown {
         self.page().rollover.unwrap()
+    }
+
+    /// When a person chose the goal, as the store has it.
+    fn goal_since(&self) -> Option<UnixSeconds> {
+        let rows = self.on_basis(|store, _| store.read_all()).signing.rollovers;
+        rows.first().map(|row| row.since)
     }
 
     /// The mark of the step as a look has it, which a person sends back.
@@ -41,6 +48,9 @@ fn the_page_shows_the_rollover_of_a_zsk() {
         role: KeyRole::Zsk,
         stage: StageShown::Published,
         goal: Some(GoalChoice::Finish),
+        goal_since: None,
+        has_version: true,
+        stated: Vec::new(),
         can_finish: true,
         can_cancel: true,
     };
@@ -49,8 +59,10 @@ fn the_page_shows_the_rollover_of_a_zsk() {
     let canceled = RolloverShown {
         seen: server.step_mark(),
         goal: Some(GoalChoice::Cancel),
+        goal_since: server.goal_since(),
         ..published.clone()
     };
+    assert!(canceled.goal_since.is_some());
     assert_ne!(canceled.seen, published.seen);
     assert_eq!(server.rollover(), canceled);
     server.choose(GoalChoice::Finish);
@@ -58,6 +70,7 @@ fn the_page_shows_the_rollover_of_a_zsk() {
     let replaced = RolloverShown {
         seen: server.step_mark(),
         stage: StageShown::Replaced,
+        goal_since: server.goal_since(),
         can_finish: false,
         can_cancel: false,
         ..published
@@ -84,6 +97,9 @@ fn the_page_shows_the_rollover_of_the_key_that_the_parent_names() {
             role,
             stage: StageShown::Doubled,
             goal: Some(GoalChoice::Cancel),
+            goal_since: server.goal_since(),
+            has_version: true,
+            stated: Vec::new(),
             can_finish: true,
             can_cancel: true,
         };
@@ -92,6 +108,7 @@ fn the_page_shows_the_rollover_of_the_key_that_the_parent_names() {
         let no_goal = RolloverShown {
             seen: server.step_mark(),
             goal: None,
+            goal_since: None,
             ..canceled
         };
         assert_eq!(server.rollover(), no_goal, "{case}");
@@ -103,4 +120,48 @@ fn the_page_shows_the_rollover_of_the_key_that_the_parent_names() {
         assert_eq!(stands, (role, StageShown::Doubled, None), "{case}");
         assert!(!held.can_finish && !held.can_cancel, "{case}");
     }
+}
+
+/// What a person stated is there for the step of now, with its time. A row of another step is not. Before a
+/// version has the keys of the step, the page says so.
+/// Breaks: a fact of another key file, serial or goal counts. The version is there from the start.
+#[test]
+fn the_page_shows_what_a_person_stated_for_the_step() {
+    let (zone, server) = Zoned::doubled(KeyMode::Csk, GoalChoice::Finish);
+    let at = address(AT_ZONE[3]);
+    server.say("server", current(at)).unwrap();
+    server.say("parent", parent(true)).unwrap();
+    let facts = [
+        SaidFact::Server(at),
+        SaidFact::Parent {
+            names_servers: true,
+        },
+    ];
+    let expected = facts.map(|fact| {
+        let rows = server.facts();
+        let row = rows.iter().find(|row| row.fact == fact);
+        (fact, row.unwrap().at)
+    });
+    let stated = || {
+        let mut stated = server.rollover().stated;
+        stated.sort_by_key(|(fact, _)| *fact == facts[1]);
+        stated
+    };
+    assert_eq!(stated(), expected);
+    let update = |change: &str| {
+        let change = format!("UPDATE signing_facts SET {change}");
+        zone.disk.outside(&change);
+    };
+    for column in ["serial", "goal"] {
+        update(&format!("{column} = {column} + 1"));
+        assert_eq!(stated(), [], "{column}");
+        update(&format!("{column} = {column} - 1"));
+        assert_eq!(stated(), expected, "{column}");
+    }
+    update("key_identity = zeroblob(32)");
+    assert_eq!(stated(), []);
+    assert!(server.rollover().has_version);
+    zone.disk
+        .outside("UPDATE served_signed SET brought = NULL, brought_at = NULL");
+    assert!(!server.rollover().has_version);
 }

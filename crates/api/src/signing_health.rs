@@ -7,13 +7,36 @@
 use serde::Serialize;
 use tadoru_core::signing_report::judge;
 use tadoru_core::{
-    RenewalFault, RolloverWait, SigningLooks, SigningReport, SigningTask, SigningTrouble,
+    RenewalFault, RolloverWait, SigningLooks, SigningReport, SigningTask, SigningTrouble, StepLook,
     UnixSeconds, ZoneSigningReport,
 };
 use zone_store::zone_clock::ClockSnapshot;
 
 use crate::routes::{ZoneHealth, ZoneHealthState};
-use crate::zone_signing::SigningStopCode;
+use crate::zone_signing::{RolloverSideCode, SigningStopCode, side_of};
+
+/// How long the change of a key that the parent names can run before the report has it, in seconds. Its
+/// waits need at least ten days, and a person takes part.
+const LONG: i64 = 14 * 24 * 60 * 60;
+
+/// Why the change of a key that the parent zone names needs a person. Where there is more than one cause, the
+/// first of these stands. A later server can add a value, so a client accepts one that it does not know.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum KeyChangeCode {
+    /// The last tries of the step failed, two in a row or more. The log of the server says why.
+    Failing,
+    /// Nobody chose which of the two keys stays.
+    Goal,
+    /// After two weeks, the DS records at the parent zone are not right yet.
+    ParentEdit,
+    /// After two weeks, a name server of the zone does not confirm.
+    ZoneServer,
+    /// After two weeks, a name server of the parent zone does not confirm.
+    ParentServer,
+    /// After two weeks, a wait is not over, and nothing else is missing.
+    Waits,
+}
 
 /// A name that gives no answer, with no zone that is on there.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
@@ -50,14 +73,30 @@ fn entry_of<'a>(zone: &zone::Zone, report: &'a SigningReport) -> Option<&'a Zone
     (entry.serial == served && entry.apex == zone.apex().to_string()).then_some(entry)
 }
 
-/// Why the ZSK of `zone` does not change, as the last look of the task that runs said. A look at an
-/// earlier zone with this id at another apex says nothing. A frozen zone takes no step, and the report
-/// names the freeze.
-fn rollover_of(zone: &zone::Zone, looks: &SigningLooks) -> Option<RolloverWait> {
+/// Why the change of a key of `zone` does not go on at `now`, as the last look of the task that runs said. A
+/// look at an earlier zone with this id at another apex says nothing. A frozen zone takes no step, and the
+/// report names the freeze.
+fn rollover_of(
+    zone: &zone::Zone,
+    looks: &SigningLooks,
+    now: UnixSeconds,
+) -> Option<(ZoneHealthState, String, Option<KeyChangeCode>)> {
     let is_judged = looks.task == SigningTask::Running && zone.frozen().is_none();
     let look = looks.zones.get(zone.id().as_str()).filter(|_| is_judged)?;
-    look.rollover
-        .filter(|_| zone.signed().is_some() && look.apex == zone.apex().to_string())
+    if zone.signed().is_none() || look.apex != zone.apex().to_string() {
+        return None;
+    }
+    match &look.step {
+        Some(step) if step.is_of_parent => {
+            let why = key_change_of(step, now)?;
+            let words = key_change_words(why).to_owned();
+            Some((ZoneHealthState::KeyChangeWaits, words, Some(why)))
+        }
+        _ => {
+            let words = rollover_words(look.rollover?).to_owned();
+            Some((ZoneHealthState::RolloverWaits, words, None))
+        }
+    }
 }
 
 /// The entries of each zone of `zones` that this server is to sign and that needs a look at `now`. A
@@ -80,61 +119,124 @@ pub(crate) fn zones_of(
     let mut listed = Vec::new();
     for zone in signed {
         let entry = entry_of(zone, report);
-        let mut push = |state, reason: String| {
-            listed.push(ZoneHealth {
-                zone: zone.id().to_string(),
-                state,
-                reason,
-                witness_stop: None,
-                note: None,
-            });
+        let row = |state, reason: String, key_change| ZoneHealth {
+            zone: zone.id().to_string(),
+            state,
+            reason,
+            witness_stop: None,
+            key_change,
+            note: None,
         };
         let trouble = judge(entry, report, now);
         if let Some(trouble) = trouble {
             let fault = entry.and_then(|entry| entry.last_try);
             let (state, reason) = words_of(trouble, fault);
-            push(state, reason.to_owned());
+            listed.push(row(state, reason.to_owned(), None));
         }
         // The words of a rollover say that the answers stay valid, which is not so here.
         let is_refused = matches!(
             trouble,
             Some(SigningTrouble::Ended | SigningTrouble::FromTheFuture)
         );
-        let rollover = looks.and_then(|looks| rollover_of(zone, looks));
-        if let Some(why) = rollover.filter(|_| !is_refused) {
-            push(
-                ZoneHealthState::RolloverWaits,
-                rollover_words(why).to_owned(),
-            );
+        let rollover = looks.and_then(|looks| rollover_of(zone, looks, now));
+        if let Some((state, reason, key_change)) = rollover.filter(|_| !is_refused) {
+            listed.push(row(state, reason, key_change));
         }
         let Some(entry) = entry else {
             continue;
         };
         if entry.long_expire.is_some() {
-            push(
+            listed.push(row(
                 ZoneHealthState::ExpireTooLong,
                 String::from(
                     "the EXPIRE of its SOA record is too long for its signature_days, so a \
                      secondary with no contact can serve signatures that ended. Make EXPIRE \
                      shorter, or signature_days longer",
                 ),
-            );
+                None,
+            ));
         }
         if let Some((records, most)) = entry.rollover {
             let counts = match views_every_zone {
                 true => format!(": {records} records, and a server holds {most} at most"),
                 false => String::new(),
             };
-            push(
+            listed.push(row(
                 ZoneHealthState::NoRoomForRollover,
                 format!(
                     "the server has no room for a change of the key of this zone, because each \
                      signature is there twice for a time{counts}. Take records out of a zone"
                 ),
-            );
+                None,
+            ));
         }
     }
     listed
+}
+
+/// Why the change of a key that the parent names needs a person, `None` where it does not at `now`. A cause that a
+/// person ends comes before one that somebody else ends.
+fn key_change_of(step: &StepLook, now: UnixSeconds) -> Option<KeyChangeCode> {
+    if step.failing {
+        return Some(KeyChangeCode::Failing);
+    }
+    let Some(chosen) = step.chosen_at else {
+        return Some(KeyChangeCode::Goal);
+    };
+    if now.value().saturating_sub(chosen.value()) <= LONG {
+        return None;
+    }
+    let is_missing = |side| step.missing.iter().any(|one| side_of(one.doubt) == side);
+    // Where nobody saw the parent, it can be right already, and its servers are what is missing.
+    let has_edit = step.edits.as_ref().is_some_and(|edits| edits.parent_seen);
+    Some(if has_edit {
+        KeyChangeCode::ParentEdit
+    } else if is_missing(RolloverSideCode::Zone) {
+        KeyChangeCode::ZoneServer
+    } else if is_missing(RolloverSideCode::Parent) {
+        KeyChangeCode::ParentServer
+    } else {
+        KeyChangeCode::Waits
+    })
+}
+
+/// What a person reads for `why`. It names no server, because more people read this report than the zone.
+fn key_change_words(why: KeyChangeCode) -> &'static str {
+    match why {
+        KeyChangeCode::Failing => {
+            "the server cannot do the next step of the change of the key of the zone, and the log of the \
+             server says why. The zone keeps both keys, its answers stay valid, and the server tries it \
+             again"
+        }
+        KeyChangeCode::Goal => {
+            "the zone has two keys that its parent can name, and at the last look nobody had chosen which \
+             one stays. The answers of the zone stay valid. Choose whether the change of the key goes on or \
+             is canceled. The server looks at the zone once an hour, so this entry can stay for an hour \
+             after the choice"
+        }
+        KeyChangeCode::ParentEdit => {
+            "the change of the key of the zone runs for more than two weeks, and at the last look the DS \
+             records at its parent zone were not right yet. The answers of the zone stay valid. The signing \
+             of the zone says what to change at the parent zone"
+        }
+        KeyChangeCode::ZoneServer => {
+            "the change of the key of the zone runs for more than two weeks, and at the last look a name \
+             server of the zone did not confirm it. The answers of the zone stay valid. Make sure that each \
+             name server of the zone answers and has the newest version of the zone. The signing of the \
+             zone says which one is missing"
+        }
+        KeyChangeCode::ParentServer => {
+            "the change of the key of the zone runs for more than two weeks, and at the last look a name \
+             server of its parent zone did not confirm it. The answers of the zone stay valid. Make sure \
+             that this server can ask each name server of the parent zone. The signing of the zone says \
+             what is missing"
+        }
+        KeyChangeCode::Waits => {
+            "the change of the key of the zone runs for more than two weeks, and at the last look its waits \
+             were not over. The answers of the zone stay valid. The signing of the zone says how long each \
+             wait takes"
+        }
+    }
 }
 
 /// Why the ZSK of a zone does not change, and what a person can do.

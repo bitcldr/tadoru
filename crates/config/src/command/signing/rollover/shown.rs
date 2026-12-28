@@ -1,15 +1,16 @@
 //! Where the rollover of a zone stands, by its key file and the rows of now. No look is in it: what a
 //! look showed can be older than the last word of a person.
 
-use dns_proto::Name;
+use dns_proto::{Name, Serial};
 use sha2::Digest as _;
 use signer::{KeyFile, KeyRole, RolloverState};
-use state::{GoalChoice, SigningRollover, SigningRows};
+use state::{GoalChoice, SaidFact, SigningFact, SigningRollover, SigningRows};
+use tadoru_core::UnixSeconds;
 
 use super::said::Step;
 use crate::command::ids::field;
 use crate::command::signing::looks::SignedZone;
-use crate::command::signing::show::SigningShown;
+use crate::command::signing::show::{SigningShown, role_word};
 use crate::command::witness::apex_key;
 
 /// The rollover of a zone whose key file holds two keys of one role.
@@ -23,10 +24,22 @@ pub struct RolloverShown {
     pub stage: StageShown,
     /// Where it goes. `None` for the key that the parent names says that a person has to choose.
     pub goal: Option<GoalChoice>,
+    /// When a person chose the goal, `None` where nobody did.
+    pub goal_since: Option<UnixSeconds>,
+    /// A version of the zone has the keys of the step. Before that no wait begins.
+    pub has_version: bool,
+    /// What a person stated for this step, and when.
+    pub stated: Vec<(SaidFact, UnixSeconds)>,
     /// Whether a person can choose now that the new key stays.
     pub can_finish: bool,
     /// Whether a person can choose now that the old key stays.
     pub can_cancel: bool,
+}
+
+impl RolloverShown {
+    pub const fn role_word(&self) -> &'static str {
+        role_word(self.role)
+    }
 }
 
 /// How far a rollover is.
@@ -111,12 +124,23 @@ pub(in crate::command::signing) fn rollover_shown(
         goal: goal.cloned(),
     };
     let is_of_file = served.is_some_and(|row| row.key == Some(*file.identity().octets()));
+    let is_of_step = |fact: &&SigningFact| {
+        fact.apex == apex
+            && fact.key_identity == *step.file.octets()
+            && step.brought.map(Serial::value) == Some(fact.serial)
+            && fact.goal == step.goal_number()
+    };
+    let stated = rows.iter().flat_map(|rows| &rows.facts).filter(is_of_step);
+    let stated = stated.map(|row| (row.fact, row.at)).collect();
     let can_choose = serves && is_of_file && signer::can_choose_goal(file).is_ok();
     Some(RolloverShown {
         seen: rows.map(|_| step.mark(&apex)),
         role,
         stage,
         goal: rows.and_then(|_| goal_of_now(file, goal)),
+        goal_since: goal.map(|goal| goal.since),
+        has_version: is_of_file && step.brought.is_some(),
+        stated,
         can_finish: can_choose,
         can_cancel: can_choose,
     })

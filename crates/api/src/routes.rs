@@ -1687,6 +1687,7 @@ pub(crate) fn now_seconds() -> i64 {
         crate::signing_health::WithheldName,
         crate::signing_health::SigningClockHealth,
         crate::signing_health::SigningClockState,
+        crate::signing_health::KeyChangeCode,
         crate::zone_local_root::LocalRootHealth,
         crate::zone_local_root::NotInUse,
         QueryLogHealth,

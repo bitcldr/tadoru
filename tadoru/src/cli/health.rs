@@ -358,7 +358,7 @@ fn health_line(revision: u64, health: &serde_json::Value) -> String {
 }
 
 /// The states of a zone that this server signs, with the words of the line after the count.
-const SIGNING_STATES: [(&str, &str); 7] = [
+const SIGNING_STATES: [(&str, &str); 8] = [
     ("zone_signatures_ended", "whose own signatures ended"),
     (
         "signatures_from_the_future",
@@ -375,6 +375,7 @@ const SIGNING_STATES: [(&str, &str); 7] = [
         "with no room for a change of the key",
     ),
     ("rollover_waits", "whose ZSK waits for its change"),
+    ("key_change_waits", "whose change of a key needs a person"),
 ];
 
 /// The states of `listener_devices` that the line knows. A later server can send another, which

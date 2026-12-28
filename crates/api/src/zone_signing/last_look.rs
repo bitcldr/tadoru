@@ -106,15 +106,19 @@ impl From<ServerOrigin> for ServerOriginCode {
 
 /// Which servers of a look one account can see: the NOTIFY targets of the settings in force that it can view,
 /// and whether it can view the settings of the resolver, which can have root hints.
-struct SeenTargets {
+pub(super) struct SeenTargets {
     targets: Vec<SocketAddr>,
-    has_settings: bool,
+    pub(super) has_settings: bool,
 }
 
 impl SeenTargets {
     /// Those of `zone.toml` for each reader of the zone, as `GET /api/zones/{id}` gives them. Those of
     /// `[zones]` for who can view the resolver, as `GET /api/server` gives them.
-    fn of(state: &ApiState, caller: &Caller, id: &zone::ZoneId) -> Result<Self, Problem> {
+    pub(super) fn of(
+        state: &ApiState,
+        caller: &Caller,
+        id: &zone::ZoneId,
+    ) -> Result<Self, Problem> {
         let view = crate::zones::seen_by(state, caller, id)?;
         let zones = &view.snapshot.zones;
         let zone = zones
@@ -135,7 +139,7 @@ impl SeenTargets {
     /// Whether the account can see `of`. The parent zone and the NS records are public, and an address that
     /// no list of the account names is of no known source. One that is also a root hint of the settings is
     /// theirs, whatever else names it.
-    fn shows(&self, of: &ZoneServer) -> bool {
+    pub(super) fn shows(&self, of: &ZoneServer) -> bool {
         (self.has_settings || !of.from_settings)
             && match of.origin {
                 ServerOrigin::Delegation | ServerOrigin::NsSet | ServerOrigin::History => true,
@@ -223,4 +227,4 @@ impl ZoneSigning {
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
-mod tests;
+pub(super) mod tests;

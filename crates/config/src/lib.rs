@@ -96,10 +96,12 @@ pub use command::{
     RolloverWord, SayRefused, SayRollover, SignChoice, SignOn, SignOnError, SourcesSeen,
     StageShown, StartRefused, StartRollover, StartedDs, TurnedOn,
 };
+// What a key of a zone is, for a crate that does not know the signer.
 pub use command::{
     ClockBlock, ExpiryOutcome, PassedOver, SweepCheck, SweepFinished, SweepRecorded,
 };
 pub use command::{LookKeyFault, LookNotWritten, LookRead, LookUnread, LookWrite, SignedZone};
+pub use signer::{KeyRole, RolloverState, SigningAlgorithm};
 // The change of the kind of a zone, which the routes of the API send.
 pub use command::convert::{
     ConvertLists, ConvertZone, NoPair, Source as ConvertSource, Target, convert_lists,
