@@ -315,6 +315,10 @@ impl SigningHandle<'_> {
     /// [`NotRolled`]. Only [`NotRolled::Keys`] can leave a row in the ledger.
     pub fn start_zsk_rollover(self, id: &ZoneId) -> Result<KeyFileId, NotRolled> {
         let manager = self.manager;
+        // Each look asks for a start, so most of them end here, with no key file read and no turn taken.
+        if manager.has_young_zsk(id) {
+            return Err(NotRolled::NotDue);
+        }
         manager.roll(
             id,
             (KeysKind::ZskRollover, "start a rollover of the ZSK", None),
@@ -459,6 +463,17 @@ impl ConfigManager {
             facts,
             ds_ttl: parent.map(|row| row.ds_ttl).unwrap_or_default(),
         })
+    }
+
+    /// Whether the store says that the ZSK of the zone `id` is not due. Where nothing says it, the turn
+    /// of the start asks, and gives the reason.
+    fn has_young_zsk(&self, id: &ZoneId) -> bool {
+        let read = || {
+            let served = self.signed_rows(&*self.free_zone(id)?)?.served;
+            Ok::<_, NotRolled>((served.zsk, self.zsk_days(id)?))
+        };
+        let now = UnixSeconds::new(self.wall_now());
+        read().is_ok_and(|(zsk, days)| zsk.is_some_and(|zsk| !is_of_age(zsk.since, days, now)))
     }
 
     /// Whether a rollover of the ZSK of the zone `id` with the key file `file` can start now.
@@ -701,16 +716,19 @@ pub(super) fn is_due(
     days: Option<u16>,
     now: UnixSeconds,
 ) -> bool {
-    let Some(days) = days.filter(|days| *days > 0) else {
-        return false;
-    };
     let active = signer::active_zsk(file);
     let seen = served.zsk.filter(|seen| active == Some(seen.key));
     let is_of_file = served.key == Some(*file.identity().octets());
-    seen.filter(|_| is_of_file).is_some_and(|seen| {
-        let age = now.value().checked_sub(seen.since.value());
-        age.is_some_and(|age| age >= i64::from(days) * DAY)
-    })
+    seen.filter(|_| is_of_file)
+        .is_some_and(|seen| is_of_age(seen.since, days, now))
+}
+
+/// Whether a key that signs since `since` is as old as `days` allows at `now`.
+fn is_of_age(since: UnixSeconds, days: Option<u16>, now: UnixSeconds) -> bool {
+    let age = now.value().checked_sub(since.value());
+    let days = days.filter(|days| *days > 0);
+    days.zip(age)
+        .is_some_and(|(days, age)| age >= i64::from(days) * DAY)
 }
 
 /// The bound of a test on the age of a look, so it needs no look of an hour ago, and what a test runs in

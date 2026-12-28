@@ -624,19 +624,33 @@ impl Truth {
         }
     }
 
-    /// The step of now ends. It is a failure where a wait of it lacks true time.
-    pub fn ends(&mut self) {
+    /// What an end of the step at this moment lacks, one line for each wait with too little true time.
+    pub fn lacks(&self) -> Vec<String> {
         let stage = self.own_stage();
+        let mut lacks = Vec::new();
         for (kind, length) in self.asked_for(stage) {
             let (sum, last) = self.truth.get(&kind).copied().unwrap_or_default();
             if sum < length || last != Some(self.now) {
-                let event =
-                    format!("{stage:?} ends with {sum} true minutes of {length} for {kind}");
-                self.note(&event);
-                self.failures.push(event);
+                lacks.push(format!(
+                    "{stage:?} ends with {sum} true minutes of {length} for {kind}"
+                ));
             }
         }
-        self.note(format_args!("{stage:?} ends"));
+        lacks
+    }
+
+    /// The step of now ends. It is a failure where a wait of it lacks true time.
+    pub fn ends(&mut self) {
+        self.ends_with(self.lacks());
+    }
+
+    /// The same for a step that ended at an earlier moment, which had `lacks` then.
+    pub fn ends_with(&mut self, lacks: Vec<String>) {
+        for event in lacks {
+            self.note(&event);
+            self.failures.push(event);
+        }
+        self.note(format_args!("{:?} ends", self.own_stage()));
     }
 
     /// The model has no failure, or it prints what happened.

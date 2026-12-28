@@ -7,18 +7,21 @@
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use config::{Payload, Renewed, Roots, Source, ThawSerial};
+use config::{NotRenewed, Payload, Renewed, Roots, Source, ThawSerial};
 use settings::live::Live;
 use signer::{RolloverStage, ZoneAnswers};
 use state::{HoldWord, OverrideWay, RanBefore, RanPointer, RestoreId, RestoreSigning};
 use tadoru_core::rights::Authority;
 use tadoru_core::{Acting, ChangeOrigin, CommandId};
+use zone_store::zone_clock::NoSigning;
 
 use super::super::rollover::Next;
 use super::*;
+use doubt::Doubt;
 use keys::{Cut, Keys};
 use truth::{Content, DAY, HOUR as TRUE_HOUR, Minutes, Truth};
 
+mod doubt;
 mod keys;
 mod support;
 #[path = "../../../../signer/tests/rollover_model/truth.rs"]
@@ -32,13 +35,21 @@ const AGO: Duration = Duration::from_secs(150 * 24 * 60 * 60);
 /// two days.
 const OVER: Minutes = 3 * DAY + TRUE_HOUR + 7 * DAY + 2 * DAY;
 
+fn seconds(minutes: Minutes) -> u32 {
+    u32::try_from(minutes * 60).unwrap()
+}
+
 fn zone_id() -> ZoneId {
     ZoneId::new("example-org").unwrap()
 }
 
+/// The TTLs of the records of the zone. The last one is the largest that a signed zone takes.
+const TTLS: [u32; 3] = [300, 86_400, 4 * 86_400];
+
 fn records(serial: u32, host: u64) -> String {
+    let ttl = TTLS[usize::try_from(serial).unwrap() % TTLS.len()];
     format!(
-        "$TTL 300\n@ SOA ns1 admin {serial} 3600 600 86400 300\n@ NS ns1\nns1 A 192.0.2.1\n\
+        "$TTL {ttl}\n@ SOA ns1 admin {serial} 3600 600 86400 300\n@ NS ns1\nns1 A 192.0.2.1\n\
          www A 192.0.2.{}\n",
         host % 250 + 1
     )
@@ -51,6 +62,8 @@ struct Wire {
     /// A server is missing in the list, and the look knows it.
     lacks_one: bool,
     ds: Vec<dns_proto::Ds<'static>>,
+    /// The TTL of the DS set, in seconds.
+    ds_ttl: u32,
 }
 
 struct Scripted(Mutex<Wire>);
@@ -99,7 +112,10 @@ impl Network for Scripted {
         _: std::time::Instant,
         replies: mpsc::Sender<ParentReply>,
     ) -> Result<ParentAsked, NoLook> {
-        let ds = self.0.lock().unwrap().ds.clone();
+        let (ds, ttl) = {
+            let wire = self.0.lock().unwrap();
+            (wire.ds.clone(), wire.ds_ttl)
+        };
         let reply = ParentReply {
             address: ip(100),
             ds: DsAnswer::Names(ds),
@@ -109,7 +125,7 @@ impl Network for Scripted {
                 glue: Vec::new(),
             },
             ttl: DsTtl {
-                largest: dns_proto::Ttl::new(86_400),
+                largest: dns_proto::Ttl::new(ttl),
                 not_known: false,
             },
             has_spoken: true,
@@ -291,9 +307,29 @@ struct World {
     /// How many starts and steps the server made.
     steps: usize,
     seed: u64,
+    /// The key file that a process put in its place before it died, with what the end of its step lacked
+    /// at that moment.
+    moved: Option<(KeyFileId, Vec<String>)>,
+    /// The key whose first DS wait is over, from the first start on. No rollover of a ZSK takes it away.
+    ready: Option<[u8; 32]>,
+    /// What the test knows of the clock of the server.
+    doubt: Doubt,
+    /// Whether the last process stopped, and did not die.
+    was_clean: bool,
     /// What the last look said.
     last: String,
     _open: settings::SigningOpen,
+}
+
+/// What happens to the writes of a look, after so many that end.
+#[derive(Debug, Clone, Copy)]
+enum Fault {
+    /// The process dies.
+    Cut(usize),
+    /// One write fails.
+    Fails(usize),
+    /// Each later write fails.
+    FailsOn(usize),
 }
 
 /// How a look ended.
@@ -336,6 +372,10 @@ impl World {
             commands: 0,
             steps: 0,
             seed,
+            moved: None,
+            ready: None,
+            doubt: Doubt::default(),
+            was_clean: true,
             last: String::new(),
             _open: open,
         };
@@ -401,6 +441,10 @@ impl World {
     }
 
     fn submit(&mut self, payload: Payload) {
+        self.ask(payload).unwrap();
+    }
+
+    fn ask(&mut self, payload: Payload) -> Result<(), config::CommandError> {
         let (origin, authority, acting) = Self::by();
         let command = config::Command {
             id: self.command(),
@@ -410,7 +454,7 @@ impl World {
             revision: None,
             payload,
         };
-        self.manager().submit(command, self.now()).unwrap();
+        self.manager().submit(command, self.now()).map(drop)
     }
 
     /// Start the server on the disk as it is.
@@ -438,6 +482,7 @@ impl World {
         let clocks = self.dir.path().join("clock");
         std::fs::create_dir_all(&clocks).unwrap();
         let clock = Arc::into_inner(self.host.clock(&clocks)).unwrap();
+        self.doubt.start(self.truth.now, self.was_clean);
         let raw = self.host.clone();
         let raw = move || raw.0.lock().unwrap().boot();
         let clock = Arc::new(clock.with_boot_for_tests(self.boot, raw));
@@ -459,12 +504,19 @@ impl World {
         // After a cut the clock finds no clean stop, so no wait ends for its quiet hour.
         if !running.process.cut.is_dead() {
             running.clock.stop().unwrap().unwrap();
+            self.doubt.stop(self.truth.now);
         }
+        self.was_clean = !running.process.cut.is_dead();
     }
 
     /// The server stops, and it starts after `down` hours, where `boots` with its host.
     fn restart(&mut self, boots: bool, down: u64) {
         self.stop();
+        // The next start can end a step whose key file has its place, and the step then rests on what
+        // was true at this moment.
+        let current = self.keys.current_identity();
+        let current = current.filter(|current| *current != self.truth.file().identity());
+        self.moved = current.map(|current| (current, self.truth.lacks()));
         // The time over a stop does not count, whatever the servers show.
         self.truth.cut_time();
         if boots {
@@ -486,6 +538,7 @@ impl World {
         self.truth.pass(minutes);
         // As the task of the zone clock does each minute.
         self.running().clock.tick().unwrap();
+        self.doubt.tick(self.truth.now);
     }
 
     fn zone(&self) -> Zone {
@@ -505,12 +558,20 @@ impl World {
         let is_step = file.identity() != self.truth.file().identity();
         if is_step {
             self.steps += 1;
-            self.truth.ends();
+            let moved = self.moved.take();
+            match moved.filter(|(moved, _)| *moved == file.identity()) {
+                Some((_, lacks)) => self.truth.ends_with(lacks),
+                None => self.truth.ends(),
+            }
             self.before = self.truth.current.clone();
             self.truth.file = Some(copy(&file));
             self.truth.forget();
             self.truth.brought = Some(serial);
+            if self.steps == 1 {
+                self.ready = first_ds_key(&file).ok();
+            }
         }
+        self.moved = None;
         if self.truth.current.serial != serial {
             self.truth.send(truth::content_of(&file, serial), delays);
         }
@@ -525,6 +586,7 @@ impl World {
             shows: zone.servers,
             lacks_one: !zone.is_listed,
             ds: parent.names.iter().map(|of| truth::ds(*of)).collect(),
+            ds_ttl: seconds(parent.ttl),
         };
         let running = self.running.as_mut().unwrap();
         let (store, clock) = (Arc::clone(&running.process), Arc::clone(&running.clock));
@@ -583,6 +645,9 @@ impl World {
         let Some(zone) = read.zones.first() else {
             return;
         };
+        if self.steps > 0 {
+            assert_eq!(zone.ready, self.ready, "{}", self.story());
+        }
         let own = Some(*zone.file.identity().octets());
         for row in zone.waits.iter().filter(|row| row.key_identity == own) {
             let kind = match row.kind {
@@ -659,6 +724,8 @@ impl World {
             .release_hold(&command, ("a", &by), &name(APEX), &ask)
             .unwrap();
         self.settle(&[0]);
+        // Whether the wait for the first DS goes on is the matter of the restore, and not of a rollover.
+        self.ready = Store::zones(self.manager(), &|_| {}).unwrap().zones[0].ready;
     }
 
     /// A freeze of the zone for `hours`, with a look in each hour.
@@ -687,16 +754,105 @@ impl World {
         self.settle(&[0]);
     }
 
-    fn renew(&mut self, delays: &[Minutes]) {
+    /// The clock of the host goes forward or back, and the time of the boot does not.
+    fn jump(&mut self, hours: u64, is_forward: bool) {
+        self.truth
+            .note(format_args!("the clock jumps {hours} hours: {is_forward}"));
+        let mut reading = self.host.0.lock().unwrap();
+        let by = Duration::from_secs(hours * 60 * 60);
+        let wall = match is_forward {
+            true => reading.wall() + by,
+            false => reading.wall() - by,
+        };
+        *reading = Reading::new(wall, reading.boot());
+        drop(reading);
+        let by = i64::try_from(hours * TRUE_HOUR).unwrap();
+        self.doubt.step(if is_forward { by } else { -by });
+    }
+
+    /// Each server of the parent gives the DS set with a TTL of `ttl` from now on.
+    fn raise_ttl(&mut self, ttl: Minutes) {
+        self.truth.note(format_args!("the TTL of the DS is {ttl}"));
+        self.truth.change_ttl(0, ttl);
+        self.look_to_the_end();
+    }
+
+    /// The server `server` goes back to the version of before until a look ended. `fault` breaks the
+    /// writes of that look.
+    fn go_back(&mut self, server: usize, fault: Option<Fault>) {
+        let before = self.before.clone();
+        self.truth.serve(server, before);
+        // The mark of what this look sees is in the memory alone, until its write ends. A look that
+        // the process does not end counts as none, so the server has the old version until one ends.
+        let cut = &self.running().process.cut;
+        match fault {
+            Some(Fault::Cut(writes)) => cut.after(writes),
+            Some(Fault::Fails(writes)) => cut.fail_after(writes),
+            Some(Fault::FailsOn(writes)) => cut.fail_from(writes),
+            None => {}
+        }
+        self.look_to_the_end();
+        if self.is_seen(server) {
+            let current = self.truth.current.clone();
+            self.truth.serve(server, current);
+        }
+        // What that look could not write is owed, and the next one pays it. A process that dies before
+        // that loses it, so this one lives.
+        if let Some(Fault::FailsOn(_)) = fault {
+            self.running().process.cut.heal();
+            self.look_to_the_end();
+        }
+    }
+
+    /// The server `server` gives two versions in one look.
+    fn show_two(&mut self, server: usize) {
+        let before = self.before.clone();
+        self.truth.servers[server].second = Some(before);
+        self.look_to_the_end();
+        self.truth.drop_second(server);
+    }
+
+    fn is_seen(&self, server: usize) -> bool {
+        let one = &self.truth.servers[server];
+        !one.is_silent && !one.is_unknown
+    }
+
+    /// An edit of the records, and whether the server took it.
+    fn edit(&mut self, delays: &[Minutes]) -> bool {
+        let serial = u32::try_from(self.commands).unwrap() + 2;
+        let edited = self.ask(Payload::ReplaceFile {
+            path: std::path::PathBuf::from("zones/example-org/records.zone"),
+            content: records(serial, u64::from(serial)),
+        });
+        let is_taken = match &edited {
+            Ok(()) => true,
+            Err(error) if error.to_string().contains("the zone clock is in doubt") => false,
+            Err(error) => panic!("{error}\n{}", self.story()),
+        };
+        self.signs(is_taken);
+        self.settle(delays);
+        is_taken
+    }
+
+    /// The server signs, or it refuses that for its clock, exactly where the test says so.
+    fn signs(&self, is_signed: bool) {
+        let (doubt, story) = (&self.doubt, self.story());
+        assert_eq!(is_signed, !doubt.refuses(), "{doubt:?}\n{story}");
+    }
+
+    /// A renewal, and whether the clock let the server sign.
+    fn renew(&mut self, delays: &[Minutes]) -> bool {
         let clock = Arc::clone(&self.running().clock);
         let signing = self.manager().zones();
         let renewed = signing.renew_signatures(&zone_id(), &clock);
-        assert!(
-            matches!(renewed, Renewed::Same | Renewed::Moved { .. }),
-            "{renewed:?}\n{}",
-            self.story()
-        );
+        let is_signed = match &renewed {
+            Renewed::Same | Renewed::Moved { .. } => true,
+            Renewed::Refused(NotRenewed::Clock(NoSigning::Held(_))) => false,
+            _ => panic!("{renewed:?}\n{}", self.story()),
+        };
+        self.signs(is_signed);
         self.settle(delays);
+        is_signed
     }
 
     /// Each server is here, answers, and has the version of now.
@@ -758,52 +914,30 @@ fn fault(world: &mut World, draw: &mut Draw, counts: &mut Counts) {
             }
         }
     }
-    let is_seen = |world: &World| {
-        let one = &world.truth.servers[server];
-        !one.is_silent && !one.is_unknown
-    };
     // Nobody can see that a server goes back while it does not answer, so it answers.
-    if draw.one_in(60) && is_seen(world) {
+    if draw.one_in(60) && world.is_seen(server) {
         count("an older version");
-        let before = world.before.clone();
-        world.truth.serve(server, before);
-        // The mark of what this look sees is in the memory alone, until its write ends. A look that
-        // the process does not end counts as none, so the server has the old version until one ends.
-        let (writes, cut) = (draw.below(8) as usize, &world.running().process.cut);
-        let fault = draw.below(4);
-        match fault {
+        let writes = draw.below(8) as usize;
+        let fault = match draw.below(4) {
             0 => {
                 count("a cut at an older version");
-                cut.after(writes);
+                Some(Fault::Cut(writes))
             }
             1 => {
                 count("a failed write at an older version");
-                cut.fail_after(writes);
+                Some(Fault::Fails(writes))
             }
             2 => {
                 count("no write at an older version");
-                cut.fail_from(writes);
+                Some(Fault::FailsOn(writes))
             }
-            _ => {}
-        }
-        world.look_to_the_end();
-        if is_seen(world) {
-            let current = world.truth.current.clone();
-            world.truth.serve(server, current);
-        }
-        // What that look could not write is owed, and the next one pays it. A process that dies before
-        // that loses it, so this one lives.
-        if fault == 2 {
-            world.running().process.cut.heal();
-            world.look_to_the_end();
-        }
+            _ => None,
+        };
+        world.go_back(server, fault);
     }
-    if draw.one_in(60) && is_seen(world) {
+    if draw.one_in(60) && world.is_seen(server) {
         count("two versions");
-        let before = world.before.clone();
-        world.truth.servers[server].second = Some(before);
-        world.look_to_the_end();
-        world.truth.drop_second(server);
+        world.show_two(server);
     }
     if draw.one_in(40) {
         let boots = draw.one_in(2);
@@ -814,25 +948,39 @@ fn fault(world: &mut World, draw: &mut Draw, counts: &mut Counts) {
     if draw.one_in(30) {
         count("a renewal");
         let delays = draw.delays(world.truth.servers.len());
-        world.renew(&delays);
+        if !world.renew(&delays) {
+            count("a refused signature");
+        }
     }
     if draw.one_in(80) {
         count("an edit");
-        let serial = u32::try_from(world.commands).unwrap() + 2;
-        world.submit(Payload::ReplaceFile {
-            path: std::path::PathBuf::from("zones/example-org/records.zone"),
-            content: records(serial, u64::from(serial)),
-        });
         let delays = draw.delays(world.truth.servers.len());
-        world.settle(&delays);
+        if !world.edit(&delays) {
+            count("a refused signature");
+        }
     }
-    if draw.one_in(150) {
+    // A step back is rare, so the server is asked for a signature more often after one.
+    if world.doubt.refuses() && draw.one_in(2) {
+        count("a refused signature");
+        assert!(!world.renew(&[0]));
+    }
+    // The end of a freeze and of a restore signs the zone.
+    if draw.one_in(150) && !world.doubt.refuses() {
         count("a freeze");
         world.freeze(1 + draw.below(20));
     }
-    if draw.one_in(150) {
+    if draw.one_in(150) && !world.doubt.refuses() {
         count("a restore");
         world.restore(1 + draw.below(20));
+    }
+    if draw.one_in(80) {
+        count("a jump of the clock");
+        world.jump(1 + draw.below(48), draw.one_in(2));
+    }
+    if draw.one_in(80) {
+        count("a larger TTL");
+        let ttl = world.truth.parents[0].ttl + draw.below(2 * DAY);
+        world.raise_ttl(ttl);
     }
     if draw.one_in(20) {
         count("a failed write");
@@ -846,9 +994,25 @@ fn fault(world: &mut World, draw: &mut Draw, counts: &mut Counts) {
         count("a cut");
         world.running().process.cut.after(draw.below(12) as usize);
     }
+    if draw.one_in(80) {
+        count("a cut after the move");
+        world.running().process.cut.after_the_move();
+    }
 }
 
 impl World {
+    /// The wait for the first DS, with no fault, and the start of the first rollover.
+    fn first_start(&mut self) {
+        while self.steps == 0 {
+            self.pass(12 * TRUE_HOUR);
+            self.look(&[0]);
+            if self.truth.now.is_multiple_of(3 * DAY) {
+                assert!(self.renew(&[0]));
+            }
+            assert!(self.truth.now < 30 * DAY, "no start\n{}", self.story());
+        }
+    }
+
     /// Looks until one of them ends.
     fn look_to_the_end(&mut self) {
         while self.look_and_go_on(&[0]) == Ended::Cut {}
@@ -869,15 +1033,7 @@ impl World {
 fn random(seed: u64, counts: &mut Counts) {
     let mut draw = Draw(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
     let mut world = World::new(1 + draw.below(4) as usize, seed);
-    // The wait for the first DS, with no fault.
-    while world.steps == 0 {
-        world.pass(12 * TRUE_HOUR);
-        world.look(&[0]);
-        if world.truth.now.is_multiple_of(3 * DAY) {
-            world.renew(&[0]);
-        }
-        assert!(world.truth.now < 30 * DAY, "no start\n{}", world.story());
-    }
+    world.first_start();
     let mut rollovers = 1 + usize::from(draw.one_in(3));
     loop {
         let quiet = world.truth.now + draw.below(18 * DAY);
@@ -950,10 +1106,14 @@ fn no_random_rollover_takes_a_step_too_early() {
         for what in [
             "a boot",
             "a cut",
+            "a cut after the move",
             "a cut at an older version",
             "a failed write",
             "a failed write at an older version",
             "a freeze",
+            "a jump of the clock",
+            "a larger TTL",
+            "a refused signature",
             "a renewal",
             "a restore",
             "a rollover",
@@ -969,4 +1129,70 @@ fn no_random_rollover_takes_a_step_too_early() {
             assert!(count >= 5, "{what}: {counts:?}");
         }
     }
+}
+
+/// One rollover with each rare fault at a fixed day, in both of its waits, so a short run meets them
+/// too. The process dies right after each new key file gets its place.
+#[test]
+fn a_rollover_meets_each_rare_fault() {
+    let mut world = World::new(2, 0);
+    world.first_start();
+    for (number, stage, ttl) in [
+        (1, RolloverStage::ZskPublished, 2 * DAY),
+        (2, RolloverStage::ZskReplaced, 6 * DAY),
+    ] {
+        assert_eq!(world.truth.own_stage(), stage);
+        let hours = |world: &mut World, count: u64| {
+            for _ in 0..count {
+                world.pass(TRUE_HOUR);
+                assert_eq!(world.look(&[0]), Ended::Look, "{}", world.story());
+                world.passes();
+            }
+        };
+        hours(&mut world, 3);
+        let faults: [&dyn Fn(&mut World); 9] = [
+            &|world| world.freeze(3),
+            &|world| world.go_back(1, None),
+            &|world| world.go_back(0, Some(Fault::FailsOn(0))),
+            &|world| world.show_two(1),
+            &|world| world.jump(30, true),
+            &|world| {
+                // The quiet hour begins at the tick that sees the step.
+                world.jump(40, false);
+                for is_signed in [false, false, true] {
+                    assert_eq!(world.renew(&[0]), is_signed, "{}", world.story());
+                    world.pass(TRUE_HOUR);
+                }
+                assert!(world.renew(&[0]));
+            },
+            &|world| world.raise_ttl(ttl),
+            &|world| assert!(world.edit(&[0])),
+            &|world| world.restore(2),
+        ];
+        for one in faults {
+            one(&mut world);
+            world.passes();
+            hours(&mut world, 3);
+        }
+        let (steps, end) = (world.steps, world.truth.now + OVER);
+        while world.steps == steps {
+            world.running().process.cut.after_the_move();
+            world.pass(6 * TRUE_HOUR);
+            world.look_and_go_on(&[0]);
+            assert!(world.truth.now < end, "no end\n{}", world.story());
+        }
+        // The process died in each step, so the next start ended that step.
+        let deaths = world.truth.events.iter();
+        let deaths = deaths.filter(|event| event.contains("the process dies"));
+        assert_eq!(deaths.count(), number, "{}", world.story());
+        world.passes();
+    }
+    assert!(world.truth.is_idle());
+    let zone = Store::zones(world.manager(), &|_| {})
+        .unwrap()
+        .zones
+        .remove(0);
+    assert_eq!(zone.ds_ttl.largest, Some(seconds(6 * DAY)));
+    world.pass(12 * DAY);
+    world.passes();
 }

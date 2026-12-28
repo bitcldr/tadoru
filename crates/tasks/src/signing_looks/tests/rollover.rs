@@ -569,6 +569,33 @@ async fn a_step_that_fails_again_waits_for_its_next_try() {
     assert!(ran.is_ok(), "the other key file waits too");
 }
 
+/// A start that is not due ends the row of failures, so a later failure is the first one again.
+/// Break: such a start leaves the count.
+#[tokio::test(start_paused = true)]
+async fn a_start_that_is_not_due_forgets_the_failures() {
+    let (store, (writes, _written)) = (Disk::new(Some(held(split()))), mpsc::channel(1));
+    let file = split().identity();
+    let mut steps = Steps::default();
+    for gives in [
+        no_step(),
+        no_step(),
+        NotRolled::NotDue,
+        no_step(),
+        no_step(),
+    ] {
+        let before = store.asked().len();
+        store.rollover.lock().unwrap().gives = [Err(gives)].into();
+        steps.add(Work::Start(own(), file));
+        steps.begin(&store, &writes);
+        let ran = tokio::time::timeout(MINUTE, steps.ended()).await;
+        assert!(ran.is_ok() && store.asked().len() == before + 1, "{before}");
+        // The second failure in a row waits, and here the time for that passes.
+        if before == 1 {
+            tokio::time::advance(2 * HOUR).await;
+        }
+    }
+}
+
 /// One start or step runs at a time, in the order of the queue. A new look at a zone takes what waits
 /// for it out of the queue, and so does a read that does not give the zone.
 /// Breaks: two run at once. The place in the queue stays.

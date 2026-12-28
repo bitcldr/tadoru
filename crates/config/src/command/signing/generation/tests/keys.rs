@@ -111,6 +111,11 @@ impl Store {
         slot.calls.iter().filter(|made| **made == call).count()
     }
 
+    /// The number of the calls of each kind.
+    fn all_calls(&self) -> usize {
+        self.0.lock().unwrap().calls.len()
+    }
+
     fn retired_of(&self) -> Vec<ZoneId> {
         let slot = self.0.lock().unwrap();
         slot.retired_of.iter().cloned().collect()

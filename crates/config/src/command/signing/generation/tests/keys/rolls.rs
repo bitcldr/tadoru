@@ -477,6 +477,22 @@ fn a_start_asks_for_its_reason() {
     }
 }
 
+/// A start that comes at each look asks the store alone while the ZSK is not due: the key files are not
+/// asked, so a fault of them is no failure of a start.
+/// Break: the turn of the start asks for the days alone.
+#[test]
+fn a_young_zsk_leaves_the_key_files_alone() {
+    let zone = Zoned::split();
+    let server = zone.start();
+    server.ripen(&zone.file(), 89);
+    let before = zone.keys.all_calls();
+    assert!(matches!(server.begin(), Err(NotRolled::NotDue)));
+    assert_eq!(zone.keys.all_calls(), before);
+    server.ripen(&zone.file(), 90);
+    server.begin().unwrap();
+    assert!(zone.keys.all_calls() > before);
+}
+
 /// A key file with another KSK and another ZSK.
 fn new_split(file: &KeyFile) -> KeyFile {
     let algorithm = NewKeyAlgorithm::EcdsaP256Sha256;

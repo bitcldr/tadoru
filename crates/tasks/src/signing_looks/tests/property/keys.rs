@@ -24,11 +24,26 @@ pub(super) struct Cut {
     fails: AtomicUsize,
     /// Each write after that one fails too.
     goes_on: AtomicBool,
+    /// The process dies right after the next new key file gets its place.
+    at_move: AtomicBool,
 }
 
 impl Cut {
     pub(super) fn after(&self, points: usize) {
         self.left.store(points + 1, Ordering::SeqCst);
+    }
+
+    /// The process dies right after the next new key file gets its place.
+    pub(super) fn after_the_move(&self) {
+        self.at_move.store(true, Ordering::SeqCst);
+    }
+
+    /// The new key file has its place.
+    fn moved(&self) {
+        if self.at_move.load(Ordering::SeqCst) {
+            self.after(0);
+        }
+        self.stops();
     }
 
     pub(super) fn fail_after(&self, writes: usize) {
@@ -134,6 +149,11 @@ impl Keys {
         Some(KeyFile::read_from(&apex, &mut octets.as_slice()).unwrap())
     }
 
+    /// The identity of the key file in place, `None` while an old one has gone and no new one came.
+    pub(super) fn current_identity(&self) -> Option<KeyFileId> {
+        self.identity(CURRENT)
+    }
+
     /// The key file in place.
     pub(super) fn current_file(&self) -> KeyFile {
         self.file(CURRENT).unwrap()
@@ -203,7 +223,7 @@ impl KeyFiles for Keys {
             }
             self.rename(NEXT, CURRENT);
         }
-        self.cut.stops();
+        self.cut.moved();
         KeyCommit::Written
     }
 

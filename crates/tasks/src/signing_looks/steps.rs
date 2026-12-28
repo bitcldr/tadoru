@@ -171,7 +171,10 @@ impl Steps {
         };
         match refused {
             // Nothing is wrong, and nothing was signed. The next look asks again.
-            NotRolled::NotFree | NotRolled::NotDue | NotRolled::Runs | NotRolled::DsNotReady => {}
+            NotRolled::NotFree | NotRolled::Runs | NotRolled::DsNotReady => {}
+            // The failures of before were about a step that nobody needs now, so they are not in a row
+            // with a later one.
+            NotRolled::NotDue => drop(self.failed.remove(&of.zone)),
             // It is decided, and the renewal task ends it. Where that fails too, the key file is still
             // the same one.
             NotRolled::Keys(CommandError::NotSettled { .. }) => self.fails(of.zone, of.file),
