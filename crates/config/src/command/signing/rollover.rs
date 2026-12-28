@@ -38,6 +38,7 @@ use crate::command::handles::SigningHandle;
 use crate::command::witness::apex_key;
 use crate::command::{CommandError, ConfigManager, Locked};
 
+pub(in crate::command) mod bring;
 pub(in crate::command) mod said;
 pub(in crate::command) mod seen;
 pub(in crate::command) mod shown;
@@ -120,7 +121,7 @@ impl Grounds {
     /// each mark that comes in between.
     pub(super) fn of(rests_on: Option<&Rests>, seen: &OldSeen) -> Self {
         match rests_on {
-            None | Some(Rests::Ready) => Self::Stand,
+            None | Some(Rests::Ready(_)) => Self::Stand,
             Some(Rests::Looked(looked)) => Self::Look {
                 look: looked.look,
                 marks: seen.last(),
@@ -185,8 +186,8 @@ impl Locked<'_> {
 /// What a step of a rollover rests on. It has to stand until the decision of the step is written.
 #[derive(Debug, Clone)]
 pub(in crate::command) enum Rests {
-    /// A start: the first DS wait ended with the key that the DS names.
-    Ready,
+    /// A start: the first DS wait ended with the key that the DS names. The new key is of this origin.
+    Ready(NewKeyOrigin),
     /// A later step, which one look allows.
     Looked(Box<Looked>),
 }
@@ -255,7 +256,7 @@ impl Rests {
     /// The fact for the transaction of the decision that gives the zone at `apex` the key file `file`.
     pub(super) fn fact<'r>(&'r self, apex: &'r [u8], file: &KeyFile) -> Result<RestsOn<'r>, End> {
         match self {
-            Self::Ready => match signer::first_ds_key(file) {
+            Self::Ready(_) => match signer::first_ds_key(file) {
                 Ok(key) => Ok(RestsOn::Ready { apex, key }),
                 Err(error) => refused(NotRenewed::File(error.to_string())),
             },
@@ -272,11 +273,14 @@ impl Rests {
     /// What the change that gives the zone the key file `file` does to its rollover, for the store.
     pub(super) fn step(&self, file: &KeyFile) -> Result<Option<TargetRollover>, End> {
         let ends = match self {
-            Self::Ready => {
-                return Ok(Some(match rolls_named_key(file) {
-                    true => TargetRollover::Start,
-                    false => TargetRollover::StartZsk,
-                }));
+            Self::Ready(origin) => {
+                return Ok(match (rolls_named_key(file), origin) {
+                    (true, _) => Some(TargetRollover::Start),
+                    (false, NewKeyOrigin::Made) => Some(TargetRollover::StartZsk),
+                    // Nothing says that a key from elsewhere signed nothing yet. So the store has no mark
+                    // for it, and a cancel waits until the caches forgot its signatures.
+                    (false, NewKeyOrigin::Imported) => None,
+                });
             }
             Self::Looked(looked) => looked.ends,
         };
@@ -322,7 +326,7 @@ impl Rests {
     pub(super) fn is_good(&self, clock: &SharedClock, marks: Option<&HeldMarks<'_>>) -> bool {
         hooks::in_write();
         match self {
-            Self::Ready => true,
+            Self::Ready(_) => true,
             Self::Looked(looked) => {
                 let is_stopped =
                     |marks: &HeldMarks<'_>| looked.waits.iter().any(|wait| marks.stop(wait));
@@ -354,7 +358,7 @@ impl SigningHandle<'_> {
         manager.roll(
             id,
             (KeysKind::ZskRollover, "start a rollover of the ZSK", None),
-            Rests::Ready,
+            Rests::Ready(NewKeyOrigin::Made),
             &|base| manager.can_start(id, base),
             &|file, revision| {
                 let make = |algorithm| new_key(KeyRole::Zsk, algorithm);

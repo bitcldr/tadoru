@@ -22,6 +22,7 @@ use crate::command::signing::rollover::hooks::{IN_WRITE, OLD_AT};
 use crate::command::signing::rollover::{NotRolled, StepAsk};
 use crate::command::signing::version::hooks::with_most;
 
+mod brought;
 mod cancel;
 mod named;
 mod said;
@@ -60,7 +61,7 @@ impl Zoned {
     /// A zone that `keys` sign, by `policy`.
     fn signed_by(mode: KeyMode, keys: Vec<StoredKey>, policy: Payload) -> Self {
         let (disk, apex) = (Disk::new(), Name::from_text(APEX).unwrap());
-        let algorithm = NewKeyAlgorithm::EcdsaP256Sha256.into();
+        let algorithm = keys[0].key().algorithm();
         let file = KeyFile::new(1, &apex, algorithm, mode, keys).unwrap();
         disk.keys.put(&id(), &octets_of(&file));
         let server = disk.start(T0);

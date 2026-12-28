@@ -875,7 +875,7 @@ impl Locked<'_> {
         // A signed zone can change its keys at any size, or it keeps a key that is not safe any more.
         // The start of a rollover on its day is no such change, and it adds a record.
         let served = match (zone.signed(), &ask.rests_on) {
-            (Some(_), Some(Rests::Ready)) => 0,
+            (Some(_), Some(Rests::Ready(_))) => 0,
             (Some(_), _) => usize::MAX,
             (None, _) => zone.served_count(),
         };

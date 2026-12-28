@@ -220,9 +220,9 @@ impl ConfigManager {
             may_replace,
         };
         let words = format!(
-            "{} SHA-256 of the public key {}",
+            "{} {}",
             says_import_of(algorithm),
-            hex(&Sha256::digest(brought.public.public_key())),
+            says_public(&brought.public)
         );
         let asked = Asked {
             command: &command,
@@ -418,6 +418,14 @@ impl ConfigManager {
     }
 }
 
+/// The public key in words, by its digest.
+pub(super) fn says_public(key: &Dnskey<'_>) -> String {
+    format!(
+        "SHA-256 of the public key {}",
+        hex(&Sha256::digest(key.public_key()))
+    )
+}
+
 /// The words of an import, up to its key.
 fn says_import_of(algorithm: SigningAlgorithm) -> String {
     format!("import of a key: algorithm {},", word_of(algorithm))
@@ -428,15 +436,22 @@ pub(super) fn says_in_place(zone: &ZoneId, what: &str) -> String {
     format!("{}, which was in place already", says_of(zone, what))
 }
 
+const ALGORITHMS: [SigningAlgorithm; 3] = [
+    SigningAlgorithm::EcdsaP256Sha256,
+    SigningAlgorithm::Ed25519,
+    SigningAlgorithm::RsaSha256,
+];
+
+/// The algorithm with the number `value` of the DNSKEY record.
+pub(super) fn algorithm_of_value(value: u8) -> Option<SigningAlgorithm> {
+    let mut known = ALGORITHMS.into_iter();
+    known.find(|known| known.algorithm().value() == value)
+}
+
 /// The algorithm of the key that the command of `row` brought, where it is an import into `zone`.
 fn algorithm_of_row(row: &Recorded, zone: &ZoneId) -> Option<SigningAlgorithm> {
     let keys = KeysRow::of(row);
-    let known = [
-        SigningAlgorithm::EcdsaP256Sha256,
-        SigningAlgorithm::Ed25519,
-        SigningAlgorithm::RsaSha256,
-    ];
-    known.into_iter().find(|known| match &keys {
+    ALGORITHMS.into_iter().find(|known| match &keys {
         Some(keys) => {
             keys.kind == KeysKind::Import
                 && keys.zone == zone.as_str()
@@ -451,15 +466,20 @@ fn algorithm_of_row(row: &Recorded, zone: &ZoneId) -> Option<SigningAlgorithm> {
     })
 }
 
-/// The words of a refusal of a key of `algorithm`.
-pub(super) fn says_no_import(algorithm: SigningAlgorithm, fault: &ImportError) -> String {
-    let own = match algorithm {
+/// What a refusal of a key of `algorithm` says of the form of its file.
+pub(super) const fn own_part(algorithm: SigningAlgorithm) -> &'static str {
+    match algorithm {
         SigningAlgorithm::EcdsaP256Sha256 => {
             ". The file of such a key needs its public part inside: openssl ec -in old.pem | openssl \
              pkcs8 -topk8 -nocrypt -out key.pem"
         }
         SigningAlgorithm::Ed25519 | SigningAlgorithm::RsaSha256 => "",
-    };
+    }
+}
+
+/// The words of a refusal of a key of `algorithm`.
+pub(super) fn says_no_import(algorithm: SigningAlgorithm, fault: &ImportError) -> String {
+    let own = own_part(algorithm);
     format!(
         "this is no key of {} ({fault}). If it is a key of another algorithm, name it with \
          --algorithm{own}",

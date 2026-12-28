@@ -11,23 +11,28 @@ use std::cell::RefCell;
 use std::fmt;
 use std::time::Duration;
 
-use dns_proto::{Algorithm, Ds};
-use signer::{KeyFile, KeyRole, Lengths, RolloverError, RolloverState, SigningAlgorithm};
+use dns_proto::{Algorithm, Dnskey, Ds};
+use signer::{
+    ImportError, KeyFile, KeyRole, Lengths, NewKeyOrigin, RolloverError, RolloverState,
+    SigningAlgorithm, StoredKey,
+};
 use state::{KeysKind, KeysRow, Recorded};
 use tadoru_core::rights::{Authority, Touched, Word};
 use tadoru_core::{Again, ChangeOrigin, CommandId, CommandState};
 use zone::ZoneId;
 
+use super::bring::{RolloverKey, says_no_key, says_with};
 use super::shown::key_file_mark;
 use super::{NotRolled, Rests, new_key, started};
 use crate::command::applying::Purpose;
 use crate::command::handles::SigningHandle;
+use crate::command::signing::import::{FirstWrite, algorithm_of_value};
 use crate::command::signing::keys::NewKeys;
 use crate::command::signing::keys::brought::is_answer_of;
 use crate::command::signing::owed::failed_with;
 use crate::command::touched::in_time;
 use crate::command::witness::apex_key;
-use crate::command::{By, CommandError, ConfigManager, KeyFileFault};
+use crate::command::{By, CommandError, ConfigManager, KeyFileFault, Locked};
 
 /// Which key of which zone gets a new one beside it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -145,6 +150,23 @@ pub enum StartRefused {
     OtherRole { zone: ZoneId, role: KeyRole },
     #[error("this server makes no RSA key, and the zone {0} has RSA keys")]
     Rsa(ZoneId),
+    /// Each account is refused, whatever its rights are.
+    #[error(
+        "a private key comes in on the server itself alone, for root and the user of the server"
+    )]
+    NotOnTheHost,
+    /// The key that a person brings does not load as one of the algorithm of the zone.
+    #[error("{}", says_no_key(.zone, *.algorithm, .fault))]
+    NoKey {
+        zone: ZoneId,
+        algorithm: SigningAlgorithm,
+        fault: ImportError,
+    },
+    #[error("the zone {0} has this key already, so it is no new key")]
+    SameKey(ZoneId),
+    /// The key that a person brings is there once, and it went into a file for the zone of before.
+    #[error("the key files of the zone {0} changed during the start. Send the request again")]
+    Moved(ZoneId),
     #[error(
         "the first DS wait of the zone {0} is not over for the key that it has, so no other key can \
          take its place yet"
@@ -185,8 +207,33 @@ const fn kind_of(role: KeyRole) -> KeysKind {
 }
 
 /// The request in words, for the row of the command.
-fn words(role: KeyRole) -> String {
+pub(super) fn words(role: KeyRole) -> String {
     format!("start a rollover of the {}", role_word(role))
+}
+
+/// Which key comes beside the one of the zone.
+#[derive(Clone, Copy)]
+pub(super) enum Comes<'a> {
+    /// The server makes it.
+    Made,
+    /// A person brings it, and it did not load yet.
+    Unread,
+    /// A person brings it, with this public part.
+    Brought(&'a Dnskey<'static>),
+}
+
+/// What [`ConfigManager::first_look`] says.
+enum FirstLook {
+    Answered(Result<RolloverStarted, StartRefused>),
+    CanStart,
+}
+
+/// What one start asks for.
+struct Asked<'a> {
+    of: &'a StartRollover,
+    comes: Comes<'a>,
+    /// The words of its row.
+    what: String,
 }
 
 impl SigningHandle<'_> {
@@ -209,7 +256,48 @@ impl SigningHandle<'_> {
         if !settings::zones::signing_is_open() {
             return Err(StartRefused::NotOpen);
         }
-        self.manager.start_rollover(id, by, ask)
+        let asked = Asked {
+            of: ask,
+            comes: Comes::Made,
+            what: words(ask.role),
+        };
+        self.manager.start_rollover(id, by, &asked, None)
+    }
+
+    /// [`Self::start_rollover`] with a new key that a person brings. It can have the key tag of a key of the
+    /// zone, and it can be an RSA key in a zone with RSA keys. A cancel of the rollover of a ZSK waits for the
+    /// caches then, because nothing says that this key signed nothing before. A repeat needs the same key.
+    /// Only root and the user of the server can bring one, on the word of the socket.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Self::start_rollover`], and a refusal of the key. No text has an octet of the key.
+    pub fn start_rollover_with(
+        self,
+        id: &CommandId,
+        by: &By,
+        ask: &StartRollover,
+        key: RolloverKey,
+    ) -> Result<RolloverStarted, StartRefused> {
+        if !settings::zones::signing_is_open() {
+            return Err(StartRefused::NotOpen);
+        }
+        let algorithm = self.manager.algorithm_for(id, by, ask)?;
+        // With no lock, because the load of an RSA key makes a signature.
+        let loaded = key.key.key(algorithm, ask.role, RolloverState::Incoming);
+        let new = loaded.map_err(|fault| StartRefused::NoKey {
+            zone: ask.zone.clone(),
+            algorithm,
+            fault,
+        })?;
+        let public = new.key().dnskey().clone();
+        let asked = Asked {
+            of: ask,
+            comes: Comes::Brought(&public),
+            what: says_with(ask.role, algorithm, &public),
+        };
+        let brings = (new, key.first_write);
+        self.manager.start_rollover(id, by, &asked, Some(brings))
     }
 }
 
@@ -218,14 +306,26 @@ impl ConfigManager {
         &self,
         id: &CommandId,
         by: &By,
-        ask: &StartRollover,
+        asked: &Asked<'_>,
+        brings: Option<(StoredKey, Option<FirstWrite>)>,
     ) -> Result<RolloverStarted, StartRefused> {
-        if let Some(answer) = self.first_look(id, by, ask)? {
+        if let FirstLook::Answered(answer) = self.first_look(id, by, asked)? {
             return answer;
         }
+        let ask = asked.of;
         // A change of keys has room for the words of a refusal alone, so this keeps why.
         let why = RefCell::new(None);
-        let what = words(ask.role);
+        let stop = |refused: StartRefused| {
+            let error = self.keys_refused(&ask.zone, &refused.to_string());
+            why.replace(Some(refused));
+            error
+        };
+        let origin = match &brings {
+            Some(_) => NewKeyOrigin::Imported,
+            None => NewKeyOrigin::Made,
+        };
+        let (mut key, first_write) = brings.unzip();
+        let first_write = first_write.flatten();
         let done = self.change_keys(NewKeys {
             old_ds: None,
             command: id.clone(),
@@ -233,28 +333,40 @@ impl ConfigManager {
             acting: by.2.clone(),
             zone: ask.zone.clone(),
             kind: kind_of(ask.role),
-            what: &what,
+            what: &asked.what,
             retires: None,
-            rests_on: Some(Rests::Ready),
-            first_write: None,
+            rests_on: Some(Rests::Ready(origin)),
+            first_write: first_write.as_ref(),
             asks: &|| {
                 in_time(&by.1)?;
                 self.ask_person(by, &ask.zone, ask.role != KeyRole::Zsk)
             },
             is_alone: false,
             judge: &mut |base| {
-                self.can_double(ask, base.current).map_err(|refused| {
-                    let error = self.keys_refused(&ask.zone, &refused.to_string());
-                    why.replace(Some(refused));
-                    error
-                })
+                let can = self.can_double(ask, asked.comes, base.current);
+                can.map(drop).map_err(stop)
             },
             make: &mut |base| {
                 let file = (base.current)
                     .ok_or_else(|| self.keys_refused(&ask.zone, "the zone has no key file"))?;
-                let make = |algorithm| new_key(ask.role, algorithm);
-                started(|| self.own_file(&ask.zone, file), make, base.revision)
-                    .map_err(|why| self.keys_refused(&ask.zone, &why.0))
+                let read = || self.own_file(&ask.zone, file);
+                let made = match origin {
+                    NewKeyOrigin::Made => {
+                        let make = |algorithm| new_key(ask.role, algorithm);
+                        started(read, make, base.revision)
+                    }
+                    NewKeyOrigin::Imported => {
+                        // The first base took the key into its file, and no copy of it is there.
+                        let key = key
+                            .take()
+                            .ok_or_else(|| stop(StartRefused::Moved(ask.zone.clone())))?;
+                        read().and_then(|file| {
+                            let made = signer::start_rollover(file, key, origin, base.revision);
+                            Ok(made?)
+                        })
+                    }
+                };
+                made.map_err(|why| self.keys_refused(&ask.zone, &why.0))
             },
         });
         if let Err(error) = done
@@ -262,7 +374,7 @@ impl ConfigManager {
         {
             return Err(why.into_inner().unwrap_or(StartRefused::Command(error)));
         }
-        self.started_by(id, by, ask)?.unwrap_or_else(|| {
+        self.started_by(id, by, asked)?.unwrap_or_else(|| {
             Err(CommandError::NotSettled {
                 command: id.clone(),
             }
@@ -276,15 +388,50 @@ impl ConfigManager {
         &self,
         id: &CommandId,
         by: &By,
-        ask: &StartRollover,
-    ) -> Result<Option<Result<RolloverStarted, StartRefused>>, StartRefused> {
-        let zone = &ask.zone;
+        asked: &Asked<'_>,
+    ) -> Result<FirstLook, StartRefused> {
+        let ask = asked.of;
         let applying = (self.hold_for(Purpose::Command)).map_err(CommandError::from)?;
-        self.ask_person(by, zone, ask.role != KeyRole::Zsk)?;
-        if let Some(answer) = self.started_by(id, by, ask)? {
-            return Ok(Some(answer));
+        self.ask_person(by, &ask.zone, ask.role != KeyRole::Zsk)?;
+        if let Some(answer) = self.started_by(id, by, asked)? {
+            return Ok(FirstLook::Answered(answer));
         }
-        let locked = applying.locked();
+        let can = Self::can_begin(&applying.locked(), ask, asked.comes);
+        can.map(|_| FirstLook::CanStart)
+    }
+
+    /// The right of the caller, and the algorithm that a key for `ask` needs: the one of the zone, or the one
+    /// in the row of a repeat. What stops the start comes here too, before a key loads.
+    fn algorithm_for(
+        &self,
+        id: &CommandId,
+        by: &By,
+        ask: &StartRollover,
+    ) -> Result<SigningAlgorithm, StartRefused> {
+        let applying = (self.hold_for(Purpose::Command)).map_err(CommandError::from)?;
+        self.ask_person(by, &ask.zone, ask.role != KeyRole::Zsk)?;
+        if by.1 != Authority::Socket {
+            return Err(StartRefused::NotOnTheHost);
+        }
+        let row = self.control.answer_of(id, Again::Never);
+        let row = row.map_err(CommandError::from)?;
+        let Some(row) = row else {
+            return Self::can_begin(&applying.locked(), ask, Comes::Unread);
+        };
+        self.ask_stored(&by.1, &row, false)?;
+        let known = KeysRow::of(&row)
+            .filter(|keys| keys.zone == ask.zone.as_str())
+            .and_then(|keys| algorithm_of_value(keys.algorithm));
+        known.ok_or_else(|| self.other_command(ask).into())
+    }
+
+    /// What the zone of `ask` owes is done, and the zone can start. It gives the algorithm of its keys.
+    fn can_begin(
+        locked: &Locked<'_>,
+        ask: &StartRollover,
+        comes: Comes<'_>,
+    ) -> Result<SigningAlgorithm, StartRefused> {
+        let zone = &ask.zone;
         if let Some(command) = locked.owner().bar() {
             return Err(CommandError::NotSettled { command }.into());
         }
@@ -300,7 +447,7 @@ impl ConfigManager {
         if locked.unsettled().of(zone).is_some() {
             return Err(StartRefused::NotFree(zone.clone()));
         }
-        self.can_double(ask, None).map(|()| None)
+        locked.can_double(ask, comes, None)
     }
 
     /// Whether the caller is a person who can change the zone `id` now, and an admin where `is_admin` asks
@@ -319,13 +466,14 @@ impl ConfigManager {
         }
     }
 
-    /// Whether the zone of `ask` can get a second key of its role now. `current` is its key file, where
-    /// the caller has it. The caller holds the lock.
+    /// Whether the zone of `ask` can get a second key of its role now, the one that `comes`. It gives the
+    /// algorithm of the zone. `current` is its key file, where the caller has it. The caller holds the lock.
     fn can_double(
         &self,
         ask: &StartRollover,
+        comes: Comes<'_>,
         current: Option<&KeyFile>,
-    ) -> Result<(), StartRefused> {
+    ) -> Result<SigningAlgorithm, StartRefused> {
         let id = &ask.zone;
         let unread = || self.keys_refused(id, "its key file does not read");
         let files = self.key_files.as_ref().and_then(|open| open().ok());
@@ -361,15 +509,25 @@ impl ConfigManager {
                 role: ask.role,
             });
         }
-        if file.algorithm() == SigningAlgorithm::RsaSha256 {
-            return Err(StartRefused::Rsa(id.clone()));
+        let has = |public: &Dnskey<'_>| {
+            let mut keys = file.keys().iter();
+            keys.any(|key| key.key().dnskey().public_key() == public.public_key())
+        };
+        match comes {
+            Comes::Made if file.algorithm() == SigningAlgorithm::RsaSha256 => {
+                return Err(StartRefused::Rsa(id.clone()));
+            }
+            Comes::Brought(public) if has(public) => {
+                return Err(StartRefused::SameKey(id.clone()));
+            }
+            _ => {}
         }
         let rows = self
             .signed_rows(&zone)
             .map_err(|error| refusal(error, id))?;
         let ready = rows.served.ds_ready.map(|ready| ready.key);
         match ready.is_some() && ready == signer::first_ds_key(file).ok() {
-            true => Ok(()),
+            true => Ok(file.algorithm()),
             false => Err(StartRefused::DsNotReady(id.clone())),
         }
     }
@@ -380,27 +538,29 @@ impl ConfigManager {
         &self,
         id: &CommandId,
         by: &By,
-        ask: &StartRollover,
+        asked: &Asked<'_>,
     ) -> Result<Option<Result<RolloverStarted, StartRefused>>, CommandError> {
+        let ask = asked.of;
         let Some(row) = self.control.answer_of(id, Again::Never)? else {
             return Ok(None);
         };
         self.ask_stored(&by.1, &row, false)?;
-        let what = words(ask.role);
         let is_of_server = matches!(row.origin, ChangeOrigin::Signing { .. });
         let keys = KeysRow::of(&row).filter(|keys| {
-            let asked = (keys.zone.as_str(), keys.kind, keys.what.as_str());
-            asked == (ask.zone.as_str(), kind_of(ask.role), what.as_str()) && !is_of_server
+            let of_row = (keys.zone.as_str(), keys.kind, keys.what.as_str());
+            of_row == (ask.zone.as_str(), kind_of(ask.role), asked.what.as_str()) && !is_of_server
         });
         let Some(keys) = keys else {
-            return Ok(Some(Err(self
-                .keys_refused(
-                    &ask.zone,
-                    "this command id names another command. Send the change with an id of its own",
-                )
-                .into())));
+            return Ok(Some(Err(self.other_command(ask).into())));
         };
         Ok(Some(self.answer_of_start(row, &keys, &ask.zone)))
+    }
+
+    fn other_command(&self, ask: &StartRollover) -> CommandError {
+        self.keys_refused(
+            &ask.zone,
+            "this command id names another command. Send the change with an id of its own",
+        )
     }
 
     fn answer_of_start(

@@ -38,8 +38,12 @@ impl Pem {
         Import::read_from(&mut self.0.as_bytes()).unwrap()
     }
 
+    pub(super) fn text(&self) -> &str {
+        &self.0
+    }
+
     /// Whether `text` has the private part.
-    fn is_in(&self, text: &str) -> bool {
+    pub(super) fn is_in(&self, text: &str) -> bool {
         text.contains(self.0.lines().nth(1).unwrap())
     }
 }

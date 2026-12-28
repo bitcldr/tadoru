@@ -8,6 +8,7 @@ pub use signer::{ImportError, KeyError};
 use zone::{PolicyAlgorithm, ZoneId};
 
 use super::import::KeyImport;
+use super::rollover::bring::RolloverKey;
 use super::version::algorithm_of;
 
 impl KeyImport {
@@ -31,6 +32,20 @@ impl KeyImport {
             key: Import::read_from(&mut input)?,
             algorithm: algorithm.map(algorithm_of),
             may_replace,
+            first_write: None,
+        })
+    }
+}
+
+impl RolloverKey {
+    /// The key that `input` holds, in PEM or DER.
+    ///
+    /// # Errors
+    ///
+    /// As those of [`KeyImport::read`].
+    pub fn read(mut input: &[u8]) -> Result<Self, ImportError> {
+        Ok(Self {
+            key: Import::read_from(&mut input)?,
             first_write: None,
         })
     }

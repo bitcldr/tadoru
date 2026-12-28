@@ -636,7 +636,7 @@ pub use signing::show::{
     DsState, DsTimes, DsWait, KeyFaultKind, LongExpire, ParentKind, PublicKey, ShowError,
     ShownState, SignWarning, SigningShown, SigningStop, StopReason, StopWait, shown_with_no_server,
 };
-pub use signing::{AskId, HostClock, NAMED_ENDS, OldDsWay, SourcesSeen};
+pub use signing::{AskId, HostClock, NAMED_ENDS, OldDsWay, RolloverKey, SourcesSeen};
 pub use signing::{renew::NotRenewed, renew::Renewed, version::NotMade, write::Client};
 pub use state::LookWrite;
 pub use stopped::cut::{Cut, CutDecision};
