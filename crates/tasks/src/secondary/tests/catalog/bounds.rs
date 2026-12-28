@@ -65,17 +65,26 @@ async fn tried(running: &Running) -> String {
     running.last(CATALOG).2
 }
 
+/// A primary of the catalog zone at `serial` with `content`, and a server that loaded that copy.
+async fn loaded(serial: u32, content: Arc<Content>) -> (Primary, Running) {
+    let mut catalog = Served::at(serial);
+    catalog.content = Some(content);
+    let primary = Primary::new(&[(CATALOG, catalog)]).await;
+    let running = started(&[(CATALOG, catalog_meta(CATALOG, primary.address, ""))]);
+    running
+        .until("the first copy", Duration::from_secs(900), |running| {
+            running.served(CATALOG).0 == Some(serial)
+        })
+        .await;
+    (primary, running)
+}
+
 /// A catalog transfer past each bound keeps the old catalog: 20,001 records, 9 MB in 17,003
-/// records, and 2,049 messages. A copy of exactly 20,000 records loads. A copy of 15,000 records
-/// and an IXFR that adds 10,000 is refused, and so is an IXFR that adds one record to a copy at
-/// the bound: the try asks the next primary, and the copy stays. An IXFR whose differences pass
-/// the bound of the records asks AXFR once, which loads a zone of 12,000. An AXFR after such an
-/// IXFR is held to the bound too. A plain secondary of 20,001 records loads. Breaks: (a) the
-/// bounds of a secondary for a catalog zone (`catalog_limits` not used), which the octets and the
-/// messages catch; (b) no count of the records of a copy after `base.apply`; (c) no AXFR after an
-/// IXFR past a bound.
+/// records, and 2,049 messages. A plain secondary of 20,001 records loads. Break: the bounds of a
+/// secondary for a catalog zone (`catalog_limits` not used), which the octets and the messages
+/// catch.
 #[tokio::test(start_paused = true)]
-async fn a_catalog_transfer_or_copy_past_a_bound_keeps_the_old_catalog() {
+async fn a_catalog_transfer_past_a_bound_keeps_the_old_catalog() {
     let mut catalog = Served::at(1);
     catalog.content = Some(filled(1, 1, 100));
     let mut plain = Served::at(1);
@@ -108,11 +117,14 @@ async fn a_catalog_transfer_or_copy_past_a_bound_keeps_the_old_catalog() {
     let words = tried(&running).await;
     assert!(words.contains("messages"), "{words}");
     assert_eq!(running.served(CATALOG).0, Some(1));
+}
 
-    // 15,000 records, then an IXFR from it that adds 10,000.
-    serve(&primary, 2, filled(of(15_000), 1, 150));
-    tried(&running).await;
-    assert_eq!(running.served(CATALOG).0, Some(2));
+/// A copy of 15,000 records and an IXFR that adds 10,000 is refused, and so is an IXFR that adds one
+/// record to a copy at the bound: the try asks the next primary, and the copy stays. A copy of
+/// exactly 20,000 records loads. Break: no count of the records of a copy after `base.apply`.
+#[tokio::test(start_paused = true)]
+async fn a_catalog_copy_past_the_bound_after_an_ixfr_keeps_the_old_catalog() {
+    let (primary, running) = loaded(2, filled(of(15_000), 1, 150)).await;
     let base = catalog_records(CATALOG, &[("m1", "one.partner.example")], (of(15_000), 1));
     let added = catalog_records(CATALOG, &[], (10_000, 1))
         .into_iter()
@@ -150,6 +162,14 @@ async fn a_catalog_transfer_or_copy_past_a_bound_keeps_the_old_catalog() {
     let words = tried(&running).await;
     assert!(words.contains("a catalog zone holds at most"), "{words}");
     assert_eq!(running.served(CATALOG).0, Some(4));
+}
+
+/// An IXFR whose differences pass the bound of the records asks AXFR once, which loads a zone of
+/// 12,000. An AXFR after such an IXFR is held to the bound too. Break: no AXFR after an IXFR past a
+/// bound.
+#[tokio::test(start_paused = true)]
+async fn an_axfr_follows_catalog_differences_past_the_bound() {
+    let (primary, running) = loaded(4, filled(of(20_000), 1, 150)).await;
 
     // Differences past the bound, whose whole zone holds 12,000 records: AXFR loads it.
     let many = catalog_records(CATALOG, &[], (21_000, 1));
