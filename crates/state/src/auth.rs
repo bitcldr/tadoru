@@ -2411,6 +2411,7 @@ fn allowed_display(display: &str) -> Result<(), StoreError> {
     tadoru_core::check_display(display).map_err(|error| StoreError::refused(&error))
 }
 
+mod admin_proof;
 pub(crate) mod groups;
 mod in_use;
 mod last_use;
