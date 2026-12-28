@@ -179,6 +179,14 @@
 #                   The control of --signing-gate: one digit of one DS record is changed, and that zone
 #                   alone must fail. Then delv gets the anchor of another key, and each zone must fail.
 #                   Then the clock goes one day forward, and the two copied zones must keep their serial.
+#   --rollover-gate This server replaces the ZSK of a zone by its age, with waits of seconds in the place of
+#                   days. BIND, its secondary, is late once. Two validating resolvers of BIND answer four
+#                   questions each second, and no answer may fail. It takes about 10 minutes, needs cargo, and
+#                   runs on a Docker network of its own. The debug binary needs one more switch:
+#                   cargo build -p tadoru --features config/test-support.
+#   --rollover-gate-control
+#                   The control of --rollover-gate: the caches keep the DNSKEY set for longer than its wait,
+#                   so answers must fail once the new ZSK signs, and none before.
 #   --popular FILE  the popularity list of --unbound: a domain on each line, or RANK,DOMAIN, with the
 #                   most popular first. The repository has no copy of such a list.
 #   --top N         how many names of that list --unbound asks. Default 1000
@@ -224,7 +232,7 @@ XOT=""
 UNBOUND_RUN=""
 # `yes` in --signed-zone and `control` in its control.
 SIGNED=""
-# `yes` in --signing-gate and --signing-gate-control, and `control` in the second.
+# `signing` in --signing-gate and `rollover` in --rollover-gate. GATE_RUN is `control` in the control of each.
 GATE=""
 GATE_RUN=""
 BINARY_GIVEN=""
@@ -305,8 +313,10 @@ while [ $# -gt 0 ]; do
 	--unbound) form "$1"; UNBOUND_RUN=live; shift ;;
 	--signed-zone) form "$1"; SIGNED=yes; shift ;;
 	--signed-zone-control) form "$1"; SIGNED=control; shift ;;
-	--signing-gate) form "$1"; GATE=yes; shift ;;
-	--signing-gate-control) form "$1"; GATE=yes; GATE_RUN=control; shift ;;
+	--signing-gate) form "$1"; GATE=signing; shift ;;
+	--signing-gate-control) form "$1"; GATE=signing; GATE_RUN=control; shift ;;
+	--rollover-gate) form "$1"; GATE=rollover; shift ;;
+	--rollover-gate-control) form "$1"; GATE=rollover; GATE_RUN=control; shift ;;
 	--popular) POPULAR="$2"; shift 2 ;;
 	--top) TOP="$2"; shift 2 ;;
 	--record) RECORD="$2"; shift 2 ;;
@@ -322,6 +332,7 @@ build_first="cargo build --release --bin tadoru"
 if [ -n "$GATE" ]; then
 	[ -n "$BINARY_GIVEN" ] || BINARY="$repo/target/debug/tadoru"
 	build_first="cargo build -p tadoru --features settings/test-support"
+	[ "$GATE" != rollover ] || build_first="cargo build -p tadoru --features config/test-support"
 fi
 [ -n "$SIGNED" ] || [ -x "$BINARY" ] || die "$BINARY is not there. Run $build_first first"
 [ "$OURS" != "$THEIRS" ] || die "--ours and --theirs are one port, so one server would answer both"
@@ -490,13 +501,22 @@ if [ -n "$ZONEMD" ]; then
 fi
 
 # The zones that this server signs, under BIND and delv: a run of its own, in signing-gate.sh, which
-# takes the helpers of bind-primary.sh.
+# takes the helpers of bind-primary.sh. The change of a ZSK is one too, in rollover-gate.sh, with the network
+# of local-root.sh.
 if [ -n "$GATE" ]; then
 	# shellcheck source=tools/differential/bind-primary.sh
 	. "$here/bind-primary.sh"
 	# shellcheck source=tools/differential/signing-gate.sh
 	. "$here/signing-gate.sh"
-	signing_gate
+	if [ "$GATE" = rollover ]; then
+		# shellcheck source=tools/differential/local-root.sh
+		. "$here/local-root.sh"
+		# shellcheck source=tools/differential/rollover-gate.sh
+		. "$here/rollover-gate.sh"
+		rollover_gate
+	else
+		signing_gate
+	fi
 	exit 0
 fi
 

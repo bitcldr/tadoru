@@ -278,6 +278,69 @@ five must pass. Then `delv` gets the anchor of another key, and each zone must f
 with the clock one day forward, so no signature is due, and it and BIND must keep each serial. The exit status is 0
 where all of it holds.
 
+## The rollover gate
+
+```bash
+cargo build -p tadoru --features config/test-support
+./tools/differential/run.sh --rollover-gate
+./tools/differential/run.sh --rollover-gate-control
+```
+
+`--rollover-gate` has this server replace the ZSK of a zone, while real software asks for the zone each second. No
+answer may fail. A run takes about 10 minutes and the control about 6. Both need cargo, and a debug binary with two switches
+of the tests: `TADORU_TEST_SIGNING=1` opens signing, and `TADORU_TEST_SIGNING_PACE=1` makes each day of a wait 10
+seconds. No release build has them.
+
+Each program has an address of its own on an internal Docker network, 192.0.2.0/24, with no port published and no
+route out. The looks of this server ask port 53 at an address that is not loopback, so loopback does not fit. The
+run stops where a network of Docker already has these addresses, so it does not run beside `--local-root` or
+`--unbound-scratch`.
+
+| Address    | Program     | Role                                                                     |
+| ---------- | ----------- | ------------------------------------------------------------------------ |
+| 192.0.2.1  | BIND        | The root and the parent `gate.example`, both signed                      |
+| 192.0.2.3  | this server | The primary of `split.gate.example`, with a KSK and a ZSK                |
+| 192.0.2.4  | BIND        | The secondary, which is late once                                        |
+| 192.0.2.10 | BIND        | `full`, a resolver that validates                                        |
+| 192.0.2.11 | BIND        | A cache that does not validate                                           |
+| 192.0.2.12 | BIND        | `below`, a resolver that validates, keeps nothing and asks that cache    |
+| 192.0.2.20 | Python      | The asker, `rollover-asker.py`                                           |
+
+`below` gets an old signature from the cache with a new DNSKEY set, or the reverse. A resolver with one cache hides
+many of these mixes.
+
+The lifetime of a record is real time. This server gives a DNSKEY set an hour, and its wait is 31 seconds here. So
+each cache of the run keeps a record for 25 seconds at most, below the shortest wait. The run fails where a resolver
+gives a DNSKEY set a longer lifetime. So the run proves the order of the steps and that each wait is kept. It does
+not prove that the true lengths fit the true lifetimes.
+
+The steps, with their waits at this pace:
+
+- The parent names a third server, which does not have the zone. The answer of the API names it as the one that did not
+  confirm. The parent drops it, and it must hold the DS record back for 70 seconds more, the 7 days that such a
+  server stays in the list.
+- The DS record is ready after 70 seconds more. The run puts it into the parent, and then the asker starts.
+- The ZSK is due after 300 seconds, the least age that a zone can ask for. First an old key file has the
+  last number that a key file can have, so the start fails. It must fail three times. The run then deletes the file, and
+  the start must work, so a later try also comes at the pace.
+- The new ZSK is published. The secondary still has the version of before, because the run gave it the address of a
+  primary that does not answer. For 62 seconds, twice the wait, this server must not go on. The run then gives the
+  secondary its primary back. The new ZSK must sign 31 seconds after the secondary has the new version, and
+  not earlier.
+- The old ZSK must go 70 seconds after the secondary has the new signatures, and not earlier.
+
+Each second the asker asks both resolvers for a new name below a wildcard, a fixed name, a new name that does not
+exist and the DNSKEY set. An answer is good with the expected code, the expected data and the AD bit, in 3 seconds, and
+there is no second try. The judge ends with "no result" where more than 2 seconds went by between two rounds, where
+a stage has fewer than 10 rounds, or where an answer has no line. Each kind of answer must show both ZSKs in the run and
+the new one alone at the end. At each stage the zone of this server and of the secondary must be the same, and
+`dnssec-verify` must take both copies.
+
+`--rollover-gate-control` lets the caches keep the DNSKEY set for its hour. `below` must then fail for new names once
+the new ZSK signs, and no answer may fail before that. This shows that the run sees a wait that is too short.
+
+The run does not reach the time between two looks at a held name. A test of the crate `tasks` has it.
+
 ## The local root
 
 ```bash

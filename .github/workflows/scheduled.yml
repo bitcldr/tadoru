@@ -15,7 +15,7 @@ name: Scheduled Checks
 # (cargo-deny builds cold, then reads each lock), the lists about 10, the forwarders 8, the root
 # tests 45, the smoke fuzz one job for each crate with a fuzz workspace, 4 to 8 minutes each where
 # the cache holds the build, and the rotation 4 jobs of 45 to 120. On Sunday the harness 15, the
-# comparison 20, the bound 10, the walk 30 and the lookups 10. The first builds after a
+# comparison 40, the bound 10, the walk 30 and the lookups 10. The first builds after a
 # change of `NIGHTLY` start cold, so the smoke fuzz can then take longer.
 on:
   schedule:
@@ -1104,10 +1104,11 @@ jobs:
     # form of TSIG adds about 2 minutes, and the form of XoT about 20 seconds. The two forms with Unbound
     # took 12 seconds each on that machine, and the first one builds the image of Unbound from the
     # snapshot archive of Debian, which can be slow. No log of a run gave the margin with all of them,
-    # so the limit is 85. The two forms with signed zones took 28 seconds on that machine, with the build of
+    # so the limit is 110. The two forms with signed zones took 28 seconds on that machine, with the build of
     # their test. The two forms of the signing gate took about two minutes and one there, after a debug build of
-    # the binary that took 2 minutes.
-    timeout-minutes: 85
+    # the binary that took 2 minutes. The two forms of the rollover gate wait for most of their time, so
+    # they take about 10 minutes and 6 on each machine, and they need one more debug build.
+    timeout-minutes: 110
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1239,6 +1240,22 @@ jobs:
         env:
           CARGO_PROFILE_DEV_DEBUG: line-tables-only
         run: ./tools/differential/run.sh --signing-gate-control
+
+      # The waits of a rollover are days, and this build has the switch that makes them seconds.
+      - name: Build the debug binary that also makes the waits of a rollover short
+        env:
+          CARGO_PROFILE_DEV_DEBUG: line-tables-only
+        run: cargo build -p tadoru --features config/test-support
+
+      - name: Replace a ZSK while a secondary is late and two resolvers of BIND validate each second
+        env:
+          CARGO_PROFILE_DEV_DEBUG: line-tables-only
+        run: ./tools/differential/run.sh --rollover-gate
+
+      - name: Check that a cache which outlives a wait fails the validation
+        env:
+          CARGO_PROFILE_DEV_DEBUG: line-tables-only
+        run: ./tools/differential/run.sh --rollover-gate-control
 
   bounds:
     if: ${{ github.ref == 'refs/heads/main' && (github.event.schedule == '0 3 * * 0' || inputs.suite == 'all' || inputs.suite == 'bounds') }}

@@ -160,11 +160,11 @@ gate_write_config() {
 	done
 }
 
-# The key file of each child, from the ignored test of `signer`. Its keys are test keys.
+# The key file of each child, from the ignored test TEST of `signer`. Its keys are test keys.
 gate_write_keys() {
-	local zone
+	local test=$1 zone
 	(cd "$repo" && TADORU_GATE_KEYS="$SCRATCH/state/secrets/dnssec" cargo test -q -p signer --test gate_keys \
-		-- --ignored) >"$SCRATCH/signer.log" 2>&1 || {
+		-- --ignored --exact "$test") >"$SCRATCH/signer.log" 2>&1 || {
 		cat "$SCRATCH/signer.log" >&2
 		die "the test of signer wrote no key files"
 	}
@@ -210,9 +210,9 @@ for ds in json.load(sys.stdin)["ds"]:
     print(ds["record"])'
 }
 
-# The trust anchor of delv from the key file KEY of BIND, which is the key of the parent.
+# The trust anchor of delv or named from the key file KEY of BIND: the key of ZONE, or of the parent.
 gate_anchor() {
-	grep -v '^;' "$SCRATCH/parent/$1.key" | awk -v zone="$GATE_PARENT" '{
+	grep -v '^;' "$SCRATCH/parent/$1.key" | awk -v zone="${2:-$GATE_PARENT}" '{
 		printf "trust-anchors { \"%s\" static-key %s %s %s \"", zone, $4, $5, $6
 		for (at = 7; at <= NF; at++) printf "%s", $at
 		print "\"; };"
@@ -252,12 +252,14 @@ gate_sign_parent() {
 	chmod go-rwx "$SCRATCH"/parent/*.private
 }
 
+# The options that each BIND of a gate has, on PORT of ADDRESS, or of 127.0.0.1. VALIDATION is `no` or `yes`.
 gate_options() {
+	local port=$1 address=${2:-127.0.0.1} validation=${3:-no}
 	echo '    directory "/var/cache/bind";'
-	echo "    listen-on port $1 { 127.0.0.1; };"
+	echo "    listen-on port $port { $address; };"
 	echo '    listen-on-v6 { none; };'
-	echo '    query-source address 127.0.0.1;'
-	echo '    dnssec-validation no;'
+	echo "    query-source address $address;"
+	echo "    dnssec-validation $validation;"
 	echo '    session-keyfile none;'
 	echo '    allow-query { any; };'
 	echo '    notify no;'
@@ -768,20 +770,26 @@ signing_gate_restore() {
 	echo "$name: after the raise to $far BIND takes serial $past, and all $PASSED answers validate"
 }
 
-signing_gate() {
-	local build zone judged=0 passed=0 failed=0
-	command -v cargo >/dev/null || die "cargo is needed to write the key files"
-	command -v nsupdate >/dev/null || die "nsupdate is needed to update the signed zones"
-	answers "$SECOND" && die "something already answers on 127.0.0.1:$SECOND. Stop it, or move the port"
+# The image of BIND, and the one with its tools.
+gate_images() {
+	local build
 	build=(docker build -q -t "$IMAGE")
 	[ -n "$BASE" ] && build+=(--build-arg "BASE=$BASE")
 	# A build that pulls and installs gets 15 minutes.
 	timeout 900 "${build[@]}" "$here/bind" >/dev/null || die "the image of BIND did not build"
 	timeout 900 docker build -q -t "$GATE_TOOLS" --build-arg "IMAGE=$IMAGE" "$here/tsig-record" >/dev/null ||
 		die "the image of the tools did not build"
+}
+
+signing_gate() {
+	local zone judged=0 passed=0 failed=0
+	command -v cargo >/dev/null || die "cargo is needed to write the key files"
+	command -v nsupdate >/dev/null || die "nsupdate is needed to update the signed zones"
+	answers "$SECOND" && die "something already answers on 127.0.0.1:$SECOND. Stop it, or move the port"
+	gate_images
 
 	gate_write_config
-	gate_write_keys
+	gate_write_keys key_files_are_written_for_the_signing_gate
 	gate_start_ours
 	gate_sign_parent
 	gate_parent_conf
