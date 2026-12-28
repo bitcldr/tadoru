@@ -34,7 +34,7 @@ export const ACTIONS: Readonly<Record<AuditLedger, readonly string[]>> = {
     "recovery-codes",
     "unknown",
   ],
-  sessions: ["login", "logout", "end-session", "login-guessed"],
+  sessions: ["login", "logout", "end-session", "login-guessed", "codes-guessed"],
   acts: [
     "blocking-off",
     "blocking-on",
@@ -51,7 +51,7 @@ export const ACTIONS: Readonly<Record<AuditLedger, readonly string[]>> = {
     "zone-refresh",
     "audit-pruned",
   ],
-  overrides: ["serve", "leave", "delete", "resume"],
+  overrides: ["serve", "leave", "delete", "resume", "finish", "cancel-rollover", "state-server", "state-parent"],
 }
 
 const KNOWN: ReadonlySet<string> = new Set(Object.values(ACTIONS).flat())
@@ -200,6 +200,10 @@ export function moreWords({ ledger, action, detail, was }: AuditRow, t: Translat
   if (action === "login-guessed") {
     const count = /^(\d+) failed logins in an hour$/.exec(detail)?.[1]
     return count === undefined ? detail : t("audit.more.guessed", { count: Number(count) })
+  }
+  if (action === "codes-guessed") {
+    const count = /^(\d+) wrong codes since the last good one$/.exec(detail)?.[1]
+    return count === undefined ? detail : t("audit.more.codesGuessed", { count: Number(count) })
   }
   if (action === "blocking-off") {
     if (detail === "until an enable") return t("audit.more.untilOn")

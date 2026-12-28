@@ -37,6 +37,32 @@ test("each action of an account that the server can write has its words", () => 
   assert.equal(actionWords("recovery-codes", t, "accounts"), "Made new recovery codes")
 })
 
+// The API document gives no closed set for these two ledgers, so the words of the server stand here.
+test("each login act and each override that the server writes has its words", () => {
+  const texts = (ledger: "sessions" | "overrides", actions: string[]) => {
+    assert.deepEqual(new Set(ACTIONS[ledger]), new Set(actions))
+    return actions.map((action) => actionWords(action, t, ledger))
+  }
+  assert.deepEqual(texts("sessions", ["login", "logout", "end-session", "login-guessed", "codes-guessed"]), [
+    "Logged in",
+    "Logged out",
+    "Ended a session",
+    "Many failed logins",
+    "Many wrong codes",
+  ])
+  const overrides = ["serve", "leave", "delete", "resume", "finish", "cancel-rollover", "state-server", "state-parent"]
+  assert.deepEqual(texts("overrides", overrides), [
+    "Ended the hold of a signed zone",
+    "Stopped the signing of a zone",
+    "Removed a zone that was signed",
+    "Signed a zone again",
+    "Set a key change to end with the new key",
+    "Set a key change to keep the old key",
+    "Stated that a server has the new version",
+    "Stated which key the parent zone names",
+  ])
+})
+
 test("an action of a newer server shows as it comes", () => {
   assert.equal(actionWords("node-join", t, "acts"), "node-join")
 })
@@ -131,6 +157,9 @@ test("the short texts of the server for an act and a login have words", () => {
     more({ ledger: "sessions", action: "login-guessed", detail: "25 failed logins in an hour" }),
     "25 logins in an hour",
   )
+  const codes = (detail: string) => more({ ledger: "sessions", action: "codes-guessed", detail })
+  assert.equal(codes("10 wrong codes since the last good one"), "10 codes since the last good one")
+  assert.equal(codes("1 wrong codes since the last good one"), "1 code since the last good one")
   // The identifier of a session says nothing in the table.
   assert.equal(more({ ledger: "sessions", action: "login", detail: "s1" }), null)
 })
@@ -140,6 +169,7 @@ test("a text of another form shows as it comes", () => {
   assert.equal(more({ ledger: "accounts", action: "right", detail: "all" }), "all")
   assert.equal(more({ ledger: "accounts", action: "group-role", detail: "x" }), "x")
   assert.equal(more({ ledger: "sessions", action: "login-guessed", detail: "many" }), "many")
+  assert.equal(more({ ledger: "sessions", action: "codes-guessed", detail: "many" }), "many")
 })
 
 test("the time has its year, in the zone of the reader", () => {

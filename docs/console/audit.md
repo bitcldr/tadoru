@@ -38,7 +38,9 @@ The newest row is first. Each row has:
     did not write an end. For example, the server stopped in between. The action can be done or not done.
 
 A failed login, a request that the server refused, and a read have no row. If one account gets 100 failed
-logins in an hour, one row "Many failed logins" says it.
+logins in an hour, one row "Many failed logins" says it. If 10 wrong codes came with the right password of
+an account since its last good code, one row "Many wrong codes" says it. The server
+manual says what to do: [Somebody sends wrong codes of a second factor](../server/troubleshooting.md#somebody-sends-wrong-codes-of-a-second-factor).
 
 On a phone, each row stacks. On a screen of middle width, the name stands under
 "What", and "On" shows only in the panel of the row.
