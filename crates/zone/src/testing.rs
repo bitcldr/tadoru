@@ -27,6 +27,14 @@ thread_local! {
     pub static DIFFERENCES_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+/// `zone` with `records` more in the count that a set spends of
+/// [`MAX_SET_RECORDS`](crate::MAX_SET_RECORDS). The zone does not hold them: a query, a list and a
+/// digest see its own records alone. A change of its records takes them away. For a test that needs a
+/// set at its bound, and no record of it.
+pub fn with_stated_records(zone: Zone, records: usize) -> Zone {
+    zone.state_records(records)
+}
+
 /// `zone`, a signed zone, with no index of its chain of denial, as no path makes one: it holds each
 /// record of its signed form, and each proof of it fails. For a test of a caller of
 /// [`Zone::proof`].

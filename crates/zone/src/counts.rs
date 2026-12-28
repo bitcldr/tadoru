@@ -14,6 +14,8 @@ pub(crate) struct Counts {
     parts: usize,
     /// The targets of the ANAME records.
     pub(crate) targets: usize,
+    /// Those of `records` that no walk finds, because a test stated them.
+    stated: hooks::Stated,
 }
 
 impl Counts {
@@ -25,6 +27,52 @@ impl Counts {
                 sum.saturating_add(record.rdata.parts_bound())
             }),
             targets: zone.anames.values().map(|owner| owner.targets.len()).sum(),
+            stated: hooks::Stated::default(),
+        }
+    }
+}
+
+/// The records that a test states of a zone, so it brings a set to its bound with no million of
+/// lines to read.
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+mod hooks {
+    use super::{Counts, Zone};
+
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+    pub(super) struct Stated(usize);
+
+    impl Counts {
+        /// These counts with the records that a walk finds alone.
+        pub(super) fn found(self) -> Self {
+            Self {
+                records: self.records - self.stated.0,
+                stated: Stated::default(),
+                ..self
+            }
+        }
+    }
+
+    impl Zone {
+        /// This zone with `records` more in its count, which it does not hold.
+        pub(crate) fn state_records(mut self, records: usize) -> Self {
+            self.counts.records += records;
+            self.counts.stated.0 += records;
+            self
+        }
+    }
+}
+/// The hook in a build with no tests: it holds nothing and changes nothing.
+#[cfg(not(any(test, all(debug_assertions, feature = "test-support"))))]
+mod hooks {
+    use super::Counts;
+
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+    pub(super) struct Stated(());
+
+    impl Counts {
+        #[inline(always)]
+        pub(super) fn found(self) -> Self {
+            self
         }
     }
 }
@@ -43,9 +91,11 @@ pub(crate) fn walked() {
 }
 
 impl Zone {
-    /// Whether the kept counts are those of a walk.
+    /// Whether the kept counts are those of a walk, but for the records that a test stated.
     pub(crate) fn is_counted(&self) -> bool {
-        self.counts == Counts::of(self) && self.served_count() == self.served_records().count()
+        let found = self.counts.found();
+        found == Counts::of(self)
+            && found.records + self.signed_records() == self.served_records().count()
     }
 
     /// How many records the zone holds, without those that a signer made.

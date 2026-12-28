@@ -34,3 +34,23 @@ fn a_zone_keeps_the_counts_of_its_records() {
         assert!(zone.is_counted());
     }
 }
+
+/// The records that a test states count toward the bound of a set beside those that the zone holds,
+/// and the zone still holds its own alone.
+/// Breaks: the stated records stay out of the count; the check of the count passes over a count
+/// that is wrong by more than what the test stated.
+#[test]
+fn stated_records_count_toward_the_bound_of_a_set() {
+    let zone = read("ns IN A 192.0.2.1\n");
+    let held = zone.records();
+    let full = crate::testing::with_stated_records(zone.clone(), crate::MAX_SET_RECORDS - held);
+    assert_eq!(full.records(), crate::MAX_SET_RECORDS);
+    assert_eq!(full.holds().count(), held);
+    assert!(full.is_counted());
+    let mut budget = Budget::default();
+    budget.add(&full).unwrap();
+    assert!(budget.add(&zone).is_err());
+    let mut wrong = full;
+    wrong.counts.records += 1;
+    assert!(!wrong.is_counted());
+}
