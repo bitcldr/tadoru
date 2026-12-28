@@ -217,6 +217,9 @@ fn a_rollback_over_a_doubt_cached_before_the_deletion_is_refused() {
 /// The serial at H that `new-test` is frozen at.
 const H: u32 = 5;
 
+/// The last serial that `new.test` can serve before its history has no room left, from H on.
+const SPENT: u32 = H + 2_147_483_647;
+
 /// A running server that made `new-test` at H and deleted it, with a kept journal frozen at H and
 /// the row of `new.test` raised to `last`, its first serial at H. The revision that held the zone.
 fn kept_with_row(last: u32) -> (tempfile::TempDir, u64) {
@@ -247,15 +250,16 @@ fn kept_with_row(last: u32) -> (tempfile::TempDir, u64) {
 /// A rollback with the server stopped makes `new-test` again over its kept journal frozen at H, and
 /// lands: with no witness, the freeze is read from the journal file, and the files of the frozen
 /// zone wait outside the configuration root. The start then meets the row of its apex. At the
-/// bound, with the row at H + 2^31 - 1, the start stops the zone, which is then no frozen zone, so
-/// the next projection writes its files into the root. Inside the bound, with the row at H + 100,
-/// the zone waits for a thaw with `--serial-bump`, stays frozen, and its files still wait. The
-/// journal keeps its freeze through both. Breaks: the freeze of a zone that the rollback makes
-/// refused, which refuses the rollback; the waits of a start taken for stops, which bring the files
-/// of a frozen zone back.
+/// bound, with the row at H + 2^31 - 1, the start stops the zone. Nobody removed its files, and the
+/// thaw after the reset of the row reads them, so the next projection writes them into the root.
+/// Inside the bound, with the row at H + 100, the zone waits for a thaw with `--serial-bump`, stays
+/// frozen, and its files still wait. The journal keeps its freeze through both. Breaks: the freeze
+/// of a zone that the rollback makes refused, which refuses the rollback; the waits of a start
+/// taken for stops, which bring the files of a frozen zone back; the files of a stopped zone that
+/// wait also where nobody removed them.
 #[test]
 fn a_rollback_with_the_server_stopped_meets_the_witness_at_the_start() {
-    for (last, bound) in [(H + 2_147_483_647, true), (H + 100, false)] {
+    for (last, bound) in [(SPENT, true), (H + 100, false)] {
         let (dir, made) = kept_with_row(last);
         let journal = state_root(&dir)
             .join("zones/new-test")
@@ -312,5 +316,121 @@ fn a_rollback_with_the_server_stopped_meets_the_witness_at_the_start() {
                 false => assert_eq!(in_root, None, "{name} waits"),
             }
         }
+        // From then on, the files of the stopped zone wait as those of a frozen one.
+        if bound {
+            let meta = dir.path().join("config/zones/new-test/zone.toml");
+            let edited = std::fs::read_to_string(&meta).unwrap() + "# a person\n";
+            std::fs::write(&meta, &edited).unwrap();
+            add_zone(&manager, "third", 5, NOW + 60);
+            assert_eq!(std::fs::read_to_string(&meta).unwrap(), edited);
+        }
     }
+}
+
+/// A server that a start stopped `new-test` in at the bound, after a rollback with the server stopped
+/// made the zone again over its frozen journal. The server never wrote the files of the zone into the
+/// configuration root since then, and they are not there.
+fn stopped_at_the_bound() -> (tempfile::TempDir, ConfigManager, Arc<Live>) {
+    let (dir, made) = kept_with_row(SPENT);
+    offline(&dir, NOW + 30, |manager| {
+        let to = Revision::new(made);
+        generation(manager, "back", Payload::Rollback { to }, NOW + 30);
+    });
+    let (manager, live, _witness, replayed) = started(&dir, NOW + 40, |_| {});
+    replayed.unwrap();
+    let id = zone::ZoneId::new("new-test").unwrap();
+    assert!(matches!(manager.files_held(&id), Held::Stopped(_)));
+    assert_eq!(in_root(&dir), [None, None]);
+    (dir, manager, live)
+}
+
+/// The files of `new-test` in the configuration root of `dir`.
+fn in_root(dir: &tempfile::TempDir) -> [Option<String>; 2] {
+    let root = dir.path().join("config/zones/new-test");
+    ["zone.toml", "records.zone"].map(|name| std::fs::read_to_string(root.join(name)).ok())
+}
+
+/// A save of a file that is no file of a zone.
+fn save_a_note(manager: &ConfigManager, name: &str, now: i64) {
+    let note = Payload::CreateFile {
+        path: format!("notes/{name}.md").into(),
+        content: "x\n".into(),
+    };
+    generation(manager, name, note, now);
+}
+
+/// The whole way that the stop tells: a save brings the files, then the reset, the thaw with the
+/// server stopped and a start, which serves the records of the revision that the rollback took.
+/// Break: each file of a stopped zone waits, and the thaw finds no `zone.toml`.
+#[cfg(debug_assertions)]
+#[test]
+fn the_way_out_of_a_stop_at_the_bound_ends_with_the_records_of_the_rollback() {
+    let (dir, manager, live) = stopped_at_the_bound();
+    let stop = stop_in(&live, "new-test").flatten().unwrap();
+    let way_out = "after the reset, run `tadoru zone thaw new-test --serial-bump` with the server \
+                   still stopped, then start it";
+    assert!(stop.contains(way_out), "{stop}");
+    save_a_note(&manager, "note", NOW + 50);
+    drop(manager);
+    ConfigManager::open(&roots_of(&dir))
+        .unwrap()
+        .witness()
+        .reset_witness("new.test", "uid:1000", UnixSeconds::new(NOW + 60))
+        .unwrap();
+    offline(&dir, NOW + 70, |manager| {
+        super::thaws::thaw(manager, "new-test", NOW + 70, true).unwrap();
+    });
+    let (_manager, live, _moved) = super::start::a_start(&dir, NOW + 80);
+    assert_eq!(stop_in(&live, "new-test"), Some(None));
+    let serial = Serial::new(served(&live, "new-test").0);
+    assert!(serial.is_ahead_of(Serial::new(SPENT)), "{serial}");
+    let zones = live.snapshot().zones.clone();
+    let zone = zones.iter().find(|zone| zone.id().as_str() == "new-test");
+    let addresses: Vec<String> = zone
+        .unwrap()
+        .holds()
+        .filter_map(|record| match &record.rdata {
+            dns_proto::RData::A(address) => Some(address.to_string()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(addresses, ["192.0.2.9"]);
+}
+
+/// Only a record that reads says that the server never wrote a file. Where the record is gone, or does
+/// not read, the files of the stopped zone wait, at each save, and no save makes a record that says
+/// so. Break: an unread record counts as one that names no file.
+#[test]
+fn a_file_of_a_stopped_zone_waits_where_the_record_does_not_read() {
+    for damaged in [false, true] {
+        let (dir, manager, _live) = stopped_at_the_bound();
+        let record = state_root(&dir).join(crate::projected::FILE);
+        match damaged {
+            true => std::fs::write(&record, "files = 7\n").unwrap(),
+            false => std::fs::remove_file(&record).unwrap(),
+        }
+        for (name, now) in [("first", NOW + 50), ("second", NOW + 60)] {
+            save_a_note(&manager, name, now);
+            assert_eq!(in_root(&dir), [None, None], "{damaged} {name}");
+            let usable = crate::projected::Record::read(&state_root(&dir)).usable();
+            assert!(usable.is_none(), "{damaged} {name}");
+        }
+    }
+}
+
+/// Once the server wrote the files, a directory that a person removes stays away, and so does one
+/// file. Break: each file that is not there comes back.
+#[test]
+fn a_removed_file_of_a_stopped_zone_does_not_come_back() {
+    let (dir, manager, _live) = stopped_at_the_bound();
+    save_a_note(&manager, "first", NOW + 50);
+    let [meta, records] = in_root(&dir);
+    assert!(meta.is_some() && records.is_some());
+    let root = dir.path().join("config/zones/new-test");
+    std::fs::remove_file(root.join("records.zone")).unwrap();
+    save_a_note(&manager, "second", NOW + 60);
+    assert_eq!(in_root(&dir), [meta, None]);
+    std::fs::remove_dir_all(&root).unwrap();
+    save_a_note(&manager, "third", NOW + 70);
+    assert_eq!(in_root(&dir), [None, None]);
 }

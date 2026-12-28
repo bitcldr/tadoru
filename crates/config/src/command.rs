@@ -7302,7 +7302,8 @@ impl ConfigManager {
             // Different. A file of a frozen zone waits for the thaw, so this writes nothing over
             // it, keeps no copy and records nothing, whatever asked for the projection and whoever
             // wrote the file: an edit, a deletion by hand, or this server's own unfinished write.
-            if waiting.waits(&entry.path).is_some() {
+            let never = recording && existing.is_none() && written.matches(&entry.path, None);
+            if waiting.waits_in_root(&entry.path, never) {
                 projected.frozen.push(entry.path.clone());
                 continue;
             }

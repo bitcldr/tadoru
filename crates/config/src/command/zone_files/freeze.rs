@@ -1295,6 +1295,17 @@ impl<'m> Waiting<'m> {
         Some(frozen)
     }
 
+    /// Whether a projection leaves the file at `path` as it is. `never` says that the file is not there,
+    /// and that a record that reads names no write of this server to it. So the file is no edit, and no
+    /// person removed what the server gave. Such a file of a stopped zone does not wait: the way out of
+    /// the stop can be a thaw with the server stopped, which reads it.
+    pub(crate) fn waits_in_root(&mut self, path: &std::path::Path, never: bool) -> bool {
+        let Some(zone) = self.waits(path) else {
+            return false;
+        };
+        !(never && matches!(self.held(&zone), Held::Stopped(_)))
+    }
+
     /// The frozen zone that zone `zone`, which the revision does not hold, came from.
     fn moved_from(&mut self, zone: &zone::ZoneId) -> Option<zone::ZoneId> {
         if let Some(from) = self.moved.get(zone) {
