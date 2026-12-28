@@ -438,11 +438,11 @@ test("passwordProblem gives nothing for a good pair", () => {
   assert.equal(passwordProblem("abcdefghijk😀", "abcdefghijk😀"), null)
 })
 
-test("roleChoices gives the three roles, and keeps a role of the server that the console does not know", () => {
-  assert.deepEqual(roleChoices(), ["admin", "operator", "viewer"])
-  assert.deepEqual(roleChoices("operator"), ["admin", "operator", "viewer"])
+test("roleChoices gives the four roles, and keeps a role of the server that the console does not know", () => {
+  assert.deepEqual(roleChoices(), ["admin", "operator", "viewer", "limited"])
+  assert.deepEqual(roleChoices("operator"), ["admin", "operator", "viewer", "limited"])
   assert.deepEqual(roleChoices("limited"), ["admin", "operator", "viewer", "limited"])
-  assert.deepEqual(roleChoices("auditor"), ["admin", "operator", "viewer", "auditor"])
+  assert.deepEqual(roleChoices("auditor"), ["admin", "operator", "viewer", "limited", "auditor"])
 })
 
 test("newAccountBody holds the first password and the proof, and leaves out an empty shown name", () => {

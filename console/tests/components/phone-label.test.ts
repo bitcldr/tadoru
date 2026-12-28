@@ -148,8 +148,10 @@ const LABELS: Readonly<Record<string, readonly string[]>> = {
 
 // A table that labels its phone cells another way. The query log draws its
 // phone row as one cell with plain labels in small text, in a virtual row of
-// fixed height, and keeps them until it moves to PhoneLabel.
-const OWN_LABELS: readonly string[] = ["features/query-log/table.tsx"]
+// fixed height, and keeps them until it moves to PhoneLabel. The list of the
+// rights of an account has two columns at each width. Its line under the name
+// says "From" on a wide screen too, and a level names itself.
+const OWN_LABELS: readonly string[] = ["features/accounts/rights-sum.tsx", "features/query-log/table.tsx"]
 
 const files = sourceFiles().filter((path) => path.endsWith(".tsx"))
 const sourceOf = (path: string) => readFileSync(path, "utf8")

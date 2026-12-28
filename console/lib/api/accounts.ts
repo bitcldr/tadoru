@@ -1,6 +1,7 @@
 // The account routes: list, make, change and remove accounts, read the history
-// of the account changes, and set a password. Every route but the password
-// route needs an admin. Tests give their own fetch as the last parameter.
+// of the account changes, set a password, and read and set the rights of an
+// account. Every route needs an admin, but for the password and the read of the
+// rights of the own account. Tests give their own fetch as the last parameter.
 import { call, type Result } from "./client.ts"
 import {
   accountHistory,
@@ -8,6 +9,8 @@ import {
   deleteAccount,
   patchAccount,
   readAccounts as listAccounts,
+  readAccountRights as getAccountRights,
+  setAccountRights as putAccountRights,
   setPassword as putPassword,
 } from "./gen/sdk.gen.ts"
 import type * as Gen from "./gen/types.gen.ts"
@@ -20,6 +23,7 @@ export type ChangeAccount = Gen.ChangeAccount
 export type ChangedAccount = Gen.ChangedAccount
 export type NewPassword = Gen.NewPassword
 export type PasswordSet = Gen.PasswordSet
+export type AccountRights = Gen.AccountRights
 
 // One page of the history, as the query of the route. `before` asks for the
 // changes with a smaller `seq`, and no `before` starts at the newest change.
@@ -68,4 +72,24 @@ export function readAccountHistory(
 export function setPassword(id: string, password: NewPassword, send?: typeof fetch): Promise<Result<PasswordSet>> {
   const meta = password.current === undefined ? PROOF_META : { ignoreUnauthorized: true }
   return call(putPassword({ path: { account: id }, body: password, meta, fetch: send }))
+}
+
+// What the account can do, with each giver: its role, its own rights and each of its groups.
+export function readAccountRights(
+  id: string,
+  signal?: AbortSignal,
+  send?: typeof fetch,
+): Promise<Result<AccountRights>> {
+  return call(getAccountRights({ path: { account: id }, signal, fetch: send }))
+}
+
+// The body is the whole set of the own rights. `tag` is the one of `own` of the read, as it came: the server
+// refuses the change where the own rights moved since (`stale-rights`).
+export function setAccountRights(
+  id: string,
+  rights: Gen.RightsList,
+  tag: string,
+  send?: typeof fetch,
+): Promise<Result<Gen.TaggedRights>> {
+  return call(putAccountRights({ path: { account: id }, headers: { "if-match": tag }, body: rights, fetch: send }))
 }

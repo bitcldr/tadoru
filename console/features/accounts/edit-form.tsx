@@ -7,7 +7,7 @@ import { FormDrawer, FormDrawerBody, FormDrawerCancel, FormDrawerFooter } from "
 import { TextField } from "@/components/forms/text-field"
 import { ProblemLines } from "@/components/feedback/states"
 import { Button } from "@/components/ui/button"
-import { accountChange, givesAdmin, roleChoices } from "@/features/accounts/view"
+import { accountChange, givesAdmin, roleChoices, roleHelp } from "@/features/accounts/view"
 import { editChange } from "@/features/accounts/reads"
 import { useOwnPassword } from "@/features/accounts/use-own-password"
 import { useRefusalFocus } from "@/features/accounts/use-refusal-focus"
@@ -124,7 +124,7 @@ function EditForm({ account, open, busy, setBusy, onClose }: EditFormProps) {
             onChange={setDisplay}
             autoComplete="off"
           />
-          <RoleField value={role} choices={roleChoices(account.role)} onChange={pickRole} />
+          <RoleField value={role} choices={roleChoices(account.role)} onChange={pickRole} help={roleHelp(role)} />
           {needsOwn ? <OwnPasswordField own={own} help="accounts.ownPasswordHelp" /> : null}
         </fieldset>
       </FormDrawerBody>

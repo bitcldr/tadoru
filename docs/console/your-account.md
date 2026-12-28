@@ -13,11 +13,12 @@ page.
 
 ## The tabs
 
-Under the header are three tabs:
+Under the header are four tabs:
 
 - "Password": the form that changes your password.
 - "Tokens": your tokens, with "New token" and "Revoke".
 - "Sessions": where you are logged in, with "End session" and "End all other sessions".
+- "Rights": what you can do on this server, and what gives it to you.
 
 The page opens on "Password". When you click a tab, the address of the page changes, such as
 `/account/?tab=tokens`. So a reload, or a link with that address, opens the same tab. "Back" in
@@ -253,3 +254,16 @@ A message says "Ended all other sessions". You stay logged in here.
 
 An administrator sees the sessions of every account on the Accounts page
 ([The Accounts](accounts.md)). This page shows only your own sessions, also for an administrator.
+
+## Your rights
+
+The tab "Rights" says why you see a page or a button, or why one is missing. Each row has a part of the server
+or one zone, with your level. "From" says what gives it: your role, a group, or a right of your own. If two of
+them give a right, the higher one counts.
+
+If you are an administrator, the tab says "You are an administrator and can do everything.", and what makes you
+one. If you have no right, it says "You have no right yet.".
+
+You cannot change your rights here. An administrator changes them on the Accounts page
+([The rights of an account](accounts.md#the-rights-of-an-account)). The tab reads your rights when you open the
+page. To see a later change, load the page again.

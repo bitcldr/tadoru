@@ -231,7 +231,7 @@ test("Your account names the user and the role, and its tab Password holds the f
     within(tabs)
       .getAllByRole("tab")
       .map((tab) => tab.textContent),
-    [words("yourAccount.password"), words("yourAccount.tokensTab"), words("sessions.title")],
+    [words("yourAccount.password"), words("yourAccount.tokensTab"), words("sessions.title"), words("rights.title")],
   )
   const panel = screen.getByRole("tabpanel", { name: words("yourAccount.password") })
   for (const key of ["yourAccount.current", "yourAccount.again"]) {

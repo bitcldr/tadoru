@@ -59,10 +59,14 @@ export type TokenViewRow = {
 // counts characters, not bytes (PASSWORD_LENGTH in crates/api/src/routes/first_admin.rs).
 const PASSWORD_LENGTH = 12
 
-// The roles that a form offers. "limited" is not one of them yet: no page gives an account a right,
-// so such an account can open nothing.
-const ROLE_NAMES = ["admin", "operator", "viewer"] as const
-const ROLES: ReadonlySet<string> = new Set([...ROLE_NAMES, "limited"])
+// The roles that a form offers.
+const ROLE_NAMES = ["admin", "operator", "viewer", "limited"] as const
+const ROLES: ReadonlySet<string> = new Set(ROLE_NAMES)
+
+// The key of the help under the role of an account, or undefined where the role says enough.
+export function roleHelp(role: string): string | undefined {
+  return role === "limited" ? "accounts.limitedHelp" : undefined
+}
 
 // The word of a role. A role that a newer server sends shows as it comes.
 export function rolePhrase(role: string): Phrase {

@@ -7,6 +7,7 @@ import {
   readAccountHistory,
   readAccounts,
   removeAccount,
+  setAccountRights,
   setPassword,
 } from "../../../lib/api/accounts.ts"
 import { setUnauthorizedHandler } from "../../../lib/api/client.ts"
@@ -301,3 +302,14 @@ for (const [name, status, body, call] of CASES) {
     if ("detail" in body) assert.equal(result.problem.detail, body.detail)
   })
 }
+
+test("setAccountRights sends the whole set, with the tag of the read exactly as it came", async () => {
+  const rights = { sections: [], zones: [{ zone: "home.lan.", level: "modify" as const }] }
+  const { calls, send } = stubFetch(() => json({ rights, tag: '"t2"' }))
+  const answer = await setAccountRights("a/b", rights, 'W/"t 1"', send)
+  assert.equal(answer.ok && answer.data.tag, '"t2"')
+  const [call] = calls
+  assert.equal(`${call?.init.method} ${call?.url}`, "PUT /api/accounts/a%2Fb/rights")
+  assert.equal(call && headersOf(call).get("if-match"), 'W/"t 1"')
+  assert.deepEqual(bodyOf(call), rights)
+})

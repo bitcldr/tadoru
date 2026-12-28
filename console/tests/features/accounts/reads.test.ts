@@ -6,6 +6,8 @@ import { InfiniteQueryObserver, MutationObserver, QueryObserver } from "@tanstac
 
 import {
   accountHistoryQuery,
+  accountRights,
+  accountRightsQuery,
   accountSwitch,
   accountsQuery,
   groupAdd,
@@ -237,6 +239,9 @@ for (const [name, answers, options, variables, reads] of CHANGES) {
 // so the session reads again too.
 const RIGHTS = { id: "g1", rights: { sections: [], zones: [] }, tag: '"t1"' }
 const stale = () => problem(409, { type: "/problems/stale-rights", title: "The rights changed" })
+const failedSave = () => problem(500, { type: "about:blank", title: "The store failed" })
+// The own rights leave the groups as they are.
+const RIGHTS_AGAIN = ["GET /api/session", "GET /api/accounts/history?limit=200"]
 const GROUPS_AGAIN = ["GET /api/session", "GET /api/account-groups", "GET /api/accounts/history?limit=200"]
 const GROUP_CHANGES: [string, () => Response, (send: typeof fetch) => object, unknown, string[]][] = [
   ["a new group", () => json({ id: "g1" }, 201), groupAdd, { name: "a", role: "admin", proof: PROOF }, GROUPS_AGAIN],
@@ -254,6 +259,12 @@ const GROUP_CHANGES: [string, () => Response, (send: typeof fetch) => object, un
   ["new rights of a group", () => json({ rights: RIGHTS.rights, tag: '"t2"' }), groupRights, RIGHTS, GROUPS_AGAIN],
   ["new rights over rights that changed", stale, groupRights, RIGHTS, GROUPS_AGAIN],
   ["refused new rights", refused, groupRights, RIGHTS, []],
+  ["new own rights", () => json({ rights: RIGHTS.rights, tag: '"t2"' }), accountRights, RIGHTS, RIGHTS_AGAIN],
+  ["own rights over rights that changed", stale, accountRights, RIGHTS, RIGHTS_AGAIN],
+  ["own rights with no answer", offline, accountRights, RIGHTS, RIGHTS_AGAIN],
+  ["own rights that the server failed on", failedSave, accountRights, RIGHTS, RIGHTS_AGAIN],
+  ["own rights of an account that is gone", gone, accountRights, RIGHTS, GROUPS_AGAIN],
+  ["refused own rights", refused, accountRights, RIGHTS, []],
 ]
 for (const [name, answer, options, variables, reads] of GROUP_CHANGES) {
   test(`${name} makes ${reads.length} reads again, and keeps no password`, async () => {
@@ -380,4 +391,12 @@ test("your own password, refused with a 401, keeps the session, reads the tokens
   assert.equal(client.getMutationCache().getAll().length, 0)
   assert.deepEqual(lines(), ["PUT /api/accounts/u-1/password", "GET /api/tokens"])
   assert.deepEqual(session.get(), OWNER)
+})
+
+test("the rights of an account read under its id", async () => {
+  const { lines, send } = server(() => json({ role: "viewer" }))
+  const query = accountRightsQuery("a/1", send)
+  assert.deepEqual(query.queryKey, ["accounts", "rights", "a/1"])
+  await makeQueryClient().query(query)
+  assert.deepEqual(lines(), ["GET /api/accounts/a%2F1/rights"])
 })

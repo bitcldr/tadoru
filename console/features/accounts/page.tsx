@@ -5,6 +5,7 @@ import { useTranslation } from "react-i18next"
 import { Page, PageHeader } from "@/components/shell/page-header"
 import { PageTab } from "@/components/shell/page-tab"
 import { AllSessions } from "@/features/accounts/all-sessions"
+import { AccountRightsPanel } from "@/features/accounts/account-rights"
 import { EditAccountDialog } from "@/features/accounts/edit-form"
 import { AccountGroups } from "@/features/accounts/groups"
 import { HistoryTable } from "@/features/accounts/history"
@@ -94,6 +95,7 @@ export function Accounts() {
   // The form drawer or the question that is open, by the id of its account.
   const [making, setMaking] = useState(false)
   const [editing, setEditing] = useState<string | null>(null)
+  const [showingRights, setShowingRights] = useState<string | null>(null)
   const [settingPassword, setSettingPassword] = useState<string | null>(null)
   const [tokenFor, setTokenFor] = useState<string | null>(null)
   const byId = (id: string | null) => (id === null ? null : (accounts?.find((account) => account.id === id) ?? null))
@@ -134,6 +136,7 @@ export function Accounts() {
 
   const actions: RowActions = {
     onEdit: setEditing,
+    onRights: setShowingRights,
     onPassword: setSettingPassword,
     onNewToken: setTokenFor,
     onSessions: (id) => {
@@ -260,6 +263,12 @@ export function Accounts() {
       </Tabs>
       <NewAccountDialog open={making} onOpenChange={setMaking} />
       <EditAccountDialog account={byId(editing)} onClose={() => setEditing(null)} />
+      <AccountRightsPanel
+        account={byId(showingRights)}
+        onClose={() => setShowingRights(null)}
+        tab={accountsTabRef}
+        gone={showingRights !== null && byId(showingRights) === null}
+      />
       <PasswordDialog account={byId(settingPassword)} onClose={() => setSettingPassword(null)} />
       <AccountTokenDialog account={byId(tokenFor)} tab={accountsTabRef} onClose={() => setTokenFor(null)} />
       {remove.asked ? (

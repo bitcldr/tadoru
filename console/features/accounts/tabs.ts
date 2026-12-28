@@ -1,6 +1,6 @@
 // The tabs of Your account and of the Accounts page, and the tab of the ?tab= parameter.
 
-export type AccountTabId = "password" | "tokens" | "sessions"
+export type AccountTabId = "password" | "tokens" | "sessions" | "rights"
 
 // A tab of Your account: its id in the address, and the i18next key of its
 // label.
@@ -11,6 +11,7 @@ export const ACCOUNT_TABS: readonly AccountTab[] = [
   { id: "password", label: "yourAccount.password" },
   { id: "tokens", label: "yourAccount.tokensTab" },
   { id: "sessions", label: "sessions.title" },
+  { id: "rights", label: "rights.title" },
 ]
 
 // The tab of the ?tab= parameter. No parameter, and an id that no tab has,

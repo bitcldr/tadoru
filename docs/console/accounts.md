@@ -14,12 +14,13 @@ Only an administrator sees "Accounts" in the sidebar, by the role of the account
 gives the page. Another person who opens the address of the page sees "Only an administrator can see this
 page".
 
-The three roles are:
+The four roles are:
 
 - "Administrator": can do everything, and can change the accounts.
 - "Operator": can change the settings, but not the accounts.
 - "Viewer": can read the pages, but cannot change anything. A viewer cannot open the Server log,
   because its lines can name accounts.
+- "Limited": can do nothing by itself. It gets only the rights that you give the account or its groups.
 
 ## The header
 
@@ -51,14 +52,14 @@ name:
   ([Turn an account off](#turn-an-account-off)).
 - "Shown as": the shown name of the account, such as "Bob Smith". An account with no shown name
   has an empty cell.
-- "Role": "Administrator", "Operator" or "Viewer". Another word comes from a newer server, with a
+- "Role": "Administrator", "Operator", "Viewer" or "Limited". Another word comes from a newer server, with a
   role that this console does not know.
 - "Password": "Set" or "None". An account with "Set" has a password and can log in. An account
   with "None" has no password yet and cannot log in.
 - "Changed": the date and the time of the last change of the account, in the time zone of your
   browser.
 
-At the end of each row is a menu button with three dots. It holds "Edit", "Set password", "New token",
+At the end of each row is a menu button with three dots. It holds "Edit", "Rights", "Set password", "New token",
 "Show sessions", "End all sessions", "Turn off" and "Remove". For an account that is off, "Turn on" takes
 the place of "Turn off". Your own row has no menu. It has the link "Your account" instead. There you change your
 own password.
@@ -74,7 +75,8 @@ password and the time of the last change are on the second line. Each one has it
 2. Type the name in "Name". The name holds lower case letters, digits, `-`, `_` and `.`, and at
    most 64 characters.
 3. If you want a shown name, type it in "Shown as". It holds at most 128 characters.
-4. Pick the role in "Role". The role is "Viewer" until you change it.
+4. Pick the role in "Role". The role is "Viewer" until you change it. After "Limited", give the account a
+   right or add it to a group: see [The rights of an account](#the-rights-of-an-account).
 5. Type the password of the new account in "Password", and again in "Password again".
 6. Type the password that you log in with in "Your password". See [Your password](#your-password).
 7. Click "Make account", or "Cancel" to stop.
@@ -97,6 +99,35 @@ account. When it works, a message says "Made the account bob".
 The console sends only the fields that you changed. If you changed nothing, it sends nothing and
 closes the panel. To remove the shown name, empty the field "Shown as". When the change works, a
 message says "Changed the account bob".
+
+## The rights of an account
+
+In the menu of the row, click "Rights". A panel opens. It shows:
+
+- "Role" and "Groups": the role of the account, and the groups that it is in.
+- "What bob can do": each part of the server and each single zone that the account can use, with the level.
+  "From" says what gives it: "Role Viewer", "Group dns-team" or "Own right". Rights add up, so more than one
+  can stand there. One that gives less than the row says has its level after it, such as "Role Viewer: View".
+- "Own rights": how many rights the account has of its own, with "Edit own rights".
+
+If a right on "Every zone" gives more than the right on a single zone, the row of that zone shows the higher
+level and names "Every zone". With more than 25 rows, the list has a search and pages.
+
+For an administrator, the panel says "bob is an administrator and can do everything.", and it names the role
+or the group that makes it so.
+
+### Edit the own rights of an account
+
+1. In the menu of the row, click "Rights".
+2. Click "Edit own rights". A form opens with the own rights alone.
+3. Pick the levels and the zones. The form is the one of a group: see
+   [Edit the rights of a group](#edit-the-rights-of-a-group).
+4. Click "Save".
+
+A message says "Changed the rights of bob". The rights count at once. The panel then shows the new list.
+
+The form does not change what the role or a group gives. To take such a right away, change the role, or take
+the account out of the group. Your own row has no menu, so another administrator changes your own rights.
 
 ## Set the password of an account
 

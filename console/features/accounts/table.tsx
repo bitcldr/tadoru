@@ -43,6 +43,7 @@ const helper = createColumnHelper<typeof features, AccountViewRow>()
 // What a row of another account offers. Each gets the id of the account.
 export type RowActions = {
   onEdit: (id: string) => void
+  onRights: (id: string) => void
   onPassword: (id: string) => void
   // Opens the form of a new token that acts as the account.
   onNewToken: (id: string) => void
@@ -63,7 +64,7 @@ export type RowActions = {
 const RowActionsOf = createContext<RowActions | null>(null)
 
 // The accounts by name. The row of the user says "(you)", has no menu, and
-// links to Your account. Every other row has the menu "Edit", "Set
+// links to Your account. Every other row has the menu "Edit", "Rights", "Set
 // password", "Show sessions", "End all sessions", "Turn off" or "Turn on", and
 // "Remove". An account that is off has the badge "Off".
 export function AccountTable({ rows, actions }: { rows: AccountViewRow[]; actions: RowActions }) {
@@ -207,6 +208,7 @@ function RowMenu({ id, name, off }: { id: string; name: string; off: boolean }) 
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="w-44" finalFocus={left ? actions.sessionsTab : undefined}>
         <DropdownMenuItem onClick={() => actions.onEdit(id)}>{t("accounts.edit")}</DropdownMenuItem>
+        <DropdownMenuItem onClick={() => actions.onRights(id)}>{t("rights.title")}</DropdownMenuItem>
         <DropdownMenuItem onClick={() => actions.onPassword(id)}>{t("accounts.setPassword")}</DropdownMenuItem>
         <DropdownMenuItem onClick={() => actions.onNewToken(id)}>{t("accounts.newToken")}</DropdownMenuItem>
         <DropdownMenuItem

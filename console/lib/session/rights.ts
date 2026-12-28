@@ -63,6 +63,12 @@ function holds(given: string, wanted: Level): boolean {
   return at >= 0 && ORDER.indexOf(given) >= at
 }
 
+// The higher one of two levels, where null gives nothing. A level of a newer server is under each known one.
+export function higherLevel(one: string | null, other: string | null): string | null {
+  if (one === null || other === null) return one ?? other
+  return ORDER.indexOf(other) > ORDER.indexOf(one) ? other : one
+}
+
 // Whether the account has the level on the section. A right on one zone is no right on "zones".
 export function can(session: Session | null, section: Section, level: Level): boolean {
   if (!Object.hasOwn(LEVELS, section) || !(LEVELS[section] as readonly Level[]).includes(level)) return false

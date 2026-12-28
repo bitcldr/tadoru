@@ -57,6 +57,8 @@ export const keys = {
   auditEntry: (ledger: string, row: string) => ["audit", "entry", ledger, row],
   accounts: ["accounts", "list"],
   accountHistory: ["accounts", "history"],
+  // What one account can do, and what gives it.
+  accountRights: (id: string) => ["accounts", "rights", id],
   // The groups of accounts, with their members and their rights.
   accountGroups: ["account-groups"],
   tokens: ["tokens"],
@@ -101,6 +103,7 @@ export const families: readonly { key: QueryKey; kind: "plain" | "pages" | "rest
   { key: ["audit"], kind: "pages" },
   { key: keys.accounts, kind: "plain" },
   { key: keys.accountHistory, kind: "restart" },
+  { key: ["accounts", "rights"], kind: "plain" },
   { key: keys.accountGroups, kind: "plain" },
   { key: keys.tokens, kind: "plain" },
   { key: keys.sessions, kind: "plain" },
@@ -136,6 +139,8 @@ export type Change =
   | { kind: "cache-flush" }
   | { kind: "log-clear" }
   | { kind: "account" }
+  // A change of the own rights of an account, or one whose answer did not come.
+  | { kind: "account-rights" }
   // A change of a group of accounts, or one whose answer did not come.
   | { kind: "account-group" }
   | { kind: "token" }
@@ -213,9 +218,17 @@ export function afterChange(change: Change): Action[] {
     // a token, so both changes mark the three lists. A removal and a new password also end sessions. A group
     // names its members, so a rename and a removal of an account change it too.
     case "account":
-      return [...afterChange({ kind: "token" }), ...afterChange({ kind: "sessions" }), invalidate(keys.accountGroups)]
+      return [
+        ...afterChange({ kind: "token" }),
+        ...afterChange({ kind: "sessions" }),
+        invalidate(keys.accountGroups),
+        invalidate(["accounts", "rights"], false),
+      ]
+    case "account-rights":
+      return [invalidate(["accounts", "rights"], false), restart(keys.accountHistory)]
+    // A member gets the role and the rights of its group.
     case "account-group":
-      return [invalidate(keys.accountGroups), restart(keys.accountHistory)]
+      return [invalidate(keys.accountGroups), ...afterChange({ kind: "account-rights" })]
     case "token":
       return [invalidate(keys.accounts), invalidate(keys.tokens), restart(keys.accountHistory)]
     case "sessions":

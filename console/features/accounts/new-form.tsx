@@ -8,7 +8,7 @@ import { TextField } from "@/components/forms/text-field"
 import { ProblemLines } from "@/components/feedback/states"
 import { Button } from "@/components/ui/button"
 import { makeChange } from "@/features/accounts/reads"
-import { newAccountBody, type PasswordProblem, passwordProblem, roleChoices } from "@/features/accounts/view"
+import { newAccountBody, type PasswordProblem, passwordProblem, roleChoices, roleHelp } from "@/features/accounts/view"
 import { useOwnPassword } from "@/features/accounts/use-own-password"
 import { useRefusalFocus } from "@/features/accounts/use-refusal-focus"
 import { useUnmountSignal } from "@/hooks/use-unmount-signal"
@@ -104,7 +104,7 @@ function NewAccountForm({ open, busy, setBusy, onClose }: NewAccountFormProps) {
             onChange={setDisplay}
             autoComplete="off"
           />
-          <RoleField value={role} choices={roleChoices()} onChange={setRole} />
+          <RoleField value={role} choices={roleChoices()} onChange={setRole} help={roleHelp(role)} />
           <NewPasswordFields
             password={password}
             again={again}

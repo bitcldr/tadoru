@@ -10,9 +10,11 @@ import {
   type AccountRow,
   type NewAccount,
   readAccountHistory,
+  readAccountRights,
   type NewPassword,
   readAccounts,
   removeAccount,
+  setAccountRights,
   setPassword,
   changeAccount,
 } from "../../lib/api/accounts.ts"
@@ -58,6 +60,14 @@ export function accountsQuery(send?: typeof fetch) {
   }
 }
 
+// What one account can do. An account reads its own, and an admin reads each one.
+export function accountRightsQuery(id: string, send?: typeof fetch) {
+  return {
+    queryKey: keys.accountRights(id),
+    queryFn: async ({ signal }: QueryFunctionContext) => unwrap(await readAccountRights(id, signal, send)),
+  }
+}
+
 export function groupsQuery(send?: typeof fetch) {
   return {
     queryKey: keys.accountGroups,
@@ -98,7 +108,7 @@ export function accountHistoryQuery(send?: typeof fetch) {
 }
 
 type Apply = ReturnType<typeof startChange>
-type Kind = "account" | "account-group" | "token" | "sessions"
+type Kind = "account" | "account-rights" | "account-group" | "token" | "sessions"
 
 // One change of an account, a group, a token or the sessions. It keeps the session of its start (startChange), and the
 // answer of a later session changes nothing. Where `changed` holds, it marks the lists of its
@@ -118,7 +128,7 @@ function change<V, R>(
       const what = typeof kind === "function" ? kind(answer) : kind
       void apply({ kind: what })
       // The user can be the account, or a member of the group.
-      if (what === "account" || what === "account-group") void readOwnRights(send)
+      if (what !== "token" && what !== "sessions") void readOwnRights(send)
     },
   }
 }
@@ -219,13 +229,27 @@ export function groupRemove(send?: typeof fetch) {
 
 export type NewRights = { id: string; rights: RightsList; tag: string }
 
-// The whole set of the rights of a group. A set that somebody changed meanwhile makes the list old too, and so
-// does a save whose outcome is not known.
+// A set of rights that somebody changed meanwhile makes the page old too, and so does a save whose outcome is
+// not known.
+const changedRights = (answer: Result<unknown>) =>
+  changedLists(answer) || (!answer.ok && (isStale(answer.problem) || isUnknown(answer.problem)))
+
+// The whole set of the rights of a group.
 export function groupRights(send?: typeof fetch) {
   return change(
     "account-group",
     ({ id, rights, tag }: NewRights) => setGroupRights(id, rights, tag, send),
-    (answer) => changedLists(answer) || (!answer.ok && (isStale(answer.problem) || isUnknown(answer.problem))),
+    changedRights,
+    send,
+  )
+}
+
+// The whole set of the own rights of an account. A 404 says that the account is gone, so every list is old.
+export function accountRights(send?: typeof fetch) {
+  return change(
+    (answer: Result<unknown>) => (!answer.ok && answer.problem.status === 404 ? "account" : "account-rights"),
+    ({ id, rights, tag }: NewRights) => setAccountRights(id, rights, tag, send),
+    changedRights,
     send,
   )
 }
