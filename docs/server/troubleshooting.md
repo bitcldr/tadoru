@@ -2235,7 +2235,8 @@ order of the steps keeps the zone from an answer that resolvers refuse:
    server of the parent zone shows the old record again, begin the wait again. Do this also where the parent
    zone shows no DS record now, and an old one went less than that time ago.
 2. If the zone is frozen, start the server and run `tadoru zone thaw <zone-id>`.
-3. Give the zone the new key. `zone signing import` and `zone signing on` work with the server running.
+3. Give the zone the new key, with `zone signing import` or `zone signing on`. Each one works with the server
+   running or stopped.
 4. If the server is stopped, start it. Then run `tadoru zone signing override <apex> --serve`.
 5. Wait until each server of the zone serves the new signed version, and then 7 days more. Only then add
    the DS record of the new key at the parent zone.

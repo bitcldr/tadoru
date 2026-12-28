@@ -108,7 +108,8 @@ from the upstream.
 
 ## A signed zone on this server
 
-No build signs a zone yet. This section says how the server answers for a signed zone.
+No build signs a zone yet. This section says how the server answers for a signed zone. [Signed zones](signing.md)
+says how you sign one.
 
 For a signed zone, the server asks the zone above it and each server of the zone what they show. A step that waits for
 them goes on only when each of them showed the new data, and then more time passed. These are the limits of that look:

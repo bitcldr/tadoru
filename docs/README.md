@@ -28,6 +28,7 @@ The pages of the server are in `server/`.
 | [TSIG keys](server/tsig.md)                            | Sign and check transfers and NOTIFY, and check updates, with a key shared with a peer |
 | [The DNS client](server/dns-client.md)                 | Ask any DNS server a question, and copy an answer into a zone                         |
 | [DNSSEC](server/dnssec.md)                             | What AD, CD and a failed signature mean to a client                                   |
+| [Signed zones](server/signing.md)                      | Sign a zone, add its DS record, restore it, and turn signing off                      |
 | [Encrypted DNS](server/encrypted-dns.md)               | DNS over TLS and HTTPS, a certificate, and a reverse proxy                            |
 | [The query log](server/query-log.md)                   | Reading the query log, privacy and retention                                          |
 | [Logs and metrics](server/observability.md)            | Read the log, choose what it holds, and every metric                                  |
