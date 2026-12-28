@@ -435,7 +435,7 @@ fn a_change_of_member_in_the_catalog_changes_its_members() {
 
 /// The reads of the record of a revision by one call of `read` on this thread.
 fn record_reads<T>(read: impl FnOnce() -> T) -> (usize, T) {
-    use crate::command::RECORD_READS;
+    use crate::command::recorded_file::RECORD_READS;
     let before = RECORD_READS.get();
     let given = read();
     (RECORD_READS.get() - before, given)
