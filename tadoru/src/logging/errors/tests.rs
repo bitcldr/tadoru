@@ -602,8 +602,12 @@ fn the_style_follows_rust_backtrace() {
 /// The variable that makes [`as_child`] do its case.
 const CHILD: &str = "TADORU_ERRORS_CHILD";
 
-/// Run [`as_child`] with `case` in a child process of this binary, with the deadline, and give
-/// whether it passed and its standard output.
+/// How long a child process gets. It only ends a child that hangs. A child that prints a backtrace reads
+/// the debug information of the whole test program, which takes seconds on a machine with much to do.
+const CHILD_DEADLINE: Duration = Duration::from_secs(120);
+
+/// Run [`as_child`] with `case` in a child process of this binary, with a deadline of its own, and
+/// give whether it passed and its standard output.
 fn child(case: &str, backtrace: &str) -> (bool, String) {
     let mut command = std::process::Command::new(std::env::current_exe().unwrap());
     command
@@ -628,7 +632,7 @@ fn child(case: &str, backtrace: &str) -> (bool, String) {
         let _ = io::Read::read_to_string(&mut stdout, &mut text);
         let _ = sent.send(text);
     });
-    let deadline = Instant::now() + DEADLINE;
+    let deadline = Instant::now() + CHILD_DEADLINE;
     let status = loop {
         if let Some(status) = running.try_wait().unwrap() {
             break status;
@@ -636,11 +640,11 @@ fn child(case: &str, backtrace: &str) -> (bool, String) {
         if Instant::now() >= deadline {
             let _ = running.kill();
             let _ = running.wait();
-            panic!("the child {case} did not end within {DEADLINE:?}");
+            panic!("the child {case} did not end within {CHILD_DEADLINE:?}");
         }
         std::thread::sleep(Duration::from_millis(10));
     };
-    let text = read.recv_timeout(DEADLINE).unwrap_or_default();
+    let text = read.recv_timeout(CHILD_DEADLINE).unwrap_or_default();
     (status.success(), text)
 }
 
