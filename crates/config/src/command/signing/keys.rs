@@ -215,8 +215,7 @@ impl KeyWork {
     }
 
     /// The change of `decision` that a start could not end, with the zone that waits for it.
-    /// `is_of_person` is whether a person asked for it.
-    pub(super) fn left(decision: &SigningDecision, is_of_person: bool) -> Option<(ZoneId, Self)> {
+    pub(super) fn left(decision: &SigningDecision) -> Option<(ZoneId, Self)> {
         let target = &decision.targets.first()?.target;
         let work = Self {
             command: decision.head.command.clone(),
@@ -227,7 +226,7 @@ impl KeyWork {
                 to: target.key_after.map(KeyFileId::from_octets),
             },
             signs: matches!(target.row, TargetRow::Signed(_)),
-            grounds: Grounds::left(decision, is_of_person),
+            grounds: Grounds::left(decision),
             is_alone: target.is_key_alone(),
             has_moved: false,
             head: None,

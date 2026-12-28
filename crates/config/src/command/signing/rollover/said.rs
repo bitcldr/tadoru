@@ -6,7 +6,7 @@
 
 use std::net::SocketAddr;
 
-use dns_proto::Serial;
+use dns_proto::{Name, Serial};
 use signer::{KeyFileId, RolloverError};
 use state::{
     GoalChoice, NewOverride, OverrideWay, SaidFact, SaidStep, SerialWitness, SigningBasis,
@@ -32,6 +32,18 @@ pub struct SayRollover {
     /// The mark of that step, from [`SignedZone::step_mark`].
     pub seen: String,
     pub word: RolloverWord,
+    /// What the look came from that the person saw. A statement needs it, and a choice of a goal does not.
+    pub sources: Option<SourcesSeen>,
+}
+
+/// What the list of the servers of a look came from. The names are those of the look, and the mark is the one
+/// that the person sends back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourcesSeen {
+    /// [`SignedZone::sources_mark`](crate::SignedZone::sources_mark) of the look.
+    pub mark: [u8; 32],
+    /// The names that the look asked for.
+    pub named: Vec<Name<'static>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,7 +65,8 @@ pub enum RolloverWord {
     /// The parent names the key that stays and no other one, although one of its servers gives no answer.
     ParentNamesStayingKeyAlone {
         /// The person also looked at the name servers that the parent names, and each of them has both
-        /// keys. Only then the statement counts for the servers of the zone.
+        /// keys. Only then the statement counts for the servers of the zone. It is what the person said, and
+        /// never what the last look asks for.
         names_servers: bool,
     },
 }
@@ -98,6 +111,13 @@ pub enum SayRefused {
     /// The rollover moved on, or somebody chose again, since the person looked.
     #[error("the rollover of the zone {0} is at another step now. Look at it again")]
     LookAgain(ZoneId),
+    /// A name server, its address or a NOTIFY target is another one than at the look that the person saw.
+    /// Each address gets this answer, also one that no look asks.
+    #[error(
+        "the servers of the zone {0} can be other ones now than at the look that you saw. Look at them \
+         again"
+    )]
+    OtherServers(ZoneId),
     /// The row of the audit has an answer of its own, or it cannot have one yet.
     #[error(transparent)]
     Override(#[from] OverrideError),
@@ -174,7 +194,20 @@ impl RolloverWord {
                 return store.state_nothing(step, basis, now);
             }
             Self::ServerIsCurrent { at, .. } => {
-                store.state_fact(step, SaidFact::Server(at), basis, now)
+                match store.state_fact(step, SaidFact::Server(at), basis, now) {
+                    // A refusal would say that a look asks this server, so the answer is the one of each other
+                    // address.
+                    Err(StoreError::SigningFull { limit, .. }) => {
+                        store.state_nothing(step, basis, now)?;
+                        tracing::warn!(
+                            limit,
+                            "a statement of a person about a server of a signed zone counts for nothing, \
+                             because the store has no room for one more"
+                        );
+                        return Ok(());
+                    }
+                    done => done,
+                }
             }
             Self::ParentNamesStayingKeyAlone { names_servers } => {
                 store.state_fact(step, SaidFact::Parent { names_servers }, basis, now)
@@ -313,6 +346,16 @@ impl Locked<'_> {
             && chosen == Some(choice)
         {
             return Ok(String::from(CHOSEN_ALREADY));
+        }
+
+        if word.chooses().is_none() {
+            let signing = self.zones().signing();
+            let is_same = |seen: &SourcesSeen| {
+                signing.sources_mark(zone, &seen.named).as_ref() == Some(&seen.mark)
+            };
+            if !ask.sources.as_ref().is_some_and(is_same) {
+                return Err(SayRefused::OtherServers(zone.clone()));
+            }
         }
 
         let now = UnixSeconds::new(self.wall_now());

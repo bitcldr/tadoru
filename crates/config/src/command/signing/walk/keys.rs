@@ -71,6 +71,11 @@ impl Locked<'_> {
             Proof::Conflict(conflict) => return fails(conflict),
             Proof::Fits(step) => step,
         };
+        // A new key file that is in its place stays there, whoever asked for it.
+        let grounds = match step {
+            KeyStep::None => grounds,
+            _ => self.grounds_by_origin(command, grounds)?,
+        };
         let clock = self.signing_clock.get().map(|clock| &**clock);
         // The look can get too old between two tries or while the old file gets its retired name, and
         // another look can see the old keys.

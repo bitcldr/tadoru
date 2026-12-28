@@ -18,8 +18,8 @@ use signer::{
     ZoneSeen,
 };
 use state::{
-    DsTtlSeen, GoalChoice, KeysKind, RestsOn, SaidFact, ServedSigned, SigningDecision, SigningFact,
-    SigningRollover, SigningWait, StepRests, TargetRollover, WaitKind,
+    DsTtlSeen, GoalChoice, KeysKind, Recorded, RestsOn, SaidFact, ServedSigned, SigningDecision,
+    SigningFact, SigningRollover, SigningWait, StepRests, StoreError, TargetRollover, WaitKind,
 };
 use tadoru_core::{Acting, ChangeOrigin, CommandId, UnixSeconds};
 use zone::{Zone, ZoneId};
@@ -36,7 +36,7 @@ use super::renew::{End, NotRenewed, refused, shared};
 use super::renewals::is_free;
 use crate::command::handles::SigningHandle;
 use crate::command::witness::apex_key;
-use crate::command::{CommandError, ConfigManager};
+use crate::command::{CommandError, ConfigManager, Locked};
 
 pub(in crate::command) mod said;
 pub(in crate::command) mod seen;
@@ -110,6 +110,9 @@ pub(super) enum Grounds {
     Look { look: WaitLook, marks: u64 },
     /// A step of an earlier run. Nobody looked at the servers since, and nothing says how long that is.
     Gone,
+    /// The start of the rollover of a ZSK by an earlier run. They stand for the one of a person and are gone
+    /// for the one of the server, and [`Locked::grounds_by_origin`] reads the ledger for that.
+    ByOrigin,
 }
 
 impl Grounds {
@@ -127,18 +130,17 @@ impl Grounds {
 
     /// Those of the change `decision`, which an earlier run decided. The start of a person takes no key
     /// away. The person chose its id, which can look like one of a step. The server starts the rollover of
-    /// a ZSK too, so `is_of_person` says whose change it is, by the origin of its row.
-    pub(super) fn left(decision: &SigningDecision, is_of_person: bool) -> Self {
+    /// a ZSK too, so the origin of its row says whose change it is.
+    pub(super) fn left(decision: &SigningDecision) -> Self {
         let command = decision.head.command.as_str();
-        let mut targets = decision.targets.iter();
-        let is_start = targets.any(|on| match on.target.rollover {
-            Some(TargetRollover::Start) => true,
-            Some(TargetRollover::StartZsk) => is_of_person,
-            _ => false,
-        });
-        match !is_start && (STEP_NAMES.iter()).any(|name| command.starts_with(name)) {
-            true => Self::Gone,
-            false => Self::Stand,
+        let does = |step| (decision.targets.iter()).any(|on| on.target.rollover == Some(step));
+        let has_step_name = (STEP_NAMES.iter()).any(|name| command.starts_with(name));
+        if !has_step_name || does(TargetRollover::Start) {
+            Self::Stand
+        } else if does(TargetRollover::StartZsk) {
+            Self::ByOrigin
+        } else {
+            Self::Gone
         }
     }
 
@@ -155,8 +157,29 @@ impl Grounds {
                 is_fresh(clock.and_then(|clock| clock.age_of(&look)))
                     && !seen.saw_since(apex, marks)
             }
-            Self::Gone => false,
+            Self::Gone | Self::ByOrigin => false,
         }
+    }
+}
+
+impl Locked<'_> {
+    /// `grounds` of the open change `command`, where the ledger says whose change it is. With no row it
+    /// counts as one of the server. A row that does not read is no answer, so the change stays open and a
+    /// later try reads it again.
+    pub(super) fn grounds_by_origin(
+        &self,
+        command: &CommandId,
+        grounds: Grounds,
+    ) -> Result<Grounds, StoreError> {
+        if !matches!(grounds, Grounds::ByOrigin) {
+            return Ok(grounds);
+        }
+        let row = self.control.get(command)?;
+        let of_server = |row: &Recorded| matches!(row.origin, ChangeOrigin::Signing { .. });
+        Ok(match row.as_ref().is_none_or(of_server) {
+            true => Grounds::Gone,
+            false => Grounds::Stand,
+        })
     }
 }
 

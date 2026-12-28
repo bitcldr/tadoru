@@ -4,6 +4,7 @@ use dns_proto::Name;
 
 use super::looks::looked_at;
 use super::*;
+use crate::command::signing::looks::keyed_mark_of_sources;
 
 /// The mark is another one once a server of the zone can be another one: a NOTIFY target, a name at the
 /// apex, its address in the zone, or the address of a name that the parent alone gives. No other change of
@@ -59,4 +60,42 @@ fn the_mark_of_the_sources_changes_with_each_server_alone() {
     let other = zone::ZoneId::new("none").unwrap();
     let signing = server.manager.zones().signing();
     assert_eq!(signing.sources_mark(&other, &[]), None);
+}
+
+/// Two links can have the same address, and each one has a server of its own. So the mark is another one for
+/// a NOTIFY target on another link.
+/// Break: the link is left out.
+#[test]
+fn the_mark_of_the_sources_knows_the_link_of_a_target() {
+    let to = |link: u8| {
+        let target = format!("[fe80::53%{link}]:53");
+        let signing = "[signing]\nenabled = true\nsignature_days = 14\n";
+        replace(META, &format!("{PLAIN}notify = [\"{target}\"]\n{signing}"))
+    };
+    let (disk, _) = Disk::signed();
+    let server = disk.start(T0);
+    server.save("first", to(2)).unwrap();
+    let seen = looked_at(&server);
+    let signing = server.manager.zones().signing();
+    let now = || signing.sources_mark(&id(), &[]).unwrap();
+    assert_eq!(now(), seen.sources_mark());
+    server.save("second", to(3)).unwrap();
+    assert_ne!(now(), seen.sources_mark());
+    server.save("third", to(2)).unwrap();
+    assert_eq!(now(), seen.sources_mark());
+}
+
+/// A person who cannot see each server can get the mark, so it is no plain digest of what the person can
+/// guess: another process has another mark for the same servers.
+/// Break: the part of the process is left out.
+#[test]
+fn nobody_finds_a_server_by_the_mark() {
+    let (disk, _) = Disk::signed();
+    let server = disk.start(T0);
+    let seen = looked_at(&server);
+    let of = |own: [u8; 32]| keyed_mark_of_sources(&own, &seen.version, &seen.targets, &[]);
+    assert_eq!(of([1; 32]), of([1; 32]));
+    assert_ne!(of([1; 32]), of([2; 32]));
+    let guess = [[0; 32], [1; 32], [2; 32]];
+    assert!(!guess.map(of).contains(&seen.sources_mark()));
 }

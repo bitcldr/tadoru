@@ -82,7 +82,11 @@ fn said_answer(row: &OverrideRow) -> Option<Cow<'static, str>> {
             )));
         }
         OverrideWay::StateParent => {
-            "the statement about the parent was kept for the step of that time. It ended no wait"
+            return Some(Cow::Owned(format!(
+                "a person stated that {}. A statement of this step that says more still counts. To take a \
+                 statement back, choose the goal again and start each wait again",
+                stated_in(&row.said)
+            )));
         }
         OverrideWay::Serve | OverrideWay::Leave | OverrideWay::Delete | OverrideWay::Resume => {
             return None;

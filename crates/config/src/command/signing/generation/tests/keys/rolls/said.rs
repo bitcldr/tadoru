@@ -12,21 +12,21 @@ use super::super::on::{account, on_all_zones};
 use super::named::{AT_ZONE, MODES, address, needs_another};
 use super::*;
 use crate::command::signing::preview::OverrideError;
-use crate::command::signing::rollover::said::{RolloverWord, SayRefused, SayRollover};
+use crate::command::signing::rollover::said::{RolloverWord, SayRefused, SayRollover, SourcesSeen};
 
-type Said = Result<String, SayRefused>;
+pub(super) type Said = Result<String, SayRefused>;
 
 const FINISH: RolloverWord = RolloverWord::Finish { again: false };
 const CANCEL: RolloverWord = RolloverWord::Cancel { again: false };
 /// The word of a person who looked at the DS records alone.
-const PARENT: RolloverWord = parent(false);
+pub(super) const PARENT: RolloverWord = parent(false);
 
-const fn parent(names_servers: bool) -> RolloverWord {
+pub(super) const fn parent(names_servers: bool) -> RolloverWord {
     RolloverWord::ParentNamesStayingKeyAlone { names_servers }
 }
 
 /// A statement about a server for which a person can speak.
-fn current(at: SocketAddr) -> RolloverWord {
+pub(super) fn current(at: SocketAddr) -> RolloverWord {
     RolloverWord::ServerIsCurrent { at, counts: true }
 }
 
@@ -42,16 +42,41 @@ fn words() -> [(RolloverWord, OverrideWay); 4] {
 }
 
 impl Server {
-    fn mark(&self) -> String {
+    pub(super) fn mark(&self) -> String {
         self.read_with_no_names().step_mark()
     }
 
     /// Say `word` about the step of now.
-    fn say(&self, name: &str, word: RolloverWord) -> Said {
+    pub(super) fn say(&self, name: &str, word: RolloverWord) -> Said {
         self.say_at(name, word, &self.mark(), Authority::Socket)
     }
 
-    fn say_at(&self, name: &str, word: RolloverWord, seen: &str, authority: Authority) -> Said {
+    pub(super) fn say_at(
+        &self,
+        name: &str,
+        word: RolloverWord,
+        seen: &str,
+        authority: Authority,
+    ) -> Said {
+        self.say_with(name, word, (seen, self.sources_of_now()), authority)
+    }
+
+    /// The servers of now, for a look that asked for no other name than those at the apex.
+    pub(super) fn sources_of_now(&self) -> Option<SourcesSeen> {
+        let signing = self.manager.zones().signing();
+        let mark = signing.sources_mark(&id(), &[])?;
+        let named = Vec::new();
+        Some(SourcesSeen { mark, named })
+    }
+
+    /// Say `word` after a look of the step `seen` at the servers of `sources`.
+    pub(super) fn say_with(
+        &self,
+        name: &str,
+        word: RolloverWord,
+        (seen, sources): (&str, Option<SourcesSeen>),
+        authority: Authority,
+    ) -> Said {
         let user = String::from("a person");
         let origin = match authority {
             Authority::Server => ChangeOrigin::Signing {
@@ -64,18 +89,19 @@ impl Server {
             zone: id(),
             seen: String::from(seen),
             word,
+            sources,
         };
         let name = CommandId::new(name).unwrap();
         let signing = self.manager.zones().signing();
         signing.say_of_rollover(&name, ("a", &by), &ask)
     }
 
-    fn override_row(&self, name: &str) -> Option<OverrideRow> {
+    pub(super) fn override_row(&self, name: &str) -> Option<OverrideRow> {
         let name = CommandId::new(name).unwrap();
         self.manager.control.signing_override(&name).unwrap()
     }
 
-    fn facts(&self) -> Vec<SigningFact> {
+    pub(super) fn facts(&self) -> Vec<SigningFact> {
         self.on_basis(|store, _| store.read_all()).signing.facts
     }
 
@@ -95,7 +121,7 @@ impl Server {
         signing.release_hold(&release, by, &apex, ask).unwrap();
     }
 
-    fn has_receipt(&self) -> bool {
+    pub(super) fn has_receipt(&self) -> bool {
         let rows = self.on_basis(|store, _| store.read_all());
         !rows.signing.decisions.is_empty()
     }

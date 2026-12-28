@@ -199,8 +199,8 @@ impl From<StoreError> for LookNotWritten {
 impl SigningHandle<'_> {
     /// The mark of what the list of the servers of the zone `id` comes from now, for a look that asked for
     /// the names `named`. It is the one of [`SignedZone::sources_mark`] as long as that look asked the
-    /// servers of now. `None` where no server runs or none has the zone. It takes no lock, and no answer
-    /// and no line of the log has it.
+    /// servers of now. `None` where no server runs or none has the zone. It takes no lock. It is good in
+    /// this process alone, and it tells nobody a server.
     pub fn sources_mark(self, id: &ZoneId, named: &[Name<'static>]) -> Option<[u8; 32]> {
         let published = self.manager.live.as_ref()?.snapshot();
         let zone = published.zones.iter().find(|zone| zone.id() == id)?;
@@ -552,7 +552,20 @@ fn names_of(zone: &Zone) -> Vec<(Name<'static>, Vec<IpAddr>)> {
 /// A digest of the three lists that [`SignedZone::has_sources_of`] compares: the names that the apex of
 /// `zone` has, the addresses in it of each name of `named`, and the NOTIFY targets. The order of a list and
 /// a value that comes twice change nothing. Each list and each part has its length before it.
+///
+/// A person can get the mark who can not see each of these servers. So it has a random part of this process,
+/// or the person could try each address until the mark fits.
 fn mark_of_sources(zone: &Zone, targets: &[SocketAddr], named: &[Name<'static>]) -> [u8; 32] {
+    static OWN: OnceLock<[u8; 32]> = OnceLock::new();
+    keyed_mark_of_sources(OWN.get_or_init(rand::random), zone, targets, named)
+}
+
+pub(in crate::command::signing) fn keyed_mark_of_sources(
+    own: &[u8; 32],
+    zone: &Zone,
+    targets: &[SocketAddr],
+    named: &[Name<'static>],
+) -> [u8; 32] {
     let of_named: BTreeMap<Vec<u8>, Vec<IpAddr>> = (named.iter())
         .map(|name| (apex_key(name), zone.addresses_at(name)))
         .collect();
@@ -561,9 +574,18 @@ fn mark_of_sources(zone: &Zone, targets: &[SocketAddr], named: &[Name<'static>])
         .map(|(name, addresses)| (apex_key(&name), addresses))
         .collect();
     let targets: BTreeSet<Vec<u8>> = (targets.iter())
-        .map(|target| [&octets_of(target.ip())[..], &target.port().to_be_bytes()].concat())
+        .map(|target| {
+            // Two links can have the same address.
+            let link = match target {
+                SocketAddr::V4(_) => 0,
+                SocketAddr::V6(target) => target.scope_id(),
+            };
+            let (address, port) = (octets_of(target.ip()), target.port().to_be_bytes());
+            [&address[..], &port, &link.to_be_bytes()].concat()
+        })
         .collect();
     let mut hasher = sha2::Sha256::new();
+    field(own, &mut hasher);
     let count = |count: usize, hasher: &mut _| field(&(count as u64).to_be_bytes(), hasher);
     for list in [of_apex, of_named] {
         count(list.len(), &mut hasher);

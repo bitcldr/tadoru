@@ -180,6 +180,59 @@ fn the_start_of_a_zsk_by_a_person_goes_on_after_each_cut() {
     }
 }
 
+/// The ledger does not read at the start of the server after a decision, so nothing says whose start it is.
+/// The change waits, its zone keeps its keys and the rest of the start goes on. It ends as a person asked
+/// once the row reads, in this run or at the next start. A row that is not there is of no person, so the
+/// change fails and no key stays.
+/// Breaks: a read that fails counts as a start of the server. The first read decides for each later try.
+#[test]
+fn a_start_of_a_person_waits_for_a_ledger_that_does_not_read() {
+    for (name, then) in ["zsk-rollover:k", "key-rollover:k"]
+        .into_iter()
+        .flat_map(|name| ["a later try", "a start", "no row"].map(|then| (name, then)))
+    {
+        let case = format!("{name}, {then}");
+        let (zone, server) = Zoned::ready(KeyRole::Ksk);
+        stop_proofs(&zone.disk, None);
+        server.store(SerialWitness::fail_next_write_after_commit);
+        assert!(is_not_settled(&server.start_of(name, ZSK)), "{case}");
+        drop(server);
+        let_proofs(&zone.disk);
+        // The text is no UTF-8 then, so a read of the whole row fails. The audit and the count of the open
+        // commands do not read that text.
+        zone.disk.outside(&format!(
+            "UPDATE commands SET changes = CAST(x'ff' || CAST(changes AS BLOB) AS TEXT)
+             WHERE id = '{name}'"
+        ));
+        let mut server = zone.start();
+        assert_eq!(zone.keys.identity(CURRENT), Some(zone.from), "{case}");
+        assert!(zone.disk.is_open(), "{case}");
+        assert!(server.start_of("other", ZSK).is_err(), "{case}");
+        zone.disk.outside(&match then {
+            "no row" => format!("DELETE FROM commands WHERE id = '{name}'"),
+            _ => format!(
+                "UPDATE commands SET changes = CAST(substr(CAST(changes AS BLOB), 2) AS TEXT)
+                 WHERE id = '{name}'"
+            ),
+        });
+        if then == "a start" {
+            drop(server);
+            server = zone.start();
+        } else {
+            server.settle();
+        }
+        assert!(!zone.disk.is_open(), "{case}");
+        if then == "no row" {
+            assert_eq!(zone.keys.identity(CURRENT), Some(zone.from), "{case}");
+            assert_eq!(zone.stage(), RolloverStage::Idle, "{case}");
+            continue;
+        }
+        server.start_of(name, ZSK).unwrap();
+        is_published(&zone, &server, &case);
+        zone.is_clean(&case);
+    }
+}
+
 /// A request that comes again with an id of its own starts nothing once its rollover ended, also where it
 /// was canceled and the keys are those of before. A person who reads the zone again can start the next one.
 /// Breaks: the mark is not compared. It is made from the key that signs, so it is the old one after a cancel.

@@ -12,7 +12,7 @@ use state::{
     DecisionHead, DecisionKind, DecisionResult, KeysRow, MAX_TEXT, SignedFact, SigningDecision,
     StoreError, StoredTarget, TargetRow, TargetState,
 };
-use tadoru_core::{ChangeOrigin, CommandId, CommandState, Revision, UnixSeconds};
+use tadoru_core::{CommandId, CommandState, Revision, UnixSeconds};
 use zone::ZoneId;
 use zone::signed_file::{Change, Header};
 
@@ -150,7 +150,7 @@ impl Locked<'_> {
     /// serves it.
     fn keys_at_start(&self, command: &CommandId, now: UnixSeconds) {
         let left = match self.decision_of(command) {
-            Ok(Some(decision)) => self.keys_left(&decision),
+            Ok(Some(decision)) => KeyWork::left(&decision),
             Ok(None) => return,
             Err(error) => {
                 tracing::error!(
@@ -203,15 +203,6 @@ impl Locked<'_> {
         }
     }
 
-    /// [`KeyWork::left`] with the origin that the ledger has for the change. Where the row does not read,
-    /// the change counts as one of the server: it then fails, and no key goes.
-    fn keys_left(&self, decision: &SigningDecision) -> Option<(ZoneId, KeyWork)> {
-        let row = self.control.get(&decision.head.command).ok().flatten();
-        let is_of_person =
-            row.is_some_and(|row| !matches!(row.origin, ChangeOrigin::Signing { .. }));
-        KeyWork::left(decision, is_of_person)
-    }
-
     /// Take up each change of keys that the store holds and that no zone owes here. Only a start that
     /// could not read it leaves one.
     pub(super) fn adopt_keys(&self) {
@@ -221,9 +212,7 @@ impl Locked<'_> {
             }
             match self.decision_of(&command) {
                 Ok(decision) => {
-                    let left = decision
-                        .as_ref()
-                        .and_then(|decision| self.keys_left(decision));
+                    let left = decision.as_ref().and_then(KeyWork::left);
                     if let Some((zone, work)) = left
                         && self.unsettled().of(&zone).is_none()
                     {

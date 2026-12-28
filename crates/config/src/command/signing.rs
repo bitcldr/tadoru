@@ -62,3 +62,4 @@ pub(in crate::command) use admission::Admission;
 pub use ask::{AskId, HostClock};
 pub use first::{NAMED_ENDS, OldDsWay};
 pub(in crate::command) use renewals::Marks;
+pub use rollover::said::SourcesSeen;

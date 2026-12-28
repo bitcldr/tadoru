@@ -28,6 +28,7 @@ mod said;
 mod shown;
 mod start;
 mod start_zsk;
+mod stated;
 
 type Taken = Result<KeyFileId, NotRolled>;
 

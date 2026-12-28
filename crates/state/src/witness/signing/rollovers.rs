@@ -108,7 +108,8 @@ pub(in crate::witness) const MIGRATION_12: &str = "
 ";
 
 /// The thirteenth migration of the part `serials`: what a statement about the parent covers. An older
-/// row counts for the DS records alone.
+/// row counts for the DS records alone. No build of version 12 writes a statement, so no wait of an older
+/// part rests on one.
 pub(in crate::witness) const MIGRATION_13: &str = "
     -- Whether the statement about the parent is also about the name servers that it names.
     ALTER TABLE signing_facts ADD COLUMN names_servers INTEGER NOT NULL DEFAULT 0
