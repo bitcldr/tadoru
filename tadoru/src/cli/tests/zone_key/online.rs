@@ -125,7 +125,13 @@ fn each_answer_has_its_words() {
     ] {
         let said = run("signed", vec![problem(status, kind, "the reason")]);
         let said = said.0.unwrap_err();
-        assert!(said.contains("the reason"), "{kind}: {said}");
+        // A 500 can name no end of the change, so its words stay in the log.
+        let has_words = !status.starts_with("500");
+        assert_eq!(said.contains("the reason"), has_words, "{kind}: {said}");
+        assert!(
+            has_words || said.contains("answered 500 `storage`"),
+            "{said}"
+        );
         assert_eq!(
             said.starts_with("nothing of this change was made"),
             is_known,
@@ -217,6 +223,75 @@ fn an_open_try_stays_open_to_the_end_of_the_run() {
             "{kind}: {said}"
         );
     }
+}
+
+/// Where the outcome is open, the words of the server about its last try do not show, because they can say that
+/// nothing changed, or ask for a new request with a key that the person never saw. The status and the type show.
+/// Break: the words of the last answer show.
+#[test]
+fn an_open_outcome_shows_no_words_of_the_server() {
+    let stopping = problem(
+        "503 Service Unavailable",
+        "stopping",
+        "the server is stopping and took no change. Send it again once the server is back",
+    );
+    let goes_on = problem(
+        "409 Conflict",
+        "not-settled",
+        "this change is recorded and goes on, so its settings and its new key can still come. Then send this \
+         request again with the same Idempotency-Key, which gets its answer",
+    );
+    let refusal = problem(
+        "409 Conflict",
+        "signing-refused",
+        "nothing of it changed. Send it again",
+    );
+    for (answers, last) in [
+        (vec![String::new(), stopping.clone()], "503 `stopping`"),
+        (vec![goes_on], "409 `not-settled`"),
+        (vec![String::new(), refusal], "409 `signing-refused`"),
+    ] {
+        let said = run("signed", answers).0.unwrap_err();
+        assert!(
+            said.starts_with("It is not known if the change came"),
+            "{said}"
+        );
+        assert!(
+            said.contains(&format!("the server answered {last}")),
+            "{said}"
+        );
+        for words in [
+            "took no change",
+            "end it again",
+            "end this",
+            "Idempotency-Key",
+            "nothing of",
+        ] {
+            assert!(!said.contains(words), "{words}: {said}");
+        }
+    }
+    let said = run("signed", vec![stopping]).0.unwrap_err();
+    assert!(
+        said.contains("took no change") && said.contains("Nothing changed"),
+        "{said}"
+    );
+}
+
+/// A wait that the server names is kept also where the outcome is open: past the cap the run ends at once.
+/// Break: an open answer loses its `Retry-After`.
+#[test]
+fn an_open_503_keeps_the_wait_of_the_server() {
+    let body = json!({"type": "/problems/still-writing", "title": "t", "detail": "it goes on"});
+    let waits = http(
+        "503 Service Unavailable",
+        "Retry-After: 60\r\n",
+        &body.to_string(),
+    );
+    let (said, puts) = run("signed", vec![waits]);
+    let said = said.unwrap_err();
+    assert_eq!(puts.len(), 1, "{said}");
+    assert!(said.contains("not known if the change came"), "{said}");
+    assert!(said.contains("asks for 60 seconds"), "{said}");
 }
 
 /// A key that is in its place and a later part that failed end as a failure, with the key, the revision, the

@@ -384,6 +384,32 @@ fn four_lost_answers_say_the_import_can_have_landed() {
     assert!(!said.to_ascii_lowercase().contains(&key), "{said}");
 }
 
+/// A 503 with no type, and one of a read of the ledger that did not end, do not say that nothing landed. A
+/// full server does.
+/// Break: only `still-writing` and `recovery-owed` count as open.
+#[test]
+fn an_import_after_a_503_that_says_nothing_can_have_landed() {
+    const BUSY: &str = "503 Service Unavailable";
+    let end_of = |answer: String| {
+        let dir = tempfile::tempdir().unwrap();
+        let _server = answering_in_turn(dir.path(), vec![answer]);
+        import_into(dir.path(), Place::Block, NAMES).0.unwrap_err()
+    };
+    for answer in [
+        http(BUSY, "", ""),
+        problem(BUSY, "ledger-unread", "no answer yet"),
+    ] {
+        let said = end_of(answer);
+        assert!(said.contains("A try of this run can have landed"), "{said}");
+        assert!(!said.contains("kept nothing"), "{said}");
+    }
+    let said = end_of(problem(BUSY, "too-many-changes", "it is full"));
+    assert!(
+        said.contains("The server kept nothing of this run"),
+        "{said}"
+    );
+}
+
 /// The command to run again names each root that the run resolved, each quoted, so a run again
 /// after the server stopped writes to the same installation and to no other. Break: name
 /// `--runtime-dir` alone, and the words lose the config and the state.

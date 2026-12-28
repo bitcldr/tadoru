@@ -929,6 +929,32 @@ fn a_convert_goes_again_with_the_same_key_after_a_503() {
     assert_eq!(keys.len(), 1, "one key for every try");
 }
 
+/// A 503 with no type, and one of a read of the ledger that did not end, do not say that nothing landed. A
+/// full server does.
+/// Break: only `still-writing` and `recovery-owed` count as open.
+#[test]
+fn a_convert_after_a_503_that_says_nothing_can_have_landed() {
+    const BUSY: &str = "503 Service Unavailable";
+    let end_of = |answer: String| {
+        let dir = tempfile::tempdir().unwrap();
+        let _seen = zone_server_of(dir.path(), move |_| answer.clone());
+        run_convert(dir.path(), &convert_to(zc::ConvertKind::Stub), false).unwrap_err()
+    };
+    for answer in [
+        http(BUSY, "", ""),
+        problem(BUSY, "ledger-unread", "no answer yet"),
+    ] {
+        let said = end_of(answer);
+        assert!(said.contains("The convert can have landed"), "{said}");
+        assert!(!said.contains("kept nothing"), "{said}");
+    }
+    let said = end_of(problem(BUSY, "too-many-changes", "it is full"));
+    assert!(
+        said.contains("The server kept nothing of this run"),
+        "{said}"
+    );
+}
+
 /// A refusal of a convert after a try that lost its answer says that the convert can have
 /// landed, and a refusal of the read is the words of the server alone.
 #[test]

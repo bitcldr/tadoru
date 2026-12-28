@@ -349,6 +349,61 @@ fn the_end_of_the_tries_says_what_may_have_landed_and_shows_no_key() {
     }
 }
 
+/// A 503 with no type, one of a read of the ledger that did not end and one of a change that has not settled
+/// do not say that nothing landed, at the end of the tries and before a refusal. A 503 that says so keeps
+/// the words of a run that the server kept nothing of.
+/// Break: only `still-writing` and `recovery-owed` count as open.
+#[test]
+fn a_503_that_does_not_say_it_wrote_nothing_can_have_landed() {
+    const BUSY: &str = "503 Service Unavailable";
+    let none = serde_json::json!({});
+    let of = |kind: &str| match kind {
+        "" => http(BUSY, "", ""),
+        kind => refusal(BUSY, kind, serde_json::json!({}), ""),
+    };
+    for kind in ["", "ledger-unread", "unsettled", "a-later-word"] {
+        let answer = of(kind);
+        let error = go(move |_| answer.clone()).error();
+        assert!(error.contains("can have landed"), "{kind}: {error}");
+        assert!(!error.contains("kept nothing"), "{kind}: {error}");
+        let (answer, body) = (of(kind), none.clone());
+        let error = go(move |n| match n {
+            0 => answer.clone(),
+            _ => refusal("409 Conflict", "version-moved", body.clone(), ""),
+        })
+        .error();
+        assert!(error.contains("can have landed"), "{kind}: {error}");
+        assert!(
+            !error.contains("nothing of this run landed"),
+            "{kind}: {error}"
+        );
+    }
+    assert!(
+        go(|_| http(BUSY, "", ""))
+            .error()
+            .contains("answered 503 and gave no reason")
+    );
+    for kind in [
+        "accounts-busy",
+        "audit-full",
+        "busy",
+        "configuration-moving",
+        "ids-taken",
+        "out-of-time",
+        "stopping",
+        "too-many-changes",
+        "unavailable",
+    ] {
+        let answer = of(kind);
+        let error = go(move |_| answer.clone()).error();
+        assert!(
+            error.contains("kept nothing of this run"),
+            "{kind}: {error}"
+        );
+        assert!(!error.contains("can have landed"), "{kind}: {error}");
+    }
+}
+
 /// The wait comes from `Retry-After`. A whole number of seconds that is more than the cap stops
 /// the run at once and prints the wait; a number inside the cap, and a date that this does not
 /// read, go on to the next try.

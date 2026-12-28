@@ -7,7 +7,7 @@ use zone::ZoneId;
 use super::{DenialKind, KeyAlgorithm, Settings, held_steps};
 use crate::cli::asking;
 use crate::cli::random_key;
-use crate::cli::zone_change::{Gave, Waits, tries};
+use crate::cli::zone_change::{Gave, Waits, named, tries};
 use crate::cli::zone_command::zone_signing::{lines, online as shown};
 use crate::socket::{Answer, Running};
 
@@ -33,38 +33,13 @@ fn body(asks: Settings) -> String {
     body.to_string()
 }
 
-/// What one try got. Where it leaves open if the change came, it is a lost answer: the same request goes
-/// again with the same key, and no later answer says that nothing changed.
+/// What one try got. A change that is not at its end is a lost answer: the same request goes again with the
+/// same key, and no later answer says that nothing changed.
 fn settled(answer: Answer) -> Result<Answer, String> {
     let kind = crate::cli::problem_type(&answer);
-    let kind = kind
-        .as_deref()
-        .map(|kind| kind.trim_start_matches("/problems/"));
-    let is_open = match answer.status {
-        409 => kind == Some("not-settled"),
-        // Each of these types says that the server wrote nothing. A 503 with no type is the bound of the
-        // request, and the write behind it can go on.
-        503 => !matches!(
-            kind,
-            Some(
-                "accounts-busy"
-                    | "busy"
-                    | "configuration-moving"
-                    | "out-of-time"
-                    | "stopping"
-                    | "too-many-changes"
-                    | "unavailable"
-            )
-        ),
-        _ => false,
-    };
-    match (is_open, answer.problem()) {
-        (false, _) => Ok(answer),
-        (true, words) if words.is_empty() => Err(format!(
-            "the server answered {} and gave no reason",
-            answer.status
-        )),
-        (true, words) => Err(words),
+    match answer.status == 409 && kind.as_deref() == Some("/problems/not-settled") {
+        true => Err(named(&answer)),
+        false => Ok(answer),
     }
 }
 
@@ -113,27 +88,37 @@ fn not_known(id: &ZoneId) -> String {
     )
 }
 
+/// The end of a run with no settled answer. Where the outcome is open, the words of the server are about its last
+/// try alone, and they can ask for a new request, so only the status and the type of that answer show.
 fn no_answer(id: &ZoneId, gave: &Gave) -> String {
-    let outcome = match gave.landed {
-        true => not_known(id),
-        false => String::from("Nothing changed. Run this again later"),
-    };
-    format!(
-        "the server gave no settled answer: {}. {outcome}",
-        gave.last
-    )
+    let waits = gave.wait.map_or_else(String::new, |seconds| {
+        format!(
+            ". It asks for {seconds} seconds before the next try, which is more than this run waits"
+        )
+    });
+    match gave.landed {
+        true => format!("{}. The last try: {}{waits}", not_known(id), gave.named),
+        false => format!(
+            "the server gave no settled answer: {}{waits}. Nothing changed. Run this again later",
+            gave.last
+        ),
+    }
 }
 
-/// A refusal. Where an earlier try of this run left the outcome open, and where the change failed after its key
-/// came, something of it can be there all the same.
+/// A refusal. Where an earlier try of this run left the outcome open, or this one did, its words do not show, as
+/// in [`no_answer`]. A change that failed after its key came has its own words, which say so.
 fn refused(id: &ZoneId, answer: &Answer, lost: bool) -> String {
-    let document = serde_json::from_str::<Value>(&answer.body).unwrap_or_default();
-    let kind = document.get("type").and_then(Value::as_str);
-    let has_failed = kind.is_some_and(|kind| kind.ends_with("/already-refused"));
+    let kind = crate::cli::problem_type(answer);
     let problem = answer.problem();
-    match lost || has_failed || answer.status == 500 {
-        true => format!("{problem}. {}", not_known(id)),
-        false => format!("nothing of this change was made: {problem}"),
+    match kind.as_deref() {
+        Some("/problems/already-refused") => format!("{problem}. {}", not_known(id)),
+        _ if answer.status == 500 => format!(
+            "{}. The last try: {}. The log of the server says why",
+            not_known(id),
+            named(answer)
+        ),
+        _ if lost => format!("{}. The last try: {}", not_known(id), named(answer)),
+        _ => format!("nothing of this change was made: {problem}"),
     }
 }
 

@@ -451,8 +451,11 @@ pub(super) fn sent(
 pub(super) struct Gave {
     /// The words of the last try.
     pub(super) last: String,
-    /// Whether the change can have landed: a try lost its answer, a 500 came, or a 503 names
-    /// this run's own change.
+    /// The status and the type of the last answer, with no words of the server, or why there was none. The words
+    /// are about the last try alone, so they can say that nothing changed where an earlier one did.
+    pub(super) named: String,
+    /// Whether the change can have landed: a try lost its answer, a 500 came, or a 503 does not say
+    /// that it wrote nothing.
     pub(super) landed: bool,
     /// The seconds that the server asks for, where that is more than the run waits.
     pub(super) wait: Option<u64>,
@@ -488,8 +491,12 @@ impl Gave {
 enum Verdict {
     /// An answer to keep.
     Settled(Answer),
-    /// An answer to ask for again, or a lost one: its words, and the wait that the server named.
-    Again(String, Option<u64>),
+    /// An answer to ask for again, or a lost one: its words, its name, and the wait that the server named.
+    Again {
+        words: String,
+        named: String,
+        asked: Option<u64>,
+    },
 }
 
 /// The kind of a problem document: its `rule`, or the end of its `type`.
@@ -501,31 +508,69 @@ fn kind_of(answer: &Answer) -> Option<String> {
     }
 }
 
+/// Whether a 503 of this type says that its try wrote nothing. A 503 with no type is the bound of the
+/// request, and the write behind it can go on. Each other type can be about this run's own change.
+fn wrote_nothing(answer: &Answer) -> bool {
+    matches!(
+        kind_of(answer).as_deref(),
+        Some(
+            "accounts-busy"
+                | "audit-full"
+                | "busy"
+                | "configuration-moving"
+                | "ids-taken"
+                | "out-of-time"
+                | "stopping"
+                | "too-many-changes"
+                | "unavailable"
+        )
+    )
+}
+
+/// An answer by its status and its type alone.
+pub(super) fn named(answer: &Answer) -> String {
+    let status = answer.status;
+    match kind_of(answer) {
+        Some(kind) => format!("the server answered {status} `{kind}`"),
+        None => format!("the server answered {status} and gave no reason"),
+    }
+}
+
+/// The verdict on an answer to ask for again.
+fn again(answer: &Answer) -> Verdict {
+    let named = named(answer);
+    Verdict::Again {
+        words: Some(answer.problem())
+            .filter(|words| !words.is_empty())
+            .unwrap_or_else(|| named.clone()),
+        named,
+        asked: answer.retry_after,
+    }
+}
+
 /// Judge one try. `landed` becomes true where the change can have landed whatever the answer.
 fn judge(result: Result<Answer, String>, landed: &mut bool) -> Verdict {
     match result {
         Err(lost) => {
             *landed = true;
-            Verdict::Again(lost, None)
+            Verdict::Again {
+                named: lost.clone(),
+                words: lost,
+                asked: None,
+            }
         }
         Ok(answer) if answer.status == 503 => {
-            // The 503 of a change under this key, or of a start that owes it, is this run's own.
-            if matches!(
-                kind_of(&answer).as_deref(),
-                Some("still-writing" | "recovery-owed")
-            ) {
+            if !wrote_nothing(&answer) {
                 *landed = true;
             }
-            Verdict::Again(answer.problem(), answer.retry_after)
+            again(&answer)
         }
         Ok(answer) if answer.status == 500 => {
             *landed = true;
             // A 500 that no row keeps can come after the change landed, and a try with the same
             // key finds the truth. A stored 500 says the same on every try.
             match kind_of(&answer).as_deref() {
-                Some("internal" | "row-unread" | "start-refused") => {
-                    Verdict::Again(answer.problem(), answer.retry_after)
-                }
+                Some("internal" | "row-unread" | "start-refused") => again(&answer),
                 _ => Verdict::Settled(answer),
             }
         }
@@ -544,17 +589,22 @@ pub(super) fn tries(
     keyed: bool,
 ) -> Result<(Answer, bool), Gave> {
     let mut landed = false;
-    let mut last = String::new();
+    let (mut last, mut last_named) = (String::new(), String::new());
     for attempt in 0..CHANGE_TRIES {
         match judge(once(), &mut landed) {
             Verdict::Settled(answer) => return Ok((answer, landed && keyed)),
-            Verdict::Again(words, asked) => {
-                last = words;
+            Verdict::Again {
+                words,
+                named,
+                asked,
+            } => {
+                (last, last_named) = (words, named);
                 // The cap comes before the budget, so a long wait on the last try still shows.
                 let asked = asked.map(std::time::Duration::from_secs);
                 if asked.is_some_and(|asked| asked > waits.cap) {
                     return Err(Gave {
                         last,
+                        named: last_named,
                         landed: landed && keyed,
                         wait: asked.map(|asked| asked.as_secs()),
                     });
@@ -569,6 +619,7 @@ pub(super) fn tries(
     }
     Err(Gave {
         last,
+        named: last_named,
         landed: landed && keyed,
         wait: None,
     })

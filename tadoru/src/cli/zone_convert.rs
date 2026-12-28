@@ -240,7 +240,7 @@ fn gave_words(gave: &Gave, id: &zone::ZoneId, what: &str) -> String {
 }
 
 /// What a refusal answers: a check, a convert, or a convert after a try that can have landed: one
-/// that lost its answer, a 500, or a 503 that names this change.
+/// that lost its answer, a 500, or a 503 that does not say that it wrote nothing.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::cli) enum Sent {
     Check,
