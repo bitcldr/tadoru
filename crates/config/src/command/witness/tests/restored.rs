@@ -398,11 +398,46 @@ fn forget_by_hand(dir: &tempfile::TempDir, apex: &str) {
         .unwrap();
 }
 
+/// The state root of a node, as its first start leaves it, and that of another node of the same lineage,
+/// each with a serial witness that has no row. A case of a sweep opens copies of them, because the make
+/// of a state file takes most of the time of a case.
+struct Lineage {
+    here: tempfile::TempDir,
+    there: tempfile::TempDir,
+}
+
+impl Lineage {
+    fn new() -> Self {
+        let here = tempfile::tempdir().unwrap();
+        let there = tempfile::tempdir().unwrap();
+        let store = state::testing::witness(here.path()).unwrap();
+        let lineage = store.file().unwrap().lineage;
+        drop(store);
+        drop(state::testing::witness(there.path()).unwrap());
+        rusqlite::Connection::open(there.path().join(state::STATE_FILE))
+            .unwrap()
+            .execute(
+                "UPDATE store SET lineage = ?1",
+                rusqlite::params![lineage.as_slice()],
+            )
+            .unwrap();
+        Self { here, there }
+    }
+}
+
+/// A copy of the state root `of`, in a directory of its own.
+fn copy_of_root(of: &tempfile::TempDir) -> tempfile::TempDir {
+    let copy = tempfile::tempdir().unwrap();
+    copy_tree(of.path(), copy.path());
+    copy
+}
+
 /// The rows after a restore never lower a row of this node: for a seeded sample of rows here and
 /// rows of a copy of the same lineage, the row that the preflight gives for the revision holds a W
 /// at or ahead of the W here, and at an equal W the digest here. The judgment of a candidate
-/// against such a row never serves behind W or at W with other records. Break: give the
-/// row of the copy in place of the merged row, and the cases with W here ahead fail.
+/// against such a row never serves behind W or at W with other records. The cases share the lineage of
+/// the two nodes and nothing else. Break: give the row of the copy in place of the merged row, and the
+/// cases with W here ahead fail.
 #[test]
 fn the_rows_of_a_restore_never_lower_a_row_of_this_node() {
     let mut seed: u64 = 0x5eed_17c0;
@@ -413,6 +448,7 @@ fn the_rows_of_a_restore_never_lower_a_row_of_this_node() {
         u32::try_from(seed >> 33).unwrap() % bound
     };
     let mut ahead_here = 0;
+    let made = Lineage::new();
     for case in 0..200 {
         let first = next(1000);
         let here_w = first + next(50);
@@ -420,9 +456,8 @@ fn the_rows_of_a_restore_never_lower_a_row_of_this_node() {
         let here_digest = [u8::try_from(next(3)).unwrap(); 32];
         let there_digest = [u8::try_from(next(3)).unwrap(); 32];
         ahead_here += usize::from(here_w > there_w);
-        let here = tempfile::tempdir().unwrap();
+        let here = copy_of_root(&made.here);
         let local = state::testing::witness(here.path()).unwrap();
-        let lineage = local.file().unwrap().lineage;
         let held = |serial: u32, digest: [u8; 32]| WitnessRow {
             apex: wire("lab.test"),
             first: Serial::new(first),
@@ -439,19 +474,12 @@ fn the_rows_of_a_restore_never_lower_a_row_of_this_node() {
             .record(&[WitnessWrite::Import(held(here_w, here_digest))])
             .unwrap();
         drop(local);
-        let there = tempfile::tempdir().unwrap();
+        let there = copy_of_root(&made.there);
         let copy = state::testing::witness(there.path()).unwrap();
-        rusqlite::Connection::open(there.path().join(state::STATE_FILE))
-            .unwrap()
-            .execute(
-                "UPDATE store SET lineage = ?1",
-                rusqlite::params![lineage.as_slice()],
-            )
-            .unwrap();
         copy.record(&[WitnessWrite::Import(held(there_w, there_digest))])
             .unwrap();
-        let ledger_dir = tempfile::tempdir().unwrap();
-        let ledger = state::testing::control(ledger_dir.path()).unwrap();
+        let ledger_dir = copy_of_root(&made.here);
+        let ledger = ControlStore::open(ledger_dir.path()).unwrap();
         let scratch = tempfile::tempdir().unwrap();
         let preflight = WitnessRestore {
             signing: crate::command::witness::tests::RESTORE,
