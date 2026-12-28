@@ -288,3 +288,26 @@ opt-level = 3
 
 [profile.dev.package.blake2]
 opt-level = 3
+
+# Most of the time of a debug test goes to SQLite: each start of a test makes a state file by every
+# step of its schema, and each open reads that schema again. With these entries the slow tests of
+# `config`, `state` and `api` run 35 to 40 percent fewer instructions. Level 3 of SQLite saves about a
+# tenth more, but compiles its one C file about three times as long, and each new target waits for it.
+[profile.dev.package.libsqlite3-sys]
+opt-level = 1
+
+[profile.dev.package.rusqlite]
+opt-level = 3
+
+# The readers of TOML under the configuration, which each start and each save of a test reads whole.
+[profile.dev.package.toml]
+opt-level = 3
+
+[profile.dev.package.toml_edit]
+opt-level = 3
+
+[profile.dev.package.toml_parser]
+opt-level = 3
+
+[profile.dev.package.winnow]
+opt-level = 3
