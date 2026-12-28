@@ -112,14 +112,18 @@ fn every_other_kind_refuses_the_table() {
     }
 }
 
-/// Two keys are refused where no test opened signing, on or off, and the policy says them where one did.
-/// Break: the switch out of the refusal.
+/// Each build takes the settings of two keys, and signing itself stays closed where no test opened it. The
+/// policy says two keys where one did.
+/// Breaks: the settings of two keys need the switch. They open signing.
 #[test]
-fn two_keys_are_not_open_outside_the_switch() {
-    let words = "this build signs a zone with one key alone";
-    for head in ["enabled = true\n", "enabled = false\n", ""] {
-        let refused = read("", &format!("{head}split_keys = true\n")).unwrap_err();
-        assert!(refused.contains(words), "{head:?}: {refused}");
+fn two_keys_are_open_and_signing_is_not() {
+    for lines in ["split_keys = true\n", "split_keys = true\nzsk_days = 40\n"] {
+        for head in ["enabled = false\n", ""] {
+            let policy = read("", &format!("{head}{lines}"));
+            assert!(matches!(policy, Ok(None)), "{head:?}, {lines:?}");
+        }
+        let refused = read("", &format!("enabled = true\n{lines}")).unwrap_err();
+        assert!(refused.contains("is not open"), "{lines:?}: {refused}");
     }
     let _open = open_signing_for_tests();
     let on = |lines: &str| {

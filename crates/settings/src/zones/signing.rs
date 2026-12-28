@@ -210,20 +210,12 @@ fn values_of(raw: &raw::ZoneSigning, meta: &Path) -> Result<SigningPolicy, Confi
         SIGNATURE_DAYS,
         " days",
     )?;
-    let split_keys = raw.split_keys == Some(true);
-    if split_keys && !hooks::open() {
-        return Err(ConfigError::invalid(
-            meta,
-            "signing.split_keys",
-            "is true, and this build signs a zone with one key alone. Delete it",
-        ));
-    }
     zsk_days_of(Some(raw), meta)?;
     Ok(SigningPolicy::new(
         algorithm,
         denial,
         signature_days,
-        split_keys,
+        raw.split_keys == Some(true),
     ))
 }
 

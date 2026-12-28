@@ -1494,6 +1494,7 @@ What the import does depends on the zone:
 | It asks for no signing | The key comes into its place, and signs nothing |
 | Its name is held | Its `zone.toml` must have `[signing]` with `enabled = true`, and the algorithm there must be the one of the key. The key comes into its place, and the hold stays. Then do the steps for a held name below |
 | It asks for signing, and was never signed | With the server running, the server makes the first signature with the key. With the server stopped it is refused. Start the server, or do the steps for the first signature below |
+| It asks for signing with `split_keys = true` | Refused, because an import brings one key. To import a key, take `split_keys` out of its `zone.toml` first. To keep two keys, run `tadoru zone signing on`, which makes both |
 | It is signed | Refused, because a new key at once would make the zone wrong for each resolver that checks signatures |
 | It is frozen | Refused. Start the server, run `tadoru zone thaw`, then import the key. This is also the order for a held name |
 
@@ -1540,8 +1541,10 @@ refused too where it changes the files of this zone.
 `zone signing on` turns the signing of a zone on. The server must run, because it makes the signatures. The
 command asks it over the socket, so run it as the user of the server or as root. It writes `[signing]` with
 `enabled = true` into the `zone.toml` of the zone, as a new revision. A setting that you leave out stays as
-the file has it. If the zone has no key file, the server makes an ECDSA P-256 or an Ed25519 key. It makes no
-RSA key. If a key file is in its place, the zone uses that key. The command ends once the server serves the
+the file has it. If the zone has no key file, the server makes an ECDSA P-256 or an Ed25519 key. With
+`split_keys = true` in `[signing]`, it makes two: one that the DS record names, and one that signs the records.
+It makes no RSA key. If a key file is in its place, the zone uses that file. A file with one key does not fit a
+zone that asks for two, and the other way round, so the command is then refused. The command ends once the server serves the
 signed version, and then it prints the lines of `zone signing show`.
 
 ```bash
@@ -1549,7 +1552,8 @@ tadoru zone signing on home-arpa
 tadoru zone signing on home-arpa --algorithm ed25519 --signature-days 40
 ```
 
-With `--new-key` the server makes another key also where a key file is in its place. The old file gets the
+With `--new-key` the server makes another key, or two for `split_keys = true`, also where a key file is in its
+place. The old file gets the
 name `keys.retired-<number>.toml`. A zone that is served signed is refused, because a new key at once would
 make it wrong for each resolver that checks signatures.
 

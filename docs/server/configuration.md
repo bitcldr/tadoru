@@ -4636,13 +4636,14 @@ enabled = false
 | `signing`        |                     | A table                                       | How the server signs the zone                |
 | `enabled`        | `false`             | `false` in this release                       | Whether the zone is signed                   |
 | `algorithm`      | `"ecdsap256sha256"` | `ecdsap256sha256`, `ed25519` or `rsasha256`   | The algorithm of the key of the zone         |
-| `split_keys`     | `false`             | `false` in this release                       | Whether the zone has two keys and not one    |
+| `split_keys`     | `false`             | `true` or `false`                             | Whether the zone has two keys and not one    |
 | `denial`         | `"nsec"`            | `nsec` or `nsec3`                             | How the zone proves that a name is not there |
 | `signature_days` | `30`                | 14 to 90                                      | How many days a signature holds              |
-| `zsk_days`       |                     | Refused in this release                       | How many days the second key stays           |
+| `zsk_days`       | `90`                | 30 to 366, or 0 for no end                    | How many days the second key stays           |
 
 - Only a primary zone takes the table. Every other kind refuses it, also with `enabled = false`.
 - The server checks each value, also where `enabled` is `false`.
+- Only a zone with `split_keys = true` takes `zsk_days`.
 - Before you install an older build, remove `[signing]` from each zone. An older build refuses the
   table, so it refuses the zone.
 
@@ -4671,8 +4672,9 @@ is not refused. The log then warns that `the EXPIRE of a signed zone is too long
 the two values in seconds.
 
 A zone with `split_keys = true` has two keys. The key signing key (KSK) signs the key set, and the DS record at
-the parent names it. The zone signing key (ZSK) signs the rest. The server replaces the ZSK by itself after
-`zsk_days`, in three steps:
+the parent names it. The zone signing key (ZSK) signs the rest. Set `split_keys` before you turn the signing
+on, and the server then makes both keys. The server replaces the ZSK by itself after `zsk_days`, in three
+steps:
 
 1. The new ZSK comes into the key set. The old one still signs.
 2. The new ZSK signs. The old one stays in the key set.
@@ -4696,8 +4698,8 @@ step of the rollover of a key of a signed zone` for each step, and a warning wit
   you list it.
 - The server does not begin this change while the first DS record of the zone is not ready, while the zone is
   frozen or stopped, or where the zone has no room for one more key.
-- The server makes no RSA key. A zone with `rsasha256` keeps its ZSK until you import a new one.
-  The log says so once after each start, when the ZSK is due.
+- Do not set `split_keys` for a zone with `rsasha256`. The server makes no RSA key, and an import brings one
+  key, so such a zone cannot get two.
 - A private zone gets this change too, where its name is reserved for local use. Such names are `internal`,
   `home.arpa`, `test`, `local`, and the reverse zones of private and link-local addresses. The server then asks
   the name servers of the zone, the targets of `notify`, and the servers of the last 7 days. If the zone is
