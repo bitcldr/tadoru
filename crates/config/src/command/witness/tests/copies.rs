@@ -901,7 +901,8 @@ const BIG: usize = 99_999;
 
 /// Ten zones that count 99,999 records each, `big0.test` to `big9.test`, which bring a set near
 /// `zone::MAX_SET_RECORDS`. Each holds three records and states the others, because the read of a
-/// million lines takes most of the time of a test, and the budget reads the count alone.
+/// million lines takes most of the time of a test, and the budget reads the count alone. A release build
+/// has no such hook, so each zone holds every record there.
 pub(super) fn big_zones() -> Vec<zone::Zone> {
     (0..10)
         .map(|at| counting(&format!("big{at}"), BIG))
@@ -910,15 +911,22 @@ pub(super) fn big_zones() -> Vec<zone::Zone> {
 
 /// A zone `label.test` that holds its SOA, its NS and the address of its server, and counts
 /// `records` records.
+#[cfg(debug_assertions)]
 pub(super) fn counting(label: &str, records: usize) -> zone::Zone {
     let zone = small_zone(label, "");
     let held = zone.records();
     zone::testing::with_stated_records(zone, records - held)
 }
 
-/// The zones of [`big_zones`] with every record read.
-fn read_big_zones() -> Vec<zone::Zone> {
-    let hosts: String = (0..BIG - 3)
+/// The same in a build without the hook of `zone::testing`: every record is read.
+#[cfg(not(debug_assertions))]
+pub(super) fn counting(label: &str, records: usize) -> zone::Zone {
+    small_zone(label, &hosts(records - 3))
+}
+
+/// The lines of `count` hosts, each with one address.
+fn hosts(count: usize) -> String {
+    (0..count)
         .map(|host| {
             format!(
                 "h{host} IN A 10.{}.{}.{}\n",
@@ -927,7 +935,12 @@ fn read_big_zones() -> Vec<zone::Zone> {
                 host & 255
             )
         })
-        .collect();
+        .collect()
+}
+
+/// The zones of [`big_zones`] with every record read.
+fn read_big_zones() -> Vec<zone::Zone> {
+    let hosts = hosts(BIG - 3);
     (0..10)
         .map(|at| small_zone(&format!("big{at}"), &hosts))
         .collect()
