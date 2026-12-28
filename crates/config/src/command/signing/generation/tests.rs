@@ -18,7 +18,7 @@ use crate::command::tests::{command, replace, roots_of};
 use crate::command::witness::lists::DifferenceLists;
 use crate::command::witness::restore_keys::tests::{Files, key};
 use crate::command::witness::tests::generation::records_at;
-use crate::command::witness::tests::sweeps::clock_that;
+use crate::command::witness::tests::sweeps::{clock_judged, clock_that};
 use crate::command::witness::tests::{NOW, started, state_root, wire};
 use crate::generation::pointer_sync::fail_pointer_sync_for_tests;
 use crate::generation::{BEFORE_POINTER, FAIL_DISCARD};
@@ -103,6 +103,8 @@ struct Hands {
     steps: AtomicU64,
     /// How many samples were read. Each look takes two.
     looks: AtomicUsize,
+    /// The gate says `Assumed`, so the clock of this run lets no wait end.
+    assumed: std::sync::atomic::AtomicBool,
     /// How many of the next publications panic before the clients have the set.
     panics: AtomicUsize,
     /// What runs once at the next publication of zones alone, right before the clients have the set.
@@ -202,6 +204,7 @@ impl Disk {
             wall: AtomicU64::new(wall),
             steps: AtomicU64::new(0),
             looks: AtomicUsize::new(0),
+            assumed: std::sync::atomic::AtomicBool::new(false),
             panics: AtomicUsize::new(0),
             publishes: Mutex::new(None),
         });
@@ -214,7 +217,12 @@ impl Disk {
             };
             own.wall.load(Ordering::SeqCst).wrapping_add(step)
         };
-        let (dir, clock) = clock_that(gate, wall, reads);
+        let own = Arc::clone(&hands);
+        let judge = move || match own.assumed.load(Ordering::SeqCst) {
+            true => Clock::Assumed,
+            false => gate,
+        };
+        let (dir, clock) = clock_judged(judge, wall, reads);
         let own = Arc::clone(&hands);
         let root = state_root(&self.dir);
         let at_commit = root.clone();

@@ -2368,6 +2368,43 @@ fn held_name() -> (ZoneId, Name<'static>) {
     (ZoneId::new("own").unwrap(), name("example.test"))
 }
 
+/// The signed zone of a name whose held look still runs waits for that look, not for the next read, also
+/// with four other held names that wait.
+/// Break: a zone whose name is busy leaves the queue.
+#[tokio::test(start_paused = true)]
+async fn a_signed_zone_starts_when_the_held_look_of_its_name_ends() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::new();
+    let clock = host.clock(dir.path());
+    let file = csk();
+    let network = Net::new(&file, &[(1, Shows::Keys)]);
+    network.hangs.store(true, Ordering::SeqCst);
+    let store = Disk::new(Some(held(file)));
+    store.held_names.lock().unwrap().push(held_name());
+    for one in 0..4 {
+        let zone = ZoneId::new(&format!("held{one}")).unwrap();
+        let apex = name(&format!("held{one}.test"));
+        store.held_names.lock().unwrap().push((zone, apex));
+    }
+    let report = Arc::new(ArcSwap::<SigningLooks>::default());
+    let looking = started(Arc::clone(&network), store, clock, report);
+    pass(&host, MINUTE).await;
+    let of_signed = || {
+        let asked = network.apexes.lock().unwrap();
+        asked
+            .iter()
+            .filter(|one| **one == name("example.test"))
+            .count()
+    };
+    assert_eq!(of_signed(), 1);
+
+    network.hangs.store(false, Ordering::SeqCst);
+    network.released.notify_waiters();
+    pass(&host, Duration::from_secs(1)).await;
+    assert_eq!(of_signed(), 2);
+    looking.stop().await;
+}
+
 /// What a server of the parent answers about the DS set: the set of the first key of `file`.
 fn names_key(file: &KeyFile) -> DsAnswer {
     let ds = file.keys()[0].key().ds(file.apex()).unwrap();

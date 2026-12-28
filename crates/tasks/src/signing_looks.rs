@@ -431,13 +431,13 @@ async fn run<N: Network, S: Store>(
             held_looked.insert(id, zone);
             running.insert(id, apex);
         }
+        // A zone whose name has a look running stays queued, and starts once that look ends.
         while looks.len() + held_looks.len() < MOST_AT_ONCE
-            && let Some(zone) = waiting.pop_front()
+            && let Some(at) = waiting
+                .iter()
+                .position(|zone| !running.values().any(|one| *one == zone.apex))
+            && let Some(zone) = waiting.remove(at)
         {
-            // The next read gives it again.
-            if running.values().any(|one| *one == zone.apex) {
-                continue;
-            }
             let apex = zone.apex.clone();
             let of = (zone.zone.clone(), zone.file.identity());
             let asked = store.asked_looks();

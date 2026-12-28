@@ -1,13 +1,15 @@
 //! The end of the hold of a name by what its parent shows, with a zone of a public name.
 
-use dns_proto::Ds;
+use dns_proto::{Algorithm, DigestType, Ds};
 use signer::{DsSet, ParentEvidence};
 use zone_store::zone_clock::{Ask, WaitLook};
 
 use super::looks::{PUBLIC, forward, looked_at, public, public_id, rows};
 use super::*;
 use crate::command::signing::guard::tests::name;
-use crate::command::signing::rollover::hooks::{BEFORE_END, NO_END, OLD_AT};
+use crate::command::signing::hold_evidence::parent_lines;
+use crate::command::signing::preview::cut;
+use crate::command::signing::rollover::hooks::{BEFORE_END, OLD_AT};
 
 /// The public zone, held with the word of this node.
 struct Held {
@@ -81,7 +83,7 @@ fn a_parent_that_shows_the_keys_of_this_node_ends_the_hold() {
     };
     assert_eq!((actor.as_str(), state.as_str()), ("server", "applied"));
     let said = format!(
-        "The parent shows these DS records:\n{} IN DS {own}\n",
+        "The parent shows these DS records of {}:\nIN DS {own}\n",
         name(PUBLIC)
     );
     assert!(shown.starts_with(&said), "{shown}");
@@ -140,17 +142,52 @@ fn what_changes_right_before_the_write_stops_the_end() {
         let server = disk.start(T0);
         let at = now(&server);
         let keys = disk.keys.clone();
+        let hands = Arc::clone(&server.hands);
         BEFORE_END.set(Some(Box::new(move || match case {
-            "clock" => NO_END.set(true),
+            "clock" => hands.assumed.store(true, Ordering::SeqCst),
             _ => keys.put(&public_id(), &key(PUBLIC).0),
         })));
         let ended = end(&server, &shows(&own), at);
-        NO_END.set(false);
         assert!(BEFORE_END.take().is_none(), "{case}");
         assert!(ended.is_err(), "{case}: {ended:?}");
         assert_eq!(rows(&disk).holds.len(), 1, "{case}");
         let audits = audits(&server);
         let states: Vec<&str> = audits.iter().map(|(.., state)| state.as_str()).collect();
         assert_eq!(states, ["failed"], "{case}");
+    }
+}
+
+/// With the longest name and the largest set that an end admits, each digest stands whole in the text of
+/// the audit row.
+/// Break: each record has the owner before it.
+#[test]
+fn the_largest_set_of_the_longest_name_is_whole_in_the_audit_text() {
+    let octet = "\\001";
+    let longest = [63, 63, 63, 61]
+        .map(|octets| octet.repeat(octets))
+        .join(".");
+    let apex = name(&longest);
+    // Eight keys with three digests each, all of the longest digest here.
+    let records = (0..24)
+        .map(|tag| {
+            Ds::new(
+                65_535 - tag,
+                Algorithm::ECDSAP384SHA384,
+                DigestType::SHA384,
+                vec![0xab; 48],
+            )
+        })
+        .collect();
+    let set = DsSet::new(records).unwrap();
+    let mut lines = parent_lines(&apex, &set);
+    lines.push("x".repeat(4_096));
+    let kept = cut(lines.join("\n"));
+    assert!(kept.len() <= 4_096);
+    for ds in set.records() {
+        assert!(
+            kept.contains(&format!("IN DS {ds}\n")),
+            "{}: {kept}",
+            ds.key_tag()
+        );
     }
 }

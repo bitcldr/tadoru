@@ -859,10 +859,9 @@ impl Locked<'_> {
             // of the clock as the write.
             (Told::By(clock), Some(_)) => {
                 self.signing_moment(clock, None, &since, |last, moment| {
-                    let may_end = moment.wait.end().is_ok();
-                    match super::rollover::hooks::lets_end(may_end) {
-                        true => write(last),
-                        false => Err(End::Waits(String::from(NO_END))),
+                    match moment.wait.end() {
+                        Ok(()) => write(last),
+                        Err(_) => Err(End::Waits(String::from(NO_END))),
                     }
                 })
             }

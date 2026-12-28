@@ -918,7 +918,7 @@ fn end_line(end: &OverrideRow) -> String {
 }
 
 /// `text` with at most the octets that the audit takes.
-fn cut(mut text: String) -> String {
+pub(super) fn cut(mut text: String) -> String {
     text.truncate(text.floor_char_boundary(MOST_TEXT));
     text
 }

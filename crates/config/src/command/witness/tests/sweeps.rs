@@ -93,6 +93,15 @@ pub(in crate::command) fn clock_that(
     wall: u64,
     reads: impl Fn(u64) -> u64 + Send + Sync + 'static,
 ) -> (tempfile::TempDir, SharedClock) {
+    clock_judged(move || gate, wall, reads)
+}
+
+/// [`clock_that`], with the gate that `gate` says at each look.
+pub(in crate::command) fn clock_judged(
+    gate: impl Fn() -> tadoru_core::Clock + Send + Sync + 'static,
+    wall: u64,
+    reads: impl Fn(u64) -> u64 + Send + Sync + 'static,
+) -> (tempfile::TempDir, SharedClock) {
     let dir = tempfile::tempdir().unwrap();
     let reading = |wall| {
         let wall = SystemTime::UNIX_EPOCH + Duration::from_secs(wall);
@@ -100,7 +109,7 @@ pub(in crate::command) fn clock_that(
     };
     let (clock, _) = ZoneClock::start(dir.path(), reading(wall), Reliance::Nothing);
     let sample = move || Sample::Coherent(reading(reads(wall)));
-    let shared = SharedClock::new(clock, sample, move |_| gate);
+    let shared = SharedClock::new(clock, sample, move |_| gate());
     (dir, shared)
 }
 

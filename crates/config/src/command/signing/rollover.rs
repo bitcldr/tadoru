@@ -729,18 +729,12 @@ pub(super) mod hooks {
         /// What runs once right before the write that ends a hold by a look, after its audit row.
         pub(in crate::command::signing) static BEFORE_END: RefCell<Option<Box<dyn FnOnce()>>> =
             const { RefCell::new(None) };
-        /// The clock lets no wait end, for the question of that write.
-        pub(in crate::command::signing) static NO_END: Cell<bool> = const { Cell::new(false) };
     }
 
     pub(in crate::command::signing) fn before_end() {
         if let Some(f) = BEFORE_END.take() {
             f();
         }
-    }
-
-    pub(in crate::command::signing) fn lets_end(real: bool) -> bool {
-        real && !NO_END.get()
     }
 
     pub(in crate::command::signing) fn in_write() {
@@ -769,11 +763,6 @@ pub(super) mod hooks {
 
     #[inline(always)]
     pub(in crate::command::signing) fn before_end() {}
-
-    #[inline(always)]
-    pub(in crate::command::signing) fn lets_end(real: bool) -> bool {
-        real
-    }
 
     #[inline(always)]
     pub(super) fn look_lasts(real: Duration) -> Duration {

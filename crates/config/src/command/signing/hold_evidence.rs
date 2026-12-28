@@ -105,13 +105,19 @@ fn keep_the_way(
     }
     // A way that is closed stays with the person, whose preview says why.
     stands.judge(OverrideWay::Serve).ok()?;
-    // What the parent showed is first, each record in full, so no cut of a long text takes it.
-    let mut lines = vec![String::from("The parent shows these DS records:")];
-    let records = set.records().iter();
-    lines.extend(records.map(|ds| format!("{} IN DS {ds}", stands.apex)));
+    // What the parent showed is first, so no cut of a long text takes it.
+    let mut lines = parent_lines(&stands.apex, set);
     lines.extend(stands.lines_with("The DS records of this key file:"));
     let ask = stands.ask(ACTOR, OverrideWay::Serve, WORDS, &lines);
     Some(locked.override_asks().keep(ask, Instant::now()))
+}
+
+/// Each DS record that the parent showed, in full. The owner stands once, so the largest set that an
+/// end admits stays inside the length of an audit text also with the longest name.
+pub(super) fn parent_lines(apex: &Name<'_>, set: &DsSet) -> Vec<String> {
+    let mut lines = vec![format!("The parent shows these DS records of {apex}:")];
+    lines.extend(set.records().iter().map(|ds| format!("IN DS {ds}")));
+    lines
 }
 
 /// The key file with which the name was last served.
