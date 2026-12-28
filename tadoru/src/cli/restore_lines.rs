@@ -105,7 +105,8 @@ pub(super) fn after_lines(staged: &state::backup::Staged) -> Vec<String> {
     if staged.brings_secrets() {
         lines.push(String::from(
             "the secrets come from the archive, such as the TSIG keys. A secret that was replaced \
-             since is the old one. Replace it again",
+             since is the old one. Replace it again. The keys of signed zones follow a rule of their \
+             own: a key file that this node has stays",
         ));
     }
     lines

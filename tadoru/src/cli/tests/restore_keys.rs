@@ -14,10 +14,10 @@ const KEYS: &str = "secrets/dnssec/home-arpa/keys.toml";
 const APEX: &[u8] = b"\x04home\x04arpa\x00";
 
 /// A node that serves `home.arpa`, with a passphrase for its archives.
-struct Node {
+pub(super) struct Node {
     dir: tempfile::TempDir,
-    roots: Roots,
-    passphrase: PathBuf,
+    pub(super) roots: Roots,
+    pub(super) passphrase: PathBuf,
 }
 
 /// A new key file of `home.arpa`, and its identity.
@@ -69,7 +69,7 @@ impl Node {
     }
 
     /// A node with a key that signed the zone, and its key.
-    fn signed() -> (Self, Vec<u8>) {
+    pub(super) fn signed() -> (Self, Vec<u8>) {
         let node = Self::new();
         let (key, identity) = new_key();
         put_key(&node.roots, &key);
@@ -77,7 +77,7 @@ impl Node {
         (node, key)
     }
 
-    fn archive(&self, name: &str) -> PathBuf {
+    pub(super) fn archive(&self, name: &str) -> PathBuf {
         let archive = self.dir.path().join(name);
         let (kept, said) = self.backed(&archive);
         assert_eq!(kept, Kept::Whole, "{said}");
@@ -747,7 +747,7 @@ fn a_finished_publication_that_no_longer_fits_is_built_again() {
                 std::fs::remove_file(root.join(KEYS)).unwrap();
             }
             let said = node.restore(&archive, false, true).unwrap();
-            let built = said.contains("comes from the archive");
+            let built = said.contains("keys.toml comes from the archive");
             assert_eq!(built, gone, "{act}: {said}");
             let stays = said.contains("keys.toml stays: it holds signing keys");
             assert_eq!(stays, !gone, "{act}: {said}");

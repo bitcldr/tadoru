@@ -119,11 +119,11 @@ impl super::Staged {
             .then(|| self.directory.path().join(super::inside(&entry)))
     }
 
-    /// Whether the restore puts a secret of the archive in place, such as a TSIG key: a file of one of the
-    /// directories of secrets that no missing passphrase left sealed. The accounts do not count.
+    /// Whether the restore puts a secret of the archive in place of the one here, such as a TSIG key. The
+    /// accounts do not count, and the keys of the signed zones do not, because a key file of this node stays.
     pub fn brings_secrets(&self) -> bool {
         self.manifest.entries.iter().any(|entry| {
-            super::in_secret_directory(&entry.path) && !self.sealed.contains(&entry.path)
+            super::in_secret_directory(&entry.path) && super::left::placed(self, &entry.path)
         })
     }
 }

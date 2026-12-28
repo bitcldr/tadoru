@@ -3,6 +3,7 @@
 
 use super::restore_accounts::is_off;
 use super::restore_era::archive_with_no_ledger;
+use super::restore_keys::Node;
 use super::restore_ledger::{rows, stamps};
 use super::*;
 use crate::accounts::{AccountCommand, with_store};
@@ -27,7 +28,8 @@ const ACCOUNTS_COME: [&str; 8] = [
 const SEALED: &str =
     "the accounts of this node stay, because no passphrase opened those of the archive";
 const SECRETS: &str = "the secrets come from the archive, such as the TSIG keys. A secret that was \
-                       replaced since is the old one. Replace it again";
+                       replaced since is the old one. Replace it again. The keys of signed zones follow \
+                       a rule of their own: a key file that this node has stays";
 
 /// What a restore of `archive` says after the line of the time of the archive, that line with it, up to the
 /// end of a preview.
@@ -125,6 +127,29 @@ fn the_list_of_a_sealed_archive_says_what_stayed() {
     assert_eq!(list(&roots, &archive, Some(&passphrase), false), comes);
     assert_eq!(list(&roots, &archive, Some(&passphrase), true), comes);
     assert_eq!(stands(&roots), (false, false));
+}
+
+/// The key files of signed zones have a rule of their own: the one of the node stays. So an archive with no other
+/// secret gets no line of the secrets, and one with a TSIG key too gets it. Break: count each secret that the
+/// passphrase opened.
+#[test]
+fn the_list_does_not_count_the_key_of_a_signed_zone() {
+    let (node, _) = Node::signed();
+    let last = |archive: &Path, yes| {
+        let mut said = list(&node.roots, archive, Some(&node.passphrase), yes);
+        said.pop().unwrap()
+    };
+    let accounts = ACCOUNTS_COME[7];
+    let archive = node.archive("zone.tar.gz");
+    assert_eq!(last(&archive, false), accounts);
+    assert_eq!(last(&archive, true), accounts);
+
+    let key = node.roots.state.path.join("secrets/tsig/key");
+    std::fs::create_dir_all(key.parent().unwrap()).unwrap();
+    std::fs::write(&key, "the key of the archive").unwrap();
+    let archive = node.archive("both.tar.gz");
+    assert_eq!(last(&archive, false), SECRETS);
+    assert_eq!(last(&archive, true), SECRETS);
 }
 
 /// An archive that is not sealed brings its accounts with no passphrase, and no secret. One with no part of

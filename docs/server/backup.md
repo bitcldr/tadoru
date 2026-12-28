@@ -1750,7 +1750,8 @@ accounts come from the archive, this is what you find:
 The history of the accounts and of the sessions since then is gone too.
 
 The secrets come from the archive if the restore opened them, such as the TSIG keys. A secret that you
-replaced since is the old one again.
+replaced since is the old one again. The keys of signed zones follow a rule of their own: a restore keeps
+each key file that this node has. [The keys of signed zones](#the-keys-of-signed-zones) has that rule.
 
 If you restore after a leak, do these steps before you start the server where a command allows it. The
 `tadoru accounts` commands work while the server is stopped. A new password ends the sessions and all the
