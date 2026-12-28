@@ -1740,6 +1740,10 @@ test("API tokens that end soon are one degraded problem, whose link and help fol
   const help = (name: string) => ({ key: `overview.health.help.${name}`, values: problem.values })
   assert.equal(problemLink(problem, sessionOf("admin")), "/settings/accounts/")
   assert.deepEqual(problemHelp(problem, sessionOf("admin")), help("tokens"))
+  // A group can make an administrator of an account with another role.
+  const byGroup = sessionOf("viewer", { admin: true })
+  assert.equal(problemLink(problem, byGroup), "/settings/accounts/")
+  assert.deepEqual(problemHelp(problem, byGroup), help("tokens"))
   for (const session of [sessionOf("operator"), sessionOf("viewer"), sessionOf("limited")]) {
     assert.equal(problemLink(problem, session), "/account/", session.identity.role)
     assert.deepEqual(problemHelp(problem, session), { ...help("tokensOwn"), values: {} }, session.identity.role)

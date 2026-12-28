@@ -660,11 +660,11 @@ export const OVERVIEW_WORDS: readonly (readonly [string, string])[] = [
   ],
   [
     "overview.health.help.zoneSigning.signatures_from_the_future",
-    "A signature proves to other resolvers that an answer of the zone is real, and it works only from its start. The zone still answers, but a resolver that checks DNSSEC signatures refuses it. The clock of this machine went back, or it was ahead when the server signed the zone. Set the time, or start a time client, a program that sets the clock from the internet, such as systemd-timesyncd. The server then makes new signatures.",
+    "A signature proves to other resolvers that an answer of the zone is real, and it works only from its start. The zone still answers, but a resolver that checks DNSSEC signatures refuses it. The clock of this machine went back, or it was ahead when the server signed the zone. Set the time. If no time client, a program that sets the clock from the internet, runs on this machine, also run tadoru zone clock resume there. The server then makes new signatures.",
   ],
   [
     "overview.health.help.zoneSigning.renewal_failing",
-    "A signature proves to other resolvers that an answer of the zone is real, and it works only until its end. The zone still answers, and its old signatures still hold. The gray words above say why the server made no new ones. If nobody fixes the cause before the old ones end, resolvers that check signatures refuse the answers.",
+    "A signature proves to other resolvers that an answer of the zone is real, and it works only until its end. The zone still answers, and its old signatures still hold. The gray words above say why, or send you to the log of the server. If nobody fixes the cause before the old ones end, resolvers that check signatures refuse the answers.",
   ],
   [
     "overview.health.help.zoneSigning.not_renewed",
@@ -676,15 +676,15 @@ export const OVERVIEW_WORDS: readonly (readonly [string, string])[] = [
   ],
   [
     "overview.health.help.zoneSigning.no_room_for_rollover",
-    "The zone still answers, and its signatures still hold. A change of its key needs each signature twice for a time, and the signed zones then pass the most records that this server holds. Take records out of a zone.",
+    "The zone still answers. A change of its key needs each signature twice for a time, and the signed zones then pass the most records that this server holds. Take records out of a zone.",
   ],
   [
     "overview.health.help.tokens",
-    "An API token is a secret that a script uses in place of a password. A script stops when its token ends. Find who uses the token, make a new token, and put it in the script before that day.",
+    "An API token is a secret that a script uses in place of a password. A script stops when its token ends. Find who uses the token, make a new token, and put it in the script before that day. Then revoke the old token, and this line goes away.",
   ],
   [
     "overview.health.help.tokensOwn",
-    "An API token is a secret that a script uses in place of a password. A script stops when its token ends. The count is over all accounts, so the token can be of another account. If it is yours, make a new token, and put it in the script before that day.",
+    "An API token is a secret that a script uses in place of a password. A script stops when its token ends. The count is over all accounts, so the token can be of another account. If it is yours, make a new token, and put it in the script before that day. Then revoke the old token, and this line no longer counts it.",
   ],
   [
     "overview.health.help.localRoot",

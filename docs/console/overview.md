@@ -141,12 +141,13 @@ signatures in the copy of the zone partner end soon", the line says that only th
 can make new signatures. It goes away when a copy with new signatures loads. Under the local root, the
 words of the server say why the resolver does not read the copy.
 
-Six of the lines are about a zone that this server signs itself. A signature proves to other resolvers that an
-answer is real, and it works only from its start to its end. In each of the six states, the zone still
-answers. The words of the server stand in gray under the line, and say why and what to do. "A signature of the
-zone home ended" and "A signature of the zone home begins later than now" are failing, because a resolver that checks signatures refuses the answers. The other four need your attention. The
-server manual lists each state in
-[A zone that answers SERVFAIL, or takes no update](../server/troubleshooting.md#a-zone-that-answers-servfail-or-takes-no-update).
+Six of the lines are about a zone that this server signs itself. A signature proves to other resolvers
+that an answer is real, and it works only from its start to its end. In each of the six states, the zone
+still answers. The words of the server stand in gray under the line, and say why and what to do. "A
+signature of the zone home ended" and "A signature of the zone home begins later than now" are failing,
+because a resolver that checks signatures refuses the answers. The other four need your attention. The
+server manual lists each state in [A zone that answers SERVFAIL, or takes no
+update](../server/troubleshooting.md#a-zone-that-answers-servfail-or-takes-no-update).
 
 The server records the serials that each zone served, in its serial witness. A serial is the number
 that tells other servers that a zone changed. When the witness stops a zone, numbered steps under
@@ -235,9 +236,11 @@ a global address](../server/configuration.md#a-listener-at-a-global-address).
 
 "2 API tokens end within 14 days" counts the tokens of all accounts that are on. The problem needs your
 attention, because a script gets an error when its token ends. Make a new token, and put it in the script
-before that day. For an administrator, the link opens the tab "Tokens" of the [Accounts](accounts.md) page. For
-another person, it opens the tab "Tokens" of [Your Account](your-account.md). That tab shows only your own
-tokens, so a token that ends soon can be of another account.
+before that day. Then revoke the old token. The server counts a token until it ends or somebody revokes
+it, so the line goes away when no such token is left. For an administrator, the link opens the tab
+"Tokens" of the [Accounts](accounts.md) page. For another person, it opens the tab "Tokens" of [Your
+Account](your-account.md). That tab shows only your own tokens, so a token that ends soon can be of
+another account.
 
 The query log and the statistics of the overview live on the disk of the state root, or in memory,
 as "Where the query log lives" on the This node page chooses. When the query log cannot record,
