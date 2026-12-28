@@ -3794,8 +3794,8 @@ export type Health = {
      * that has a set whose last good signature ends soon or ended, as `signatures_end_soon` and
      * `signatures_ended` say. A zone that this server signs answers as before, with an entry where its
      * signatures need a look: `zone_signatures_ended`, `signatures_from_the_future`,
-     * `renewal_failing`, `not_renewed`, `expire_too_long` or `no_room_for_rollover`. Absent where no
-     * zone has a state to name.
+     * `renewal_failing`, `not_renewed`, `expire_too_long`, `no_room_for_rollover` or
+     * `rollover_waits`. Absent where no zone has a state to name.
      */
     zones?: Array<ZoneHealth>;
 };
@@ -11489,7 +11489,7 @@ export type ZoneHealth = {
  * `serving` of a zone row gives, and a freeze. It is a type of its own, because `serving` never
  * says `frozen`: a zone row says that in its `state`.
  */
-export type ZoneHealthState = 'off' | 'stopped' | 'at_files' | 'unsettled' | 'unloaded' | 'expired' | 'frozen' | 'zonemd_off' | 'signatures_end_soon' | 'signatures_ended' | 'zone_signatures_ended' | 'signatures_from_the_future' | 'renewal_failing' | 'not_renewed' | 'expire_too_long' | 'no_room_for_rollover';
+export type ZoneHealthState = 'off' | 'stopped' | 'at_files' | 'unsettled' | 'unloaded' | 'expired' | 'frozen' | 'zonemd_off' | 'signatures_end_soon' | 'signatures_ended' | 'zone_signatures_ended' | 'signatures_from_the_future' | 'renewal_failing' | 'not_renewed' | 'expire_too_long' | 'no_room_for_rollover' | 'rollover_waits';
 
 /**
  * The public part of a key of a zone. A client accepts a value of `algorithm`, `role` and `state` that
