@@ -45,13 +45,15 @@ fn state(tree: &Tree) -> &Path {
     tree.path().parent().unwrap()
 }
 
+/// A start whose writes wait in a write queue of its own, so that no write of another test takes the
+/// time that a write of this one has in the queue.
 fn start(tree: &Tree, log: Log, now_ms: i64) -> Result<Started, PartError> {
-    Part::start(state(tree), WriteQueue::of_the_process(), log, now_ms)
+    Part::start(state(tree), own_queue(), log, now_ms)
 }
 
 /// [`start`], with how the ids began and when the part was made.
 fn start_noted(tree: &Tree, log: Log, now_ms: i64) -> (Started, Noted) {
-    Part::start_noted(state(tree), WriteQueue::of_the_process(), log, now_ms).unwrap()
+    Part::start_noted(state(tree), own_queue(), log, now_ms).unwrap()
 }
 
 /// The state file that holds the part.
@@ -629,16 +631,29 @@ fn a_start_made_again_from_damage_says_lost() {
     assert!(start_noted(&tree, Log::default(), NOW).1.made.lost);
 }
 
-/// A queue of the write queue of a test, which lives as long as the process.
+/// A write queue of a test, which lives as long as the process.
 fn own_queue() -> &'static WriteQueue {
     Box::leak(Box::new(WriteQueue::new()))
 }
 
-/// A write of the part waits for its place in the write queue, behind a writer of another part,
-/// and at its deadline it fails and writes nothing. Break: `BEGIN IMMEDIATE` outside the queue,
-/// so the reservation commits at once.
+/// The part of a server writes in the write queue of the process, as every other part does. The
+/// tests give the part a queue of their own, so no other test sees it. Break: a queue of its own in
+/// `PartAt::new`.
 #[test]
-fn a_write_of_the_part_waits_in_the_write_queue_of_the_process() {
+fn the_part_of_a_server_writes_in_the_write_queue_of_the_process() {
+    let part = crate::flow::PartAt::new("a-state-root");
+    assert!(std::ptr::eq(part.queue(), WriteQueue::of_the_process()));
+    assert!(std::ptr::eq(
+        part.remade(true).queue(),
+        WriteQueue::of_the_process()
+    ));
+}
+
+/// A write of the part waits for its place in the write queue that its start got, behind a writer of
+/// another part, and at its deadline it fails and writes nothing. Breaks: `BEGIN IMMEDIATE` outside
+/// the queue, or an ask of another queue, so the reservation commits at once.
+#[test]
+fn a_write_of_the_part_waits_in_the_write_queue_of_its_start() {
     let (_root, tree) = root();
     let queue = own_queue();
     let Started {

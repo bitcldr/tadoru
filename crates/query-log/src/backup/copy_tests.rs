@@ -727,9 +727,9 @@ fn part_with(folder: &Path, records: &[Redaction]) -> Part {
     Tree::make(folder, TREE, keep_out).unwrap();
     crate::testing::state_file(folder);
     let log = crate::part::Log::default();
-    let mut part = Part::start(folder, WriteQueue::of_the_process(), log, OPEN)
-        .unwrap()
-        .part;
+    // A queue of its own, so that no write of another test takes the time of a write in the queue.
+    let queue = Box::leak(Box::new(WriteQueue::new()));
+    let mut part = Part::start(folder, queue, log, OPEN).unwrap().part;
     for record in records {
         part.record(record).unwrap();
     }

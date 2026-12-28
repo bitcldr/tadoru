@@ -126,13 +126,9 @@ fn a_row_that_the_ids_refuse_drops_and_is_counted() {
     Tree::make(root.path(), "telemetry", free()).unwrap();
     crate::testing::state_file(root.path());
     // The ids of a start whose start frame is not synced: they refuse every id.
-    let started = Part::start(
-        root.path(),
-        sqlite_base::write::WriteQueue::of_the_process(),
-        part::Log::default(),
-        NOW,
-    )
-    .unwrap();
+    // A queue of its own, so that no write of another test takes the time of a write in the queue.
+    let queue = Box::leak(Box::new(sqlite_base::write::WriteQueue::new()));
+    let started = Part::start(root.path(), queue, part::Log::default(), NOW).unwrap();
     let (feed, taken, shared, _clock) = feed();
     shared.switches.set(Privacy::STORE_ALL);
     shared.lock().ids = Some(started.ids);

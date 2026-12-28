@@ -95,7 +95,7 @@ pub(crate) struct Run {
     /// The account of the log of the last start: the test binds it before the writer does, and
     /// the writer takes it up.
     pub(crate) account: Option<Arc<Account>>,
-    /// The write queue of the part, where a test gives one of its own.
+    /// The write queue of the part, where a test holds it. Else each start makes a new one.
     pub(crate) queue: Option<&'static sqlite_base::write::WriteQueue>,
     /// The switches of privacy of each start.
     pub(crate) privacy: Privacy,
@@ -189,14 +189,14 @@ impl Run {
     }
 
     /// The part of the log in the state file of the root of the run, made where none stands, with
-    /// its writes in the queue of the run where a test gave one.
+    /// its writes in the queue that the test gave, or in a new one. No write of another test then takes
+    /// the time that a write of this run has in the queue.
     pub(crate) fn part_at(&self) -> super::PartAt {
         crate::testing::state_file(self.root.path());
-        let part = super::PartAt::new(self.root.path());
-        match self.queue {
-            Some(queue) => part.on_queue(queue),
-            None => part,
-        }
+        let queue = self
+            .queue
+            .unwrap_or_else(|| Box::leak(Box::new(sqlite_base::write::WriteQueue::new())));
+        super::PartAt::new(self.root.path()).on_queue(queue)
     }
 
     /// The state file of the run, which holds the part of the log.
