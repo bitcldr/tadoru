@@ -41,9 +41,7 @@ pub use page::{
 pub use places::{LogPlace, Placed, WarningText, Warnings};
 pub use read::{Anchor, Cursor, Limit, Query, Snapshot, Source, Text};
 pub use route::Served;
-#[cfg(all(test, debug_assertions))]
-pub(crate) use watch::LEASED_DELIVERY;
-pub(crate) use watch::{Delivery, Leased, Watch};
+pub(crate) use watch::{Delivery, LEASED_DELIVERY, Leased, Watch};
 
 /// The end of a line that the ring cut, after its first octets.
 const MARK: &[u8] = b" [cut at 64 KiB]\n";

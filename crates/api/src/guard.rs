@@ -1546,7 +1546,7 @@ pub async fn body(
         }
         _ => None,
     };
-    let deadline = from_head.unwrap_or_else(tokio::time::Instant::now) + BODY_WAIT;
+    let deadline = from_head.unwrap_or_else(tokio::time::Instant::now) + state.waits.body();
     // A wait with a timer polls its work first, so a free place or a body already in hand passes a
     // deadline that ran out during the proof. A deadline from the head is held to the clock before
     // the place and after the read.

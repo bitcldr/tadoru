@@ -944,8 +944,8 @@ pub(crate) struct Change<'a> {
     pub(crate) base: Option<u64>,
     /// When the change has to have settled, for a route that tries more than once. Every try waits
     /// until this one instant, so three tries wait `WRITE_TIMEOUT` together and not each, and the
-    /// change still answers inside `REQUEST_TIMEOUT`. `None` is `WRITE_TIMEOUT` from now. Found
-    /// by review.
+    /// change still answers inside `REQUEST_TIMEOUT`. `None` is the wait of a change in
+    /// [`crate::Waits`] from now. Found by review.
     pub(crate) deadline: Option<tokio::time::Instant>,
     /// What the blocking task of the change holds until it ends: the charge of the body whose text
     /// the payload carries, its bytes and, for a large body, its place ([`crate::guard::Charge`]).
@@ -1148,7 +1148,7 @@ pub(crate) async fn change_on(state: &ApiState, headers: &HeaderMap, change: Cha
         keep,
         warned,
     } = change;
-    let until = deadline.unwrap_or_else(|| tokio::time::Instant::now() + WRITE_TIMEOUT);
+    let until = deadline.unwrap_or_else(|| tokio::time::Instant::now() + state.waits.change());
     // A try that starts with no time left would only report that it has not settled, so it is
     // not started, and nothing is recorded.
     if tokio::time::Instant::now() >= until {

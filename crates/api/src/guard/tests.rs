@@ -1066,6 +1066,20 @@ async fn a_body_that_does_not_arrive_is_408_and_gives_its_bytes_back() {
     assert_eq!(state.bodies.left(), (OPEN_BUDGET, PROTECTED_BUDGET));
 }
 
+/// The wait for a body is the one of the state. Break: the time of the server in place of it.
+#[tokio::test(start_paused = true)]
+async fn a_body_waits_for_the_time_of_the_state() {
+    let (_dir, mut state, _manager, _) = crate::testing::served();
+    let wait = std::time::Duration::from_secs(2);
+    let server = state.waits;
+    state.waits = crate::Waits::of_a_test(wait, server.change(), server.request());
+    let router = crate::testing::router(state, crate::Door::Api);
+    let start = tokio::time::Instant::now();
+    let (status, _) = problem(&router, login(SMALL_BODY, Parts::trickle(100))).await;
+    assert_eq!(status, StatusCode::REQUEST_TIMEOUT);
+    assert_eq!(start.elapsed(), wait);
+}
+
 /// A full budget holds the next part for 5 seconds, then answers 503.
 #[tokio::test(start_paused = true)]
 async fn a_full_budget_is_503() {

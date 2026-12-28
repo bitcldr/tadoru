@@ -1059,14 +1059,25 @@ async fn the_proofs_of_a_request_share_its_budget() {
 
 /// A proof that takes most of its budget, a body that takes most of its time, and a change that
 /// never settles still answer with the problem document of the change, before the timeout of
-/// the layer: 3, 10 and 20 seconds, inside 35. It runs for about 32 seconds. Break: a budget of 6
-/// seconds, with the assertion of the sum taken out.
+/// the layer. The three waits are short here, and the time of the request leaves the room past their
+/// sum that the times of the server leave: 3, 10 and 20 seconds inside 35. Breaks: a budget of 6
+/// seconds for the server, with the assertion of the sum taken out; a budget here that takes the
+/// room of the change; a change that waits for the time of the server.
 #[cfg(debug_assertions)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_slow_proof_and_body_leave_room_for_the_change() {
     let hold = Arc::new(crate::testing::Hold::default());
-    let (_dir, state, _manager, _token, _writer) =
+    let (_dir, mut state, _manager, _token, _writer) =
         crate::testing::served_holding(tadoru_core::Role::Admin, Arc::clone(&hold));
+    let server = crate::Waits::SERVER;
+    let room = server
+        .request()
+        .checked_sub(Reads::BUDGET + server.body() + server.change())
+        .expect("the waits of the server fit in the time of its request");
+    let (budget, body_wait, change) = (ms(1000), ms(1500), ms(1000));
+    state.auth_reads = Arc::new(Reads::new(Reads::AT_ONCE, budget));
+    let request = budget + body_wait + change + room;
+    state.waits = crate::Waits::of_a_test(body_wait, change, request);
     hold.held.store(true, Ordering::SeqCst);
     let router = crate::testing::router(state.clone(), crate::Door::Socket);
     let (request, body) = fed_patch();
@@ -1079,9 +1090,9 @@ async fn a_slow_proof_and_body_leave_room_for_the_change() {
             .unwrap();
         (status, String::from_utf8_lossy(&bytes).into_owned())
     });
-    tokio::time::sleep(Reads::BUDGET.saturating_sub(ms(500))).await;
+    tokio::time::sleep(budget.saturating_sub(ms(500))).await;
     held.let_go();
-    tokio::time::sleep(crate::guard::BODY_WAIT.saturating_sub(ms(500))).await;
+    tokio::time::sleep(body_wait.saturating_sub(ms(500))).await;
     body.send(axum::body::Bytes::from_static(br#"{"max_retries":3}"#))
         .unwrap();
     drop(body);

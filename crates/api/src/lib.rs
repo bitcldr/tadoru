@@ -64,6 +64,7 @@ pub mod transfer_identity;
 pub mod tsig_keys;
 mod unsigned;
 pub mod upstreams;
+mod waits;
 pub mod zone_catalog;
 pub mod zone_changes;
 pub mod zone_checkpoint;
@@ -92,6 +93,7 @@ use settings::Live;
 
 pub use guard::{Door, FromDoor};
 pub use problem::Problem;
+pub use waits::Waits;
 pub use zone_consumer::CatalogEnds;
 pub use zone_local_root::{LocalRootLook, LocalRootReason, LocalRootSeen, OutOfUse, SlotWithdrawn};
 pub use zone_refresh::StubRefresh;
@@ -117,6 +119,8 @@ pub struct ApiState {
     /// The places of the reads of `auth` and the budget of one request (`auth::Reads`). Every read
     /// of the store by a handler goes through `auth::read`, on a blocking thread.
     pub auth_reads: Arc<auth::Reads>,
+    /// The times of one request. The server passes [`Waits::SERVER`].
+    pub waits: Waits,
     /// How many changes may be waiting for the write path at once.
     ///
     /// Every change queues a blocking task that waits for the one write lock. A
@@ -393,6 +397,7 @@ impl Blocking {
 /// The outermost layer inserts `door` into every request, so no request reaches a handler without
 /// the door that it came through.
 pub fn router(state: ApiState, door: Door) -> Router {
+    let whole = state.waits.request();
     Router::new()
         .nest("/api", routes::router_of(door))
         // The choke point of the refusals of a settings body, inside the guard of the body, which
@@ -434,7 +439,9 @@ pub fn router(state: ApiState, door: Door) -> Router {
         .layer(axum::middleware::from_fn(timeout))
         // The bound of each request starts where the service is called, as the timer of the layer
         // of tower-http did, so each route keeps its whole budget.
-        .layer(tower::util::MapRequestLayer::new(bounded))
+        .layer(tower::util::MapRequestLayer::new(
+            move |request: axum::extract::Request| bounded(request, whole),
+        ))
         .layer(axum::Extension(door))
         // The counts of a TCP door, which a problem names and the door labels.
         .layer(axum::middleware::map_response(
@@ -457,10 +464,10 @@ pub(crate) struct RequestBound {
 }
 
 impl RequestBound {
-    /// A bound that starts now.
-    fn starting_now() -> Self {
+    /// A bound of `whole` that starts now.
+    fn starting_now(whole: std::time::Duration) -> Self {
         Self {
-            until: tokio::time::Instant::now() + REQUEST_TIMEOUT,
+            until: tokio::time::Instant::now() + whole,
             late: Arc::default(),
         }
     }
@@ -484,11 +491,14 @@ impl RequestBound {
     }
 }
 
-/// Put the bound of `request` in its extensions, from now.
-fn bounded(mut request: axum::extract::Request) -> axum::extract::Request {
+/// Put the bound of `request` in its extensions, `whole` from now.
+fn bounded(
+    mut request: axum::extract::Request,
+    whole: std::time::Duration,
+) -> axum::extract::Request {
     request
         .extensions_mut()
-        .insert(RequestBound::starting_now());
+        .insert(RequestBound::starting_now(whole));
     request
 }
 
@@ -506,7 +516,7 @@ async fn timeout(
         .extensions()
         .get::<RequestBound>()
         .cloned()
-        .unwrap_or_else(RequestBound::starting_now);
+        .unwrap_or_else(|| RequestBound::starting_now(REQUEST_TIMEOUT));
     tokio::select! {
         biased;
         () = tokio::time::sleep_until(bound.until) => match bound.late.get() {
@@ -809,7 +819,23 @@ async fn serve_on(
     state: ApiState,
     owner: Option<u32>,
 ) -> std::io::Result<()> {
-    serve_app_on(listener, router(state, Door::Socket), owner).await
+    let bounds = SocketBounds::SERVER;
+    serve_app_on(listener, router(state, Door::Socket), owner, bounds).await
+}
+
+/// How long a connection of the socket gives a leased body, and how long its close may take.
+#[derive(Debug, Clone, Copy)]
+struct SocketBounds {
+    leased: std::time::Duration,
+    shutdown: std::time::Duration,
+}
+
+impl SocketBounds {
+    /// The bounds of the server.
+    const SERVER: Self = Self {
+        leased: logs::LEASED_DELIVERY,
+        shutdown: tcp::SHUTDOWN_BOUND,
+    };
 }
 
 /// [`serve_on`], with the router `app`, which a test can give a route of its own.
@@ -817,6 +843,7 @@ async fn serve_app_on(
     listener: tokio::net::UnixListener,
     app: Router,
     owner: Option<u32>,
+    bounds: SocketBounds,
 ) -> std::io::Result<()> {
     // No accept error ends the loop: an error about one peer, or a run of too many open files,
     // would otherwise end the management API with it. The rule is the one of the doors.
@@ -847,7 +874,7 @@ async fn serve_app_on(
             // The deadline of each page of the log that this connection serves. The transport
             // counts its flushes for it, so a leased page keeps its lease until its last bytes
             // left the buffer of HTTP, or until the connection drops.
-            let watch = logs::Watch::new();
+            let watch = logs::Watch::leasing(bounds.leased);
             let io = hyper_util::rt::TokioIo::new(watch.io(stream));
             let watched = watch.clone();
             // One connection, one task. `hyper` serves the router directly rather
@@ -903,7 +930,7 @@ async fn serve_app_on(
                             "a body was not taken within its deadline, so its API connection \
                              closes"
                         );
-                        let bound = due + tcp::SHUTDOWN_BOUND;
+                        let bound = due + bounds.shutdown;
                         match ends {
                             None => {
                                 ends = Some(bound);
@@ -1522,6 +1549,7 @@ pub(crate) mod testing {
             seal_key: None,
             attempts: Arc::new(auth::Attempts::default()),
             auth_reads: Arc::default(),
+            waits: Waits::SERVER,
             writing: Arc::new(tokio::sync::Semaphore::new(WRITING_AT_ONCE)),
             checking: Arc::new(tokio::sync::Semaphore::new(CHECKING_AT_ONCE)),
             looking: Arc::new(tokio::sync::Semaphore::new(LOOKING_AT_ONCE)),
@@ -1885,6 +1913,7 @@ pub(crate) mod testing {
             seal_key: None,
             attempts: Arc::new(auth::Attempts::default()),
             auth_reads: Arc::default(),
+            waits: Waits::SERVER,
             writing: Arc::new(tokio::sync::Semaphore::new(WRITING_AT_ONCE)),
             checking: Arc::new(tokio::sync::Semaphore::new(CHECKING_AT_ONCE)),
             looking: Arc::new(tokio::sync::Semaphore::new(LOOKING_AT_ONCE)),
@@ -2572,7 +2601,12 @@ mod tests {
         let path = dir.path().join("watch.sock");
         let listener = tokio::net::UnixListener::bind(&path).unwrap();
         let stall = testing::Stall::new(DEADLINE);
-        let task = tokio::spawn(serve_app_on(listener, stall.router(), None));
+        let task = tokio::spawn(serve_app_on(
+            listener,
+            stall.router(),
+            None,
+            SocketBounds::SERVER,
+        ));
 
         let (mut stalled, connection) = client_of(&path).await;
         let sent = tokio::time::Instant::now();
@@ -2641,7 +2675,12 @@ mod tests {
         let path = dir.path().join("taken.sock");
         let listener = tokio::net::UnixListener::bind(&path).unwrap();
         let stall = testing::Stall::new(DEADLINE);
-        let task = tokio::spawn(serve_app_on(listener, stall.router(), None));
+        let task = tokio::spawn(serve_app_on(
+            listener,
+            stall.router(),
+            None,
+            SocketBounds::SERVER,
+        ));
         let (mut client, connection) = client_of(&path).await;
         let answer = tokio::time::timeout(AT_MOST, client.send_request(asked("/page")))
             .await
@@ -2674,27 +2713,40 @@ mod tests {
         task.abort();
     }
 
+    /// The bounds of the socket of the server: 20 seconds for a leased body and 10 for the close.
+    /// Break: another number in either.
+    #[test]
+    fn the_bounds_of_the_socket_are_those_of_the_server() {
+        let bounds = SocketBounds::SERVER;
+        assert_eq!(bounds.leased, std::time::Duration::from_secs(20));
+        assert_eq!(bounds.shutdown, std::time::Duration::from_secs(10));
+    }
+
     /// A leased page of the log on the socket, through the registration that the routes of the
     /// log use, for three clients at once: one reads nothing, one reads a part, and one goes away.
     /// A page of 1,000 long rows does not fit the buffers of the socket, so hyper and the socket
     /// hold its last bytes. The lease of the client that went away comes back at once. The two
     /// others hold theirs up to the leased deadline, and give it back by the shutdown bound from
-    /// it, with one second of slack. Breaks: register a leased body with the 30 seconds of a whole
-    /// body, and the leases come back late. No wait on the watch in the task of a socket
-    /// connection, and they never come back.
+    /// it, with one second of slack. The two bounds are short here: 5 seconds and 2. Breaks:
+    /// register a leased body with the 30 seconds of a whole body, and the leases come back late.
+    /// No wait on the watch in the task of a socket connection, and they never come back.
     #[cfg(all(unix, debug_assertions))]
     #[tokio::test(flavor = "multi_thread")]
     async fn a_leased_page_on_the_socket_gives_its_lease_back_by_its_bound() {
         use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
         const AT_MOST: std::time::Duration = std::time::Duration::from_secs(10);
         let slack = std::time::Duration::from_secs(1);
+        let bounds = SocketBounds {
+            leased: std::time::Duration::from_secs(5),
+            shutdown: std::time::Duration::from_secs(2),
+        };
         let (_log, running) = testing::filled_log().await;
         let leases = || query_log::testing::leases(&running.store).unwrap();
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("leased.sock");
         let listener = tokio::net::UnixListener::bind(&path).unwrap();
         let app = testing::leased_router_as_served(running.store.clone());
-        let task = tokio::spawn(serve_app_on(listener, app, None));
+        let task = tokio::spawn(serve_app_on(listener, app, None, bounds));
         let ask: &[u8] = b"GET /leased HTTP/1.1\r\nHost: localhost\r\n\r\n";
         let mut silent = tokio::net::UnixStream::connect(&path).await.unwrap();
         let mut partial = tokio::net::UnixStream::connect(&path).await.unwrap();
@@ -2716,19 +2768,16 @@ mod tests {
             testing::within(AT_MOST, || leases() == 2).await,
             "the page of the client that went away kept its lease"
         );
-        tokio::time::sleep_until(sent + logs::LEASED_DELIVERY - slack).await;
+        tokio::time::sleep_until(sent + bounds.leased - slack).await;
         assert_eq!(leases(), 2, "a lease went before the deadline");
         assert!(
-            testing::within(tcp::SHUTDOWN_BOUND + 3 * slack, || leases() == 0).await,
+            testing::within(bounds.shutdown + 3 * slack, || leases() == 0).await,
             "a lease is out past its bound"
         );
         let given = sent.elapsed();
+        assert!(given >= bounds.leased, "the leases went after {given:?}");
         assert!(
-            given >= logs::LEASED_DELIVERY,
-            "the leases went after {given:?}"
-        );
-        assert!(
-            given <= logs::LEASED_DELIVERY + tcp::SHUTDOWN_BOUND + slack,
+            given <= bounds.leased + bounds.shutdown + slack,
             "the leases went past their bound: {given:?}"
         );
         drop((silent, partial));

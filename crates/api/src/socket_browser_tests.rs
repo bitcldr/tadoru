@@ -24,7 +24,12 @@ fn serving(
     assert!(owner.is_some(), "the owner of the test folder is unknown");
     (
         path,
-        tokio::spawn(super::serve_app_on(listener, app, owner)),
+        tokio::spawn(super::serve_app_on(
+            listener,
+            app,
+            owner,
+            super::SocketBounds::SERVER,
+        )),
     )
 }
 

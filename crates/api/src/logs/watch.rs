@@ -290,7 +290,7 @@ impl Drop for Owned {
 
 /// The bodies of one connection that are not sent yet, each with its deadline. A clone is another
 /// handle to the same connection's watch.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub(crate) struct Watch(Arc<Inner>);
 
 impl std::fmt::Debug for Watch {
@@ -303,6 +303,8 @@ impl std::fmt::Debug for Watch {
 
 #[derive(Default)]
 struct Inner {
+    /// How long a leased body of this connection may take to go out, from [`Watch::leasing`].
+    leased: Duration,
     /// The flushes of the transport of the connection, where one counts them.
     flushes: Arc<Flushes>,
     /// The slot of each body and its deadline. A body that went out, or whose bytes the watch
@@ -320,7 +322,15 @@ struct Inner {
 impl Watch {
     /// The watch of a new connection, with no body.
     pub(crate) fn new() -> Self {
-        Self::default()
+        Self::leasing(LEASED_DELIVERY)
+    }
+
+    /// The same, where a leased body has `leased` to go out, in place of [`LEASED_DELIVERY`].
+    pub(crate) fn leasing(leased: Duration) -> Self {
+        Self(Arc::new(Inner {
+            leased,
+            ..Inner::default()
+        }))
     }
 
     /// The transport `io` of the connection, which counts its flushes for this watch: a leased
@@ -362,15 +372,15 @@ impl Watch {
         }
     }
 
-    /// Hold the leased chunks of `next` for their delivery, with the deadline of
-    /// [`LEASED_DELIVERY`] from now, and give the body that sends them. The body asks for one
-    /// chunk at each poll of the transport, and the transport holds the chunk, with its share of
-    /// the lease, until it drops it. The body stays out while the transport holds a chunk.
+    /// Hold the leased chunks of `next` for their delivery, with the deadline that this connection
+    /// gives a leased body from now, and give the body that sends them. The body asks for one chunk
+    /// at each poll of the transport, and the transport holds the chunk, with its share of the
+    /// lease, until it drops it. The body stays out while the transport holds a chunk.
     pub(crate) fn register_leased(
         &self,
         next: impl FnMut() -> Option<query_log::BodyChunk> + Send + 'static,
     ) -> Delivery {
-        self.register_leased_by(next, Instant::now() + LEASED_DELIVERY)
+        self.register_leased_by(next, Instant::now() + self.0.leased)
     }
 
     /// [`Self::register_leased`] with the deadline `at`.

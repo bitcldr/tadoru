@@ -16,6 +16,7 @@ impl Rig {
             seal_key: None,
             attempts: Arc::default(),
             auth_reads: Arc::default(),
+            waits: api::Waits::SERVER,
             writing: Arc::new(tokio::sync::Semaphore::new(api::WRITING_AT_ONCE)),
             checking: Arc::new(tokio::sync::Semaphore::new(api::CHECKING_AT_ONCE)),
             looking: Arc::new(tokio::sync::Semaphore::new(api::LOOKING_AT_ONCE)),
