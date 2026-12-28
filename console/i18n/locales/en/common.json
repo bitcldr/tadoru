@@ -2693,9 +2693,27 @@
           "other": "A newer server gives a state that this console does not know. The log of the server names the listener and its sockets.",
           "restart": "A listener with a device answers only the queries that arrive on that device, and these sockets, the doors of the listener, do not hold the device of its name. The saved settings name another device for this address, so a restart binds {{entry}} in its place. Restart the server once that device is in place."
         },
-        "localRoot": "The local root is a copy of the root zone that the resolver reads in place of the root servers. The copy is out of use for more than 15 minutes, so the resolver asks the root servers. The words of the server say why. Zones shows the zone."
+        "localRoot": "The local root is a copy of the root zone that the resolver reads in place of the root servers. The copy is out of use for more than 15 minutes, so the resolver asks the root servers. The words of the server say why. Zones shows the zone.",
+        "held": {
+          "off": "A zone with this name is turned off. The link opens it. Turn it on. If the name still gives no answer, the page of the zone says why.",
+          "on": "A zone with this name is on. The link opens it.",
+          "decide": "No zone has this name. A resolver that checks DNSSEC signatures refuses an answer with no signature, so the server gives none. An administrator decides about the name. Zones has the steps and the command.",
+          "retries": "The server tries the step again by itself. If this line stays, read the log of the server, and restart the server.",
+          "restart": "Read the log of the server. It says which place does not read. Correct that, and restart the server.",
+          "log": "Read the log of the server. It says why.",
+          "unread": "The name was signed with DNSSEC, or can have been. Zones lists the name."
+        },
+        "signingClock": {
+          "no-time-witness": "A DS record names the key of a zone in the zone above it. The server waits for days before it says that the record can go there, and it counts these waits only with a clock that it trusts. The zones answer as before. A time client, a program that sets the clock from the internet, confirms the clock by itself.",
+          "other": "The gray words above say what to do."
+        }
       },
-      "localRoot": "The resolver does not use its local copy of the root zone"
+      "localRoot": "The resolver does not use its local copy of the root zone",
+      "held": "The name {{name}} gives no answer",
+      "signingClock": {
+        "no-time-witness": "The signing of zones waits for somebody to confirm the clock",
+        "other": "The clock for the signing of zones needs your attention"
+      }
     },
     "cards": {
       "queries": "Queries",
@@ -5353,6 +5371,30 @@
           "require": "Require",
           "other": "{{policy}}"
         }
+      }
+    },
+    "held": {
+      "title": "Held names",
+      "about": "The server gives no answer for these names, nor for the names below them. A resolver that checks DNSSEC signatures refuses an answer with no signature, so no answer is the safer way.",
+      "unread": "The server did not say if it holds names back. Read again to try once more.",
+      "why": {
+        "signing_held": "The server does not know which key the parent zone names.",
+        "signed_before": "The server signed this name before, and no signed zone is there now.",
+        "signing_owed": "A step of the signing of this name did not end.",
+        "signing_lost": "The server lost its record of the names that it signed.",
+        "signing_files": "A file of a signed version of the zone is in the way.",
+        "waits_for_signature": "The server made no signature for this name yet.",
+        "not_served": "The server does not serve this name now.",
+        "other": "Something else than the signing stops this name.",
+        "newer": "The server gives the reason {{reason}}, which this console does not know."
+      },
+      "step": {
+        "off": "A zone with this name is turned off. Turn it on. If the name still gives no answer, the page of the zone says why.",
+        "on": "A zone with this name is on. Open its page to see its state.",
+        "decide": "No zone has this name, so an administrator decides. A wrong step makes the name fail for each resolver that checks signatures. To give the name up, first delete its DS record, the one that names its key, at the parent zone. From the moment when no server of the parent zone has it, wait 7 days, or its longest TTL and 3 days where that is longer. Then run this command on the host of the server. It shows what stands, and changes nothing until somebody types the name. After it, this version of the server does not sign the name again.",
+        "retries": "The server tries the step again by itself. If this line stays, read the log of the server, and restart the server.",
+        "restart": "Read the log of the server. It says which place does not read. Correct that, and restart the server.",
+        "log": "Read the log of the server. It says why."
       }
     }
   },

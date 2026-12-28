@@ -2,6 +2,7 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 
 import type { Health } from "../../../lib/api/health.ts"
+import type { ZoneRow } from "../../../lib/api/zones.ts"
 import type { Info } from "../../../lib/api/info.ts"
 import type { InnerSwitch, Switch } from "../../../lib/blocking/switch.ts"
 import {
@@ -1804,5 +1805,72 @@ test("no state of the API document gets the line of an unknown state", () => {
     const zones = [{ zone: "home", state, reason: "a reason" }] as Health["zones"]
     const keys = healthProblems({ ...BASE, zones }, NOW, null).map(({ key }) => key)
     assert.equal(keys.includes("overview.health.zoneOther"), false, state)
+  }
+})
+
+const HELD: Health = { ...BASE, withheld_names: [{ name: "example.org.", reason: "signed_before" }] }
+const zoneOf = (enabled: boolean) => ({ id: "ex", name: "example.org.", kind: "primary", enabled }) as ZoneRow
+
+test("a report with no held name and no clock of the signing gives no problem", () => {
+  assert.deepEqual(healthProblems({ ...BASE, withheld_names: [] }, NOW, null, []), [])
+})
+
+test("a held name with no zone fails, and opens the Zones page", () => {
+  assert.deepEqual(healthProblems(HELD, NOW, null, []), [
+    {
+      key: "overview.health.held",
+      level: "failing",
+      values: { name: "example.org" },
+      why: { key: "zones.held.why.signed_before", values: {} },
+      help: { key: "overview.health.help.held.decide", values: {} },
+      href: "/zones/",
+    },
+  ])
+})
+
+test("a held name of a zone that is turned off opens the zone, and says nothing of an administrator", () => {
+  const [problem, ...others] = healthProblems(HELD, NOW, null, [zoneOf(false)])
+  assert.equal(others.length, 0)
+  assert.deepEqual(
+    [problem?.zone, problem?.href, problem?.help?.key],
+    ["ex", undefined, "overview.health.help.held.off"],
+  )
+  assert.doesNotMatch(String(english("overview.health.help.held.off")), /administrator/)
+})
+
+test("a held name before the list of the zones reads sends nobody to a decision", () => {
+  const [problem] = healthProblems(HELD, NOW, null)
+  assert.deepEqual([problem?.href, problem?.help?.key], ["/zones/", "overview.health.help.held.unread"])
+  assert.doesNotMatch(String(english("overview.health.help.held.unread")), /administrator/)
+})
+
+test("each held name has its own problem", () => {
+  const withheld_names = [
+    { name: "a.example.", reason: "signing_held" as const },
+    { name: "b.example.", reason: "signing_owed" as const },
+  ]
+  const problems = healthProblems({ ...BASE, withheld_names }, NOW, null, [])
+  assert.deepEqual(
+    problems.map((problem) => [problem.values.name, problem.help?.key]),
+    [
+      ["a.example", "overview.health.help.held.decide"],
+      ["b.example", "overview.health.help.held.retries"],
+    ],
+  )
+})
+
+test("the clock of the signing needs a look, with the words of the server", () => {
+  const states = ["no-time-witness", laterWord<"no-time-witness">("no-hour")] as const
+  for (const state of states) {
+    const word = state === "no-time-witness" ? state : "other"
+    assert.deepEqual(healthProblems({ ...BASE, signing_clock: { state, way_out: "run a command" } }, NOW, null), [
+      {
+        key: `overview.health.signingClock.${word}`,
+        level: "degraded",
+        values: {},
+        detail: "run a command",
+        help: { key: `overview.health.help.signingClock.${word}`, values: {} },
+      },
+    ])
   }
 })

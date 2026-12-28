@@ -456,3 +456,18 @@ test("a first read that failed says so in words too, with Try again", () => {
   const box = screen.getByRole("region", { name: words("overview.health.unknown") })
   assert.equal(within(box).getByRole("button", { name: words("feedback.tryAgain") }) !== null, true)
 })
+
+test("the popup says why a name gives no answer, over what to do", async () => {
+  const health: Health = { ...BASE, withheld_names: [{ name: "gone.example.", reason: "signed_before" }] }
+  status(read(health, { zones: [] }))
+  await userEvent.setup().click(button())
+  await waitFor(() => assert.equal(popup() === null, false))
+  const item = within(popup() as HTMLElement).getByRole("listitem")
+  assert.equal(
+    item.textContent,
+    words("overview.health.held", { name: "gone.example" }) +
+      words("zones.held.why.signed_before") +
+      words("overview.health.help.held.decide"),
+  )
+  assert.equal(within(item).getByRole("link").getAttribute("href"), "/zones/")
+})

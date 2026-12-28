@@ -40,6 +40,33 @@ export const OVERVIEW_WORDS: readonly (readonly [string, string])[] = [
   ["overview.health.zoneSigning.not_renewed", "Nothing makes new signatures for the zone {{zone}}"],
   ["overview.health.zoneSigning.expire_too_long", "The EXPIRE of the zone {{zone}} is too long for its signatures"],
   ["overview.health.zoneSigning.no_room_for_rollover", "The server has no room to change the key of the zone {{zone}}"],
+  ["overview.health.held", "The name {{name}} gives no answer"],
+  ["overview.health.signingClock.no-time-witness", "The signing of zones waits for somebody to confirm the clock"],
+  ["overview.health.signingClock.other", "The clock for the signing of zones needs your attention"],
+  [
+    "overview.health.help.held.off",
+    "A zone with this name is turned off. The link opens it. Turn it on. If the name still gives no answer, the page of the zone says why.",
+  ],
+  ["overview.health.help.held.on", "A zone with this name is on. The link opens it."],
+  [
+    "overview.health.help.held.decide",
+    "No zone has this name. A resolver that checks DNSSEC signatures refuses an answer with no signature, so the server gives none. An administrator decides about the name. Zones has the steps and the command.",
+  ],
+  [
+    "overview.health.help.held.retries",
+    "The server tries the step again by itself. If this line stays, read the log of the server, and restart the server.",
+  ],
+  [
+    "overview.health.help.held.restart",
+    "Read the log of the server. It says which place does not read. Correct that, and restart the server.",
+  ],
+  ["overview.health.help.held.log", "Read the log of the server. It says why."],
+  ["overview.health.help.held.unread", "The name was signed with DNSSEC, or can have been. Zones lists the name."],
+  [
+    "overview.health.help.signingClock.no-time-witness",
+    "A DS record names the key of a zone in the zone above it. The server waits for days before it says that the record can go there, and it counts these waits only with a clock that it trusts. The zones answer as before. A time client, a program that sets the clock from the internet, confirms the clock by itself.",
+  ],
+  ["overview.health.help.signingClock.other", "The gray words above say what to do."],
   ["overview.health.tokens_one", "{{count, number}} API token ends within 14 days"],
   ["overview.health.tokens", "{{count, number}} API tokens end within 14 days"],
   ["overview.health.localRoot", "The resolver does not use its local copy of the root zone"],

@@ -234,9 +234,10 @@ export function afterChange(change: Change): Action[] {
     case "sessions":
       return [invalidate(keys.sessions, false)]
     case "zone-list":
-      return [invalidate(keys.zones), ...newRevision()]
+      return [invalidate(keys.zones), invalidate(keys.health), ...newRevision()]
+    // The health names each name that gives no answer once its zone is off or gone.
     case "zone":
-      return [invalidate(keys.zones), invalidate(keys.zone(change.id)), ...newRevision()]
+      return [invalidate(keys.zones), invalidate(keys.zone(change.id)), invalidate(keys.health), ...newRevision()]
     case "zone-file":
       return [...afterChange({ kind: "zone", id: change.id }), reset(keys.records(change.id))]
     case "records":

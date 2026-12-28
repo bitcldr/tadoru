@@ -6,9 +6,11 @@ import { isSameDay } from "date-fns"
 
 import type { Health, SharedSecretName } from "../../lib/api/health.ts"
 import type { Info } from "../../lib/api/info.ts"
+import type { ZoneRow } from "../../lib/api/zones.ts"
 import { SECRETS } from "../../lib/drafts/fields.ts"
 import { type Switch, switchAt, switchOf } from "../../lib/blocking/switch.ts"
 import { formatHour, formatHourOfDate } from "../../lib/format.ts"
+import { heldNames, type HeldName } from "../../lib/held-names.ts"
 import { DAY_MS } from "../../lib/hours.ts"
 import { canOpen } from "../../lib/navigation.ts"
 import type { Phrase } from "../../lib/phrase.ts"
@@ -37,6 +39,8 @@ export type HealthProblem = Phrase & {
   // The id of the zone of the problem, whose page it links to.
   zone?: string
   help?: Phrase
+  // Why, in the words of the console, over the line of help.
+  why?: Phrase
   // What to do, in order, where the line of help needs more than one step.
   steps?: readonly Phrase[]
 }
@@ -51,6 +55,7 @@ export type HealthPage =
   | "/settings/keys/"
   | "/settings/accounts/"
   | "/account/"
+  | "/zones/"
 
 type Certificate = NonNullable<Health["certificates"]>[number]
 
@@ -245,7 +250,14 @@ const WITNESS_STEPS: Record<WitnessStop, readonly string[]> = {
 // `current` is the state of the switch that lineProblems works out, or null
 // when nothing says that blocking is off. The problem of blocking comes from
 // it, and `blocking_disabled` is not used here.
-export function healthProblems(health: Health, now: number, current: Switch | null): HealthProblem[] {
+// `zones` is the list of the zones, or null where it did not read. It says whether a zone that is turned
+// off has a name that gives no answer.
+export function healthProblems(
+  health: Health,
+  now: number,
+  current: Switch | null,
+  zones: readonly ZoneRow[] | null = null,
+): HealthProblem[] {
   const problems: HealthProblem[] = []
   const { blocking, dnssec, clock, discovery, last_failure: lastFailure } = health
 
@@ -352,6 +364,8 @@ export function healthProblems(health: Health, now: number, current: Switch | nu
         : {}),
     })
   }
+  for (const held of heldNames(health.withheld_names ?? [], zones)) problems.push(heldProblem(held))
+  if (health.signing_clock) problems.push(signingClockProblem(health.signing_clock))
   // The walk of the resolver has not read the copy of the local root for more
   // than 15 minutes, for a fault, so it asks the root servers. The words of the
   // server say why.
@@ -393,8 +407,9 @@ export function healthProblems(health: Health, now: number, current: Switch | nu
 // A health answer with the time of its read, in epoch milliseconds. The
 // overview keeps it, and builds the problems at each render.
 // `info` is the answer of GET /api/info, absent or null where it failed: a
-// server that waits for a restart gives one more problem.
-export type HealthRead = { health: Health; readAt: number; info?: Info | null }
+// server that waits for a restart gives one more problem. `zones` is the list of the zones, which the
+// overview reads only while a name gives no answer.
+export type HealthRead = { health: Health; readAt: number; info?: Info | null; zones?: readonly ZoneRow[] | null }
 
 // The problems of the status icon at a render. `clock` is the time of the
 // browser at the render. The later of the clock and the read is the time of
@@ -404,7 +419,8 @@ export type HealthRead = { health: Health; readAt: number; info?: Info | null }
 // With no Switch, the end of a timed off in `blocking_disabled` counts from
 // the time of the read, so the problem goes at its end.
 export function lineProblems(read: HealthRead, clock: number, current: Switch | null): HealthProblem[] {
-  const problems = healthProblems(read.health, Math.max(clock, read.readAt), knownSwitch(read, current))
+  const now = Math.max(clock, read.readAt)
+  const problems = healthProblems(read.health, now, knownSwitch(read, current), read.zones)
   const restart = restartProblem(withoutTelemetry(read.info, problems))
   return restart ? [...problems, restart] : problems
 }
@@ -477,6 +493,35 @@ function blockingProblem(current: Switch, now: number): HealthProblem | null {
   if (end === null) return { key: "overview.health.blockingOff", level: "degraded", values: {} }
   const time = isSameDay(end, now) ? formatHour(end) : formatHourOfDate(end)
   return { key: "overview.health.blockingTill", level: "degraded", values: { time } }
+}
+
+// A name that gives no answer because of its signing. It opens the zone that has the name, or else the
+// Zones page, which has the command for an administrator.
+function heldProblem({ name, why, step, zone }: HeldName): HealthProblem {
+  return {
+    key: "overview.health.held",
+    level: "failing",
+    values: { name },
+    why,
+    help: { key: `overview.health.help.held.${step}`, values: {} },
+    ...(zone === undefined ? { href: "/zones/" } : { zone }),
+  }
+}
+
+type SigningClock = NonNullable<Health["signing_clock"]>
+const SIGNING_CLOCK_STATES = new Set<string>(["no-time-witness"] satisfies SigningClock["state"][])
+
+// The waits of the signing stand still until a person says that the clock is right. The zones answer
+// as before, so it is degraded. The words of the server give the command.
+function signingClockProblem({ state, way_out: wayOut }: SigningClock): HealthProblem {
+  const word = SIGNING_CLOCK_STATES.has(state) ? state : "other"
+  return {
+    key: `overview.health.signingClock.${word}`,
+    level: "degraded",
+    values: {},
+    detail: wayOut,
+    help: { key: `overview.health.help.signingClock.${word}`, values: {} },
+  }
 }
 
 // The key names the state. `count` is the whole days left, and is absent

@@ -101,16 +101,22 @@ const TABLE: [Change, Action[]][] = [
   ],
   [{ kind: "sessions" }, [invalidate(["sessions"], false)]],
   [{ kind: "token" }, [invalidate(["accounts", "list"]), invalidate(["tokens"]), restart(["accounts", "history"])]],
-  [{ kind: "zone-list" }, [invalidate(["zones", "list"]), restart(["revisions", "list"])]],
+  [{ kind: "zone-list" }, [invalidate(["zones", "list"]), invalidate(["health"]), restart(["revisions", "list"])]],
   [
     { kind: "zone", id: "z1" },
-    [invalidate(["zones", "list"]), invalidate(["zones", "one", "z1"]), restart(["revisions", "list"])],
+    [
+      invalidate(["zones", "list"]),
+      invalidate(["zones", "one", "z1"]),
+      invalidate(["health"]),
+      restart(["revisions", "list"]),
+    ],
   ],
   [
     { kind: "zone-file", id: "z1" },
     [
       invalidate(["zones", "list"]),
       invalidate(["zones", "one", "z1"]),
+      invalidate(["health"]),
       restart(["revisions", "list"]),
       reset(["zones", "records", "z1"]),
     ],

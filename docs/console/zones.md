@@ -43,6 +43,33 @@ A setting of a zone can reach past its records. So the server changes the settin
 Some settings of a zone take their value from the DNS settings. An account that cannot see the DNS settings reads
 "This account cannot see this list." in place of that value.
 
+## Held names
+
+A box over the list has the title "Held names" while the server gives no answer for a name because of its
+signing, and no zone that is on has this name. A resolver that checks DNSSEC signatures refuses an answer
+with no signature. So for a name that was signed, no answer is safer than an answer with no signature.
+On a normal day, there is no box.
+
+Each name has a line that says why, and a gray line that says what to do:
+
+| The name                                               | What to do                                                                                               |
+| ------------------------------------------------------ | -------------------------------------------------------------------------------------------------------- |
+| A zone with it is turned off                           | Click the name to open the zone, and turn the zone on. It needs no decision about the signing            |
+| No zone has it                                         | An administrator decides. The box has the command for the host of the server                             |
+| A step of its signing did not end                      | Nothing at first, because the server tries again. If the line stays, read the log and restart the server |
+| The server lost its record of the names that it signed | Read the log, correct the place that it names, and restart the server                                    |
+
+The console has no button that ends the signing of a name. The command is `tadoru zone signing override`
+with `--leave`. Before you run it, delete the DS record at the parent zone. From the moment when no server
+of the parent has it, wait 7 days, or its longest TTL and 3 days where that is longer. If you run it
+earlier, each resolver that still has the record refuses the name. The command shows what stands, and
+changes nothing until you type the name. After it, this version of the server does not sign the name again.
+[Signed zones](../server/signing.md#a-held-zone) has more about it.
+
+The box needs `view` on `node` and on `zones`. "Read again" reads it too. If the list of the zones does not
+load, the box shows each name with its reason alone, because the page cannot say if a zone has the name. If
+the page says "The server did not say if it holds names back", click "Read again".
+
 ## Find a zone
 
 Type a part of a name in "Find a zone". The list follows while you type. Under the field, each kind of the

@@ -8,6 +8,7 @@ import { test } from "node:test"
 import i18next from "i18next"
 
 import type { Health } from "../../../lib/api/health.ts"
+import type { ZoneRow } from "../../../lib/api/zones.ts"
 import type { Info } from "../../../lib/api/info.ts"
 import { healthProblems, lineProblems, problemHelp } from "../../../features/overview/health.ts"
 import { SERIES } from "../../../features/overview/series.ts"
@@ -39,6 +40,10 @@ const SECRET_REASONS: SecretReason[] = [
   "directory_unread",
   "unsettled",
 ]
+
+// A reason of each step for a name that gives no answer.
+const WITHHELD_REASONS = ["signed_before", "signing_owed", "signing_lost", "signing_files"] as const
+const zoneOf = (enabled: boolean) => ({ id: "ex", name: "signed_before.example.", enabled }) as ZoneRow
 
 // Each reason, and one of a newer server, of a secret of the node and of a
 // shared one: the two kinds have their own texts for a bad value.
@@ -179,6 +184,8 @@ test("each problem that the helpers give has its line of help", () => {
     discovery: { ok: false, local_answer: [], name: "dns.example", sets: [] },
     dnssec: { ok: false },
     last_failure: { revision: 2 } as Health["last_failure"],
+    withheld_names: WITHHELD_REASONS.map((reason) => ({ name: `${reason}.example.`, reason })),
+    signing_clock: { state: "no-time-witness", way_out: "run a command" },
     exposure: (["allow_recursion", "rate_bypass", laterWord<ExposureSetting>("allow_everything")] as const).map(
       (setting) => ({
         setting,
@@ -220,6 +227,9 @@ test("each problem that the helpers give has its line of help", () => {
   const info = { waits_for_restart: ["listen"] } as unknown as Info
   const problems = [
     ...lineProblems({ health: sick, readAt: 0, info }, 0, null),
+    ...[[], [zoneOf(false)], [zoneOf(true)]].flatMap((zones) =>
+      lineProblems({ health: sick, readAt: 0, zones }, 0, null),
+    ),
     ...(["off", laterWord<BlockingState>("paused")] as const).flatMap((state) =>
       SETTINGS.flatMap((enabled) =>
         [3600, null].flatMap((remaining_seconds) =>
@@ -238,7 +248,11 @@ test("each problem that the helpers give has its line of help", () => {
       ),
     ),
     ...healthProblems(
-      { ...sick, certificates: [{ file: "certs/dot.pem", ok: false, state: laterWord("revoked") }] },
+      {
+        ...sick,
+        certificates: [{ file: "certs/dot.pem", ok: false, state: laterWord("revoked") }],
+        signing_clock: { state: laterWord("no-hour"), way_out: "run a command" },
+      },
       0,
       null,
     ),
@@ -266,6 +280,9 @@ test("each problem that the helpers give has its line of help", () => {
     "zoneSigning.not_renewed",
     "zoneSigning.expire_too_long",
     "zoneSigning.no_room_for_rollover",
+    ...["off", "on", "decide", "retries", "restart", "log", "unread"].map((step) => `held.${step}`),
+    "signingClock.no-time-witness",
+    "signingClock.other",
     "witness.bound",
     "witness.fenced",
     "witness.history_lost",

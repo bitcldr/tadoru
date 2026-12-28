@@ -22,6 +22,7 @@ import { usePolling } from "@/hooks/use-polling"
 import { sourcesQuery } from "@/lib/api/blocklists"
 import { devicesQuery } from "@/lib/api/devices"
 import { healthQuery } from "@/lib/api/health"
+import { zonesQuery } from "@/lib/api/zones"
 import { NO_HEALTH_PROBLEM_TYPE } from "@/lib/api/problem"
 import { keys } from "@/lib/api/keys"
 import { latencyPanel, rulesCard } from "@/features/overview/card-data"
@@ -108,6 +109,9 @@ function OverviewPanels({ range, control }: { range: OverviewRange; control: Rea
   const queries = can(session, "queries", "view")
   const blocking = can(session, "blocking", "view")
   const healthRead = useQuery({ ...healthQuery(), enabled: node })
+  // Only the list of the zones says if a name that gives no answer has a zone that is turned off.
+  const withheld = (healthRead.data?.withheld_names ?? []).length > 0
+  const zonesRead = useQuery({ ...zonesQuery(), enabled: node && withheld && can(session, "zones", "view") })
   const info = useInfo()
   const hourly = useQuery({ ...hourlyQuery(range), enabled: queries })
   const sources = useQuery({ ...sourcesQuery(), enabled: blocking })
@@ -121,6 +125,7 @@ function OverviewPanels({ range, control }: { range: OverviewRange; control: Rea
   const polling = usePolling({
     keys: [
       keys.health,
+      keys.zones,
       keys.info,
       keys.hourly(range),
       keys.latency(range),
@@ -143,7 +148,13 @@ function OverviewPanels({ range, control }: { range: OverviewRange; control: Rea
   const health: Panel<HealthRead> = panelOf({
     data: noReport
       ? undefined
-      : healthRead.data && { health: healthRead.data, readAt: healthRead.dataUpdatedAt, info: info.data ?? null },
+      : healthRead.data && {
+          health: healthRead.data,
+          readAt: healthRead.dataUpdatedAt,
+          info: info.data ?? null,
+          // A list from before a failed read can be old, so it says nothing.
+          zones: zonesRead.error ? null : (zonesRead.data?.data ?? null),
+        },
     error: healthRead.error,
   })
   const hoursData = hourly.data

@@ -130,6 +130,9 @@ function knownPopup(
                   <ProblemText problem={problem} session={session} />
                   {problem.detail ? <ServerWords text={problem.detail} /> : null}
                   {problem.lists ? <EmptyLists lists={problem.lists} session={session} /> : null}
+                  {problem.why ? (
+                    <span className="text-muted-foreground block">{t(problem.why.key, problem.why.values)}</span>
+                  ) : null}
                   <span className="text-muted-foreground block">{t(help.key, help.values)}</span>
                   {problem.steps ? (
                     <ol className="text-muted-foreground mt-1 flex list-decimal flex-col gap-1 pl-5">

@@ -97,6 +97,8 @@ failing, and "Blocking is off until 21:40" needs your attention.
 | "The EXPIRE of the zone home is too long ..."               | A secondary with no contact to this server can answer with signatures that ended                                               |
 | "The server has no room to change the key of the zone home" | The zone answers, and there is no room for a change of its key                                                                 |
 | "The zone home needs your attention: ..."                   | A newer server gives a state of the zone that the console does not know                                                        |
+| "The name example.org gives no answer"                      | The server gives no answer for this name because of its signing, and no zone that is on has the name                           |
+| "The signing of zones waits for somebody to confirm ..."    | The zones answer, but no DS record gets ready until the clock of the host is confirmed                                         |
 | "The copy of the zone partner loaded with no check"         | The zone answers, but nothing checked the signed copy of this secondary zone                                                   |
 | "The resolver answers every public address in 0.0.0.0/0"    | "Who can use the resolver" lets in every public address of that range, and the server listens at a public address              |
 | "No rate limit holds any public address in ::/0"            | "No rate limit for" holds every public address of that range, so no limit holds those clients                                  |
@@ -157,6 +159,17 @@ console cannot run the commands of `tadoru zone witness` and `tadoru zone journa
 the host of the server. If the zone is frozen too, run `tadoru zone thaw` there, because the page of
 the zone offers no "Thaw" while the zone is stopped. The server manual lists each cause in [A zone
 that the serial witness stops](../server/troubleshooting.md#a-zone-that-the-serial-witness-stops).
+
+"The name example.org gives no answer" means that the server gives no answer for a name because of its
+signing, and that no zone that is on has this name. The part fails. Two gray lines say why and what to do.
+If a zone with this name is turned off, the link opens that zone. Turn the zone on. If no zone has the
+name, the link opens the [Zones](zones.md#held-names) page, which has the steps and the command for an
+administrator. An account that cannot see every zone does not get this problem.
+
+"The signing of zones waits for somebody to confirm the clock" means that no
+[time client](../server/install.md#the-time-client) set the clock of the host. The zones answer as before.
+But the server counts the waits of the signing only with a clock that it trusts, so no DS record gets ready
+for the parent zone. The gray words of the server give the command. Run it on the host of the server.
 
 When the server says why a certificate failed, its words show in gray right under the problem,
 with a line at their left, and the line that says what to do comes after them. For

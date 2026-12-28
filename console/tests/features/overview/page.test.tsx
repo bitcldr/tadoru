@@ -292,3 +292,26 @@ test("the upstream servers show with the query log off, and stay after a later r
   await screen.findByText(/The upstreams do not answer/)
   await drawn(title, shown)
 })
+
+// The report of the health with one name that gives no answer, or none.
+const report = (withheld_names?: unknown) =>
+  json({ live: true, revision: 7, listen: ["0.0.0.0:53"], upstreams: 2, query_log: "ready", withheld_names })
+
+test("a name that gives no answer reads the list of the zones, and links to its zone that is turned off", async () => {
+  serve((_, path) => {
+    if (path === "/api/health") return report([{ name: "off.example.", reason: "signed_before" }])
+    if (path === "/api/zones") return json([{ id: "off", name: "off.example.", kind: "primary", enabled: false }])
+    return undefined
+  })
+  renderPage(Overview, { route: "/", at: "/" })
+  const line = i18n.t("overview.health.held", { name: "off.example" })
+  await waitFor(() => assert.equal(screen.getByRole("link", { name: line }).getAttribute("href"), "/zones/off/"))
+})
+
+test("a report with no such name does not read the list of the zones", async () => {
+  const { calls } = serve((_, path) => (path === "/api/health" ? report() : undefined))
+  renderPage(Overview, { route: "/", at: "/" })
+  const summary = words("overview.health.normal")
+  await screen.findByRole("button", { name: i18n.t("overview.health.label", { summary }) })
+  assert.equal(calls.filter((call) => call.url.split("?")[0] === "/api/zones").length, 0)
+})
