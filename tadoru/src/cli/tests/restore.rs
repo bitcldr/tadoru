@@ -1081,21 +1081,35 @@ fn an_archive_of_many_moves() -> (tempfile::TempDir, PathBuf) {
             .unwrap()
             .generation
             .unwrap();
-        let mut record = config::ConfigGeneration::from_bytes(&bytes).unwrap();
-        let mut serial = 0u32;
-        loop {
-            record.moves.push(config::generation::MoveRecord {
-                zone: format!("z{}", serial % 5),
-                serial_before: Serial::new(serial),
-                serial_after: Serial::new(serial + 1),
-                replaced: [u8::MAX; 32],
-            });
-            if record.to_bytes().unwrap().len() > state::MAX_GENERATION_BYTES - 1_000 {
-                break;
-            }
-            serial += 1;
+        let record = config::ConfigGeneration::from_bytes(&bytes).unwrap();
+        let with_moves = |count: u32| {
+            let mut record = record.clone();
+            record
+                .moves
+                .extend((0..count).map(|serial| config::generation::MoveRecord {
+                    zone: format!("z{}", serial % 5),
+                    serial_before: Serial::new(serial),
+                    serial_after: Serial::new(serial + 1),
+                    replaced: [u8::MAX; 32],
+                }));
+            record.to_bytes().unwrap()
+        };
+        let near = |count| with_moves(count).len() > state::MAX_GENERATION_BYTES - 1_000;
+        // A record grows with each move, so the halves of the range find the first count that comes
+        // near the bound. A record written down after each move takes a minute.
+        let (mut below, mut count) = (0, 1);
+        while !near(count) {
+            (below, count) = (count, count * 2);
         }
-        let bytes = record.to_bytes().unwrap();
+        while count - below > 1 {
+            let middle = below + (count - below) / 2;
+            if near(middle) {
+                count = middle;
+            } else {
+                below = middle;
+            }
+        }
+        let bytes = with_moves(count);
         assert!(bytes.len() <= state::MAX_GENERATION_BYTES);
         let written = control
             .lock_for_tests()
