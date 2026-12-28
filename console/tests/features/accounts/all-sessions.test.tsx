@@ -56,7 +56,7 @@ function playServer(start: SessionRow[] = SESSIONS, refuse?: () => Response) {
   return serve((request, path) => {
     if (path === "/api/accounts") return json(ACCOUNTS)
     if (path === "/api/sessions") return json({ sessions })
-    if (path === "/api/tokens" || path === "/api/accounts/history") return json([])
+    if (["/api/tokens", "/api/accounts/history", "/api/account-groups"].includes(path)) return json([])
     if (request.method !== "DELETE") return undefined
     if (refuse) return refuse()
     sessions = sessions.filter((each) => path !== `/api/accounts/${each.account}/sessions` && !path.endsWith(each.id))

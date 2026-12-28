@@ -19,11 +19,12 @@ export function accountTab(value: string | null): AccountTabId {
   return ACCOUNT_TABS.find((tab) => tab.id === value)?.id ?? "password"
 }
 
-export type AccountsTabId = "accounts" | "tokens" | "sessions" | "history"
+export type AccountsTabId = "accounts" | "groups" | "tokens" | "sessions" | "history"
 
 // The tabs of the Accounts page, in its order.
 export const ACCOUNTS_TABS: readonly { id: AccountsTabId; label: string }[] = [
   { id: "accounts", label: "accounts.title" },
+  { id: "groups", label: "groups.title" },
   { id: "tokens", label: "tokens.title" },
   { id: "sessions", label: "sessions.title" },
   { id: "history", label: "accounts.history" },

@@ -73,6 +73,7 @@ export const COPIED_TABS: readonly { page: string; tabs: readonly { id: string; 
     page: ACCOUNTS_PATH,
     tabs: [
       { id: "accounts", label: "accounts.title" },
+      { id: "groups", label: "groups.title" },
       { id: "tokens", label: "tokens.title" },
       { id: "sessions", label: "sessions.title" },
       { id: "history", label: "accounts.history" },

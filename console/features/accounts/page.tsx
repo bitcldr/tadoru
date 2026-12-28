@@ -6,6 +6,7 @@ import { Page, PageHeader } from "@/components/shell/page-header"
 import { PageTab } from "@/components/shell/page-tab"
 import { AllSessions } from "@/features/accounts/all-sessions"
 import { EditAccountDialog } from "@/features/accounts/edit-form"
+import { AccountGroups } from "@/features/accounts/groups"
 import { HistoryTable } from "@/features/accounts/history"
 import { NewAccountDialog } from "@/features/accounts/new-form"
 import { PasswordDialog } from "@/features/accounts/password-form"
@@ -22,6 +23,7 @@ import { pagesHistory } from "@/features/accounts/paging"
 import {
   accountHistoryQuery,
   accountsQuery,
+  groupsQuery,
   removeChange,
   seqOf,
   sessionsQuery,
@@ -34,9 +36,9 @@ import { keys, restartPages } from "@/lib/api/keys"
 import { failed, saved } from "@/lib/feedback/toast"
 import { pagesLoaded } from "@/lib/older-pages"
 
-// The Accounts page of an admin, in four tabs: the accounts with "New account" and the menu of each
-// row, the tokens of every account with "Revoke", the sessions of every account with "End session",
-// and the history of the accounts. The page does not poll. It reads the four lists on open, on "Read
+// The Accounts page of an admin, in five tabs: the accounts with "New account" and the menu of each
+// row, the groups of accounts, the tokens of every account with "Revoke", the sessions of every account with "End session",
+// and the history of the accounts. The page does not poll. It reads the five lists on open, on "Read
 // again" and after each change, and the panels stay mounted, so a switch of tab reads nothing.
 // "Load older changes" adds the page below the history.
 export function Accounts() {
@@ -48,8 +50,9 @@ export function Accounts() {
   const tokens = useQuery(tokensQuery())
   const history = useInfiniteQuery(accountHistoryQuery())
   const { data: sessions, isFetching: readingSessions, refetch: sessionsAgain } = useQuery(sessionsQuery("all"))
+  const { isFetching: readingGroups, refetch: groupsAgain } = useQuery(groupsQuery())
   const readingHistory = history.isFetching && !history.isFetchingNextPage
-  const reading = accountsRead.isFetching || tokens.isFetching || readingSessions || readingHistory
+  const reading = accountsRead.isFetching || tokens.isFetching || readingGroups || readingSessions || readingHistory
   const accounts = accountsRead.data
   const rows = useMemo(() => (accounts ? accountRows(accounts, me) : null), [accounts, me])
   // A token names its account by id. Until the accounts arrive, it shows
@@ -75,6 +78,7 @@ export function Accounts() {
   const historyAgain = () => void restartPages(client, { queryKey: keys.accountHistory, exact: true })
   const readAgain = () => {
     void accountsAgain()
+    void groupsAgain()
     void tokensAgain()
     void sessionsAgain()
     historyAgain()
@@ -91,6 +95,7 @@ export function Accounts() {
   const toRemove = byId(removing)
   // The tabs that take the focus.
   const accountsTabRef = useRef<HTMLButtonElement>(null)
+  const groupsTab = useRef<HTMLButtonElement>(null)
   const sessionsTab = useRef<HTMLButtonElement>(null)
   const endAll = useEndAccountSessions(accountsTabRef)
   // The account whose sessions the tab "Sessions" shows, or null for every account.
@@ -99,6 +104,7 @@ export function Accounts() {
   const [starts, setStarts] = useState(0)
   const tabRefs: Partial<Record<string, RefObject<HTMLButtonElement | null>>> = {
     accounts: accountsTabRef,
+    groups: groupsTab,
     sessions: sessionsTab,
   }
   const active = useAddressTab(accountsTab)
@@ -166,13 +172,16 @@ export function Accounts() {
         }
       />
       <Tabs value={active} onValueChange={(value) => openTab(String(value))} className="gap-6">
-        <TabsList aria-label={t("accounts.tabs")}>
-          {ACCOUNTS_TABS.map((tab) => (
-            <PageTab key={tab.id} value={tab.id} ref={tabRefs[tab.id]}>
-              {t(tab.label)}
-            </PageTab>
-          ))}
-        </TabsList>
+        {/* On a phone the list scrolls sideways in its own box. */}
+        <div className="-m-1 overflow-x-auto p-1">
+          <TabsList aria-label={t("accounts.tabs")}>
+            {ACCOUNTS_TABS.map((tab) => (
+              <PageTab key={tab.id} value={tab.id} ref={tabRefs[tab.id]}>
+                {t(tab.label)}
+              </PageTab>
+            ))}
+          </TabsList>
+        </div>
         <TabsContent value="accounts" keepMounted className="flex flex-col gap-3">
           <div className="flex justify-end">
             <Button size="sm" disabled={rows === null} onClick={() => setMaking(true)}>
@@ -180,6 +189,9 @@ export function Accounts() {
             </Button>
           </div>
           {body}
+        </TabsContent>
+        <TabsContent value="groups" keepMounted>
+          <AccountGroups tab={groupsTab} waiting={reading || busy} />
         </TabsContent>
         <TabsContent value="tokens" keepMounted className="flex flex-col gap-3">
           <StaleProblem problem={tokenViews ? tokens.error : null} />

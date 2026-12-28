@@ -7,6 +7,10 @@ import { InfiniteQueryObserver, MutationObserver, QueryObserver } from "@tanstac
 import {
   accountHistoryQuery,
   accountsQuery,
+  groupAdd,
+  groupEdit,
+  groupRemove,
+  groupsQuery,
   editChange,
   makeChange,
   ownPasswordChange,
@@ -195,6 +199,41 @@ for (const [name, answers, options, variables, reads] of CHANGES) {
     await pause()
     assert.deepEqual(after(), reads)
     stop()
+  })
+}
+
+// The groups and the history, watched and read once. A change of a group marks both, and a change of an
+// account marks the groups, because they name their members.
+const GROUPS_AGAIN = ["GET /api/account-groups", "GET /api/accounts/history?limit=200"]
+const GROUP_CHANGES: [string, () => Response, (send: typeof fetch) => object, unknown, string[]][] = [
+  ["a new group", () => json({ id: "g1" }, 201), groupAdd, { name: "a", role: "admin", proof: PROOF }, GROUPS_AGAIN],
+  ["a refused new group", refused, groupAdd, { name: "a", role: "admin", proof: PROOF }, []],
+  ["an edit of a group", () => json({ id: "g1" }), groupEdit, { id: "g1", change: { name: "b" } }, GROUPS_AGAIN],
+  ["an edit of a group that is gone", gone, groupEdit, { id: "g1", change: { name: "b" } }, GROUPS_AGAIN],
+  ["the removal of a group", noContent, groupRemove, "g1", GROUPS_AGAIN],
+  ["the removal of a group with no answer", offline, groupRemove, "g1", GROUPS_AGAIN],
+  ["a removed account", noContent, removeChange, "2", GROUPS_AGAIN],
+]
+for (const [name, answer, options, variables, reads] of GROUP_CHANGES) {
+  test(`${name} reads ${reads.length} of the groups and the history again, and keeps no password`, async () => {
+    session.set(ADMIN)
+    const { lines, send } = server(
+      () => json([]),
+      () => json([]),
+      answer,
+    )
+    const client = makeQueryClient()
+    const stops = [
+      new QueryObserver(client, groupsQuery(send)).subscribe(() => undefined),
+      new InfiniteQueryObserver(client, accountHistoryQuery(send)).subscribe(() => undefined),
+    ]
+    await pause()
+    await new MutationObserver(client, options(send) as never).mutate(variables as never)
+    await pause()
+    assert.deepEqual(lines().slice(3).sort(), reads)
+    const kept = client.getMutationCache().getAll()
+    assert.equal(JSON.stringify(kept.map((each) => each.state.variables)).includes(PROOF.password), false)
+    stops.forEach((end) => end())
   })
 }
 

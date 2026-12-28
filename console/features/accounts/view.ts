@@ -148,6 +148,17 @@ function whatOf(change: AccountChangeRow): ChangeWhat {
         : { key: "accounts.action.token", values: { name, detail } }
     case "revoke-token":
       return { key: "accounts.action.revokeToken", values: { name } }
+    // The name of these rows is the one of the group. The detail of a new role has both, with an arrow.
+    case "group-create":
+      return { key: "accounts.action.groupCreate", values: { name }, role: rolePhrase(detail) }
+    case "group-rename":
+      return { key: "accounts.action.groupRename", values: { name, detail } }
+    case "group-role":
+      return { key: "accounts.action.groupRole", values: { name }, role: rolePhrase(detail.split(" -> ").at(-1) ?? "") }
+    case "group-right":
+      return { key: "accounts.action.groupRight", values: { name } }
+    case "group-delete":
+      return { key: "accounts.action.groupDelete", values: { name } }
     // The server holds a word of a newer build, and does not say which one.
     case "unknown":
       return { key: "accounts.action.unknown", values: { name } }

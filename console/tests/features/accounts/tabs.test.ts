@@ -36,11 +36,12 @@ test("no parameter, and an id that no tab has, give the password tab", () => {
   assert.equal(accountTab("history"), "password")
 })
 
-test("the Accounts page has four tabs, the accounts first, each with a label", () => {
+test("the Accounts page has five tabs, the accounts first, each with a label", () => {
   assert.deepEqual(
     ACCOUNTS_TABS.map((tab) => [tab.id, english(tab.label)]),
     [
       ["accounts", "Accounts"],
+      ["groups", "Groups"],
       ["tokens", "Tokens"],
       ["sessions", "Sessions"],
       ["history", "History"],

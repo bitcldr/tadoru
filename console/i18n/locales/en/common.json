@@ -1669,8 +1669,81 @@
       "token": "Made a token for {{name}}: {{detail}}",
       "tokenNoLabel": "Made a token for {{name}}",
       "revokeToken": "Revoked a token of {{name}}",
+      "groupCreate": "Made the group {{name}}, as {{role}}",
+      "groupRename": "Renamed the group {{name}} to {{detail}}",
+      "groupRole": "Changed the role of the group {{name}} to {{role}}",
+      "groupRight": "Changed the rights of the group {{name}}",
+      "groupDelete": "Deleted the group {{name}}",
       "unknown": "Changed {{name}} in a way that this server does not know",
       "other": "{{action}}: {{name}}"
+    }
+  },
+  "groups": {
+    "title": "Groups",
+    "about": "Groups of accounts. Each member gets the role and the rights of the group. The groups of devices are on the page Devices.",
+    "add": "Add group",
+    "empty": "A group gives the same rights to several accounts",
+    "emptyAbout": "An account can be in more than one group. It gets what each of them gives, and what its own role gives.",
+    "name": "Name",
+    "role": "Role",
+    "members": "Members",
+    "rights": "Rights",
+    "none": "None",
+    "zones_one": "{{count, number}} zone",
+    "zones": "{{count, number}} zones",
+    "other": "{{word}}",
+    "open": "Show the group {{name}}",
+    "actions": "Actions for {{name}}",
+    "find": "Find a group",
+    "pages": "Pages of groups",
+    "found_one": "{{count, number}} group matches",
+    "found": "{{count, number}} groups match",
+    "edit": "Edit",
+    "editTitle": "Edit group",
+    "save": "Save",
+    "delete": "Delete group",
+    "nameHelp": "Lower case letters, digits, -, _ and ., at most 64 characters.",
+    "roleHelp": "Each member gets this role beside its own.",
+    "limitedHelp": "This role gives nothing by itself. The members get only the rights of the group.",
+    "ownPasswordHelp": "The password that you log in with. Each member of this group is an administrator, so the server asks for it.",
+    "added": "Added the group {{name}}",
+    "edited": "Changed the group {{name}}",
+    "deleted": "Deleted the group {{name}}",
+    "gone": "That group is gone",
+    "deleteTitle": "Delete the group {{name}}?",
+    "deleteEmpty": "No account is in it.",
+    "deleteText_one": "Its {{count, number}} account stays, but it loses what this group gave it.",
+    "deleteText": "Its {{count, number}} accounts stay, but they lose what this group gave them.",
+    "noMembers": "No account is in this group.",
+    "noRights": "This group has no rights beside its role.",
+    "panel": {
+      "about": "One group of accounts in full.",
+      "actions": "Actions"
+    },
+    "section": {
+      "zones": "Every zone",
+      "blocking": "Blocking",
+      "clients": "Devices",
+      "resolver": "DNS",
+      "node": "This node",
+      "cache": "Cache",
+      "queries": "Query log",
+      "logs": "Server log",
+      "dns_client": "DNS client",
+      "history": "Audit"
+    },
+    "level": {
+      "view": "View",
+      "modify": "Change",
+      "delete": "Change and delete"
+    },
+    "levelOf": {
+      "queries": {
+        "delete": "View and clear"
+      },
+      "dns_client": {
+        "modify": "Use"
+      }
     }
   },
   "tokens": {

@@ -57,6 +57,8 @@ export const keys = {
   auditEntry: (ledger: string, row: string) => ["audit", "entry", ledger, row],
   accounts: ["accounts", "list"],
   accountHistory: ["accounts", "history"],
+  // The groups of accounts, with their members and their rights.
+  accountGroups: ["account-groups"],
   tokens: ["tokens"],
   // The logins of the accounts. The session of this page has the key above.
   sessions: ["sessions"],
@@ -99,6 +101,7 @@ export const families: readonly { key: QueryKey; kind: "plain" | "pages" | "rest
   { key: ["audit"], kind: "pages" },
   { key: keys.accounts, kind: "plain" },
   { key: keys.accountHistory, kind: "restart" },
+  { key: keys.accountGroups, kind: "plain" },
   { key: keys.tokens, kind: "plain" },
   { key: keys.sessions, kind: "plain" },
   { key: keys.zones, kind: "plain" },
@@ -133,6 +136,8 @@ export type Change =
   | { kind: "cache-flush" }
   | { kind: "log-clear" }
   | { kind: "account" }
+  // A change of a group of accounts, or one whose answer did not come.
+  | { kind: "account-group" }
   | { kind: "token" }
   // The end of one session or of all of an account, or one whose answer did not come.
   | { kind: "sessions" }
@@ -205,9 +210,12 @@ export function afterChange(change: Change): Action[] {
     case "log-clear":
       return [reset(keys.queries, false), invalidate(keys.stats, false)]
     // A removed account takes its tokens, and the history holds each change of an account and of
-    // a token, so both changes mark the three lists. A removal and a new password also end sessions.
+    // a token, so both changes mark the three lists. A removal and a new password also end sessions. A group
+    // names its members, so a rename and a removal of an account change it too.
     case "account":
-      return [...afterChange({ kind: "token" }), ...afterChange({ kind: "sessions" })]
+      return [...afterChange({ kind: "token" }), ...afterChange({ kind: "sessions" }), invalidate(keys.accountGroups)]
+    case "account-group":
+      return [invalidate(keys.accountGroups), restart(keys.accountHistory)]
     case "token":
       return [invalidate(keys.accounts), invalidate(keys.tokens), restart(keys.accountHistory)]
     case "sessions":

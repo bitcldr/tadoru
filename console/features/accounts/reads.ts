@@ -16,6 +16,14 @@ import {
   setPassword,
   changeAccount,
 } from "../../lib/api/accounts.ts"
+import {
+  type ChangeAccountGroup,
+  changeGroup,
+  createGroup,
+  deleteGroup,
+  type NewAccountGroup,
+  readAccountGroups,
+} from "../../lib/api/account-groups.ts"
 import { type Result, unwrap } from "../../lib/api/client.ts"
 import { keys, startChange } from "../../lib/api/keys.ts"
 import { NETWORK_PROBLEM_TYPE } from "../../lib/api/problem.ts"
@@ -32,6 +40,13 @@ export function accountsQuery(send?: typeof fetch) {
   return {
     queryKey: keys.accounts,
     queryFn: async ({ signal }: QueryFunctionContext) => unwrap(await readAccounts(signal, send)),
+  }
+}
+
+export function groupsQuery(send?: typeof fetch) {
+  return {
+    queryKey: keys.accountGroups,
+    queryFn: async ({ signal }: QueryFunctionContext) => unwrap(await readAccountGroups(signal, send)),
   }
 }
 
@@ -68,9 +83,9 @@ export function accountHistoryQuery(send?: typeof fetch) {
 }
 
 type Apply = ReturnType<typeof startChange>
-type Kind = "account" | "token" | "sessions"
+type Kind = "account" | "account-group" | "token" | "sessions"
 
-// One change of an account, a token or the sessions. It keeps the session of its start (startChange), and the
+// One change of an account, a group, a token or the sessions. It keeps the session of its start (startChange), and the
 // answer of a later session changes nothing. Where `changed` holds, it marks the lists of its
 // kind stale (keys.ts).
 function change<V, R>(
@@ -139,6 +154,25 @@ export function ownPasswordChange(send?: typeof fetch) {
 
 export function removeChange(send?: typeof fetch) {
   return change("account", (id: string) => removeAccount(id, send), changedLists)
+}
+
+// The variables of the two hold the password of the user where the group gets the role admin.
+export function groupAdd(send?: typeof fetch) {
+  return secretChange(change("account-group", (group: NewAccountGroup) => createGroup(group, send), changedLists))
+}
+
+export function groupEdit(send?: typeof fetch) {
+  return secretChange(
+    change(
+      "account-group",
+      ({ id, change: body }: { id: string; change: ChangeAccountGroup }) => changeGroup(id, body, send),
+      changedLists,
+    ),
+  )
+}
+
+export function groupRemove(send?: typeof fetch) {
+  return change("account-group", (id: string) => deleteGroup(id, send), changedLists)
 }
 
 // The server shows the secret of a new token once. The variables hold the password of the user,

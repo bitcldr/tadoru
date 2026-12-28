@@ -19,13 +19,23 @@ type FoundRowsProps<Row> = {
   mono?: boolean
   // A filter that the page put on `rows`, with the words of its FilterChip.
   filter?: { text: string; remove: string; onRemove: () => void } | null
+  // What stands at the end of the row of the search, such as the button that adds a row.
+  end?: React.ReactNode
   // The table of the rows that show.
   children: (rows: readonly Row[]) => React.ReactNode
 }
 
 // A list that the console holds whole, with its search and its pages, so it follows the text at once.
 // Its page has other lists, so the text stays out of the address.
-export function FoundRows<Row>({ rows, texts, words, mono = false, filter = null, children }: FoundRowsProps<Row>) {
+export function FoundRows<Row>({
+  rows,
+  texts,
+  words,
+  mono = false,
+  filter = null,
+  end,
+  children,
+}: FoundRowsProps<Row>) {
   const { t } = useTranslation()
   const field = useRef<HTMLInputElement>(null)
   const [text, setText] = useState("")
@@ -62,6 +72,7 @@ export function FoundRows<Row>({ rows, texts, words, mono = false, filter = null
             }}
           />
         )}
+        {end === undefined ? null : <div className="ml-auto">{end}</div>}
       </div>
       {wanted === "" && filter === null ? null : (
         <p role="status" className="text-muted-foreground tabular-nums">

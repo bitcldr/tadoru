@@ -67,6 +67,7 @@ function playServer({
     if (path === "/api/accounts" && request.method === "GET") return json(ACCOUNTS)
     if (path === "/api/tokens" && request.method === "GET") return json(tokens)
     if (path === "/api/sessions") return json({ sessions: [] })
+    if (path === "/api/account-groups") return json([])
     if (path === "/api/tokens" && request.method === "POST") return json({ id: "tk_new", token: SECRET }, 201)
     if (path === "/api/accounts/history") {
       return json(new URL(request.url).searchParams.has("before") ? [] : changes)
@@ -90,7 +91,7 @@ const headsOf = (table: HTMLElement) =>
 const openAccounts = (tab = "") =>
   renderPage(AccountsPage, { route: "settings/accounts", at: `/settings/accounts/${tab && `?tab=${tab}`}` })
 
-test("Accounts shows its title, its buttons, and a tab for the accounts, the tokens, the sessions and the history", async () => {
+test("Accounts shows its title, its buttons, and a tab for the accounts, the groups, the tokens, the sessions and the history", async () => {
   const user = userEvent.setup()
   playServer()
   openAccounts()
@@ -112,7 +113,7 @@ test("Accounts shows its title, its buttons, and a tab for the accounts, the tok
   const tabs = within(screen.getByRole("tablist", { name: words("accounts.tabs") }))
   assert.deepEqual(
     tabs.getAllByRole("tab").map((tab) => tab.textContent),
-    ["accounts.title", "tokens.title", "sessions.title", "accounts.history"].map((key) => words(key)),
+    ["accounts.title", "groups.title", "tokens.title", "sessions.title", "accounts.history"].map((key) => words(key)),
   )
   await user.click(tabs.getByRole("tab", { name: words("tokens.title") }))
   const tokens = await screen.findByRole("table", { name: words("tokens.title") })

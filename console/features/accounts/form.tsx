@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next"
 
 import { ChoiceBox } from "@/components/forms/choice-box"
 import { TextField } from "@/components/forms/text-field"
-import { Field, FieldLabel } from "@/components/ui/field"
+import { Field, FieldDescription, FieldLabel } from "@/components/ui/field"
 import type { OwnPasswordState } from "@/features/accounts/use-own-password"
 import { type PasswordProblem, rolePhrase } from "@/features/accounts/view"
 
@@ -77,15 +77,17 @@ export function OwnPasswordField({ own, help }: { own: OwnPasswordState; help: s
   )
 }
 
-// The role of an account, as a choice box of the roles of roleChoices.
+// The role of an account or of a group, as a choice box. `help` is the i18next key of its help.
 export function RoleField({
   value,
   choices,
   onChange,
+  help,
 }: {
   value: string
   choices: string[]
   onChange: (value: string) => void
+  help?: string
 }) {
   const { t } = useTranslation()
   const id = useId()
@@ -101,7 +103,9 @@ export function RoleField({
           return { value: role, label: t(word.key, word.values) }
         })}
         onValueChange={onChange}
+        aria-describedby={help === undefined ? undefined : `${id}-help`}
       />
+      {help === undefined ? null : <FieldDescription id={`${id}-help`}>{t(help)}</FieldDescription>}
     </Field>
   )
 }

@@ -2,16 +2,17 @@
 
 The Accounts page shows every account of the server. An account is a name and a role that a person
 or a script uses to log in. On this page, an administrator makes new accounts, changes them, sets
-their passwords and removes them. The page also shows the tokens of every account, where every
+their passwords and removes them. The page also holds the groups of accounts, and shows the tokens of every account, where every
 account is logged in, and the history of the accounts. To open the page, click "Accounts" in the sidebar, under "Settings".
 
-The page reads the accounts, the tokens, the sessions and the history at three times: on open, after a
+The page reads the accounts, the groups, the tokens, the sessions and the history at three times: on open, after a
 click on "Read again", and after each change. It does not read again by itself.
 
 ## Who can open the page
 
-Only an administrator sees "Accounts" in the sidebar. An operator or a viewer who opens the address
-of the page sees "Only an administrator can see this page".
+Only an administrator sees "Accounts" in the sidebar, by the role of the account or of a group. No right
+gives the page. Another person who opens the address of the page sees "Only an administrator can see this
+page".
 
 The three roles are:
 
@@ -22,17 +23,18 @@ The three roles are:
 
 ## The header
 
-The header says "Accounts". The button "Read again" at the right reads all four lists again, for
+The header says "Accounts". The button "Read again" at the right reads all five lists again, for
 example after another administrator changed an account.
 
 ## The tabs
 
-Under the header are four tabs:
+Under the header are five tabs:
 
 - "Accounts": the accounts, with "New account".
+- "Groups": the groups of accounts, with "Add group".
 - "Tokens": the tokens of every account, with "Revoke".
 - "Sessions": where every account is logged in, with "End session".
-- "History": each change of the accounts.
+- "History": each change of the accounts and the groups.
 
 The page opens on "Accounts". When you click a tab, the address of the page changes, such as
 `/settings/accounts/?tab=sessions`. So a reload, or a link with that address, opens the same tab.
@@ -144,6 +146,54 @@ and drop what you typed. To keep the form, click a field: the button says "Cance
 When the removal works, a message says "Removed the account bob". A token is a key that a script
 uses in place of a password. The tokens of the account stop working.
 
+## The groups
+
+A group of accounts gives the same role and the same rights to each of its members. Use it for a team,
+so that you set the rights once. An account can be in more than one group. It can do what its own role
+gives and what each of its groups gives. The tab "Groups" is about accounts. The groups of devices are on
+the page Devices ([The Devices](devices.md)).
+
+The tab has one row for each group, sorted by name:
+
+- "Name": the name of the group.
+- "Role": the role that each member gets beside its own. "Limited" gives nothing by itself: the members
+  get only the rights of the group.
+- "Members": how many accounts are in the group.
+- "Rights": what the group gives beside its role, such as "Blocking, 2 zones", or "None". A narrow window
+  leaves this column out.
+
+To find a group, type a part of its name, its role or its rights in "Find a group". With more than 25
+groups, the list has pages.
+
+Click a row to open the group in a panel. It shows the role, the members and each right with its level,
+such as "Blocking: Change". The levels are "View", "Change" and "Change and delete", and each level holds
+the ones before it. For the query log, the highest level is "View and clear", and for the DNS client it is
+"Use". This version of the console shows the rights, but it does not change them.
+
+### Add a group
+
+1. On the tab "Groups", click "Add group". A panel opens.
+2. Type the name in "Name": lower case letters, digits, `-`, `_` and `.`, at most 64 characters.
+3. Pick the role in "Role". "Limited" is the first choice.
+4. If you picked "Administrator", type the password of your account in "Your password". Each member of the
+   group is an administrator then ([Your password](#your-password)).
+5. Click "Add group".
+
+A message says "Added the group dns-team". The new group has no members and no rights.
+
+### Edit a group
+
+In the menu of the group, click "Edit". Change the name or the role, and click "Save". If the group becomes
+one of administrators, the panel also asks for your password. The members and the rights stay.
+
+### Delete a group
+
+1. In the menu of the group, click "Delete group".
+2. Read the question. It says how many accounts lose what this group gave them. The accounts stay.
+3. Click "Delete group". To keep the group, click "Cancel".
+
+A message says "Deleted the group dns-team".
+
 ## The tokens
 
 A token is a key that a script uses in place of a password. It acts as its account, with the role
@@ -236,6 +286,11 @@ has three columns:
   - "Removed the account bob"
   - "Made a token for bob: a dashboard", or "Made a token for bob" for a token with no label
   - "Revoked a token of bob"
+  - "Made the group dns-team, as Limited"
+  - "Renamed the group dns-team to names"
+  - "Changed the role of the group dns-team to Viewer"
+  - "Changed the rights of the group dns-team"
+  - "Deleted the group dns-team"
   - "Changed bob in a way that this server does not know", for a change that a newer server wrote
     before you went back to this version
 
@@ -268,11 +323,15 @@ panel waits for the server, it stays open, and "Cancel" is gray. The back gestur
 closes the panel then. The request still goes to the server, and if the change works, its message
 shows as usual. The server gives these refusals:
 
-- "That name is taken": another account already has that name. Pick another name.
+- "That name is taken": another account or another group already has that name. Pick another name. For a
+  group, the words show under "Name".
 - For a new account, another message with the name in it: another account has that name. Pick
   another name.
 - "That is not an account this server can carry": the name, the shown name or the role breaks a
   rule of the server. The words under it say which rule.
+- "That is not a group that this server can make": the role breaks a rule of the server. A name that breaks a
+  rule shows its words under "Name".
+- Too many groups: a server has 256 groups at most. Delete a group that you do not need.
 - "That is the last administrator who can log in": after the change, no
   administrator can log in. Give another account the role "Administrator" and a password first.
 - "That password is too short": the server needs at least 12 characters.
@@ -284,11 +343,16 @@ change, nothing changed. The "Log in to Tadoru" page opens. Log in, and try agai
 A removal that fails shows a message with the words of the server, and the account stays. The last
 administrator who can log in cannot be removed.
 
+"That group is gone" means that another administrator deleted the group. The list reads again.
+
 Another message with the words of the server, for example that the server is busy, means that
 nothing changed. Wait a moment, then try again.
 
 ## When a list does not load
 
-The page reads the accounts, the tokens, the sessions and the history in four requests. If the page
+The page reads the accounts, the groups, the tokens, the sessions and the history in five requests. If the page
 cannot read one of them, its tab shows the words of the server and "Try again". Click "Try again" to read
 that list again. Did the list load before? Then the page keeps it and shows the error above it.
+
+If the server cannot read one group, the tab "Groups" shows no group at all. The words of the server name that
+group. A newer version of the server wrote it, for example before you went back to this version.

@@ -87,6 +87,7 @@ const IMPORT = 'import { PhoneLabel } from "@/components/tables/phone-label"'
 // The labels of each table, by its file. A value that names itself, or that
 // leads the row, has none.
 const LABELS: Readonly<Record<string, readonly string[]>> = {
+  "features/accounts/group-table.tsx": ["groups.role", "groups.members", "groups.rights"],
   "features/accounts/history.tsx": ["accounts.historyWhen", "accounts.historyWho"],
   "features/accounts/sessions.tsx": [
     "sessions.account",

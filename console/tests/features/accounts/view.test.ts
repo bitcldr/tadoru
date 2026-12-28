@@ -150,6 +150,29 @@ test("historyRows gives the words of each action", () => {
     key: "accounts.action.revokeToken",
     values: { name: "bob" },
   })
+  const group = { name: "dns-team" }
+  assert.deepEqual(what({ action: "group-create", detail: "limited", ...group }), {
+    key: "accounts.action.groupCreate",
+    values: group,
+    role: { key: "role.limited", values: {} },
+  })
+  assert.deepEqual(what({ action: "group-role", detail: "limited -> admin", ...group }), {
+    key: "accounts.action.groupRole",
+    values: group,
+    role: { key: "role.admin", values: {} },
+  })
+  assert.deepEqual(what({ action: "group-rename", detail: "names", ...group }), {
+    key: "accounts.action.groupRename",
+    values: { name: "dns-team", detail: "names" },
+  })
+  assert.deepEqual(what({ action: "group-right", detail: "zone home.lan.: none -> view", ...group }), {
+    key: "accounts.action.groupRight",
+    values: group,
+  })
+  assert.deepEqual(what({ action: "group-delete", ...group }), {
+    key: "accounts.action.groupDelete",
+    values: group,
+  })
   assert.deepEqual(what({ action: "unknown" }), { key: "accounts.action.unknown", values: { name: "bob" } })
 })
 
