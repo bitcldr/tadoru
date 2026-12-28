@@ -354,6 +354,7 @@ impl Replayed {
         Some(Self {
             torn: (self.torn.iter().filter(|(id, ..)| is(id)).cloned()).collect(),
             stopped: named(&self.stopped),
+            by_signing: (self.by_signing.iter().filter(|id| is(id)).cloned()).collect(),
             at_files: named(&self.at_files),
             heads: (self.heads.iter().filter(|(id, _)| is(id)).cloned()).collect(),
             sources: self.sources.clone(),

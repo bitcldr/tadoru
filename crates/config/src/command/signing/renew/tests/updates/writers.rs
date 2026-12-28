@@ -14,6 +14,7 @@ use crate::command::journal::record_submit::{
     RECORD_LIMITS, RecordChangeAnswer, RecordChangeOutcome,
 };
 
+mod after_proof;
 mod ends;
 mod runs;
 

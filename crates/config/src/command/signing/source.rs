@@ -506,8 +506,8 @@ impl ConfigManager {
         self.again_with(id, None)
     }
 
-    /// [`Self::source_again`], and the last frame of the journal in that same read, where the zone has a
-    /// place in it.
+    /// [`Self::source_again`], and the last frame of the journal in that same read, or `None` where no
+    /// journal is there. The records can come from the files alone and not need it.
     pub(super) fn source_with_end(
         &self,
         id: &ZoneId,
@@ -518,9 +518,7 @@ impl ConfigManager {
             held::read_in(&zones, id).map_err(|unread| JournalFileError::Place { unread })?;
         let again = self.again_with(id, octets.as_deref())?;
         let reading = octets.and_then(|octets| zone::journal::outline(&octets).ok());
-        let end = reading.as_ref().and_then(end_of);
-        let end = end.filter(|_| again.head.is_some());
-        Ok((again, end))
+        Ok((again, reading.as_ref().and_then(end_of)))
     }
 
     /// [`Self::source_again`], where `octets` is the journal if it is there.

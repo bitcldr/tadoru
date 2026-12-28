@@ -21,7 +21,7 @@ use super::start::{Judged, STOP_FILES};
 use super::unsettled::Open;
 use super::version::NamedFile;
 use crate::command::Locked;
-use crate::command::journal::updates::Source;
+use crate::command::journal::updates::{Head, Source};
 
 /// A zone whose proof waits for the disk.
 #[derive(Debug, Clone)]
@@ -120,30 +120,36 @@ impl Locked<'_> {
         if !Candidate::Zone(&again.zone).is_signed() {
             return Ok(Tried::Done);
         }
+        let is_same = match &unproven.source {
+            Source::Accepted {
+                journal,
+                end: of_start,
+                ..
+            } => end.is_some_and(|end| {
+                end.journal == *journal
+                    && end.sequence == of_start.sequence
+                    && of_start
+                        .last
+                        .is_none_or(|last| last.checksum == end.checksum)
+            }),
+            Source::NoJournal { .. } => end.is_none(),
+            Source::Unknown => true,
+        };
+        if !is_same {
+            return Ok(cannot_serve(
+                "its journal is not the one that the start read",
+            ));
+        }
         let source = match &unproven.source {
             Source::Accepted {
                 journal,
                 end: of_start,
                 ..
-            } => {
-                let is_same = end.is_none_or(|end| {
-                    end.journal == *journal
-                        && end.sequence == of_start.sequence
-                        && of_start
-                            .last
-                            .is_none_or(|last| last.checksum == end.checksum)
-                });
-                if !is_same {
-                    return Ok(cannot_serve(
-                        "its journal is not the one that the start read",
-                    ));
-                }
-                Source::Accepted {
-                    journal: *journal,
-                    end: *of_start,
-                    source: again.zone.source_digest(),
-                }
-            }
+            } => Source::Accepted {
+                journal: *journal,
+                end: *of_start,
+                source: again.zone.source_digest(),
+            },
             Source::NoJournal { .. } => Source::NoJournal {
                 source: again.zone.source_digest(),
             },
@@ -202,16 +208,15 @@ impl Locked<'_> {
             };
             (Arc::new(version.zone.clone()), Arc::new(file))
         });
+        if version.is_none() && self.protected().was_served_signed(apex) {
+            self.lose(id, apex)?;
+        }
+        // A damaged file goes aside first, because the version gets its name here.
+        self.finish_files(judged);
         let filed = match &version {
             Some((version, file)) => self.rename_next(version, file)?,
             None => Filed::Lost,
         };
-        if version.is_none() && self.protected().was_served_signed(apex) {
-            self.lose(id, apex)?;
-        }
-        if version.is_none() || filed == Filed::Named {
-            self.finish_files(judged);
-        }
         let next = match (&version, &filed) {
             (Some((version, _)), Filed::Named | Filed::Waits) => version,
             _ => &again.zone,
@@ -225,7 +230,20 @@ impl Locked<'_> {
             (next, filed, open),
             None,
         )?;
+        self.renew_head(id, again);
         Ok(())
+    }
+
+    /// Take the place of the zone `id` in its journal from the new read `again`, where the one that this
+    /// process has is of an earlier revision. It is the same place, and the next update asks for the
+    /// running revision. A place that is not settled stays so.
+    fn renew_head(&self, id: &ZoneId, again: &Again) {
+        let (Some(Head::At { revision: old, .. }), Some(now)) = (self.head(id), again.head) else {
+            return;
+        };
+        if matches!(now, Head::At { revision, .. } if revision > old) {
+            self.set_head(id, now);
+        }
     }
 }
 

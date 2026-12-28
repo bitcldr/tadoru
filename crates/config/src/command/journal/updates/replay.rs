@@ -46,8 +46,16 @@ impl Replayed {
     /// this head itself, and the signing gave the only stop. The replay read the journal whole then,
     /// and each way back of such a zone reads it again.
     pub(super) fn proves(&self, id: &ZoneId, head: &Head) -> bool {
+        self.by_signing.contains(id)
+            && !self.stops_for_its_records(id)
+            && self.head_of(id) == Some(*head)
+    }
+
+    /// Whether the start stopped the zone `id` for more than its signing. A zone that the signing alone
+    /// stopped was replayed whole, and it can come back with no restart.
+    pub(in crate::command) fn stops_for_its_records(&self, id: &ZoneId) -> bool {
         let stops = self.stopped.iter().filter(|(stopped, _)| stopped == id);
-        self.by_signing.contains(id) && stops.count() == 1 && self.head_of(id) == Some(*head)
+        stops.count() > usize::from(self.by_signing.contains(id))
     }
 }
 

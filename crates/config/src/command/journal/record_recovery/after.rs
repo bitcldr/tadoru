@@ -190,8 +190,9 @@ impl crate::command::Locked<'_> {
             if let Some(reason) = self.signing_bar(&row.zone)
                 && !is_proven()
             {
-                // The zone waits for a signature, and the version that has it ends this row.
-                if is_signed && !replayed.stopped.iter().any(|(id, _)| *id == row.zone) {
+                // The zone waits for a signature or for the disk, and the version that has it ends this
+                // row.
+                if is_signed && !replayed.stops_for_its_records(&row.zone) {
                     tracing::warn!(
                         command = row.command.as_str(),
                         zone = row.zone.as_str(),
@@ -230,7 +231,7 @@ impl crate::command::Locked<'_> {
                     // The head goes back with the last row, because a zone that owes has none.
                     let is_free = self.leave_recovering(&row, false);
                     let served = is_free
-                        && !replayed.stopped.iter().any(|(id, _)| *id == row.zone)
+                        && !replayed.stops_for_its_records(&row.zone)
                         && !replayed.at_files.iter().any(|(id, _)| *id == row.zone)
                         && !self.owes_for_every_zone();
                     if served && let Some(head) = replayed.head_of(&row.zone) {
@@ -299,7 +300,7 @@ impl ConfigManager {
         running: &(u64, crate::ConfigGeneration),
         now: i64,
     ) -> Result<StartSettled, Stays> {
-        if replayed.stopped.iter().any(|(id, _)| *id == row.zone) {
+        if replayed.stops_for_its_records(&row.zone) {
             return Err(Stays::Answered(String::from("the start stops its zone")));
         }
         if replayed.at_files.iter().any(|(id, _)| *id == row.zone) {

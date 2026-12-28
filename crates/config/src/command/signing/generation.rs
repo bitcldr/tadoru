@@ -1863,6 +1863,7 @@ impl Locked<'_> {
     /// `target` was proven with.
     fn source_of(&self, id: &ZoneId, target: &SigningTarget) -> Result<Again, String> {
         let (again, end) = self.source_with_end(id).map_err(|why| Waits::from(why).0)?;
+        let end = end.filter(|_| again.head.is_some());
         let is_at_end = target.end.is_none() || target.end == end;
         if !is_at_end || target.source != Some(again.zone.source_digest().octets()) {
             return Err(String::from("its journal changed after its proof"));
