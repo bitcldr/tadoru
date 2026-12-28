@@ -150,6 +150,7 @@ pub(super) const HEALTH: &[Row] = &[
         ]),
     ),
     row("telemetry", Rule::Table(TELEMETRY)),
+    row("tokens_ending_soon", Rule::Number),
     row(
         "transfer_identity",
         Rule::Table(&[
