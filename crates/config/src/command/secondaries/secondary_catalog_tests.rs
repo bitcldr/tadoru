@@ -432,3 +432,120 @@ fn a_change_of_member_in_the_catalog_changes_its_members() {
         std::time::Duration::from_secs(1200)
     );
 }
+
+/// The reads of the record of a revision by one call of `read` on this thread.
+fn record_reads<T>(read: impl FnOnce() -> T) -> (usize, T) {
+    use crate::command::RECORD_READS;
+    let before = RECORD_READS.get();
+    let given = read();
+    (RECORD_READS.get() - before, given)
+}
+
+/// The list of the refresh task reads the record of the revision once, for three secondaries and for
+/// 23, two of them members that read the file of their catalog too. The reader of one secondary reads
+/// it once, and a list with no secondary reads none. Each entry of the list is what the reader of one
+/// gives. Break: a read of the record for each file.
+#[test]
+fn the_list_of_the_secondaries_reads_the_record_once() {
+    let (_dir, manager) = manager();
+    let live = std::sync::Arc::new(settings::live::Live::starting());
+    let manager = manager.with_live(std::sync::Arc::clone(&live));
+    let first = Payload::ReplaceFile {
+        path: std::path::PathBuf::from("server.toml"),
+        content: String::from("# one\n"),
+    };
+    manager
+        .submit(from("first", api(), first), UnixSeconds::new(NOW - 1))
+        .expect("a revision with no zone");
+    let list = |count: usize, reads: usize| {
+        let snapshot = live.snapshot();
+        let (read, all) = record_reads(|| manager.zones().secondaries(&snapshot));
+        let all = all.expect("the files read");
+        assert_eq!((all.len(), read), (count, reads));
+        for secondary in &all {
+            let one = || manager.zones().secondary(&snapshot, secondary.id());
+            let (read, one) = record_reads(one);
+            let one = one.expect("the files read");
+            assert_eq!(read, 1, "{}", secondary.id());
+            assert_eq!(format!("{one:?}"), format!("{:?}", Some(secondary)));
+        }
+    };
+    list(0, 0);
+    with_members(&manager);
+    list(3, 1);
+    let more = (0..20)
+        .map(|n| {
+            let text = format!(
+                "name = \"s{n}.example\"\nkind = \"secondary\"\nprimaries = [\"192.0.2.7\"]\n"
+            );
+            made(&format!("zones/s{n}/zone.toml"), &text)
+        })
+        .collect();
+    manager
+        .submit(
+            from("more", api(), Payload::Batch(more)),
+            UnixSeconds::new(NOW + 10),
+        )
+        .expect("twenty more secondaries");
+    list(23, 1);
+}
+
+/// The list holds each file to the one record that it read, with the words of [`ConfigManager::file_of`]:
+/// a revision with no record, a file of other bytes than recorded, and a file that the record does not
+/// name. A file of the record that is gone is refused too. Break: a file read with no look at the
+/// record.
+#[test]
+fn the_list_of_the_secondaries_refuses_what_the_record_does_not_hold() {
+    let (_dir, manager) = manager();
+    let live = std::sync::Arc::new(settings::live::Live::starting());
+    let manager = manager.with_live(std::sync::Arc::clone(&live));
+    with_members(&manager);
+    let snapshot = live.snapshot();
+    let refused = |snapshot: &settings::live::Snapshot, id: &str| -> String {
+        let path = std::path::PathBuf::from(format!("zones/{id}/zone.toml"));
+        let by_file = manager.file_of(snapshot.revision, &path).unwrap_err();
+        let by_list = manager.zones().secondaries(snapshot).unwrap_err();
+        let crate::command::copies::LoadRefused::Revision(by_list) = by_list else {
+            panic!("another refusal: {by_list}");
+        };
+        assert_eq!(by_list.to_string(), by_file.to_string());
+        by_list.to_string()
+    };
+
+    let mut unknown = settings::live::Snapshot::clone(&snapshot);
+    unknown.revision = Revision::new(snapshot.revision.value() + 1);
+    let said = refused(&unknown, "catalog");
+    assert!(said.contains("has no record of its revision"), "{said}");
+
+    // A secondary that the snapshot names and the record does not, with a file in the generation.
+    let zones = manager
+        .generations
+        .directory(snapshot.revision)
+        .join("zones");
+    let open = |path: &std::path::Path, mode| {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    open(&zones, 0o700);
+    std::fs::create_dir(zones.join("aaa")).unwrap();
+    std::fs::write(zones.join("aaa/zone.toml"), "name = \"a.example\"\n").unwrap();
+    let mut other = settings::live::Snapshot::clone(&snapshot);
+    let mut ids = settings::live::Snapshot::clone(&snapshot)
+        .secondaries
+        .as_ref()
+        .clone();
+    ids.insert(zone::ZoneId::new("aaa").unwrap());
+    other.secondaries = std::sync::Arc::new(ids);
+    let said = refused(&other, "aaa");
+    assert!(said.contains("not in what was recorded for it"), "{said}");
+
+    // The last one of the list, after files that read.
+    let last = zones.join("shop-b/zone.toml");
+    open(&last, 0o600);
+    std::fs::write(&last, member_text("other.partner.example", "")).unwrap();
+    let said = refused(&snapshot, "shop-b");
+    assert!(said.contains("does not match what was recorded"), "{said}");
+    open(&zones.join("shop-b"), 0o700);
+    std::fs::remove_file(&last).unwrap();
+    refused(&snapshot, "shop-b");
+}

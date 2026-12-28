@@ -51,6 +51,7 @@ use crate::command::journal::updates::held_set::SetRefused;
 use crate::command::witness::copies::CopyJudged;
 use crate::command::witness::lists::PublishedAs;
 use crate::command::{CommandId, ConfigManager, Locked, Shut, ZonesHandle};
+use crate::generation::ConfigGeneration;
 use settings::error::ConfigError;
 use settings::live::Snapshot;
 use settings::local_root_state::{RootUse, StartCheck};
@@ -888,11 +889,25 @@ impl ConfigManager {
         published: &Snapshot,
         id: &ZoneId,
     ) -> Result<Option<settings::zones::SecondaryZone>, LoadRefused> {
+        let record = self
+            .recorded_generation(published.revision)
+            .map_err(LoadRefused::Revision)?;
+        self.secondary_held(published, record.as_ref(), id)
+    }
+
+    /// [`ConfigManager::secondary_of`], with `record` the record of the revision of `published`, or
+    /// `None` where it has none. Each file is held to `record`.
+    fn secondary_held(
+        &self,
+        published: &Snapshot,
+        record: Option<&ConfigGeneration>,
+        id: &ZoneId,
+    ) -> Result<Option<settings::zones::SecondaryZone>, LoadRefused> {
         let meta = std::path::Path::new(crate::ZONES_DIR)
             .join(id.as_str())
             .join(settings::zones::META);
         let Some(bytes) = self
-            .file_of(published.revision, &meta)
+            .file_in(published.revision, record, &meta)
             .map_err(LoadRefused::Revision)?
         else {
             return Ok(None);
@@ -917,7 +932,7 @@ impl ConfigManager {
                 .join(catalog.as_str())
                 .join(settings::zones::META);
             if let Some(bytes) = self
-                .file_of(published.revision, &meta)
+                .file_in(published.revision, record, &meta)
                 .map_err(LoadRefused::Revision)?
             {
                 let owned = String::from_utf8_lossy(&bytes).into_owned();
@@ -1293,8 +1308,8 @@ pub(in crate::command) fn expire_of(
 impl ZonesHandle<'_> {
     /// The secondary zones of the revision of `published`, in the order of their ids, each with
     /// its primaries and the bounds of its timers from its `zone.toml` and the `[zones]` of that
-    /// revision: what the refresh task of a secondary follows. It reads the files of the revision
-    /// and takes no lock of the applier.
+    /// revision: what the refresh task of a secondary follows. It reads the record of the revision
+    /// once and holds each file of the revision to it, and takes no lock of the applier.
     ///
     /// # Errors
     ///
@@ -1305,10 +1320,21 @@ impl ZonesHandle<'_> {
         published: &Snapshot,
     ) -> Result<Vec<settings::zones::SecondaryZone>, LoadRefused> {
         let mut ids: Vec<&ZoneId> = published.secondaries.iter().collect();
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
         ids.sort_unstable();
+        // The record of a revision with many zones takes long to read, so every zone shares one read.
+        let record = self
+            .manager
+            .recorded_generation(published.revision)
+            .map_err(LoadRefused::Revision)?;
         let mut found = Vec::with_capacity(ids.len());
         for id in ids {
-            found.extend(self.manager.secondary_of(published, id)?);
+            found.extend(
+                self.manager
+                    .secondary_held(published, record.as_ref(), id)?,
+            );
         }
         Ok(found)
     }
