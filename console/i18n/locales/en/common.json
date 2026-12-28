@@ -1415,7 +1415,7 @@
       "tls_private_key_file": {
         "label": "Private key file",
         "short": "The full path of the PEM file with the private key of the certificate.",
-        "help": "The full path of the PEM file with the private key of the certificate. The server reads the key where it is and never copies it, so a backup does not hold it. Not set by default."
+        "help": "The full path of the PEM file with the private key of the certificate. The server reads the key where it is. Keep the file outside the config root and the state root: a key file in the config root goes into each revision and into each archive of a backup, and no passphrase encrypts it there. Not set by default."
       },
       "tls_pkcs12_file": {
         "label": "PKCS #12 file",
