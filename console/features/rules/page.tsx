@@ -217,43 +217,45 @@ export function Rules() {
       {edit.panel.problem && state.loaded ? <ProblemLines problem={edit.panel.problem} /> : null}
       {above !== null ? <RefusalLines problem={above.problem} /> : null}
       {body}
-      {writer && edit.count > 0 ? (
+      {edit.count > 0 ? (
         <SaveBar
           count={edit.count}
           waiting={0}
           onDiscard={edit.discard}
-          line={waits ? { text: t("rules.pickFirst"), tone: "ochre" } : undefined}
+          line={writer && waits ? { text: t("rules.pickFirst"), tone: "ochre" } : undefined}
           review={
-            <ListsReview
-              groups={reviewGroups(state).map((group) => ({ title: t(group.title), changes: group.changes }))}
-              about={t("rules.reviewAbout")}
-              pickFirst={t("rules.pickFirst")}
-              ready={state.etag !== undefined}
-              conflict={waits}
-              stale={state.stale}
-              saving={edit.saving}
-              unknown={state.unknown}
-              refusal={state.refusal}
-              check={edit.check}
-              onOpen={() => void edit.runCheck()}
-              onClose={() => {
-                // A refusal that names an entry opens its tab and its row.
-                afterReview.current = edit.closeCheck() ?? state.refusal?.key ?? null
-              }}
-              finalFocus={() => {
-                const key = afterReview.current
-                afterReview.current = null
-                if (key === null) return true
-                show(key)
-                return false
-              }}
-              onSave={() =>
-                edit.save((revision) => ({
-                  label: t("settings.showInAudit"),
-                  onClick: () => void navigate(revisionHref(revision)),
-                }))
-              }
-            />
+            writer ? (
+              <ListsReview
+                groups={reviewGroups(state).map((group) => ({ title: t(group.title), changes: group.changes }))}
+                about={t("rules.reviewAbout")}
+                pickFirst={t("rules.pickFirst")}
+                ready={state.etag !== undefined}
+                conflict={waits}
+                stale={state.stale}
+                saving={edit.saving}
+                unknown={state.unknown}
+                refusal={state.refusal}
+                check={edit.check}
+                onOpen={() => void edit.runCheck()}
+                onClose={() => {
+                  // A refusal that names an entry opens its tab and its row.
+                  afterReview.current = edit.closeCheck() ?? state.refusal?.key ?? null
+                }}
+                finalFocus={() => {
+                  const key = afterReview.current
+                  afterReview.current = null
+                  if (key === null) return true
+                  show(key)
+                  return false
+                }}
+                onSave={() =>
+                  edit.save((revision) => ({
+                    label: t("settings.showInAudit"),
+                    onClick: () => void navigate(revisionHref(revision)),
+                  }))
+                }
+              />
+            ) : null
           }
         />
       ) : null}

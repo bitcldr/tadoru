@@ -165,6 +165,9 @@ To drop your changes:
 
 The form then goes back to the values of the server.
 
+If an administrator takes your right to change the settings away while you have changes, the server refuses
+the save. The save bar then stays with "Discard" alone. Rules does the same.
+
 To save your changes, see [Review and save](#review-and-save).
 
 Do you have changes and click a link in the sidebar or the user menu, or the Back or Forward button

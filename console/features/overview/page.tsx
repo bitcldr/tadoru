@@ -173,6 +173,12 @@ function OverviewPanels({ range, control }: { range: OverviewRange; control: Rea
   const topNames = panelOf({ data: names.data?.rows, error: names.error })
   const topDevices = panelOf({ data: devices.data?.rows, error: devices.error })
   const topBlocked = panelOf({ data: blocked.data?.rows, error: blocked.error })
+  // The panels that the page shows. A read whose right went away keeps its last failure, and says nothing here.
+  const shown: Panel<unknown>[] = [
+    ...(node ? [health] : []),
+    ...(queries ? [hours, latency, upstreams, topNames, topDevices, topBlocked] : []),
+    ...(blocking ? [rules] : []),
+  ]
   const retry: Retry = { onRetry: polling.readNow, busy: polling.reading }
   const { t } = useTranslation()
   const [detailsOpen, setDetailsOpen] = useState(false)
@@ -208,10 +214,7 @@ function OverviewPanels({ range, control }: { range: OverviewRange; control: Rea
           the right. On a narrow screen, the poll bar goes under the range. */}
       <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3">
         {queries ? control : null}
-        <PollBar
-          polling={polling}
-          failure={pollFailure([health, hours, latency, rules, upstreams, topNames, topDevices, topBlocked])}
-        />
+        <PollBar polling={polling} failure={pollFailure(shown)} />
       </div>
       <Cards
         hours={queries ? hours : null}

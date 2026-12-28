@@ -134,24 +134,26 @@ export function SettingsForm({ file, scope }: { file: SettingsFile; scope?: read
         }
       />
       {body}
-      {writer && count > 0 && draft !== null ? (
+      {count > 0 && draft !== null ? (
         <SaveBar
           count={count}
-          waiting={waiting.length}
+          waiting={writer ? waiting.length : 0}
           onDiscard={discard}
           review={
-            <Review
-              file={file}
-              fields={fields}
-              changes={changes.changes}
-              blocked={Object.keys(changes.errors).length > 0 || waiting.length > 0}
-              tagged={draft.etag !== undefined}
-              saving={saving}
-              check={check}
-              onOpen={startCheck}
-              onClose={closeCheck}
-              onSave={onSave}
-            />
+            writer ? (
+              <Review
+                file={file}
+                fields={fields}
+                changes={changes.changes}
+                blocked={Object.keys(changes.errors).length > 0 || waiting.length > 0}
+                tagged={draft.etag !== undefined}
+                saving={saving}
+                check={check}
+                onOpen={startCheck}
+                onClose={closeCheck}
+                onSave={onSave}
+              />
+            ) : null
           }
         />
       ) : null}

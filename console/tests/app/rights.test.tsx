@@ -14,8 +14,8 @@ import { canOpen, navigation } from "@/lib/navigation"
 import { LEVELS, type Section } from "@/lib/session/rights"
 import * as session from "@/lib/session/store"
 
-import { english, json, sessionOf } from "../helpers.ts"
-import { type Answer, callsTo, serve } from "../render-page.tsx"
+import { english, json, readFixture, serverTag, sessionOf } from "../helpers.ts"
+import { type Answer, callsTo, documentAnswer, serve } from "../render-page.tsx"
 import { forbidden, READS, serves } from "../server-needs.ts"
 
 const words = (key: string) => String(english(key))
@@ -177,6 +177,12 @@ test("every page of the frame is in the sidebar, but Your account and an address
   )
 })
 
+// The example that the API document gives for the answer of a read, or undefined.
+const DOCUMENT = readFixture() as unknown as {
+  paths: Record<string, { get?: { responses: { 200?: { content?: { "application/json"?: { example?: object } } } } } }>
+}
+const exampleOf = (path: string) => DOCUMENT.paths[path]?.get?.responses[200]?.content?.["application/json"]?.example
+
 const readNow = () => screen.getByRole<HTMLButtonElement>("button", { name: words("poll.now") })
 
 test("a poll that the server refuses each time reads the session once", async () => {
@@ -210,7 +216,14 @@ test("a right that goes away takes its page, its cards and its link away at the 
     { section: "blocking", level: "view" },
   ]
   let account = sessionOf("limited", { sections: both })
-  const { settled } = open("/", account, { now: () => account })
+  // The reads have an answer first, so a later failure keeps old data, which the bar of the page would name.
+  const { settled } = open("/", account, {
+    now: () => account,
+    answer: (_request, path) => {
+      const example = path.startsWith("/api/stats/") || path === "/api/blocking/sources" ? exampleOf(path) : undefined
+      return example !== undefined && serves(account, path) ? json(example) : undefined
+    },
+  })
   await screen.findByRole("heading", { name: words("overview.cards.activity") })
   await settled()
   account = sessionOf("limited", { sections: both.slice(1) })
@@ -220,6 +233,68 @@ test("a right that goes away takes its page, its cards and its link away at the 
     assert.equal(screen.queryByRole("heading", { name: words("overview.cards.activity") }) === null, true),
   )
   assert.equal(title(), words("nav.overview"))
+  // The reads that went away failed once more before they stopped, and the bar of the page names no failure.
+  await settled()
+  assert.deepEqual(
+    screen.queryAllByRole("alert").map((alert) => alert.textContent),
+    [],
+  )
   assert.equal(within(sidebar()).queryByRole("link", { name: words("nav.queries") }) === null, true)
   assert.equal(within(sidebar()).queryByRole("link", { name: words("nav.blocklists") }) !== null, true)
 })
+
+const button = (key: string) => screen.queryByRole("button", { name: words(key) })
+const BLOCKING = exampleOf("/api/blocking")
+
+// The page stays, because a viewer reads it, and its changes can no longer be saved. The person drops them
+// with "Discard", and leaves with no question.
+for (const [page, path, change] of [
+  [
+    "Settings",
+    "/settings/blocking/",
+    async (user: ReturnType<typeof userEvent.setup>) => {
+      await user.click(await screen.findByRole("switch", { name: words("settingsFields.blocking.enabled.label") }))
+    },
+  ],
+  [
+    "Rules",
+    "/rules/",
+    async (user: ReturnType<typeof userEvent.setup>) => {
+      await user.click(await screen.findByRole("button", { name: words("rules.addBlock") }))
+      const form = await screen.findByRole("dialog")
+      await user.type(within(form).getByRole("textbox", { name: words("rules.dialog.name") }), "tracker.example")
+      await user.click(within(form).getByRole("button", { name: words("settings.table.done") }))
+    },
+  ],
+] as const) {
+  test(`${page}: a save that is refused because the role went away leaves "Discard", and no question after it`, async () => {
+    const user = userEvent.setup()
+    let account = sessionOf("operator")
+    const { router } = open(path, account, {
+      now: () => account,
+      answer: (request, at) => {
+        if (at === "/api/openapi.json") return documentAnswer("loaded")
+        if (at === "/api/blocking/check") {
+          return json({ results_owed: false, revision: 41, unchanged: false, waits_for_restart: [] })
+        }
+        if (at !== "/api/blocking") return undefined
+        if (request.method === "GET") return json(BLOCKING, 200, { etag: serverTag(41) })
+        account = sessionOf("viewer")
+        return forbidden()
+      },
+    })
+    await change(user)
+    await user.click(await screen.findByRole("button", { name: words("settings.review") }))
+    await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: words("settings.save") }))
+    await waitFor(() => assert.equal(button("settings.review") === null, true, "the review is still there"))
+    await waitFor(() => assert.equal(screen.queryByRole("dialog") === null, true, "the drawer is still there"))
+    await user.click(await screen.findByRole("button", { name: words("settings.discard") }))
+    const question = await screen.findByRole("alertdialog")
+    await user.click(within(question).getByRole("button", { name: words("settings.discard") }))
+    await waitFor(() => assert.equal(button("settings.discard") === null, true, "the bar is still there"))
+    await user.click(within(sidebar()).getByRole("link", { name: words("nav.zones") }))
+    await screen.findByRole("heading", { level: 1, name: words("nav.zones") })
+    assert.equal(router.state.location.pathname, "/zones/")
+    assert.equal(screen.queryByText(words("unsaved.title")) === null, true)
+  })
+}

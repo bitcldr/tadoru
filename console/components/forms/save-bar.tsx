@@ -13,14 +13,15 @@ type SaveBarProps = {
   onDiscard: () => void
   // A line under the count, such as the line of a save with no answer.
   line?: { text: string; tone: "ochre" | "crimson" }
-  // "Review and save" with its dialog, from the form.
+  // "Review and save" with its dialog, from the form, or null for an account that lost the right to save.
   review: React.ReactNode
 }
 
 // The bar at the bottom of a form while the draft has changes: "2 changes",
 // "Discard" and "Review and save". "Discard" asks first, because it drops
 // the work of the user. While a conflict waits for a pick, the bar says
-// "Pick a value for 1 setting first", and "Review and save" waits.
+// "Pick a value for 1 setting first", and "Review and save" waits. If the account loses the right to change the
+// form, the bar stays with "Discard" alone, because the leave guard still counts the changes.
 export function SaveBar({ count, waiting, onDiscard, line, review }: SaveBarProps) {
   const { t } = useTranslation()
   const [asking, setAsking] = useState(false)
