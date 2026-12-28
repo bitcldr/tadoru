@@ -10,7 +10,7 @@ use rustix::io::Errno;
 use tadoru_core::{NodeSecret, ServerSecret, SharedSecret};
 
 use super::directories::{IN_THE_WAY, LINK, refused};
-use super::{Left, Message, PinnedRoot, Staged, failed_at, left, left_at, secret_file};
+use super::{Left, Message, PinnedRoot, Staged, failed_at, left, left_at, seal_key, secret_file};
 use crate::error::StoreError;
 
 /// The directory that a look for a secret walks.
@@ -99,7 +99,7 @@ pub(super) fn refused_in_an_archive(relative: &Path) -> Option<&'static str> {
 /// Whether a file system that folds case takes `part` for `name`, which is lowercase
 /// ASCII. The long s and the Kelvin sign are the two characters outside ASCII that fold to one
 /// letter of it.
-fn folds_to(part: &str, name: impl Iterator<Item = char>) -> bool {
+pub(super) fn folds_to(part: &str, name: impl Iterator<Item = char>) -> bool {
     let folded = part.chars().map(|character| match character {
         '\u{17f}' => 's',
         '\u{212a}' => 'k',
@@ -124,12 +124,17 @@ pub(super) enum Look {
 /// seen. The look goes down from the held directory, so a root that moved away is not taken for one
 /// with no secret.
 ///
+/// The key that seals the second factors does not refuse it, nor its temporary file, each by its
+/// exact name and as a regular file: else the first person who turns a second factor on would stop
+/// the backups of a node with no passphrase. `true` where the key stands. The archive leaves it out.
+///
 /// # Errors
 ///
 /// The refusal, and each error of the look: a directory that does not read can hold a secret.
-pub(super) fn none_kept(root: &OwnedFd, shown: &Path, look: Look) -> Result<(), StoreError> {
-    let Some(kept) = first_kept(root, shown)? else {
-        return Ok(());
+pub(super) fn none_kept(root: &OwnedFd, shown: &Path, look: Look) -> Result<bool, StoreError> {
+    let mut seal_key = false;
+    let Some(kept) = first_kept(root, shown, &mut seal_key)? else {
+        return Ok(seal_key);
     };
     let kept = kept.display();
     let why = match look {
@@ -147,8 +152,13 @@ pub(super) const NO_PASSPHRASE: &str = "this state root holds secrets and no pas
      An archive with keys in the clear is a way to lose them by ordinary carelessness";
 
 /// The first entry of `secrets/` that is no directory, with no link followed, or `secrets` itself
-/// where it is no directory, by its path from the state root.
-fn first_kept(root: &OwnedFd, shown: &Path) -> Result<Option<PathBuf>, StoreError> {
+/// where it is no directory, by its path from the state root. It passes over the key of the second
+/// factors ([`seal_key::left_out`]), and `seal_key` says then whether the key stands.
+fn first_kept(
+    root: &OwnedFd,
+    shown: &Path,
+    seal_key: &mut bool,
+) -> Result<Option<PathBuf>, StoreError> {
     use std::os::unix::ffi::OsStrExt as _;
     let failed = |relative: &Path, error| {
         failed_at(
@@ -183,9 +193,12 @@ fn first_kept(root: &OwnedFd, shown: &Path) -> Result<Option<PathBuf>, StoreErro
                 }
                 kind => kind,
             };
-            match kind.is_dir() {
-                true => waiting.push(path),
-                false => return Ok(Some(path)),
+            match kind {
+                FileType::Directory => waiting.push(path),
+                FileType::RegularFile if seal_key::left_out(&path) => {
+                    *seal_key |= seal_key::is(&path);
+                }
+                _ => return Ok(Some(path)),
             }
         }
     }
@@ -266,15 +279,16 @@ pub(super) fn files_checked(staged: &Staged, root: &PinnedRoot) -> Result<(), St
     Ok(())
 }
 
-/// Each path of a shared secret and of a secret of the node that the restore of `staged` puts in
-/// place.
+/// Each path of a shared secret, of a secret of the node and of the key of the second factors that
+/// the restore of `staged` puts in place.
 fn placed(staged: &Staged) -> impl Iterator<Item = &Path> {
     staged
         .manifest
         .entries
         .iter()
         .map(|entry| entry.path.as_path())
-        .filter(|path| (shared(path) || below(path, NODE)) && left::placed(staged, path))
+        .filter(|path| shared(path) || below(path, NODE) || seal_key::is(path))
+        .filter(|path| left::placed(staged, path))
 }
 
 /// What a restore does with a shared secret of this node that it does not replace.

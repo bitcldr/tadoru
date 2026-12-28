@@ -228,6 +228,10 @@ mod restore_mac;
 #[cfg(debug_assertions)]
 #[cfg(target_os = "linux")]
 mod restore_names;
+/// The key of the second factors through a backup and a restore.
+#[cfg(debug_assertions)]
+#[cfg(target_os = "linux")]
+mod restore_seeds;
 
 #[cfg(debug_assertions)]
 #[cfg(target_os = "linux")]

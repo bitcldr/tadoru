@@ -709,6 +709,13 @@ the archive gets its name. If either look finds such an entry, the backup is ref
 archive. A file that came and went between the two looks is not seen, and the archive does not hold
 it.
 
+One file is the exception: `secrets/accounts/seal.key`, the key that seals the second factors of the
+accounts. Any person with an account can turn on a second factor, so this file does not stop your
+backups. A backup without a passphrase leaves it out, and says so. Its temporary file,
+`secrets/accounts/.seal.key.tmp`, does not stop the backup either, and no archive holds it.
+[What a restore does with the second factors](#what-a-restore-does-with-the-second-factors) says what
+such an archive gives back.
+
 A backup with a passphrase follows no link in `secrets/`. It is refused if the client secret in
 `secrets/shared/` has a second name (a hard link), or holds a value that the server does not take.
 The server takes 1 to 1024 bytes of printable ASCII. The message names the file and not the value.
@@ -1297,6 +1304,32 @@ there. For example, if the archive holds no client secret that the passphrase op
 `secrets/shared/` keeps its mode, and a start still refuses it if that mode is wrong. If a restore
 stopped right after it made a directory, that directory can be closed to its owner. The same restore
 with `--yes` sets the mode and finishes.
+
+### What a restore does with the second factors
+
+The state file holds the secret of each authenticator app, sealed with the key
+`secrets/accounts/seal.key`. The accounts and this key belong together. So a restore takes the key of
+the archive only where it also takes the accounts of the archive:
+
+| The archive                                              | The accounts   | The key         |
+| -------------------------------------------------------- | -------------- | --------------- |
+| Has a passphrase and holds the key, and you give the passphrase | Of the archive | Of the archive |
+| Has a passphrase and holds no key, and you give the passphrase  | Of the archive | Of this machine |
+| Has a passphrase, and you give none                      | Of this machine | Of this machine |
+| Has no passphrase                                        | Of the archive | Of this machine |
+| Holds no accounts                                        | Of this machine | Of this machine |
+
+An archive without a passphrase on a new machine brings the accounts and no key. Then no code of an
+app logs these accounts in.
+
+Before it replaces anything, the restore tries each second factor with the key that the machine will
+have. The preview does the same. It says how many apps still work, and it names each account whose app
+does not. The restore is not refused for this. Such an account keeps its second factor. Each person
+needs a recovery code, or you run `tadoru accounts totp-off NAME` on the host.
+
+If the archive replaces another key of this machine, a line says so. No copy of the old key stays. The
+state file that goes aside then holds second factors that no key opens. To keep the key, make a backup
+with a passphrase before the restore.
 
 ### Replace a restore that cannot finish
 

@@ -589,6 +589,10 @@ fn rest_of_run(
             (at, line, run),
             report,
         )?;
+        // The accounts whose second factor does not open then, before anything is replaced.
+        for line in super::restore_seeds::seed_lines(staged, &claimed.pinned, &preflown.built) {
+            reported(report, &line)?;
+        }
         // The room of the state root for the files that the restore puts in place, checked after
         // the build of the new state file there, which stays until the publication, and after any
         // publication that the preflight finished.
@@ -1556,9 +1560,12 @@ fn dry_run(
             state::state_file::restore_build(staged.directory.path(), &roots.state.path, &sources)
                 .and_then(|build| state::state_file::restore_built(build, &ledger));
         match built {
-            Ok(_) => {
+            Ok(built) => {
                 for line in *plan {
                     reported(report, line)?;
+                }
+                for line in super::restore_seeds::seed_lines(staged, pinned, &built) {
+                    reported(report, &line)?;
                 }
             }
             Err(error) => {

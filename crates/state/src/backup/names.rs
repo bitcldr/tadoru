@@ -312,7 +312,9 @@ pub fn entries_checked(manifest: &Manifest) -> Result<(), StoreError> {
         super::parts::written_part(&entry.path)?;
         check_path(&entry.path)?;
         let too_long = super::secret_file::too_long(entry).then_some(super::secret_file::TOO_LONG);
-        if let Some(why) = super::server_secrets::refused_in_an_archive(&entry.path).or(too_long) {
+        let name = super::server_secrets::refused_in_an_archive(&entry.path)
+            .or_else(|| super::seal_key::refused_in_an_archive(&entry.path));
+        if let Some(why) = name.or(too_long) {
             return Err(StoreError::failed(
                 "checking the archive",
                 &Message(format!("{} {why}", entry.path.display())),

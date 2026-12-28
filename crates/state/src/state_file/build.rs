@@ -21,6 +21,7 @@ use super::{
     AccountsRestored, PARTS, RestoreWitness, StateFileError, WitnessRestored, copied_accounts,
     side_names, stands, witness_restored,
 };
+use crate::auth::second_factor::{SealedFactor, all_on};
 use crate::error::StoreError;
 use crate::part_copy::Source;
 use crate::publish;
@@ -424,6 +425,25 @@ pub struct Built {
     pub file: PathBuf,
     pub accounts: AccountsRestored,
     pub witness: WitnessRestored,
+    /// The second factors that are on in the build, with their seeds sealed.
+    factors: Vec<SealedFactor>,
+}
+
+impl Built {
+    /// How many accounts of the build have their second factor on.
+    pub fn factors_on(&self) -> usize {
+        self.factors.len()
+    }
+
+    /// The names of the accounts whose second factor is on and whose seed `key` does not open, in order. With no key
+    /// no seed opens. A seed that waits for its first code does not count, because no login asks for it.
+    pub fn factors_that_do_not_open(&self, key: Option<&crate::SealKey>) -> Vec<&str> {
+        self.factors
+            .iter()
+            .filter(|factor| !factor.opens(key))
+            .map(|factor| &*factor.name)
+            .collect()
+    }
 }
 
 /// Copy the part `control` whole from `ledger`, the state file of the ledger that the restore put
@@ -474,6 +494,7 @@ pub fn restore_built(build: Build, ledger: &Path) -> Result<Built, StateFileErro
         }
         .into());
     }
+    let factors = all_on(&connection)?;
     let mode: String = connection
         .query_row("PRAGMA journal_mode = DELETE", [], |row| row.get(0))
         .map_err(failed)?;
@@ -510,6 +531,7 @@ pub fn restore_built(build: Build, ledger: &Path) -> Result<Built, StateFileErro
         file: to,
         accounts: build.accounts,
         witness: build.witness,
+        factors,
     })
 }
 

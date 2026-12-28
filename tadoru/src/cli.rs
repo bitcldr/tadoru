@@ -56,6 +56,7 @@ mod restore_keys;
 mod restore_lines;
 mod restore_pkcs12;
 mod restore_query_log;
+mod restore_seeds;
 mod restore_takeover;
 mod restore_usable;
 mod restore_watch;

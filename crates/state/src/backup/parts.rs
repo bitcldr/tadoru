@@ -120,10 +120,13 @@ impl super::Staged {
     }
 
     /// Whether the restore puts a secret of the archive in place of the one here, such as a TSIG key. The
-    /// accounts do not count, and the keys of the signed zones do not, because a key file of this node stays.
+    /// accounts do not count, and the keys of the signed zones do not, because a key file of this node stays. The
+    /// key of the second factors does not count: it comes with the accounts, and nobody replaces it by hand.
     pub fn brings_secrets(&self) -> bool {
         self.manifest.entries.iter().any(|entry| {
-            super::in_secret_directory(&entry.path) && super::left::placed(self, &entry.path)
+            super::in_secret_directory(&entry.path)
+                && !super::seal_key::is(&entry.path)
+                && super::left::placed(self, &entry.path)
         })
     }
 }

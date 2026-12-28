@@ -38,6 +38,9 @@ pub fn secrets_left(staged: &Staged, root: &PinnedRoot) -> Result<Vec<PathBuf>, 
                 !sweep.removes_file(relative)
                     && staged.sealed.iter().any(|sealed| sealed == relative)
             }
+            // The key of the second factors stays by its own rule, and the seeds of this archive can
+            // need it, so nobody has to move it away.
+            (false, FileType::RegularFile) => !super::seal_key::is(relative),
             _ => true,
         };
         left.extend(entries_that_stay(root, Path::new(directory), &keys, stays)?);

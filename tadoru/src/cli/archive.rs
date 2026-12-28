@@ -592,6 +592,14 @@ fn made_said(made: &Made, roots: &Roots, report: &mut dyn std::io::Write) -> Res
             ))?;
         }
     }
+    if let Some(path) = &backed.seal_key_left_out {
+        say(format!(
+            "the archive does not carry {}, the key of the second factors, because no passphrase \
+             was given. On a node with another key or none, no code of an app logs in an account \
+             whose second factor is on. Give a passphrase to carry the key",
+            path.display()
+        ))?;
+    }
     if backed.manifest.encryption.is_some() {
         say(String::from(
             "the secrets are encrypted with the passphrase you gave, and a restore with it \

@@ -129,6 +129,9 @@ pub struct Backed {
     /// The older revisions that the archive leaves out because two of their names clash in case,
     /// with the first clash of each.
     pub clashing_left_out: Vec<ClashingLeftOut>,
+    /// The path of the key that seals the second factors, where this state root holds one and no
+    /// passphrase was given: the archive does not carry it.
+    pub seal_key_left_out: Option<PathBuf>,
 }
 
 impl Backed {
@@ -337,8 +340,12 @@ fn packed(
     let telemetry = what.telemetry && telemetry_left_out.is_none();
     // With no passphrase, nothing of `secrets/` can go in: refused before anything is copied, and
     // looked at again right before the archive gets its name.
+    // Either look can see the key of the second factors, which stays out of the archive: the first
+    // factor of a node can come while the backup runs.
+    let seal_key_seen = std::cell::Cell::new(false);
     if what.passphrase.is_none() {
-        server_secrets::none_kept(root.folder(), &what.state_root, Look::First)?;
+        let seen = server_secrets::none_kept(root.folder(), &what.state_root, Look::First)?;
+        seal_key_seen.set(seen);
     }
     // The lock of the prune, shared, from before the first snapshot of the state file to after the
     // last copy into the staging directory. A prune that holds it finishes first, and a restore
@@ -523,7 +530,9 @@ fn packed(
         }
         // Not the temporary file of a write of a secret, which a writer beside this can hold: that
         // write is not committed.
-        found.retain(|(relative, _)| !server_secrets::uncommitted(relative));
+        found.retain(|(relative, _)| {
+            !server_secrets::uncommitted(relative) && !seal_key::uncommitted(relative)
+        });
         // A name of the reserved form refuses: no name alone tells a leftover of a cut restore.
         last::refused_in_a_backup(&found)?;
         for (relative, full) in found {
@@ -747,7 +756,12 @@ fn packed(
         .and_then(|file| {
             let look = || match what.passphrase {
                 Some(_) => Ok(()),
-                None => server_secrets::none_kept(root.folder(), &what.state_root, Look::Last),
+                None => {
+                    let folder = root.folder();
+                    let seen = server_secrets::none_kept(folder, &what.state_root, Look::Last)?;
+                    seal_key_seen.set(seen || seal_key_seen.get());
+                    Ok(())
+                }
             };
             let reporting = (&mut *report, &manifest);
             partial.publish(&file, (place, staging, root), reporting, look)
@@ -781,6 +795,9 @@ fn packed(
         acme_unserved,
         tree,
         clashing_left_out,
+        seal_key_left_out: seal_key_seen
+            .get()
+            .then(|| what.state_root.join(SEAL_KEY_FILE)),
     })
 }
 
@@ -974,12 +991,13 @@ impl Staged {
         tree::placed(self)
     }
 
-    /// Whether the restore leaves `path` in the archive: sealed, held back, or of a revision that
-    /// it leaves out.
+    /// Whether the restore leaves `path` in the archive: sealed, held back, of a revision that it
+    /// leaves out, or the key of the second factors where the accounts of this node stay.
     fn left_in_archive(&self, path: &Path) -> bool {
         self.sealed.iter().any(|sealed| sealed == path)
             || self.held_back.iter().any(|held| held == path)
             || self.omitted(path)
+            || seal_key::without_its_accounts(self, path)
     }
 
     /// The older revisions that the restore leaves out, by their canonical numbers.
@@ -1535,6 +1553,8 @@ fn carried_paths(staged: &Staged, state_root: &Path) -> std::collections::BTreeS
         .iter()
         .filter(|entry| !staged.omitted(&entry.path))
         .map(|entry| state_root.join(&entry.path))
+        // As the sweep keeps it ([`Sweep::of`]).
+        .chain([state_root.join(SEAL_KEY_FILE)])
         .collect()
 }
 
@@ -1545,7 +1565,7 @@ fn owned_names(staged: &Staged) -> Vec<&'static str> {
         staged.manifest.entries.iter().any(|entry| {
             entry.path.starts_with(directory)
                 && !keys::holds(&entry.path)
-                && !staged.sealed.contains(&entry.path)
+                && !staged.left_in_archive(&entry.path)
         })
     };
     let mut owned = vec!["generations"];
@@ -1574,7 +1594,7 @@ fn owned_directories(staged: &Staged, state_root: &Path) -> Vec<PathBuf> {
         staged.manifest.entries.iter().any(|entry| {
             entry.path.starts_with(directory)
                 && !keys::holds(&entry.path)
-                && !staged.sealed.contains(&entry.path)
+                && !staged.left_in_archive(&entry.path)
         })
     };
     let mut owned = vec![state_root.join("generations")];
@@ -2051,6 +2071,8 @@ impl Sweep {
                 .iter()
                 .filter(|entry| !staged.omitted(&entry.path))
                 .map(|entry| entry.path.clone())
+                // The key of the second factors stays where the archive puts none in its place.
+                .chain([PathBuf::from(SEAL_KEY_FILE)])
                 .collect(),
             root: state_root.to_path_buf(),
             deferred: None,
@@ -2860,7 +2882,9 @@ mod mount_walk;
 mod mounts;
 mod query_log;
 mod safe_path;
+mod seal_key;
 mod secret_file;
+pub use seal_key::SEAL_KEY_FILE;
 mod server_secrets;
 pub(crate) use safe_path::SafePathError;
 #[cfg(any(target_os = "macos", test))]

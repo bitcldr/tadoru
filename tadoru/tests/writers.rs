@@ -1729,9 +1729,11 @@ fn a_prefixed_raw_string_is_blanked_whole() {
 }
 
 /// The tests that say that a key of the second factors is durable, so that it can seal, with no file of it.
-const DURABLE_IN_TESTS: [&str; 2] = [
+const DURABLE_IN_TESTS: [&str; 4] = [
     "crates/state/src/auth/second_factor/tests.rs",
     "crates/api/src/routes/second_factor_tests.rs",
+    "crates/state/src/backup/seal_key_tests.rs",
+    "tadoru/src/cli/tests/restore_seeds.rs",
 ];
 
 /// The files outside [`DURABLE_IN_TESTS`] that name `SealingKey::of_durable`, each once for each use. The
@@ -2376,6 +2378,10 @@ const PART_WRITES: &[PartWrite] = &[
             ),
             (
                 "tadoru/src/cli/tests/restore_ledger.rs",
+                "a test of a command of the binary that builds the store",
+            ),
+            (
+                "tadoru/src/cli/tests/restore_seeds.rs",
                 "a test of a command of the binary that builds the store",
             ),
             (

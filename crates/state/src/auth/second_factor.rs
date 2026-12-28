@@ -299,6 +299,64 @@ pub struct SecondFactor {
     pub created_at: UnixSeconds,
 }
 
+/// A second factor that is on, with what its seal needs and the name of its account.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SealedFactor {
+    pub(crate) name: String,
+    account: String,
+    id: FactorId,
+    sealed: SealedSeed,
+}
+
+impl SealedFactor {
+    /// Whether `key` opens the seed.
+    pub(crate) fn opens(&self, key: Option<&SealKey>) -> bool {
+        key.is_some_and(|key| key.open(&self.sealed, &self.account, &self.id).is_ok())
+    }
+}
+
+/// Each second factor that is on in the part `auth` of `connection`, by the name of its account. None where the part
+/// is of a version before the second factors, or does not stand.
+///
+/// # Errors
+///
+/// The errors of the read.
+pub(crate) fn all_on(connection: &Connection) -> Result<Vec<SealedFactor>, StoreError> {
+    let failed = |error| StoreError::failed("reading the second factors of a restore", &error);
+    let version: Option<u32> = connection
+        .query_row(
+            &format!(
+                "SELECT version FROM {} WHERE part = ?1",
+                sqlite_base::part::SCHEMA_PARTS
+            ),
+            [sqlite_base::part::Part::Auth.name()],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(failed)?;
+    if version.is_none_or(|version| version < SINCE) {
+        return Ok(Vec::new());
+    }
+    let mut statement = connection
+        .prepare(
+            "SELECT accounts.name, accounts.id, second_factors.id, second_factors.sealed
+             FROM second_factors JOIN accounts ON accounts.id = second_factors.account
+             WHERE second_factors.confirmed_at IS NOT NULL ORDER BY accounts.name",
+        )
+        .map_err(failed)?;
+    let rows = statement
+        .query_map([], |row| {
+            Ok(SealedFactor {
+                name: row.get(0)?,
+                account: row.get(1)?,
+                id: FactorId(row.get(2)?),
+                sealed: SealedSeed(row.get(3)?),
+            })
+        })
+        .map_err(failed)?;
+    rows.collect::<Result<_, _>>().map_err(failed)
+}
+
 impl AuthStore {
     /// The second factor of `account`, also one that waits for its first code.
     ///

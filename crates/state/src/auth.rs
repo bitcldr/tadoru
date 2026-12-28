@@ -2557,6 +2557,8 @@ mod hooks {
 /// `test-support` hold.
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 mod hooks;
+#[cfg(test)]
+pub(crate) use hooks::put_second_factor;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]

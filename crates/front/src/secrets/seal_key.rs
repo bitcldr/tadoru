@@ -28,7 +28,7 @@ const NAME: &str = "seal.key";
 const TEMPORARY: &str = ".seal.key.tmp";
 
 /// The file, as a log line names it.
-const PATH: &str = "secrets/accounts/seal.key";
+const PATH: &str = state::backup::SEAL_KEY_FILE;
 
 /// The codes of a file system that has no rename with [`RenameFlags::NOREPLACE`], and of a filter of system calls
 /// that refuses it.
@@ -128,6 +128,17 @@ struct Placed {
 pub struct Seal {
     files: Files,
     held: Arc<ArcSwap<Held>>,
+}
+
+/// The key that the file in the state root of the descriptor `root` gives, by the rules of a start, for a restore. It
+/// makes and removes nothing. `None` where no file is there.
+///
+/// # Errors
+///
+/// Why a file that is there gives no key. A start with that file has no key either.
+pub fn at_a_restore(root: std::os::fd::OwnedFd) -> Result<Option<SealKey>, SealFault> {
+    let placed = Seal::unread(Files::at(root)).read()?;
+    Ok(placed.map(|placed| placed.key))
 }
 
 impl Seal {
