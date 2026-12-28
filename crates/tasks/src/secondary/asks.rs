@@ -2,6 +2,7 @@
 //! a part of the task needs.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use zone::copy::CopyTries;
 
@@ -12,6 +13,7 @@ use super::{catalog, root};
 pub struct Asks {
     pub(super) asks: tokio::sync::mpsc::Receiver<zone::RefreshAsk>,
     pub(super) tries: Arc<arc_swap::ArcSwap<CopyTries>>,
+    pub(super) floor: Duration,
     pub(super) notifies: Option<pipeline::NotifyWake>,
     pub(super) root: Option<root::follow::RootFollow>,
     pub(super) catalogs: Option<catalog::Syncs>,
@@ -22,14 +24,18 @@ pub struct Asks {
 }
 
 impl Asks {
-    /// The task's end: it takes the asks from `asks`, and stores its report in `tries`.
+    /// The task's end: it takes the asks from `asks`, and stores its report in `tries`. An ask
+    /// starts a try at most once in `floor` from the start of the last try. The server passes
+    /// [`zone::REFRESH_FLOOR`].
     pub fn new(
         asks: tokio::sync::mpsc::Receiver<zone::RefreshAsk>,
         tries: Arc<arc_swap::ArcSwap<CopyTries>>,
+        floor: Duration,
     ) -> Self {
         Self {
             asks,
             tries,
+            floor,
             notifies: None,
             root: None,
             catalogs: None,

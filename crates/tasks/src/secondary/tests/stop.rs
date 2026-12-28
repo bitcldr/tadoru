@@ -72,7 +72,7 @@ pub(super) fn watching_over(
     });
     let tries = Arc::<arc_swap::ArcSwap<CopyTries>>::default();
     let (_asks, asking) = tokio::sync::mpsc::channel(crate::learned::ASKS);
-    let asks = Asks::new(asking, tries);
+    let asks = Asks::new(asking, tries, zone::REFRESH_FLOOR);
     let asks = match xot.clone() {
         Some(clients) => asks.with_xot(clients),
         None => asks,

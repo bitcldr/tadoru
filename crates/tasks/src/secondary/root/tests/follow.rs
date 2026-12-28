@@ -226,7 +226,7 @@ fn boot_gated(
     let ended = run(
         &live,
         Arc::clone(&shared),
-        Asks::new(asking, Arc::clone(&tries)).with_local_root(
+        Asks::new(asking, Arc::clone(&tries), zone::REFRESH_FLOOR).with_local_root(
             Arc::clone(&slot),
             scratch.anchors(),
             gate,

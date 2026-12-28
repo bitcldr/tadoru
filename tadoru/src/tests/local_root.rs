@@ -158,6 +158,10 @@ struct Rig {
     commands: AtomicU64,
 }
 
+/// How long after the start of a try an ask of a test can start another. The floor of the server is
+/// a minute, and no test here is about its length.
+const FLOOR: Duration = Duration::from_secs(1);
+
 /// What a server of the test starts with.
 struct Start {
     fault: Fault,
@@ -166,6 +170,8 @@ struct Start {
     watch: Loop,
     /// The minutes between two writes of the cache snapshot, from the start of its task.
     snapshot_minutes: u32,
+    /// How long each of those minutes lasts.
+    snapshot_minute: Duration,
     /// The seconds of EDNS EXPIRE that the source sends in each transfer, where it sends one.
     expire: Option<u32>,
 }
@@ -178,6 +184,7 @@ impl Start {
             task,
             watch,
             snapshot_minutes: 60,
+            snapshot_minute: snapshots::MINUTE,
             expire: None,
         }
     }
@@ -307,6 +314,7 @@ impl Rig {
             Arc::clone(&rig.live),
             Arc::clone(&rig.gate),
             &rig.roots().state.path,
+            start.snapshot_minute,
         );
         if start.watch == Loop::Binary {
             rig.withdraws = Some(watch_withdraws(runtime.handle(), &rig.reload, &snapshots));
@@ -327,7 +335,7 @@ impl Rig {
                     sender.clone(),
                     api::Published::new(Arc::clone(&tries)),
                 ));
-                let asks = tasks::secondary::Asks::new(receiver, tries);
+                let asks = tasks::secondary::Asks::new(receiver, tries, FLOOR);
                 let refresh = Refresh::with_asks(&rig.reload, wake, asks);
                 rig.watching = Some(refresh.start(&rig.live, &rig.manager, state_root));
                 rig.asks = Some(sender);
@@ -825,6 +833,7 @@ fn restores(runtime: &tokio::runtime::Runtime, rig: &Rig, most: Duration) -> boo
         Arc::clone(&rig.live),
         trusted(),
         &rig.roots().state.path,
+        snapshots::MINUTE,
     );
     let came = runtime.block_on(within(most, || !cache.is_empty()));
     drop(started);
@@ -951,19 +960,20 @@ fn a_writer_that_outlives_the_stop_puts_no_snapshot_back() {
     let runtime = runtime();
     let start = Start {
         snapshot_minutes: 1,
+        snapshot_minute: Duration::from_secs(2),
         ..Start::new(Fault::BrokenDs, Task::Of, Loop::Binary)
     };
     let mut rig = Rig::start(&runtime, start);
-    let hold = tasks::snapshots::hold_writes_for_tests(&rig.roots().state.path);
     runtime.block_on(async {
         rig.until_in_force(SERIAL).await;
         let net = rig.ask("www.net.", RecordType::A, AD).await;
         assert_eq!(net.rcode(), Rcode::NOERROR);
     });
-    // The first write comes a minute after the start of the snapshot task, and reads the answer
-    // of `www.net` that the copy proved.
+    // A write comes every 2 seconds. The hold comes after the answer of `www.net` that the copy
+    // proved, so the write that it holds read that answer.
+    let hold = tasks::snapshots::hold_writes_for_tests(&rig.roots().state.path);
     assert!(
-        hold.reached(Duration::from_secs(90)),
+        hold.reached(Duration::from_secs(30)),
         "no periodic write reached its hold"
     );
     runtime.block_on(async {

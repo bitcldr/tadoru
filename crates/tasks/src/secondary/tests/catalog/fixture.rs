@@ -155,7 +155,8 @@ pub(super) fn boot_delayed(
     let tries = Arc::<arc_swap::ArcSwap<CopyTries>>::default();
     let (asks, asking) = tokio::sync::mpsc::channel(crate::learned::ASKS);
     let (notifies, wake) = pipeline::Notifies::new();
-    let mut asks_of = Asks::new(asking, Arc::clone(&tries)).with_notifies(wake);
+    let mut asks_of =
+        Asks::new(asking, Arc::clone(&tries), zone::REFRESH_FLOOR).with_notifies(wake);
     if let Some((reports, clock)) = sync {
         asks_of = asks_of.with_catalog_reports(reports, clock);
     }

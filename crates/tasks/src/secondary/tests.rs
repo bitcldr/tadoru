@@ -271,7 +271,7 @@ fn boot_over(
     let (asks, asking) = tokio::sync::mpsc::channel(crate::learned::ASKS);
     let (notifies, wake) = pipeline::Notifies::new();
     let sourced = Arc::clone(&shared);
-    let taken = Asks::new(asking, Arc::clone(&tries)).with_notifies(wake);
+    let taken = Asks::new(asking, Arc::clone(&tries), zone::REFRESH_FLOOR).with_notifies(wake);
     let taken = match xot {
         Some(clients) => taken.with_xot(clients),
         None => taken,

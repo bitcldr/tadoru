@@ -69,7 +69,7 @@ pub(crate) fn copy_handles() -> (api::CopyRefresh, secondary::Asks) {
     let read = api::Published::new(Arc::clone(&tries));
     (
         api::CopyRefresh::new(sender, read),
-        secondary::Asks::new(receiver, tries),
+        secondary::Asks::new(receiver, tries, zone::REFRESH_FLOOR),
     )
 }
 

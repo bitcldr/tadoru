@@ -74,7 +74,7 @@ fn started_catalog(primary: SocketAddr) -> Running {
     let ended = run(
         &live,
         Arc::clone(&shared),
-        Asks::new(asking, Arc::clone(&tries)).with_notifies(wake),
+        Asks::new(asking, Arc::clone(&tries), zone::REFRESH_FLOOR).with_notifies(wake),
         |_| resolver::UpstreamClient::new(),
     );
     Running {

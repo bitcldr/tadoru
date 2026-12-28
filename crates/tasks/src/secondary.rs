@@ -1211,6 +1211,8 @@ struct Task {
     held: notified::Held,
     /// The count of the checks that a NOTIFY asked for, which orders the zones that wait on one.
     notify_count: u64,
+    /// How long after the start of a try an ask can start another, as [`Asks::new`] gave it.
+    floor: Duration,
     /// The end of the slots of NOTIFY of the pipeline, or `None` where the task takes no NOTIFY.
     wake: Option<pipeline::NotifyWake>,
     /// The local root that the task follows, or `None` where [`Asks::with_local_root`] gave none.
@@ -1978,9 +1980,7 @@ impl Task {
         };
         // What is left of the floor on the monotonic clock, added to the wall clock of now, so it
         // is ahead of now inside the floor whatever the wall clock did.
-        let floor_end = followed
-            .started
-            .map(|started| started.at + zone::REFRESH_FLOOR);
+        let floor_end = followed.started.map(|started| started.at + self.floor);
         let next_refresh_at = now.wall
             + floor_end.map_or(Duration::ZERO, |end| {
                 end.saturating_duration_since(now.instant)
@@ -2000,7 +2000,7 @@ impl Task {
         if self.running_tries() >= AT_ONCE {
             return (zone::RefreshAsked::Waiting, Act::Mark(full));
         }
-        let next_refresh_at = now.wall + zone::REFRESH_FLOOR;
+        let next_refresh_at = now.wall + self.floor;
         (
             zone::RefreshAsked::Started { next_refresh_at },
             Act::Start(full),
@@ -2666,6 +2666,7 @@ fn spawned(
     let Asks {
         asks: mut asking,
         tries,
+        floor,
         notifies: wake,
         root,
         catalogs,
@@ -2681,6 +2682,7 @@ fn spawned(
         let _root_zeroed = root.is_some().then_some(meters::RootZeroed);
         let closing = Arc::clone(&shared);
         let mut task = Task {
+            floor,
             wake,
             root,
             syncs: catalogs,

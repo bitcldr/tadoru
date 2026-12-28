@@ -2091,6 +2091,7 @@ fn spawn_watches(
         Arc::clone(&reloading.live),
         Arc::clone(&reloading.clock),
         &roots.state.path,
+        snapshots::MINUTE,
     )
 }
 

@@ -102,6 +102,12 @@ fn asked_since(primary: &Primary, apex: &str, from: usize) -> Vec<(&'static str,
     primary.asked_of(apex).split_off(from)
 }
 
+/// The floor that the server passes is a minute. Break: another number of seconds.
+#[test]
+fn the_floor_of_the_server_is_a_minute() {
+    assert_eq!(zone::REFRESH_FLOOR, Duration::from_secs(60));
+}
+
 /// An ask meets the floor of each kind of start. The first try of the start, an ask, and a
 /// revision that changes the primaries each set it: an ask inside it gives `InsideFloor` with the
 /// start plus a minute, ahead of now, and starts nothing. Past it, an ask starts a try now, which
@@ -311,6 +317,7 @@ fn task_of(ids: &[&str], due: &[&str], now: SystemTime) -> Task {
     let mut task = Task {
         client: Some((1, resolver::UpstreamClient::new())),
         revision: Some(1),
+        floor: zone::REFRESH_FLOOR,
         ..Task::default()
     };
     for (count, apex) in ids.iter().chain(due).enumerate() {

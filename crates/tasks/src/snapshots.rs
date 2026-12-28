@@ -36,6 +36,9 @@ const DIRECTORY: &str = "cache";
 const FILE: &str = "snapshot.bin";
 const TEMPORARY: &str = "snapshot.bin.tmp";
 
+/// The minute of `cache_snapshot_minutes`, which the server passes to [`Snapshots::start`].
+pub const MINUTE: Duration = Duration::from_secs(60);
+
 /// How often a load that waits reads the clock gate again.
 const LOOK: Duration = Duration::from_secs(1);
 
@@ -97,7 +100,8 @@ pub struct Snapshots {
 
 impl Snapshots {
     /// Start the task: the load once the clock gate trusts the clock, a write on each tick of
-    /// `cache_snapshot_minutes` after it, and a look at each new revision.
+    /// `cache_snapshot_minutes` after it, and a look at each new revision. Each of those minutes
+    /// lasts `minute`. The server passes [`MINUTE`].
     pub fn start(
         runtime: &tokio::runtime::Handle,
         service: pipeline::DnsService,
@@ -105,11 +109,12 @@ impl Snapshots {
         live: Arc<settings::Live>,
         clock: Arc<ClockGate>,
         state_root: &Path,
+        minute: Duration,
     ) -> Self {
         let (jobs, receiver) = mpsc::unbounded_channel();
         let directory = state_root.join(DIRECTORY);
         // Before the task starts, so a process killed at once still leaves no file behind.
-        if interval(&live).is_none() {
+        if !is_on(&live) {
             let _ = delete(&directory);
         }
         // Read here rather than in the task, so a flush before the task first runs still counts.
@@ -118,7 +123,7 @@ impl Snapshots {
         runtime.spawn(run(
             service,
             cache,
-            live,
+            (live, minute),
             clock,
             unflushed,
             (directory, fence.clone()),
@@ -182,14 +187,24 @@ fn held_after_stop() {
 #[allow(dead_code)]
 fn held_after_stop() {}
 
-/// Whether the snapshot is on: an interval, and `store_names` on. A snapshot holds the names the
-/// house asked, so it follows the setting that says whether names may be kept.
-fn interval(live: &settings::Live) -> Option<Duration> {
+/// The time between two writes, in minutes of the length `minute`, or `None` where the snapshot is
+/// off. It is on with an interval and with `store_names`. A snapshot holds the names the house
+/// asked, so it follows the setting that says whether names may be kept.
+fn interval(live: &settings::Live, minute: Duration) -> Option<Duration> {
     let snapshot = live.snapshot();
     snapshot
         .node
         .cache_snapshot()
         .filter(|_| snapshot.server.store_names())
+        .map(|every| {
+            let minutes = every.as_secs() / MINUTE.as_secs();
+            minute.saturating_mul(u32::try_from(minutes).unwrap_or(u32::MAX))
+        })
+}
+
+/// Whether the snapshot is on, as [`interval`] says.
+fn is_on(live: &settings::Live) -> bool {
+    interval(live, MINUTE).is_some()
 }
 
 /// Whether the gate trusts the clock enough to load: a witness, or a grace window that ended with
@@ -211,7 +226,7 @@ fn writes(waiting: bool, clock: &ClockGate) -> bool {
 async fn run(
     service: pipeline::DnsService,
     cache: Arc<cache::Cache>,
-    live: Arc<settings::Live>,
+    (live, minute): (Arc<settings::Live>, Duration),
     clock: Arc<ClockGate>,
     unflushed: tadoru_core::Seen,
     (directory, fence): (PathBuf, Fence),
@@ -230,7 +245,7 @@ async fn run(
     // look after the grace deadline. Under `Wrong` it has no end, so the file stays for a start with
     // a trusted clock. Until the load runs, nothing is written: a write replaces a warm file with a
     // cold cache.
-    let mut waiting = interval(&live).is_some();
+    let mut waiting = is_on(&live);
     if waiting && trusted(&clock) {
         waiting = false;
         load_now(&service, &cache, &directory, unflushed).await;
@@ -240,7 +255,7 @@ async fn run(
 
     // A moment on the clock, rather than a sleep made again on each pass. A revision then does not
     // put the next write off, however often revisions arrive.
-    let mut every = interval(&live);
+    let mut every = interval(&live, minute);
     let mut next = every.map(|every| tokio::time::Instant::now() + every);
     let mut look = tokio::time::Instant::now() + LOOK;
     loop {
@@ -264,7 +279,7 @@ async fn run(
                     waiting = false;
                     // A revision that turned the snapshot off in the wait deleted the file, so
                     // there is nothing to load.
-                    if interval(&live).is_some() {
+                    if is_on(&live) {
                         load_now(&service, &cache, &directory, unflushed).await;
                     }
                 }
@@ -283,7 +298,7 @@ async fn run(
                 if changed.is_err() {
                     return;
                 }
-                let now = interval(&live);
+                let now = interval(&live, minute);
                 if now != every {
                     // A shorter interval brings the write forward, and a longer one leaves it.
                     let sooner = now.map(|now| tokio::time::Instant::now() + now);
@@ -306,11 +321,11 @@ async fn run(
             job = jobs.recv() => match job {
                 Some(Job::Stop { deadline, done }) => {
                     // A stop during the wait leaves the file that was not loaded yet.
-                    if interval(&live).is_some() && writes(waiting, &clock) {
+                    if is_on(&live) && writes(waiting, &clock) {
                         write_now(&service, &directory, Some(deadline), &fence).await;
                     }
                     // A revision that turned the snapshot off while the write ran leaves no file.
-                    if interval(&live).is_none() || service.names_turned_off() != turned_off {
+                    if !is_on(&live) || service.names_turned_off() != turned_off {
                         let _ = delete(&directory);
                     }
                     let _ = done.send(());
@@ -615,7 +630,7 @@ pub fn delete_under(state_root: &Path) -> bool {
 /// After the runtime stopped, and with it every writer of the configuration: delete the file where
 /// the revision in force turned the snapshot off after the task ended.
 pub fn settle(live: &settings::Live, state_root: &Path) {
-    if interval(live).is_none() {
+    if !is_on(live) {
         let _ = delete(&state_root.join(DIRECTORY));
     }
 }
@@ -951,6 +966,19 @@ mod tests {
         std::fs::read(directory.join(FILE)).unwrap()
     }
 
+    /// The minute that the server passes lasts 60 seconds, and the time between two writes is the
+    /// minutes of the node times the minute that the task got. Breaks: another number of seconds,
+    /// and an interval that keeps the minute of the server.
+    #[test]
+    fn the_minute_of_the_server_is_sixty_seconds() {
+        assert_eq!(MINUTE, Duration::from_secs(60));
+        let live = settings::Live::starting();
+        let minutes = 15;
+        assert_eq!(interval(&live, MINUTE), Some(MINUTE * minutes));
+        let short = Duration::from_millis(20);
+        assert_eq!(interval(&live, short), Some(short * minutes));
+    }
+
     /// The task over a new service, with the jobs it reads. The service's cache is the one the load
     /// fills.
     fn started(
@@ -962,7 +990,7 @@ mod tests {
         tokio::spawn(run(
             service.clone(),
             Arc::clone(service.cache()),
-            Arc::new(settings::Live::starting()),
+            (Arc::new(settings::Live::starting()), MINUTE),
             Arc::clone(clock),
             service.flushes().seen(),
             (directory.to_path_buf(), Fence::default()),
