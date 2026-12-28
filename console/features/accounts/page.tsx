@@ -11,6 +11,7 @@ import { AccountGroups } from "@/features/accounts/groups"
 import { HistoryTable } from "@/features/accounts/history"
 import { NewAccountDialog } from "@/features/accounts/new-form"
 import { PasswordDialog } from "@/features/accounts/password-form"
+import { RemoveFactorDialog } from "@/features/accounts/remove-factor"
 import { AccountTable, type RowActions } from "@/features/accounts/table"
 import { useEndAccountSessions } from "@/features/accounts/sessions"
 import { useAccountSwitch } from "@/features/accounts/switch"
@@ -97,6 +98,7 @@ export function Accounts() {
   const [editing, setEditing] = useState<string | null>(null)
   const [showingRights, setShowingRights] = useState<string | null>(null)
   const [settingPassword, setSettingPassword] = useState<string | null>(null)
+  const [removingFactor, setRemovingFactor] = useState<string | null>(null)
   const [tokenFor, setTokenFor] = useState<string | null>(null)
   const byId = (id: string | null) => (id === null ? null : (accounts?.find((account) => account.id === id) ?? null))
   // The tabs that take the focus.
@@ -138,6 +140,7 @@ export function Accounts() {
     onEdit: setEditing,
     onRights: setShowingRights,
     onPassword: setSettingPassword,
+    onRemoveFactor: setRemovingFactor,
     onNewToken: setTokenFor,
     onSessions: (id) => {
       setOnly(id)
@@ -270,6 +273,7 @@ export function Accounts() {
         gone={showingRights !== null && byId(showingRights) === null}
       />
       <PasswordDialog account={byId(settingPassword)} onClose={() => setSettingPassword(null)} />
+      <RemoveFactorDialog account={byId(removingFactor)} tab={accountsTabRef} onClose={() => setRemovingFactor(null)} />
       <AccountTokenDialog account={byId(tokenFor)} tab={accountsTabRef} onClose={() => setTokenFor(null)} />
       {remove.asked ? (
         <Ask

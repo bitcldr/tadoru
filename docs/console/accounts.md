@@ -61,8 +61,8 @@ name:
 
 At the end of each row is a menu button with three dots. It holds "Edit", "Rights", "Set password", "New token",
 "Show sessions", "End all sessions", "Turn off" and "Remove". For an account that is off, "Turn on" takes
-the place of "Turn off". Your own row has no menu. It has the link "Your account" instead. There you change your
-own password.
+the place of "Turn off". An account with a second factor also has "Remove the second factor". Your own row
+has no menu. It has the link "Your account" instead. There you change your own password.
 
 On a phone, the name and the menu are on the first line of each row. The shown name, the role, the
 password and the time of the last change are on the second line. Each one has its label, such as
@@ -99,6 +99,9 @@ account. When it works, a message says "Made the account bob".
 The console sends only the fields that you changed. If you changed nothing, it sends nothing and
 closes the panel. To remove the shown name, empty the field "Shown as". When the change works, a
 message says "Changed the account bob".
+
+Under the fields, "Second factor" says whether the account has one: "On since" with the time, or "Off". You
+cannot change it here. See [Remove the second factor of an account](#remove-the-second-factor-of-an-account).
 
 ## The rights of an account
 
@@ -160,6 +163,7 @@ These changes need your own password again, although you are logged in:
 - A new group with the role "Administrator", or a group that gets this role.
 - A new member of a group with the role "Administrator".
 - "Turn on" for an account that is an administrator, by its own role or by a group.
+- "Remove the second factor" of another account.
 
 They last after your session ends. So a person who finds your browser open cannot make them.
 
@@ -182,10 +186,43 @@ When you leave the page, the console forgets your password, the code and a new p
 When the server refuses the code, the words show under "Code" and nothing changed. The messages are the
 same as at the login ([Log in with a code](logging-in.md#log-in-with-a-code)).
 
+## Remove the second factor of an account
+
+A second factor is a code that an app on the phone of the person shows. The login asks for it after the
+password. If a person lost the phone and the recovery codes, an administrator takes the second factor away.
+To see whether an account has one, click its row: the panel "Edit" says "Second factor" with "On since" and the
+time, or "Off".
+
+First make sure that the person who asks is the person of the account. Somebody who has only the password gets
+into the account after this change.
+
+1. Open the menu of the row, and click "Remove the second factor". An account with no second factor does not
+   have this item.
+2. Read the text under the title, such as "bob then logs in with the password alone. All sessions of this
+   account end, and its recovery codes stop working. Its API tokens stay."
+3. Type the password that you log in with in "Your password", and your own code if the panel asks for it. See
+   [Your password](#your-password).
+4. Click "Remove the second factor", or "Cancel" to stop.
+
+A message says how many sessions ended, such as "Removed the second factor of bob, and ended its 2 sessions".
+If somebody else took the second factor away before you, the message says "bob has no second factor now".
+The password and the role of the account stay. An account that is off stays off.
+
+If you think that another person has the password too, set a new one. That also ends the API tokens
+([Set the password of an account](#set-the-password-of-an-account)).
+
+If the connection breaks before the answer comes, the panel closes and the page reads the accounts again. Look at
+"Second factor" in the panel "Edit" to see what happened. If the panel stays open and says that the request took
+too long, click "Remove the second factor" again. If the first try worked, the message then says that the account
+has no second factor.
+
+If no administrator can log in, use the command on the host of the server
+([Take a second factor away](../server/accounts.md#take-a-second-factor-away)).
+
 ## Close a panel
 
-"Cancel" closes the panel of "New account", "Edit", "Set password" or "Turn on". Escape, a click outside the
-panel, the close button at the top and a swipe close it too. If you changed the form, the panel does
+"Cancel" closes the panel of "New account", "Edit", "Set password", "Remove the second factor" or "Turn on".
+Escape, a click outside the panel, the close button at the top and a swipe close it too. If you changed the form, the panel does
 not close at once. "Cancel" turns red and says "Discard changes", and a line beside it says "Click
 again to close without your changes." Click it again, or press Escape again, to close the panel
 and drop what you typed. To keep the form, click a field: the button says "Cancel" again.
@@ -476,8 +513,8 @@ has three columns:
   - "Turned off the account bob"
   - "Turned on the account bob"
   - "Turned on the second factor of bob"
-  - "Took the second factor of bob away", for `tadoru accounts totp-off` on the host of the server, or for a
-    setup token that gave bob a new password
+  - "Took the second factor of bob away", for the removal on this page, for `tadoru accounts totp-off`
+    on the host of the server, or for a setup token that gave bob a new password
   - "Made new recovery codes for bob"
   - "Removed the account bob"
   - "Made a token for bob: a dashboard", or "Made a token for bob" for a token with no label

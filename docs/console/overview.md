@@ -103,6 +103,7 @@ failing, and "Blocking is off until 21:40" needs your attention.
 | "The copy of the zone partner loaded with no check"         | The zone answers, but nothing checked the signed copy of this secondary zone                                                   |
 | "The resolver answers every public address in 0.0.0.0/0"    | "Who can use the resolver" lets in every public address of that range, and the server listens at a public address              |
 | "No rate limit holds any public address in ::/0"            | "No rate limit for" holds every public address of that range, so no limit holds those clients                                  |
+| "Somebody has the password of bob and guesses codes: ..."   | Wrong codes of the second factor came with the right password of this account. Only an administrator sees this line            |
 | "2 API tokens end within 14 days"                           | A script stops when its token ends, so make a new token before. The count is over all accounts                                 |
 | "A change was refused"                                      | The server refused the last change of its settings                                                                             |
 | "The query log is off: the runtime root is not on a tmpfs"  | The server answers DNS, but it records no query and no statistic                                                               |
@@ -248,6 +249,14 @@ The link opens the list, where an admin can make it shorter. If you run a public
 purpose, the problem stays, and you do not have to do anything. A private range, such as
 `10.0.0.0/8`, is not a problem here. The server manual says more about these lists in [A listener at
 a global address](../server/configuration.md#a-listener-at-a-global-address).
+
+"Somebody has the password of bob and guesses codes: 10 wrong codes" needs your attention. The server looks at
+a code only after the right password, so whoever sends them has the password of bob. The line shows from 10
+wrong codes since the last good one, with one line for each such account. Ask the person first, because a phone with
+a wrong clock also sends wrong codes. If the codes are not of the person, open the link to the
+[Accounts](accounts.md) page and set a new password for the account. That ends its sessions and its API tokens,
+and the line goes away. If the account is your own, its row links to [Your Account](your-account.md), where you
+change your password. The server keeps the count in memory, so a restart forgets it.
 
 "2 API tokens end within 14 days" counts the tokens of all accounts that are on. The problem needs your
 attention, because a script gets an error when its token ends. Make a new token, and put it in the script

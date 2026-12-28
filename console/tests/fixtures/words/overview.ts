@@ -74,6 +74,14 @@ export const OVERVIEW_WORDS: readonly (readonly [string, string])[] = [
   ["overview.health.help.signingClock.other", "The gray words above say what to do."],
   ["overview.health.tokens_one", "{{count, number}} API token ends within 14 days"],
   ["overview.health.tokens", "{{count, number}} API tokens end within 14 days"],
+  [
+    "overview.health.guessedCodes_one",
+    "Somebody has the password of {{account}} and guesses codes: {{count, number}} wrong code",
+  ],
+  [
+    "overview.health.guessedCodes",
+    "Somebody has the password of {{account}} and guesses codes: {{count, number}} wrong codes",
+  ],
   ["overview.health.localRoot", "The resolver does not use its local copy of the root zone"],
   ["overview.cards.queries", "Queries"],
   ["overview.cards.blocked", "Blocked"],
@@ -713,6 +721,10 @@ export const OVERVIEW_WORDS: readonly (readonly [string, string])[] = [
   [
     "overview.health.help.zoneSigning.rollover_waits",
     'The zone still answers, and its signatures are valid. The key that signs its records, the zone signing key (ZSK), is due for a change that does not go on. The gray words above name the cause. If this server makes no RSA key, set zsk_days to 0 in the signing of the zone, and the zone keeps its key. If the first DS record is not ready, run tadoru zone signing show on the server, with the ID of the zone. It says what the wait needs. If a step failed, read the log of the server. If no step came for two weeks, make sure that each name server of the zone answers with the newest version of the zone. Also make sure that this server can ask the parent zone for the name servers. If it cannot ask, the configuration page of the server manual says what to do under "Signing". This line can stay for a day after you fix the cause.',
+  ],
+  [
+    "overview.health.help.guessedCodes",
+    "Each code came with the right password. If {{account}} did not send them, give the account a new password. That ends its sessions and its API tokens, and this line goes away.",
   ],
   [
     "overview.health.help.tokens",

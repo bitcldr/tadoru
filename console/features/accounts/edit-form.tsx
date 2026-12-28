@@ -7,7 +7,7 @@ import { FormDrawer, FormDrawerBody, FormDrawerCancel, FormDrawerFooter } from "
 import { TextField } from "@/components/forms/text-field"
 import { ProblemLines } from "@/components/feedback/states"
 import { Button } from "@/components/ui/button"
-import { accountChange, givesAdmin, roleChoices, roleHelp } from "@/features/accounts/view"
+import { accountChange, factorPhrase, givesAdmin, roleChoices, roleHelp } from "@/features/accounts/view"
 import { editChange } from "@/features/accounts/reads"
 import { useOwnProof } from "@/features/accounts/use-own-proof"
 import { useRefusalFocus } from "@/features/accounts/use-refusal-focus"
@@ -18,6 +18,7 @@ import type { Problem } from "@/lib/api/problem"
 import { runSecret } from "@/lib/api/secret-change"
 import { saved } from "@/lib/feedback/toast"
 import { inputsEdited, takesDone } from "@/lib/form-close"
+import { textOf } from "@/lib/phrase"
 
 type EditProps = {
   // The account to change, or null while the drawer is closed.
@@ -28,7 +29,7 @@ type EditProps = {
 // "Edit" in the form drawer: the name, the shown name and the role
 // of an account. The form sends only the fields that changed. With no
 // change, it sends nothing. An edit that makes an administrator also asks for
-// the password of the user.
+// the password of the user. A line says whether the second factor of the account is on.
 export function EditAccountDialog({ account, onClose }: EditProps) {
   const { t } = useTranslation()
   // While the request runs, nothing closes the drawer.
@@ -124,6 +125,10 @@ function EditForm({ account, open, busy, setBusy, onClose }: EditFormProps) {
             autoComplete="off"
           />
           <RoleField value={role} choices={roleChoices(account.role)} onChange={pickRole} help={roleHelp(role)} />
+          <dl className="flex flex-wrap gap-x-3 text-sm">
+            <dt className="text-muted-foreground">{t("accounts.secondFactor")}</dt>
+            <dd className="tabular-nums">{textOf(factorPhrase(account), t)}</dd>
+          </dl>
           {needsOwn ? <OwnProof own={own} help="accounts.ownPasswordHelp" /> : null}
         </fieldset>
       </FormDrawerBody>

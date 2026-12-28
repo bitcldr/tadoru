@@ -1,10 +1,10 @@
-// The second factor of the own account: a secret for the app on the phone, and its first code, which turns
-// the factor on. Both routes take a session alone. Their answers hold a secret that the server shows once,
-// so keep them out of every log, every storage, every address and the cache of queries. Tests give their
-// own fetch as the last parameter.
+// The second factor of an account: a secret for the app on the phone, its first code, which turns the factor
+// on, and its removal. The routes take a session alone. The answers of the first two hold a secret that the
+// server shows once, so keep them out of every log, every storage, every address and the cache of queries.
+// Tests give their own fetch as the last parameter.
 import * as session from "../session/store.ts"
 import { call, type Result, whileRenewing } from "./client.ts"
-import { beginFactor as postFactor, confirmFactor } from "./gen/sdk.gen.ts"
+import { beginFactor as postFactor, confirmFactor, takeFactor as deleteFactor } from "./gen/sdk.gen.ts"
 import type * as Gen from "./gen/types.gen.ts"
 import { BAD_BODY_PROBLEM_TYPE, consoleProblem, isUnknown, type Problem } from "./problem.ts"
 import { codeRefusal } from "./code.ts"
@@ -14,12 +14,15 @@ import { LOGIN_DEADLINE_MS, readOwnRights } from "./session.ts"
 export type Enrollment = Gen.Enrollment
 export type FirstCode = Gen.FirstCode
 export type FactorTurnedOn = Gen.FactorTurnedOn
+export type FactorOff = Gen.FactorOff
 
 // The seed that `enrollment` names does not wait any more: a newer one took its place, or its 10 minutes
 // are over.
 export const ENROLLMENT_REPLACED_PROBLEM_TYPE = "/problems/enrollment-replaced"
 // A second factor is on already.
 export const FACTOR_ON_PROBLEM_TYPE = "/problems/factor-on"
+// No second factor of the account is on.
+export const FACTOR_OFF_PROBLEM_TYPE = "/problems/factor-off"
 // The server has no key that opens the seed.
 export const NO_SEAL_KEY_PROBLEM_TYPE = "/problems/no-seal-key"
 
@@ -127,4 +130,20 @@ export function turnFactorOn(
     }
     return answer
   })
+}
+
+// Takes the second factor of an account away, with its recovery codes: the own one, or with the role admin the
+// one of another account. The proof is always the one of the user. The own session goes on. This changes no
+// store, so a caller that took the own factor away changes the session itself.
+export function takeFactor(account: string, { proof }: ProofPart, send?: typeof fetch): Promise<Result<FactorOff>> {
+  return call(
+    deleteFactor({
+      path: { account },
+      headers: SET_ELSEWHERE,
+      // The route needs a proof, so an empty password goes too, and the server refuses it.
+      body: { proof: proof ?? { password: "" } },
+      meta: PROOF_META,
+      fetch: send,
+    }),
+  )
 }

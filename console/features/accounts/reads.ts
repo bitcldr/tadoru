@@ -36,7 +36,14 @@ import { keys, startChange } from "../../lib/api/keys.ts"
 import { isUnknown, NETWORK_PROBLEM_TYPE } from "../../lib/api/problem.ts"
 import type { ProofPart } from "../../lib/api/proof.ts"
 import { readOwnRights } from "../../lib/api/session.ts"
-import { beginFactor, type FirstCode, type FirstCodeAnswer, turnFactorOn } from "../../lib/api/second-factor.ts"
+import {
+  beginFactor,
+  FACTOR_OFF_PROBLEM_TYPE,
+  type FirstCode,
+  type FirstCodeAnswer,
+  takeFactor,
+  turnFactorOn,
+} from "../../lib/api/second-factor.ts"
 import { secretChange } from "../../lib/api/secret-change.ts"
 import { endSession, endSessions, readSessions } from "../../lib/api/sessions.ts"
 import {
@@ -223,6 +230,21 @@ export function factorTurnOn(send?: typeof fetch) {
       if (answer.ok) void readOwnRights(send)
     },
   })
+}
+
+// Takes the second factor of another account away, with the proof of the user. A factor that is off already, and
+// a removal whose outcome is not known, make the lists old too.
+export function factorRemove(send?: typeof fetch) {
+  return secretChange(
+    change(
+      "account",
+      ({ id, ...part }: { id: string } & ProofPart) => takeFactor(id, part, send),
+      (answer) =>
+        changedLists(answer) ||
+        (!answer.ok && (answer.problem.type === FACTOR_OFF_PROBLEM_TYPE || isUnknown(answer.problem))),
+      send,
+    ),
+  )
 }
 
 export function removeChange(send?: typeof fetch) {

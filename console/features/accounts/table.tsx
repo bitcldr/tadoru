@@ -45,6 +45,8 @@ export type RowActions = {
   onEdit: (id: string) => void
   onRights: (id: string) => void
   onPassword: (id: string) => void
+  // Opens the form that takes the second factor of the account away.
+  onRemoveFactor: (id: string) => void
   // Opens the form of a new token that acts as the account.
   onNewToken: (id: string) => void
   // Opens the tab "Sessions", which takes the focus, because the menu button of the row is then hidden.
@@ -65,8 +67,9 @@ const RowActionsOf = createContext<RowActions | null>(null)
 
 // The accounts by name. The row of the user says "(you)", has no menu, and
 // links to Your account. Every other row has the menu "Edit", "Rights", "Set
-// password", "Show sessions", "End all sessions", "Turn off" or "Turn on", and
-// "Remove". An account that is off has the badge "Off".
+// password", "Remove the second factor" where it has one, "New token", "Show sessions",
+// "End all sessions", "Turn off" or "Turn on", and "Remove". An account that is off
+// has the badge "Off".
 export function AccountTable({ rows, actions }: { rows: AccountViewRow[]; actions: RowActions }) {
   const { t } = useTranslation()
   const columns = useMemo(() => {
@@ -144,7 +147,7 @@ export function AccountTable({ rows, actions }: { rows: AccountViewRow[]; action
               </NavLink>
             )
           }
-          return <RowMenu id={account.id} name={account.name} off={account.off} />
+          return <RowMenu id={account.id} name={account.name} off={account.off} factor={account.factor} />
         },
       }),
     ])
@@ -186,7 +189,7 @@ function AccountName({ account }: { account: AccountViewRow }) {
 }
 
 // The menu of one row. Its button names the account to a screen reader.
-function RowMenu({ id, name, off }: { id: string; name: string; off: boolean }) {
+function RowMenu({ id, name, off, factor }: Pick<AccountViewRow, "id" | "name" | "off" | "factor">) {
   const { t } = useTranslation()
   const actions = useContext(RowActionsOf)
   // The user picked "Show sessions". Only then does the menu say where the focus goes, because a menu that
@@ -206,10 +209,13 @@ function RowMenu({ id, name, off }: { id: string; name: string; off: boolean }) 
       >
         <RiMoreLine aria-hidden="true" />
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="w-44" finalFocus={left ? actions.sessionsTab : undefined}>
+      <DropdownMenuContent align="end" className="w-56" finalFocus={left ? actions.sessionsTab : undefined}>
         <DropdownMenuItem onClick={() => actions.onEdit(id)}>{t("accounts.edit")}</DropdownMenuItem>
         <DropdownMenuItem onClick={() => actions.onRights(id)}>{t("rights.title")}</DropdownMenuItem>
         <DropdownMenuItem onClick={() => actions.onPassword(id)}>{t("accounts.setPassword")}</DropdownMenuItem>
+        {factor ? (
+          <DropdownMenuItem onClick={() => actions.onRemoveFactor(id)}>{t("accounts.removeFactor")}</DropdownMenuItem>
+        ) : null}
         <DropdownMenuItem onClick={() => actions.onNewToken(id)}>{t("accounts.newToken")}</DropdownMenuItem>
         <DropdownMenuItem
           onClick={() => {

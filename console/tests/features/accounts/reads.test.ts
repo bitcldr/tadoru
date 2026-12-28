@@ -18,6 +18,7 @@ import {
   memberAdd,
   memberRemove,
   editChange,
+  factorRemove,
   makeChange,
   ownPasswordChange,
   passwordChange,
@@ -150,6 +151,7 @@ const TURN_OFF = { id: "2", off: true }
 const TURN_ON = { id: "2", off: false, proof: PROOF }
 const SET = { id: "2", password: { password: "a long password", proof: PROOF } }
 const NEW_TOKEN = { days: 90, proof: PROOF }
+const OFF_FACTOR = { id: "2", proof: PROOF }
 const wrongPassword = () =>
   problem(401, { type: "/problems/unauthenticated", title: "That is not the password", setting: "proof" })
 
@@ -169,6 +171,18 @@ const CHANGES: [string, (() => Response)[], (send: typeof fetch) => object, unkn
   ["a switch that the server refused", [refused], accountSwitch, TURN_OFF, []],
   ["a switch with a wrong password of the user", [wrongPassword], accountSwitch, TURN_ON, []],
   ["a password", [passwordSet], passwordChange, SET, ALL_AGAIN],
+  ["a second factor taken away", [() => json({ sessions_ended: 1 })], factorRemove, OFF_FACTOR, ALL_AGAIN],
+  ["a second factor of an account that is gone", [gone], factorRemove, OFF_FACTOR, ALL_AGAIN],
+  [
+    "a second factor that is off already",
+    [() => problem(409, { type: "/problems/factor-off", title: "Off" })],
+    factorRemove,
+    OFF_FACTOR,
+    ALL_AGAIN,
+  ],
+  ["a second factor with no answer", [offline], factorRemove, OFF_FACTOR, ALL_AGAIN],
+  ["a second factor with a late 503", [late], factorRemove, OFF_FACTOR, ALL_AGAIN],
+  ["a second factor that the server refused to take", [wrongPassword], factorRemove, OFF_FACTOR, []],
   ["a removal", [noContent], removeChange, "2", ALL_AGAIN],
   ["a removal of an account that is gone", [gone], removeChange, "2", ALL_AGAIN],
   [

@@ -8,6 +8,8 @@ import type { TokenRow } from "../../../lib/api/tokens.ts"
 import {
   accountChange,
   accountRows,
+  factorPhrase,
+  factorRemovedPhrase,
   FIRST_TOKEN_ENDS,
   givesAdmin,
   hasAdminRights,
@@ -582,4 +584,22 @@ test("the shown token arms Close with its own words, not with Discard changes", 
   )
   assert.notEqual(english(cancelWord("armed", "close", TOKEN_ARMED)), english("feedback.discardChanges"))
   assert.notEqual(english(armedLine("armed", TOKEN_ARMED) ?? ""), english("feedback.discardAgain"))
+})
+
+test("the second factor of an account says since when it is on, and only then the row offers its removal", () => {
+  const on = account({ second_factor_since: AT })
+  assert.deepEqual(factorPhrase(on), { key: "accounts.factorOn", values: { time: "2026-10-19 01:40:12" } })
+  assert.deepEqual(factorPhrase(account()), { key: "accounts.factorOff", values: {} })
+  assert.deepEqual(
+    accountRows([on, account({ id: "2", name: "carol" })], DANA).map((row) => row.factor),
+    [true, false],
+  )
+})
+
+test("the toast of a removed second factor counts the sessions that ended", () => {
+  assert.deepEqual(factorRemovedPhrase("grace", 0), { key: "accounts.removedFactor", values: { name: "grace" } })
+  assert.deepEqual(factorRemovedPhrase("grace", 2), {
+    key: "accounts.removedFactorSessions",
+    values: { name: "grace", count: 2 },
+  })
 })

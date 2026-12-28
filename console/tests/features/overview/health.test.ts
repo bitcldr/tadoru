@@ -1751,6 +1751,29 @@ test("API tokens that end soon are one degraded problem, whose link and help fol
   }
 })
 
+test("each account at which somebody guesses codes is one degraded problem, with a link to the accounts", () => {
+  const guessed = [
+    { account: "bob", wrong_codes: 10 },
+    { account: "eve", wrong_codes: 1234 },
+  ]
+  const problems = healthProblems({ ...BASE, guessed_codes: guessed }, NOW, null)
+  assert.deepEqual(
+    problems.map(({ key, level, values }) => [key, level, values]),
+    [
+      ["overview.health.guessedCodes", "degraded", { account: "bob", count: 10 }],
+      ["overview.health.guessedCodes", "degraded", { account: "eve", count: 1234 }],
+    ],
+  )
+  for (const problem of problems) {
+    assert.equal(problemLink(problem, sessionOf("admin")), "/settings/accounts/")
+    assert.deepEqual(problemHelp(problem, sessionOf("admin")), {
+      key: "overview.health.help.guessedCodes",
+      values: problem.values,
+    })
+  }
+  assert.deepEqual(healthProblems({ ...BASE, guessed_codes: [] }, NOW, null), [])
+})
+
 // None of these states says that the zone takes no update, so no line says it.
 test("each state of the signing of a zone has its own line, with the words of the server under it", () => {
   for (const [state, level] of [

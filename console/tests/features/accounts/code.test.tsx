@@ -34,7 +34,7 @@ const NEW_PASSWORD = "a long password of the test"
 
 // The session of render-page.tsx is ada, with the id 1.
 const ADA: AccountRow = { id: "1", name: "ada", role: "admin", can_log_in: true, created_at: AT, updated_at: AT }
-const GRACE: AccountRow = { ...ADA, id: "2", name: "grace", role: "operator" }
+const GRACE: AccountRow = { ...ADA, id: "2", name: "grace", role: "operator", second_factor_since: AT }
 const EVE: AccountRow = { ...ADA, id: "3", name: "eve", disabled_at: AT }
 const TEAM: AccountGroup = {
   id: "g1",
@@ -155,6 +155,14 @@ const STEPS: Record<
       return { form, button: "accounts.setPassword" }
     },
     done: () => json({ tokens_ended: 0 }),
+  },
+  "the second factor of another account": {
+    render: () => openAccounts(),
+    open: async (user) => {
+      await pickAccount(user, "grace", "accounts.removeFactor")
+      return { form: await dialog("accounts.removeFactorOf", { name: "grace" }), button: "accounts.removeFactor" }
+    },
+    done: () => json({ sessions_ended: 1 }),
   },
   "a new group of administrators": {
     render: () => openAccounts("?tab=groups"),

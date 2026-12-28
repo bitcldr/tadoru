@@ -28,6 +28,8 @@ export type AccountViewRow = {
   password: Phrase
   // The account is off, so nobody can use it.
   off: boolean
+  // Its second factor is on.
+  factor: boolean
   changed: string
 }
 
@@ -132,6 +134,7 @@ export function accountRows(accounts: readonly AccountRow[], me: string): Accoun
         role: rolePhrase(account.role),
         password: { key: account.can_log_in ? "accounts.passwordSet" : "accounts.passwordNone", values: {} },
         off: account.disabled_at !== undefined,
+        factor: account.second_factor_since !== undefined,
         changed: formatDayClock(account.updated_at * SECOND_MS),
       }
     })
@@ -325,6 +328,18 @@ export function turnedOffPhrase(name: string, sessionsEnded = 0): Phrase {
 export function turnedOnPhrase(name: string, tokensAgain = 0): Phrase {
   if (tokensAgain === 0) return { key: "accounts.turnedOn", values: { name } }
   return { key: "accounts.turnedOnTokens", values: { name, count: tokensAgain } }
+}
+
+// Whether the second factor of an account is on, and since when.
+export function factorPhrase({ second_factor_since: since }: AccountRow): Phrase {
+  if (since === undefined) return { key: "accounts.factorOff", values: {} }
+  return { key: "accounts.factorOn", values: { time: formatDateTime(since * SECOND_MS) } }
+}
+
+// The toast after the removal of a second factor, with the count of the sessions of the account that ended.
+export function factorRemovedPhrase(name: string, sessionsEnded: number): Phrase {
+  if (sessionsEnded === 0) return { key: "accounts.removedFactor", values: { name } }
+  return { key: "accounts.removedFactorSessions", values: { name, count: sessionsEnded } }
 }
 
 // The toast after a change of the own password, with the count of the API

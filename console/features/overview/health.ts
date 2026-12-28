@@ -379,6 +379,15 @@ export function healthProblems(
   if (health.transfer_identity) problems.push(transferIdentityProblem(health.transfer_identity))
   for (const device of health.listener_devices ?? []) problems.push(deviceProblem(device))
   problems.push(...exposureProblems(health.exposure ?? []))
+  // Somebody has the right password of these accounts. The server names them to an administrator alone.
+  for (const { account, wrong_codes: codes } of health.guessed_codes ?? []) {
+    problems.push({
+      key: "overview.health.guessedCodes",
+      level: "degraded",
+      values: { account, count: codes },
+      href: "/settings/accounts/",
+    })
+  }
   // The count is over all accounts. An account that sees its own tokens alone can find none of them.
   if (health.tokens_ending_soon) {
     problems.push({

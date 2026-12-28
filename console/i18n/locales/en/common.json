@@ -1750,6 +1750,16 @@
     "turnedOn": "Turned on the account {{name}}",
     "turnedOnTokens_one": "Turned on the account {{name}}, and its token works again",
     "turnedOnTokens": "Turned on the account {{name}}, and its {{count, number}} tokens work again",
+    "removeFactor": "Remove the second factor",
+    "removeFactorOf": "Remove the second factor of {{name}}",
+    "removeFactorDescription": "{{name}} then logs in with the password alone. All sessions of this account end, and its recovery codes stop working. Its API tokens stay.",
+    "removedFactor": "Removed the second factor of {{name}}",
+    "removedFactorSessions_one": "Removed the second factor of {{name}}, and ended its session",
+    "removedFactorSessions": "Removed the second factor of {{name}}, and ended its {{count, number}} sessions",
+    "factorGone": "{{name}} has no second factor now",
+    "secondFactor": "Second factor",
+    "factorOn": "On since {{time}}",
+    "factorOff": "Off",
     "gone": "That account is gone",
     "tooShort": "At least 12 characters",
     "noMatch": "The two passwords do not match",
@@ -2510,6 +2520,8 @@
       },
       "tokens_one": "{{count, number}} API token ends within 14 days",
       "tokens": "{{count, number}} API tokens end within 14 days",
+      "guessedCodes_one": "Somebody has the password of {{account}} and guesses codes: {{count, number}} wrong code",
+      "guessedCodes": "Somebody has the password of {{account}} and guesses codes: {{count, number}} wrong codes",
       "zoneUnchecked": "The copy of the zone {{zone}} loaded with no check",
       "zoneSigning": {
         "zone_signatures_ended": "A signature of the zone {{zone}} ended",
@@ -2670,6 +2682,7 @@
           "signatures_ended": "A signature proves to other resolvers that an answer of the zone is real, and it works only until its end. The zone still answers, but a resolver that checks DNSSEC signatures refuses each answer that has no good signature left. Only the primary of the zone can make new signatures, and this server then copies them. Make sure that the primary signs the zone, and that this server can reach it. This line goes away when a copy with new signatures loads."
         },
         "tokens": "An API token is a secret that a script uses in place of a password. A script stops when its token ends. Find who uses the token, make a new token, and put it in the script before that day. Then revoke the old token, and this line goes away.",
+        "guessedCodes": "Each code came with the right password. If {{account}} did not send them, give the account a new password. That ends its sessions and its API tokens, and this line goes away.",
         "tokensOwn": "An API token is a secret that a script uses in place of a password. A script stops when its token ends. The count is over all accounts, so the token can be of another account. If it is yours, make a new token, and put it in the script before that day. Then revoke the old token, and this line no longer counts it.",
         "zoneUnchecked": "The zone answers from its copy. The copy has signatures, but the ZONEMD check was off when it loaded, so the server did not check that the copy is real. To check it, set \"ZONEMD check of a secondary zone\" in DNS to verify. If the zone.toml of the zone names its own zonemd, change it there. This line goes away when a new copy passes the check. If no new copy passes the check, the zone stops answering when its copy expires. So look at the page of the zone after the change.",
         "zone": {

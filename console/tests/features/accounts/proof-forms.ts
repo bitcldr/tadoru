@@ -9,6 +9,7 @@ export const PROOF_ROUTES = [
   "POST /api/accounts",
   "PATCH /api/accounts/{account}",
   "PUT /api/accounts/{account}/password",
+  "DELETE /api/accounts/{account}/totp",
   "POST /api/accounts/{account}/tokens",
   "POST /api/accounts/{account}/totp",
   "POST /api/tokens",
@@ -38,6 +39,11 @@ export const PROOF_FORMS = [
     name: "the password of another account",
     file: "features/accounts/password-form.tsx",
     route: "PUT /api/accounts/{account}/password",
+  },
+  {
+    name: "the second factor of another account",
+    file: "features/accounts/remove-factor.tsx",
+    route: "DELETE /api/accounts/{account}/totp",
   },
   {
     name: "a new group of administrators",
