@@ -3,7 +3,7 @@
 // number or a boolean, never an element.
 import assert from "node:assert/strict"
 
-import { screen, waitFor, within } from "@testing-library/react"
+import { act, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterEach, test, vi } from "vitest"
 
@@ -56,7 +56,7 @@ const refusal = (type: string, status: number, setting = "proof", wait?: string)
 const NEEDED = "code-needed"
 
 // A server that gives the answers to the writes in their order.
-function playServer(...answers: (() => Response)[]) {
+function playServer(...answers: (() => Response | Promise<Response>)[]) {
   return serve((request, path) => {
     if (request.method !== "GET") return answers.shift()?.()
     if (path === "/api/accounts") return json([ADA, GRACE, EVE])
@@ -368,6 +368,77 @@ test("a wrong current password empties every field of the own password, the code
   await user.type(code(panel), "123456")
   await send()
   await says(panel, "The title")
+  for (const key of ["yourAccount.current", "yourAccount.new", "yourAccount.again", "code.label"]) {
+    assert.equal(input(panel, key).value, "", key)
+  }
+})
+
+// An answer that waits for the test.
+function waiting() {
+  let give: (answer: Response) => void = () => undefined
+  const answer = new Promise<Response>((done) => (give = done))
+  return { answer: () => answer, give: (response: Response) => act(async () => give(response)) }
+}
+const alerts = (form: HTMLElement) => within(form).queryAllByRole("alert").length
+
+test("the words of a refused code go as the next one is sent", async () => {
+  const user = userEvent.setup()
+  const late = waiting()
+  const { calls } = playServer(() => refusal("code-wrong", 401), late.answer)
+  const { render, open } = STEPS["a new token"]
+  render()
+  session.set({ ...(session.get() as session.Session), recoveryCodesLeft: 10 })
+  const { form, button } = await open(user)
+  await user.type(password(form), PASSWORD)
+  await user.type(code(form), "123456")
+  await press(user, form, words(button))
+  await says(form, words("code.refused.wrong"))
+  await user.type(code(form), "654321")
+  await press(user, form, words(button))
+  await waitFor(() => assert.equal(callsTo(calls, "POST", "/api/tokens").length, 2))
+  assert.equal(alerts(form), 0)
+  await late.give(refusal("code-wrong", 401))
+  await says(form, words("code.refused.wrong"))
+})
+
+test("the words of a refused code go as the next one is sent with the own password", async () => {
+  const user = userEvent.setup()
+  const late = waiting()
+  const { calls } = playServer(() => refusal("code-wrong", 401, "code"), late.answer)
+  openOwn()
+  session.set({ ...(session.get() as session.Session), recoveryCodesLeft: 10 })
+  const { panel, send } = await changeOwn(user)
+  await user.type(code(panel), "123456")
+  await send()
+  await says(panel, words("code.refused.wrong"))
+  await user.type(code(panel), "654321")
+  await send()
+  await waitFor(() => assert.equal(ownBodies(calls).length, 2))
+  assert.equal(alerts(panel), 0)
+  await late.give(refusal("code-wrong", 401, "code"))
+  await says(panel, words("code.refused.wrong"))
+})
+
+test("a page that hides empties the proof of a form and the own password in the same turn", async () => {
+  const user = userEvent.setup()
+  playServer()
+  const { render, open } = STEPS["a new token"]
+  const page = render()
+  session.set({ ...(session.get() as session.Session), recoveryCodesLeft: 10 })
+  const { form } = await open(user)
+  await user.type(password(form), PASSWORD)
+  await user.type(code(form), "123456")
+  // The browser can stop the page right after the event, so nothing waits here.
+  window.dispatchEvent(new Event("pagehide"))
+  assert.equal(password(form).value, "")
+  assert.equal(code(form).value, "")
+  page.unmount()
+
+  openOwn()
+  session.set({ ...(session.get() as session.Session), recoveryCodesLeft: 10 })
+  const { panel } = await changeOwn(user)
+  await user.type(code(panel), "123456")
+  window.dispatchEvent(new Event("pagehide"))
   for (const key of ["yourAccount.current", "yourAccount.new", "yourAccount.again", "code.label"]) {
     assert.equal(input(panel, key).value, "", key)
   }

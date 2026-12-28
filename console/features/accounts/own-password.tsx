@@ -9,6 +9,7 @@ import { type OwnPasswordOutcome, type OwnPasswordStep, ownPasswordStep } from "
 import { ownPasswordChange } from "@/features/accounts/reads"
 import { useCode } from "@/features/accounts/use-code"
 import { type PasswordProblem, passwordProblem } from "@/features/accounts/view"
+import { usePageHide } from "@/hooks/use-page-hide"
 import { problemText } from "@/lib/feedback/problem-message"
 import { failed, saved } from "@/lib/feedback/toast"
 import { textOf } from "@/lib/phrase"
@@ -17,7 +18,7 @@ import { textOf } from "@/lib/phrase"
 // and the new password again, in one column. An account with a second factor
 // also gives its code. The fields fill the tab up to
 // the width of a settings field (max-w-3xl). The passwords and the code live in
-// the state of this form only, and go when the page closes or the server
+// the state of this form only, and go when the user leaves the page or the server
 // refuses them. After a refusal of the code alone, the passwords stay for the
 // next code.
 // They go to no address, no log and no storage. The change is the
@@ -36,14 +37,20 @@ export function OwnPassword({ id, user }: { id: string; user: string }) {
   const [newProblem, setNewProblem] = useState<string | null>(null)
   const { mutateAsync: send, reset, isPending: busy } = useMutation(ownPasswordChange())
 
+  function clearPasswords() {
+    setCurrent("")
+    setPasswordText("")
+    setAgain("")
+  }
+  usePageHide(() => {
+    clearPasswords()
+    code.clear()
+  })
+
   // The step after a submission (ownPasswordStep): which fields clear, and
   // where the words of the server show.
   function apply(step: OwnPasswordStep) {
-    if (step.clear) {
-      setCurrent("")
-      setPasswordText("")
-      setAgain("")
-    }
+    if (step.clear) clearPasswords()
     setCurrentProblem(step.current === null ? null : problemText(step.current, t))
     setNewProblem(step.fresh === null ? null : problemText(step.fresh, t))
     // After a change, the session has ended, and the login page opens.
@@ -60,6 +67,7 @@ export function OwnPassword({ id, user }: { id: string; user: string }) {
       apply(ownPasswordStep({ kind: "checked" }))
       return
     }
+    code.clearError()
     // The fields clear and the mutation resets whatever the send gives,
     // also where it throws, so no password stays in the form or the observer.
     let outcome: OwnPasswordOutcome | null = null

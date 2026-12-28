@@ -2,6 +2,7 @@ import { type RefObject, useState } from "react"
 
 import { type CodeState, useCode } from "@/features/accounts/use-code"
 import { useFieldFocus } from "@/features/accounts/use-field-focus"
+import { usePageHide } from "@/hooks/use-page-hide"
 import type { Result } from "@/lib/api/client"
 import { codeRefusal } from "@/lib/api/code"
 import type { Problem } from "@/lib/api/problem"
@@ -27,7 +28,8 @@ export type OwnProofState = {
 }
 
 // The state of the fields of OwnProof: the password of the user and the code of the second factor, which
-// a change needs again. It lives in the form alone, and goes to no storage, no address and no log. No
+// a change needs again. It lives in the form alone, and goes to no storage, no address and no log. It goes
+// when the user leaves the page. No
 // form builds a proof of its own, so none leaves out the code.
 // `first` is a refusal that came before the form opened: the form opens with its words under the field.
 export function useOwnProof(first: Problem | null = null): OwnProofState {
@@ -41,6 +43,7 @@ export function useOwnProof(first: Problem | null = null): OwnProofState {
     setError(null)
     code.clear()
   }
+  usePageHide(clear)
 
   return {
     password,
@@ -52,6 +55,7 @@ export function useOwnProof(first: Problem | null = null): OwnProofState {
     clear,
     sendWith: async (send) => {
       setError(null)
+      code.clearError()
       let keeps = false
       try {
         const answer = await send(proofOf(password, code.plain))

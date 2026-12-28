@@ -14,26 +14,65 @@ const files = sourceFiles()
   .filter((file) => !file.startsWith("lib/api/gen/") && !file.startsWith("tests/"))
 const source = (file: string) => readFileSync(`${ROOT}/${file}`, "utf8")
 const having = (text: RegExp) => files.filter((file) => text.test(source(file))).sort()
+// How often each file has the text in its code, without the lines of comments.
+const counts = (text: RegExp) =>
+  Object.fromEntries(
+    files.flatMap((file) => {
+      const code = source(file).replaceAll(/^\s*\/\/.*$/gm, "")
+      const found = [...code.matchAll(text)].length
+      return found === 0 ? [] : [[file, found]]
+    }),
+  )
+// The key of a proof in any spelling: { proof: mine }, { proof }, { "proof": mine } or body.proof = mine. The
+// part that useOwnProof gives, { ...proof }, is none, and neither is a parameter of the type ProofPart.
+const PROOF_KEY = /(?<!\.\.\.)\bproof\b["']?\]?\s*(?:[,}]|:(?!\s*ProofPart)|=(?![=>]))/g
 
 test("each form with a proof takes it from useOwnProof and shows OwnProof", () => {
   const forms = [...new Set(PROOF_FORMS.map((form) => form.file))].sort()
-  assert.deepEqual(
-    having(/\buseOwnProof\(/).filter((file) => file !== "features/accounts/use-own-proof.ts"),
-    forms,
-  )
+  // One call for each form, and the one of its declaration. A second form in a file goes into the walk too.
+  assert.deepEqual(counts(/\buseOwnProof\(/g), {
+    ...Object.fromEntries(forms.map((file) => [file, 1])),
+    "features/accounts/use-own-proof.ts": 1,
+  })
   assert.deepEqual(having(/<OwnProof\b/), forms)
 })
 
 test("only useOwnProof makes a proof, and only the shared fields ask for a current password", () => {
   assert.deepEqual(having(/\bproofOf\(/), ["features/accounts/use-own-proof.ts", "lib/api/proof.ts"])
-  // A body with a proof that a form wrote by hand. lib/api/tokens.ts sends the proof that it gets.
-  assert.deepEqual(having(/\bproof:\s*(\{|proof)/), ["lib/api/proof.ts", "lib/api/tokens.ts"])
+  // No form writes the key by hand. lib/api/tokens.ts takes the proof apart and sends it. member-form.tsx
+  // sends the part of useOwnProof or an empty one, as a choice with a colon.
+  assert.deepEqual(counts(PROOF_KEY), {
+    "features/accounts/member-form.tsx": 1,
+    "lib/api/proof.ts": 1,
+    "lib/api/tokens.ts": 2,
+  })
   assert.deepEqual(having(/["']current-password["']/), [
     "features/accounts/form.tsx",
     "features/accounts/own-password.tsx",
     "features/session/login-page.tsx",
   ])
   assert.deepEqual(having(/<CodeField\b/), ["features/accounts/form.tsx", "features/accounts/own-password.tsx"])
+})
+
+test("the search for the key of a proof finds each spelling of it", () => {
+  const finds = (code: string) => [...code.matchAll(PROOF_KEY)].length
+  for (const code of [
+    "send({ ...change, proof: mine })",
+    "send({ ...change, proof })",
+    "send({ proof, ...change })",
+    'send({ "proof": mine })',
+    "body.proof = mine",
+    'body["proof"] = mine',
+  ]) {
+    assert.equal(finds(code), 1, code)
+  }
+  for (const code of [
+    "send({ ...change, ...proof })",
+    "own.sendWith((proof) => send(proof))",
+    "(proof: ProofPart) => 1",
+  ]) {
+    assert.equal(finds(code), 0, code)
+  }
 })
 
 test("each route that takes a proof has a form in the walk", () => {

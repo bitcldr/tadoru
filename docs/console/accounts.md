@@ -182,6 +182,7 @@ Nothing changed up to then.
 
 Type the code that the app on your phone shows, or one of your recovery codes, and click the button again.
 Each code works once, also the one that you logged in with. So for a second change, wait for the next code.
+When you leave the page, the console forgets your password and the code.
 When the server refuses the code, the words show under "Code" and nothing changed. The messages are the
 same as at the login ([Log in with a code](logging-in.md#log-in-with-a-code)).
 
