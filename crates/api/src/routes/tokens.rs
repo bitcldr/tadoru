@@ -483,3 +483,7 @@ pub(super) async fn revoke_token(
 #[cfg(test)]
 #[path = "tokens_tests.rs"]
 mod tests;
+
+#[cfg(all(test, debug_assertions))]
+#[path = "resting_tokens_tests.rs"]
+mod resting_tests;

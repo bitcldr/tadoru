@@ -210,6 +210,14 @@ pub struct Health {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub tokens_ending_soon: Option<usize>,
+    /// Each account whose API tokens stop working within 7 days until its person logs in at the login provider
+    /// again, by name, the soonest first and 100 at most. It is an account with no password that came from the
+    /// provider, and the last login counts for `outside_login_days` alone. With 7 days or less there, each such
+    /// account is always in the list. A token that ends by itself before that does not count here. It names
+    /// accounts, so only an admin reads it, and on the socket a caller whom the kernel names. Absent where no
+    /// account has such a token, on the answer that needs no credential, and where the accounts did not answer.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tokens_resting_soon: Vec<TokensResting>,
     /// Each account whose second factor got 10 wrong codes or more since its last good one, by name. Every one of
     /// them came with the right password, so somebody has it, and a new password ends that. The server keeps the
     /// count in memory alone, so a restart forgets it. It names accounts, so only an admin reads it, and on the
@@ -240,6 +248,45 @@ async fn tokens_ending_soon(state: &ApiState) -> Option<usize> {
         // The answer says `accounts-busy`, and the read has its own line.
         Err(_) => None,
     }
+}
+
+/// How long before the rest of its tokens an account is named.
+const TOKENS_REST_SOON: i64 = 7 * 24 * 60 * 60;
+
+/// The list of `tokens_resting_soon`, empty where the store does not answer. The health answers either way.
+async fn tokens_resting_soon(state: &ApiState) -> Vec<TokensResting> {
+    let now = now_seconds();
+    let read = auth::read(state, move |store| {
+        let until = UnixSeconds::new(now.saturating_add(TOKENS_REST_SOON));
+        store.tokens_resting(UnixSeconds::new(now), until)
+    });
+    match read.await {
+        Ok(Ok(found)) => found
+            .into_iter()
+            .map(|found| TokensResting {
+                account: found.account,
+                tokens: found.tokens,
+                rests_at: found.rests_at.value(),
+            })
+            .collect(),
+        Ok(Err(error)) => {
+            tracing::warn!(target: "api::routes", error = error.to_string().as_str(), "could not read the tokens that rest soon for /health");
+            Vec::new()
+        }
+        // The answer says `accounts-busy`, and the read has its own line.
+        Err(_) => Vec::new(),
+    }
+}
+
+/// An account whose API tokens stop working until its person logs in at the login provider again.
+#[derive(Debug, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct TokensResting {
+    /// The name of the account.
+    pub account: String,
+    /// How many of its tokens work until then.
+    pub tokens: u32,
+    /// The first second in which they do not work, in seconds since 1970. A new login moves it.
+    pub rests_at: i64,
 }
 
 /// An account whose second factor somebody guesses at, with the right password.
@@ -1641,6 +1688,10 @@ pub(super) async fn health(
                 .into_iter()
                 .map(|(account, failures)| GuessedAccount { account, failures })
                 .collect(),
+            Sees::Coarse => Vec::new(),
+        },
+        tokens_resting_soon: match sees {
+            Sees::Full => tokens_resting_soon(&state).await,
             Sees::Coarse => Vec::new(),
         },
         guessed_codes: match sees {

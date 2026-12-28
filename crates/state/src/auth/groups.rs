@@ -613,7 +613,7 @@ impl AuthStore {
 
     /// The rights and the second factor of the account `id` for a request that `proved` proves. It reads the
     /// credential again in the same read, so `None` is also a credential that is gone, a session whose cookie got
-    /// a new secret, and an account that is off. So a session that was read before does not act where the account
+    /// a new secret, a token that waits for a login of its person, and an account that is off. So a session that was read before does not act where the account
     /// went off and on again in between. A token only rested, so it does.
     ///
     /// # Errors
@@ -639,7 +639,7 @@ impl AuthStore {
     ) -> Result<Option<Behind>, StoreError> {
         let connection = self.locked();
         let snapshot = snapshot(&connection)?;
-        if !proved.stands(&snapshot, id)? {
+        if !proved.stands(&snapshot, id, now)? {
             return Ok(None);
         }
         let Some(rights) = rights_in(&snapshot, id, now, || {})? else {

@@ -7,9 +7,10 @@
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use tadoru_core::UnixSeconds;
 
-use super::outside::live::session_counts;
+use super::outside::live::{session_counts, tokens_rest};
 use super::{
-    Account, AuthStore, CodeChecked, Session, Token, read_session, read_token, second_factor,
+    Account, AuthStore, CodeChecked, Session, Token, groups, read_session, read_token,
+    second_factor,
 };
 use crate::error::StoreError;
 
@@ -77,15 +78,30 @@ pub enum AccountCredential {
     Session(String),
 }
 
+/// A token of an account that is on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TokenInUse {
+    pub token: Token,
+    /// Whether it rests: its account has no password, and no login of its person at the provider is live. It then
+    /// proves nobody, and works again after the next login.
+    pub rests: bool,
+}
+
 impl AuthStore {
-    /// The token `id`, but only while the account that it acts as is on. A setup token acts as nobody, so it
-    /// is never one of these. The caller decides about the end.
+    /// The token `id`, but only while the account that it acts as is on, and whether it rests at `now`. A setup token
+    /// acts as nobody, so it is never one of these. The caller decides about the end.
     ///
     /// # Errors
     ///
     /// The errors of the store, and of a row that does not read.
-    pub fn token_in_use(&self, id: &str) -> Result<Option<Token>, StoreError> {
-        self.locked()
+    pub fn token_in_use(
+        &self,
+        id: &str,
+        now: UnixSeconds,
+    ) -> Result<Option<TokenInUse>, StoreError> {
+        let connection = self.locked();
+        let snapshot = groups::snapshot(&connection)?;
+        let token = snapshot
             .query_row(
                 "SELECT id, verifier, kind, account, created_at, expires_at, spent_at, label
                  FROM tokens WHERE id = ?1
@@ -95,7 +111,15 @@ impl AuthStore {
             )
             .optional()
             .map_err(|error| StoreError::failed("reading a token", &error))?
-            .transpose()
+            .transpose()?;
+        let Some(token) = token else {
+            return Ok(None);
+        };
+        let rests = match &token.account {
+            Some(account) => tokens_rest(&snapshot, account, now)?,
+            None => true,
+        };
+        Ok(Some(TokenInUse { token, rests }))
     }
 
     /// The session `id`, but only while its account is on and the login behind it counts. The caller decides about
@@ -122,17 +146,18 @@ impl AuthStore {
 }
 
 /// Whether `credential` is still a credential of `account`, and the account is on. The login behind a session must
-/// count too.
+/// count too, and a token must not rest at `now`.
 pub(super) fn stands(
     connection: &Connection,
     account: &str,
     credential: &AccountCredential,
+    now: UnixSeconds,
 ) -> Result<bool, StoreError> {
     let (table, id, counts) = match credential {
         AccountCredential::Token(id) => ("tokens", id, String::from("TRUE")),
         AccountCredential::Session(id) => ("sessions", id, session_counts("sessions")),
     };
-    connection
+    let there: bool = connection
         .query_row(
             &format!(
                 "SELECT EXISTS (SELECT 1 FROM {table} JOIN accounts ON accounts.id = {table}.account
@@ -141,7 +166,21 @@ pub(super) fn stands(
             params![id, account],
             |row| row.get(0),
         )
-        .map_err(|error| StoreError::failed("reading a credential again", &error))
+        .map_err(|error| StoreError::failed("reading a credential again", &error))?;
+    Ok(there && !rests(connection, account, credential, now)?)
+}
+
+/// Whether `credential` is a token that rests at `now`. A session never rests: it has a rule of its own.
+fn rests(
+    connection: &Connection,
+    account: &str,
+    credential: &AccountCredential,
+    now: UnixSeconds,
+) -> Result<bool, StoreError> {
+    match credential {
+        AccountCredential::Token(_) => tokens_rest(connection, account, now),
+        AccountCredential::Session(_) => Ok(false),
+    }
 }
 
 /// What proved the caller of a request: the token, or the session together with the verifier that its cookie met.
@@ -185,13 +224,14 @@ impl ProvedBy {
         &self.credential
     }
 
-    /// Whether it still proves `account`. `connection` holds the transaction of the read that stands on it.
+    /// Whether it still proves `account` at `now`. `connection` holds the transaction of the read that stands on it.
     pub(super) fn stands(
         &self,
         connection: &Connection,
         account: &str,
+        now: UnixSeconds,
     ) -> Result<bool, StoreError> {
-        if !stands(connection, account, &self.credential)? {
+        if !stands(connection, account, &self.credential, now)? {
             return Ok(false);
         }
         let (AccountCredential::Session(id), Some(verifier)) = (&self.credential, &self.verifier)
@@ -313,7 +353,7 @@ impl PasswordChecked {
     }
 
     /// Whether all of it still holds at `now`, in the transaction of the write: the credential is there and did
-    /// not end, the login behind a session counts, and its account is on and has the same mark. A second factor that
+    /// not end, the login behind a session counts, a token does not rest, and its account is on and has the same mark. A second factor that
     /// is on needs the code of this check, and the code is used up here as the last look, so a check that does not
     /// hold leaves it.
     pub(super) fn still(
@@ -344,7 +384,7 @@ impl PasswordChecked {
                 |row| row.get(0),
             )
             .map_err(|error| StoreError::failed("reading what a check stood on", &error))?;
-        if !holds {
+        if !holds || rests(transaction, &self.account, &self.credential, now)? {
             return Ok(PasswordWrite::Moved);
         }
         Ok(match &self.code {
@@ -448,12 +488,15 @@ pub(super) fn switch(
         .map_err(|error| StoreError::failed("turning an account off or on", &error))
 }
 
-/// How many API tokens of the account work once it is on.
+/// How many API tokens of the account work once it is on. None does while they rest for a login at the provider.
 pub(super) fn tokens_again(
     transaction: &Transaction<'_>,
     id: &str,
     now: UnixSeconds,
 ) -> Result<usize, StoreError> {
+    if tokens_rest(transaction, id, now)? {
+        return Ok(0);
+    }
     let tokens: i64 = transaction
         .query_row(
             "SELECT count(*) FROM tokens

@@ -766,7 +766,9 @@ fn the_document_declares_the_answers_of_the_guard() {
     assert_eq!(
         answer("get", "/api/server", "401")["description"],
         "No credentials, or none this server knows: the guard answers that before it reads \
-             the body, so it comes before any 400 or 415 of the body."
+             the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it \
+             waits for a new login of its person at the login provider, because its account has no password \
+             (`outside-login-needed`). The guard answers that too."
     );
     // A change of one's own credentials is refused for its forgery token, never for a role.
     for (method, path) in [("delete", "/api/session"), ("post", "/api/tokens")] {

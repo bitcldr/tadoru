@@ -2633,11 +2633,12 @@ mod rehash;
 mod vouch;
 pub use in_use::{
     AccountCredential, AccountMark, PasswordChecked, PasswordWrite, PersonProved, ProvedBy, Stood,
+    TokenInUse,
 };
 pub use vouch::{Unproved, Vouch};
 pub(crate) mod outside;
 pub use outside::links::LinkRemoved;
-pub use outside::live::AdministratorLogin;
+pub use outside::live::{AdministratorLogin, TokensResting};
 pub use outside::login::{AnswersBefore, NewSession, OutsideLoggedIn, OutsideLogin};
 pub use outside::map::{GroupMap, MapLine, MapSet, MapVersion, MappedLine};
 pub use outside::{MAX_ISSUERS_WITH_LINES, MAX_LINES_OF_ISSUER};

@@ -2231,6 +2231,10 @@ const PART_WRITES: &[PartWrite] = &[
                 "a test that builds the store",
             ),
             (
+                "crates/api/src/routes/resting_tokens_tests.rs",
+                "a test that makes an account and its link to a provider, through ApiState::auth",
+            ),
+            (
                 "crates/api/src/routes/account_tokens.rs",
                 "through ApiState::auth: the token that an administrator makes for an account",
             ),

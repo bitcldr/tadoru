@@ -604,14 +604,24 @@ fn an_account_goes_off_and_on_beside_a_server() {
     for at in [200, 201] {
         with_store(turn_off("bob"), &roots, at).unwrap();
         assert!(server.session_in_use("s-1").unwrap().is_none());
-        assert!(server.token_in_use("bob-1").unwrap().is_none());
+        assert!(
+            server
+                .token_in_use("bob-1", tadoru_core::UnixSeconds::new(200))
+                .unwrap()
+                .is_none()
+        );
         let bob = server.account_named("bob").unwrap().unwrap();
         assert_eq!(bob.disabled_at, Some(UnixSeconds::new(200)));
     }
     for at in [300, 301] {
         with_store(turn_on("bob"), &roots, at).unwrap();
         assert!(server.session_in_use("s-1").unwrap().is_none());
-        assert!(server.token_in_use("bob-1").unwrap().is_some());
+        assert!(
+            server
+                .token_in_use("bob-1", tadoru_core::UnixSeconds::new(200))
+                .unwrap()
+                .is_some()
+        );
     }
     let cli = || AccountChange::CLI.to_string();
     assert_eq!(

@@ -1,4 +1,4 @@
-//! When a login from outside counts: for a right, for a session and for the question who can administer.
+//! When a login from outside counts: for a right, for a session, for a token and for the question who can administer.
 //!
 //! Each rule here is one text of SQL, which every read of it takes. So a request, the last write of a change and the
 //! setup token never judge one person by two rules.
@@ -8,7 +8,7 @@
 //! outside. A connection without the function fails the read and gives no right.
 
 use rusqlite::functions::FunctionFlags;
-use rusqlite::{Connection, params, params_from_iter};
+use rusqlite::{Connection, OptionalExtension as _, params, params_from_iter};
 use tadoru_core::UnixSeconds;
 
 use super::super::{account_managers, placeholders};
@@ -106,6 +106,96 @@ pub(in crate::auth::outside) fn settings_hold(
             |row| row.get(0),
         )
         .map_err(|error| StoreError::failed("reading the mark of the sign-in", &error))
+}
+
+/// Whether the tokens of `account` rest at `now`: it has no password, a provider let its person in once, and no such
+/// login is live. A script account has no link to a provider, so its tokens never rest. An identity that this server
+/// cannot judge is not live, so the tokens rest then too.
+///
+/// It is a rest and no end: the next login makes the tokens work again. An account that is not there has no tokens.
+pub(in crate::auth) fn tokens_rest(
+    connection: &Connection,
+    account: &str,
+    now: UnixSeconds,
+) -> Result<bool, StoreError> {
+    let found: Option<(Option<String>, bool, bool)> = connection
+        .query_row(
+            &format!(
+                "SELECT verifier,
+                        EXISTS (SELECT 1 FROM outside_identities AS person WHERE person.account = accounts.id),
+                        EXISTS (SELECT 1 FROM outside_identities AS person
+                                WHERE person.account = accounts.id AND {})
+                 FROM accounts WHERE id = ?1",
+                live("?2")
+            ),
+            params![account, now.value()],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()
+        .map_err(|error| StoreError::failed("reading if the tokens of an account rest", &error))?;
+    Ok(found.is_none_or(|(verifier, linked, live)| {
+        let password = verifier.is_some_and(|text| tadoru_core::verifier_is_usable(&text));
+        !password && linked && !live
+    }))
+}
+
+/// The accounts with API tokens that work at `now` and rest from `until` on or before, because the last login of the
+/// person is too old then. The soonest comes first. A token that ends by itself before that is not counted.
+pub(in crate::auth) fn tokens_resting(
+    connection: &Connection,
+    now: UnixSeconds,
+    until: UnixSeconds,
+) -> Result<Vec<TokensResting>, StoreError> {
+    let failed = |error| StoreError::failed("reading the tokens that rest soon", &error);
+    let query = format!(
+        "SELECT owner.name, owner.verifier, links.rests_at,
+                (SELECT count(*) FROM tokens
+                 WHERE tokens.account = owner.id AND tokens.kind = 'api' AND tokens.spent_at IS NULL
+                   AND (tokens.expires_at IS NULL OR tokens.expires_at > links.rests_at)) AS held
+         FROM (SELECT person.account, max(person.login_at + shown.login_days * 86400) AS rests_at
+               FROM outside_identities AS person JOIN sign_in_state AS shown ON shown.issuer = person.issuer
+               WHERE {} GROUP BY person.account) AS links
+         JOIN accounts AS owner ON owner.id = links.account
+         WHERE owner.disabled_at IS NULL AND links.rests_at <= ?2 AND held > 0
+         ORDER BY links.rests_at, owner.name",
+        live("?1")
+    );
+    let mut statement = connection.prepare(&query).map_err(failed)?;
+    let rows = statement
+        .query_map(params![now.value(), until.value()], |row| {
+            let verifier: Option<String> = row.get(1)?;
+            Ok((
+                verifier.is_some_and(|text| tadoru_core::verifier_is_usable(&text)),
+                TokensResting {
+                    account: row.get(0)?,
+                    rests_at: UnixSeconds::new(row.get(2)?),
+                    tokens: row.get(3)?,
+                },
+            ))
+        })
+        .map_err(failed)?;
+    // An account with a password keeps its tokens, and only this build can tell a password from a text that is none.
+    rows.filter_map(|row| match row {
+        Ok((true, _)) => None,
+        Ok((false, resting)) => Some(Ok(resting)),
+        Err(error) => Some(Err(failed(error))),
+    })
+    .take(MAX_RESTING)
+    .collect()
+}
+
+/// The most accounts that [`tokens_resting`] names.
+const MAX_RESTING: usize = 100;
+
+/// An account whose API tokens stop working until its person logs in at the provider again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TokensResting {
+    /// The name of the account.
+    pub account: String,
+    /// How many of its tokens work until then.
+    pub tokens: u32,
+    /// The first second in which they do not work.
+    pub rests_at: UnixSeconds,
 }
 
 /// Whether an administrator can log in, as far as this server knows.

@@ -202,13 +202,13 @@ fn lasts(
 }
 
 /// Whether `asker` can administer, by its own role or a group, as the store says at `now`. `None` where
-/// its credential is gone or ran out, its cookie has a new secret, or its account is off.
+/// its credential is gone, ran out or rests, its cookie has a new secret, or its account is off.
 pub(super) fn administers(
     transaction: &Transaction<'_>,
     asker: &Asker,
     now: UnixSeconds,
 ) -> Result<Option<bool>, StoreError> {
-    if !asker.proved.stands(transaction, &asker.account)?
+    if !asker.proved.stands(transaction, &asker.account, now)?
         || !lasts(transaction, asker.proved.credential(), now)?
     {
         return Ok(None);

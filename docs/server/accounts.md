@@ -683,6 +683,32 @@ The token does not end with your account. It works on when you change your passw
 turns your account off and when your account goes. So when an administrator leaves, read the list of
 tokens for `made_by`, and revoke what you no longer want.
 
+### A token of an account from a login provider
+
+This version has no login through a provider yet. The rule is here because the server already follows it for a state file
+that has such an account.
+
+A person can leave the provider, and this server hears nothing about it. So a token of an account that came from a
+provider and has no password here works only while the last login of the person counts. A login counts for
+`outside_login_days` of [`sign-in.toml`](configuration.md#sign-intoml-how-people-sign-in), and only while that provider is on. After that, the token
+gets 401 with the type `outside-login-needed`. Only a request with the right token gets this type. It does not count as a
+[failed attempt](#failed-attempts).
+
+The token rests, and it does not end. It works again in each of these cases:
+
+- The person logs in at the provider again.
+- You turn the provider on again, and the last login still counts.
+- You set a larger number of days, and the last login counts with it.
+
+To end a token for good, revoke it.
+
+The rule does not touch an account with a password here, and it does not touch a script account that an administrator
+made. So if a person leaves for good, turn the account off or revoke its tokens. A password that you set on the account
+takes the rule away from it.
+
+`GET /api/health` lists each account whose tokens rest within 7 days in `tokens_resting_soon`, to an administrator. It
+gives the name, the number of these tokens and the time.
+
 ## Your password again
 
 Some changes last longer than your session, and a stolen session cookie or API token must not make them. So they

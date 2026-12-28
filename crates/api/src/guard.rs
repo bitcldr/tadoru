@@ -2048,6 +2048,10 @@ const TO_ENROLL: &str = "A session that has to turn a second factor on first (`e
 const UNREAD: &str = "The server cannot read what the account of the caller can do. Or it asks the account for a second \
      factor and cannot read whether it has one (`storage`)";
 
+/// The reason of a 401 that a right token gets, on every route that takes a token.
+const TOKEN_RESTS: &str = "The API token is right, and it waits for a new login of its person at the login provider, \
+     because its account has no password (`outside-login-needed`). The guard answers that too";
+
 /// What each answer of the guard adds to its description.
 const BEFORE_THE_BODY: &str = "the guard answers that before it reads the body, so it comes before any 400 or 415 of the \
      body";
@@ -2194,6 +2198,7 @@ impl utoipa::Modify for TheGuardAnswers {
                     declare(&mut operation.responses, status, reason, also);
                 }
             }
+            add(&mut operation.responses, "401", TOKEN_RESTS);
         }
     }
 }

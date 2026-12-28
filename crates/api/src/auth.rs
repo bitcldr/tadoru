@@ -1108,6 +1108,28 @@ fn unread_account() -> Problem {
     )
 }
 
+/// The answer to a right token whose account waits for a login at the provider. A script can ask all day, so the log
+/// has one line a minute for each account.
+fn token_rests(state: &ApiState, account: &str) -> Problem {
+    if let Some(left_out) = state.attempts.refusals.place(account, "its tokens rest") {
+        tracing::warn!(
+            account,
+            left_out,
+            "a token of an account with no password is refused, because no login of its person at the login provider \
+             counts now: the last one is too long ago, or the provider is off or another one. A new login there makes \
+             the token work again"
+        );
+    }
+    Problem::new(
+        StatusCode::UNAUTHORIZED,
+        "outside-login-needed",
+        "The person of this token has to log in again",
+        "the account of this token has no password here, and no login of its person at the login provider counts now: \
+         the last one is too long ago, or the provider is off or another one. The token works again after a new login \
+         there",
+    )
+}
+
 /// The one answer to a session that proves nobody: not known, ended, or a wrong secret.
 fn no_session() -> Problem {
     unauthenticated("that session is not one this server knows, or it has ended")
@@ -1262,7 +1284,9 @@ async fn token_of(
     state.attempts.check(&credential)?;
     let origin = state.attempts.allow(&origin)?;
     let id = presented.id.clone();
-    let token = match read(state, move |store| store.token_in_use(&id)).await {
+    // The time that the login behind an account from outside is judged by, as in `prove`.
+    let at = UnixSeconds::new(now());
+    let token = match read(state, move |store| store.token_in_use(&id, at)).await {
         // The reservations drop and count nothing: the store did not answer.
         Err(problem) => return Err(problem),
         Ok(Err(error)) => return Err(Problem::storage("The token could not be read", error)),
@@ -1272,18 +1296,33 @@ async fn token_of(
         origin,
         credential: state.attempts.allow(&credential)?,
     };
-    judge_token(token, presented, attempt, now())
+    match judge_token(token, presented, attempt, now())? {
+        Judged::Works(account, end) => Ok((account, end)),
+        Judged::Rests(account) => Err(token_rests(state, &account)),
+    }
 }
 
-/// The account that `token`, the row of the identifier of `presented`, acts as at `now`, and its end.
+/// What a right token is good for.
+enum Judged {
+    /// It acts as this account until this time.
+    Works(String, Option<UnixSeconds>),
+    /// It proves nobody until the person of this account logs in at the provider again.
+    Rests(String),
+}
+
+/// What `token`, the row of the identifier of `presented`, is good for at `now`.
+///
+/// A token that rests is told so only here, after its secret was right and its end did not come. Somebody who knows
+/// the identifier alone gets the answer of every other wrong token. It is no failed try, so a script that goes on does
+/// not lock its address, and it clears no count either.
 fn judge_token(
-    token: Option<state::Token>,
+    token: Option<state::TokenInUse>,
     presented: &Presented,
     attempt: Try,
     now: i64,
-) -> Result<(String, Option<UnixSeconds>), Problem> {
+) -> Result<Judged, Problem> {
     let refuse = unknown_token;
-    let Some(token) = token else {
+    let Some(state::TokenInUse { token, rests }) = token else {
         attempt.failed();
         return Err(refuse());
     };
@@ -1302,8 +1341,12 @@ fn judge_token(
         attempt.failed();
         return Err(refuse());
     };
+    if rests {
+        // The reservations drop and count nothing.
+        return Ok(Judged::Rests(account));
+    }
     attempt.succeeded();
-    Ok((account, token.expires_at))
+    Ok(Judged::Works(account, token.expires_at))
 }
 
 /// The session of a session cookie, with the forgery check, with the read on a blocking thread

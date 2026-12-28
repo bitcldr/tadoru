@@ -18,6 +18,8 @@ use crate::auth::{
 use crate::state_file::testing::command_store;
 use crate::{GroupMade, MemberAdded};
 
+mod tokens;
+
 const DAY: i64 = 86_400;
 const LOGIN: i64 = 1_000 * DAY;
 pub(in crate::auth::outside) const NOW: UnixSeconds = UnixSeconds::new(LOGIN + DAY);

@@ -3909,6 +3909,15 @@ export type Health = {
      */
     tokens_ending_soon?: number;
     /**
+     * Each account whose API tokens stop working within 7 days until its person logs in at the login provider
+     * again, by name, the soonest first and 100 at most. It is an account with no password that came from the
+     * provider, and the last login counts for `outside_login_days` alone. With 7 days or less there, each such
+     * account is always in the list. A token that ends by itself before that does not count here. It names
+     * accounts, so only an admin reads it, and on the socket a caller whom the kernel names. Absent where no
+     * account has such a token, on the answer that needs no credential, and where the accounts did not answer.
+     */
+    tokens_resting_soon?: Array<TokensResting>;
+    /**
      * The client identity of zone transfers, while the identity in force does not read: its key
      * does not match its certificate, its chain holds more than one certificate, or `current` of
      * `pki/transfer-client/` under the state root does not name a generation that reads. While
@@ -11312,6 +11321,24 @@ export type TokenRow = {
 };
 
 /**
+ * An account whose API tokens stop working until its person logs in at the login provider again.
+ */
+export type TokensResting = {
+    /**
+     * The name of the account.
+     */
+    account: string;
+    /**
+     * The first second in which they do not work, in seconds since 1970. A new login moves it.
+     */
+    rests_at: number;
+    /**
+     * How many of its tokens work until then.
+     */
+    tokens: number;
+};
+
+/**
  * The names with the most blocked questions across a range.
  */
 export type TopBlocked = {
@@ -13110,7 +13137,7 @@ export type ReadAccountGroupsErrors = {
      */
     400: Problem;
     /**
-     * No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.
      */
     401: Problem;
     /**
@@ -13161,7 +13188,7 @@ export type CreateAccountGroupErrors = {
      */
     400: Problem;
     /**
-     * No credentials, or none this server knows. Or: the credential ended while the request ran, and nothing was written. Or: The password in `proof` is not the one of your account, which counts as a failed login, with `setting` set to `proof`. Or: your account changed during the request, and nothing was written. Or: the password is right, and the account has a second factor: `proof` has no code (`code-needed`), or a wrong or a used one (`code-wrong`), with `setting` set to `proof`. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * No credentials, or none this server knows. Or: the credential ended while the request ran, and nothing was written. Or: The password in `proof` is not the one of your account, which counts as a failed login, with `setting` set to `proof`. Or: your account changed during the request, and nothing was written. Or: the password is right, and the account has a second factor: `proof` has no code (`code-needed`), or a wrong or a used one (`code-wrong`), with `setting` set to `proof`. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.
      */
     401: Problem;
     /**
@@ -13237,7 +13264,7 @@ export type DeleteAccountGroupErrors = {
      */
     400: Problem;
     /**
-     * No credentials, or none this server knows. Or: the credential ended while the request ran, and nothing was written. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * No credentials, or none this server knows. Or: the credential ended while the request ran, and nothing was written. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.
      */
     401: Problem;
     /**
@@ -13305,7 +13332,7 @@ export type PatchAccountGroupErrors = {
      */
     400: Problem;
     /**
-     * No credentials, or none this server knows. Or: the credential ended while the request ran, and nothing was written. Or: The password in `proof` is not the one of your account, which counts as a failed login, with `setting` set to `proof`. Or: your account changed during the request, and nothing was written. Or: the password is right, and the account has a second factor: `proof` has no code (`code-needed`), or a wrong or a used one (`code-wrong`), with `setting` set to `proof`. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * No credentials, or none this server knows. Or: the credential ended while the request ran, and nothing was written. Or: The password in `proof` is not the one of your account, which counts as a failed login, with `setting` set to `proof`. Or: your account changed during the request, and nothing was written. Or: the password is right, and the account has a second factor: `proof` has no code (`code-needed`), or a wrong or a used one (`code-wrong`), with `setting` set to `proof`. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.
      */
     401: Problem;
     /**
@@ -13389,7 +13416,7 @@ export type RemoveGroupMemberErrors = {
      */
     400: Problem;
     /**
-     * No credentials, or none this server knows. Or: the credential ended while the request ran, and nothing was written. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * No credentials, or none this server knows. Or: the credential ended while the request ran, and nothing was written. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.
      */
     401: Problem;
     /**
@@ -13461,7 +13488,7 @@ export type AddGroupMemberErrors = {
      */
     400: Problem;
     /**
-     * No credentials, or none this server knows. Or: the credential ended while the request ran, and nothing was written. Or: The password in `proof` is not the one of your account, which counts as a failed login, with `setting` set to `proof`. Or: your account changed during the request, and nothing was written. Or: the password is right, and the account has a second factor: `proof` has no code (`code-needed`), or a wrong or a used one (`code-wrong`), with `setting` set to `proof`. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * No credentials, or none this server knows. Or: the credential ended while the request ran, and nothing was written. Or: The password in `proof` is not the one of your account, which counts as a failed login, with `setting` set to `proof`. Or: your account changed during the request, and nothing was written. Or: the password is right, and the account has a second factor: `proof` has no code (`code-needed`), or a wrong or a used one (`code-wrong`), with `setting` set to `proof`. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.
      */
     401: Problem;
     /**
@@ -13545,7 +13572,7 @@ export type SetGroupRightsErrors = {
      */
     400: Problem;
     /**
-     * No credentials, or none this server knows. Or: the credential ended while the request ran, and nothing was written. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * No credentials, or none this server knows. Or: the credential ended while the request ran, and nothing was written. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.
      */
     401: Problem;
     /**
@@ -13614,7 +13641,7 @@ export type ReadAccountsErrors = {
      */
     400: Problem;
     /**
-     * No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.
      */
     401: Problem;
     /**
@@ -13665,7 +13692,7 @@ export type CreateAccountErrors = {
      */
     400: Problem;
     /**
-     * No credentials, or none this server knows. Or: the credential ended while the request ran, and nothing was written. Or: The password in `proof` is not the one of your account, which counts as a failed login, with `setting` set to `proof`. Or: your account changed during the request, and nothing was written. Or: the password is right, and the account has a second factor: `proof` has no code (`code-needed`), or a wrong or a used one (`code-wrong`), with `setting` set to `proof`. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * No credentials, or none this server knows. Or: the credential ended while the request ran, and nothing was written. Or: The password in `proof` is not the one of your account, which counts as a failed login, with `setting` set to `proof`. Or: your account changed during the request, and nothing was written. Or: the password is right, and the account has a second factor: `proof` has no code (`code-needed`), or a wrong or a used one (`code-wrong`), with `setting` set to `proof`. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.
      */
     401: Problem;
     /**
@@ -13740,7 +13767,7 @@ export type AccountHistoryErrors = {
      */
     400: Problem;
     /**
-     * No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.
      */
     401: Problem;
     /**
@@ -13796,7 +13823,7 @@ export type DeleteAccountErrors = {
      */
     400: Problem;
     /**
-     * No credentials, or none this server knows. Or: the credential ended while the request ran, and nothing was written. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * No credentials, or none this server knows. Or: the credential ended while the request ran, and nothing was written. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.
      */
     401: Problem;
     /**
@@ -13868,7 +13895,7 @@ export type PatchAccountErrors = {
      */
     400: Problem;
     /**
-     * No credentials, or none this server knows. Or: the credential ended while the request ran, and nothing was written. Or: The password in `proof` is not the one of your account, which counts as a failed login, with `setting` set to `proof`. Or: your account changed during the request, and nothing was written. Or: the password is right, and the account has a second factor: `proof` has no code (`code-needed`), or a wrong or a used one (`code-wrong`), with `setting` set to `proof`. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * No credentials, or none this server knows. Or: the credential ended while the request ran, and nothing was written. Or: The password in `proof` is not the one of your account, which counts as a failed login, with `setting` set to `proof`. Or: your account changed during the request, and nothing was written. Or: the password is right, and the account has a second factor: `proof` has no code (`code-needed`), or a wrong or a used one (`code-wrong`), with `setting` set to `proof`. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.
      */
     401: Problem;
     /**
@@ -13948,7 +13975,7 @@ export type SetPasswordErrors = {
      */
     400: Problem;
     /**
-     * No credentials, or the current password is wrong. Or: your account changed while the password was set, and no password was set. Or: The password in `proof` is not the one of your account, which counts as a failed login, with `setting` set to `proof`. Or: your account changed during the request, and nothing was written. Or: the password is right, and the account has a second factor: the body or `proof` has no code (`code-needed`), or a wrong or a used one (`code-wrong`), with `setting` set to `code` or `proof`. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * No credentials, or the current password is wrong. Or: your account changed while the password was set, and no password was set. Or: The password in `proof` is not the one of your account, which counts as a failed login, with `setting` set to `proof`. Or: your account changed during the request, and nothing was written. Or: the password is right, and the account has a second factor: the body or `proof` has no code (`code-needed`), or a wrong or a used one (`code-wrong`), with `setting` set to `code` or `proof`. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.
      */
     401: Problem;
     /**
@@ -14027,7 +14054,7 @@ export type RenewRecoveryCodesErrors = {
      */
     400: Problem;
     /**
-     * The password in `proof` is not the one of your account, which counts as a failed login. Or: `proof` has no code (`code-needed`), or a wrong or a used one (`code-wrong`). Each of these has `setting` set to `proof`. Or: your account changed during the request, and the old codes stay. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * The password in `proof` is not the one of your account, which counts as a failed login. Or: `proof` has no code (`code-needed`), or a wrong or a used one (`code-wrong`). Each of these has `setting` set to `proof`. Or: your account changed during the request, and the old codes stay. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.
      */
     401: Problem;
     /**
@@ -14097,7 +14124,7 @@ export type ReadAccountRightsErrors = {
      */
     400: Problem;
     /**
-     * No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.
      */
     401: Problem;
     /**
@@ -14161,7 +14188,7 @@ export type SetAccountRightsErrors = {
      */
     400: Problem;
     /**
-     * No credentials, or none this server knows. Or: the credential ended while the request ran, and nothing was written. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * No credentials, or none this server knows. Or: the credential ended while the request ran, and nothing was written. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.
      */
     401: Problem;
     /**
@@ -14246,7 +14273,7 @@ export type EndAccountSessionsErrors = {
      */
     400: Problem;
     /**
-     * No credentials, or none this server knows. Or: the credential ended while the request ran. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * No credentials, or none this server knows. Or: the credential ended while the request ran. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.
      */
     401: Problem;
     /**
@@ -14317,7 +14344,7 @@ export type CreateAccountTokenErrors = {
      */
     400: Problem;
     /**
-     * `proof.password` is not the password of your account, which counts as a failed login, with `setting` set to `proof`. Or: your account changed while the token was made, or you are no administrator any more, and no token was made. Or: the password is right, and your account has a second factor: `proof` has no code (`code-needed`), or a wrong or a used one (`code-wrong`), with `setting` set to `proof`. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * `proof.password` is not the password of your account, which counts as a failed login, with `setting` set to `proof`. Or: your account changed while the token was made, or you are no administrator any more, and no token was made. Or: the password is right, and your account has a second factor: `proof` has no code (`code-needed`), or a wrong or a used one (`code-wrong`), with `setting` set to `proof`. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.
      */
     401: Problem;
     /**
@@ -14400,7 +14427,7 @@ export type TakeFactorErrors = {
      */
     400: Problem;
     /**
-     * The password in `proof` is not the one of your account, which counts as a failed login. Or: your account has a second factor, and `proof` has no code (`code-needed`), or a wrong or a used one (`code-wrong`). Each of these has `setting` set to `proof`. Or: your account changed during the request, or you are no administrator any more, and nothing was written. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * The password in `proof` is not the one of your account, which counts as a failed login. Or: your account has a second factor, and `proof` has no code (`code-needed`), or a wrong or a used one (`code-wrong`). Each of these has `setting` set to `proof`. Or: your account changed during the request, or you are no administrator any more, and nothing was written. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.
      */
     401: Problem;
     /**
@@ -14483,7 +14510,7 @@ export type BeginFactorErrors = {
      */
     400: Problem;
     /**
-     * The password in `proof` is not the one of your account, which counts as a failed login. The answer has `setting` set to `proof`. Or: your account changed during the request, and nothing was written. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * The password in `proof` is not the one of your account, which counts as a failed login. The answer has `setting` set to `proof`. Or: your account changed during the request, and nothing was written. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.
      */
     401: Problem;
     /**
@@ -14559,7 +14586,7 @@ export type ConfirmFactorErrors = {
      */
     400: Problem;
     /**
-     * The code is wrong (`code-wrong`), with `setting` set to `code`. The seed still waits. Or: your session or your account changed during the request, and nothing was written. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * The code is wrong (`code-wrong`), with `setting` set to `code`. The seed still waits. Or: your session or your account changed during the request, and nothing was written. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.
      */
     401: Problem;
     /**
@@ -14662,7 +14689,7 @@ export type AuditErrors = {
      */
     400: Problem;
     /**
-     * No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.
      */
     401: Problem;
     /**
@@ -14716,7 +14743,7 @@ export type EntryErrors = {
      */
     400: Problem;
     /**
-     * No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.
      */
     401: Problem;
     /**
@@ -14771,7 +14798,7 @@ export type ReadBlockingErrors = {
      */
     400: Problem;
     /**
-     * No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.
      */
     401: Problem;
     /**
@@ -14833,7 +14860,7 @@ export type PatchBlockingErrors = {
      */
     400: Problem;
     /**
-     * No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.
      */
     401: Problem;
     /**
@@ -14915,7 +14942,7 @@ export type ReplaceBlockingErrors = {
      */
     400: Problem;
     /**
-     * No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.
      */
     401: Problem;
     /**
@@ -14976,7 +15003,7 @@ export type ReadCatalogErrors = {
      */
     400: Problem;
     /**
-     * No credentials, or credentials this server does not accept: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * No credentials, or credentials this server does not accept: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.
      */
     401: Problem;
     /**
@@ -15038,7 +15065,7 @@ export type CheckBlockingErrors = {
      */
     400: Problem;
     /**
-     * No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.
      */
     401: Problem;
     /**
@@ -15108,7 +15135,7 @@ export type ExportEntriesErrors = {
      */
     400: Problem;
     /**
-     * No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.
      */
     401: Problem;
     /**
@@ -15175,7 +15202,7 @@ export type ImportEntriesErrors = {
      */
     400: Problem;
     /**
-     * No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.
      */
     401: Problem;
     /**
@@ -15242,7 +15269,7 @@ export type RefreshAllErrors = {
      */
     400: Problem;
     /**
-     * No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.
      */
     401: Problem;
     /**
@@ -15326,7 +15353,7 @@ export type SearchErrors = {
      */
     400: Problem;
     /**
-     * No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.
      */
     401: Problem;
     /**
@@ -15375,7 +15402,7 @@ export type BlockingSourcesErrors = {
      */
     400: Problem;
     /**
-     * No credentials, or credentials this server does not accept: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * No credentials, or credentials this server does not accept: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.
      */
     401: Problem;
     /**
@@ -15428,7 +15455,7 @@ export type AcceptBlocklistSourceErrors = {
      */
     400: Problem;
     /**
-     * No credentials, or credentials this server does not accept: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * No credentials, or credentials this server does not accept: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.
      */
     401: Problem;
     /**
@@ -15512,7 +15539,7 @@ export type DeleteListFileErrors = {
      */
     400: Problem;
     /**
-     * No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.
      */
     401: Problem;
     /**
@@ -15582,7 +15609,7 @@ export type ReadListFileErrors = {
      */
     400: Problem;
     /**
-     * No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.
      */
     401: Problem;
     /**
@@ -15669,7 +15696,7 @@ export type UploadErrors = {
      */
     400: Problem;
     /**
-     * No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.
      */
     401: Problem;
     /**
@@ -15743,7 +15770,7 @@ export type RefreshBlocklistSourceErrors = {
      */
     400: Problem;
     /**
-     * No credentials, or credentials this server does not accept: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * No credentials, or credentials this server does not accept: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.
      */
     401: Problem;
     /**
@@ -15808,7 +15835,7 @@ export type BlockingStateErrors = {
      */
     400: Problem;
     /**
-     * No credentials, or credentials this server does not accept: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * No credentials, or credentials this server does not accept: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.
      */
     401: Problem;
     /**
@@ -15856,7 +15883,7 @@ export type SetBlockingStateErrors = {
      */
     400: Problem;
     /**
-     * No credentials, or credentials this server does not accept: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * No credentials, or credentials this server does not accept: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.
      */
     401: Problem;
     /**
@@ -15937,7 +15964,7 @@ export type BrowseErrors = {
      */
     400: Problem;
     /**
-     * No credentials, or credentials this server does not accept: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * No credentials, or credentials this server does not accept: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.
      */
     401: Problem;
     /**
@@ -15985,7 +16012,7 @@ export type FlushErrors = {
      */
     400: Problem;
     /**
-     * No credentials, or credentials this server does not accept: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * No credentials, or credentials this server does not accept: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.
      */
     401: Problem;
     /**
@@ -16066,7 +16093,7 @@ export type FindErrors = {
      */
     400: Problem;
     /**
-     * No credentials, or credentials this server does not accept: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * No credentials, or credentials this server does not accept: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.
      */
     401: Problem;
     /**
@@ -16117,7 +16144,7 @@ export type ClientsErrors = {
      */
     400: Problem;
     /**
-     * No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.
      */
     401: Problem;
     /**
@@ -16179,7 +16206,7 @@ export type PatchClientsErrors = {
      */
     400: Problem;
     /**
-     * No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.
      */
     401: Problem;
     /**
@@ -16261,7 +16288,7 @@ export type ReplaceClientsErrors = {
      */
     400: Problem;
     /**
-     * No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.
      */
     401: Problem;
     /**
@@ -16339,7 +16366,7 @@ export type CheckClientsErrors = {
      */
     400: Problem;
     /**
-     * No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.
      */
     401: Problem;
     /**
@@ -16412,7 +16439,7 @@ export type DebugReportErrors = {
      */
     400: Problem;
     /**
-     * No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.
      */
     401: Problem;
     /**
@@ -16466,7 +16493,7 @@ export type AskServerErrors = {
      */
     400: Problem;
     /**
-     * No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.
      */
     401: Problem;
     /**
@@ -16527,7 +16554,7 @@ export type ReadForwarderCatalogErrors = {
      */
     400: Problem;
     /**
-     * No credentials, or credentials this server does not accept: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * No credentials, or credentials this server does not accept: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.
      */
     401: Problem;
     /**
@@ -16613,7 +16640,7 @@ export type ReadErrors = {
      */
     400: Problem;
     /**
-     * No credentials, or credentials this server does not accept: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * No credentials, or credentials this server does not accept: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.
      */
     401: Problem;
     /**
@@ -16697,7 +16724,7 @@ export type LogsErrors = {
      */
     400: Problem;
     /**
-     * No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.
      */
     401: Problem;
     /**
@@ -16748,7 +16775,7 @@ export type ReadNodeErrors = {
      */
     400: Problem;
     /**
-     * No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.
      */
     401: Problem;
     /**
@@ -16818,7 +16845,7 @@ export type PatchNodeErrors = {
      */
     400: Problem;
     /**
-     * No credentials, or none this server knows. Or: the password in `Tadoru-Proof` is not the one of your account, which counts as a failed login. Or: your account has a second factor, and the proof has no code (`code-needed`), or a wrong or a used one (`code-wrong`). Each of these has `setting` set to `proof`. Or: your account, your role or your session changed during the request, and neither the change nor the code was used. No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * No credentials, or none this server knows. Or: the password in `Tadoru-Proof` is not the one of your account, which counts as a failed login. Or: your account has a second factor, and the proof has no code (`code-needed`), or a wrong or a used one (`code-wrong`). Each of these has `setting` set to `proof`. Or: your account, your role or your session changed during the request, and neither the change nor the code was used. No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.
      */
     401: Problem;
     /**
@@ -16904,7 +16931,7 @@ export type ReplaceNodeErrors = {
      */
     400: Problem;
     /**
-     * No credentials, or none this server knows. Or: the password in `Tadoru-Proof` is not the one of your account, which counts as a failed login. Or: your account has a second factor, and the proof has no code (`code-needed`), or a wrong or a used one (`code-wrong`). Each of these has `setting` set to `proof`. Or: your account, your role or your session changed during the request, and neither the change nor the code was used. No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * No credentials, or none this server knows. Or: the password in `Tadoru-Proof` is not the one of your account, which counts as a failed login. Or: your account has a second factor, and the proof has no code (`code-needed`), or a wrong or a used one (`code-wrong`). Each of these has `setting` set to `proof`. Or: your account, your role or your session changed during the request, and neither the change nor the code was used. No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.
      */
     401: Problem;
     /**
@@ -16982,7 +17009,7 @@ export type CheckNodeErrors = {
      */
     400: Problem;
     /**
-     * No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.
      */
     401: Problem;
     /**
@@ -17056,7 +17083,7 @@ export type ChangeNodePkcs12Errors = {
      */
     400: Problem;
     /**
-     * No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.
      */
     401: Problem;
     /**
@@ -17121,7 +17148,7 @@ export type ReadNodeSecretsErrors = {
      */
     400: Problem;
     /**
-     * No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.
      */
     401: Problem;
     /**
@@ -17171,7 +17198,7 @@ export type ClearNodeSecretErrors = {
      */
     400: Problem;
     /**
-     * No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.
      */
     401: Problem;
     /**
@@ -17240,7 +17267,7 @@ export type WriteNodeSecretErrors = {
      */
     400: Problem;
     /**
-     * No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.
      */
     401: Problem;
     /**
@@ -17305,7 +17332,7 @@ export type ReadTransferIdentityErrors = {
      */
     400: Problem;
     /**
-     * No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.
      */
     401: Problem;
     /**
@@ -17357,7 +17384,7 @@ export type MakeTransferIdentityErrors = {
      */
     400: Problem;
     /**
-     * No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.
      */
     401: Problem;
     /**
@@ -17547,7 +17574,7 @@ export type QueriesErrors = {
      */
     400: Problem;
     /**
-     * No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.
      */
     401: Problem;
     /**
@@ -17602,7 +17629,7 @@ export type RedactErrors = {
      */
     400: Problem;
     /**
-     * No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.
      */
     401: Problem;
     /**
@@ -17669,7 +17696,7 @@ export type RevisionsErrors = {
      */
     400: Problem;
     /**
-     * No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.
      */
     401: Problem;
     /**
@@ -17729,7 +17756,7 @@ export type ChangesErrors = {
      */
     400: Problem;
     /**
-     * No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.
      */
     401: Problem;
     /**
@@ -17793,7 +17820,7 @@ export type DifferenceErrors = {
      */
     400: Problem;
     /**
-     * No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.
      */
     401: Problem;
     /**
@@ -17869,7 +17896,7 @@ export type RollbackErrors = {
      */
     400: Problem;
     /**
-     * No credentials, or none this server knows. Or: the password in `Tadoru-Proof` is not the one of your account, which counts as a failed login. Or: your account has a second factor, and the proof has no code (`code-needed`), or a wrong or a used one (`code-wrong`). Each of these has `setting` set to `proof`. Or: your account, your role or your session changed during the request, and neither the change nor the code was used. No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * No credentials, or none this server knows. Or: the password in `Tadoru-Proof` is not the one of your account, which counts as a failed login. Or: your account has a second factor, and the proof has no code (`code-needed`), or a wrong or a used one (`code-wrong`). Each of these has `setting` set to `proof`. Or: your account, your role or your session changed during the request, and neither the change nor the code was used. No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.
      */
     401: Problem;
     /**
@@ -17930,7 +17957,7 @@ export type ReadSecretsErrors = {
      */
     400: Problem;
     /**
-     * No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.
      */
     401: Problem;
     /**
@@ -17980,7 +18007,7 @@ export type ClearSecretErrors = {
      */
     400: Problem;
     /**
-     * No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.
      */
     401: Problem;
     /**
@@ -18037,7 +18064,7 @@ export type WriteSecretErrors = {
      */
     400: Problem;
     /**
-     * No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.
      */
     401: Problem;
     /**
@@ -18108,7 +18135,7 @@ export type ReadServerErrors = {
      */
     400: Problem;
     /**
-     * No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.
      */
     401: Problem;
     /**
@@ -18174,7 +18201,7 @@ export type PatchServerErrors = {
      */
     400: Problem;
     /**
-     * No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.
      */
     401: Problem;
     /**
@@ -18256,7 +18283,7 @@ export type ReplaceServerErrors = {
      */
     400: Problem;
     /**
-     * No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.
      */
     401: Problem;
     /**
@@ -18334,7 +18361,7 @@ export type CheckServerErrors = {
      */
     400: Problem;
     /**
-     * No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.
      */
     401: Problem;
     /**
@@ -18409,7 +18436,7 @@ export type LogOutErrors = {
      */
     400: Problem;
     /**
-     * No session to end. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * No session to end. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.
      */
     401: Problem;
     /**
@@ -18468,7 +18495,7 @@ export type ReadSessionErrors = {
      */
     400: Problem;
     /**
-     * No session: no cookie, a cookie this server does not know, or a session that ended. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * No session: no cookie, a cookie this server does not know, or a session that ended. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.
      */
     401: Problem;
     /**
@@ -18571,7 +18598,7 @@ export type ReadSessionsErrors = {
      */
     400: Problem;
     /**
-     * No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.
      */
     401: Problem;
     /**
@@ -18631,7 +18658,7 @@ export type EndSessionErrors = {
      */
     400: Problem;
     /**
-     * No credentials, or none this server knows. Or: the credential ended while the request ran. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * No credentials, or none this server knows. Or: the credential ended while the request ran. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.
      */
     401: Problem;
     /**
@@ -18782,7 +18809,7 @@ export type ReadSignInSettingsErrors = {
      */
     400: Problem;
     /**
-     * No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.
      */
     401: Problem;
     /**
@@ -18848,7 +18875,7 @@ export type PatchSignInSettingsErrors = {
      */
     400: Problem;
     /**
-     * No credentials, or none this server knows. Or: the password in `Tadoru-Proof` is not the one of your account, which counts as a failed login. Or: your account has a second factor, and the proof has no code (`code-needed`), or a wrong or a used one (`code-wrong`). Each of these has `setting` set to `proof`. Or: your account, your role or your session changed during the request, and neither the change nor the code was used. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * No credentials, or none this server knows. Or: the password in `Tadoru-Proof` is not the one of your account, which counts as a failed login. Or: your account has a second factor, and the proof has no code (`code-needed`), or a wrong or a used one (`code-wrong`). Each of these has `setting` set to `proof`. Or: your account, your role or your session changed during the request, and neither the change nor the code was used. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.
      */
     401: Problem;
     /**
@@ -18918,7 +18945,7 @@ export type ReadSignInGroupsErrors = {
      */
     400: Problem;
     /**
-     * No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.
      */
     401: Problem;
     /**
@@ -18976,7 +19003,7 @@ export type SetSignInGroupsErrors = {
      */
     400: Problem;
     /**
-     * The password in `proof` is not the one of your account, which counts as a failed login. Or: your account has a second factor, and `proof` has no code (`code-needed`), or a wrong or a used one (`code-wrong`). Each of these has `setting` set to `proof`. Or: your account changed during the request, or you are no administrator any more, and nothing was written. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * The password in `proof` is not the one of your account, which counts as a failed login. Or: your account has a second factor, and `proof` has no code (`code-needed`), or a wrong or a used one (`code-wrong`). Each of these has `setting` set to `proof`. Or: your account changed during the request, or you are no administrator any more, and nothing was written. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.
      */
     401: Problem;
     /**
@@ -19058,7 +19085,7 @@ export type HourlyErrors = {
      */
     400: Problem;
     /**
-     * No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.
      */
     401: Problem;
     /**
@@ -19118,7 +19145,7 @@ export type LatencyErrors = {
      */
     400: Problem;
     /**
-     * No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.
      */
     401: Problem;
     /**
@@ -19187,7 +19214,7 @@ export type TopErrors = {
      */
     400: Problem;
     /**
-     * No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.
      */
     401: Problem;
     /**
@@ -19251,7 +19278,7 @@ export type TopBlockedErrors = {
      */
     400: Problem;
     /**
-     * No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.
      */
     401: Problem;
     /**
@@ -19300,7 +19327,7 @@ export type UpstreamsErrors = {
      */
     400: Problem;
     /**
-     * No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.
      */
     401: Problem;
     /**
@@ -19345,7 +19372,7 @@ export type ListTokensErrors = {
      */
     400: Problem;
     /**
-     * No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.
      */
     401: Problem;
     /**
@@ -19399,7 +19426,7 @@ export type CreateTokenErrors = {
      */
     400: Problem;
     /**
-     * The password in `proof` is not the one of your account, which counts as a failed login, with `setting` set to `proof`. Or: your account changed while the token was made, and no token was made. Or: the password is right, and the account has a second factor: `proof` has no code (`code-needed`), or a wrong or a used one (`code-wrong`), with `setting` set to `proof`. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * The password in `proof` is not the one of your account, which counts as a failed login, with `setting` set to `proof`. Or: your account changed while the token was made, and no token was made. Or: the password is right, and the account has a second factor: `proof` has no code (`code-needed`), or a wrong or a used one (`code-wrong`), with `setting` set to `proof`. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.
      */
     401: Problem;
     /**
@@ -19471,7 +19498,7 @@ export type RevokeTokenErrors = {
      */
     400: Problem;
     /**
-     * No credentials, or none this server knows. Or: the credential ended while the request ran. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * No credentials, or none this server knows. Or: the credential ended while the request ran. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.
      */
     401: Problem;
     /**
@@ -19528,7 +19555,7 @@ export type ReadTsigKeysErrors = {
      */
     400: Problem;
     /**
-     * No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.
      */
     401: Problem;
     /**
@@ -19576,7 +19603,7 @@ export type AddTsigKeyErrors = {
      */
     400: Problem;
     /**
-     * No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.
      */
     401: Problem;
     /**
@@ -19646,7 +19673,7 @@ export type RemoveTsigKeyErrors = {
      */
     400: Problem;
     /**
-     * No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.
      */
     401: Problem;
     /**
@@ -19713,7 +19740,7 @@ export type ResumeErrors = {
      */
     400: Problem;
     /**
-     * No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.
      */
     401: Problem;
     /**
@@ -19780,7 +19807,7 @@ export type DecideSigningOverrideErrors = {
      */
     400: Problem;
     /**
-     * No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.
      */
     401: Problem;
     /**
@@ -19855,7 +19882,7 @@ export type CheckSigningOverrideErrors = {
      */
     400: Problem;
     /**
-     * No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.
      */
     401: Problem;
     /**
@@ -19924,7 +19951,7 @@ export type ListErrors = {
      */
     400: Problem;
     /**
-     * No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.
      */
     401: Problem;
     /**
@@ -19986,7 +20013,7 @@ export type CreateErrors = {
      */
     400: Problem;
     /**
-     * No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.
      */
     401: Problem;
     /**
@@ -20070,7 +20097,7 @@ export type DeleteErrors = {
      */
     400: Problem;
     /**
-     * No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.
      */
     401: Problem;
     /**
@@ -20140,7 +20167,7 @@ export type OneErrors = {
      */
     400: Problem;
     /**
-     * No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.
      */
     401: Problem;
     /**
@@ -20213,7 +20240,7 @@ export type PatchErrors = {
      */
     400: Problem;
     /**
-     * No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.
      */
     401: Problem;
     /**
@@ -20300,7 +20327,7 @@ export type ReleaseErrors = {
      */
     400: Problem;
     /**
-     * No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.
      */
     401: Problem;
     /**
@@ -20393,7 +20420,7 @@ export type CheckZoneErrors = {
      */
     400: Problem;
     /**
-     * No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.
      */
     401: Problem;
     /**
@@ -20481,7 +20508,7 @@ export type CheckpointErrors = {
      */
     400: Problem;
     /**
-     * No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.
      */
     401: Problem;
     /**
@@ -20568,7 +20595,7 @@ export type ConvertErrors = {
      */
     400: Problem;
     /**
-     * No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.
      */
     401: Problem;
     /**
@@ -20659,7 +20686,7 @@ export type CheckErrors = {
      */
     400: Problem;
     /**
-     * No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.
      */
     401: Problem;
     /**
@@ -20733,7 +20760,7 @@ export type ExportErrors = {
      */
     400: Problem;
     /**
-     * No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.
      */
     401: Problem;
     /**
@@ -20801,7 +20828,7 @@ export type FreezeErrors = {
      */
     400: Problem;
     /**
-     * No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.
      */
     401: Problem;
     /**
@@ -20900,7 +20927,7 @@ export type ImportErrors = {
      */
     400: Problem;
     /**
-     * No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.
      */
     401: Problem;
     /**
@@ -21000,7 +21027,7 @@ export type RecordsErrors = {
      */
     400: Problem;
     /**
-     * No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.
      */
     401: Problem;
     /**
@@ -21072,7 +21099,7 @@ export type ChangeErrors = {
      */
     400: RecordProblem;
     /**
-     * No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.
      */
     401: Problem;
     /**
@@ -21170,7 +21197,7 @@ export type MergeErrors = {
      */
     400: RecordProblem;
     /**
-     * No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.
      */
     401: Problem;
     /**
@@ -21249,7 +21276,7 @@ export type RefreshErrors = {
      */
     400: Problem;
     /**
-     * No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.
      */
     401: Problem;
     /**
@@ -21323,7 +21350,7 @@ export type ShowErrors = {
      */
     400: Problem;
     /**
-     * No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.
      */
     401: Problem;
     /**
@@ -21387,7 +21414,7 @@ export type TurnSigningOnErrors = {
      */
     400: Problem;
     /**
-     * No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.
      */
     401: Problem;
     /**
@@ -21476,7 +21503,7 @@ export type ImportSigningKeyErrors = {
      */
     400: Problem;
     /**
-     * No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.
      */
     401: Problem;
     /**
@@ -21556,7 +21583,7 @@ export type StartRolloverErrors = {
      */
     400: Problem;
     /**
-     * No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.
      */
     401: Problem;
     /**
@@ -21640,7 +21667,7 @@ export type CancelRolloverErrors = {
      */
     400: Problem;
     /**
-     * No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.
      */
     401: Problem;
     /**
@@ -21724,7 +21751,7 @@ export type ConfirmRolloverErrors = {
      */
     400: Problem;
     /**
-     * No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.
      */
     401: Problem;
     /**
@@ -21808,7 +21835,7 @@ export type FinishRolloverErrors = {
      */
     400: Problem;
     /**
-     * No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.
      */
     401: Problem;
     /**
@@ -21895,7 +21922,7 @@ export type ThawErrors = {
      */
     400: Problem;
     /**
-     * No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.
      */
     401: Problem;
     /**

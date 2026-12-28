@@ -71,7 +71,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -174,7 +174,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or none this server knows. Or: the credential ended while the request ran, and nothing was written. Or: The password in `proof` is not the one of your account, which counts as a failed login, with `setting` set to `proof`. Or: your account changed during the request, and nothing was written. Or: the password is right, and the account has a second factor: `proof` has no code (`code-needed`), or a wrong or a used one (`code-wrong`), with `setting` set to `proof`. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "No credentials, or none this server knows. Or: the credential ended while the request ran, and nothing was written. Or: The password in `proof` is not the one of your account, which counts as a failed login, with `setting` set to `proof`. Or: your account changed during the request, and nothing was written. Or: the password is right, and the account has a second factor: `proof` has no code (`code-needed`), or a wrong or a used one (`code-wrong`), with `setting` set to `proof`. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -318,7 +318,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or none this server knows. Or: the credential ended while the request ran, and nothing was written. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "No credentials, or none this server knows. Or: the credential ended while the request ran, and nothing was written. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -460,7 +460,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or none this server knows. Or: the credential ended while the request ran, and nothing was written. Or: The password in `proof` is not the one of your account, which counts as a failed login, with `setting` set to `proof`. Or: your account changed during the request, and nothing was written. Or: the password is right, and the account has a second factor: `proof` has no code (`code-needed`), or a wrong or a used one (`code-wrong`), with `setting` set to `proof`. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "No credentials, or none this server knows. Or: the credential ended while the request ran, and nothing was written. Or: The password in `proof` is not the one of your account, which counts as a failed login, with `setting` set to `proof`. Or: your account changed during the request, and nothing was written. Or: the password is right, and the account has a second factor: `proof` has no code (`code-needed`), or a wrong or a used one (`code-wrong`), with `setting` set to `proof`. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -645,7 +645,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or none this server knows. Or: the credential ended while the request ran, and nothing was written. Or: The password in `proof` is not the one of your account, which counts as a failed login, with `setting` set to `proof`. Or: your account changed during the request, and nothing was written. Or: the password is right, and the account has a second factor: `proof` has no code (`code-needed`), or a wrong or a used one (`code-wrong`), with `setting` set to `proof`. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "No credentials, or none this server knows. Or: the credential ended while the request ran, and nothing was written. Or: The password in `proof` is not the one of your account, which counts as a failed login, with `setting` set to `proof`. Or: your account changed during the request, and nothing was written. Or: the password is right, and the account has a second factor: `proof` has no code (`code-needed`), or a wrong or a used one (`code-wrong`), with `setting` set to `proof`. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -807,7 +807,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or none this server knows. Or: the credential ended while the request ran, and nothing was written. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "No credentials, or none this server knows. Or: the credential ended while the request ran, and nothing was written. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -971,7 +971,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or none this server knows. Or: the credential ended while the request ran, and nothing was written. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "No credentials, or none this server knows. Or: the credential ended while the request ran, and nothing was written. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1133,7 +1133,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1250,7 +1250,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or none this server knows. Or: the credential ended while the request ran, and nothing was written. Or: The password in `proof` is not the one of your account, which counts as a failed login, with `setting` set to `proof`. Or: your account changed during the request, and nothing was written. Or: the password is right, and the account has a second factor: `proof` has no code (`code-needed`), or a wrong or a used one (`code-wrong`), with `setting` set to `proof`. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "No credentials, or none this server knows. Or: the credential ended while the request ran, and nothing was written. Or: The password in `proof` is not the one of your account, which counts as a failed login, with `setting` set to `proof`. Or: your account changed during the request, and nothing was written. Or: the password is right, and the account has a second factor: `proof` has no code (`code-needed`), or a wrong or a used one (`code-wrong`), with `setting` set to `proof`. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1430,7 +1430,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1524,7 +1524,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or none this server knows. Or: the credential ended while the request ran, and nothing was written. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "No credentials, or none this server knows. Or: the credential ended while the request ran, and nothing was written. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1686,7 +1686,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or none this server knows. Or: the credential ended while the request ran, and nothing was written. Or: The password in `proof` is not the one of your account, which counts as a failed login, with `setting` set to `proof`. Or: your account changed during the request, and nothing was written. Or: the password is right, and the account has a second factor: `proof` has no code (`code-needed`), or a wrong or a used one (`code-wrong`), with `setting` set to `proof`. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "No credentials, or none this server knows. Or: the credential ended while the request ran, and nothing was written. Or: The password in `proof` is not the one of your account, which counts as a failed login, with `setting` set to `proof`. Or: your account changed during the request, and nothing was written. Or: the password is right, and the account has a second factor: `proof` has no code (`code-needed`), or a wrong or a used one (`code-wrong`), with `setting` set to `proof`. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1866,7 +1866,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or the current password is wrong. Or: your account changed while the password was set, and no password was set. Or: The password in `proof` is not the one of your account, which counts as a failed login, with `setting` set to `proof`. Or: your account changed during the request, and nothing was written. Or: the password is right, and the account has a second factor: the body or `proof` has no code (`code-needed`), or a wrong or a used one (`code-wrong`), with `setting` set to `code` or `proof`. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "No credentials, or the current password is wrong. Or: your account changed while the password was set, and no password was set. Or: The password in `proof` is not the one of your account, which counts as a failed login, with `setting` set to `proof`. Or: your account changed during the request, and nothing was written. Or: the password is right, and the account has a second factor: the body or `proof` has no code (`code-needed`), or a wrong or a used one (`code-wrong`), with `setting` set to `code` or `proof`. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2048,7 +2048,7 @@
             }
           },
           "401": {
-            "description": "The password in `proof` is not the one of your account, which counts as a failed login. Or: `proof` has no code (`code-needed`), or a wrong or a used one (`code-wrong`). Each of these has `setting` set to `proof`. Or: your account changed during the request, and the old codes stay. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "The password in `proof` is not the one of your account, which counts as a failed login. Or: `proof` has no code (`code-needed`), or a wrong or a used one (`code-wrong`). Each of these has `setting` set to `proof`. Or: your account changed during the request, and the old codes stay. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2241,7 +2241,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2378,7 +2378,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or none this server knows. Or: the credential ended while the request ran, and nothing was written. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "No credentials, or none this server knows. Or: the credential ended while the request ran, and nothing was written. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2542,7 +2542,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or none this server knows. Or: the credential ended while the request ran. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "No credentials, or none this server knows. Or: the credential ended while the request ran. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2696,7 +2696,7 @@
             }
           },
           "401": {
-            "description": "`proof.password` is not the password of your account, which counts as a failed login, with `setting` set to `proof`. Or: your account changed while the token was made, or you are no administrator any more, and no token was made. Or: the password is right, and your account has a second factor: `proof` has no code (`code-needed`), or a wrong or a used one (`code-wrong`), with `setting` set to `proof`. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "`proof.password` is not the password of your account, which counts as a failed login, with `setting` set to `proof`. Or: your account changed while the token was made, or you are no administrator any more, and no token was made. Or: the password is right, and your account has a second factor: `proof` has no code (`code-needed`), or a wrong or a used one (`code-wrong`), with `setting` set to `proof`. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2892,7 +2892,7 @@
             }
           },
           "401": {
-            "description": "The code is wrong (`code-wrong`), with `setting` set to `code`. The seed still waits. Or: your session or your account changed during the request, and nothing was written. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "The code is wrong (`code-wrong`), with `setting` set to `code`. The seed still waits. Or: your session or your account changed during the request, and nothing was written. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -3068,7 +3068,7 @@
             }
           },
           "401": {
-            "description": "The password in `proof` is not the one of your account, which counts as a failed login. The answer has `setting` set to `proof`. Or: your account changed during the request, and nothing was written. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "The password in `proof` is not the one of your account, which counts as a failed login. The answer has `setting` set to `proof`. Or: your account changed during the request, and nothing was written. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -3242,7 +3242,7 @@
             }
           },
           "401": {
-            "description": "The password in `proof` is not the one of your account, which counts as a failed login. Or: your account has a second factor, and `proof` has no code (`code-needed`), or a wrong or a used one (`code-wrong`). Each of these has `setting` set to `proof`. Or: your account changed during the request, or you are no administrator any more, and nothing was written. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "The password in `proof` is not the one of your account, which counts as a failed login. Or: your account has a second factor, and `proof` has no code (`code-needed`), or a wrong or a used one (`code-wrong`). Each of these has `setting` set to `proof`. Or: your account changed during the request, or you are no administrator any more, and nothing was written. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -3510,7 +3510,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -3640,7 +3640,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -3813,7 +3813,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -3937,7 +3937,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4109,7 +4109,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4259,7 +4259,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or credentials this server does not accept: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "No credentials, or credentials this server does not accept: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4399,7 +4399,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4550,7 +4550,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4687,7 +4687,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4863,7 +4863,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -5014,7 +5014,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -5137,7 +5137,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or credentials this server does not accept: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "No credentials, or credentials this server does not accept: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -5249,7 +5249,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or credentials this server does not accept: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "No credentials, or credentials this server does not accept: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -5395,7 +5395,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -5596,7 +5596,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -5781,7 +5781,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -5932,7 +5932,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or credentials this server does not accept: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "No credentials, or credentials this server does not accept: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -6058,7 +6058,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or credentials this server does not accept: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "No credentials, or credentials this server does not accept: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -6157,7 +6157,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or credentials this server does not accept: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "No credentials, or credentials this server does not accept: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -6328,7 +6328,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or credentials this server does not accept: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "No credentials, or credentials this server does not accept: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -6432,7 +6432,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or credentials this server does not accept: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "No credentials, or credentials this server does not accept: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -6603,7 +6603,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or credentials this server does not accept: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "No credentials, or credentials this server does not accept: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -6765,7 +6765,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -6889,7 +6889,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -7068,7 +7068,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -7260,7 +7260,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -7402,7 +7402,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -7509,7 +7509,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -7676,7 +7676,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or credentials this server does not accept: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "No credentials, or credentials this server does not accept: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -7998,7 +7998,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or credentials this server does not accept: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "No credentials, or credentials this server does not accept: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -8164,7 +8164,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -8279,7 +8279,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -8422,7 +8422,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or none this server knows. Or: the password in `Tadoru-Proof` is not the one of your account, which counts as a failed login. Or: your account has a second factor, and the proof has no code (`code-needed`), or a wrong or a used one (`code-wrong`). Each of these has `setting` set to `proof`. Or: your account, your role or your session changed during the request, and neither the change nor the code was used. No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "No credentials, or none this server knows. Or: the password in `Tadoru-Proof` is not the one of your account, which counts as a failed login. Or: your account has a second factor, and the proof has no code (`code-needed`), or a wrong or a used one (`code-wrong`). Each of these has `setting` set to `proof`. Or: your account, your role or your session changed during the request, and neither the change nor the code was used. No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -8597,7 +8597,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or none this server knows. Or: the password in `Tadoru-Proof` is not the one of your account, which counts as a failed login. Or: your account has a second factor, and the proof has no code (`code-needed`), or a wrong or a used one (`code-wrong`). Each of these has `setting` set to `proof`. Or: your account, your role or your session changed during the request, and neither the change nor the code was used. No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "No credentials, or none this server knows. Or: the password in `Tadoru-Proof` is not the one of your account, which counts as a failed login. Or: your account has a second factor, and the proof has no code (`code-needed`), or a wrong or a used one (`code-wrong`). Each of these has `setting` set to `proof`. Or: your account, your role or your session changed during the request, and neither the change nor the code was used. No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -8783,7 +8783,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -8945,7 +8945,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -9089,7 +9089,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -9197,7 +9197,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -9338,7 +9338,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -9465,7 +9465,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -9576,7 +9576,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -9954,7 +9954,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -10074,7 +10074,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -10236,7 +10236,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -10376,7 +10376,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -10528,7 +10528,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -10683,7 +10683,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or none this server knows. Or: the password in `Tadoru-Proof` is not the one of your account, which counts as a failed login. Or: your account has a second factor, and the proof has no code (`code-needed`), or a wrong or a used one (`code-wrong`). Each of these has `setting` set to `proof`. Or: your account, your role or your session changed during the request, and neither the change nor the code was used. No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "No credentials, or none this server knows. Or: the password in `Tadoru-Proof` is not the one of your account, which counts as a failed login. Or: your account has a second factor, and the proof has no code (`code-needed`), or a wrong or a used one (`code-wrong`). Each of these has `setting` set to `proof`. Or: your account, your role or your session changed during the request, and neither the change nor the code was used. No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -10835,7 +10835,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -10946,7 +10946,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -11087,7 +11087,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -11216,7 +11216,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -11350,7 +11350,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -11517,7 +11517,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -11703,7 +11703,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -11898,7 +11898,7 @@
             }
           },
           "401": {
-            "description": "No session: no cookie, a cookie this server does not know, or a session that ended. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "No session: no cookie, a cookie this server does not know, or a session that ended. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -12161,7 +12161,7 @@
             }
           },
           "401": {
-            "description": "No session to end. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "No session to end. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -12292,7 +12292,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -12396,7 +12396,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or none this server knows. Or: the credential ended while the request ran. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "No credentials, or none this server knows. Or: the credential ended while the request ran. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -12737,7 +12737,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -12874,7 +12874,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or none this server knows. Or: the password in `Tadoru-Proof` is not the one of your account, which counts as a failed login. Or: your account has a second factor, and the proof has no code (`code-needed`), or a wrong or a used one (`code-wrong`). Each of these has `setting` set to `proof`. Or: your account, your role or your session changed during the request, and neither the change nor the code was used. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "No credentials, or none this server knows. Or: the password in `Tadoru-Proof` is not the one of your account, which counts as a failed login. Or: your account has a second factor, and the proof has no code (`code-needed`), or a wrong or a used one (`code-wrong`). Each of these has `setting` set to `proof`. Or: your account, your role or your session changed during the request, and neither the change nor the code was used. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -13033,7 +13033,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -13171,7 +13171,7 @@
             }
           },
           "401": {
-            "description": "The password in `proof` is not the one of your account, which counts as a failed login. Or: your account has a second factor, and `proof` has no code (`code-needed`), or a wrong or a used one (`code-wrong`). Each of these has `setting` set to `proof`. Or: your account changed during the request, or you are no administrator any more, and nothing was written. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "The password in `proof` is not the one of your account, which counts as a failed login. Or: your account has a second factor, and `proof` has no code (`code-needed`), or a wrong or a used one (`code-wrong`). Each of these has `setting` set to `proof`. Or: your account changed during the request, or you are no administrator any more, and nothing was written. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -13387,7 +13387,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -13519,7 +13519,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -13672,7 +13672,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -13814,7 +13814,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -13935,7 +13935,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -14026,7 +14026,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -14136,7 +14136,7 @@
             }
           },
           "401": {
-            "description": "The password in `proof` is not the one of your account, which counts as a failed login, with `setting` set to `proof`. Or: your account changed while the token was made, and no token was made. Or: the password is right, and the account has a second factor: `proof` has no code (`code-needed`), or a wrong or a used one (`code-wrong`), with `setting` set to `proof`. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "The password in `proof` is not the one of your account, which counts as a failed login, with `setting` set to `proof`. Or: your account changed while the token was made, and no token was made. Or: the password is right, and the account has a second factor: `proof` has no code (`code-needed`), or a wrong or a used one (`code-wrong`), with `setting` set to `proof`. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -14275,7 +14275,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or none this server knows. Or: the credential ended while the request ran. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "No credentials, or none this server knows. Or: the credential ended while the request ran. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -14397,7 +14397,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -14498,7 +14498,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -14642,7 +14642,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -14777,7 +14777,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -14931,7 +14931,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -15115,7 +15115,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -15281,7 +15281,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -15411,7 +15411,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -15592,7 +15592,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -15723,7 +15723,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -15909,7 +15909,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -16103,7 +16103,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -16309,7 +16309,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -16495,7 +16495,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -16686,7 +16686,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -16888,7 +16888,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -17047,7 +17047,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -17181,7 +17181,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -17386,7 +17386,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -17611,7 +17611,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -17796,7 +17796,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -18034,7 +18034,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -18229,7 +18229,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -18426,7 +18426,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -18574,7 +18574,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -18771,7 +18771,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -18962,7 +18962,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -19155,7 +19155,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -19351,7 +19351,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -19544,7 +19544,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -19738,7 +19738,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: The API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`). The guard answers that too.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -24519,6 +24519,13 @@
             "type": "integer",
             "description": "How many API tokens stop working within 14 days, over all accounts that are on. A script with such a\ntoken fails then, so make a new token before. It names no token and no account: `GET /api/tokens`\ngives the end of each one. Absent where no token ends so soon, on the answer that needs no\ncredential, and where the accounts did not answer.",
             "minimum": 0
+          },
+          "tokens_resting_soon": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TokensResting"
+            },
+            "description": "Each account whose API tokens stop working within 7 days until its person logs in at the login provider\nagain, by name, the soonest first and 100 at most. It is an account with no password that came from the\nprovider, and the last login counts for `outside_login_days` alone. With 7 days or less there, each such\naccount is always in the list. A token that ends by itself before that does not count here. It names\naccounts, so only an admin reads it, and on the socket a caller whom the kernel names. Absent where no\naccount has such a token, on the answer that needs no credential, and where the accounts did not answer."
           },
           "transfer_identity": {
             "$ref": "#/components/schemas/TransferIdentityHealth",
@@ -32695,6 +32702,28 @@
           "made_by": {
             "$ref": "#/components/schemas/TokenMaker",
             "description": "The administrator who made it. Absent for a token that its account made itself."
+          }
+        }
+      },
+      "TokensResting": {
+        "type": "object",
+        "description": "An account whose API tokens stop working until its person logs in at the login provider again.",
+        "required": ["account", "tokens", "rests_at"],
+        "properties": {
+          "account": {
+            "type": "string",
+            "description": "The name of the account."
+          },
+          "rests_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The first second in which they do not work, in seconds since 1970. A new login moves it."
+          },
+          "tokens": {
+            "type": "integer",
+            "format": "int32",
+            "description": "How many of its tokens work until then.",
+            "minimum": 0
           }
         }
       },

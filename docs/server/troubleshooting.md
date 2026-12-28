@@ -4472,6 +4472,28 @@ in now, send a recovery code, or set a new password on the host with `tadoru acc
 If the log says that the seed of a second factor does not open, no code of that phone is right. The key file of
 the seeds is then lost, or it is another one than the key that sealed the seed. A recovery code still works.
 
+## An API token answers 401 `outside-login-needed`
+
+The token is right, and it rests. Its account came from a login provider and has no password here, and no login of
+its person counts now:
+
+- The last login is older than `outside_login_days` of `sign-in.toml`.
+- Or the provider is off, or `sign-in.toml` names another one.
+- Or the provider refused the person at the last login.
+- Or the clock of the server is more than 5 minutes behind the last login.
+
+The log holds this line at the level WARN, once a minute at most for each account, with the id of the account:
+
+```
+a token of an account with no password is refused, because no login of its person at the login provider counts now
+```
+
+Let the person log in at the provider again. Then the token works, and you do not need a new one. A script that must
+work with no person needs an account of its own, with no link to a provider: see
+[A token for another account](accounts.md#a-token-for-another-account).
+
+`GET /api/health` lists such accounts in `tokens_resting_soon` to an administrator, 7 days before.
+
 ## Every request answers 400 `two-session-cookies`
 
 The browser sent the session cookie of the door more than once:

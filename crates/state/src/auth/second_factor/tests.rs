@@ -511,7 +511,7 @@ fn a_factor_that_is_on_stops_each_write_of_a_password() {
         );
         // The session and the token of before still stand.
         assert!(store.session_in_use("s-1").unwrap().is_some(), "{name}");
-        assert!(store.token_in_use("t-1").unwrap().is_some(), "{name}");
+        assert!(store.token_in_use("t-1", NOW).unwrap().is_some(), "{name}");
     }
 }
 

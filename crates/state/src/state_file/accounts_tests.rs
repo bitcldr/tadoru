@@ -205,7 +205,13 @@ fn an_account_that_is_off_stays_off_in_a_copy() {
         let store = AuthStore::open(root).unwrap();
         assert_eq!(store.account(&bob.id).unwrap().unwrap(), bob, "{what}");
         assert!(store.token("t-1").unwrap().is_some(), "{what}");
-        assert!(store.token_in_use("t-1").unwrap().is_none(), "{what}");
+        assert!(
+            store
+                .token_in_use("t-1", UnixSeconds::new(200))
+                .unwrap()
+                .is_none(),
+            "{what}"
+        );
     };
 
     let directory = tempfile::tempdir().unwrap();
