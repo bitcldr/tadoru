@@ -232,3 +232,77 @@ async fn a_reset_member_takes_a_whole_transfer() {
     assert_eq!(running.shared.incarnation_of(&member()), after);
     assert_eq!(transfers(&primary), [RecordType::AXFR, RecordType::AXFR]);
 }
+
+/// A sync that resets a member fails after it deleted the files at the id of the member, while the first transfer of
+/// that member waits with its temporary file for the lock of the applier. The old revision stays in force, so the
+/// try still holds: its load finds no file, serves nothing and ends the try as a failure. The next try of the same
+/// member loads the copy. Break: no try after a load whose file went.
+#[tokio::test(start_paused = true)]
+#[allow(clippy::await_holding_lock)]
+async fn a_member_loads_after_a_failed_reset_took_the_file_of_its_try() {
+    let primary = Primary::new(&[(APEX, Served::at(10))]).await;
+    let running = started_catalog(primary.address);
+    let hooks = &running.shared.hooks;
+    // Held on purpose across the waits: the load waits on it on its blocking thread.
+    let loading = hooks.before_load.lock().unwrap();
+    list(&running, primary.address, 1, "x699065");
+    assert_eq!(sync(&running, 1).add().len(), 1);
+    until_stopped("the load before its call of the applier", || {
+        hooks.loads.load(Ordering::SeqCst) == 1
+    })
+    .await;
+    let staged = || {
+        let copy = zone_store::secondary_copies::path(&running.shared.state_root, &member());
+        std::fs::read_dir(copy.parent().unwrap()).is_ok_and(|mut names| {
+            names.any(|name| {
+                name.is_ok_and(|name| name.file_name().to_string_lossy().ends_with(".tmp"))
+            })
+        })
+    };
+    assert!(staged(), "the try has its temporary file");
+    let incarnation = running.shared.incarnation_of(&member());
+
+    let ledger =
+        rusqlite::Connection::open(running.shared.state_root.join("state.sqlite")).unwrap();
+    ledger
+        .execute_batch(
+            "CREATE TRIGGER refuse_staged BEFORE UPDATE OF state ON commands \
+             WHEN new.state = 'staged' BEGIN SELECT RAISE(ABORT, 'a test refuses the mark'); END",
+        )
+        .unwrap();
+    list(&running, primary.address, 2, "x903718");
+    let reset = config::SyncTry {
+        catalog: catalog(),
+        release: None,
+        attempt: 2,
+    };
+    let now = UnixSeconds::new(wall_seconds(&running));
+    let failed = running.manager.zones().submit_catalog_sync(reset, 0, now);
+    assert!(failed.is_err(), "{failed:?}");
+    ledger.execute_batch("DROP TRIGGER refuse_staged").unwrap();
+    assert!(!staged(), "the sync deleted the file of the try");
+    assert_eq!(running.shared.incarnation_of(&member()), incarnation);
+
+    drop(loading);
+    let ended = |running: &Running| {
+        let zones = &running.tries.load().zones;
+        zones.get(&member()).and_then(|zone| zone.last_try.clone())
+    };
+    running
+        .until("the end of the try", Duration::from_secs(60), |running| {
+            ended(running).is_some()
+        })
+        .await;
+    let first = ended(&running).unwrap();
+    assert_eq!(first.outcome(), CopyOutcome::Failed, "{first:?}");
+    assert_eq!(served(&running), None);
+    running
+        .until(
+            "the copy of the next try",
+            Duration::from_secs(600),
+            |running| served(running) == Some(10),
+        )
+        .await;
+    assert_eq!(running.shared.incarnation_of(&member()), incarnation);
+    assert_eq!(transfers(&primary), [RecordType::AXFR, RecordType::AXFR]);
+}

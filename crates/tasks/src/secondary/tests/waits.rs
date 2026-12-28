@@ -12,6 +12,14 @@ fn staged(running: &Running, apex: &str) -> bool {
     })
 }
 
+/// The generation of `copy.test` in the applier, or `None` where the zone is no secondary.
+fn generation(running: &Running) -> Option<u64> {
+    let snapshot = running.live.snapshot();
+    let zones = running.manager.zones();
+    let book = zones.secondary_book(&snapshot, &zone_id("copy.test"), None);
+    book.map(|book| book.generation)
+}
+
 /// A zone turned on again tries at once, though its copy is inside its refresh: the primary moved
 /// to serial 11 while it was off, and the copy follows at once rather than after the refresh of an
 /// hour. Break: a zone turned on again that waits for its refresh, as a copy found at the start.
@@ -96,6 +104,95 @@ async fn a_zone_off_that_leaves_and_comes_back_unseen_loses_its_files() {
         primary.transfers(),
         vec![RecordType::AXFR, RecordType::AXFR]
     );
+}
+
+/// A zone that goes off and on, or that leaves and comes back, while its first transfer waits with its temporary
+/// file for the lock of the applier. The task follows the zone anew each time, so it deletes that file, also where
+/// the generation of the zone stays, as for one that goes off and on. That try is of the zone before, so it serves
+/// nothing and counts for nothing, and the next try loads the copy. Breaks: the end of a try matched by the zone
+/// alone, or a zone followed anew that keeps the files at its id.
+#[tokio::test(start_paused = true)]
+#[allow(clippy::await_holding_lock)]
+async fn a_transfer_whose_file_went_is_done_again() {
+    for (way, stays) in [("off and on", true), ("gone and again", false)] {
+        let primary = Primary::new(&[("copy.test", Served::at(10))]).await;
+        let text = meta("copy.test", &[primary.address], "");
+        let running = started(&[("copy.test", text.clone())]);
+        let hooks = &running.shared.hooks;
+        // Held on purpose across the waits: the load waits on it on its blocking thread.
+        let loading = hooks.before_load.lock().unwrap();
+        until_stopped("the load before its call of the applier", || {
+            hooks.loads.load(Ordering::SeqCst) == 1
+        })
+        .await;
+        assert!(staged(&running, "copy.test"), "{way}");
+        let generation = generation(&running);
+
+        let path = meta_path("copy.test");
+        let (first, second) = match stays {
+            true => {
+                let off = meta("copy.test", &[primary.address], "enabled = false\n");
+                (
+                    Payload::ReplaceFile {
+                        path: path.clone(),
+                        content: off,
+                    },
+                    Payload::ReplaceFile {
+                        path,
+                        content: text,
+                    },
+                )
+            }
+            false => (
+                Payload::DeleteFile { path: path.clone() },
+                Payload::CreateFile {
+                    path,
+                    content: text,
+                },
+            ),
+        };
+        running.revise("first", first);
+        until_stopped("the task lets the zone go", || {
+            running.report("copy.test").is_none()
+        })
+        .await;
+        running.revise("second", second);
+        until_stopped("the task deletes the file of the old try", || {
+            running.report("copy.test").is_some() && !staged(&running, "copy.test")
+        })
+        .await;
+        assert_eq!(self::generation(&running) == generation, stays, "{way}");
+        assert_eq!(
+            (running.ended(), primary.transfers().len()),
+            (0, 1),
+            "{way}"
+        );
+
+        // The next try waits at the primary, so the end of the old one shows alone.
+        primary.set("copy.test", |served| served.silent = true);
+        drop(loading);
+        running.tries_end(1, Duration::from_secs(10)).await;
+        let old = running.tried("copy.test").last_try;
+        assert!(
+            old.is_none(),
+            "{way}: the old try counts for nothing: {old:?}"
+        );
+        assert_eq!(running.served("copy.test").0, None, "{way}");
+        primary.set("copy.test", |served| served.silent = false);
+        running
+            .until("the next copy", Duration::from_secs(300), |running| {
+                running.served("copy.test").0 == Some(10)
+            })
+            .await;
+        let (outcome, transfer, detail, _) = running.last("copy.test");
+        assert_eq!(
+            (outcome, transfer),
+            (CopyOutcome::Loaded, CopyTransferKind::Axfr),
+            "{way}: {detail}"
+        );
+        assert_eq!(running.served("copy.test"), (Some(10), None), "{way}");
+        assert!(running.copy_file("copy.test").exists(), "{way}");
+    }
 }
 
 /// A delete and a remake at the same id, apex and primary, both before the task reads, give the

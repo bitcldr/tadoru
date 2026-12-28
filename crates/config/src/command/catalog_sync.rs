@@ -24,7 +24,8 @@
 //! deletion (a crash between the deletion and the mark, a deletion that fails part way, a failure
 //! of the mark, of the rows of the witness or of the flip, and a start that writes the staged row
 //! off), a member that the plan reset and whose copy stays absent needs a whole transfer after a
-//! restart.
+//! restart. A try of such a member that runs can lose its staged file in the same way, and the next try transfers
+//! the zone again.
 //! Right after the flip, before the publish, the book drops the held copy of each fresh member and
 //! gives it the generation of the new revision, so the refresh task follows it as a new zone.
 
