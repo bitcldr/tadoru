@@ -33,6 +33,8 @@
 //! query path has one lookup for a name this server holds, and it does not ask which list the zone
 //! came from.
 
+use std::sync::OnceLock;
+
 use dns_proto::Name;
 
 use crate::{Shape, Zone, ZoneError, ZoneId};
@@ -170,7 +172,29 @@ fn id_of(apex: &str) -> ZoneId {
 /// A failure here is a defect in this build rather than in anything an operator wrote, and it
 /// refuses the revision. That is loud, which is what a broken built-in list deserves: dropping the
 /// zone instead would send private reverse queries to the root servers and say nothing.
+///
+/// Each call gives zones of its own, copied from the ones that [`kept`] holds.
 pub(crate) fn reverse_zones() -> Result<Vec<Zone>, ZoneError> {
+    static MADE: OnceLock<Vec<Zone>> = OnceLock::new();
+    kept(&MADE, made_reverse_zones)
+}
+
+/// The zones that `made` holds, as a copy, and those of `make` where it holds none yet. Every set of
+/// zones takes the whole list, and a make compiles each zone of it from its text. The lists are code
+/// of the build, so one make serves the process. An error is not kept.
+fn kept(
+    made: &OnceLock<Vec<Zone>>,
+    make: impl FnOnce() -> Result<Vec<Zone>, ZoneError>,
+) -> Result<Vec<Zone>, ZoneError> {
+    if let Some(zones) = made.get() {
+        return Ok(zones.clone());
+    }
+    let zones = make()?;
+    Ok(made.get_or_init(|| zones).clone())
+}
+
+/// [`reverse_zones`], compiled.
+fn made_reverse_zones() -> Result<Vec<Zone>, ZoneError> {
     reverse()
         .into_iter()
         .map(|(apex, id)| one(&apex, id, EMPTY, Shape::Written))
@@ -212,7 +236,15 @@ const SPECIAL: [&str; 7] = [
 /// `home.arpa` is the one of the seven an operator commonly writes a zone for, and that zone wins.
 /// The empty one here is what a network that wrote none gets, in place of a query walking to the
 /// root servers.
+///
+/// Each call gives zones of its own, copied from the ones that [`kept`] holds.
 pub(crate) fn special() -> Result<Vec<Zone>, ZoneError> {
+    static MADE: OnceLock<Vec<Zone>> = OnceLock::new();
+    kept(&MADE, made_special)
+}
+
+/// [`special`], compiled.
+fn made_special() -> Result<Vec<Zone>, ZoneError> {
     Ok(vec![
         one("localhost", id_of("localhost"), LOOPBACK, Shape::Addresses)?,
         one("test", id_of("test"), EMPTY, Shape::Nothing)?,
@@ -290,6 +322,49 @@ mod tests {
 
     fn name(text: &str) -> Name<'static> {
         Name::from_text(text).expect("a name this test wrote")
+    }
+
+    /// A caller that changes its zones changes no other caller's: the next one gets the zones as this
+    /// build compiles them, in both lists.
+    /// Break: the list that is kept is not the one that compiled.
+    #[test]
+    fn a_change_of_a_built_in_zone_stays_with_its_caller() {
+        type List = fn() -> Result<Vec<Zone>, ZoneError>;
+        let lists: [(List, List); 2] =
+            [(reverse_zones, made_reverse_zones), (special, made_special)];
+        for (list, compiled) in lists {
+            let compiled = compiled().expect("the zones compile");
+            for _ in 0..2 {
+                let mut own = list().expect("the zones compile");
+                assert_eq!(own, compiled);
+                for zone in &mut own {
+                    zone.enabled = false;
+                    zone.stopped = Some("a test".into());
+                    zone.names.clear();
+                    zone.empty.insert(b"added".to_vec());
+                }
+                assert_ne!(own, compiled);
+                own.truncate(1);
+            }
+            assert_eq!(list().expect("the zones compile"), compiled);
+        }
+    }
+
+    /// The first list that compiles is kept, and a make that fails is not.
+    /// Breaks: every call makes the list again. An error is kept as no zones.
+    #[test]
+    fn a_list_is_made_once_and_an_error_is_not_kept() {
+        let made = OnceLock::new();
+        let fails = || {
+            Err(ZoneError::BuiltIn {
+                apex: String::from("a test"),
+            })
+        };
+        assert!(kept(&made, fails).is_err());
+        let zones = kept(&made, made_special).expect("the special zones compile");
+        assert_eq!(zones.len(), SPECIAL.len());
+        let again = kept(&made, || panic!("the list is made again")).expect("the kept zones");
+        assert_eq!(again, zones);
     }
 
     /// The apexes are the registry of RFC 6303 section 4 and the names of RFC 6761 section 6.
