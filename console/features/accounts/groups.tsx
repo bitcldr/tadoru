@@ -26,7 +26,7 @@ type AccountGroupsProps = {
 const menuOf = (id: string) => document.getElementById(groupMenuId(id)) ?? true
 
 // The tab "Groups" of the Accounts page: the groups of accounts, with a search, "Add group", the panel of
-// one group, "Edit" and "Delete group". The title row has "Read again".
+// one group with its members, "Edit" and "Delete group". The title row has "Read again".
 export function AccountGroups({ tab, waiting }: AccountGroupsProps) {
   const { t } = useTranslation()
   const { data: groups, error, isFetching: reading, refetch } = useQuery(groupsQuery())
@@ -119,6 +119,8 @@ export function AccountGroups({ tab, waiting }: AccountGroupsProps) {
         onDelete={remove}
         waiting={waiting || reading || busy}
         onClose={() => setOpened(null)}
+        tab={tab}
+        gone={opened !== null && byId(opened) === null}
       />
       <GroupDialog
         group={editing}

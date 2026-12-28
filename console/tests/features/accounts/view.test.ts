@@ -169,6 +169,18 @@ test("historyRows gives the words of each action", () => {
     key: "accounts.action.groupRight",
     values: group,
   })
+  assert.deepEqual(what({ action: "member-add", detail: "g1 dns-team", name: "grace" }), {
+    key: "accounts.action.memberAdd",
+    values: { name: "grace", group: "dns-team" },
+  })
+  assert.deepEqual(what({ action: "member-remove", detail: "g1 dns-team", name: "grace" }), {
+    key: "accounts.action.memberRemove",
+    values: { name: "grace", group: "dns-team" },
+  })
+  assert.deepEqual(what({ action: "right", detail: "blocking: none -> view", name: "grace" }), {
+    key: "accounts.action.right",
+    values: { name: "grace" },
+  })
   assert.deepEqual(what({ action: "group-delete", ...group }), {
     key: "accounts.action.groupDelete",
     values: group,

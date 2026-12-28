@@ -17,12 +17,15 @@ import {
   changeAccount,
 } from "../../lib/api/accounts.ts"
 import {
+  addMember,
   type ChangeAccountGroup,
   changeGroup,
   createGroup,
   deleteGroup,
   type NewAccountGroup,
+  type NewGroupMember,
   readAccountGroups,
+  removeMember,
 } from "../../lib/api/account-groups.ts"
 import { type Result, unwrap } from "../../lib/api/client.ts"
 import { keys, startChange } from "../../lib/api/keys.ts"
@@ -173,6 +176,25 @@ export function groupEdit(send?: typeof fetch) {
 
 export function groupRemove(send?: typeof fetch) {
   return change("account-group", (id: string) => deleteGroup(id, send), changedLists)
+}
+
+// One account of one group, by their ids.
+export type Member = { group: string; account: string }
+
+// The variables hold the password of the user where the group has the role admin. A 404 can say that the
+// account is gone, so the list of the accounts is old too.
+export function memberAdd(send?: typeof fetch) {
+  return secretChange(
+    change(
+      (answer: Result<void>) => (!answer.ok && answer.problem.status === 404 ? "account" : "account-group"),
+      ({ group, account, body }: Member & { body: NewGroupMember }) => addMember(group, account, body, send),
+      changedLists,
+    ),
+  )
+}
+
+export function memberRemove(send?: typeof fetch) {
+  return change("account-group", ({ group, account }: Member) => removeMember(group, account, send), changedLists)
 }
 
 // The server shows the secret of a new token once. The variables hold the password of the user,

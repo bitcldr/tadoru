@@ -1,7 +1,8 @@
-import type { ReactNode } from "react"
+import { type ReactNode, type RefObject, useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import { DetailDrawer, DrawerActions } from "@/components/forms/side-drawer"
+import { GroupMembers } from "@/features/accounts/group-members"
 import { GroupItems } from "@/features/accounts/group-table"
 import { rightLines } from "@/features/accounts/group-view"
 import { rolePhrase } from "@/features/accounts/view"
@@ -17,18 +18,27 @@ type GroupPanelProps = {
   onDelete: (id: string) => void
   waiting: boolean
   onClose: () => void
+  // The tab of the list, which takes the focus where the group left the list and the row is gone.
+  tab: RefObject<HTMLElement | null>
+  // The open group left the list, so nothing else closed the panel.
+  gone: boolean
 }
 
-// One group in full: its role, its members and each of its rights. It closes when the group leaves the
-// list.
-export function GroupPanel({ group, onEdit, onDelete, waiting, onClose }: GroupPanelProps) {
+// One group in full: its role, its members with "Add member" and "Take out", and each of its rights. It
+// closes when the group leaves the list. The form of "Add member" shows alone: the panel hides while the
+// form is on screen, and comes back as it was.
+export function GroupPanel({ group, onEdit, onDelete, waiting, onClose, tab, gone }: GroupPanelProps) {
   const { t } = useTranslation()
   // The panel keeps its last group while it closes, so its text does not go away during the animation.
   const shown = useKept(group)
+  // True from the open of the form until it has slid out.
+  const [formShown, setFormShown] = useState(false)
   return (
     <DetailDrawer
       open={group !== null}
       onClose={onClose}
+      hidden={formShown}
+      finalFocus={gone ? tab : undefined}
       title={<span className="font-mono">{shown?.name ?? ""}</span>}
       description={t("groups.panel.about")}
       actions={
@@ -39,12 +49,16 @@ export function GroupPanel({ group, onEdit, onDelete, waiting, onClose }: GroupP
         )
       }
     >
-      {shown === null ? null : <GroupBody group={shown} />}
+      {shown === null ? null : (
+        <GroupBody group={shown} open={group !== null} waiting={waiting} onFormShown={setFormShown} />
+      )}
     </DetailDrawer>
   )
 }
 
-function GroupBody({ group }: { group: AccountGroup }) {
+type GroupBodyProps = { group: AccountGroup; open: boolean; waiting: boolean; onFormShown: (shown: boolean) => void }
+
+function GroupBody({ group, open, waiting, onFormShown }: GroupBodyProps) {
   const { t } = useTranslation()
   const rights = rightLines(group.rights)
   return (
@@ -57,15 +71,7 @@ function GroupBody({ group }: { group: AccountGroup }) {
         </dd>
       </dl>
       <Part title={t("groups.members")}>
-        {group.members.length === 0 ? (
-          <p className="text-muted-foreground text-sm">{t("groups.noMembers")}</p>
-        ) : (
-          <ul className="flex flex-col gap-1 font-mono text-sm wrap-anywhere">
-            {group.members.map((member) => (
-              <li key={member.id}>{member.name}</li>
-            ))}
-          </ul>
-        )}
+        <GroupMembers key={group.id} group={group} open={open} waiting={waiting} onFormShown={onFormShown} />
       </Part>
       <Part title={t("groups.rights")}>
         {rights.length === 0 ? (

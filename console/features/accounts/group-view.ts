@@ -1,6 +1,7 @@
 // The rules of the tab "Groups" of the Accounts page: the rows of the groups, the short sum of the rights
 // of a group, and where a refusal shows. This file gives keys of common.json and no English.
 import type { AccountGroup, ChangeAccountGroup, GroupRole, RightsList } from "../../lib/api/account-groups.ts"
+import type { AccountRow } from "../../lib/api/accounts.ts"
 import type { Problem } from "../../lib/api/problem.ts"
 import type { Phrase } from "../../lib/phrase.ts"
 import { rolePhrase } from "./view.ts"
@@ -103,4 +104,18 @@ export function nameProblem(problem: Problem): string | null {
 // The text of the question "Delete the group?", which says who loses what the group gives.
 export function deletePhrase(members: number): Phrase {
   return members === 0 ? say("groups.deleteEmpty") : say("groups.deleteText", { count: members })
+}
+
+// The accounts that are not in the group, by name, as "Add member" offers them.
+export function accountsToAdd(accounts: readonly AccountRow[], group: AccountGroup): AccountRow[] {
+  const members = new Set(group.members.map(({ id }) => id))
+  return accounts.filter(({ id }) => !members.has(id)).sort((one, other) => (one.name < other.name ? -1 : 1))
+}
+
+const GROUP_UNREAD = "/problems/group-unread"
+
+// The key of the words of the console for a refusal of a new member, or null where the words of the server
+// show.
+export function memberProblemKey(problem: Problem): string | null {
+  return problem.type === GROUP_UNREAD ? "groups.unread" : null
 }

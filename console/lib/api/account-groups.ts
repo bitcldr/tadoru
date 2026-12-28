@@ -2,10 +2,12 @@
 // the groups of devices, which clients.toml holds. Tests give their own fetch as the last parameter.
 import { call, type Result } from "./client.ts"
 import {
+  addGroupMember,
   createAccountGroup,
   deleteAccountGroup,
   patchAccountGroup,
   readAccountGroups as listAccountGroups,
+  removeGroupMember,
 } from "./gen/sdk.gen.ts"
 import type * as Gen from "./gen/types.gen.ts"
 import { PROOF_META } from "./proof.ts"
@@ -14,6 +16,7 @@ export type AccountGroup = Gen.AccountGroup
 export type NewAccountGroup = Gen.NewAccountGroup
 export type ChangeAccountGroup = Gen.ChangeAccountGroup
 export type GroupRole = Gen.AccountRole
+export type NewGroupMember = Gen.NewGroupMember
 export type RightsList = Gen.RightsList
 
 // By name.
@@ -38,4 +41,20 @@ export function changeGroup(
 // The server answers 204. The accounts stay, and lose what the group gave them.
 export function deleteGroup(id: string, send?: typeof fetch): Promise<Result<void>> {
   return call(deleteAccountGroup({ path: { group: id }, fetch: send }))
+}
+
+// The server answers 204, also for an account that is in the group already. A group with the role admin
+// needs the proof of the user.
+export function addMember(
+  group: string,
+  account: string,
+  body: NewGroupMember,
+  send?: typeof fetch,
+): Promise<Result<void>> {
+  return call(addGroupMember({ path: { group, account }, body, meta: PROOF_META, fetch: send }))
+}
+
+// The server answers 204, and 404 for an account that is not in the group.
+export function removeMember(group: string, account: string, send?: typeof fetch): Promise<Result<void>> {
+  return call(removeGroupMember({ path: { group, account }, fetch: send }))
 }

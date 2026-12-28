@@ -75,7 +75,15 @@ function playGroups(start: AccountGroup[], refuse?: () => Response) {
     if (!path.startsWith("/api/account-groups")) return undefined
     if (request.method === "GET") return json(groups)
     if (refuse) return refuse()
-    const id = path.split("/")[3]
+    const [, , , id, , member] = path.split("/")
+    if (member !== undefined) {
+      const name = ACCOUNTS.find((each) => each.id === member)?.name ?? ""
+      groups = groups.map((group) => {
+        const others = group.members.filter((each) => each.id !== member)
+        return { ...group, members: request.method === "PUT" ? [...others, { id: member, name }] : others }
+      })
+      return new Response(null, { status: 204 })
+    }
     if (request.method === "DELETE") {
       groups = groups.filter((group) => group.id !== id)
       return new Response(null, { status: 204 })
@@ -297,4 +305,154 @@ test("a group that is gone says so and the list reads again, for an edit and for
   await send(user, await screen.findByRole("alertdialog"), "groups.delete")
   await waitFor(() => assert.equal(toasts.length, 2))
   await waitFor(() => assert.equal(callsTo(calls, "GET", "/api/account-groups").length, 3))
+})
+
+async function openPanel(user: User, name: string) {
+  await user.click(await screen.findByRole("button", { name: words("groups.open", { name }) }))
+  return screen.findByRole("dialog", { name })
+}
+async function openMemberForm(user: User, name: string) {
+  await user.click(within(await openPanel(user, name)).getByRole("button", { name: words("groups.addMember") }))
+  return screen.findByRole("dialog", { name: words("groups.addMemberTo", { name }) })
+}
+async function pickAccount(user: User, form: HTMLElement, name: string) {
+  await user.click(await within(form).findByRole("combobox", { name: words("groups.account") }))
+  await user.click(await screen.findByRole("option", { name }))
+}
+const membersOf = (panel: HTMLElement) =>
+  within(panel)
+    .getAllByRole("row")
+    .slice(1)
+    .map((row) => row.firstElementChild?.textContent)
+
+test("Add member offers the accounts outside the group, and the panel comes back with the focus on it", async () => {
+  const user = userEvent.setup()
+  const { calls } = playGroups([{ ...GROUP, members: [{ id: "2", name: "grace" }] }])
+  open()
+  const form = await openMemberForm(user, "dns-team")
+  assert.equal(within(form).queryByLabelText(words("accounts.ownPassword")) === null, true)
+  await send(user, form, "groups.addMember")
+  assert.equal((await within(form).findByText(words("groups.accountMissing"))).dataset.slot, "field-error")
+  await user.click(within(form).getByRole("combobox", { name: words("groups.account") }))
+  assert.deepEqual(
+    (await screen.findAllByRole("option")).map((option) => option.textContent),
+    ["ada", "linus"],
+  )
+  await user.click(await screen.findByRole("option", { name: "linus" }))
+  await send(user, form, "groups.addMember")
+  await waitFor(() =>
+    assert.deepEqual(toasts, [["saved", words("groups.memberAdded", { account: "linus", name: "dns-team" })]]),
+  )
+  assert.deepEqual(await bodiesOf(calls, "PUT", "/api/account-groups/g1/members/3"), [{}])
+  const panel = await screen.findByRole("dialog", { name: "dns-team" })
+  await waitFor(() => assert.deepEqual(membersOf(panel), ["grace", "linus"]))
+  await waitFor(() => assert.equal(document.activeElement?.textContent, words("groups.addMember")))
+})
+
+test("a group with every account says so and offers no account", async () => {
+  const user = userEvent.setup()
+  playGroups([{ ...GROUP, members: ACCOUNTS.map(({ id, name }) => ({ id, name })) }])
+  open()
+  const form = await openMemberForm(user, "dns-team")
+  assert.equal((await within(form).findByText(words("groups.everyAccount"))).tagName, "P")
+  assert.equal(within(form).queryByRole("button", { name: words("groups.addMember") }) === null, true)
+})
+
+test("a member of a group of administrators needs the password of the user", async () => {
+  const user = userEvent.setup()
+  const { calls } = playGroups([{ ...VIEWERS, role: "admin" }])
+  open()
+  const form = await openMemberForm(user, "viewers")
+  await pickAccount(user, form, "grace")
+  await user.type(fieldOf(form, "accounts.ownPassword"), "the password of ada")
+  await send(user, form, "groups.addMember")
+  await waitFor(() => assert.equal(toasts.length, 1))
+  assert.deepEqual(await bodiesOf(calls, "PUT", "/api/account-groups/g2/members/2"), [
+    { proof: { password: "the password of ada" } },
+  ])
+})
+
+// Each refusal of "Add member" with the text that shows, and whether it is under "Your password".
+const MEMBER_REFUSALS: [string, number, Record<string, string>, string, boolean][] = [
+  [
+    "too many groups",
+    409,
+    { type: "/problems/too-many-groups", title: "The account is in too many groups" },
+    "The account is in too many groups",
+    false,
+  ],
+  [
+    "a group that does not read",
+    409,
+    { type: "/problems/group-unread", title: "The rights of the group do not read", detail: "this build" },
+    "This server cannot read the rights of the group, so it takes no new member. Delete the group, or start the newer version of the server.",
+    false,
+  ],
+  [
+    "a missing proof",
+    403,
+    { type: "/problems/proof-needed", title: "Give your password", setting: "proof" },
+    "Give your password",
+    true,
+  ],
+]
+for (const [name, status, parts, text, atPassword] of MEMBER_REFUSALS) {
+  test(`Add member: ${name} shows its words at its place, and the account stays picked`, async () => {
+    const user = userEvent.setup()
+    playGroups([VIEWERS], () => problem(status, parts as { type: string; title: string }))
+    open()
+    const form = await openMemberForm(user, "viewers")
+    await pickAccount(user, form, "grace")
+    await send(user, form, "groups.addMember")
+    const line = await within(form).findByText(text)
+    const place = atPassword ? fieldOf(form, "accounts.ownPassword") : line.parentElement
+    if (atPassword) {
+      assert.equal((place?.getAttribute("aria-describedby") ?? "").split(" ").includes(line.id), true)
+    } else assert.equal(place?.getAttribute("role"), "alert")
+    await waitFor(() => assert.equal(document.activeElement === place, true))
+    assert.equal(
+      within(form)
+        .getByRole("combobox", { name: words("groups.account") })
+        .textContent?.startsWith("grace"),
+      true,
+    )
+    assert.deepEqual(toasts, [])
+  })
+}
+
+test("Take out asks first, takes the row away and gives the focus to Add member", async () => {
+  const user = userEvent.setup()
+  const { calls } = playGroups([GROUP])
+  open()
+  const panel = await openPanel(user, "dns-team")
+  const button = within(panel).getAllByRole("button", { name: words("groups.takeOut") })[0] as HTMLElement
+  await user.click(button)
+  const title = { name: words("groups.takeOutTitle", { account: "grace", name: "dns-team" }) }
+  await user.click(
+    within(await screen.findByRole("alertdialog", title)).getByRole("button", { name: words("feedback.cancel") }),
+  )
+  await waitFor(() => assert.equal(document.activeElement === button, true))
+  await user.click(button)
+  await send(user, await screen.findByRole("alertdialog", title), "groups.takeOut")
+  await waitFor(() => assert.deepEqual(membersOf(panel), ["linus"]))
+  assert.equal(callsTo(calls, "DELETE", "/api/account-groups/g1/members/2").length, 1)
+  assert.deepEqual(toasts, [["saved", words("groups.takenOut", { account: "grace", name: "dns-team" })]])
+  await waitFor(() => assert.equal(document.activeElement?.textContent, words("groups.addMember")))
+})
+
+test("a member that is gone says so, for an add and for a Take out, and the groups read again", async () => {
+  const user = userEvent.setup()
+  const { calls } = playGroups([GROUP], () => problem(404, { type: "/problems/not-found", title: "Nothing" }))
+  open()
+  const form = await openMemberForm(user, "dns-team")
+  await pickAccount(user, form, "ada")
+  await send(user, form, "groups.addMember")
+  await waitFor(() => assert.deepEqual(toasts, [["info", words("groups.memberGone")]]))
+  await waitFor(() => assert.equal(callsTo(calls, "GET", "/api/account-groups").length, 2))
+  const panel = await screen.findByRole("dialog", { name: "dns-team" })
+  const takeOut = () => within(panel).getAllByRole<HTMLButtonElement>("button", { name: words("groups.takeOut") })[0]
+  await waitFor(() => assert.equal(takeOut()?.disabled, false))
+  await user.click(takeOut() as HTMLElement)
+  await send(user, await screen.findByRole("alertdialog"), "groups.takeOut")
+  await waitFor(() => assert.deepEqual(toasts[1], ["info", words("groups.notMember")]))
 })

@@ -1,7 +1,14 @@
 import assert from "node:assert/strict"
 import { afterEach, test } from "node:test"
 
-import { changeGroup, createGroup, deleteGroup, readAccountGroups } from "../../../lib/api/account-groups.ts"
+import {
+  addMember,
+  changeGroup,
+  createGroup,
+  deleteGroup,
+  readAccountGroups,
+  removeMember,
+} from "../../../lib/api/account-groups.ts"
 import { setUnauthorizedHandler } from "../../../lib/api/client.ts"
 import * as session from "../../../lib/session/store.ts"
 import { followsSignal, headersOf, heldFetch, json, problem, stubFetch } from "../../helpers.ts"
@@ -48,10 +55,19 @@ test("the changes of a group send their method, their path with the id encoded, 
   assert.ok((await createGroup({ name: "dns-team", role: "admin", proof: PROOF }, send)).ok)
   assert.ok((await changeGroup("a/b", { name: "names" }, send)).ok)
   assert.ok((await deleteGroup("a/b", removed.send)).ok)
+  assert.ok((await addMember("a/b", "c/d", { proof: PROOF }, removed.send)).ok)
+  assert.ok((await removeMember("a/b", "c/d", removed.send)).ok)
+  assert.deepEqual(JSON.parse(String(removed.calls[1]?.init.body)), { proof: PROOF })
   const all = [...calls, ...removed.calls]
   assert.deepEqual(
     all.map((call) => `${call.init.method} ${call.url}`),
-    ["POST /api/account-groups", "PATCH /api/account-groups/a%2Fb", "DELETE /api/account-groups/a%2Fb"],
+    [
+      "POST /api/account-groups",
+      "PATCH /api/account-groups/a%2Fb",
+      "DELETE /api/account-groups/a%2Fb",
+      "PUT /api/account-groups/a%2Fb/members/c%2Fd",
+      "DELETE /api/account-groups/a%2Fb/members/c%2Fd",
+    ],
   )
   assert.deepEqual(
     calls.map((call) => JSON.parse(String(call.init.body))),
@@ -66,6 +82,7 @@ test("a 401 that names the proof keeps the session, and another 401 ends it", as
   const wrong = stubFetch(() => problem(401, { type: "/problems/unauthenticated", title: "Wrong", setting: "proof" }))
   await createGroup({ name: "a", role: "admin", proof: PROOF }, wrong.send)
   await changeGroup("g1", { role: "admin", proof: PROOF }, wrong.send)
+  await addMember("g1", "2", { proof: PROOF }, wrong.send)
   assert.equal(ended, 0)
   const over = stubFetch(() => problem(401, { type: "/problems/unauthenticated", title: "No session" }))
   await createGroup({ name: "a", role: "viewer" }, over.send)

@@ -179,7 +179,8 @@ the ones before it. For the query log, the highest level is "View and clear", an
    group is an administrator then ([Your password](#your-password)).
 5. Click "Add group".
 
-A message says "Added the group dns-team". The new group has no members and no rights.
+A message says "Added the group dns-team". The new group has no members and no rights. To put accounts
+into it, see [Add a member](#add-a-member).
 
 ### Edit a group
 
@@ -193,6 +194,30 @@ one of administrators, the panel also asks for your password. The members and th
 3. Click "Delete group". To keep the group, click "Cancel".
 
 A message says "Deleted the group dns-team".
+
+### Add a member
+
+1. Click the row of the group. Its panel opens.
+2. Click "Add member".
+3. Pick the account in "Account". The list has only the accounts that are not in the group.
+4. If the role of the group is "Administrator", type the password of your account in "Your password". The
+   new member becomes an administrator ([Your password](#your-password)).
+5. Click "Add member".
+
+A message says "Added grace to the group dns-team". The panel of the group comes back, so you can add the
+next account at once. The account keeps its own role and also gets what the group gives. If every account is
+in the group already, the panel says so.
+
+With more than 25 members, the panel has the search "Find a member" and pages.
+
+### Take a member out
+
+1. Click the row of the group. Its panel opens.
+2. In the row of the account, click "Take out".
+3. Read the question, and click "Take out". To keep the member, click "Cancel".
+
+A message says "Took grace out of the group dns-team". The account stays, but it loses what the group gave
+it.
 
 ## The tokens
 
@@ -291,6 +316,9 @@ has three columns:
   - "Changed the role of the group dns-team to Viewer"
   - "Changed the rights of the group dns-team"
   - "Deleted the group dns-team"
+  - "Added grace to the group dns-team"
+  - "Took grace out of the group dns-team"
+  - "Changed the rights of bob"
   - "Changed bob in a way that this server does not know", for a change that a newer server wrote
     before you went back to this version
 
@@ -332,6 +360,10 @@ shows as usual. The server gives these refusals:
 - "That is not a group that this server can make": the role breaks a rule of the server. A name that breaks a
   rule shows its words under "Name".
 - Too many groups: a server has 256 groups at most. Delete a group that you do not need.
+- "The account is in too many groups": one account can be in 64 groups at most. Take the account out of
+  another group first.
+- "This server cannot read the rights of the group, so it takes no new member.": a newer version of the
+  server wrote the group, or its data is damaged. Delete the group, or start the newer version.
 - "That is the last administrator who can log in": after the change, no
   administrator can log in. Give another account the role "Administrator" and a password first.
 - "That password is too short": the server needs at least 12 characters.
@@ -343,7 +375,9 @@ change, nothing changed. The "Log in to Tadoru" page opens. Log in, and try agai
 A removal that fails shows a message with the words of the server, and the account stays. The last
 administrator who can log in cannot be removed.
 
-"That group is gone" means that another administrator deleted the group. The list reads again.
+"That group is gone" means that another administrator deleted the group. "That group or that account is
+gone" and "That account is not in the group any more" mean that another administrator made a change before
+you. The list reads again after each of them.
 
 Another message with the words of the server, for example that the server is busy, means that
 nothing changed. Wait a moment, then try again.

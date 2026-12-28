@@ -159,6 +159,15 @@ function whatOf(change: AccountChangeRow): ChangeWhat {
       return { key: "accounts.action.groupRight", values: { name } }
     case "group-delete":
       return { key: "accounts.action.groupDelete", values: { name } }
+    // The name is the one of the account. The detail holds the id of the group, a space and its name.
+    case "member-add":
+    case "member-remove":
+      return {
+        key: change.action === "member-add" ? "accounts.action.memberAdd" : "accounts.action.memberRemove",
+        values: { name, group: detail.slice(detail.indexOf(" ") + 1) },
+      }
+    case "right":
+      return { key: "accounts.action.right", values: { name } }
     // The server holds a word of a newer build, and does not say which one.
     case "unknown":
       return { key: "accounts.action.unknown", values: { name } }

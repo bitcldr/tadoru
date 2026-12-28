@@ -11,6 +11,8 @@ import {
   groupEdit,
   groupRemove,
   groupsQuery,
+  memberAdd,
+  memberRemove,
   editChange,
   makeChange,
   ownPasswordChange,
@@ -212,6 +214,11 @@ const GROUP_CHANGES: [string, () => Response, (send: typeof fetch) => object, un
   ["an edit of a group that is gone", gone, groupEdit, { id: "g1", change: { name: "b" } }, GROUPS_AGAIN],
   ["the removal of a group", noContent, groupRemove, "g1", GROUPS_AGAIN],
   ["the removal of a group with no answer", offline, groupRemove, "g1", GROUPS_AGAIN],
+  ["a new member", noContent, memberAdd, { group: "g1", account: "2", body: { proof: PROOF } }, GROUPS_AGAIN],
+  ["a new member that is gone", gone, memberAdd, { group: "g1", account: "2", body: { proof: PROOF } }, GROUPS_AGAIN],
+  ["a refused new member", refused, memberAdd, { group: "g1", account: "2", body: { proof: PROOF } }, []],
+  ["a member taken out", noContent, memberRemove, { group: "g1", account: "2" }, GROUPS_AGAIN],
+  ["a member that is not in the group", gone, memberRemove, { group: "g1", account: "2" }, GROUPS_AGAIN],
   ["a removed account", noContent, removeChange, "2", GROUPS_AGAIN],
 ]
 for (const [name, answer, options, variables, reads] of GROUP_CHANGES) {

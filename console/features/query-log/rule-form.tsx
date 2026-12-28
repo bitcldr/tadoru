@@ -5,6 +5,7 @@ import { useTranslation } from "react-i18next"
 
 import { ProblemLines } from "@/components/feedback/states"
 import { NameDialog } from "@/components/forms/name-dialog"
+import { useFocusBack } from "@/hooks/use-focus-back"
 import type { Problem } from "@/lib/api/problem"
 import { settingsQuery } from "@/lib/api/settings"
 import type { Pending } from "@/lib/drafts/draft"
@@ -26,9 +27,6 @@ import {
   nextOpen,
   startRuleAdd,
 } from "@/features/query-log/rule-add"
-
-// The most frames that wait for the panel to show again.
-const FOCUS_FRAMES = 30
 
 // Opens the form, for the item of the menu.
 export type RuleFormHandle = { open: () => void }
@@ -70,7 +68,7 @@ export function RuleForm({
   const [floor, setFloor] = useState(0)
   const [line, setLine] = useState<Phrase | null>(null)
   const [refusal, setRefusal] = useState<Problem | null>(null)
-  const [back, setBack] = useState(0)
+  const focusBack = useFocusBack(trigger)
   // The panel of this render, for the end of a slide-out that comes later.
   const rowOpenNow = useRef(rowOpen)
   useEffect(() => {
@@ -78,20 +76,6 @@ export function RuleForm({
   }, [rowOpen])
   // A form that goes away while it is on screen leaves the panel shown.
   useEffect(() => () => onShown(false), [onShown])
-  useEffect(() => {
-    if (back === 0) return
-    // The panel comes back with a transition, and a button that is still out of sight takes no focus. So
-    // each frame tries again until the button has it, for a few frames at most.
-    let id = 0
-    let left = FOCUS_FRAMES
-    const focus = () => {
-      trigger.current?.focus()
-      left -= 1
-      if (document.activeElement !== trigger.current && left > 0) id = requestAnimationFrame(focus)
-    }
-    id = requestAnimationFrame(focus)
-    return () => cancelAnimationFrame(id)
-  }, [back, trigger])
   const pending = useRef<Pending<ListsBody> | null>(null)
   const query = useQuery({ ...settingsQuery("blocking"), enabled: openedAt !== null })
   const saver = useMutation(listsSave(BLOCKING_LISTS))
@@ -127,7 +111,7 @@ export function RuleForm({
   function slidOut() {
     const step = slidOutStep(rowOpenNow.current, stamp.current !== null)
     onShown(step.formShown)
-    if (step.focusBack) setBack((n) => n + 1)
+    if (step.focusBack) focusBack()
   }
 
   // The save has no signal of the page, so it ends and shows its toast even

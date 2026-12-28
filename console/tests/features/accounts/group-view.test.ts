@@ -2,6 +2,8 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 
 import {
+  accountsToAdd,
+  memberProblemKey,
   deletePhrase,
   groupChange,
   groupRoleChoices,
@@ -131,4 +133,24 @@ test("a taken name and an invalid name show under the name, and nothing else doe
 test("the question of a delete says who loses what", () => {
   assert.deepEqual(deletePhrase(0), { key: "groups.deleteEmpty", values: {} })
   assert.deepEqual(deletePhrase(3), { key: "groups.deleteText", values: { count: 3 } })
+})
+
+test("accountsToAdd gives the accounts that are not in the group, by name", () => {
+  const account = (id: string, name: string) => ({
+    id,
+    name,
+    role: "viewer" as const,
+    can_log_in: true,
+    created_at: 1,
+    updated_at: 1,
+  })
+  const accounts = [account("3", "linus"), account("2", "grace"), account("1", "ada")]
+  const names = accountsToAdd(accounts, group({ members: [{ id: "2", name: "an old name" }] })).map(({ name }) => name)
+  assert.deepEqual(names, ["ada", "linus"])
+})
+
+test("memberProblemKey has words for a group that the server cannot read, and for no other refusal", () => {
+  const refusal = (type: string) => ({ type, title: "t", status: 409 })
+  assert.equal(memberProblemKey(refusal("/problems/group-unread")), "groups.unread")
+  assert.equal(memberProblemKey(refusal("/problems/too-many-groups")), null)
 })
