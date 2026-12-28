@@ -51,8 +51,8 @@ pub(super) const MIGRATION: &str = "
         account  TEXT    NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
         -- When the provider last let the person in. Null where it said no since then.
         login_at INTEGER,
-        -- The number of the newest answer of the provider about this person.
-        answer   INTEGER NOT NULL CHECK (answer >= 0),
+        -- The number of the newest answer of the provider about this person. The bound leaves room for the next one.
+        answer   INTEGER NOT NULL CHECK (answer BETWEEN 0 AND 9007199254740991),
         UNIQUE (source, issuer, subject),
         UNIQUE (account, source, issuer)
     ) STRICT;

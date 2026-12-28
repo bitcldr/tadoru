@@ -300,6 +300,56 @@ fn a_credential_that_ended_in_between_has_no_rights() {
     assert!(!has(&alice, &key), "the token was revoked");
 }
 
+/// A session of a login provider proves nobody, with the mark of now, with an empty mark and with no settings: not at
+/// a request, not at the read of its rights, and not at a write that a password proved. A session of a password does.
+/// Break: leave the condition out of one of the reads.
+#[test]
+fn a_session_of_a_provider_proves_nobody() {
+    let mark = "x'07070707070707070707070707070707'";
+    for (through, settings, proves) in [
+        ("NULL", None, true),
+        ("NULL", Some("NULL"), true),
+        (mark, None, false),
+        (mark, Some("NULL"), false),
+        (mark, Some(mark), false),
+    ] {
+        let (_dir, store) = store();
+        let _root = made(&store, "root", Role::Admin);
+        let alice = made(&store, "alice", Role::Operator);
+        open(&store, "s-1", &alice);
+        let connection = Connection::open(store.path()).unwrap();
+        let sql = format!("UPDATE sessions SET through = {through}, identity = 'o-1'");
+        connection.execute_batch(&sql).unwrap();
+        if let Some(settings) = settings {
+            let sql = format!(
+                "INSERT INTO sign_in_state (one, mark, settings, issuer, login_days)
+                 VALUES (1, {settings}, zeroblob(32), 'i', 30)"
+            );
+            connection.execute_batch(&sql).unwrap();
+        }
+
+        let place = format!("{through} {settings:?}");
+        let held = AccountCredential::Session(String::from("s-1"));
+        assert_eq!(
+            store.session_in_use("s-1").unwrap().is_some(),
+            proves,
+            "{place}"
+        );
+        let rights = store.rights_behind(&alice.id, &held).unwrap();
+        assert_eq!(rights.is_some(), proves, "{place}");
+        let checked = given(held, &now(&store, &alice));
+        let stood = Some(Stood::Checked(&checked, &|| NOW));
+        let set = store
+            .set_password(&alice.id, verifier(), stood, Vouch::Host, &by(), NOW)
+            .unwrap();
+        assert_eq!(
+            matches!(set, Replaced::Applied { .. }),
+            proves,
+            "{place}: {set:?}"
+        );
+    }
+}
+
 /// A login that checked the password before a change starts no session after it, also where the change was
 /// taken back and the verifier is the same. Break: compare the verifier, or ask only whether it is on.
 #[test]

@@ -380,6 +380,7 @@ impl AuthStore {
                     .execute(
                         "UPDATE sessions SET verifier = ?1, csrf = ?2
                          WHERE id = ?3 AND account = ?4 AND verifier = ?5 AND expires_at > ?6
+                           AND through IS NULL
                            AND EXISTS (SELECT 1 FROM accounts
                                        WHERE id = ?4 AND mark = ?7 AND disabled_at IS NULL)",
                         params![

@@ -1161,3 +1161,25 @@ fn codes_stand_only_beside_a_factor_that_is_on() {
     }
     assert!(met.iter().all(|count| *count > 3), "{met:?}");
 }
+
+/// A session of a login provider turns no factor on, and nothing is written. Break: leave the condition out of the
+/// update.
+#[test]
+fn a_session_of_a_provider_confirms_nothing() {
+    let fixture = Fixture::new();
+    let bob = &fixture.bob;
+    let begun = fixture.begin(bob);
+    let checked = fixture.checked(bob, &begun);
+    let codes = RecoveryCodes::generate().unwrap();
+    fixture.sql("UPDATE sessions SET through = zeroblob(16) WHERE id = 's-bob'");
+    let before = fixture.rows();
+    let confirmed = fixture.confirm_at(bob, &checked, &codes, NOW);
+    assert_eq!(confirmed, FactorConfirmed::Moved);
+    assert_eq!(fixture.rows(), before);
+    fixture.sql("UPDATE sessions SET through = NULL WHERE id = 's-bob'");
+    let confirmed = fixture.confirm_at(bob, &checked, &codes, NOW);
+    assert!(
+        matches!(confirmed, FactorConfirmed::On { .. }),
+        "{confirmed:?}"
+    );
+}

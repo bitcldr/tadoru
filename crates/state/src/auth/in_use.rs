@@ -97,7 +97,8 @@ impl AuthStore {
             .transpose()
     }
 
-    /// The session `id`, but only while its account is on. The caller decides about the end.
+    /// The session `id`, but only while its account is on. The caller decides about the end. A session of a login
+    /// provider is never one of these: this build cannot judge whether its login still counts, so it proves nobody.
     ///
     /// # Errors
     ///
@@ -106,7 +107,7 @@ impl AuthStore {
         self.locked()
             .query_row(
                 "SELECT id, verifier, account, csrf, created_at, expires_at
-                 FROM sessions WHERE id = ?1
+                 FROM sessions WHERE id = ?1 AND through IS NULL
                    AND account IN (SELECT id FROM accounts WHERE disabled_at IS NULL)",
                 params![id],
                 read_session,
@@ -116,21 +117,22 @@ impl AuthStore {
     }
 }
 
-/// Whether `credential` is still a credential of `account`, and the account is on.
+/// Whether `credential` is still a credential of `account`, and the account is on. A session of a login provider is
+/// none, as in [`AuthStore::session_in_use`].
 pub(super) fn stands(
     connection: &Connection,
     account: &str,
     credential: &AccountCredential,
 ) -> Result<bool, StoreError> {
-    let (table, id) = match credential {
-        AccountCredential::Token(id) => ("tokens", id),
-        AccountCredential::Session(id) => ("sessions", id),
+    let (table, id, own) = match credential {
+        AccountCredential::Token(id) => ("tokens", id, ""),
+        AccountCredential::Session(id) => ("sessions", id, "AND sessions.through IS NULL"),
     };
     connection
         .query_row(
             &format!(
                 "SELECT EXISTS (SELECT 1 FROM {table} JOIN accounts ON accounts.id = {table}.account
-                 WHERE {table}.id = ?1 AND accounts.id = ?2 AND accounts.disabled_at IS NULL)"
+                 WHERE {table}.id = ?1 AND accounts.id = ?2 AND accounts.disabled_at IS NULL {own})"
             ),
             params![id, account],
             |row| row.get(0),
@@ -242,9 +244,9 @@ impl PasswordChecked {
             AccountCredential::Token(id) => ("tokens AS held", id),
             AccountCredential::Session(id) => ("sessions AS held", id),
         };
-        let unspent = match &self.credential {
+        let usable = match &self.credential {
             AccountCredential::Token(_) => "AND held.spent_at IS NULL",
-            AccountCredential::Session(_) => "",
+            AccountCredential::Session(_) => "AND held.through IS NULL",
         };
         let holds: bool = transaction
             .query_row(
@@ -252,7 +254,7 @@ impl PasswordChecked {
                     "SELECT EXISTS (SELECT 1 FROM {from} JOIN accounts ON accounts.id = held.account
                      WHERE held.id = ?1 AND accounts.id = ?2 AND accounts.mark = ?3
                        AND accounts.disabled_at IS NULL
-                       AND (held.expires_at IS NULL OR held.expires_at > ?4) {unspent})"
+                       AND (held.expires_at IS NULL OR held.expires_at > ?4) {usable})"
                 ),
                 params![id, self.account, self.mark.bytes(), now.value()],
                 |row| row.get(0),

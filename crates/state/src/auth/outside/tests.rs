@@ -74,6 +74,8 @@ fn each_column_takes_its_bound_and_no_more() {
         (line("source", "'saml'"), false),
         (person("login_at", "NULL"), true),
         (person("answer", "-1"), false),
+        (person("answer", "9007199254740991"), true),
+        (person("answer", "9007199254740992"), false),
         (person("account", "'gone'"), false),
         (line("account_group", "'gone'"), false),
     ];
