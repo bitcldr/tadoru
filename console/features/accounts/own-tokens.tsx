@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query"
-import { useMemo, useState } from "react"
+import { type RefObject, useMemo, useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import { NewTokenDialog } from "@/features/accounts/new-token"
@@ -13,15 +13,15 @@ import { ownTokens, tokenRows } from "@/features/accounts/view"
 // "Revoke". The tab names the panel, so the part has no heading of its own.
 // The server gives an admin the tokens of every account, so the list keeps
 // only those of the user. The page reads the tokens on open and after each
-// change, and does not poll.
-export function OwnTokens({ id }: { id: string }) {
+// change, and does not poll. `tab` is its tab, which takes the focus after a revoke.
+export function OwnTokens({ id, tab }: { id: string; tab: RefObject<HTMLElement | null> }) {
   const { t } = useTranslation()
   const { data: list, error, isFetching: reading, refetch } = useQuery(tokensQuery())
   const readAgain = () => void refetch()
   // The account of each token is the user, so the rows need no names.
   const rows = useMemo(() => (list ? tokenRows(ownTokens(list, id), []) : null), [list, id])
   const [making, setMaking] = useState(false)
-  const revoke = useRevoke()
+  const revoke = useRevoke(tab)
 
   return (
     <div className="flex flex-col gap-3">

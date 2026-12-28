@@ -30,8 +30,10 @@ import {
   tokensQuery,
 } from "@/features/accounts/reads"
 import { ACCOUNTS_TABS, accountsTab } from "@/features/accounts/tabs"
+import { useQuestion } from "@/features/accounts/use-question"
 import { accountRows, historyRows, tokenRows } from "@/features/accounts/view"
 import { useAddressTab, useOpenTab } from "@/hooks/use-address-tab"
+import type { AccountRow } from "@/lib/api/accounts"
 import { keys, restartPages } from "@/lib/api/keys"
 import { failed, saved } from "@/lib/feedback/toast"
 import { pagesLoaded } from "@/lib/older-pages"
@@ -88,16 +90,25 @@ export function Accounts() {
   const [making, setMaking] = useState(false)
   const [editing, setEditing] = useState<string | null>(null)
   const [settingPassword, setSettingPassword] = useState<string | null>(null)
-  const [removing, setRemoving] = useState<string | null>(null)
-  const [asking, setAsking] = useState(false)
-  const { mutateAsync: sendRemove, isPending: removeBusy } = useMutation(removeChange())
   const byId = (id: string | null) => (id === null ? null : (accounts?.find((account) => account.id === id) ?? null))
-  const toRemove = byId(removing)
   // The tabs that take the focus.
   const accountsTabRef = useRef<HTMLButtonElement>(null)
+  const tokensTab = useRef<HTMLButtonElement>(null)
   const groupsTab = useRef<HTMLButtonElement>(null)
   const sessionsTab = useRef<HTMLButtonElement>(null)
   const endAll = useEndAccountSessions(accountsTabRef)
+  // The tokens and the sessions of the account end with it. The server
+  // refuses to remove the last administrator who can log in.
+  const { mutateAsync: sendRemove } = useMutation(removeChange())
+  const remove = useQuestion<AccountRow>({
+    tab: accountsTabRef,
+    send: async ({ id, name }) => {
+      const answer = await sendRemove(id)
+      if (answer.ok) saved(t("accounts.removed", { name }))
+      else failed(answer.problem, t)
+      return answer
+    },
+  })
   // The account whose sessions the tab "Sessions" shows, or null for every account.
   const [only, setOnly] = useState<string | null>(null)
   // How many times "Show sessions" opened the tab.
@@ -105,13 +116,14 @@ export function Accounts() {
   const tabRefs: Partial<Record<string, RefObject<HTMLButtonElement | null>>> = {
     accounts: accountsTabRef,
     groups: groupsTab,
+    tokens: tokensTab,
     sessions: sessionsTab,
   }
   const active = useAddressTab(accountsTab)
   const openTab = useOpenTab()
   // An admin revokes the token of any account.
-  const revoke = useRevoke()
-  const busy = removeBusy || endAll.busy || revoke.busy
+  const revoke = useRevoke(tokensTab)
+  const busy = remove.busy || endAll.busy || revoke.busy
 
   const actions: RowActions = {
     onEdit: setEditing,
@@ -127,18 +139,10 @@ export function Accounts() {
       endAll.ask({ id, name: byId(id)?.name ?? id, count })
     },
     onRemove: (id) => {
-      setRemoving(id)
-      setAsking(true)
+      const account = byId(id)
+      if (account) remove.ask(account)
     },
     waiting: reading || busy,
-  }
-
-  // The tokens and the sessions of the account end with it. The server
-  // refuses to remove the last administrator who can log in.
-  const remove = async (id: string, name: string) => {
-    const answer = await sendRemove(id)
-    if (answer.ok) saved(t("accounts.removed", { name }))
-    else failed(answer.problem, t)
   }
 
   let body: React.ReactNode
@@ -243,14 +247,12 @@ export function Accounts() {
       <NewAccountDialog open={making} onOpenChange={setMaking} />
       <EditAccountDialog account={byId(editing)} onClose={() => setEditing(null)} />
       <PasswordDialog account={byId(settingPassword)} onClose={() => setSettingPassword(null)} />
-      {toRemove ? (
+      {remove.asked ? (
         <Ask
-          open={asking}
-          onOpenChange={setAsking}
-          question={t("accounts.removeTitle", { name: toRemove.name })}
+          {...remove.question}
+          question={t("accounts.removeTitle", { name: remove.asked.name })}
           description={t("accounts.removeDescription")}
           action={t("accounts.removeAction")}
-          onConfirm={() => void remove(toRemove.id, toRemove.name)}
         />
       ) : null}
       {endAll.dialog}

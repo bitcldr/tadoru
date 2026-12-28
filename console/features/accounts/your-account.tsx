@@ -49,12 +49,15 @@ function AccountTabs({ id, user }: { id: string; user: string }) {
   const { t } = useTranslation()
   const active = useAddressTab(accountTab)
   const openTab = useOpenTab()
+  // The tabs that take the focus.
+  const tokensTab = useRef<HTMLButtonElement>(null)
   const sessionsTab = useRef<HTMLButtonElement>(null)
+  const tabRefs = { password: undefined, tokens: tokensTab, sessions: sessionsTab }
   return (
     <Tabs value={active} onValueChange={(value) => openTab(String(value))} className="gap-6">
       <TabsList aria-label={t("yourAccount.tabs")}>
         {ACCOUNT_TABS.map((tab) => (
-          <PageTab key={tab.id} value={tab.id} ref={tab.id === "sessions" ? sessionsTab : undefined}>
+          <PageTab key={tab.id} value={tab.id} ref={tabRefs[tab.id]}>
             {t(tab.label)}
           </PageTab>
         ))}
@@ -63,7 +66,7 @@ function AccountTabs({ id, user }: { id: string; user: string }) {
         <OwnPassword id={id} user={user} />
       </TabsContent>
       <TabsContent value="tokens" keepMounted>
-        <OwnTokens id={id} />
+        <OwnTokens id={id} tab={tokensTab} />
       </TabsContent>
       <TabsContent value="sessions" keepMounted>
         <OwnSessions id={id} tab={sessionsTab} />

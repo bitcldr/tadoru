@@ -547,6 +547,9 @@ test("Remove account removes the account and says so", async () => {
   const ask = await screen.findByRole("alertdialog", { name: words("accounts.removeTitle", { name: "grace" }) })
   await user.click(within(ask).getByRole("button", { name: words("accounts.removeAction") }))
   await waitFor(() => assert.deepEqual(toasts, [["saved", words("accounts.removed", { name: "grace" })]]))
+  await waitFor(() =>
+    assert.equal(document.activeElement?.textContent, words("accounts.title"), "the focus has no place"),
+  )
 })
 
 test("Revoke token revokes the token and says so by its id", async () => {
@@ -557,6 +560,25 @@ test("Revoke token revokes the token and says so by its id", async () => {
   const ask = await screen.findByRole("alertdialog", { name: words("tokens.revokeTitle", { id: "tk_7f3a9c" }) })
   await user.click(within(ask).getByRole("button", { name: words("tokens.revokeAction") }))
   await waitFor(() => assert.deepEqual(toasts, [["saved", words("tokens.revoked", { id: "tk_7f3a9c" })]]))
+  await waitFor(() =>
+    assert.equal(document.activeElement?.textContent, words("tokens.title"), "the focus has no place"),
+  )
+})
+
+test("a refused removal and a refused revoke give the focus back to their button", async () => {
+  const user = userEvent.setup()
+  const refused = () => problem(409, { type: "/problems/last-admin", title: "No" })
+  playServer({ writes: { "DELETE /api/accounts/2": refused, "DELETE /api/tokens/tk_7f3a9c": refused } })
+  openAccounts()
+  await pickOnGrace(user, "accounts.remove")
+  await user.click(await screen.findByRole("button", { name: words("accounts.removeAction") }))
+  await waitFor(() =>
+    assert.equal(document.activeElement?.getAttribute("aria-label"), words("accounts.actions", { name: "grace" })),
+  )
+  await user.click(screen.getByRole("tab", { name: words("tokens.title") }))
+  await user.click(await screen.findByRole("button", { name: words("tokens.revoke") }))
+  await user.click(await screen.findByRole("button", { name: words("tokens.revokeAction") }))
+  await waitFor(() => assert.equal(document.activeElement?.textContent, words("tokens.revoke")))
 })
 
 test("Change password of Your account changes the password, says how many tokens ended, and says to log in with it", async () => {

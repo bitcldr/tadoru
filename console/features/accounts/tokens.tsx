@@ -1,6 +1,6 @@
 import { useMutation } from "@tanstack/react-query"
 import { createColumnHelper, tableFeatures, useTable } from "@tanstack/react-table"
-import { createContext, type ReactNode, useContext, useId, useMemo, useState } from "react"
+import { createContext, type ReactNode, useContext, useId, useMemo, type RefObject } from "react"
 import { useTranslation } from "react-i18next"
 
 import { Ask } from "@/components/feedback/ask"
@@ -8,6 +8,7 @@ import { type ColumnClass, DataTable } from "@/components/tables/data-table"
 import { PhoneLabel } from "@/components/tables/phone-label"
 import { Button } from "@/components/ui/button"
 import { tokenRevoke } from "@/features/accounts/reads"
+import { useQuestion } from "@/features/accounts/use-question"
 import type { TokenViewRow } from "@/features/accounts/view"
 import { failed, saved } from "@/lib/feedback/toast"
 
@@ -156,34 +157,21 @@ export type Revoke = {
 
 // "Revoke" of the Accounts page and of Your account: the question first,
 // then DELETE /api/tokens/{id} and a toast. The change marks the lists stale. The server answers 204, and 404 for a token that is already gone.
-// The row stays after the question closes, so its words do not go blank
-// during the close animation.
-export function useRevoke(): Revoke {
+// `tab` is the tab of the list, which takes the focus where the row is gone.
+export function useRevoke(tab: RefObject<HTMLElement | null>): Revoke {
   const { t } = useTranslation()
-  const [revoking, setRevoking] = useState<TokenViewRow | null>(null)
-  const [asking, setAsking] = useState(false)
-  const { mutateAsync: send, isPending: busy } = useMutation(tokenRevoke())
-
-  const revoke = async (id: string) => {
-    const answer = await send(id)
-    if (answer.ok) saved(t("tokens.revoked", { id }))
-    else failed(answer.problem, t)
-  }
-
-  const ask = (row: TokenViewRow) => {
-    setRevoking(row)
-    setAsking(true)
-  }
-
-  const dialog = revoking ? (
-    <Ask
-      open={asking}
-      onOpenChange={setAsking}
-      question={t("tokens.revokeTitle", { id: revoking.id })}
-      action={t("tokens.revokeAction")}
-      onConfirm={() => void revoke(revoking.id)}
-    />
+  const { mutateAsync } = useMutation(tokenRevoke())
+  const { asked, ask, busy, question } = useQuestion<TokenViewRow>({
+    tab,
+    send: async ({ id }) => {
+      const answer = await mutateAsync(id)
+      if (answer.ok) saved(t("tokens.revoked", { id }))
+      else failed(answer.problem, t)
+      return answer
+    },
+  })
+  const dialog = asked ? (
+    <Ask {...question} question={t("tokens.revokeTitle", { id: asked.id })} action={t("tokens.revokeAction")} />
   ) : null
-
   return { ask, busy, dialog }
 }
