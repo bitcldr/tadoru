@@ -97,7 +97,7 @@ pub enum AdministratorLogin {
     /// One can, with a password or through the login provider.
     Can,
     /// None has a password, and one has a link to a login provider that this server cannot judge now: it did not
-    /// compare the settings of the provider yet, or the clock is behind the last login.
+    /// compare the settings of the provider yet, a change of them is on its way, or the clock is behind the last login.
     NotKnown,
     /// None can.
     Cannot,
@@ -105,6 +105,9 @@ pub enum AdministratorLogin {
 
 /// What the logins from outside say about an administrator who has no password, at `now`. The account is on and has
 /// the role of its own: somebody else can take a group away, and the server then has nobody.
+///
+/// A closed switch and an empty mark come before the live login. While a change of the settings runs, nobody can log in
+/// there, and the token must not go for a login that the change can end.
 pub(in crate::auth) fn administrator_from_outside(
     connection: &Connection,
     now: UnixSeconds,
@@ -112,8 +115,8 @@ pub(in crate::auth) fn administrator_from_outside(
     let managers = account_managers();
     let query = format!(
         "SELECT coalesce(max(CASE
-             WHEN {live} THEN 2
              WHEN NOT {COUNTS}() OR NOT EXISTS (SELECT 1 FROM sign_in_state WHERE mark IS NOT NULL) THEN 1
+             WHEN {live} THEN 2
              WHEN person.source = 'oidc' AND person.login_at > ?1 + {AHEAD}
                   AND person.issuer = (SELECT issuer FROM sign_in_state) THEN 1
              ELSE 0 END), 0)

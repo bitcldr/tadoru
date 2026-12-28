@@ -878,8 +878,8 @@ An account can have the role `admin` of its own and no password, because the per
 login of that person counts, the server writes no setup token. A role `admin` that comes from a group does not count for
 this.
 
-Sometimes the server cannot judge such a login: before it compared the settings of the provider after a start, or when
-its clock is more than 5 minutes behind the last login. Then it writes no setup token and removes none. A setup token
+Sometimes the server cannot judge such a login: before it compared the settings of the provider after a start, while a
+change of these settings runs, or when its clock is more than 5 minutes behind the last login. Then it writes no setup token and removes none. A setup token
 that is there answers 401 with the reason, and the log says the same.
 
 If the provider breaks, no token helps you, because the server still counts that administrator. Set a password on the

@@ -297,7 +297,12 @@ fn a_credential_that_ended_in_between_has_no_rights() {
     off(&store, &alice, false);
     assert!(!has(&alice, &cookie), "the session ended");
     assert!(has(&alice, &key));
-    store.forget_token("t-1", &by(), NOW).unwrap();
+    let asker = crate::Asker {
+        account: alice.id.clone(),
+        credential: AccountCredential::Token(String::from("t-1")),
+    };
+    let gone = store.forget_token(&asker, "t-1", &by(), &|| NOW).unwrap();
+    assert_eq!(gone, crate::TokenRevoked::Revoked);
     assert!(!has(&alice, &key), "the token was revoked");
 }
 

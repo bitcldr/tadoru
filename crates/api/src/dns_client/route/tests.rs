@@ -506,16 +506,14 @@ async fn the_handler_proves_the_caller_after_the_body() {
         .expect("the guard reads the body")
         .unwrap();
     let id = tadoru_core::Presented::parse(&token).unwrap().id;
-    assert!(
-        state
-            .auth
-            .forget_token(
-                &id,
-                &tadoru_core::Acting::cli("test", "test"),
-                UnixSeconds::new(now)
-            )
-            .unwrap()
-    );
+    let asker = state::Asker {
+        account: state.auth.token(&id).unwrap().unwrap().account.unwrap(),
+        credential: state::AccountCredential::Token(id.clone()),
+    };
+    let by = tadoru_core::Acting::cli("test", "test");
+    let clock = || UnixSeconds::new(now);
+    let gone = state.auth.forget_token(&asker, &id, &by, &clock).unwrap();
+    assert_eq!(gone, state::TokenRevoked::Revoked);
     send.send(axum::body::Bytes::from(
         r#"{"server": "192.0.2.53", "name": "a.test"}"#,
     ))

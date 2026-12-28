@@ -73,8 +73,8 @@ pub use auth::{
     NotOpened, NotRedeemed, NotSealed, PasswordChecked, PasswordWrite, PersonProved, ProvedBy,
     RecoveryCodes, Removed, Replaced, SESSION_ACTS_OF_AN_ACCOUNT, SESSIONS_OF_AN_ACCOUNT, SealKey,
     SealedSeed, SealingKey, SecondFactor, SeedChecked, SeedWaiting, Session, SessionAct,
-    SessionAction, SessionsEnded, SetUp, Stood, Switched, Token, TokenKind, TokenMade, Unproved,
-    Vouch, WaitingSeed, recovery_verifier,
+    SessionAction, SessionsEnded, SetUp, Stood, Switched, Token, TokenKind, TokenMade,
+    TokenRevoked, Unproved, Vouch, WaitingSeed, recovery_verifier,
 };
 /// The guards of the hooks of a test build that damage the ledger.
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]

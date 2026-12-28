@@ -398,7 +398,7 @@ fn an_administrator_of_a_provider_stops_the_setup_token() {
         (
             "a live login with no mark",
             &settings(Some(HOME), None),
-            Can,
+            NotKnown,
         ),
         (
             "five minutes ahead",
@@ -658,13 +658,16 @@ fn the_rules_agree_with_a_plain_model() {
                 assert_eq!(groups(&held), ["hand", "one", "two"], "{place}");
 
                 let answer = administrator_from_outside(&connection, NOW).unwrap();
+                let closed = !on || settings.is_none_or(|(_, mark)| mark.is_none());
                 let wanted = match (
+                    closed,
                     live(first) || live(second),
                     unknown(first) || unknown(second),
                 ) {
-                    (true, _) => AdministratorLogin::Can,
-                    (false, true) => AdministratorLogin::NotKnown,
-                    (false, false) => AdministratorLogin::Cannot,
+                    (true, ..) => AdministratorLogin::NotKnown,
+                    (false, true, _) => AdministratorLogin::Can,
+                    (false, false, true) => AdministratorLogin::NotKnown,
+                    (false, false, false) => AdministratorLogin::Cannot,
                 };
                 assert_eq!(answer, wanted, "{place}");
                 mixes += 1;

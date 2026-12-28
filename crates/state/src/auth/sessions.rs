@@ -115,6 +115,20 @@ pub enum SessionsEnded {
     Unproved,
 }
 
+/// What the revocation of a token did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[must_use]
+pub enum TokenRevoked {
+    /// The token is gone.
+    Revoked,
+    /// No such token is there. Nothing is written.
+    NotThere,
+    /// It is of somebody else, and the asker is no administrator. Nothing is written.
+    NotTheirs,
+    /// The credential of the asker is gone or ran out, or its account is off. Nothing is written.
+    Unproved,
+}
+
 /// What a session that took keeps of its login, and the end of the sessions of its account past
 /// [`SESSIONS_OF_AN_ACCOUNT`], the oldest first by the time of their start and then by the order of
 /// their rows. The new session stays, and one that ran out by the clock of this write does not count, so it
@@ -189,7 +203,7 @@ fn lasts(
 
 /// Whether `asker` can administer, by its own role or a group, as the store says at `now`. `None` where
 /// its credential is gone or ran out, or its account is off.
-fn administers(
+pub(super) fn administers(
     transaction: &Transaction<'_>,
     asker: &Asker,
     now: UnixSeconds,

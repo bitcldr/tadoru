@@ -86,6 +86,16 @@ fn current(caller: &auth::Caller) -> Option<String> {
     }
 }
 
+/// The answer where the credential of the caller ended while the request ran.
+pub(super) fn unproved() -> Problem {
+    Problem::new(
+        StatusCode::UNAUTHORIZED,
+        "unauthenticated",
+        "That credential does not count any more",
+        "log in again",
+    )
+}
+
 /// The one answer to a session that the caller cannot end.
 fn no_such_session() -> Problem {
     Problem::not_found("there is no such session")
@@ -218,13 +228,7 @@ fn answered(
             caller.refused(state, "the sessions of another account");
             missing().into_response()
         }
-        Ok(Ok(state::SessionsEnded::Unproved)) => Problem::new(
-            StatusCode::UNAUTHORIZED,
-            "unauthenticated",
-            "That credential does not count any more",
-            "log in again",
-        )
-        .into_response(),
+        Ok(Ok(state::SessionsEnded::Unproved)) => unproved().into_response(),
         Ok(Err(error)) => Problem::storage(failed, error).into_response(),
         Err(error) => Problem::storage(failed, crate::problem::ended(&error)).into_response(),
     }

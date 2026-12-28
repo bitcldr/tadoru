@@ -264,7 +264,8 @@ fn a_right_or_a_credential_that_went_ends_nothing() {
         SessionsEnded::NotTheirs
     );
 
-    assert!(store.forget_token("t-1", &by, NOW).unwrap());
+    let gone = store.forget_token(&with_token, "t-1", &by, &|| NOW);
+    assert_eq!(gone.unwrap(), TokenRevoked::Revoked);
     assert_eq!(
         store.end_session(&with_token, "b-1", &by, &|| NOW).unwrap(),
         SessionsEnded::Unproved
@@ -431,4 +432,62 @@ fn a_session_keeps_where_it_came_from_and_shows_the_later_last_use() {
     assert_eq!(listed("tcp").last_used_at, Some(at(2_000)));
     store.note_use(used, at(3_000));
     assert_eq!(listed("tcp").last_used_at, Some(at(3_000)));
+}
+
+/// A person revokes an own token, and an administrator any one, as the write itself finds the right. A person whose
+/// provider gives the role `admin` revokes the token of root, and no longer once that login stops to count. A
+/// credential that ran out by the clock of the write revokes nothing. Breaks: take the token of anybody, judge the
+/// credential by its row alone, or answer before the look at the asker.
+#[test]
+fn the_write_of_a_revocation_asks_who_can_do_it() {
+    use crate::auth::hooks::{
+        count_outside, put_outside_group, put_outside_identity, put_sign_in_state,
+    };
+    let held = store();
+    let store = &held.store;
+    let by = Acting::server();
+    plain(store, &held.bob, "b-1");
+    let token = |id: &str, account: &Account| {
+        let token = Token {
+            id: id.to_owned(),
+            verifier: String::from("the-hash-of-the-secret"),
+            kind: TokenKind::Api,
+            label: None,
+            account: Some(account.id.clone()),
+            created_at: NOW,
+            expires_at: None,
+            spent_at: None,
+        };
+        store.put_token(&token, &by, NOW).unwrap();
+    };
+    token("r-t", &held.root);
+    token("r-u", &held.root);
+    token("b-t", &held.bob);
+    let bob = asker(&held.bob, "b-1");
+    let revoke = |id: &str, now| store.forget_token(&bob, id, &by, &|| now).unwrap();
+
+    assert_eq!(revoke("r-t", NOW), TokenRevoked::NotTheirs);
+    let made = store.create_account_group("chiefs", Role::Admin, Vouch::Host, &by, NOW);
+    let crate::GroupMade::Applied(group) = made.unwrap() else {
+        panic!("the group is not there");
+    };
+    let issuer = "https://login.home.example";
+    put_sign_in_state(store, Some(issuer), Some([7; 16]), 30).unwrap();
+    put_outside_identity(store, "link", &held.bob.id, issuer, Some(NOW)).unwrap();
+    put_outside_group(store, "link", &group.id).unwrap();
+    count_outside(store, true).unwrap();
+    assert_eq!(revoke("r-t", NOW), TokenRevoked::Revoked);
+    assert_eq!(revoke("r-t", NOW), TokenRevoked::NotThere);
+
+    count_outside(store, false).unwrap();
+    assert_eq!(revoke("r-u", NOW), TokenRevoked::NotTheirs);
+    assert_eq!(revoke("b-t", at(1_000_000_000)), TokenRevoked::Unproved);
+    assert!(store.token("r-u").unwrap().is_some());
+    assert!(store.token("b-t").unwrap().is_some());
+    assert_eq!(revoke("b-t", NOW), TokenRevoked::Revoked);
+    let revoked = store.account_changes(100).unwrap();
+    let revoked = revoked
+        .iter()
+        .filter(|row| row.action == Some(crate::AccountAction::RevokeToken));
+    assert_eq!(revoked.count(), 2, "each token that went has one row");
 }

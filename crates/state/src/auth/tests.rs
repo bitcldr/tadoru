@@ -114,6 +114,14 @@ fn account(store: &AuthStore, name: &str) -> Account {
     made(store, name, Role::Operator, Some(verifier()))
 }
 
+/// The person of `account` with its token `id`.
+fn holder(account: &Account, id: &str) -> Asker {
+    Asker {
+        account: account.id.clone(),
+        credential: AccountCredential::Token(id.to_owned()),
+    }
+}
+
 /// A verifier a password can be checked against, made once for this test binary.
 ///
 /// A made-up string will not do any more: `can_log_in` asks whether a password can be
@@ -1424,18 +1432,17 @@ fn revoking_a_token_removes_it() {
         .unwrap();
 
     assert!(store.token("t1").unwrap().is_some());
-    assert!(
+    store
+        .put_token(&api_token("t2", &made), &by(), UnixSeconds::new(100))
+        .unwrap();
+    let forget = || {
         store
-            .forget_token("t1", &by(), UnixSeconds::new(200))
+            .forget_token(&holder(&made, "t2"), "t1", &by(), &|| UnixSeconds::new(200))
             .unwrap()
-    );
+    };
+    assert_eq!(forget(), TokenRevoked::Revoked);
     assert!(store.token("t1").unwrap().is_none());
-    assert!(
-        !store
-            .forget_token("t1", &by(), UnixSeconds::new(200))
-            .unwrap(),
-        "it went twice"
-    );
+    assert_eq!(forget(), TokenRevoked::NotThere, "it went twice");
 }
 
 /// A token is a credential, so making one and revoking one are in the account's
@@ -1456,11 +1463,8 @@ fn a_token_and_its_revocation_are_in_the_history() {
             UnixSeconds::new(300),
         )
         .unwrap();
-    assert!(
-        store
-            .forget_token("t1", &by, UnixSeconds::new(400))
-            .unwrap()
-    );
+    let gone = store.forget_token(&holder(&made, "t1"), "t1", &by, &|| UnixSeconds::new(400));
+    assert_eq!(gone.unwrap(), TokenRevoked::Revoked);
 
     let history = store.account_changes(10).unwrap();
     let actions: Vec<&str> = history
@@ -1977,7 +1981,8 @@ fn a_row_holds_how_and_from_where() {
     store
         .put_token(&api_token("t1", &alice), &session, at)
         .unwrap();
-    assert!(store.forget_token("t1", &token, at).unwrap());
+    let gone = store.forget_token(&holder(&alice, "t1"), "t1", &token, &|| at);
+    assert_eq!(gone.unwrap(), TokenRevoked::Revoked);
 
     let rows = store.account_changes(2).unwrap();
     let facts = |row: &AccountChange| (row.how, row.credential.clone(), row.client);
@@ -2067,7 +2072,8 @@ fn a_token_of_an_account_cannot_pass_as_the_setup_token() {
         .unwrap();
     store.put_setup_token(&setup_token("setup", 1_000)).unwrap();
     assert!(!store.forget_setup_token("t1").unwrap());
-    assert!(store.forget_token("setup", &by(), at).is_err());
+    let gone = store.forget_token(&holder(&alice, "t1"), "setup", &by(), &|| at);
+    assert!(gone.is_err());
     assert!(store.token("t1").unwrap().is_some());
     assert!(store.token("setup").unwrap().is_some());
 }

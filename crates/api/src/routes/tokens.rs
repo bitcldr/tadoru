@@ -447,20 +447,34 @@ pub(super) async fn revoke_token(
         return Problem::forbidden("that token is somebody else's").into_response();
     }
 
+    // The store asks again in its write, because the right can go in between.
+    let Some(credential) = caller.credential() else {
+        return Problem::forbidden("this takes an account").into_response();
+    };
+    let asker = state::Asker {
+        account: caller.id.clone(),
+        credential,
+    };
     let revoked = {
         let auth = std::sync::Arc::clone(&state.auth);
         let id = id.clone();
         let by = actor(&caller);
         tokio::task::spawn_blocking(move || {
-            auth.forget_token(&id, &by, UnixSeconds::new(now_seconds()))
+            auth.forget_token(&asker, &id, &by, &|| UnixSeconds::new(now_seconds()))
         })
         .await
     };
     match revoked {
-        Ok(Ok(_)) => {
+        // One that is gone by now is what the caller asked for.
+        Ok(Ok(state::TokenRevoked::Revoked | state::TokenRevoked::NotThere)) => {
             tracing::info!(target: "api::routes", user = %caller.name, %id, "an API token was revoked");
             StatusCode::NO_CONTENT.into_response()
         }
+        Ok(Ok(state::TokenRevoked::NotTheirs)) => {
+            caller.refused(&state, "the token of another account");
+            Problem::forbidden("that token is somebody else's").into_response()
+        }
+        Ok(Ok(state::TokenRevoked::Unproved)) => super::sessions::unproved().into_response(),
         Ok(Err(error)) => Problem::storage("The token could not be revoked", error).into_response(),
         Err(error) => Problem::storage(
             "The token could not be revoked",

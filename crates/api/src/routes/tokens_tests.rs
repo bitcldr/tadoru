@@ -477,3 +477,111 @@ async fn the_other_refusals_of_a_mint_name_no_setting() {
         assert_eq!(setting_of(&answer), None, "{answer}");
     }
 }
+
+/// The role `admin` that a login provider gave goes between the check of the route and the write. The token of the
+/// other account stays, and the answer is the one of a person who never had the role. A token of the caller that goes
+/// there is 401. Break: the write takes what the check found.
+#[cfg(debug_assertions)]
+#[test]
+fn a_right_that_goes_before_the_write_revokes_no_token_of_another_account() {
+    use state::auth::testing::{
+        count_outside, put_outside_group, put_outside_identity, put_sign_in_state,
+    };
+    // One blocking thread, which the test holds. So the write waits, and the reads of the check run at once.
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(1)
+        .build()
+        .unwrap();
+    type Step<'a> = &'a dyn Fn(&crate::ApiState, &str);
+    let cases: [(Step<'_>, StatusCode, bool); 3] = [
+        (&|_, _| {}, StatusCode::NO_CONTENT, false),
+        (
+            &|state, _| count_outside(&state.auth, false).unwrap(),
+            StatusCode::FORBIDDEN,
+            true,
+        ),
+        (
+            &|state, account| {
+                let by = tadoru_core::Acting::cli("test", "test");
+                let at = tadoru_core::UnixSeconds::new(200);
+                let verifier = "a-verifier";
+                let host = state::Vouch::Host;
+                let set = state
+                    .auth
+                    .set_password(account, verifier, None, host, &by, at);
+                assert!(matches!(set, Ok(state::Replaced::Applied { .. })));
+            },
+            StatusCode::UNAUTHORIZED,
+            true,
+        ),
+    ];
+    for (between, wanted, stays) in cases {
+        runtime.block_on(async {
+            let (_dir, mut state, _manager, token) =
+                crate::testing::served_as(tadoru_core::Role::Limited);
+            state.auth_reads = std::sync::Arc::new(crate::auth::Reads::inline());
+            let router = crate::testing::router(state.clone(), crate::Door::Socket);
+            let host = tadoru_core::Acting::cli("root", "uid 0");
+            let now = tadoru_core::UnixSeconds::new(crate::routes::now_seconds());
+            let vouch = state::Vouch::Host;
+            let role = tadoru_core::Role::Admin;
+            let made = state
+                .auth
+                .create_account("root", role, None, None, vouch, &host, now);
+            let root = made.unwrap().unwrap();
+            let theirs = state::Token {
+                id: String::from("theirs"),
+                verifier: String::from("a-hash"),
+                kind: state::TokenKind::Api,
+                label: None,
+                account: Some(root.id),
+                created_at: now,
+                expires_at: None,
+                spent_at: None,
+            };
+            state.auth.put_token(&theirs, &host, now).unwrap();
+            let made = state
+                .auth
+                .create_account_group("chiefs", role, vouch, &host, now);
+            let state::GroupMade::Applied(group) = made.unwrap() else {
+                panic!("the group is not there");
+            };
+            let tester = state.auth.account_named("tester").unwrap().unwrap().id;
+            let issuer = "https://login.home.example";
+            put_sign_in_state(&state.auth, Some(issuer), Some([7; 16]), 30).unwrap();
+            put_outside_identity(&state.auth, "link", &tester, issuer, Some(now)).unwrap();
+            put_outside_group(&state.auth, "link", &group.id).unwrap();
+            count_outside(&state.auth, true).unwrap();
+
+            let (let_go, held) = std::sync::mpsc::channel::<()>();
+            let thread = tokio::task::spawn_blocking(move || held.recv());
+            let request = Request::builder()
+                .method("DELETE")
+                .uri("/api/tokens/theirs")
+                .header("authorization", format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap();
+            let asked = tokio::spawn({
+                let router = router.clone();
+                async move { call(&router, request).await }
+            });
+            let reads = || {
+                state
+                    .auth_reads
+                    .started
+                    .load(std::sync::atomic::Ordering::SeqCst)
+            };
+            // The caller and the token that it names.
+            let bound = std::time::Duration::from_secs(10);
+            assert!(crate::testing::within(bound, || reads() >= 2).await);
+            assert!(!asked.is_finished());
+            between(&state, &tester);
+            let_go.send(()).unwrap();
+            let (status, answer) = asked.await.unwrap();
+            assert_eq!(status, wanted, "{answer}");
+            assert_eq!(state.auth.token("theirs").unwrap().is_some(), stays);
+            thread.await.unwrap().unwrap();
+        });
+    }
+}

@@ -294,11 +294,12 @@ fn a_revoked_token_leaves_no_verifier() {
     let markers = [api.verifier.clone(), setup.verifier.clone()];
     settled(&store, dir.path(), &markers);
 
-    assert!(
-        store
-            .forget_token(&api.id, &by(), UnixSeconds::new(200))
-            .unwrap()
-    );
+    let asker = Asker {
+        account: bob.id.clone(),
+        credential: AccountCredential::Token(api.id.clone()),
+    };
+    let gone = store.forget_token(&asker, &api.id, &by(), &|| UnixSeconds::new(200));
+    assert_eq!(gone.unwrap(), TokenRevoked::Revoked);
     assert!(store.forget_setup_token(&setup.id).unwrap());
     assert_eq!(left(dir.path(), &markers), []);
 }

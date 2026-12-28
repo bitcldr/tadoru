@@ -1723,7 +1723,8 @@ impl AuthStore {
         )
     }
 
-    /// Revoke a token. `false` means there was no such token.
+    /// Revoke the token `id` for `asker`: its own, or any one for an administrator, as the store says in this write. So
+    /// a right that went after the check of the request revokes nothing. `clock` is read inside the write.
     ///
     /// Deleting the row rather than marking it, because a revoked token that is
     /// still in the table is a token somebody can un-revoke, and there is nothing
@@ -1732,12 +1733,17 @@ impl AuthStore {
     /// `by` is who asked. The setup token is none of these: see [`AuthStore::forget_setup_token`].
     pub fn forget_token(
         &self,
+        asker: &Asker,
         id: &str,
         by: &Acting,
-        now: UnixSeconds,
-    ) -> Result<bool, StoreError> {
+        clock: &dyn Fn() -> UnixSeconds,
+    ) -> Result<TokenRevoked, StoreError> {
         self.write(
             |transaction| {
+                let now = clock();
+                let Some(admin) = sessions::administers(transaction, asker, now)? else {
+                    return Ok(TokenRevoked::Unproved);
+                };
                 let owner: Option<Option<String>> = transaction
                     .query_row(
                         "SELECT account FROM tokens WHERE id = ?1",
@@ -1747,7 +1753,7 @@ impl AuthStore {
                     .optional()
                     .map_err(|error| StoreError::failed("reading a token", &error))?;
                 let owner = match owner {
-                    None => return Ok(false),
+                    None => return Ok(TokenRevoked::NotThere),
                     Some(None) => {
                         return Err(StoreError::refused(
                             &"a token with no account has no history to record its end in",
@@ -1755,6 +1761,9 @@ impl AuthStore {
                     }
                     Some(Some(owner)) => owner,
                 };
+                if !(admin || owner == asker.account) {
+                    return Ok(TokenRevoked::NotTheirs);
+                }
                 transaction
                     .execute("DELETE FROM tokens WHERE id = ?1", params![id])
                     .map_err(|error| StoreError::failed("revoking a token", &error))?;
@@ -1768,9 +1777,9 @@ impl AuthStore {
                         Some(id),
                     )?;
                 }
-                Ok(true)
+                Ok(TokenRevoked::Revoked)
             },
-            |removed| *removed,
+            |ended| *ended == TokenRevoked::Revoked,
         )
     }
 
@@ -2569,7 +2578,9 @@ pub use factor_off::{FactorRemoved, FactorTaken, FactorsRemoved};
 mod sessions;
 mod token_ends;
 mod tokens_for;
-pub use sessions::{Asker, ListedSession, LoginFrom, SESSIONS_OF_AN_ACCOUNT, SessionsEnded};
+pub use sessions::{
+    Asker, ListedSession, LoginFrom, SESSIONS_OF_AN_ACCOUNT, SessionsEnded, TokenRevoked,
+};
 pub use tokens_for::{ListedToken, TokenMade};
 mod session_acts;
 pub use session_acts::{SESSION_ACTS_OF_AN_ACCOUNT, SessionAct, SessionAction};
