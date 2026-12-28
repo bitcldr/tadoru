@@ -1,0 +1,431 @@
+//! The start of a rollover of the key that the parent names, by a person: who can start it, what is in
+//! its way, and what each cut leaves.
+
+use dns_proto::{RData, Record, RecordType};
+use signer::{NextStep, RolloverChoice};
+use state::GoalChoice;
+use tadoru_core::Role;
+use tadoru_core::rights::{Authority, Rights};
+
+use super::super::on::{account, on_all_zones};
+use super::*;
+use crate::command::signing::rollover::start::{
+    DsWaitsFor, RolloverStarted, StartRefused, StartRollover,
+};
+use crate::command::{DsState, DsWait, Renewed};
+
+type Start = Result<RolloverStarted, StartRefused>;
+
+const ROLES: [KeyRole; 2] = [KeyRole::Ksk, KeyRole::Csk];
+
+impl Zoned {
+    /// A zone whose key of the role `role` the parent can name.
+    fn with(role: KeyRole) -> Self {
+        let key = |role| {
+            let algorithm = NewKeyAlgorithm::EcdsaP256Sha256;
+            StoredKey::generate(algorithm, role, RolloverState::Active).unwrap()
+        };
+        match role {
+            KeyRole::Csk => {
+                let policy = replace(META, &signed_for(14));
+                Self::signed_by(KeyMode::Csk, vec![key(role)], policy)
+            }
+            _ => {
+                let keys = vec![key(KeyRole::Ksk), key(KeyRole::Zsk)];
+                Self::signed_by(KeyMode::KskZsk, keys, split_for(0))
+            }
+        }
+    }
+
+    /// The zone with its server, where the first DS wait is over.
+    fn ready(role: KeyRole) -> (Self, Server) {
+        let zone = Self::with(role);
+        let server = zone.start();
+        server.get_ready(&zone.file());
+        (zone, server)
+    }
+
+    fn incoming(&self) -> Vec<StoredKey> {
+        let keys = self.file().into_keys().into_iter();
+        keys.filter(|key| key.state() == RolloverState::Incoming)
+            .collect()
+    }
+}
+
+impl Server {
+    fn start_of(&self, name: &str, role: KeyRole) -> Start {
+        self.start_by_whom(name, role, Authority::Socket)
+    }
+
+    fn start_by_whom(&self, name: &str, role: KeyRole, authority: Authority) -> Start {
+        let user = String::from("a person");
+        let by = (
+            ChangeOrigin::Api { user },
+            authority,
+            tadoru_core::Acting::server(),
+        );
+        let ask = StartRollover { zone: id(), role };
+        let name = CommandId::new(name).unwrap();
+        let signing = self.manager.zones().signing();
+        signing.start_rollover(&name, &by, &ask)
+    }
+
+    /// What the page of the signing says of each DS record.
+    fn ds_states(&self) -> Vec<DsState> {
+        let signing = self.manager.zones().signing();
+        let shown = signing.shown(&id(), tadoru_core::Clock::Synchronized, None);
+        shown
+            .unwrap()
+            .ds
+            .into_iter()
+            .map(|(_, state)| state)
+            .collect()
+    }
+}
+
+/// The tags of the keys that sign the SOA of `version`.
+fn signers_of(version: &Zone) -> BTreeSet<u16> {
+    let signatures = version.signatures(version.apex(), RecordType::SOA);
+    let tag = |record: &Record<'static>| match &record.rdata {
+        RData::Rrsig(signature) => signature.key_tag(),
+        other => panic!("{other:?}"),
+    };
+    signatures.iter().map(tag).collect()
+}
+
+/// Both keys are in the file of `zone`, with the goal to finish and the end of the first DS wait of the
+/// old key. So a person can finish and cancel.
+fn is_doubled(zone: &Zoned, server: &Server, old: [u8; 32], case: &str) {
+    assert_eq!(zone.incoming().len(), 1, "{case}");
+    assert_eq!(signer::first_ds_key(&zone.file()), Ok(old), "{case}");
+    let goal = server.goal().unwrap();
+    assert_eq!(goal.choice, RolloverChoice::Finish, "{case}");
+    let served = server.served();
+    assert_eq!(served.key, zone.served_key().map(|key| *key.octets()));
+    assert_eq!(served.key, Some(*zone.file().identity().octets()), "{case}");
+    assert_eq!(served.ds_ready.map(|ready| ready.key), Some(old), "{case}");
+    assert_eq!(served.started, None, "{case}");
+    assert_eq!(server.waits(), [], "{case}");
+}
+
+/// A person starts the rollover of a KSK and of a CSK. The ledger names the person and the new key, and
+/// the answer has its DS with the words that it is too early for the parent. A repeat, also after a start
+/// of the server, gives the same answer and makes no key. A cancel ends with the old key alone.
+/// Breaks: the row names the first key that a DS can name. The settle writes the mark of a ZSK start. The
+/// answer is not looked up. The DS has no condition.
+#[test]
+fn a_person_starts_the_rollover_of_the_key_that_the_parent_names() {
+    for role in ROLES {
+        let case = format!("{role:?}");
+        let (zone, mut server) = Zoned::ready(role);
+        let old = signer::first_ds_key(&zone.file()).unwrap();
+        let started = server.start_of("start", role).unwrap();
+        is_doubled(&zone, &server, old, &case);
+        let serves = server.serves().unwrap();
+        assert!(serves > zone.serial, "{case}");
+        let brought = server.served().brought.unwrap().serial.value();
+        assert_eq!((started.serial, brought), (Some(serves), serves), "{case}");
+        assert_eq!(started.problem, None, "{case}");
+
+        let new = &zone.incoming()[0];
+        assert_eq!(started.tag, new.key().dnskey().key_tag(), "{case}");
+        let ds = started.ds.as_ref().unwrap();
+        assert_eq!(ds.ds, new.key().ds(zone.file().apex()).unwrap(), "{case}");
+        let wait = Lengths::default().dnskey;
+        assert_eq!(ds.waits_for, DsWaitsFor::Servers(wait), "{case}");
+        let text = ds.to_string();
+        assert!(text.contains("yet") && text.contains("73 hours"), "{text}");
+        assert_eq!(server.ds_states().len(), 2, "{case}");
+        let early = |state: &DsState| *state == DsState::Wait(DsWait::KeyChange);
+        assert!(server.ds_states().iter().all(early), "{case}");
+
+        let row = server.row("start");
+        assert_eq!(
+            row.origin,
+            ChangeOrigin::Api {
+                user: String::from("a person")
+            }
+        );
+        assert_eq!(row.state, CommandState::Activated, "{case}");
+        assert_eq!(KeysRow::of(&row).unwrap().kind, KeysKind::KeyRollover);
+        let octets = zone.keys.octets(CURRENT);
+        for _ in 0..2 {
+            assert_eq!(server.start_of("start", role).unwrap(), started, "{case}");
+            assert!(zone.keys.octets(CURRENT) == octets, "{case}");
+            assert_eq!(server.serves(), Ok(serves), "{case}");
+            drop(server);
+            server = zone.start();
+        }
+        zone.is_clean(&case);
+
+        server.choose(GoalChoice::Cancel);
+        server.step(&server.whole_look(&zone.file())).unwrap();
+        assert_eq!(zone.incoming().len(), 0, "{case}");
+        assert_eq!(signer::first_ds_key(&zone.file()), Ok(old), "{case}");
+        let again = server.start_of("start", role).unwrap();
+        assert_eq!((again.tag, again.ds), (started.tag, None), "{case}");
+    }
+}
+
+/// What is in the way of a start has a word of its own, and leaves no row, no key and no version.
+/// Breaks: each look left out. The first DS of another key counts. The bound on the records is the one of
+/// a change that a zone needs. A prepared key file counts for nothing.
+#[test]
+fn what_is_in_the_way_of_a_start_is_named() {
+    for case in [
+        "runs",
+        "runs zsk",
+        "no ds",
+        "other ds",
+        "frozen",
+        "held",
+        "large",
+        "other role",
+        "zsk",
+        "open",
+        "prepared",
+    ] {
+        let zone = match case {
+            "runs zsk" => Zoned::split(),
+            "open" => Zoned::with(KeyRole::Csk),
+            _ => Zoned::with(KeyRole::Ksk),
+        };
+        let mut server = zone.start();
+        let file = zone.file();
+        match case {
+            "no ds" => {}
+            "other ds" => server.get_ready(&new_split(&file)),
+            "runs zsk" => server.ripen(&file, 90),
+            _ => server.get_ready(&file),
+        }
+        let (mut most, mut role) = (usize::MAX, KeyRole::Ksk);
+        match case {
+            "runs" => drop(server.start_of("first", role).unwrap()),
+            "runs zsk" => drop(server.begin().unwrap()),
+            "frozen" => server.freeze(),
+            "held" => {
+                drop(server);
+                hold(&zone.disk.dir, APEX);
+                server = zone.start();
+            }
+            "large" => most = server.zone().served_count(),
+            "other role" => role = KeyRole::Csk,
+            "zsk" => role = KeyRole::Zsk,
+            // Another key for the zone, which is decided and has not its place.
+            "open" => {
+                role = KeyRole::Csk;
+                zone.keys.fail("commit", STEP, usize::MAX);
+                assert!(is_open(&server.change("first")));
+            }
+            "prepared" => zone.keys.put(NEXT, octets_of(&new_split(&file))),
+            _ => {}
+        }
+        let stands = || {
+            let files = zone.keys.names().into_iter();
+            let files: Vec<_> = files
+                .map(|name| (zone.keys.identity(&name), name))
+                .collect();
+            (files, server.serves())
+        };
+        let stood = stands();
+        let refused = with_most(most, || server.start_of("k", role)).unwrap_err();
+        let is_it = match case {
+            "runs" => matches!(&refused, StartRefused::Runs { role, .. } if *role == KeyRole::Ksk),
+            "runs zsk" => {
+                matches!(&refused, StartRefused::Runs { role, .. } if *role == KeyRole::Zsk)
+            }
+            "no ds" | "other ds" => matches!(refused, StartRefused::DsNotReady(_)),
+            "frozen" | "held" => matches!(refused, StartRefused::NotFree(_)),
+            "large" => refused.to_string().contains("records"),
+            "other role" => matches!(refused, StartRefused::OtherRole { .. }),
+            "zsk" => matches!(refused, StartRefused::Zsk),
+            "open" => matches!(
+                &refused,
+                StartRefused::KeysChange { command: Some(command), .. }
+                    if command.as_str() == "first"
+            ),
+            _ => matches!(refused, StartRefused::KeysChange { command: None, .. }),
+        };
+        assert!(is_it, "{case}: {refused:?}");
+        assert!(!server.has_row("k"), "{case}");
+        assert_eq!(stands(), stood, "{case}");
+        match case {
+            // The new key adds its record, and one more signature of the DNSKEY set.
+            "large" => drop(with_most(most + 2, || server.start_of("k", role)).unwrap()),
+            "prepared" => {
+                zone.keys.take(NEXT);
+                server.start_of("k", role).unwrap();
+            }
+            _ => {}
+        }
+    }
+}
+
+/// A start needs an admin. The right on each zone is not enough, also for the answer of a repeat. The
+/// rights are asked again under the lock that writes the key, so an admin whose rights were read too long
+/// ago then starts nothing.
+/// Breaks: the right on the zone alone is asked. The first look alone asks.
+#[test]
+fn a_start_needs_an_admin_in_each_turn() {
+    let role = KeyRole::Csk;
+    let admin = || Rights::of_role(Role::Admin);
+    let (zone, server) = Zoned::ready(role);
+    let refused = |name| {
+        let refused = server.start_by_whom(name, role, account(on_all_zones(), 0));
+        assert!(
+            matches!(
+                refused,
+                Err(StartRefused::Command(CommandError::NotAllowed { .. }))
+            ),
+            "{refused:?}"
+        );
+    };
+    refused("k");
+    {
+        let (_hooked, runs) = outside(|_, _| std::thread::sleep(Duration::from_secs(4)));
+        let late = server.start_by_whom("k", role, account(admin(), 17));
+        let is_late = matches!(late, Err(StartRefused::Command(CommandError::TooLate)));
+        assert!(is_late, "{late:?}");
+        assert!(runs.get() > 0, "the rights were too old before the run");
+    }
+    assert!(!server.has_row("k"));
+    assert_eq!(zone.keys.identity(CURRENT), Some(zone.from));
+    let started = server.start_by_whom("k", role, account(admin(), 0));
+    started.unwrap();
+    refused("k");
+}
+
+/// One start makes one key, also where its version is made with no lock and another change comes in
+/// between. The first DS wait is asked again in the turn that writes.
+/// Breaks: the reason is asked in the first look alone. Each turn makes a key.
+#[test]
+fn a_start_asks_again_after_its_run() {
+    for goes_back in [false, true] {
+        let (zone, server) = Zoned::ready(KeyRole::Csk);
+        let ready = signer::first_ds_key(&zone.file()).unwrap();
+        let (_hooked, runs) = outside(move |manager, _| {
+            if goes_back {
+                let held = manager.witness_lock();
+                let drops = |store: &SerialWitness, basis: &SigningBasis| {
+                    store.drop_ready(basis, &wire(APEX), ready)
+                };
+                held.as_ref().unwrap().on_signing(None, drops).unwrap();
+            }
+        });
+        let done = server.start_of("k", KeyRole::Csk);
+        assert!(runs.get() > 0);
+        match goes_back {
+            true => {
+                assert!(matches!(done, Err(StartRefused::DsNotReady(_))), "{done:?}");
+                assert_eq!(zone.keys.identity(CURRENT), Some(zone.from));
+                assert!(!server.has_row("k"));
+            }
+            false => {
+                let new = zone.incoming()[0].key().dnskey().key_tag();
+                assert_eq!(done.unwrap().tag, new);
+            }
+        }
+    }
+}
+
+/// The server stops at each step of a start. With no decision nothing is left. With one the next start
+/// goes on, because a person asked for it and no key goes, and the zone has both keys and the goal.
+/// Breaks: the start of the server fails it, as it fails the start of a ZSK rollover. The goal is not in
+/// the decision.
+#[test]
+fn a_start_goes_on_after_each_cut() {
+    for (cut, applies) in [
+        ("no decision", false),
+        ("the decision", true),
+        ("the rename", true),
+        ("the sync of the rename", true),
+        ("the result", true),
+    ] {
+        let (zone, server) = Zoned::ready(KeyRole::Csk);
+        let old = signer::first_ds_key(&zone.file()).unwrap();
+        match cut {
+            "no decision" => {
+                stop_proofs(&zone.disk, None);
+                server.store(SerialWitness::fail_next_write);
+            }
+            "the decision" => {
+                stop_proofs(&zone.disk, None);
+                server.store(SerialWitness::fail_next_write_after_commit);
+            }
+            "the rename" => zone.keys.fail("commit", STEP, usize::MAX),
+            "the sync of the rename" => zone.keys.fail_the_sync(),
+            _ => stop_ledger(&zone.disk),
+        }
+        let open = server.start_of("k", KeyRole::Csk).unwrap_err();
+        assert!(
+            matches!(open, StartRefused::Command(CommandError::NotSettled { .. })),
+            "{cut}: {open:?}"
+        );
+        drop(server);
+        zone.keys.heal();
+        match cut {
+            "no decision" | "the decision" => let_proofs(&zone.disk),
+            "the result" => zone.disk.outside("DROP TRIGGER no_end"),
+            _ => {}
+        }
+        for _ in 0..2 {
+            let server = zone.start();
+            let again = server.start_of("k", KeyRole::Csk);
+            assert_eq!(again.is_ok(), applies, "{cut}: {again:?}");
+            match applies {
+                true => is_doubled(&zone, &server, old, cut),
+                false => {
+                    assert_eq!(zone.keys.identity(CURRENT), Some(zone.from), "{cut}");
+                    assert_eq!(server.goal(), None, "{cut}");
+                }
+            }
+            zone.is_clean(cut);
+        }
+    }
+}
+
+/// The new key file is in place, and its version is lost. The answer says so, the goal is there, and
+/// nobody hears that a DS can go to the parent: no version has the new key, so no wait can begin. The
+/// next renewal makes the version with both keys, and the waits are about that one.
+/// Breaks: the goal comes with the version alone. The answer is a failure alone, or it has the serial of
+/// the lost version.
+#[test]
+fn a_start_with_no_version_waits_for_the_next_renewal() {
+    let (zone, server) = Zoned::ready(KeyRole::Csk);
+    let old = signer::first_ds_key(&zone.file()).unwrap();
+    zone.keys.fail_the_sync();
+    assert!(server.start_of("k", KeyRole::Csk).is_err());
+    std::fs::remove_file(zone.disk.path(Which::Next)).unwrap();
+    zone.keys.heal();
+    assert!(server.settle().is_empty());
+    let started = server.start_of("k", KeyRole::Csk).unwrap();
+    is_doubled(&zone, &server, old, "no version");
+    assert_eq!(server.served().brought, None);
+    assert_eq!(server.serves(), Ok(zone.serial));
+    assert_eq!(started.serial, None);
+    assert!(started.problem.is_some());
+    let ds = started.ds.unwrap();
+    assert_eq!(ds.waits_for, DsWaitsFor::Version);
+    assert!(ds.to_string().contains("yet"), "{ds}");
+    assert!(!server.ds_states().contains(&DsState::AddNow));
+    let file = zone.file();
+    let look = seen(&file, Serial::new(zone.serial));
+    let judged = judge(&file, None, &look);
+    assert_eq!(judged.needs(), []);
+    assert!(matches!(judged.next(&[]), NextStep::NotSettled));
+
+    let renewed = server.renew(T0 + 12 * DAY);
+    let Renewed::Moved { serial } = renewed else {
+        panic!("{renewed:?}");
+    };
+    assert_eq!(server.serves(), Ok(serial.value()));
+    is_doubled(&zone, &server, old, "renewed");
+    assert_eq!(server.served().brought.unwrap().serial, serial);
+    let version = server.zone();
+    let signers: BTreeSet<u16> = signers_of(&version);
+    let both: BTreeSet<u16> = (file.keys().iter())
+        .map(|key| key.key().dnskey().key_tag())
+        .collect();
+    assert_eq!(signers, both);
+    zone.is_clean("renewed");
+}

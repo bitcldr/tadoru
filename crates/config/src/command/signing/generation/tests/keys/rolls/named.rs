@@ -116,7 +116,7 @@ impl Server {
         });
     }
 
-    fn goal(&self) -> Option<RolloverGoal> {
+    pub(super) fn goal(&self) -> Option<RolloverGoal> {
         let rows = self.on_basis(|store, _| store.read_all());
         rows.signing.rollovers.first().map(|row| RolloverGoal {
             choice: match row.choice {

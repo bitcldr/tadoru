@@ -149,7 +149,7 @@ fn a_start_makes_another_key_for_a_taken_tag() {
         1,
     );
     assert!(old.is_err() && calls == 1);
-    assert!(new_zsk(SigningAlgorithm::RsaSha256).is_err());
+    assert!(new_key(KeyRole::Zsk, SigningAlgorithm::RsaSha256).is_err());
 }
 
 /// A look is good while it is under one hour old. One of another boot has no age.

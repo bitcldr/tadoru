@@ -16,7 +16,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use settings::error::ConfigError;
-use signer::{KeyFile, KeyFileId};
+use signer::{KeyFile, KeyFileId, RolloverState, StoredKey};
 use state::{
     ApexText, BaseRow, DecisionKind, DecisionResult, KeysKind, KeysRow, NewDecision, Outcome,
     SignedFact, SigningDecision, SigningTarget, StoreError, TargetRollover, TargetRow, TargetState,
@@ -1395,14 +1395,17 @@ fn keeps_file(id: &ZoneId, fault: Option<KeyFileFault>) -> NotRenewed {
 }
 
 /// The row of the change that gives `zone` the key file `file`, where the file `retired` leaves. `None`
-/// where a DS record can name no key of it.
+/// where a DS record can name no key of it. In a rollover of that key it names the new one.
 fn row_of(
     (kind, what): (KeysKind, &str),
     (zone, retired): (&Zone, Option<&RetiredName>),
     file: &KeyFile,
     done: &KeysChanged,
 ) -> Option<KeysRow> {
-    let named = file.keys().iter().find(|key| key.can_have_a_ds())?;
+    let mut named = file.keys().iter().filter(|key| key.can_have_a_ds());
+    let first = named.next()?;
+    let is_new = |key: &&StoredKey| key.state() == RolloverState::Incoming;
+    let named = named.find(is_new).unwrap_or(first);
     let key = named.key();
     Some(KeysRow {
         kind,

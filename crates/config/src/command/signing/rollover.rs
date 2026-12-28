@@ -36,6 +36,7 @@ use crate::command::witness::apex_key;
 use crate::command::{CommandError, ConfigManager};
 
 pub(in crate::command) mod seen;
+pub(in crate::command) mod start;
 
 const DAY: i64 = 24 * 60 * 60;
 /// How old the look at the servers can be at the decision of a step. A server that went back to an
@@ -235,7 +236,12 @@ impl Rests {
     /// What the change that gives the zone the key file `file` does to its rollover, for the store.
     pub(super) fn step(&self, file: &KeyFile) -> Result<Option<TargetRollover>, End> {
         let ends = match self {
-            Self::Ready => return Ok(Some(TargetRollover::StartZsk)),
+            Self::Ready => {
+                return Ok(Some(match rolls_named_key(file) {
+                    true => TargetRollover::Start,
+                    false => TargetRollover::StartZsk,
+                }));
+            }
             Self::Looked(looked) => looked.ends,
         };
         Ok(match ends {
@@ -310,7 +316,10 @@ impl SigningHandle<'_> {
             (KeysKind::ZskRollover, "start a rollover of the ZSK", None),
             Rests::Ready,
             &|base| manager.can_start(id, base),
-            &|file, revision| started(|| manager.own_file(id, file), new_zsk, revision),
+            &|file, revision| {
+                let make = |algorithm| new_key(KeyRole::Zsk, algorithm);
+                started(|| manager.own_file(id, file), make, revision)
+            },
         )
     }
 
@@ -556,8 +565,8 @@ impl From<RolloverError> for NotMade {
     }
 }
 
-/// A new ZSK for a key file of `algorithm`.
-fn new_zsk(algorithm: SigningAlgorithm) -> Result<StoredKey, NotMade> {
+/// A new key of the role `role` for a key file of `algorithm`.
+fn new_key(role: KeyRole, algorithm: SigningAlgorithm) -> Result<StoredKey, NotMade> {
     let algorithm = match algorithm {
         SigningAlgorithm::EcdsaP256Sha256 => NewKeyAlgorithm::EcdsaP256Sha256,
         SigningAlgorithm::Ed25519 => NewKeyAlgorithm::Ed25519,
@@ -565,11 +574,11 @@ fn new_zsk(algorithm: SigningAlgorithm) -> Result<StoredKey, NotMade> {
             return Err(NotMade(String::from("this server makes no RSA key")));
         }
     };
-    StoredKey::generate(algorithm, KeyRole::Zsk, RolloverState::Incoming)
+    StoredKey::generate(algorithm, role, RolloverState::Incoming)
         .map_err(|error| NotMade(error.to_string()))
 }
 
-/// The file of `read` with a new ZSK of `make` that signs nothing yet.
+/// The file of `read` with a new key of `make` beside those that it has.
 fn started(
     read: impl Fn() -> Result<KeyFile, NotMade>,
     mut make: impl FnMut(SigningAlgorithm) -> Result<StoredKey, NotMade>,

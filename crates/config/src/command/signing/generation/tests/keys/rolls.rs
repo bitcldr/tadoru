@@ -24,6 +24,7 @@ use crate::command::signing::version::hooks::with_most;
 
 mod cancel;
 mod named;
+mod start;
 
 type Taken = Result<KeyFileId, NotRolled>;
 
@@ -300,6 +301,17 @@ impl Server {
         }
     }
 
+    fn freeze(&self) {
+        let by = (
+            crate::command::tests::by_hand(),
+            crate::command::Authority::Socket,
+            tadoru_core::Acting::server(),
+        );
+        let name = CommandId::new("freeze").unwrap();
+        let made = with_later_build(|| self.manager.zones().freeze(&id(), name, by, at(15)));
+        assert!(matches!(made, Ok(crate::command::Freeze::Made(_))));
+    }
+
     fn begin(&self) -> Taken {
         self.manager.zones().signing().start_zsk_rollover(&id())
     }
@@ -429,17 +441,7 @@ fn a_start_asks_for_its_reason() {
         let mut most = usize::MAX;
         match case {
             "no days" => drop(server.save("days", split_for(0)).unwrap()),
-            "frozen" => {
-                let by = (
-                    crate::command::tests::by_hand(),
-                    crate::command::Authority::Socket,
-                    tadoru_core::Acting::server(),
-                );
-                let name = CommandId::new("freeze").unwrap();
-                let made =
-                    with_later_build(|| server.manager.zones().freeze(&id(), name, by, at(15)));
-                assert!(matches!(made, Ok(crate::command::Freeze::Made(_))));
-            }
+            "frozen" => server.freeze(),
             "held" => {
                 drop(server);
                 hold(&zone.disk.dir, APEX);

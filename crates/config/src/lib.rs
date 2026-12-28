@@ -90,8 +90,8 @@ pub use command::{
     with_key_files, withheld_summary, witness_list,
 };
 pub use command::{
-    Client, DoubtShare, KeyImport, KeyImported, KeyOutcome, SignChoice, SignOn, SignOnError,
-    TurnedOn,
+    Client, DoubtShare, DsWaitsFor, KeyImport, KeyImported, KeyOutcome, LaterDs, RolloverStarted,
+    SignChoice, SignOn, SignOnError, StartRefused, StartRollover, TurnedOn,
 };
 pub use command::{
     ClockBlock, ExpiryOutcome, PassedOver, SweepCheck, SweepFinished, SweepRecorded,
