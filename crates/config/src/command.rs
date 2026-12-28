@@ -580,7 +580,9 @@ pub(in crate::command) use applying::Locked;
 pub use builders::with_key_files;
 pub(crate) use files::read_as_text;
 use files::{check_sign_in_alone, has_other_sign_in, reads_empty_when_absent, scope_of};
-pub use handles::{ActsHandle, SigningHandle, StoppedHandle, WitnessHandle, ZonesHandle};
+pub use handles::{
+    ActsHandle, EarlyHandle, SigningHandle, StoppedHandle, WitnessHandle, ZonesHandle,
+};
 pub use withheld::{WithheldRows, withheld_summary};
 // The hooks that the tests of this crate name at the path of the applier.
 #[cfg(test)]
@@ -596,6 +598,7 @@ pub use hooks::{
     hold_every_zone_for_tests, hold_witness_for_tests, limit_files_for_tests, note_due_for_tests,
     open_change_for_tests, publish_view_for_tests, set_checkpoint_limits_for_tests,
     set_room_for_tests, stop_zone_for_tests, uncheck_hand_edits_for_tests,
+    writers_waiting_for_tests,
 };
 #[cfg(all(debug_assertions, any(test, feature = "test-support")))]
 pub use hooks::{older_build_for_tests, refuse_dry_judge_for_tests, sign_by_the_host_for_tests};
@@ -1370,7 +1373,10 @@ impl ConfigManager {
     ///
     /// The word of `command` is asked first, for what its names touch and for what the first try did
     /// (`command/touched.rs`), so a caller who lost the right gets no answer of before.
-    pub fn repeat_of(&self, command: &Command) -> Result<Option<CommandError>, CommandError> {
+    pub(crate) fn repeat_of(
+        &self,
+        command: &Command,
+    ) -> Result<Option<CommandError>, CommandError> {
         self.ask_names(command)?;
         let Some(recorded) = self.control.newest_attempt(&command.id)? else {
             return Ok(None);

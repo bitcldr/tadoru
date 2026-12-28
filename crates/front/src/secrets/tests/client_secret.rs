@@ -191,7 +191,7 @@ async fn no_change_of_the_configuration_goes_between_the_provider_and_the_rename
                             .unwrap();
                     }));
                     let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
-                    while manager.writers_waiting_for_tests() == 0
+                    while config::writers_waiting_for_tests(&manager) == 0
                         && !seen.load(std::sync::atomic::Ordering::SeqCst)
                     {
                         assert!(std::time::Instant::now() < until, "no change came");

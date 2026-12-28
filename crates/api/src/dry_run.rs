@@ -840,7 +840,7 @@ async fn ledger_answer(
 ) -> Option<axum::response::Response> {
     let config = Arc::clone(&state.config);
     let command = caller.command(named.clone(), None, payload.clone());
-    let reading = tokio::task::spawn_blocking(move || config.repeat_of(&command));
+    let reading = tokio::task::spawn_blocking(move || config.early().repeat_of(&command));
     match tokio::time::timeout_at(deadline, reading).await {
         Ok(Ok(Ok(None) | Ok(Some(CommandError::Unfinished { .. })))) => None,
         Ok(Ok(Ok(Some(error)))) => {

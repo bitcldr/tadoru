@@ -121,7 +121,7 @@ pub async fn repeat(
         return Some(Err(crate::routes::ledger_unread()));
     }
     let config = Arc::clone(config);
-    let read = tokio::task::spawn_blocking(move || config.repeat_of(&command));
+    let read = tokio::task::spawn_blocking(move || config.early().repeat_of(&command));
     match tokio::time::timeout_at(deadline, read).await {
         Err(_) => Some(Err(crate::routes::ledger_unread())),
         Ok(Ok(Ok(None))) => None,

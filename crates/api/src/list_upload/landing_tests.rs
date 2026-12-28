@@ -709,7 +709,7 @@ async fn an_unsettled_command_of_the_key_is_no_repeat_for_the_look() {
     }));
     assert!(crashed.is_err());
     assert!(matches!(
-        manager.repeat_of(&ask(id.clone())).unwrap(),
+        manager.early().repeat_of(&ask(id.clone())).unwrap(),
         Some(config::CommandError::Unfinished { .. })
     ));
     assert!(

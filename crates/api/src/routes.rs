@@ -728,7 +728,7 @@ pub(crate) async fn repeat_answer(
     warned: Warned,
 ) -> Option<axum::response::Response> {
     let config = std::sync::Arc::clone(&state.config);
-    let read = tokio::task::spawn_blocking(move || config.repeat_of(&command)).await;
+    let read = tokio::task::spawn_blocking(move || config.early().repeat_of(&command)).await;
     match read {
         Ok(Ok(found)) => {
             settled(found).map(|error| refused(state, caller, &error, no_refinement, warned))

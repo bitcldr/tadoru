@@ -2,7 +2,7 @@
 //!
 //! The methods of the manager are filed by aggregate. The order of the commands and the generations
 //! stay on `ConfigManager`, and the zones, the serial witness and the server stopped each have a
-//! handle (`zones()`, `witness()`, `stopped()`). This test holds the count, so a new public method
+//! handle (`zones()`, `witness()`, `early()`, `stopped()`). This test holds the count, so a new public method
 //! is filed with its aggregate, not added to the manager.
 //!
 //! The test reads every Rust file of `src`, under every `cfg`, and each file outside `src` that a
@@ -32,7 +32,7 @@ use std::path::{Component, Path, PathBuf};
 const MOST: usize = 50;
 
 /// Methods that every reading of the crate finds, so a scan that reads nothing cannot pass.
-const KNOWN: [&str; 5] = ["open", "submit", "zones", "witness", "stopped"];
+const KNOWN: [&str; 6] = ["open", "submit", "zones", "witness", "early", "stopped"];
 
 /// Impl headers that name `ConfigManager` and add no method that a caller of the manager reaches,
 /// each as the scan reads it (one line, single spaces, to its `{`) with why. None stands today.
@@ -469,7 +469,7 @@ fn config_manager_has_at_most_fifty_public_methods() {
     assert!(
         found.methods.len() <= MOST,
         "ConfigManager has {} public methods, more than {MOST}. File the new one behind its handle \
-         (zones(), witness() or stopped()), or make it private to the crate:\n{}",
+         (zones(), witness(), early() or stopped()), or make it private to the crate:\n{}",
         found.methods.len(),
         listed.join("\n")
     );

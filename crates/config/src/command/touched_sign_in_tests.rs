@@ -1203,13 +1203,13 @@ fn the_early_look_says_what_the_save_asks() {
         for word in [Word::Role, Word::Proof, Word::ProofByPhone] {
             let asked = on(&admin(word), name, payload.clone());
             assert_eq!(
-                manager.word_for(&asked, Again::Never, NOW).unwrap(),
+                manager.early().word_for(&asked, Again::Never, NOW).unwrap(),
                 needs,
                 "{name}"
             );
         }
         let operator = on(&proved(Role::Operator), name, payload.clone());
-        match manager.word_for(&operator, Again::Never, NOW) {
+        match manager.early().word_for(&operator, Again::Never, NOW) {
             Ok(word) => assert_eq!((word, needs), (Word::Role, Word::Role), "{name}"),
             Err(CommandError::NotAllowed {
                 missing: Touched::AdminOnly { .. },
@@ -1278,6 +1278,7 @@ fn an_operator_hears_of_no_stronger_word() {
             };
             let asked = || on(&operator, "operator", change.clone());
             let early = manager
+                .early()
                 .word_for(&asked(), Again::Never, NOW)
                 .expect_err("an operator has no word for it");
             let saved = manager
@@ -1299,7 +1300,10 @@ fn a_word_that_got_narrower_after_the_early_look_is_asked_again() {
     let (_dir, manager, _) = from_old_to_new(90, 90);
     let text = format!("{}# another note\n", days(90));
     let change = on(&admin(Word::Proof), "note", replace(FILE, &text));
-    let early = manager.word_for(&change, Again::Never, NOW).unwrap();
+    let early = manager
+        .early()
+        .word_for(&change, Again::Never, NOW)
+        .unwrap();
     assert_eq!(early, Word::Proof);
     submit(&manager, "narrower", replace(FILE, &days(30)));
     assert_eq!(missing(&manager, change), PHONE);
@@ -1324,7 +1328,7 @@ fn a_repeat_with_no_proof_gets_the_first_answer() {
     ] {
         let bare = on(&admin(Word::Role), name, payload.clone());
         assert!(manager.repeat_of(&bare).is_err(), "{name}");
-        match manager.stored_for(&bare).unwrap() {
+        match manager.early().stored_for(&bare).unwrap() {
             Some(CommandError::AlreadyApplied(applied)) => {
                 assert_eq!(applied.revision, revision, "{name}");
             }
@@ -1335,14 +1339,19 @@ fn a_repeat_with_no_proof_gets_the_first_answer() {
             proved(Role::Operator),
             role(Role::Viewer),
         ] {
-            let asked = manager.stored_for(&on(&lost, name, payload.clone()));
+            let asked = manager
+                .early()
+                .stored_for(&on(&lost, name, payload.clone()));
             assert!(
                 matches!(asked, Err(CommandError::NotAllowed { .. })),
                 "{name}: {asked:?}"
             );
         }
         let fresh = on(&admin(Word::Role), "fresh", payload);
-        assert!(manager.stored_for(&fresh).unwrap().is_none(), "{name}");
+        assert!(
+            manager.early().stored_for(&fresh).unwrap().is_none(),
+            "{name}"
+        );
     }
     assert_eq!(state_of(&manager), before);
 }
@@ -1360,12 +1369,12 @@ fn an_operator_repeats_an_ordinary_change() {
         )
     };
     let landed = passes(&manager, change());
-    match manager.stored_for(&change()).unwrap() {
+    match manager.early().stored_for(&change()).unwrap() {
         Some(CommandError::AlreadyApplied(applied)) => assert_eq!(applied.revision, landed),
         other => panic!("{other:?}"),
     }
     let viewer = on(&role(Role::Viewer), "edit", change().payload);
-    assert!(manager.stored_for(&viewer).is_err());
+    assert!(manager.early().stored_for(&viewer).is_err());
 }
 
 /// An edit by hand and a restore of the files widen the setting with no word of a person. Break: the need is

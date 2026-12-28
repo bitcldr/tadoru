@@ -66,7 +66,7 @@ pub use command::hooks::{
     hold_applier_for_tests, hold_every_zone_for_tests, hold_witness_for_tests,
     limit_files_for_tests, note_due_for_tests, open_change_for_tests, publish_view_for_tests,
     set_checkpoint_limits_for_tests, set_room_for_tests, stop_zone_for_tests,
-    uncheck_hand_edits_for_tests,
+    uncheck_hand_edits_for_tests, writers_waiting_for_tests,
 };
 #[cfg(all(debug_assertions, any(test, feature = "test-support")))]
 pub use command::hooks::{
@@ -75,10 +75,10 @@ pub use command::hooks::{
 pub use command::{
     ActsHandle, Against, Applied, AskId, By, CheckedChange, Checkpointed, Command, CommandError,
     CommandOutcome, ConfigManager, Cut, CutDecision, DifferenceLists, DryRun, DsState, DsTimes,
-    DsWait, Freeze, Gone, Granting, HandCheckpoint, HostClock, JournalCommandError, JournalCount,
-    KeyFaultKind, LongExpire, MachineRefusal, MoveOutcome, MovedSerial, NextStart, NotMade,
-    NotRenewed, NotRolled, OfferedWay, OldMark, OverrideError, Overwrite, ParentKind, Payload,
-    Preview, Projected, PublicKey, RecordTag, Remake, RemakeDecision, Renewal, RenewalDue,
+    DsWait, EarlyHandle, Freeze, Gone, Granting, HandCheckpoint, HostClock, JournalCommandError,
+    JournalCount, KeyFaultKind, LongExpire, MachineRefusal, MoveOutcome, MovedSerial, NextStart,
+    NotMade, NotRenewed, NotRolled, OfferedWay, OldMark, OverrideError, Overwrite, ParentKind,
+    Payload, Preview, Projected, PublicKey, RecordTag, Remake, RemakeDecision, Renewal, RenewalDue,
     RenewalState, Renewed, Replayed, SeenVersions, ShowError, ShownState, SignWarning,
     SigningHandle, SigningShown, SigningStop, SkippedFiles, Stated, StatedFlagsError, Statement,
     StatementDecision, StatementMade, StepAsk, StopReason, StopWait, StoppedCheckpoint,

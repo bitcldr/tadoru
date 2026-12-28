@@ -46,6 +46,13 @@ pub struct ActsHandle<'a> {
     pub(in crate::command) manager: &'a ConfigManager,
 }
 
+/// What a route asks before it submits a command: whether the ledger has the answer already, and which word
+/// of the person the command needs. It applies nothing.
+#[derive(Clone, Copy)]
+pub struct EarlyHandle<'a> {
+    pub(in crate::command) manager: &'a ConfigManager,
+}
+
 impl ActsHandle<'_> {
     /// [`ControlStore::begin_act`]: where it gives an error, the act must not run.
     pub fn begin(self, act: &state::NewAct<'_>) -> Result<Option<state::ActId>, StoreError> {
@@ -168,6 +175,11 @@ impl ConfigManager {
         ActsHandle { manager: self }
     }
 
+    /// What a route asks before it submits a command to this manager.
+    pub const fn early(&self) -> EarlyHandle<'_> {
+        EarlyHandle { manager: self }
+    }
+
     /// What runs on this manager with the server stopped.
     pub const fn stopped(&self) -> StoppedHandle<'_> {
         StoppedHandle { manager: self }
@@ -179,4 +191,5 @@ const _: () = assert!(size_of::<ZonesHandle<'static>>() == size_of::<&ConfigMana
 const _: () = assert!(size_of::<WitnessHandle<'static>>() == size_of::<&ConfigManager>());
 const _: () = assert!(size_of::<SigningHandle<'static>>() == size_of::<&ConfigManager>());
 const _: () = assert!(size_of::<ActsHandle<'static>>() == size_of::<&ConfigManager>());
+const _: () = assert!(size_of::<EarlyHandle<'static>>() == size_of::<&ConfigManager>());
 const _: () = assert!(size_of::<StoppedHandle<'static>>() == size_of::<&ConfigManager>());

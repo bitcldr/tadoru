@@ -2034,7 +2034,6 @@ item	crates/config/src/command/copies.rs	command::copies::hooks::row_fails_at	fn
 item	crates/config/src/command/copies.rs	command::copies::hooks::std	use	not(test)
 item	crates/config/src/command/copies.rs	command::copies::hooks::super	use	not(test)
 item	crates/config/src/command/copies.rs	command::copies::hooks::workers	fn	not(test)
-item	crates/config/src/command/hooks.rs	command::hooks::ConfigManager	impl	any(test, all(debug_assertions, feature = "test-support"))
 item	crates/config/src/command/hooks.rs	command::hooks::CrashBefore	enum	any(test, all(debug_assertions, feature = "test-support"))
 item	crates/config/src/command/hooks.rs	command::hooks::Held	struct	any(test, all(debug_assertions, feature = "test-support"))
 item	crates/config/src/command/hooks.rs	command::hooks::admit_any_count_for_tests	fn	all(any(test, all(debug_assertions, feature = "test-support")), any(test, all(debug_assertions, feature = "test-support")))

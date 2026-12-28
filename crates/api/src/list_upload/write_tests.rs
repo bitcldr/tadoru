@@ -75,7 +75,11 @@ fn ask(id: config::CommandId) -> config::Command {
 
 /// The command rows of the ledger whose id is `id`.
 fn rows_of(manager: &config::ConfigManager, id: &config::CommandId) -> bool {
-    manager.repeat_of(&ask(id.clone())).unwrap().is_some()
+    manager
+        .early()
+        .repeat_of(&ask(id.clone()))
+        .unwrap()
+        .is_some()
 }
 
 fn problem<T: std::fmt::Debug>(answer: Result<T, Problem>) -> Problem {

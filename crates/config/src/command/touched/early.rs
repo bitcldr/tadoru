@@ -9,7 +9,8 @@ use tadoru_core::rights::{Authority, Touched, Word};
 use tadoru_core::{Again, UnixSeconds};
 
 use super::super::applying::Purpose;
-use super::super::{Command, CommandError, ConfigManager, refuse_no_revision};
+use super::super::handles::EarlyHandle;
+use super::super::{Command, CommandError, refuse_no_revision};
 
 /// `command` on the word `word` of the same account. The socket and the server have every word.
 fn on_word(command: &Command, word: Word) -> Command {
@@ -20,12 +21,22 @@ fn on_word(command: &Command, word: Word) -> Command {
     command
 }
 
-impl ConfigManager {
-    /// [`ConfigManager::repeat_of`] for a caller who shows no proof with a repeat: the caller is asked for all
+impl EarlyHandle<'_> {
+    /// The answer that a repeat of `command` gets, where the ledger holds it. `None` where the ledger holds no
+    /// command of that id. The word of `command` is asked first.
+    ///
+    /// # Errors
+    ///
+    /// [`CommandError::NotAllowed`] where the caller lost the right, and the errors of a read of the ledger.
+    pub fn repeat_of(self, command: &Command) -> Result<Option<CommandError>, CommandError> {
+        self.manager.repeat_of(command)
+    }
+
+    /// [`EarlyHandle::repeat_of`] for a caller who shows no proof with a repeat: the caller is asked for all
     /// that the first try touched, but for the proof of the person. So a person who lost a right gets no answer
     /// of before. It applies nothing.
     ///
-    /// One limit, which [`ConfigManager::repeat_of`] has too: what the first try touched comes from the
+    /// One limit, which [`EarlyHandle::repeat_of`] has too: what the first try touched comes from the
     /// files of its revision. Where the server no longer keeps them, only the names of the files are asked. Then
     /// a person who lost the role of an administrator still gets the answer of an own change, which holds its
     /// revision and no value.
@@ -35,8 +46,8 @@ impl ConfigManager {
     ///
     /// # Errors
     ///
-    /// Those of [`ConfigManager::repeat_of`].
-    pub fn stored_for(&self, command: &Command) -> Result<Option<CommandError>, CommandError> {
+    /// Those of [`EarlyHandle::repeat_of`].
+    pub fn stored_for(self, command: &Command) -> Result<Option<CommandError>, CommandError> {
         self.repeat_of(&on_word(command, Word::ProofByPhone))
     }
 
@@ -50,14 +61,14 @@ impl ConfigManager {
     /// [`CommandError::NotAllowed`] where no word is enough, because the account lacks a right, and the errors
     /// of a read of the state.
     pub fn word_for(
-        &self,
+        self,
         command: &Command,
         again: Again,
         now: UnixSeconds,
     ) -> Result<Word, CommandError> {
-        refuse_no_revision(&command.payload, &self.roots)?;
-        self.in_turns(|guard, _| {
-            let applying = self.hold_by(guard, Purpose::Read)?;
+        refuse_no_revision(&command.payload, &self.manager.roots)?;
+        self.manager.in_turns(|guard, _| {
+            let applying = self.manager.hold_by(guard, Purpose::Read)?;
             let mut word = Word::Role;
             // The names of the payload are asked before its files, so the second round can ask for more. The
             // word grows in each round, so this ends. A person who is no admin is refused with every word.
