@@ -68,7 +68,7 @@ fn restores_with_its_warning(witnessed: bool) {
     {
         let manager = open(&roots).unwrap();
         if witnessed {
-            let _claim = crate::cli::tests::owned(&roots.state.path);
+            let _claim = crate::cli::tests::held_as_server(&roots.state.path);
             manager
                 .witness()
                 .open_witness(state::backup::now())

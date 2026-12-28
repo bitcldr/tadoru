@@ -11,7 +11,7 @@ use std::sync::Arc;
 /// published, or the error that stops it.
 fn a_start(roots: &Roots) -> Result<Arc<settings::Live>, String> {
     config::make_roots(roots).unwrap();
-    let _claim = owned(&roots.state.path);
+    let _claim = held_as_server(&roots.state.path);
     let now = state::backup::now();
     let live = Arc::new(settings::Live::starting());
     let manager = ConfigManager::open(roots)

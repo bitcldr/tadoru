@@ -9,7 +9,7 @@ use crate::cli::tests::adopted;
 #[test]
 fn a_key_rotation_needs_the_root_and_an_acme_source() {
     let (_dir, roots) = adopted();
-    let held = crate::cli::tests::owned(&roots.state.path);
+    let held = crate::cli::tests::held_as_server(&roots.state.path);
     let problem = rotate_account_key(&roots).expect_err("it is held");
     assert!(problem.contains("Stop the server"), "{problem}");
     drop(held);

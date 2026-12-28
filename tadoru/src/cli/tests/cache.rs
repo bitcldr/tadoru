@@ -87,7 +87,7 @@ fn an_offline_flush_needs_the_state_root_to_itself() {
         all: true,
     };
 
-    let held = crate::cli::tests::owned(&roots.state.path);
+    let held = crate::cli::tests::held_as_server(&roots.state.path);
     let refused = cache_offline(&roots, &all).expect_err("the lock is held");
     assert!(refused.contains("another command holds it"), "{refused}");
     assert!(file.exists(), "a refusal deleted the file");

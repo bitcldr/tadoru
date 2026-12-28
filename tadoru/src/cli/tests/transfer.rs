@@ -87,10 +87,10 @@ struct Fake {
 impl Fake {
     /// The fake on the socket of `roots`. The lock of the state root seems held by this process,
     /// which the fake runs in, and `server` holds it.
-    fn on(roots: &Roots, steps: Vec<Step>) -> (Self, state::Owner) {
+    fn on(roots: &Roots, steps: Vec<Step>) -> (Self, state::owner::testing::Held) {
         LOCK_PID
             .with(|held| held.set(Some(Some(rustix::process::getpid().as_raw_nonzero().get()))));
-        let server = crate::cli::tests::owned(&roots.state.path);
+        let server = crate::cli::tests::held_as_server(&roots.state.path);
         let listener = UnixListener::bind(roots.runtime.path.join(crate::socket::SOCKET)).unwrap();
         let seen = Arc::new(Mutex::new(Vec::new()));
         let saw = Arc::clone(&seen);

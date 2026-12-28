@@ -158,7 +158,7 @@ fn a_start_after_a_write_reads_the_new_value() {
 #[test]
 fn a_held_lock_refuses_a_write_and_reads_no_value() {
     let (_dir, roots) = stopped();
-    let _server = crate::cli::tests::owned(&roots.state.path);
+    let _server = crate::cli::tests::held_as_server(&roots.state.path);
     let (read, write) = rustix::pipe::pipe().unwrap();
     put(write.as_fd(), b"v\n").unwrap();
     drop(write);
@@ -418,7 +418,7 @@ fn no_text_of_a_write_holds_its_value() {
 fn a_descriptor_of_the_lock_file_held_before_is_no_proof_for_a_write() {
     let (_dir, roots, a, b) = linked_roots();
     let _inherited = std::fs::File::open(a.join(state::owner::FILE)).unwrap();
-    let _server = crate::cli::tests::owned(&a);
+    let _server = crate::cli::tests::held_as_server(&a);
     swap_link_after_the_check(&roots, &b);
     let said = set_from(&roots, b"new");
     assert!(

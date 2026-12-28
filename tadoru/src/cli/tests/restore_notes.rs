@@ -33,7 +33,7 @@ const RECORDS: &str = "$TTL 300\n@ IN SOA ns admin ( 1 3600 600 604800 300 )\n@ 
 #[cfg(debug_assertions)]
 fn started(roots: &Roots) -> (ConfigManager, Arc<settings::Live>) {
     config::make_roots(roots).unwrap();
-    let _claim = crate::cli::tests::owned(&roots.state.path);
+    let _claim = crate::cli::tests::held_as_server(&roots.state.path);
     let now = state::backup::now();
     let live = Arc::new(settings::Live::starting());
     let manager = ConfigManager::open(roots)

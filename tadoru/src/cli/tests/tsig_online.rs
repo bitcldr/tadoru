@@ -155,7 +155,7 @@ fn add_over(
 ) -> (Told, Vec<u8>, Vec<Request>) {
     let dir = tempfile::tempdir().unwrap();
     let roots = roots_in(dir.path());
-    let _server = crate::cli::tests::owned(&roots.state.path);
+    let _server = crate::cli::tests::held_as_server(&roots.state.path);
     let source = given.map(|(form, bytes)| {
         let path = dir.path().join("given");
         std::fs::write(&path, bytes).unwrap();
@@ -185,7 +185,7 @@ fn add_over(
 fn over<T>(answers: Vec<(u16, String)>, run: impl FnOnce(&Roots) -> T) -> (T, Vec<Request>) {
     let dir = tempfile::tempdir().unwrap();
     let roots = roots_in(dir.path());
-    let _server = crate::cli::tests::owned(&roots.state.path);
+    let _server = crate::cli::tests::held_as_server(&roots.state.path);
     let fake = Fake::on(&roots, answers);
     let told = run(&roots);
     (told, fake.seen())

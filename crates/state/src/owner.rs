@@ -245,14 +245,111 @@ pub mod testing {
         }
     }
 
-    /// [`Owner::take`], tried again as [`retried`] says.
+    /// [`Owner::take`], tried again as [`retried`] says, and one time alone where this thread holds
+    /// the root with a [`Held`].
     pub fn take(state_root: &Path) -> Result<Owner, StoreError> {
-        retried(|| Owner::take(state_root))
+        match hooks::held_here(state_root) {
+            true => Owner::take(state_root),
+            false => retried(|| Owner::take(state_root)),
+        }
     }
 
-    /// [`Owner::take_existing`], tried again as [`retried`] says.
+    /// [`Owner::take_existing`], tried again as [`take`] says.
     pub fn take_existing(state_root: &Path) -> Result<Owner, StoreError> {
-        retried(|| Owner::take_existing(state_root))
+        match hooks::held_here(state_root) {
+            true => Owner::take_existing(state_root),
+            false => retried(|| Owner::take_existing(state_root)),
+        }
+    }
+
+    /// The claim of a state root that a test holds in place of a running server, while a command
+    /// that must be refused runs on the same thread. A take of this thread on the same path is
+    /// refused at once, because no other try can end in another way. It stays on its thread, and a
+    /// take of another thread tries again as always.
+    #[derive(Debug)]
+    pub struct Held {
+        // First, so no take sees the mark once the claim is free.
+        _mark: hooks::Mark,
+        _owner: Owner,
+    }
+
+    /// Take the claim of `state_root`, and hold it as [`Held`] says.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`take`].
+    pub fn hold(state_root: &Path) -> Result<Held, StoreError> {
+        let owner = take(state_root)?;
+        Ok(Held {
+            _mark: hooks::marked(state_root),
+            _owner: owner,
+        })
+    }
+
+    /// The marks of the state roots that a thread holds with a [`Held`].
+    #[cfg(any(test, debug_assertions))]
+    pub(crate) mod hooks {
+        use std::cell::RefCell;
+        use std::marker::PhantomData;
+        use std::path::{Path, PathBuf};
+
+        thread_local! {
+            /// The state roots that this thread holds.
+            static HELD: RefCell<Vec<PathBuf>> = const { RefCell::new(Vec::new()) };
+        }
+
+        /// The mark of one held state root. It goes with its value, on the thread that made it.
+        #[derive(Debug)]
+        pub(crate) struct Mark {
+            path: PathBuf,
+            _thread: PhantomData<*const ()>,
+        }
+
+        /// Mark `state_root` as held by this thread.
+        pub(crate) fn marked(state_root: &Path) -> Mark {
+            let path = state_root.to_path_buf();
+            HELD.with_borrow_mut(|held| held.push(path.clone()));
+            Mark {
+                path,
+                _thread: PhantomData,
+            }
+        }
+
+        impl Drop for Mark {
+            fn drop(&mut self) {
+                HELD.with_borrow_mut(|held| {
+                    if let Some(at) = held.iter().position(|path| *path == self.path) {
+                        held.swap_remove(at);
+                    }
+                });
+            }
+        }
+
+        /// Whether this thread holds `state_root`.
+        pub(crate) fn held_here(state_root: &Path) -> bool {
+            HELD.with_borrow(|held| held.iter().any(|path| path == state_root))
+        }
+    }
+
+    /// The fallback of the hooks: with no debug assertions nothing is marked, and each take tries
+    /// again as always.
+    #[cfg(not(any(test, debug_assertions)))]
+    mod hooks {
+        use std::path::Path;
+
+        /// No mark.
+        #[derive(Debug)]
+        pub(super) struct Mark;
+
+        /// Mark nothing.
+        pub(super) fn marked(_: &Path) -> Mark {
+            Mark
+        }
+
+        /// No take is refused at once.
+        pub(super) fn held_here(_: &Path) -> bool {
+            false
+        }
     }
 }
 

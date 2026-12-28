@@ -2378,7 +2378,7 @@ fn an_import_with_an_include_is_refused() {
 fn an_import_beside_a_held_root_names_the_way_out() {
     let (dir, roots) = adopted();
     let file = zone_file(&dir, "home.zone", ZONE);
-    let _held = crate::cli::tests::owned(&roots.state.path);
+    let _held = crate::cli::tests::held_as_server(&roots.state.path);
     let refused =
         import_zone(&roots, "home-arpa", Some("home.arpa"), &file).expect_err("the lock is taken");
     assert!(
@@ -2614,7 +2614,7 @@ fn an_export_refuses_a_lock_that_no_server_holds() {
     let (dir, roots) = adopted();
     let file = zone_file(&dir, "home.zone", ZONE);
     import_zone(&roots, "home-arpa", Some("home.arpa"), &file).unwrap();
-    let held = crate::cli::tests::owned(&roots.state.path);
+    let held = crate::cli::tests::held_as_server(&roots.state.path);
     let refused = zone_text(&roots, "home-arpa").expect_err("another command line");
     assert!(refused.contains("another command line"), "{refused}");
     drop(held);

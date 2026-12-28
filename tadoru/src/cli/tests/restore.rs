@@ -284,7 +284,7 @@ fn a_backup_says_which_revision_a_rollback_after_its_restore_refuses() {
     {
         // The lock held, the lock of pruning made and a server on the socket, as a running
         // server has them.
-        let _server = crate::cli::tests::owned(&roots.state.path);
+        let _server = crate::cli::tests::held_as_server(&roots.state.path);
         state::prune_lock::PruneLock::make(&roots.state.path).unwrap();
         fake_server(&roots.runtime.path, |_| http("200 OK", "", ""));
         backup_reporting(

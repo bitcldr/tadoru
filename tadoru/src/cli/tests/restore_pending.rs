@@ -162,7 +162,7 @@ fn recover_pending_sets_a_damaged_record_aside() {
     let (_dir, roots) = adopted();
     let record = roots.state.path.join(PENDING_LISTS);
     std::fs::write(&record, "lists = [").unwrap();
-    let held = crate::cli::tests::owned(&roots.state.path);
+    let held = crate::cli::tests::held_as_server(&roots.state.path);
     let refused = recovered_pending(&roots, 0).unwrap_err();
     assert!(
         refused.contains("Stop the process that holds it"),

@@ -667,7 +667,7 @@ fn another_user_with_the_server_stopped_is_refused() {
 #[test]
 fn a_held_lock_with_nobody_on_the_socket_is_refused() {
     let (_dir, roots) = stopped();
-    let _server = crate::cli::tests::owned(&roots.state.path);
+    let _server = crate::cli::tests::held_as_server(&roots.state.path);
     let ran = made(&roots, "a.example", TsigAlgorithm::HmacSha256);
     assert!(
         refused(&ran.told).starts_with("the state root is locked, and no server answers on "),

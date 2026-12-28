@@ -88,6 +88,12 @@ pub(super) fn owned(state_root: &Path) -> state::Owner {
     state::owner::testing::take(state_root).expect("the test takes the state root")
 }
 
+/// The claim of the state root at `state_root`, held in place of a running server: a command of the
+/// same thread is refused with no second try ([`state::owner::testing::Held`]).
+pub(super) fn held_as_server(state_root: &Path) -> state::owner::testing::Held {
+    state::owner::testing::hold(state_root).expect("the test takes the state root")
+}
+
 /// `attempt`, tried again for a moment while another process holds the lock of the state root
 /// ([`state::owner::testing::retried`]).
 pub(super) fn retried<T>(attempt: impl FnMut() -> Result<T, String>) -> Result<T, String> {

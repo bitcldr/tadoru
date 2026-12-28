@@ -10,7 +10,7 @@ use std::sync::Arc;
 /// check of the running revision, the replay with its publish, and the moves of the witness. `then`
 /// is what the server does before it stops. Gives what it published.
 fn a_start(roots: &Roots, then: impl FnOnce(&ConfigManager)) -> Arc<settings::Live> {
-    let _claim = owned(&roots.state.path);
+    let _claim = held_as_server(&roots.state.path);
     let now = state::backup::now();
     let live = Arc::new(settings::Live::starting());
     let manager = ConfigManager::open(roots)

@@ -57,6 +57,46 @@ fn one_take_at_a_time_and_the_next_one_is_told() {
     drop(testing::take_existing(dir.path()).expect("it was given up"));
 }
 
+/// A claim that a test holds in place of a server refuses the takes of its thread with no wait, and only
+/// for its own root and until its drop. Breaks: a mark that names no path, and a drop that leaves the mark.
+#[test]
+fn a_held_claim_ends_the_tries_for_its_own_root() {
+    use testing::hooks::held_here;
+    let (dir, other) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let claim = testing::hold(dir.path()).unwrap();
+    assert!(held_here(dir.path()));
+    assert!(!held_here(other.path()));
+    assert!(held(testing::take(dir.path())).contains(HELD));
+    assert!(held(testing::take_existing(dir.path())).contains(HELD));
+    drop(testing::take(other.path()).unwrap());
+    drop(claim);
+    assert!(!held_here(dir.path()));
+    drop(testing::take_existing(dir.path()).unwrap());
+}
+
+/// A take tries again for 2 seconds of real time where another thread holds the claim, whether that
+/// thread holds it in place of a server or not. The control: a take of the holding thread is refused at
+/// once. Breaks: a take with one try, and a mark that every thread of the process sees.
+#[test]
+fn a_take_beside_another_holder_tries_again_for_two_seconds() {
+    let dir = tempfile::tempdir().unwrap();
+    let _claim = testing::hold(dir.path()).unwrap();
+    for take in [testing::take, testing::take_existing] {
+        std::thread::scope(|scope| {
+            let waited = scope.spawn(|| {
+                let began = Instant::now();
+                assert!(held(take(dir.path())).contains(HELD));
+                began.elapsed()
+            });
+            let waited = waited.join().unwrap();
+            assert!(waited >= Duration::from_secs(2), "{waited:?}");
+        });
+        let began = Instant::now();
+        assert!(held(take(dir.path())).contains(HELD));
+        assert!(began.elapsed() < Duration::from_secs(2));
+    }
+}
+
 /// A close of another descriptor of the lock file in the holder does not let the lock go, as the
 /// lock of SQLite of an older build did. Break: a lock of `fcntl`, which that close lets go.
 #[test]

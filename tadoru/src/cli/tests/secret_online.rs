@@ -417,7 +417,7 @@ fn the_body_of_a_write_reads_back_as_its_value() {
 fn a_held_lock_with_the_server_on_the_socket_writes_over_one_connection() {
     let dir = tempfile::tempdir().unwrap();
     let roots = roots_in(dir.path());
-    let _server = crate::cli::tests::owned(&roots.state.path);
+    let _server = crate::cli::tests::held_as_server(&roots.state.path);
     let fake = Fake::on(
         &roots,
         vec![answer(200, LISTED), answer(200, r#"{"reload":"served"}"#)],
@@ -459,7 +459,7 @@ fn a_held_lock_with_the_server_on_the_socket_writes_over_one_connection() {
 fn a_clear_over_the_socket_sends_delete() {
     let dir = tempfile::tempdir().unwrap();
     let roots = roots_in(dir.path());
-    let _server = crate::cli::tests::owned(&roots.state.path);
+    let _server = crate::cli::tests::held_as_server(&roots.state.path);
     let fake = Fake::on(
         &roots,
         vec![answer(200, LISTED), answer(200, r#"{"reload":"none"}"#)],
@@ -577,7 +577,7 @@ fn each_answer_of_a_write_has_its_words_and_no_value() {
     for (step, expected) in cases {
         let dir = tempfile::tempdir().unwrap();
         let roots = roots_in(dir.path());
-        let _server = crate::cli::tests::owned(&roots.state.path);
+        let _server = crate::cli::tests::held_as_server(&roots.state.path);
         let fake = Fake::on(&roots, vec![answer(200, LISTED), step]);
         let said = set_with(&roots, MARKER);
         let text = printed(&said);
@@ -614,7 +614,7 @@ fn each_answer_of_a_write_has_its_words_and_no_value() {
 fn a_refused_list_stops_before_the_value_and_names_the_command() {
     let dir = tempfile::tempdir().unwrap();
     let roots = roots_in(dir.path());
-    let _server = crate::cli::tests::owned(&roots.state.path);
+    let _server = crate::cli::tests::held_as_server(&roots.state.path);
     let fake = Fake::on(&roots, vec![problem(401, "unauthorized", "no")]);
     let (read, probe) = input("kept");
     let said = set(&roots, NAME, read.as_fd(), std::io::stderr().as_fd());
@@ -680,7 +680,7 @@ fn a_refused_list_stops_before_the_value_and_names_the_command() {
 fn a_server_that_knows_no_such_secret_gets_no_change() {
     let dir = tempfile::tempdir().unwrap();
     let roots = roots_in(dir.path());
-    let _server = crate::cli::tests::owned(&roots.state.path);
+    let _server = crate::cli::tests::held_as_server(&roots.state.path);
     let only = r#"{"secrets":[{"name":"tls_pkcs12_password","set":true,"readable":false,"reason":"a_newer_word"}]}"#;
     let fake = Fake::on(&roots, vec![answer(200, only)]);
     let (read, _probe) = input("v");
@@ -708,7 +708,7 @@ fn a_process_of_another_user_on_the_socket_gets_nothing() {
     let roots = roots_in(dir.path());
     let uid = rustix::process::geteuid().as_raw();
     // The lock held, and a peer that the kernel names as user 12345.
-    let server = crate::cli::tests::owned(&roots.state.path);
+    let server = crate::cli::tests::held_as_server(&roots.state.path);
     let fake = Fake::on(&roots, vec![answer(200, LISTED)]);
     crate::socket::held::PEER_UID.with(|peer| peer.set(Some(12345)));
     let said = set_with(&roots, MARKER);
@@ -750,7 +750,7 @@ fn a_process_of_another_user_on_the_socket_gets_nothing() {
 fn a_server_that_does_not_hold_this_state_root_gets_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let roots = roots_in(dir.path());
-    let server = crate::cli::tests::owned(&roots.state.path);
+    let server = crate::cli::tests::held_as_server(&roots.state.path);
     let words = |peer: &str| {
         format!(
             "the server on {} does not hold the state root {}, so nothing was sent to it: the \
@@ -776,7 +776,7 @@ fn a_server_that_does_not_hold_this_state_root_gets_nothing() {
     assert!(fake.finish().0.is_empty());
 
     std::fs::remove_file(socket_of(&roots)).unwrap();
-    let _server = crate::cli::tests::owned(&roots.state.path);
+    let _server = crate::cli::tests::held_as_server(&roots.state.path);
     lock_held_by(Some(me()));
     crate::socket::held::PEER_PID.with(|pid| pid.set(Some(1)));
     let fake = Fake::on(&roots, vec![answer(200, LISTED)]);
@@ -846,7 +846,7 @@ fn names_in(path: &Path) -> Vec<String> {
 fn a_held_lock_with_nobody_on_the_socket_says_what_was_seen() {
     let dir = tempfile::tempdir().unwrap();
     let roots = roots_in(dir.path());
-    let _server = crate::cli::tests::owned(&roots.state.path);
+    let _server = crate::cli::tests::held_as_server(&roots.state.path);
     let said = clear(&roots, NAME);
     assert_eq!(
         refused(&said).0,
@@ -873,7 +873,7 @@ fn a_held_lock_with_nobody_on_the_socket_says_what_was_seen() {
 fn a_listener_that_takes_the_name_after_the_list_gets_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let roots = roots_in(dir.path());
-    let _server = crate::cli::tests::owned(&roots.state.path);
+    let _server = crate::cli::tests::held_as_server(&roots.state.path);
     let fake = Fake::on(
         &roots,
         vec![
@@ -899,7 +899,7 @@ fn a_listener_that_takes_the_name_after_the_list_gets_nothing() {
 fn a_connection_that_ends_says_whether_the_write_left() {
     let dir = tempfile::tempdir().unwrap();
     let roots = roots_in(dir.path());
-    let _server = crate::cli::tests::owned(&roots.state.path);
+    let _server = crate::cli::tests::held_as_server(&roots.state.path);
     let fake = Fake::on(&roots, vec![Step::AnswerAndClose(200, LISTED.to_owned())]);
     let said = set_with(&roots, MARKER);
     let (text, code) = refused(&said);
@@ -946,7 +946,7 @@ fn a_connection_that_ends_says_whether_the_write_left() {
 fn the_list_over_the_socket_and_with_nobody_there() {
     let dir = tempfile::tempdir().unwrap();
     let roots = roots_in(dir.path());
-    let _server = crate::cli::tests::owned(&roots.state.path);
+    let _server = crate::cli::tests::held_as_server(&roots.state.path);
     let said = list(&roots);
     let (text, _) = refused(&said);
     let start = "the state root is locked, and no server answers on ";
@@ -992,7 +992,7 @@ fn the_list_over_the_socket_and_with_nobody_there() {
 fn a_shared_secret_goes_to_its_own_route() {
     let dir = tempfile::tempdir().unwrap();
     let roots = roots_in(dir.path());
-    let _server = crate::cli::tests::owned(&roots.state.path);
+    let _server = crate::cli::tests::held_as_server(&roots.state.path);
     let shared = r#"{"secrets":[{"name":"oidc_client_secret","set":false,"readable":true}]}"#;
     let steps = || vec![answer(200, shared), answer(200, r#"{"reload":"none"}"#)];
     let fake = Fake::on(&roots, steps());
@@ -1037,7 +1037,7 @@ fn a_shared_secret_goes_to_its_own_route() {
 fn an_older_server_gets_no_value_of_a_shared_secret() {
     let dir = tempfile::tempdir().unwrap();
     let roots = roots_in(dir.path());
-    let _server = crate::cli::tests::owned(&roots.state.path);
+    let _server = crate::cli::tests::held_as_server(&roots.state.path);
     let (missing, named) = (problem(404, "not-found", "no"), answer(200, LISTED));
     for (step, words) in [
         (
@@ -1087,7 +1087,7 @@ fn an_older_server_gets_no_value_of_a_shared_secret() {
 fn a_list_does_not_go_from_the_socket_to_the_files() {
     let dir = tempfile::tempdir().unwrap();
     let roots = roots_in(dir.path());
-    let server = crate::cli::tests::owned(&roots.state.path);
+    let server = crate::cli::tests::held_as_server(&roots.state.path);
     let fake = Fake::on(&roots, vec![Step::TakeAndClose]);
     let said = list(&roots);
     drop(server);
@@ -1418,7 +1418,7 @@ fn a_server_that_is_not_dumpable_is_proven_by_the_lock_table() {
     let dir = tempfile::tempdir().unwrap();
     let roots = roots_in(dir.path());
     let (child, steps) = child_server(&roots, "open-hidden");
-    let claim = crate::cli::tests::owned(&roots.state.path);
+    let claim = crate::cli::tests::held_as_server(&roots.state.path);
     let said = list(&roots);
     let asked = steps.path().join("asked").exists();
     let pid = child.id();

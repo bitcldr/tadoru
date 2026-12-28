@@ -16,7 +16,7 @@ const UNFINISHED: &str = "a restore of this state root started and did not finis
 pub(super) fn a_start(roots: &Roots) {
     // A start takes the lock of the state root first, which makes its file.
     config::make_roots(roots).unwrap();
-    let _claim = crate::cli::tests::owned(&roots.state.path);
+    let _claim = crate::cli::tests::held_as_server(&roots.state.path);
     state::testing::state_file(&roots.state.path).unwrap();
     let now = state::backup::now();
     let live = std::sync::Arc::new(settings::Live::starting());

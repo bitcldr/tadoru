@@ -85,7 +85,7 @@ fn names(path: &Path) -> Vec<String> {
 fn a_held_lock_is_refused_with_what_was_seen() {
     let (_dir, roots) = stopped();
     put_secret(&roots.state.path, "kept");
-    let _server = crate::cli::tests::owned(&roots.state.path);
+    let _server = crate::cli::tests::held_as_server(&roots.state.path);
     let said = clear(&roots, NAME);
     assert!(
         refused(&said).starts_with("the state root is locked, and no server answers on "),
@@ -117,7 +117,7 @@ fn a_held_lock_with_a_socket_that_cannot_be_asked_is_refused_with_its_error() {
     }
     let (_dir, roots) = stopped();
     put_secret(&roots.state.path, "kept");
-    let _server = crate::cli::tests::owned(&roots.state.path);
+    let _server = crate::cli::tests::held_as_server(&roots.state.path);
     let socket = roots.runtime.path.join(crate::socket::SOCKET);
     let _listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
     std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o000)).unwrap();
@@ -441,7 +441,7 @@ fn swap_link_after_the_check(roots: &Roots, to: &Path) {
 fn a_descriptor_of_the_lock_file_held_before_is_no_proof() {
     let (_dir, roots, a, b) = linked_roots();
     let _inherited = std::fs::File::open(a.join(state::owner::FILE)).unwrap();
-    let _server = crate::cli::tests::owned(&a);
+    let _server = crate::cli::tests::held_as_server(&a);
     assert!(
         refused(&clear(&roots, NAME)).starts_with("the state root is locked"),
         "the server holds the root that the link names"
