@@ -2279,7 +2279,8 @@ No update of a client brings a signed zone close to that end in one step, becaus
 SOA whose serial leaves fewer than 33,554,432 serials. The log then has the warning `an update of a signed
 zone is refused, because its SOA serial leaves too few serials for later signatures`. It comes at most
 once a minute for each zone, with the serial that was `asked` for, the `serial` of the zone, how many
-serials would be `left`, how many are `needed`, and how many updates were `refused` since the last line.
+serials would be `left`, how many are `needed`, and how many updates were `refused` since the last line. A
+zone that has fewer left still takes an SOA with the serial that the server would give next.
 
 A serial that grows by the date, such as `2026110401`, takes centuries to get there. A jump of the
 serial by hand, or a scheme that adds a large step, gets there sooner. Plan a new history before the

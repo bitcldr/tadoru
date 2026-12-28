@@ -240,6 +240,40 @@ fn an_soa_leaves_serials_for_later_signatures() {
     assert_eq!(moved(&server.run.renew(T0 + 20 * DAY)), largest + 3);
 }
 
+/// An update that waits for its turn is judged at the time of that turn. The zone counts by the time and
+/// has few serials left. The serial that it would take in this turn passes, though it was ahead of the
+/// own one when the update arrived. One more is refused.
+/// Break: the room is judged at the arrival of the update.
+#[test]
+fn an_update_that_waits_is_judged_in_its_turn() {
+    let (fixture, keys, _) = signed();
+    let server = keyed_with(&fixture, &keys, "serial = \"unixtime\"\n");
+    assert!(is_applied(&sent(&server, "first", &[address("a", 9)])));
+    drop(server);
+    let row = fixture.row();
+    assert!(row.serial.value() > u32::try_from(NOW).unwrap());
+    let first = Serial::new(row.serial.value().wrapping_sub(HALF - 100_000));
+    let near = state::WitnessRow { first, ..row };
+    fixture.store().write_row_as_is(&near).unwrap();
+    let server = Updated::of(&fixture, &keys);
+    let zone = server.run.zone();
+    let own = zone.served_soa().serial.value() + 100;
+    let [arrives, turn] = [own - 30, own].map(|at| UnixSeconds::new(i64::from(at)));
+    let send = |name: &str, asked: u32| {
+        let update = by_key(name, update_with(&[soa(&zone, Serial::new(asked), |_| {})]));
+        let zones = server.run.manager.zones();
+        zones.submit_update_while(update, arrives, Client::OF_THE_SERVER, &|| turn)
+    };
+    let more = send("more", own + 1);
+    assert!(
+        matches!(more, Err(UpdateFailed::Refused { .. })),
+        "{more:?}"
+    );
+    let done = send("own", own);
+    assert!(is_applied(&done), "{done:?}");
+    assert_eq!(server.run.serves(), Ok(own));
+}
+
 /// A date and a small step pass as before, from a history that began at a small serial.
 /// Break: the room is so large that a date does not fit.
 #[test]

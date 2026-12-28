@@ -10,7 +10,7 @@ use zone::{SIGNED_ROOM, ZoneId};
 use super::renew::Read;
 use super::write::{NotWritten, SignedWrite};
 use crate::command::ConfigManager;
-use crate::command::witness::{system_time, witnessed_of};
+use crate::command::witness::witnessed_of;
 
 /// The time between two lines of one zone. A client can send an update as often as it wants.
 const LINE_EVERY: Duration = Duration::from_secs(60);
@@ -60,10 +60,10 @@ impl ConfigManager {
     ) -> Result<(), NotWritten> {
         // A row that reads as damaged is refused with the version.
         let row = read.row.as_ref().and_then(witnessed_of);
-        let (Some(asked), Some(row)) = (write.asked, row) else {
+        let (Some((asked, at)), Some(row)) = (write.asked, row) else {
             return Ok(());
         };
-        if !row.takes_room(asked, write.scheme, system_time(write.now)) {
+        if !row.takes_room(asked, write.scheme, at) {
             return Ok(());
         }
         let (id, left) = (read.zone.id(), row.room_after(asked));

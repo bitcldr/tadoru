@@ -221,7 +221,7 @@ impl Fixture {
         self.root().join("zones/example-test").join(which.name())
     }
 
-    fn store(&self) -> SerialWitness {
+    pub(in crate::command::signing) fn store(&self) -> SerialWitness {
         state::testing::witness(&self.root()).unwrap()
     }
 
