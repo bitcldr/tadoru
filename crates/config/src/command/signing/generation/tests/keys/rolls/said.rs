@@ -11,6 +11,7 @@ use tadoru_core::rights::{Authority, Rights};
 use super::super::on::{account, on_all_zones};
 use super::named::{AT_ZONE, MODES, address, needs_another};
 use super::*;
+use crate::command::signing::audit::tests::BAD_OVERRIDE;
 use crate::command::signing::preview::OverrideError;
 use crate::command::signing::rollover::said::{RolloverWord, SayRefused, SayRollover, SourcesSeen};
 
@@ -287,6 +288,35 @@ fn a_word_ends_by_its_receipt_after_each_cut() {
                 zone.is_clean(&case);
             }
         }
+    }
+}
+
+/// The receipt of a word is there, its row has no end, and one row of the overrides does not read. A start
+/// that proves nothing of the name ends before it publishes anything, so no look uses the word before its
+/// proof.
+/// Break: a receipt names only what ended a signing or a hold.
+#[test]
+fn a_start_proves_a_word_where_the_ledger_gives_no_override() {
+    for (word, _) in words() {
+        let (zone, server) = Zoned::doubled(KeyMode::Csk, other_goal(word));
+        zone.disk.outside(
+            "CREATE TRIGGER no_end BEFORE UPDATE ON signing_overrides
+             BEGIN SELECT RAISE(ABORT, 'the ledger takes no write, for a test'); END",
+        );
+        assert!(is_not_settled(&server.say("k", word)));
+        assert!(server.has_receipt(), "{word:?}");
+        drop(server);
+        zone.disk.outside("DROP TRIGGER no_end");
+        zone.disk.outside(BAD_OVERRIDE);
+        stop_proofs(&zone.disk, None);
+        let error = zone.recovers(|_| {}).unwrap_err();
+        assert!(error.contains("takes no write"), "{word:?}: {error}");
+        assert!(error.contains(APEX), "{word:?}: {error}");
+        let_proofs(&zone.disk);
+        let server = zone.start();
+        let row = server.override_row("k").unwrap();
+        assert_eq!(row.state, AuditState::Applied, "{word:?}: {:?}", row.result);
+        assert!(server.has(word) && !server.has_receipt(), "{word:?}");
     }
 }
 

@@ -495,12 +495,18 @@ pub(in crate::witness) fn read(connection: &Connection) -> Result<SigningRows, S
         line_of,
     )?;
     targets.sort_by(|one, other| (&one.apex, &one.command).cmp(&(&other.apex, &other.command)));
-    // The state of a target lies behind its frames, so the two short columns before them come first.
+    // The state of a target lies behind its frames, so the two short columns before them come first. The
+    // second half goes by the few decisions, and a target that is in both halves comes once.
     let ended = every(
         connection,
         ("signing_targets", MAX_TARGETS),
         "SELECT command, apex, fact FROM signing_targets
-             WHERE (fact = 'end' OR ends_hold = 1) AND state = 'done' ORDER BY command, apex",
+             WHERE (fact = 'end' OR ends_hold = 1) AND state = 'done'
+         UNION
+         SELECT t.command, t.apex, t.fact
+             FROM signing_decisions AS d JOIN signing_targets AS t ON t.command = d.command
+             WHERE d.kind IN ('release', 'said')
+         ORDER BY command, apex",
         |row| {
             let (cells, apex) = Cells::of_apex(row, "signing_targets", 1)?;
             let command = CommandId::new(cells.command(0)?);

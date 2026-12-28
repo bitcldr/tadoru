@@ -181,10 +181,9 @@ impl Locked<'_> {
     /// each one of a receipt. It runs at a start, before anything is published. A start with no
     /// override writes nothing. An override that a generation carries out is left out, because the
     /// recovery of that generation proves its rows, or the start withholds the name. The names of the
-    /// receipts come from the last read of the whole witness, so none of them is read here. The receipt of
-    /// words about a rollover names none there, because the words end nothing. Its override names the apex
-    /// here, and [`Self::settle_override`] proves the words before it ends their row. The proof of a row lets
-    /// no name go that a change with no proven end withholds.
+    /// receipts come from the last read of the whole witness, so none of them is read here, and each one
+    /// is proven also where the ledger does not give its open overrides. The proof of a row lets no name go
+    /// that a change with no proven end withholds.
     ///
     /// # Errors
     ///
@@ -533,4 +532,4 @@ impl Locked<'_> {
 
 #[cfg(all(test, debug_assertions))]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-mod tests;
+pub(super) mod tests;

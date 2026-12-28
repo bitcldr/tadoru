@@ -600,6 +600,8 @@ impl Locked<'_> {
             State::Publishing | State::Result => Ok(()),
             State::Deciding | State::OtherKind | State::Dropping => return false,
         };
+        // The proof below lets these names go, and the clients get them only with the next publication.
+        let withheld = self.withheld_for(command);
         let ended = walked.and_then(|()| {
             // The pointer can stand on another revision now than the one that serves.
             self.owner().put(command, Some(State::Publishing));
@@ -634,16 +636,16 @@ impl Locked<'_> {
                     "a change of signed zones that the start left is not at its end, so no other \
                      change is taken. A later pass over the configuration root tries it again"
                 );
-                self.serve_what_is_proven(command, now);
+                self.serve_what_is_proven(command, withheld, now);
             }
         }
         true
     }
 
     /// Judge the ends of the change `command` once more, whose last step waits, and give the clients each
-    /// name whose end is proven by now. Another zone of the change can wait for a person.
-    fn serve_what_is_proven(&self, command: &CommandId, now: UnixSeconds) {
-        let withheld = self.withheld_for(command);
+    /// name of `withheld` whose end is proven by now. These are the names that waited for the change before
+    /// this try of it. Another zone of the change can wait for a person.
+    fn serve_what_is_proven(&self, command: &CommandId, withheld: Vec<Vec<u8>>, now: UnixSeconds) {
         let served = self.withholds_ends_of(command, now).and_then(|()| {
             if withheld.is_empty() || !self.withheld_for(command).is_empty() {
                 return Ok(());
@@ -738,6 +740,9 @@ impl Locked<'_> {
     /// The rows alone say of such a name that it can serve with no signature. The store itself protects a
     /// name whose end is still owed, and a target that failed ends no signing.
     ///
+    /// The ledger can say that the end was proven, and then the witness needs no write. Where the ledger
+    /// does not read, it says nothing, and the witness alone proves the end.
+    ///
     /// # Errors
     ///
     /// The read of the change that failed. Nothing then says which names these are.
@@ -751,8 +756,20 @@ impl Locked<'_> {
             .filter(is_ended)
             .map(|stored| stored.target.apex.clone())
             .collect();
+        let is_told = |decision: &SigningDecision| {
+            self.says_the_end_of(decision).unwrap_or_else(|error| {
+                let problem = error.to_string();
+                tracing::warn!(
+                    command = command.as_str(),
+                    problem,
+                    "the ledger does not say whether the end of a change of signed zones was proven, \
+                     so the witness proves it once more"
+                );
+                false
+            })
+        };
         if let Some(decision) = decision.as_ref().filter(|_| !apexes.is_empty())
-            && (self.says_the_end_of(decision)?
+            && (is_told(decision)
                 || self
                     .proven(decision, self.generations.current()?, now)
                     .is_ok())
@@ -803,12 +820,21 @@ impl Locked<'_> {
         let DecisionKind::Generation { revision, .. } = decision.head.kind else {
             return Ok(false);
         };
-        let row = self.control.get(&decision.head.command)?;
+        let row = self.row_in_ledger(&decision.head.command)?;
         Ok(row.is_some_and(|row| {
             row.revision == Some(Revision::new(revision))
                 && row.state == CommandState::Activated
                 && row.problem == sentence_of(decision)
         }))
+    }
+
+    /// The row of `command` in the ledger, whose change of signed zones is at its end.
+    fn row_in_ledger(&self, command: &CommandId) -> Result<Option<state::Recorded>, StoreError> {
+        #[cfg(test)]
+        if let Some(error) = walk::tests::untold() {
+            return Err(error);
+        }
+        self.control.get(command)
     }
 
     /// The names that this start withholds until the end of `command` is proven.
@@ -883,7 +909,7 @@ impl Locked<'_> {
         if self.waits_for_its_end(decision)? {
             return Ok(false);
         }
-        let row = self.control.get(&decision.head.command)?;
+        let row = self.row_in_ledger(&decision.head.command)?;
         let row = row.filter(|row| row.revision == Some(Revision::new(revision)));
         Ok(row.is_none_or(|row| match row.state {
             CommandState::Received | CommandState::Staged => false,
@@ -962,7 +988,7 @@ impl Locked<'_> {
         };
         let revision = Revision::new(revision);
         let runs = was_made(decision, current);
-        let row = self.control.get(&head.command)?;
+        let row = self.row_in_ledger(&head.command)?;
         let row = row.filter(|row| row.revision == Some(revision));
         let is_own = match &row {
             Some(row) => row.state != CommandState::Activated,

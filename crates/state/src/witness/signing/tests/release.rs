@@ -120,7 +120,8 @@ fn ready(dir: &tempfile::TempDir) -> DsReady {
 /// writes a receipt that is ended and that holds each part of the change. A renewal with the key
 /// goes on after it. The waits and the end of the first DS wait go only where the key changes. With no
 /// hold, another key alone is a reason.
-/// Breaks: the key is left out. The hold stays. The waits or the end of the first wait stay, or go with
+/// Breaks: the key is left out. The hold stays. An ordinary read does not give the name of the receipt, or
+/// gives it twice. The waits or the end of the first wait stay, or go with
 /// the same key.
 #[test]
 fn a_release_ends_the_hold_and_serves_the_version() {
@@ -174,6 +175,13 @@ fn a_release_ends_the_hold_and_serves_the_version() {
             assert_eq!(after.served_signed, [served], "{case}");
             assert_eq!(after.waits.is_empty(), key != is(KEY), "{case}");
             assert_eq!(after.open().count(), 0, "{case}");
+            // Its name comes once, whether the release ended a hold or not.
+            let named = EndedLine {
+                command: name.clone(),
+                apex: apex("a.test"),
+                is_of_signing: false,
+            };
+            assert_eq!(after.ended, [named], "{case}");
 
             let receipt = store.decision(&name).unwrap().unwrap();
             let restore = (held == Held::Restore).then_some(ID);

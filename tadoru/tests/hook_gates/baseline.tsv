@@ -168,6 +168,7 @@ finding	b	crates/config/src/command/row_changes.rs	store_converted	a statement u
 finding	b	crates/config/src/command/signing/admission.rs	wait	a statement under cfg(test): tests::freed
 finding	b	crates/config/src/command/signing/end.rs	discard_own	a statement under cfg(test): if let Some
 finding	b	crates/config/src/command/signing/end.rs	next_header	a statement under cfg(test): if let Some
+finding	b	crates/config/src/command/signing/owed.rs	row_in_ledger	a statement under cfg(test): if let Some
 finding	b	crates/config/src/command/signing/walk.rs	decision_of	a statement under cfg(test): if let Some
 finding	b	crates/config/src/command/view.rs	built_view	a statement under cfg(test): VIEWS_BUILT.with
 finding	b	crates/dns-proto/src/compress.rs	-	a field under cfg(test): labels: std::cell::Cell<u64>

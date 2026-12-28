@@ -461,6 +461,17 @@ impl Zoned {
             .start_with(Clock::Synchronized, T0, self.keys.clone())
     }
 
+    /// The recovery of a start that publishes nothing, where `before` runs right before it.
+    fn recovers(&self, before: impl FnOnce(&ConfigManager)) -> Result<(), String> {
+        let manager = ConfigManager::open(&roots_of(&self.disk.dir)).unwrap();
+        let own = self.keys.clone();
+        let manager = crate::command::with_key_files(manager, move || Ok(Box::new(own.clone())));
+        let _witness = manager.witness().open_witness(at(10)).unwrap();
+        before(&manager);
+        let recovered = manager.recover(at(10));
+        recovered.map(drop).map_err(|error| error.to_string())
+    }
+
     /// The key file that the store of the serial witness ties to the last signed version.
     fn served_key(&self) -> Option<KeyFileId> {
         served_key_of(&self.disk)

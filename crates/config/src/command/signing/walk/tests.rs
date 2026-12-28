@@ -42,6 +42,17 @@ thread_local! {
     /// How many reads of a decision on this thread work, and how many fail after them.
     pub(in crate::command::signing) static UNREAD: std::cell::Cell<Option<(usize, usize)>> =
         const { std::cell::Cell::new(None) };
+    /// Whether each read of the row of a change in the ledger fails on this thread.
+    pub(in crate::command::signing) static UNTOLD: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
+}
+
+/// The error of a read of the row of a change in the ledger, where a test asked for one.
+pub(in crate::command::signing) fn untold() -> Option<StoreError> {
+    UNTOLD.get().then(|| StoreError::Failed {
+        operation: "reading a command",
+        problem: String::from("the ledger does not read, for a test"),
+    })
 }
 
 /// The error of a read of a decision, where a test asked for one.

@@ -513,7 +513,8 @@ fn said<'a>(command: &'a CommandId, at: &'a [u8], goal: u64) -> SaidStep<'a> {
 /// A person who chooses gives the rollover a goal with a new number. The statements go and the waits
 /// stay, because a wait names its goal. The receipt is there with it. No number comes twice, also after
 /// a restore and a start.
-/// Breaks: the statements stay. The number comes from the largest row. There is no receipt.
+/// Breaks: the statements stay. The number comes from the largest row. There is no receipt, or an ordinary
+/// read does not give its name.
 #[test]
 fn a_choice_has_a_number_of_its_own_and_a_receipt() {
     let (dir, store) = store();
@@ -557,6 +558,12 @@ fn a_choice_has_a_number_of_its_own_and_a_receipt() {
     };
     assert_eq!((held.rollovers, held.facts.len()), (vec![expected], 0));
     assert_eq!(held.waits.len(), 1);
+    let named = [&one, &three, &two].map(|command| EndedLine {
+        command: command.clone(),
+        apex: name.clone(),
+        is_of_signing: false,
+    });
+    assert_eq!(held.ended, named);
     for command in [&one, &two, &three] {
         let receipt = store.decision(command).unwrap().unwrap();
         assert_eq!(receipt.head.kind, DecisionKind::Said);

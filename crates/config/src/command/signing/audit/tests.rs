@@ -58,6 +58,14 @@ impl Cut {
     fn after_the_row() -> Self {
         let fixture = Fixture::new();
         hold(&fixture.dir, APEX);
+        let before = fixture.serial();
+        let cut = Self { fixture, before };
+        cut.asks();
+        cut
+    }
+
+    /// The audit row of the person.
+    fn asks(&self) {
         let row = asked(&wire(APEX), OverrideWay::Serve);
         let new = NewOverride {
             audit: row.audit,
@@ -69,10 +77,8 @@ impl Cut {
             shown: &row.shown,
             said: &row.said,
         };
-        let ledger = ControlStore::open(&fixture.root()).unwrap();
+        let ledger = ControlStore::open(&self.fixture.root()).unwrap();
         ledger.record_override(&new, at(3)).unwrap();
-        let before = fixture.serial();
-        Self { fixture, before }
     }
 
     /// A cut right after the write that ended the hold, whose receipt names `audit`.
@@ -84,6 +90,31 @@ impl Cut {
 
     /// The write that ends the hold, whose receipt names `audit`.
     fn releases(&self, audit: [u8; 16]) {
+        self.releases_from(ServedKey::NotServed, audit);
+    }
+
+    /// A cut right after the write that gave a zone with no hold another key file, whose receipt names
+    /// `audit`.
+    fn after_another_key(audit: [u8; 16]) -> Self {
+        const OLD: [u8; 32] = [5; 32];
+        let cut = Self::after_the_release(audit);
+        // The end of the hold, whose row and receipt go.
+        assert_eq!(cut.start(), "serves");
+        assert!(!cut.has_receipt());
+        cut.run(
+            state::STATE_FILE,
+            &format!(
+                "DELETE FROM signing_overrides; UPDATE served_signed SET key = x'{}'",
+                "05".repeat(OLD.len())
+            ),
+        );
+        cut.asks();
+        cut.releases_from(ServedKey::Is(OLD), audit);
+        cut
+    }
+
+    /// [`Self::releases`] of a zone whose last version is one of `served_key`.
+    fn releases_from(&self, served_key: ServedKey, audit: [u8; 16]) {
         let header = self.fixture.prepare(3, Change::Release { audit });
         let row = self.fixture.row();
         let active = self.running().value();
@@ -99,7 +130,7 @@ impl Cut {
             serve,
             source: self.fixture.zone.source_digest().octets(),
             hold: store.read_all().unwrap().signing.holds.first().cloned(),
-            served_key: ServedKey::NotServed,
+            served_key,
             command: &command(),
             audit,
         };
@@ -361,6 +392,51 @@ fn a_start_ends_where_an_override_is_not_proven() {
         cut.run(state::STATE_FILE, "DROP TRIGGER no_write");
         assert_eq!(cut.start(), "serves");
         assert_eq!(cut.row().state, AuditState::Applied);
+    }
+}
+
+/// A row of the overrides with no end does not read, so the ledger gives none of them.
+pub(in crate::command::signing) const BAD_OVERRIDE: &str = "PRAGMA ignore_check_constraints = ON;
+     INSERT INTO signing_overrides
+         (audit, command, apex, asked, actor, shown, said, state, received_at)
+     VALUES (zeroblob(16), 'bad', x'03626164047465737400', 'a word of no build', 'a', '', '',
+             'received', 0)";
+
+/// The ledger gives no override that has no end, because one row of them does not read. The start proves
+/// the name of each receipt all the same, also of a release that ended no hold and gave the zone another
+/// key file. Where that proof fails, the start ends before it publishes anything, and it names the zone.
+/// Break: a receipt names only what ended a signing or a hold.
+#[test]
+fn a_start_proves_each_receipt_where_the_ledger_gives_no_override() {
+    for is_held in [true, false] {
+        let cut = match is_held {
+            true => Cut::after_the_release(AUDIT),
+            false => Cut::after_another_key(AUDIT),
+        };
+        let ends_hold = |stored: &StoredTarget| stored.target.ends_hold.is_some();
+        let receipt = cut.store().decision(&command()).unwrap().unwrap();
+        assert_eq!(receipt.targets.iter().any(ends_hold), is_held);
+        cut.run(state::STATE_FILE, BAD_OVERRIDE);
+        let manager = ConfigManager::open(&roots_of(&cut.fixture.dir)).unwrap();
+        manager.control.received_overrides().unwrap_err();
+        drop(manager);
+        cut.run(
+            state::STATE_FILE,
+            "CREATE TRIGGER no_write BEFORE UPDATE ON witness
+             BEGIN SELECT RAISE(ABORT, 'no write, for a test'); END",
+        );
+        let manager = ConfigManager::open(&roots_of(&cut.fixture.dir)).unwrap();
+        let witness = manager.witness().open_witness(at(10)).unwrap();
+        let error = manager.recover(at(10)).unwrap_err().to_string();
+        drop((manager, witness));
+        assert!(error.contains("no write, for a test"), "{is_held}: {error}");
+        assert!(error.contains(APEX), "{is_held}: {error}");
+        assert_eq!(cut.row().state, AuditState::Received, "{is_held}");
+        assert!(cut.has_receipt(), "{is_held}");
+        cut.run(state::STATE_FILE, "DROP TRIGGER no_write");
+        assert_eq!(cut.start(), "serves", "{is_held}");
+        assert_eq!(cut.row().state, AuditState::Applied, "{is_held}");
+        assert!(!cut.has_receipt(), "{is_held}");
     }
 }
 

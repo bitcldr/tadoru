@@ -9,7 +9,7 @@ use super::*;
 use crate::command::applying::owner::State;
 use crate::command::signing::guard::STOP_OWED;
 use crate::command::signing::guard::hooks::permit;
-use crate::command::signing::walk::tests::UNREAD;
+use crate::command::signing::walk::tests::{UNREAD, UNTOLD};
 use state::CLEANUP_CANCELLED;
 
 mod asked;
@@ -627,6 +627,97 @@ fn a_start_withholds_what_a_change_that_does_not_read_ended() {
     }
 }
 
+/// A change does not read at a start, and it reads in the pass after it. The ledger takes no write in that
+/// pass, or it does not give the row of the change. The proof of the end is made there, so the pass gives
+/// the name to the clients, and only the change waits for the ledger.
+/// Breaks: the names that waited are asked after the proof let them go, so no pass gives them. The read of
+/// the ledger that failed ends the try.
+#[test]
+fn a_pass_serves_a_name_that_it_proves_where_the_ledger_fails() {
+    for is_untold in [false, true] {
+        for (way, payload, after) in ways() {
+            let case = format!("{way}, {is_untold}");
+            let zoned = Zoned::new();
+            let server = zoned.start();
+            let permitted = Permitted::new();
+            zoned.cut(Cut::Rows);
+            server.save("leave", payload).unwrap_err();
+            drop((permitted, server));
+            zoned.repair(Cut::Rows);
+            UNREAD.set(Some((0, usize::MAX)));
+            let server = zoned.start();
+            assert_ne!(answers(&server.live, APEX), "serves", "{case}");
+            UNREAD.take().unwrap();
+            match is_untold {
+                true => UNTOLD.set(true),
+                false => zoned.cut(Cut::Ledger),
+            }
+            for offset in [80, 85] {
+                super::super::starts::pass(&server, offset);
+                match after {
+                    // The move of its serial is a write, and it waits for the change that is not at its
+                    // end.
+                    After::Other => {
+                        let waits = plain_serial(&server).unwrap_err();
+                        assert!(waits.starts_with("witness:"), "{case}: {waits}");
+                    }
+                    _ => zoned.serves_after(&server, after, &case),
+                }
+                assert!(!held(&server).is_empty(), "{case}");
+            }
+            match is_untold {
+                true => UNTOLD.set(false),
+                false => zoned.repair(Cut::Ledger),
+            }
+            super::super::starts::pass(&server, 90);
+            if !facts(&zoned.disk).targets.is_empty() {
+                server.manager.settle_signing(at(95));
+            }
+            zoned.has_left(&server, ("leave", &sentence()), &case);
+            zoned.serves_after(&server, after, &case);
+        }
+    }
+}
+
+/// The read of the names after the last write of a start fails once, and then the change does not read.
+/// Nothing says which names to withhold, so the start ends with the error of that change.
+/// Break: names of before that write count.
+#[test]
+fn a_start_ends_where_no_read_worked_after_its_last_write() {
+    for is_behind in [true, false] {
+        let zoned = Zoned::new();
+        let server = zoned.start();
+        let permitted = Permitted::new();
+        zoned.cut(Cut::Rows);
+        server.save("leave", replace(META, PLAIN)).unwrap_err();
+        drop((permitted, server));
+        zoned.repair(Cut::Rows);
+        let started = zoned.recovers(|manager| {
+            if is_behind {
+                let held = manager.witness_lock();
+                let done = held.as_ref().unwrap().on_signing(None, |store, _| {
+                    store.fail_next_read();
+                    Ok(())
+                });
+                done.unwrap();
+            }
+            // The walk of the start reads the change once before its write.
+            UNREAD.set(Some((1, usize::MAX)));
+        });
+        assert!(UNREAD.take().is_some());
+        match is_behind {
+            true => {
+                let error = started.unwrap_err();
+                assert!(
+                    error.contains("the disk does not read, for a test"),
+                    "{error}"
+                );
+            }
+            false => started.unwrap(),
+        }
+    }
+}
+
 /// A change that does not read and ended no signing withholds nothing: the start says so from its first
 /// read of the witness.
 /// Breaks: the read that failed stops the start. Each name of the change is withheld.
@@ -737,11 +828,14 @@ fn a_start_with_no_proof_serves_a_name_that_does_not_wait_for_it() {
 
 /// One change ends the signing of a name and moves another zone, which cannot end. The name serves as
 /// soon as its own end is proven: at the start, or with the first pass or writer after the disk works.
-/// The change stays open for the other zone until that one ends too.
-/// Breaks: the name waits for each zone of its change. The proof frees the name and no client hears it.
+/// The change stays open for the other zone until that one ends too. That is so too where the row of the
+/// change in the ledger does not read, because the witness alone proves the end.
+/// Breaks: the name waits for each zone of its change. The proof frees the name and no client hears it. The
+/// read of the ledger that failed withholds the name, or it counts as an end that was proven.
 #[test]
 fn a_name_does_not_wait_for_another_zone_of_its_change() {
-    for by in ["the start", "a pass", "a writer"] {
+    let all = ["the start", "a pass", "a writer"];
+    for (by, is_untold) in all.into_iter().flat_map(|by| [(by, false), (by, true)]) {
         let zoned = Zoned::new();
         let server = zoned.start();
         // Its records take an edit by hand only without updates.
@@ -771,16 +865,21 @@ fn a_name_does_not_wait_for_another_zone_of_its_change() {
         let kept = store.decision(&command).unwrap().unwrap();
         drop(store);
         let states: Vec<_> = kept.targets.iter().map(|one| one.state).collect();
-        assert_eq!(states, [TargetState::Owed, TargetState::Done], "{by}");
+        assert_eq!(
+            states,
+            [TargetState::Owed, TargetState::Done],
+            "{by}, {is_untold}"
+        );
+        UNTOLD.set(is_untold);
         let server = match by {
             "the start" => zoned.start(),
             _ => {
                 stop_proofs(&zoned.disk, None);
                 let server = zoned.start();
                 let says = answers(&server.live, APEX);
-                assert!(says.starts_with(STOP_OWED), "{by}: {says}");
+                assert!(says.starts_with(STOP_OWED), "{by}, {is_untold}: {says}");
                 super::super::starts::pass(&server, 80);
-                assert_eq!(answers(&server.live, APEX), says, "{by}");
+                assert_eq!(answers(&server.live, APEX), says, "{by}, {is_untold}");
                 let_proofs(&zoned.disk);
                 match by {
                     "a pass" => super::super::starts::pass(&server, 90),
@@ -790,14 +889,26 @@ fn a_name_does_not_wait_for_another_zone_of_its_change() {
                 server
             }
         };
-        assert_eq!(answers(&server.live, APEX), "serves", "{by}");
-        assert!(plain_serial(&server).unwrap() > zoned.serial, "{by}");
-        assert!(!held(&server).is_empty(), "{by}");
-        assert_ne!(server.state("leave"), CommandState::Activated, "{by}");
+        assert_eq!(answers(&server.live, APEX), "serves", "{by}, {is_untold}");
+        assert!(
+            plain_serial(&server).unwrap() > zoned.serial,
+            "{by}, {is_untold}"
+        );
+        assert!(!held(&server).is_empty(), "{by}, {is_untold}");
+        assert_ne!(
+            server.state("leave"),
+            CommandState::Activated,
+            "{by}, {is_untold}"
+        );
+        UNTOLD.set(false);
         zoned.disk.outside("DROP TRIGGER no_lab");
         super::super::starts::pass(&server, 95);
         zoned.has_left(&server, ("leave", &sentence()), by);
-        assert_eq!(answers(&server.live, "lab.test"), "serves", "{by}");
+        assert_eq!(
+            answers(&server.live, "lab.test"),
+            "serves",
+            "{by}, {is_untold}"
+        );
     }
 }
 

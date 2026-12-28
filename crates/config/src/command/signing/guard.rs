@@ -207,7 +207,7 @@ pub(in crate::command) struct Protected {
     holds: BTreeMap<Vec<u8>, state::SigningHold>,
     /// What each end of signing still has to do.
     owed: Owed,
-    /// Each name whose signing or whose hold a decision ended.
+    /// Each name whose signing or whose hold a decision ended, and each one of a receipt.
     ended: Vec<EndedLine>,
 }
 
@@ -338,7 +338,7 @@ impl Protected {
         &self.decisions
     }
 
-    /// Each name whose signing or whose hold `command` ended.
+    /// Each name whose signing or whose hold `command` ended, or that its receipt names.
     pub(super) fn ended_by<'p>(
         &'p self,
         command: &'p CommandId,
