@@ -24,7 +24,8 @@ use rustix::io::Errno;
 use tadoru_core::{NodeSecret, Secret, SecretFault, ServerSecret, SharedSecret};
 use zeroize::Zeroizing;
 
-/// The mode of each directory of the secrets, and of each file.
+/// The mode of each directory of the secrets, as `MetadataExt::mode` gives it. A call that sets it takes
+/// `Mode::RWXU`, the same bits, because `RawMode` is `u32` on Linux and `u16` on macOS.
 const DIRECTORY_MODE: u32 = 0o700;
 const FILE_MODE: u32 = 0o600;
 
@@ -634,7 +635,7 @@ impl Files {
 
     fn made(&self, above: &OwnedFd, name: &str) -> Result<OwnedFd, Failed> {
         self.before(Step::MakeDirectory)?;
-        let made = match rustix::fs::mkdirat(above, name, Mode::from_raw_mode(DIRECTORY_MODE)) {
+        let made = match rustix::fs::mkdirat(above, name, Mode::RWXU) {
             Ok(()) => true,
             Err(Errno::EXIST) => false,
             Err(errno) => return Err(Failed::system(Step::MakeDirectory, errno)),
@@ -645,7 +646,7 @@ impl Files {
         };
         let directory = File::from(directory);
         if made {
-            rustix::fs::fchmod(&directory, Mode::from_raw_mode(DIRECTORY_MODE))
+            rustix::fs::fchmod(&directory, Mode::RWXU)
                 .map_err(|errno| Failed::system(Step::MakeDirectory, errno))?;
             metadata = directory
                 .metadata()
