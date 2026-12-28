@@ -73,11 +73,14 @@ test("each state of the API document has its word and its color, and an unknown 
   }
   assert.deepEqual(codesOf<SigningState>("SigningState").sort(), Object.keys(colors).sort())
   for (const [state, color] of Object.entries(colors)) {
-    assert.deepEqual(signingWord(state), { word: { key: `zones.signing.state.${state}`, values: {} }, color })
+    assert.deepEqual(signingWord(state, true), { word: { key: `zones.signing.state.${state}`, values: {} }, color })
     isText(`zones.signing.state.${state}`)
   }
   for (const word of ["resting", "constructor"]) {
-    assert.deepEqual(signingWord(word), { word: { key: "zones.signing.stateOther", values: { word } }, color: null })
+    assert.deepEqual(signingWord(word, true), {
+      word: { key: "zones.signing.stateOther", values: { word } },
+      color: null,
+    })
   }
   assert.match(String(english("zones.signing.stateOther")), /\{\{word\}\}/)
 })
@@ -99,7 +102,12 @@ test("each stop says why, with a zone that waits and with a stopped one, and an 
 test("a zone that is turned off says that, and not that it waits for the server", () => {
   const off = (stop: SigningStopCode) => lines(unsigned("waits", { stop }), false, false).map((line) => line.key)
   assert.deepEqual(off("waits_for_signature"), ["zones.signing.off"])
+  assert.deepEqual(off("not_served"), ["zones.signing.off"])
   assert.deepEqual(off("signing_lost"), ["zones.signing.stop.signing_lost"])
+  assert.deepEqual(signingWord("waits", false), { word: { key: "zones.signing.stateOff", values: {} }, color: null })
+  // A hold and a stop stay when the zone is turned on again, so they keep their words.
+  for (const state of ["held", "stopped", "key_ready"])
+    assert.deepEqual(signingWord(state, false), signingWord(state, true))
 })
 
 test("a signed zone says when the first signature ends, and promises new ones only where the server can make them", () => {
@@ -114,6 +122,20 @@ test("a signed zone says when the first signature ends, and promises new ones on
   assert.deepEqual(keysOf(signed({ renewal: {} })), ["zones.signing.endsOnly", "zones.signing.noRenewal"])
   assert.doesNotMatch(String(english("zones.signing.endsOnly")), /new/)
   assert.deepEqual(keysOf(signed({ signatures_end: undefined, renewal: undefined })), ["zones.signing.endUnknown"])
+})
+
+const WARNS_OF_KEY = ["other_key_file", "other_policy"] as const
+for (const code of WARNS_OF_KEY) {
+  test(`the server makes no new signatures with the warning ${code}, whatever time it gives`, () => {
+    assert.deepEqual(keysOf(signed({ warnings: [{ code }] })), ["zones.signing.endsOnly"])
+  })
+}
+
+test("the server makes no new signatures with a key file that it cannot read, whatever time it gives", () => {
+  assert.deepEqual(keysOf(signed({ key_fault: "damaged" })), [
+    "zones.signing.endsOnly",
+    "zones.signing.keyFault.damaged",
+  ])
 })
 
 test("a signature that ended is crimson, from the second of its end", () => {
@@ -168,6 +190,15 @@ test("each warning has its words, and the two with numbers name them", () => {
   ])
 })
 
+test("only a zone that is served signed asks for its last key file back", () => {
+  const warnings = [{ code: "other_key_file" }] as const
+  const said = (signing: ZoneSigning) => String(english(signingWarnings(signing, "en")[0]?.key ?? ""))
+  assert.match(said(signed({ warnings: [...warnings] })), /Put that key file back/)
+  for (const state of ["held", "stopped", "waits", "key_ready", "not_signed"] as const) {
+    assert.doesNotMatch(said(unsigned(state, { warnings: [...warnings] })), /back|no new signatures/, state)
+  }
+})
+
 test("the serials show only where a signed version serves", () => {
   assert.deepEqual(signingSerials(signed()), {
     key: "zones.signing.serials",
@@ -206,6 +237,8 @@ test("a key is in use only in a zone that is served signed, and not where anothe
     assert.equal(stateOf(unsigned(state)), "In place", state)
   }
   assert.equal(stateOf(signed({ warnings: [{ code: "other_key_file" }] })), "Does not sign")
+  // The server does not know then which key signed the zone.
+  assert.equal(stateOf(signed({ warnings: [{ code: "facts_unknown" }] })), "In place")
 })
 
 test("a person takes a key away only where each DS record of its tag can go to the parent zone", () => {

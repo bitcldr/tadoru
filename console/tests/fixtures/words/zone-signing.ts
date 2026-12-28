@@ -4,10 +4,7 @@
 export const ZONE_SIGNING_WORDS: readonly (readonly [string, string])[] = [
   ["zones.tabs.signing", "Signing"],
   ["zones.signing.off", "The zone is turned off, so it gives no answer."],
-  [
-    "zones.signing.keyReady",
-    "The key of this zone is in place, and nothing signs with it yet. The first signing of the zone uses it.",
-  ],
+  ["zones.signing.keyReady", "The key of this zone is in place, and the zone asks for no signature."],
   ["zones.signing.held", "The server does not know which key the parent zone names, so this name gives no answer."],
   [
     "zones.signing.heldYou",
@@ -195,4 +192,9 @@ export const ZONE_SIGNING_WORDS: readonly (readonly [string, string])[] = [
   ["zones.signing.keyState.incoming", "Comes"],
   ["zones.signing.keyState.outgoing", "Goes"],
   ["zones.signing.keyStateOther", "{{word}}"],
+  ["zones.signing.stateOff", "Turned off"],
+  [
+    "zones.signing.otherKeyFile",
+    "The key file of the zone is missing, or it is not the one that signed the zone last.",
+  ],
 ]

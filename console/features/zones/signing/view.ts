@@ -82,7 +82,9 @@ const WARNINGS = {
 } satisfies Record<SigningWarningCode, true>
 
 // The word of the state, in its color. An unknown word has no color, because nothing says how bad it is.
-export function signingWord(state: string): StateWord {
+// A zone that is turned off waits for nobody, so its word says that, with no color.
+export function signingWord(state: string, enabled: boolean): StateWord {
+  if (state === "waits" && !enabled) return { word: { key: "zones.signing.stateOff", values: {} }, color: null }
   return Object.hasOwn(STATES, state)
     ? { word: { key: `zones.signing.state.${state}`, values: {} }, color: STATES[state as SigningState] }
     : { word: { key: "zones.signing.stateOther", values: { word: state } }, color: null }
@@ -90,8 +92,8 @@ export function signingWord(state: string): StateWord {
 
 // The lines under the state: what it means, the end of the first signature, and why the last try for
 // new signatures or the read of the key file failed. `now` is the time of the read. `decides` says that
-// the account is an administrator, who alone ends a hold. A zone that is turned off has the stop of a
-// zone with no signature yet, and `enabled` tells the two apart.
+// the account is an administrator, who alone ends a hold. The server gives a zone that is turned off the
+// stop of a zone with no signature yet, or of one that it does not serve, and `enabled` tells them apart.
 export function signingLines(
   signing: ZoneSigning,
   now: number,
@@ -105,7 +107,7 @@ export function signingLines(
     lines.push(line({ key: decides ? "zones.signing.heldYou" : "zones.signing.heldAdmin", values: {} }))
   }
   if ((state === "waits" || state === "stopped") && stop !== undefined) {
-    const isOff = !enabled && stop === "waits_for_signature"
+    const isOff = !enabled && (stop === "waits_for_signature" || stop === "not_served")
     lines.push(line(isOff ? { key: "zones.signing.off", values: {} } : wordOf("stop", STOPS, stop)))
   }
   if (state === "signed") lines.push(endLine(signing, now))
@@ -121,22 +123,32 @@ export function signingLines(
 }
 
 // The end of the first signature. The line promises new signatures only where the server has a time for
-// them and its last try did not fail.
-function endLine({ signatures_end: end, renewal }: ZoneSigning, now: number): SigningLine {
+// them, its last try did not fail, and the zone has the key and the table that it signs with. The server
+// keeps the time while the key file is gone. `now` is the clock of the browser, as for each time of the
+// console, so a browser with a wrong clock can say too early or too late that the signature ended.
+function endLine(signing: ZoneSigning, now: number): SigningLine {
+  const { signatures_end: end, renewal, key_fault: keyFault } = signing
   if (end === undefined) return line({ key: "zones.signing.endUnknown", values: {} })
   const values = { at: formatHourOfDate(end * 1000) }
   if (end * 1000 <= now) return line({ key: "zones.signing.ended", values }, "crimson")
-  const renews = renewal?.due_at !== undefined && renewal.fault === undefined
+  const canSign = keyFault === undefined && !warns(signing, "other_key_file") && !warns(signing, "other_policy")
+  const renews = canSign && renewal?.due_at !== undefined && renewal.fault === undefined
   return line({ key: renews ? "zones.signing.ends" : "zones.signing.endsOnly", values })
 }
 
-// What needs a look and stops nothing, each with what to do.
+const warns = (signing: ZoneSigning, code: SigningWarningCode) =>
+  signing.warnings.some((warning) => warning.code === code)
+
+// What needs a look, each with what to do.
 export function signingWarnings(signing: ZoneSigning, lang: string): Phrase[] {
-  return signing.warnings.map((warning) => warningOf(warning, signing.retired_keys, lang))
+  return signing.warnings.map((warning) => warningOf(warning, signing, lang))
 }
 
-function warningOf(warning: SigningWarningRow, retired: number | undefined, lang: string): Phrase {
+function warningOf(warning: SigningWarningRow, { state, retired_keys: retired }: ZoneSigning, lang: string): Phrase {
   const { code, expire, at_most: most } = warning
+  // Only a zone that is served signed needs its last key back. In each other state, an administrator can
+  // have made a new key on purpose.
+  if (code === "other_key_file" && state !== "signed") return { key: "zones.signing.otherKeyFile", values: {} }
   if (code === "expire_too_long" && expire !== undefined && most !== undefined) {
     return { key: "zones.signing.expireNumbers", values: { expire, most, span: timerSpan(most, lang) } }
   }
@@ -173,22 +185,24 @@ const ROLES = { csk: true, ksk: true, zsk: true }
 const KEY_STATES = { active: true, incoming: true, outgoing: true }
 
 export function signingKeys(signing: ZoneSigning): SigningKey[] {
-  const isOther = signing.warnings.some((warning) => warning.code === "other_key_file")
+  const isOther = warns(signing, "other_key_file")
   return signing.keys.map((key, index) => ({
     id: `${index} ${key.dnskey}`,
     tag: key.tag,
     algorithm: key.algorithm,
     job: wordOf("job", ROLES, key.role),
-    state: keyState(key, signing.state, isOther),
+    state: keyState(key, signing, isOther),
     record: `${signing.name} IN DNSKEY ${key.dnskey}`,
     use: keyUse(key, signing, isOther),
   }))
 }
 
-// "In use" is true only of the key of a zone that is served signed.
-function keyState(key: ZoneKeyRow, state: SigningState, isOther: boolean): Phrase {
+// "In use" is true only of the key of a zone that is served signed. Where the server cannot read what it
+// knows of the signing, it does not know that this key signed the zone.
+function keyState(key: ZoneKeyRow, signing: ZoneSigning, isOther: boolean): Phrase {
   if (isOther) return { key: "zones.signing.keyOther", values: {} }
-  if (key.state === "active" && state !== "signed") return { key: "zones.signing.keyInPlace", values: {} }
+  const isUsed = signing.state === "signed" && !warns(signing, "facts_unknown")
+  if (key.state === "active" && !isUsed) return { key: "zones.signing.keyInPlace", values: {} }
   return wordOf("keyState", KEY_STATES, key.state)
 }
 

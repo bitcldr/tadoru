@@ -148,6 +148,16 @@ test("a zone that is not signed says so, with no button and no state line", asyn
   assert.equal(within(await panel()).queryAllByRole("button").length, 0)
 })
 
+test("a zone that is turned off says that, and not that it waits for signatures", async () => {
+  const waits = { ...HELD, state: "waits", stop: "waits_for_signature", ds: [], warnings: [] }
+  open([answer(waits)], { zone: { ...ZONE, enabled: false } })
+  const tab = await panel()
+  const heading = await within(tab).findByRole("heading", { name: words("zones.signing.stateOff") })
+  assert.equal(heading.textContent, "Turned off")
+  assert.equal(within(tab).queryAllByText(words("zones.signing.off")).length, 1)
+  assert.equal(within(tab).queryAllByText(words("zones.signing.state.waits")).length, 0)
+})
+
 test("the tab says nothing about a DS record, whatever its state is", async () => {
   for (const state of ["add_now", "wait"]) {
     const page = open([answer({ ...SIGNED, ds: [{ ...SIGNED.ds[0], state }] })])

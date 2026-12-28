@@ -1489,8 +1489,9 @@ The first line is the state:
 | State                            | What it means                                                                                |
 | -------------------------------- | -------------------------------------------------------------------------------------------- |
 | "This zone is not signed"        | The zone answers with no signatures                                                          |
-| "Not signed, with a key"         | A key is in place, and nothing signs with it yet                                             |
+| "Not signed, with a key"         | A key is in place, and the zone asks for no signature                                        |
 | "Waits for its first signatures" | The zone asks for signatures and has none yet, so it gives no answer. The next line says why |
+| "Turned off"                     | Somebody turned the zone off, so it gives no answer                                          |
 | "Signed"                         | The zone answers with signatures. The next line says when the first one ends                 |
 | "Held"                           | The server does not know which key the parent zone names, so the name gives no answer        |
 | "Stopped"                        | The zone gives no answer. The next line says why                                             |
@@ -1506,9 +1507,8 @@ An administrator decides about a held name, with the command `tadoru zone signin
 "Clients see 2026122501. Your records have 2026122500." gives two serials. The signed zone has a serial of
 its own. It also grows when the server makes new signatures and no record changed.
 
-A warning is a line in yellow-brown that says what to do. The zone still answers. For example, a backup
-needs a passphrase once the server has a key of a zone, and an EXPIRE of the SOA record can be too long for
-the signatures.
+A warning is a line in yellow-brown that says what to do. For example, a backup needs a passphrase once the
+server has a key of a zone, and an EXPIRE of the SOA record can be too long for the signatures.
 
 The table "Keys" shows each key of the zone:
 
@@ -1516,8 +1516,8 @@ The table "Keys" shows each key of the zone:
 - "Algorithm" is the kind of the key.
 - "Job" says what the key signs: everything, the keys alone, or the records alone.
 - "State" says "In use", or "Comes" and "Goes" while a new key takes the place of an old one. A key of a
-  zone that is not served signed is "In place". A key that is not the one that signed the zone last says
-  "Does not sign".
+  zone that is not served signed is "In place", and so is a key while the server cannot read what it knows of
+  the signing. A key that is not the one that signed the zone last says "Does not sign".
 
 Click a key to see its DNSKEY record, the public part of the key. Some registrars take this record in place of
 the DS record, the record with which the parent zone names your key. So the panel has "Copy" only when the

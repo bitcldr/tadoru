@@ -54,7 +54,7 @@ export function SigningTab({ read, problem, busy, onRetry, decides, enabled }: S
           <Lines lines={lines} />
         </>
       ) : (
-        <PanelSection title={<PanelWord word={signingWord(signing.state)} />} className="gap-3 text-sm">
+        <PanelSection title={<PanelWord word={signingWord(signing.state, enabled)} />} className="gap-3 text-sm">
           <Lines lines={lines} />
           {serials === null ? null : (
             <div className="flex items-center gap-1">

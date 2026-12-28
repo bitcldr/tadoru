@@ -4353,7 +4353,7 @@
     },
     "signing": {
       "off": "The zone is turned off, so it gives no answer.",
-      "keyReady": "The key of this zone is in place, and nothing signs with it yet. The first signing of the zone uses it.",
+      "keyReady": "The key of this zone is in place, and the zone asks for no signature.",
       "held": "The server does not know which key the parent zone names, so this name gives no answer.",
       "heldYou": "You decide what happens to the name, with the command tadoru zone signing override on the server.",
       "heldAdmin": "An administrator decides what happens to the name.",
@@ -4392,6 +4392,7 @@
         "signed": "Signed",
         "held": "Held"
       },
+      "stateOff": "Turned off",
       "stateOther": "The server gives a state that this console does not know: {{word}}",
       "stop": {
         "signing_held": "The server does not know which key the parent zone names, so the zone gives no answer.",
@@ -4434,6 +4435,7 @@
         "other_policy": "The table [signing] of the zone asks for other keys than its key file has. So the server makes no new signatures. Put the table back as it was before the signatures end.",
         "backup_needs_passphrase": "A backup of this server needs a passphrase now. Without one, the server refuses the backup. Look at each timer that makes one."
       },
+      "otherKeyFile": "The key file of the zone is missing, or it is not the one that signed the zone last.",
       "warningOther": "The server gives a warning that this console does not know: {{word}}.",
       "expireNumbers": "The EXPIRE of the SOA record is {{expire, number}} seconds. A secondary with no contact to this server can then answer with signatures that ended. Use at most {{most, number}} seconds ({{span}}).",
       "retiredCount_one": "{{count, number}} old key file of the zone stays on the disk of the server, and no backup has it. While the parent zone can still name the old key, copy the file to a safe place.",
