@@ -4677,7 +4677,7 @@ While such a change runs, the server looks at the name servers each hour. The ti
 counts only where each server has the new version at both looks. The time while the zone is frozen does not count.
 After a start, the time counts again from the first look. If a step fails twice in a row, the server waits 2 hours
 before its next try. That wait gets longer with each failure, up to a day. The log has the line `the server took a
-step of the rollover of the ZSK of a signed zone` for each step, and a warning with the cause for a step that failed.
+step of the rollover of a key of a signed zone` for each step, and a warning with the cause for a step that failed.
 
 - Do not add a name server while such a change runs. If you must, let it take the zone from this server before
   you list it.
@@ -4694,6 +4694,20 @@ step of the rollover of the ZSK of a signed zone` for each step, and a warning w
   a forward or a stub covers the zone above. Use one key there, or set `zsk_days = 0`.
 
 The audit log shows each step with the action `keys`, and with `server` in the field `how`.
+
+The key that the DS record names is the KSK, or the one key of a zone without `split_keys`. The server does not
+start a change of that key by itself. While such a change runs, the zone has the old key and the new one. The
+server first waits until no server of the parent names the old key. Then it waits 7 days more, or the largest
+TTL of a DS record that it saw and 3 days, where that is longer. Only then the old key goes. If a server of the
+parent names the old key again, that wait starts again.
+
+If a server of the parent gives no answer, a person can say that the parent names the key that stays, and no
+other one. Look at the DS set of the parent before you say it. Your word does not count against a DS record of
+the old key that the server can read. But the server cannot read each type of digest, such as SM3. For a type that it
+cannot read, your word holds until this step of the change ends, also for a DS record that comes later.
+
+- Do not add a DS record with such a digest while the change runs. If you added one after you spoke for the parent,
+  choose again where the change goes. Your word is then void, and each wait starts again.
 
 The server does not sign with a clock that it cannot trust, for example right after a start. A save is
 then refused. An edit by hand of a signed zone waits, and the watcher takes it once the clock is good.

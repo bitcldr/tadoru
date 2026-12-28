@@ -46,13 +46,6 @@ impl ParentShown {
             is_unknown: self.ttl_unknown,
         }
     }
-
-    /// Whether a server showed a DS set with more records than any zone has. That starts each wait
-    /// for the DS again.
-    pub(crate) fn has_too_many(&self) -> bool {
-        let mut servers = self.servers.servers.iter();
-        servers.any(|(_, seen)| *seen == ParentServerSeen::TooMany)
-    }
 }
 
 /// What `shown` says of the DS records of the keys of `file`. A set with no record of a key of the

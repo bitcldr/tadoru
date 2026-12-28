@@ -135,7 +135,9 @@ fn a_set_with_too_many_records_is_seen_in_each_reply() {
     ];
     for (reply, is_so) in replies.iter().zip([true, true, false]) {
         let shown = parent_shown(std::slice::from_ref(reply), true, true);
-        assert_eq!(shown.has_too_many(), is_so, "{reply:?}");
+        let mut seen = shown.servers.servers.iter();
+        let has = seen.any(|(_, seen)| *seen == ParentServerSeen::TooMany);
+        assert_eq!(has, is_so, "{reply:?}");
     }
     let shown = parent_shown(&replies, true, true);
     assert_eq!(of(&shown)[0], (1, ParentServerSeen::TooMany));

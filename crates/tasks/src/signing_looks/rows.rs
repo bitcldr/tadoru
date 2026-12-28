@@ -12,8 +12,8 @@ use config::{LookNotWritten, LookWrite, SignedZone};
 use dns_proto::Serial;
 use signer::{
     FirstDs, FirstDsError, FirstDsFacts, FirstDsWait, KeyRole, Lengths, ParentEvidence, ParentSeen,
-    ParentServerSeen, RolloverFacts, SeenServers, StepIdentity, Waited, Word, ZoneSeen,
-    first_ds_key, judge_first_ds, judge_rollover,
+    ParentServerSeen, RolloverChoice, RolloverFacts, RolloverGoal, SeenServers, StepIdentity,
+    Waited, Word, ZoneSeen, first_ds_key, judge_first_ds, judge_rollover,
 };
 use state::{DsTtlSeen, RestoreId, RunningWait, SigningServer, SigningWait, WaitKind};
 use tadoru_core::UnixSeconds;
@@ -216,15 +216,20 @@ impl<S: Store> Writer<S> {
         self.cut_waits_where(rows, |_| true)
     }
 
-    /// [`Self::cut_waits`] for the waits for a step alone, which a server of the zone can hold back.
-    pub(super) fn cut_step_waits(&self, rows: &mut Rows) {
-        self.cut_waits_where(rows, |kind| kind != WaitKind::Unsigned);
+    /// [`Self::cut_waits`] for the wait of the first DS alone. A wait of a rollover has servers of its own
+    /// that confirm it, and the wait before an end of signing is about the parent.
+    pub(super) fn cut_first(&self, rows: &mut Rows) {
+        if self.waits_first() {
+            self.cut_waits_where(rows, |row| {
+                row.kind == WaitKind::Dnskey && self.is_first(row)
+            });
+        }
     }
 
-    fn cut_waits_where(&self, rows: &mut Rows, is_cut: impl Fn(WaitKind) -> bool) -> bool {
+    fn cut_waits_where(&self, rows: &mut Rows, is_cut: impl Fn(&SigningWait) -> bool) -> bool {
         let mut all = true;
         for at in 0..rows.waits.len() {
-            if !is_cut(rows.waits[at].kind) {
+            if !is_cut(&rows.waits[at]) {
                 continue;
             }
             let next = SigningWait {
@@ -288,30 +293,47 @@ impl<S: Store> Writer<S> {
         true
     }
 
-    /// The waits of a change of the zone signing key that `seen` starts again: a server showed
-    /// what the step waits for the end of, or a DNSKEY set that no key of the zone signed.
-    pub(super) fn old_of_rollover(&self, rows: &Rows, seen: &ZoneSeen) -> Vec<SigningWait> {
-        let Some(brought) = self.zone.brought.filter(|_| self.rolls_zsk()) else {
-            return Vec::new();
-        };
-        // No server of a parent takes part in such a change.
+    /// The waits of a rollover that the servers of the zone start again, by what they showed so far: what
+    /// the step waits for the end of, or a DNSKEY set that no key of the zone signed.
+    pub(super) fn old_at_servers(&self, rows: &Rows, seen: &ZoneSeen) -> Vec<SigningWait> {
         let parent = ParentSeen {
-            now: SeenServers {
-                is_listed: false,
-                is_ended: false,
-                servers: Vec::new(),
-            },
+            now: nobody(),
             largest_ttl: None,
             is_ttl_unknown: false,
         };
+        self.old_of_rollover(rows, seen, &parent)
+    }
+
+    /// The same for the servers of the parent: a DS of the key that goes, or a set that can have one.
+    pub(super) fn old_at_parent(&self, rows: &Rows, shown: &ParentShown) -> Vec<SigningWait> {
+        let zone = ZoneSeen {
+            servers: nobody(),
+            without_key: Vec::new(),
+            not_ended: Vec::new(),
+            lacks_parent_alone: false,
+        };
+        self.old_of_rollover(rows, &zone, &self.parent_after(shown))
+    }
+
+    fn old_of_rollover(
+        &self,
+        rows: &Rows,
+        zone: &ZoneSeen,
+        parent: &ParentSeen,
+    ) -> Vec<SigningWait> {
+        let Some(brought) = self.zone.brought else {
+            return Vec::new();
+        };
+        let stated = self.zone.statements();
         let facts = RolloverFacts {
             file: &self.zone.file,
             brought: Some(brought),
             goal: self.zone.rollover_goal(),
-            zone: seen,
-            parent: &parent,
-            // No statement counts against what a server shows.
-            stated: &[],
+            zone,
+            parent,
+            // A person can say whose a DS with an unread digest is. No statement counts against a DS that
+            // this server reads.
+            stated: &stated,
             ready: rows.ready,
             is_new_zsk_unused: false,
             lengths: Lengths::default(),
@@ -338,11 +360,17 @@ impl<S: Store> Writer<S> {
     }
 
     /// Start each wait of `old` again. The mark goes first, so no step rests on the row while its
-    /// write runs, and the mark stays where the write does not end.
-    pub(super) fn start_again_marked(&self, rows: &mut Rows, old: &[SigningWait]) {
+    /// write runs, and the mark stays where the write does not end. `ds_ttl` is of the DS set that shows
+    /// the old key. It is in the same transaction, so no wait begins again with a length that is too short.
+    pub(super) fn start_again_marked(
+        &self,
+        rows: &mut Rows,
+        old: &[SigningWait],
+        ds_ttl: DsTtlSeen,
+    ) {
         for wait in old {
             let mark = self.store.saw_old(wait);
-            self.start_marked(rows, &mark);
+            self.start_marked(rows, &mark, ds_ttl);
         }
     }
 
@@ -350,30 +378,17 @@ impl<S: Store> Writer<S> {
     pub(super) fn marked(&self, rows: &mut Rows) {
         let apex = self.zone.witness_apex();
         for mark in self.store.old_marks(&apex, &rows.waits) {
-            self.start_marked(rows, &mark);
+            self.start_marked(rows, &mark, DsTtlSeen::default());
         }
     }
 
-    fn start_marked(&self, rows: &mut Rows, mark: &S::Mark) {
+    fn start_marked(&self, rows: &mut Rows, mark: &S::Mark, ds_ttl: DsTtlSeen) {
         let Some(at) = rows.waits.iter().position(|row| S::is_about(mark, row)) else {
             return;
         };
         let next = started_again(&rows.waits[at]);
-        if self.put(rows, next, Some(at), DsTtlSeen::default()) {
+        if self.put(rows, next, Some(at), ds_ttl) {
             self.store.old_written(mark);
-        }
-    }
-
-    /// Begin again each wait for the old DS, because a server of the parent shows a DS set that is
-    /// too large to judge.
-    pub(super) fn too_many(&self, rows: &mut Rows, ds_ttl: DsTtlSeen) {
-        for at in 0..rows.waits.len() {
-            let row = &rows.waits[at];
-            if row.kind != WaitKind::Ds {
-                continue;
-            }
-            let next = started_again(row);
-            self.put(rows, next, Some(at), ds_ttl);
         }
     }
 
@@ -443,7 +458,7 @@ impl<S: Store> Writer<S> {
         let old = (rows.waits.iter()).position(|row| row.kind == WaitKind::Unsigned);
         let Some(row) = old
             .map(|at| &rows.waits[at])
-            .filter(|row| self.is_first(row))
+            .filter(|row| row.goal == 0 && self.is_of_file(row))
         else {
             if let (Some(look), Evidence::Confirms) = (look, evidence) {
                 let begun = running(Wait::begin(self.zone.restore, &look));
@@ -560,11 +575,14 @@ impl<S: Store> Writer<S> {
         Some((!over).then(|| running(wait)))
     }
 
-    /// Whether `row` is of the key file and the restore of this look, as the wait for the first DS
-    /// writes it.
+    /// Whether `row` is as the wait for the first DS writes it now.
     fn is_first(&self, row: &SigningWait) -> bool {
-        row.goal == 0
-            && row.restore.map(RestoreId::octets) == self.zone.restore
+        row.goal == self.first_goal().map_or(0, |goal| goal.number) && self.is_of_file(row)
+    }
+
+    /// Whether `row` is of the key file and the restore of this look.
+    fn is_of_file(&self, row: &SigningWait) -> bool {
+        row.restore.map(RestoreId::octets) == self.zone.restore
             && row.key_identity == Some(*self.zone.file.identity().octets())
     }
 
@@ -577,10 +595,25 @@ impl<S: Store> Writer<S> {
         self.zsks() > 1
     }
 
-    /// Whether a change of a key runs, so two keys have one role. Its wait has the row of the first
-    /// DS.
+    /// Whether a change of a key runs, so two keys have one role.
     pub(super) fn rolls_a_key(&self) -> bool {
         self.rolls_zsk() || self.zone.file.keys().len() - self.zsks() > 1
+    }
+
+    /// Whether the wait for the first DS has the row of the DNSKEY set. A rollover needs that row, but for
+    /// one of the key that the parent names that a person cancels: its old key can be not ready then, and
+    /// it has to be before a person hears anything.
+    pub(super) fn waits_first(&self) -> bool {
+        !self.rolls_a_key() || self.first_goal().is_some()
+    }
+
+    /// The goal in the row of the first DS wait while a person cancels such a rollover. Its number keeps
+    /// the time of another goal out, also of an earlier cancel.
+    fn first_goal(&self) -> Option<RolloverGoal> {
+        let goal = self.zone.rollover_goal()?;
+        let is_own =
+            self.rolls_a_key() && !self.rolls_zsk() && goal.choice == RolloverChoice::Cancel;
+        is_own.then_some(goal)
     }
 
     /// Judge `seen` for the first DS, from what `rows` hold now.
@@ -596,13 +629,13 @@ impl<S: Store> Writer<S> {
             self.is_first(row).then_some(StepIdentity {
                 file: self.zone.file.identity(),
                 brought,
-                goal: None,
+                goal: self.first_goal(),
             })
         });
         let facts = FirstDsFacts {
             file: &self.zone.file,
             ready: rows.ready,
-            goal: None,
+            goal: self.first_goal(),
             running,
             serving: self.zone.version.served_soa().serial,
         };
@@ -623,7 +656,7 @@ impl<S: Store> Writer<S> {
             FirstDs::GoesBack(_) => true,
             FirstDs::Waits(wait) => {
                 wait.word() == Word::OldAgain
-                    && !self.rolls_a_key()
+                    && self.waits_first()
                     && self.row_of(rows, wait).is_some_and(|at| {
                         rows.waits[at].proved_ms > 0 || rows.waits[at].boot_id != [0; 16]
                     })
@@ -660,7 +693,7 @@ impl<S: Store> Writer<S> {
             proved_ms: 0,
             boot_id: [0; 16],
             boot_ms: 0,
-            goal: 0,
+            goal: about.goal.map_or(0, |goal| goal.number),
             revision: 0,
         }
     }
@@ -674,7 +707,7 @@ impl<S: Store> Writer<S> {
             return;
         }
         // The row of a change of a key keeps its time, so only the key goes.
-        if self.rolls_a_key() {
+        if !self.waits_first() {
             if self.write(LookWrite::DropReady { key }).is_some() {
                 rows.ready = None;
             }
@@ -705,7 +738,7 @@ impl<S: Store> Writer<S> {
     ) {
         let wait = match judged {
             FirstDs::GoesBack(wait) => return self.goes_back(rows, wait),
-            FirstDs::Waits(wait) if !self.rolls_a_key() => wait,
+            FirstDs::Waits(wait) if self.waits_first() => wait,
             FirstDs::Waits(_) | FirstDs::Stands => return,
         };
         let evidence = match wait.word() {
@@ -793,6 +826,15 @@ fn gone_word(parent: &ParentShown) -> Evidence {
     match seen.evidence() {
         ParentEvidence::Absent | ParentEvidence::AbsentUnsigned => Evidence::Confirms,
         ParentEvidence::Names(_) | ParentEvidence::Unknown => Evidence::Silent,
+    }
+}
+
+/// What a look says of servers that it has no word of.
+fn nobody<T>() -> SeenServers<T> {
+    SeenServers {
+        is_listed: false,
+        is_ended: false,
+        servers: Vec::new(),
     }
 }
 

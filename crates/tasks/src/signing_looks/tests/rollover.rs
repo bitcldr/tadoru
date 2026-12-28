@@ -12,6 +12,7 @@ use super::super::rows::{Rows, Writer, wait_look};
 use super::super::steps::{Steps, Work};
 use super::*;
 
+mod named;
 mod why;
 
 impl Host {
@@ -169,8 +170,8 @@ async fn a_whole_wait_of_a_rollover_gives_its_step() {
 }
 
 /// With no rollover, a look asks for a start, which knows itself whether the ZSK is due. A zone with a
-/// CSK alone has none, and neither has one whose KSK changes.
-/// Break: a change of the KSK is taken for one of the ZSK.
+/// CSK alone has none, and no start comes while the KSK changes.
+/// Break: each zone with no rollover asks for a start.
 #[tokio::test]
 async fn a_look_asks_for_a_start_where_a_zsk_can_change() {
     for (file, starts) in [(split(), true), (csk(), false), (doubled(), false)] {
@@ -178,12 +179,6 @@ async fn a_look_asks_for_a_start_where_a_zsk_can_change() {
         let found = lab.look(Duration::ZERO).await;
         assert_eq!(matches!(found.next, Next::Start), starts);
     }
-    // Once a person chose where it goes, a change of the KSK waits too, and not here.
-    let lab = Lab::new(doubled(), &[(1, Shows::Keys)]);
-    lab.store.rollover.lock().unwrap().goal = Some(goal(GoalChoice::Finish));
-    let found = lab.look(Duration::ZERO).await;
-    assert!(matches!(found.next, Next::Nothing));
-    assert_eq!(lab.store.wait(), None);
 }
 
 /// A frozen zone takes no start and no step, and its wait counts none of the time of the freeze.

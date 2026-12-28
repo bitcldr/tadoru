@@ -13,7 +13,7 @@ use resolver::look::{
     ServerQuestion, ServerReply, Unasked, ZoneAddresses,
 };
 use signer::{FirstDs, first_ds_key};
-use state::WaitKind;
+use state::{DsTtlSeen, WaitKind};
 use tadoru_core::{RolloverWait, ServerOrigin, UnixSeconds, ZoneLook};
 use tokio::sync::mpsc;
 use zone::signed_file::Denial;
@@ -43,7 +43,7 @@ pub(super) struct Looked {
     pub(super) waits_run: bool,
     /// Each address that this look asked and that confirmed.
     pub(super) confirmed: BTreeSet<SocketAddr>,
-    /// The same for each wait of a rollover of the ZSK.
+    /// The same for each wait of a rollover.
     pub(super) confirmed_waits: ByWait,
     /// What comes next in such a rollover.
     pub(super) next: Next,
@@ -57,7 +57,7 @@ pub(super) struct Kept {
     pub(super) writes: mpsc::Sender<()>,
     /// Each address that the look before asked and that confirmed.
     pub(super) confirmed: BTreeSet<SocketAddr>,
-    /// The same for each wait of a rollover of the ZSK.
+    /// The same for each wait of a rollover.
     pub(super) confirmed_waits: ByWait,
 }
 
@@ -203,14 +203,6 @@ pub(super) async fn look<N: Network, S: Store>(
     let judged = writer.judged(&rows, &seen, &shown.servers);
     let mut missing = match &judged {
         Ok(FirstDs::Waits(wait) | FirstDs::GoesBack(wait)) => wait.missing().to_vec(),
-        // In a change of a key, the report names each server that does not have the key file.
-        Ok(FirstDs::Stands) if writer.rolls_a_key() && !writer.rolls_zsk() => {
-            let serial = waited_serial(&rows, &zone);
-            let mut missing = seen.servers.shows_keys(&zone.file, serial, &[]).missing;
-            let without = seen.without_key.iter().copied();
-            missing.extend(without.map(signer::Missing::OtherKeys));
-            missing
-        }
         Ok(FirstDs::Stands) => Vec::new(),
         Err(error) => {
             tracing::warn!(
@@ -243,14 +235,10 @@ pub(super) async fn look<N: Network, S: Store>(
     let confirmed: BTreeSet<SocketAddr> =
         taken().filter(|server| !unshown.contains(server)).collect();
     // A server that did not confirm before, or that was not asked then, can have shown the old
-    // thing until now, so no wait counts the time since the last look. A wait of a rollover of the ZSK
-    // has servers of its own that confirm it.
-    if !writer.rolls_zsk() && taken().any(|server| !kept.confirmed.contains(&server)) {
-        // The wait before an end of signing is about the parent alone.
-        blocking(&writer, &mut rows, |writer, rows| {
-            writer.cut_step_waits(rows);
-        })
-        .await;
+    // thing until now, so the first DS wait does not count the time since the last look. Each wait of a
+    // rollover has servers of its own that confirm it.
+    if taken().any(|server| !kept.confirmed.contains(&server)) {
+        blocking(&writer, &mut rows, |writer, rows| writer.cut_first(rows)).await;
     }
     if let Ok(judged) = judged {
         blocking(&writer, &mut rows, move |writer, rows| {
@@ -351,21 +339,26 @@ async fn ask_parent<N: Network, S: Store>(
             biased;
             reply = reader.recv() => {
                 let Some(reply) = reply else { break };
-                let shown = parent_shown(std::slice::from_ref(&reply), false, false);
+                let has_ds = parent_shown(std::slice::from_ref(&reply), false, false);
                 replies.push(reply);
                 // A DS record ends what the wait before an end of signing proved, before the look
                 // reads on.
-                let has_ds = shown.clone();
                 // No end of signing passes while the write of this waits for a thread.
                 for at in writer.unsigned_again(rows, &has_ds) {
                     writer.store.old_coming(&rows.waits[at]);
                 }
-                blocking(writer, rows, move |writer, rows| writer.ds_shown(rows, &has_ds)).await;
-                if shown.has_too_many() {
-                    let ttl = shown.ds_ttl();
-                    // The look is not polled here, so it reads on only after the write.
-                    blocking(writer, rows, move |writer, rows| writer.too_many(rows, ttl)).await;
+                // A DS of the key that goes starts the wait of its rollover again, and no step passes
+                // meanwhile either.
+                let old = writer.old_at_parent(rows, &has_ds);
+                for wait in &old {
+                    writer.store.old_coming(wait);
                 }
+                // The look is not polled here, so it reads on only after the writes.
+                blocking(writer, rows, move |writer, rows| {
+                    writer.start_again_marked(rows, &old, has_ds.ds_ttl());
+                    writer.ds_shown(rows, &has_ds);
+                })
+                .await;
             }
             done = &mut asking, if asked.is_none() => asked = Some(done),
         }
@@ -401,14 +394,14 @@ async fn ask_servers<N: Network, S: Store>(
                 let Some(reply) = reply else { break };
                 replies.push(reply);
                 let seen = list.seen(replies.clone(), &writer.zone.file);
-                let old = writer.old_of_rollover(rows, &seen);
+                let old = writer.old_at_servers(rows, &seen);
                 if !old.is_empty() {
                     // No step of the change can pass while the write of this waits for a thread.
                     for wait in &old {
                         writer.store.old_coming(wait);
                     }
                     blocking(writer, rows, move |writer, rows| {
-                        writer.start_again_marked(rows, &old);
+                        writer.start_again_marked(rows, &old, DsTtlSeen::default());
                     })
                     .await;
                 }

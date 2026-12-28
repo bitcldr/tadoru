@@ -1,4 +1,4 @@
-//! What one look says of the rollover of the ZSK of its zone: the time that its wait has, and the start
+//! What one look says of the rollover of a key of its zone: the time that its waits have, and the start
 //! or the step that comes next.
 //!
 //! No part of it asks the network. A look calls it on the blocking pool, after its last answer.
@@ -10,8 +10,8 @@ use std::time::Duration;
 
 use config::{LookWrite, SignedZone, StepAsk};
 use signer::{
-    ClockSays, KeyRole, Lengths, Missing, Need, NextStep, ParentSeen, RolloverFacts, RolloverState,
-    RolloverStep, Waited, Word, ZoneSeen, active_zsk, judge_rollover,
+    ClockSays, KeyRole, Lengths, Missing, Need, NextStep, ParentSeen, RolloverFacts, RolloverStage,
+    RolloverState, RolloverStep, Waited, Word, ZoneSeen, active_zsk, judge_rollover,
 };
 use state::{DsTtlSeen, RestoreId, SigningWait, WaitKind};
 use tadoru_core::UnixSeconds;
@@ -46,7 +46,7 @@ pub(super) struct Shown {
     pub(super) confirmed: ByWait,
 }
 
-/// What a look gives for the rollover of the ZSK.
+/// What a look gives for the rollover of a key.
 #[derive(Debug, Default)]
 pub(super) struct Rolled {
     pub(super) next: Next,
@@ -54,17 +54,17 @@ pub(super) struct Rolled {
     pub(super) confirmed: ByWait,
     /// Each server that a wait still lacks.
     pub(super) missing: Vec<Missing>,
-    /// The rollover took no step for [`LONG`].
+    /// The rollover of the ZSK took no step for [`LONG`].
     pub(super) is_long: bool,
 }
 
 /// What comes after the look.
 #[derive(Debug, Default)]
 pub(super) enum Next {
-    /// The zone has no ZSK, a wait of it runs, or nothing can be done now.
+    /// A wait runs, a person has to choose, or nothing can be done now.
     #[default]
     Nothing,
-    /// No rollover runs. The start asks itself whether the ZSK is due.
+    /// No rollover runs, and the zone has a ZSK. The start asks itself whether the ZSK is due.
     Start,
     Step(Box<Ready>),
 }
@@ -73,6 +73,7 @@ pub(super) enum Next {
 #[derive(Debug)]
 pub(super) struct Ready {
     pub(super) zone: Arc<SignedZone>,
+    pub(super) stage: RolloverStage,
     step: RolloverStep,
     seen: ZoneSeen,
     parent: ParentSeen,
@@ -108,17 +109,15 @@ fn millis(length: Duration) -> u64 {
 }
 
 impl<S: Store> Writer<S> {
-    /// Keep the age of the active ZSK, run the wait of the rollover of it by what the whole look
-    /// showed, and say what comes next.
+    /// Keep the age of the active ZSK, run each wait of a rollover by what the whole look showed, and say
+    /// what comes next.
     ///
     /// A look that the zone clock cannot time adds nothing, and so does one of a frozen zone, which
     /// takes no step.
     pub(super) fn run_rollover(&self, rows: &mut Rows, shown: Shown) -> Rolled {
         let file = &self.zone.file;
-        let Some(zsk) = active_zsk(file) else {
-            return Default::default();
-        };
-        if let Some(now) = shown.wall {
+        let zsk = active_zsk(file);
+        if let (Some(zsk), Some(now)) = (zsk, shown.wall) {
             self.write(LookWrite::KeepZsk {
                 key_file: *file.identity().octets(),
                 zsk,
@@ -129,12 +128,9 @@ impl<S: Store> Writer<S> {
             let mut keys = file.keys().iter();
             keys.any(|key| key.key().role() == role && key.state() != RolloverState::Active)
         };
-        // A person takes part in a change of the key that the parent names.
-        if is_changing(KeyRole::Ksk) {
-            return Default::default();
-        }
         let look = shown.look.filter(|_| self.zone.version.frozen().is_none());
-        // Each step brings a key file. A clock in doubt says no time.
+        // A person takes part in a change of another key, so it can take long with nothing wrong. Each step
+        // brings a key file. A clock in doubt says no time.
         let brought = self.zone.brought_at.filter(|_| is_changing(KeyRole::Zsk));
         let is_long = look.is_some_and(|look| look.end().is_ok())
             && (shown.wall.zip(brought)).is_some_and(|(now, at)| {
@@ -160,7 +156,7 @@ impl<S: Store> Writer<S> {
                     target: TARGET,
                     zone = self.zone.zone.as_str(),
                     error = &error as &(dyn std::error::Error + 'static),
-                    "the rollover of the ZSK of a signed zone is not judged"
+                    "the rollover of a key of a signed zone is not judged"
                 );
                 return Default::default();
             }
@@ -169,11 +165,11 @@ impl<S: Store> Writer<S> {
         let (mut waits, mut waited) = (Vec::new(), Vec::new());
         for need in judged.needs() {
             let of = (row_kind(need.kind()), need.about().brought.value());
-            let current = current(&shown.zone, need);
+            let (asked, current) = servers_of(&shown, need);
             let before = (shown.confirmed.iter()).find(|(before, _)| *before == of);
             // A server that did not confirm before can have shown the old thing until now.
-            let has_gap = (shown.zone.servers.servers.iter())
-                .any(|(server, _)| !before.is_some_and(|(_, before)| before.contains(server)));
+            let has_gap = (asked.iter())
+                .any(|server| !before.is_some_and(|(_, before)| before.contains(server)));
             confirmed.push((of, current));
             missing.extend_from_slice(need.missing());
             let Some(row) = self.run_need(rows, need, look, has_gap) else {
@@ -191,10 +187,12 @@ impl<S: Store> Writer<S> {
             });
             waits.push(row);
         }
+        let stage = judged.stage();
         let next = match (judged.next(&waited), look) {
-            (NextStep::Idle, Some(_)) => Next::Start,
+            (NextStep::Idle, Some(_)) if zsk.is_some() => Next::Start,
             (NextStep::Step { step, .. }, Some(look)) => Next::Step(Box::new(Ready {
                 zone: Arc::clone(&self.zone),
+                stage,
                 step,
                 seen: shown.zone,
                 parent: shown.parent,
@@ -272,7 +270,8 @@ impl<S: Store> Writer<S> {
         };
         let has_time = row.proved_ms > 0 || row.boot_id != [0; 16];
         if evidence == Evidence::OldAgain && has_time {
-            self.start_again_marked(rows, &[row]);
+            // The TTL of the DS sets went to the store with each reply of the parent.
+            self.start_again_marked(rows, &[row], DsTtlSeen::default());
             return None;
         }
         if has_gap {
@@ -296,13 +295,24 @@ impl<S: Store> Writer<S> {
     }
 }
 
-/// Each server of `zone` that confirms `need`. One that a person said to be current confirms, unless it
-/// shows something else.
-fn current(zone: &ZoneSeen, need: &Need) -> BTreeSet<SocketAddr> {
+/// Each server that `need` is about, and those of them that confirm it: the servers of the parent for the
+/// DS, and those of the zone for all else. One that a person said to be current confirms, unless it shows
+/// something else.
+fn servers_of(shown: &Shown, need: &Need) -> (BTreeSet<SocketAddr>, BTreeSet<SocketAddr>) {
+    let is_of_parent = need.kind() == signer::WaitKind::Ds;
+    let asked: BTreeSet<SocketAddr> = match is_of_parent {
+        true => (shown.parent.now.servers.iter())
+            .map(|&(server, _)| server)
+            .collect(),
+        false => (shown.zone.servers.servers.iter())
+            .map(|&(server, _)| server)
+            .collect(),
+    };
+    let not_ended = (shown.zone.not_ended.iter()).filter(|_| !is_of_parent);
     let missing: BTreeSet<SocketAddr> = (need.missing().iter())
         .filter_map(server_of)
-        .chain(zone.not_ended.iter().copied())
+        .chain(not_ended.copied())
         .collect();
-    let servers = zone.servers.servers.iter().map(|&(server, _)| server);
-    servers.filter(|server| !missing.contains(server)).collect()
+    let confirmed = asked.difference(&missing).copied().collect();
+    (asked, confirmed)
 }

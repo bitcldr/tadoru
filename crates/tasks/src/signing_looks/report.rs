@@ -89,7 +89,7 @@ impl Drop for Watch {
     }
 }
 
-/// The server of the zone that `missing` names, `None` where it is of the list or of a parent.
+/// The server that `missing` names, of the zone or of the parent, `None` where it is of a list or a look.
 pub(super) fn server_of(missing: &Missing) -> Option<SocketAddr> {
     match *missing {
         Missing::Silent(server)
@@ -97,17 +97,16 @@ pub(super) fn server_of(missing: &Missing) -> Option<SocketAddr> {
         | Missing::Changing(server)
         | Missing::Behind(server)
         | Missing::OtherSigner(server)
-        | Missing::OtherKeys(server) => Some(server),
-        Missing::Servers
-        | Missing::NotEnded
-        | Missing::ParentServers
-        | Missing::ParentNotEnded
-        | Missing::ParentSilent(_)
-        | Missing::ParentUnjudged(_)
-        | Missing::ParentTooMany(_)
-        | Missing::ParentNamesLeaving(_)
-        | Missing::ParentNamesNeither(_)
-        | Missing::ParentUnreadDigest(_) => None,
+        | Missing::OtherKeys(server)
+        | Missing::ParentSilent(server)
+        | Missing::ParentUnjudged(server)
+        | Missing::ParentTooMany(server)
+        | Missing::ParentNamesLeaving(server)
+        | Missing::ParentNamesNeither(server)
+        | Missing::ParentUnreadDigest(server) => Some(server),
+        Missing::Servers | Missing::NotEnded | Missing::ParentServers | Missing::ParentNotEnded => {
+            None
+        }
     }
 }
 

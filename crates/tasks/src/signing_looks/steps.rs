@@ -1,4 +1,4 @@
-//! The queue of the starts and the steps of the rollovers of the ZSK.
+//! The queue of the starts of a rollover of a ZSK, and of the steps of each rollover.
 //!
 //! One of them runs at a time, on a thread of the blocking pool, because it can sign for minutes. It
 //! takes the place of no look, and no look waits for it. So what a look sees meanwhile takes time away
@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use config::{CommandError, NotRolled};
-use signer::KeyFileId;
+use signer::{KeyFileId, RolloverStage};
 use tadoru_core::RolloverWait;
 use tokio::sync::mpsc;
 use tokio::task::{JoinError, JoinHandle};
@@ -31,6 +31,17 @@ fn again_after(failures: u32) -> Duration {
     match failures {
         0 | 1 => Duration::ZERO,
         more => (HOUR * 2_u32.pow((more - 1).min(8))).min(DAY),
+    }
+}
+
+/// `stage`, where the step begins, as the log names it.
+fn stage_word(stage: RolloverStage) -> &'static str {
+    match stage {
+        RolloverStage::Idle => "idle",
+        RolloverStage::ZskPublished => "zsk_published",
+        RolloverStage::ZskReplaced => "zsk_replaced",
+        RolloverStage::KskDoubled => "ksk_doubled",
+        RolloverStage::CskDoubled => "csk_doubled",
     }
 }
 
@@ -80,7 +91,8 @@ pub(super) enum Stepped {
 struct Running {
     zone: ZoneId,
     file: KeyFileId,
-    is_start: bool,
+    /// Where the step begins, for the log.
+    stage: &'static str,
     run: JoinHandle<Result<KeyFileId, NotRolled>>,
 }
 
@@ -140,7 +152,11 @@ impl Steps {
             return;
         };
         let (zone, file) = work.of();
-        let (zone, is_start) = (zone.clone(), matches!(work, Work::Start(..)));
+        let zone = zone.clone();
+        let stage = match &work {
+            Work::Start(..) => "start",
+            Work::Step(ready) => stage_word(ready.stage),
+        };
         let (store, writes) = (Arc::clone(store), writes.clone());
         let run = tokio::task::spawn_blocking(move || {
             let ran = work.run(&*store);
@@ -150,7 +166,7 @@ impl Steps {
         self.running = Some(Running {
             zone,
             file,
-            is_start,
+            stage,
             run,
         });
     }
@@ -185,8 +201,8 @@ impl Steps {
                 tracing::info!(
                     target: TARGET,
                     zone,
-                    is_start = of.is_start,
-                    "the server took a step of the rollover of the ZSK of a signed zone"
+                    stage = of.stage,
+                    "the server took a step of the rollover of a key of a signed zone"
                 );
                 return;
             }
@@ -195,8 +211,9 @@ impl Steps {
                 tracing::error!(
                     target: TARGET,
                     zone,
+                    stage = of.stage,
                     error = &crate::ended(&error) as &(dyn std::error::Error + 'static),
-                    "a step of the rollover of the ZSK of a signed zone panicked"
+                    "a step of the rollover of a key of a signed zone panicked"
                 );
                 return self.fails(of.zone, of.file);
             }
@@ -236,7 +253,8 @@ impl Steps {
                     target: TARGET,
                     zone,
                     why = why.as_str(),
-                    "a step of the rollover of a ZSK needs another look at the servers"
+                    stage = of.stage,
+                    "a step of the rollover of a key needs another look at the servers"
                 );
                 self.fails_again(of.zone, of.file, why);
             }
@@ -245,7 +263,8 @@ impl Steps {
                     target: TARGET,
                     zone,
                     error = &error as &(dyn std::error::Error + 'static),
-                    "a step of the rollover of the ZSK of a signed zone failed. The zone keeps its \
+                    stage = of.stage,
+                    "a step of the rollover of a key of a signed zone failed. The zone keeps its \
                      keys, and a later look tries again"
                 );
                 self.fails(of.zone, of.file);
@@ -284,7 +303,7 @@ impl Steps {
                 target: TARGET,
                 zone = zone.as_str(),
                 why,
-                "a step of the rollover of the ZSK of a signed zone failed again. The zone keeps its \
+                "a step of the rollover of a key of a signed zone failed again. The zone keeps its \
                  keys, and a later look tries again"
             );
         }
