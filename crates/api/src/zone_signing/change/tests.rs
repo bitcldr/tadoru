@@ -206,6 +206,139 @@ fn a_problem_starts_with_what_did_not_happen() {
     }
 }
 
+async fn caller_of(state: &ApiState, token: &str) -> auth::Caller {
+    let mut headers = HeaderMap::new();
+    headers.insert("authorization", format!("Bearer {token}").parse().unwrap());
+    let client = crate::guard::Client(None, None);
+    let caller = auth::reader(state, &headers, client, Needs::Own, now_seconds);
+    caller.await.unwrap()
+}
+
+fn own() -> config::CommandId {
+    config::CommandId::new("own").unwrap()
+}
+
+/// A change that is recorded and not at its end says so, and never that nothing was recorded. Only one with
+/// a key can be sent again for its answer. An earlier change that is open has the words of each other route.
+/// Breaks: the own change has the words of an earlier one. A request with no key is told to come again.
+#[tokio::test]
+async fn an_own_change_that_goes_on_is_recorded() {
+    let (_dir, state, _manager) = four_zones_state(Role::Operator);
+    let (limited, _) = limited_with(&state, &on("static.test", Level::Modify));
+    let id = ZoneId::new("static-zone").unwrap();
+    for token in [crate::testing::TOKEN, &limited] {
+        let caller = caller_of(&state, token).await;
+        let told = |command: &str, again| {
+            let command = config::CommandId::new(command).unwrap();
+            let error = CommandError::NotSettled { command };
+            let told = refusal(&state, &caller, (&id, (&own(), again)), error.into());
+            assert_eq!(told.status, 409, "{told:?}");
+            assert!(told.kind.ends_with("/not-settled"), "{told:?}");
+            told
+        };
+        for again in [SentAgain::ByKey, SentAgain::IsNew] {
+            let told = told("own", again);
+            let says = |words: &str| told.detail.contains(words) || told.title.contains(words);
+            assert!(says("is recorded and goes on"), "{told:?}");
+            assert!(says("GET on this path"), "{told:?}");
+            for wrong in ["nothing was recorded", "Send it again", "earlier"] {
+                assert!(!says(wrong), "{told:?}");
+            }
+            let has_key = again == SentAgain::ByKey;
+            assert_eq!(says("same Idempotency-Key"), has_key, "{told:?}");
+        }
+        let other = told("another", SentAgain::ByKey);
+        assert!(other.detail.contains("nothing was recorded"), "{other:?}");
+    }
+}
+
+/// A change that failed can have its key in its place, so each account hears that and is sent to `GET`,
+/// also one that does not hear the reason. No reason names a key file.
+/// Breaks: the shared words, which say to send it again. The reason of the ledger as it is.
+#[tokio::test]
+async fn a_change_that_failed_can_have_its_key_in_its_place() {
+    let (_dir, state, _manager) = four_zones_state(Role::Operator);
+    let (limited, _) = limited_with(&state, &on("static.test", Level::Modify));
+    let id = ZoneId::new("static-zone").unwrap();
+    for (token, hears) in [(crate::testing::TOKEN, true), (limited.as_str(), false)] {
+        let caller = caller_of(&state, token).await;
+        let told = |problem: &str| {
+            let error = CommandError::AlreadyFailed {
+                id: own(),
+                problem: String::from(problem),
+            };
+            let sent = (&own(), SentAgain::ByKey);
+            let told = refusal(&state, &caller, (&id, sent), error.into());
+            assert_eq!(told.status, 409, "{told:?}");
+            assert!(told.kind.ends_with("/already-refused"), "{told:?}");
+            for words in ["its new key can be in its place", "GET on this path before"] {
+                assert!(told.detail.contains(words), "{told:?}");
+            }
+            assert!(!told.detail.contains("another Idempotency-Key"), "{told:?}");
+            told.detail
+        };
+        assert_eq!(
+            told("the journal moved").contains("the journal moved"),
+            hears
+        );
+        let named = told("secrets/dnssec/static-zone/keys.toml does not read (why)");
+        assert_eq!(named.contains("is in the way"), hears, "{named}");
+        assert!(
+            !names_a_key_file(&named) && !named.contains("(why)"),
+            "{named}"
+        );
+    }
+}
+
+fn names_a_key_file(text: &str) -> bool {
+    ["secrets", "keys.toml", "keys.retired"]
+        .iter()
+        .any(|name| text.contains(name))
+}
+
+/// A key file that cannot be used, a damaged one and a store of keys that is not open have fixed words, also
+/// for an operator, and the way out. The refusal for the role speaks of this request alone.
+/// Break: the words of the config manager, with the path, the fault and the retired name.
+#[tokio::test]
+async fn a_refusal_names_no_key_file() {
+    let (_dir, state, _manager) = four_zones_state(Role::Operator);
+    let caller = caller_of(&state, crate::testing::TOKEN).await;
+    let id = ZoneId::new("static-zone").unwrap();
+    let fault = config::command::KeyFileFault::Linked;
+    let (zone, retired) = (id.clone(), String::from("keys.retired-1.toml"));
+    for (error, way_out) in [
+        (
+            SignOnError::KeyRefused {
+                zone: id.clone(),
+                fault,
+            },
+            "Stop the server",
+        ),
+        (
+            SignOnError::KeyDamaged {
+                zone,
+                fault,
+                retired,
+            },
+            "`new_key` makes another key",
+        ),
+        (SignOnError::NoKeyFiles(fault), "The log of the server"),
+    ] {
+        let told = refusal(&state, &caller, (&id, (&own(), SentAgain::ByKey)), error);
+        assert_eq!(told.status, 409, "{told:?}");
+        assert!(told.detail.contains(way_out), "{told:?}");
+        assert!(!names_a_key_file(&told.detail), "{told:?}");
+        assert!(!told.detail.contains(&fault.to_string()), "{told:?}");
+    }
+    let role = SignOnError::NeedsAdmin(id.clone());
+    let told = refusal(&state, &caller, (&id, (&own(), SentAgain::ByKey)), role);
+    assert_eq!(told.status, 403);
+    assert!(
+        told.detail.ends_with("Nothing of this request changed"),
+        "{told:?}"
+    );
+}
+
 /// A store that fails can do so after the key came, so its answer does not say that nothing came. The words
 /// of the store stay with those who can view each part.
 /// Break: the words of a change that was not recorded.
@@ -215,16 +348,17 @@ async fn a_store_that_fails_says_that_the_change_is_not_known() {
     let (limited, _) = limited_with(&state, &on("static.test", Level::Modify));
     let id = ZoneId::new("static-zone").unwrap();
     for (token, hears) in [(crate::testing::TOKEN, true), (limited.as_str(), false)] {
-        let mut headers = HeaderMap::new();
-        headers.insert("authorization", format!("Bearer {token}").parse().unwrap());
-        let client = crate::guard::Client(None, None);
-        let caller = auth::reader(&state, &headers, client, Needs::Own, now_seconds);
-        let caller = caller.await.unwrap();
+        let caller = caller_of(&state, token).await;
         let failed = state::StoreError::Failed {
             operation: "reading a command",
             problem: String::from("the words of the disk"),
         };
-        let told = refusal(&state, &caller, &id, CommandError::Storage(failed).into());
+        let told = refusal(
+            &state,
+            &caller,
+            (&id, (&own(), SentAgain::ByKey)),
+            CommandError::Storage(failed).into(),
+        );
         assert_eq!(told.status, 500, "{told:?}");
         assert!(
             told.detail

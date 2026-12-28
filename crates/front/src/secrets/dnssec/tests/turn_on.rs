@@ -309,3 +309,79 @@ fn a_held_name_gets_a_key_from_an_admin_alone() {
         let _ = serving.await;
     }));
 }
+
+/// A key file with a wrong mode, a damaged one, and a prepared one that nothing names are each refused for an
+/// operator with words that name no file and no fault. The log has them, and each file stays.
+/// Breaks: the route gives the words of the config manager. The log has not the reason.
+#[test]
+fn a_refused_key_file_has_no_name_in_the_answer() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let _open = settings::open_signing_for_tests();
+    let named = [
+        ("mode", "mode.test"),
+        ("damaged", "damaged.test"),
+        ("next", "next.test"),
+    ];
+    let (dir, before, owner) = served(&named);
+    let roots = before.config.roots().clone();
+    drop(before);
+    let state_root = roots.state.path.clone();
+    let (_accounts, mut state) = api_state();
+    let one = account(&state, tadoru_core::Role::Operator, &[]);
+    let clock = tempfile::tempdir().unwrap();
+    let log = traced(async {
+        let (manager, live) = signing((&roots, &owner), clock.path());
+        (state.config, state.live) = (Arc::new(manager), live);
+        let runtime = runtime_in(&dir);
+        let (serves, api) = (runtime.clone(), state.clone());
+        let serving = tokio::spawn(async move { api::serve(&serves, api).await });
+        let asks = Asks {
+            runtime: &runtime,
+            answers: std::cell::RefCell::default(),
+            asked: std::cell::Cell::new(0),
+        };
+        for (zone, file, mode) in [
+            ("mode", "keys.toml", 0o644),
+            ("damaged", "keys.toml", 0o600),
+            ("next", "keys.toml.next", 0o600),
+        ] {
+            let place = state_root.join("secrets/dnssec").join(zone);
+            std::fs::create_dir_all(&place).unwrap();
+            for made in [
+                state_root.join("secrets"),
+                state_root.join("secrets/dnssec"),
+                place.clone(),
+            ] {
+                std::fs::set_permissions(&made, std::fs::Permissions::from_mode(0o700)).unwrap();
+            }
+            let path = place.join(file);
+            std::fs::write(&path, "no key file\n").unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+        }
+        let old = key_files(&state_root);
+        for (zone, body, words) in [
+            ("mode", ON, "cannot be used"),
+            ("mode", NEW, "cannot be used"),
+            ("damaged", ON, "is damaged"),
+            ("next", ON, "is in the way"),
+        ] {
+            let (status, answer) = asks.put(zone, body, Some(&one)).await;
+            assert!([409, 422].contains(&status), "{zone} {body}: {answer}");
+            assert!(answer.contains(words), "{zone} {body}: {answer}");
+            for name in ["secrets", "keys.toml", "keys.retired", "refused:"] {
+                assert!(!answer.contains(name), "{zone} {body}: {answer}");
+            }
+            assert!(key_files(&state_root) == old, "{zone} {body}: {answer}");
+        }
+        serving.abort();
+        let _ = serving.await;
+    });
+    let log = String::from_utf8_lossy(&log);
+    for name in [
+        "secrets/dnssec/mode/keys.toml",
+        "keys.toml.damaged-1",
+        "keys.toml.next",
+    ] {
+        assert!(log.contains(name), "{name}");
+    }
+}

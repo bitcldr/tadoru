@@ -267,9 +267,9 @@ impl SigningTurnedOn {
         ),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "The id is not the id of a zone, a body that is not JSON, `new_key` with `enabled` as `false`, the request sends `If-Match`, which this route does not take, or a key that does not read"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows, and not the server's own uid or root on the socket"),
-        (status = 403, body = Problem, content_type = "application/problem+json", description = "The account lacks the right that the route needs (`forbidden`, or `not-permitted` with what is missing), a key file would leave its place or a held name would get a key and the account is not an admin (`forbidden`), or a session cookie came without its forgery token. Nothing changed"),
+        (status = 403, body = Problem, content_type = "application/problem+json", description = "The account lacks the right that the route needs (`forbidden`, or `not-permitted` with what is missing), a key file would leave its place or a held name would get a key and the account is not an admin (`forbidden`), or a session cookie came without its forgery token. Nothing of this request changed"),
         (status = 404, body = Problem, content_type = "application/problem+json", description = "The running revision holds no zone of an operator with this id, or the id is that of a stub zone or of the local root, which this route does not serve. A zone that the account cannot view answers the same"),
-        (status = 409, body = Problem, content_type = "application/problem+json", description = "The zone cannot be signed as it stands, or this version cannot sign it (`signing-refused`), and the detail says why and what to do. Nothing changed then. Or an earlier change of the zone, or this one, is not at its end (`not-settled`), so send the request again with the same key. Or other changes sign zones now (`signing-busy`). Or a key whose first try failed (`already-refused`), so send the request with another key"),
+        (status = 409, body = Problem, content_type = "application/problem+json", description = "The zone cannot be signed as it stands, or this version cannot sign it (`signing-refused`), and the detail says why and what to do. Nothing of this request changed then. Or an earlier change is not at its end (`not-settled`), so send the request again. Or this change is recorded and not at its end (`not-settled`, and the detail says so): read `GET` on this path, and a request with the same key gets its answer. Or other changes sign zones now (`signing-busy`). Or this change failed (`already-refused`). Its new key can be in its place all the same, so read `GET` on this path before you send another request"),
         (status = 415, body = Problem, content_type = "application/problem+json", description = "The body is not `application/json`"),
         (status = 422, body = Problem, content_type = "application/problem+json", description = "The body is JSON and not one that this route can use (`unreadable-body`), or a setting that `zone.toml` does not take, such as `signature_days` out of its range, and the problem names it"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
@@ -301,6 +301,7 @@ pub async fn turn_on(
     };
     let on = asked.on(id.clone(), may_replace(&caller));
     let (own, by) = (command.clone(), caller.by());
+    let sent = (&command, again);
     let done =
         crate::zone_freeze::run_as(&state, deadline, Some((&command, again)), move |config| {
             let signing = config.zones().signing();
@@ -309,7 +310,8 @@ pub async fn turn_on(
         .await;
     match done {
         Ok(Ok(done)) => {
-            let answer = SigningTurnedOn::of(done, |why| caller.reason(&why));
+            let answer =
+                SigningTurnedOn::of(done, |why| without_key_files(&id, caller.reason(&why)));
             tracing::info!(
                 actor = caller.id.as_str(),
                 zone = id.as_str(),
@@ -319,7 +321,14 @@ pub async fn turn_on(
             );
             ([(header::CACHE_CONTROL, "no-store")], Json(answer)).into_response()
         }
-        Ok(Err(error)) => refusal(&state, &caller, &id, error).into_response(),
+        Ok(Err(error)) => {
+            let told = refusal(&state, &caller, (&id, sent), error);
+            Problem {
+                detail: without_key_files(&id, told.detail),
+                ..told
+            }
+            .into_response()
+        }
         Err(answer) => answer,
     }
 }
@@ -384,9 +393,74 @@ fn refused(detail: impl Into<String>) -> Problem {
     )
 }
 
-/// The answer of `error` for `caller`. The words of a stop can name another zone and its files.
-fn refusal(state: &ApiState, caller: &auth::Caller, id: &ZoneId, error: SignOnError) -> Problem {
+/// `words`, or fixed words where they name a file of the keys. Then the log has them: `GET` on this path
+/// names no such file either. A reason of the ledger, and a prepared file of another change, come this way.
+fn without_key_files(id: &ZoneId, words: String) -> String {
+    let names = ["secrets/", "keys.toml", "keys.retired"];
+    if !names.iter().any(|name| words.contains(name)) {
+        return words;
+    }
+    in_the_log(id, &words);
+    format!("a key file of the zone {id} is in the way of this change. {LOG_HAS_IT}")
+}
+
+/// Where a person finds the words that an answer leaves out.
+const LOG_HAS_IT: &str = "The log of the server has the reason";
+
+fn in_the_log(id: &ZoneId, words: &str) {
+    tracing::warn!(
+        zone = id.as_str(),
+        error = words,
+        "the signing of a zone was not turned on as asked, and the answer leaves out why"
+    );
+}
+
+/// The answer to a change that is recorded and not at its end.
+fn goes_on(again: SentAgain) -> Problem {
+    let next = match again {
+        SentAgain::ByKey | SentAgain::AsItWas => {
+            "Then send this request again with the same Idempotency-Key, which gets its answer"
+        }
+        SentAgain::IsNew => {
+            "This request had no Idempotency-Key, so the same request again is another change, which \
+             can make one more key"
+        }
+    };
+    Problem::new(
+        StatusCode::CONFLICT,
+        "not-settled",
+        "This change has not settled",
+        format!(
+            "this change is recorded and goes on, so its settings and its new key can still come. Read \
+             the signing of the zone with GET on this path. {next}"
+        ),
+    )
+}
+
+/// The answer of `error` for `caller` to the command `own`. The words of a stop can name another zone and
+/// its files.
+fn refusal(
+    state: &ApiState,
+    caller: &auth::Caller,
+    (id, (own, again)): (&ZoneId, (&config::CommandId, SentAgain)),
+    error: SignOnError,
+) -> Problem {
     match error {
+        SignOnError::Command(CommandError::NotSettled { command }) if command == *own => {
+            goes_on(again)
+        }
+        // A change can fail after its key came into its place.
+        SignOnError::Command(ref failed @ CommandError::AlreadyFailed { ref problem, .. }) => {
+            Problem {
+                detail: format!(
+                    "this change failed, and its new key can be in its place all the same. Read the \
+                     signing of the zone with GET on this path before you send another request. The \
+                     reason: {}",
+                    without_key_files(id, caller.reason(problem))
+                ),
+                ..caller.told(state, failed)
+            }
+        }
         SignOnError::Command(error @ CommandError::NotAllowed { .. }) => {
             caller.refusal(state, id, &error)
         }
@@ -412,7 +486,8 @@ fn refusal(state: &ApiState, caller: &auth::Caller, id: &ZoneId, error: SignOnEr
                 state,
                 &tadoru_core::rights::Touched::AdminOnly { proof: false },
             );
-            Problem::forbidden(format!("{error}. Nothing changed"))
+            // An earlier change that was decided can come to its end before this look.
+            Problem::forbidden(format!("{error}. Nothing of this request changed"))
         }
         SignOnError::NotSettled(_) | SignOnError::StartFirst(_) => Problem::new(
             StatusCode::CONFLICT,
@@ -424,6 +499,28 @@ fn refusal(state: &ApiState, caller: &auth::Caller, id: &ZoneId, error: SignOnEr
             "the zone {id} is stopped: {}",
             caller.reason(&reason)
         )),
+        SignOnError::KeyRefused { .. } => {
+            in_the_log(id, &error.to_string());
+            refused(format!(
+                "the key file of the zone {id} cannot be used. It can hold the key of the zone, so it \
+                 stays, and nothing of this request changed. {LOG_HAS_IT}. Stop the server, and repair \
+                 the file or move it away"
+            ))
+        }
+        SignOnError::KeyDamaged { .. } => {
+            in_the_log(id, &error.to_string());
+            refused(format!(
+                "the key file of the zone {id} is damaged, and nothing of this request changed. \
+                 {LOG_HAS_IT}. `new_key` makes another key and keeps this file under another name"
+            ))
+        }
+        SignOnError::NoKeyFiles(_) => {
+            in_the_log(id, &error.to_string());
+            refused(format!(
+                "the key files of the server did not open, and nothing of this request changed. \
+                 {LOG_HAS_IT}"
+            ))
+        }
         error => refused(error.to_string()),
     }
 }
