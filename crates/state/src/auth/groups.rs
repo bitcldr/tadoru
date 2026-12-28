@@ -444,7 +444,11 @@ impl AuthStore {
                 };
                 let members = count(
                     transaction,
-                    "SELECT count(*) FROM group_members WHERE account_group = ?1",
+                    // Those of a login provider too, live or not, and each account once.
+                    &format!(
+                        "SELECT count(*) FROM ({}) WHERE account_group = ?1",
+                        live::held_groups("main")
+                    ),
                     [id],
                 )?;
                 let rights = count(
@@ -860,7 +864,10 @@ fn unused<'a>(
 }
 
 /// The name of an account or a group, with no read of its role. `None` is one that is not there.
-fn name_of(connection: &Connection, holder: Holder<'_>) -> Result<Option<String>, StoreError> {
+pub(super) fn name_of(
+    connection: &Connection,
+    holder: Holder<'_>,
+) -> Result<Option<String>, StoreError> {
     connection
         .query_row(
             &format!("SELECT name FROM {} WHERE id = ?1", holder.table()),

@@ -287,6 +287,9 @@ pub enum AccountChangeAction {
     TotpOff,
     TotpOn,
     RecoveryCodes,
+    GroupMap,
+    GroupUnmap,
+    LinkRemove,
     /// A word of a newer build, which this one does not know.
     Unknown,
 }
@@ -316,6 +319,9 @@ impl From<Option<state::AccountAction>> for AccountChangeAction {
             Some(Action::FactorOff) => Self::TotpOff,
             Some(Action::FactorOn) => Self::TotpOn,
             Some(Action::RecoveryCodes) => Self::RecoveryCodes,
+            Some(Action::GroupMap) => Self::GroupMap,
+            Some(Action::GroupUnmap) => Self::GroupUnmap,
+            Some(Action::LinkRemove) => Self::LinkRemove,
             None => Self::Unknown,
         }
     }
@@ -912,6 +918,9 @@ mod tests {
             (AccountAction::FactorOff, "totp-off"),
             (AccountAction::FactorOn, "totp-on"),
             (AccountAction::RecoveryCodes, "recovery-codes"),
+            (AccountAction::GroupMap, "group-map"),
+            (AccountAction::GroupUnmap, "group-unmap"),
+            (AccountAction::LinkRemove, "link-remove"),
         ];
         assert_eq!(actions.map(|(action, _)| action), AccountAction::ALL);
         for (action, literal) in actions {

@@ -629,11 +629,16 @@ pub enum AccountAction {
     FactorOn,
     /// The account got new recovery codes in place of the old ones.
     RecoveryCodes,
+    /// A group of a login provider gives the group of the row from now on.
+    GroupMap,
+    GroupUnmap,
+    /// The link of the account to a login provider was taken away.
+    LinkRemove,
 }
 
 impl AccountAction {
     /// Every action.
-    pub const ALL: [Self; 21] = [
+    pub const ALL: [Self; 24] = [
         Self::Create,
         Self::Rename,
         Self::Role,
@@ -655,6 +660,9 @@ impl AccountAction {
         Self::FactorOff,
         Self::FactorOn,
         Self::RecoveryCodes,
+        Self::GroupMap,
+        Self::GroupUnmap,
+        Self::LinkRemove,
     ];
 
     /// The word that the store holds for this action.
@@ -681,6 +689,9 @@ impl AccountAction {
             Self::FactorOff => "totp-off",
             Self::FactorOn => "totp-on",
             Self::RecoveryCodes => "recovery-codes",
+            Self::GroupMap => "group-map",
+            Self::GroupUnmap => "group-unmap",
+            Self::LinkRemove => "link-remove",
         }
     }
 
@@ -2356,7 +2367,17 @@ fn end_every_way_in(
     now: UnixSeconds,
 ) -> Result<usize, StoreError> {
     session_acts::end_sessions(transaction, account, by, now)?;
+    end_api_tokens(transaction, account, name, by, now)
+}
 
+/// End the API tokens of one account, each with its row, and say how many ended.
+fn end_api_tokens(
+    transaction: &rusqlite::Transaction<'_>,
+    account: &str,
+    name: &str,
+    by: &Acting,
+    now: UnixSeconds,
+) -> Result<usize, StoreError> {
     let ended: Vec<String> = {
         let mut statement = transaction
             .prepare("DELETE FROM tokens WHERE account = ?1 AND kind = 'api' RETURNING id")
@@ -2562,7 +2583,9 @@ pub use in_use::{
 };
 pub use vouch::{Unproved, Vouch};
 pub(crate) mod outside;
+pub use outside::links::LinkRemoved;
 pub use outside::live::AdministratorLogin;
+pub use outside::map::{GroupMap, MapLine, MapSet, MapVersion};
 pub(crate) mod second_factor;
 pub use second_factor::code::{CodeChecked, CodeVerdict, LoginStands, NoSeed, recovery_verifier};
 pub use second_factor::enroll::{

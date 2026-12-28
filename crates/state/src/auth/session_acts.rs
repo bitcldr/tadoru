@@ -163,6 +163,17 @@ pub(super) fn end_sessions(
     end_other_sessions(transaction, account, None, by, now)
 }
 
+/// [`end_sessions`] for the sessions that came through the link `link` to a login provider.
+pub(super) fn end_sessions_through(
+    transaction: &Transaction<'_>,
+    account: &str,
+    link: &str,
+    by: &Acting,
+    now: UnixSeconds,
+) -> Result<usize, StoreError> {
+    end_where(transaction, account, ("identity =", Some(link)), by, now)
+}
+
 /// [`end_sessions`] for every session but `keep`.
 pub(super) fn end_other_sessions(
     transaction: &Transaction<'_>,
@@ -171,14 +182,27 @@ pub(super) fn end_other_sessions(
     by: &Acting,
     now: UnixSeconds,
 ) -> Result<usize, StoreError> {
+    end_where(transaction, account, ("id IS NOT", keep), by, now)
+}
+
+/// [`end_sessions`] for the sessions where `test`, text of this file, holds for `value`.
+fn end_where(
+    transaction: &Transaction<'_>,
+    account: &str,
+    (test, value): (&str, Option<&str>),
+    by: &Acting,
+    now: UnixSeconds,
+) -> Result<usize, StoreError> {
     actor_fits(by)?;
     let ended = transaction
         .execute(
-            "INSERT INTO session_acts
+            &format!(
+                "INSERT INTO session_acts
                  (at, action, object, detail, actor, actor_name, how, credential, client)
              SELECT ?1, ?2, account, id, ?4, ?5, ?6, ?7, ?8
-             FROM sessions WHERE account = ?3 AND id IS NOT ?9 AND expires_at > ?1
-             ORDER BY created_at, id",
+             FROM sessions WHERE account = ?3 AND {test} ?9 AND expires_at > ?1
+             ORDER BY created_at, id"
+            ),
             params![
                 now.value(),
                 SessionAction::End.label(),
@@ -188,14 +212,14 @@ pub(super) fn end_other_sessions(
                 by.how().label(),
                 by.credential(),
                 by.client().map(|client| client.to_string()),
-                keep,
+                value,
             ],
         )
         .map_err(|error| StoreError::failed("recording the end of the sessions", &error))?;
     transaction
         .execute(
-            "DELETE FROM sessions WHERE account = ?1 AND id IS NOT ?2",
-            params![account, keep],
+            &format!("DELETE FROM sessions WHERE account = ?1 AND {test} ?2"),
+            params![account, value],
         )
         .map(|_| ended)
         .map_err(|error| StoreError::failed("ending an account's sessions", &error))

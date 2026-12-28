@@ -99,7 +99,7 @@ pub struct Identity {
         (status = 200, body = Identity, description = "The first administrator now exists. An administrator of that name that nobody could log in as gets the password, and is on again if the account was off", example = json!({"id": "b470dfe3a6d01b92", "user": "alice", "role": "admin"})),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "A body this cannot read"),
         (status = 415, body = Problem, content_type = "application/problem+json", description = "The content type is not one this route takes. A JSON body needs `application/json`, and a configuration file is sent as text"),
-        (status = 401, body = Problem, content_type = "application/problem+json", description = "Not the setup token, or it is spent"),
+        (status = 401, body = Problem, content_type = "application/problem+json", description = "Not the setup token, or it is spent. Or: an administrator logs in through a login provider and this server cannot judge that login now, so it takes no setup token. The words of the answer say which one"),
         (status = 422, body = Problem, content_type = "application/problem+json", description = "A name this server will not carry, or a password too short to be one"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "Too many passwords are being checked at once. The check is deliberately slow, so a few run at a time. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`)"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "Reading or writing the store failed, or hashing the password. The answer names no cause, and the log of the server says why"),

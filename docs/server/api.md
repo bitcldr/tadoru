@@ -678,7 +678,7 @@ Open: no credentials, because the token is the credential and it works once.
 | --- | --- | --- |
 | 200 | [`Identity`](#schema-identity) as `application/json` | The first administrator now exists. An administrator of that name that nobody could log in as gets the password, and is on again if the account was off |
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | A body this cannot read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
-| 401 | [`Problem`](#schema-problem) as `application/problem+json` | Not the setup token, or it is spent |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | Not the setup token, or it is spent. Or: an administrator logs in through a login provider and this server cannot judge that login now, so it takes no setup token. The words of the answer say which one |
 | 408 | [`Problem`](#schema-problem) as `application/problem+json` | The body was not whole 10 seconds after the head (`body-too-slow`). |
 | 409 | [`Problem`](#schema-problem) as `application/problem+json` | An account with that name already exists |
 | 413 | [`Problem`](#schema-problem) as `application/problem+json` | The body passes the limit of this route, 16 KiB (`body-too-large`). |
@@ -5212,7 +5212,7 @@ Role: your own, whatever your role, or anybody's with `admin`.
 | --- | --- | --- |
 | 204 | none | It is gone |
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
-| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows. Or: the credential ended while the request ran. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
 | 403 | [`Problem`](#schema-problem) as `application/problem+json` | Somebody else's token, or a session cookie without its forgery token. A session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
 | 404 | [`Problem`](#schema-problem) as `application/problem+json` | There is no such token |
 | 408 | [`Problem`](#schema-problem) as `application/problem+json` | The body was not whole 10 seconds after the head (`body-too-slow`). |
@@ -6670,7 +6670,7 @@ The body an operator accepted, named by its checksum.
 
 What one change of the account history did.
 
-One of `create`, `rename`, `role`, `display`, `password`, `delete`, `token`, `revoke-token`, `group-create`, `group-rename`, `group-role`, `group-delete`, `member-add`, `member-remove`, `right`, `group-right`, `disable`, `enable`, `totp-off`, `totp-on`, `recovery-codes`, `unknown`.
+One of `create`, `rename`, `role`, `display`, `password`, `delete`, `token`, `revoke-token`, `group-create`, `group-rename`, `group-role`, `group-delete`, `member-add`, `member-remove`, `right`, `group-right`, `disable`, `enable`, `totp-off`, `totp-on`, `recovery-codes`, `group-map`, `group-unmap`, `link-remove`, `unknown`.
 
 <a id="schema-accountchangerow"></a>
 
@@ -6681,7 +6681,7 @@ One account change, as a read answers it.
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `account` | string | yes | Which account it was done to, by identifier, or which group for an action of a group. |
-| `action` | [`AccountChangeAction`](#schema-accountchangeaction) | yes | What was done: `create`, `rename`, `role`, `display`, `password`, `disable` or `enable` for an account that went off or on, `totp-on` where a second factor of the account came on, `totp-off` where one was taken away, `recovery-codes` for new recovery codes, `delete`, `token` or `revoke-token`, and `right` for one right of the account. For a group of accounts: `group-create`, `group-rename`, `group-role`, `group-delete`, `group-right`, and `member-add` and `member-remove` for an account that came into a group or went. `unknown` for a change that this build cannot name, which a newer build wrote. |
+| `action` | [`AccountChangeAction`](#schema-accountchangeaction) | yes | What was done: `create`, `rename`, `role`, `display`, `password`, `disable` or `enable` for an account that went off or on, `totp-on` where a second factor of the account came on, `totp-off` where one was taken away, `recovery-codes` for new recovery codes, `delete`, `token` or `revoke-token`, and `right` for one right of the account. For a group of accounts: `group-create`, `group-rename`, `group-role`, `group-delete`, `group-right`, and `member-add` and `member-remove` for an account that came into a group or went. `group-map` and `group-unmap` for a group of a login provider that gives this group from now on or no longer, and `link-remove` for an account whose link to a login provider was taken away. `unknown` for a change that this build cannot name, which a newer build wrote. |
 | `actor` | string | yes | Who did it, by identifier, or `setup` or `cli` for the ones nobody was logged in for. |
 | `actor_name` | string | yes | The name that actor had at the time, so a reader recognises who it was without looking up a row that can be gone. |
 | `at` | integer | yes | When it happened, in seconds since the Unix epoch. |
@@ -11491,7 +11491,7 @@ route.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `needed` | boolean | yes | True while no account with the role `admin` can log in. That is when a start writes a setup token. |
+| `needed` | boolean | yes | True while no account with the role `admin` can log in. That is when a start writes a setup token. False also while an administrator logs in through a login provider and this server cannot judge that login. |
 | `token_usable` | boolean | no | Whether a start would keep the setup token in the state root. There while `needed` is true. False means that the next start writes a new token: the file is missing, does not read, or no longer matches its row, its row expired, or, on Unix, its mode is wider than 0600. Until that start, a token copied before can still redeem. |
 
 <a id="schema-sharedsecretname"></a>

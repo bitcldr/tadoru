@@ -407,7 +407,7 @@ pub(super) fn new_token(
     ),
     responses(
         (status = 204, description = "It is gone"),
-        (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
+        (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows. Or: the credential ended while the request ran"),
         (status = 403, body = Problem, content_type = "application/problem+json", description = "Somebody else's token, or a session cookie without its forgery token"),
         (status = 404, body = Problem, content_type = "application/problem+json", description = "There is no such token"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "Reading or writing the store failed"),

@@ -1,7 +1,8 @@
 //! What a login from outside leaves in the part `auth`: the mark of the settings of the provider, who a person of a
 //! provider is here, which group of a provider gives which group of this server, and who came with which group.
 //!
-//! These rows give rights only through the rules of [`live`], and nothing in this build writes one.
+//! These rows give rights only through the rules of [`live`]. An administrator writes the lines of the map ([`map`]) and
+//! takes a link away ([`links`]). Nothing in this build writes a link, a membership or the settings.
 //!
 //! A group that a person has by hand is a row of `group_members`, and one that a provider gave is a row of
 //! `outside_members`. So a login that takes the groups of a provider away never takes one that somebody gave
@@ -11,7 +12,9 @@ use rusqlite::{Connection, OptionalExtension as _};
 
 use super::groups::MAX_GROUPS_OF_ACCOUNT;
 
+pub(super) mod links;
 pub(super) mod live;
+pub(super) mod map;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
@@ -78,8 +81,16 @@ pub(super) const MIGRATION: &str = "
     CREATE INDEX outside_members_by_line ON outside_members (map_line);
 ";
 
+/// The kind of a login provider that a map and a mark are for: OpenID Connect.
+const SOURCE: &str = "oidc";
+
 /// The most lines of the map for one issuer.
 const MAX_LINES_OF_ISSUER: usize = 256;
+
+/// The most links of one account, each to another provider. One for the provider of now, one for a directory, and the
+/// rest for providers of before. Each request of the account reads the memberships of all of them, so this and the
+/// lines of an issuer bound that read.
+const MAX_LINKS_OF_ACCOUNT: usize = 8;
 
 /// Empty the mark in the build of a restore on `connection`. The settings that a restore brings are not the ones
 /// that the mark stands for, so no session and no login of before counts until a start compares them.
@@ -90,8 +101,8 @@ pub(crate) fn end_mark(connection: &Connection) -> rusqlite::Result<()> {
 }
 
 /// What the copy of the part in `schema` holds that no write of this store makes, or `None`: a row that names
-/// something that is not there, a line that gives a group to a person of another provider, or too many lines or
-/// groups. For a copy, whose source comes from outside or is damaged. `schema` is a plain name that the caller
+/// something that is not there, a line that gives a group to a person of another provider, or too many lines, links
+/// or groups. For a copy, whose source comes from outside or is damaged. `schema` is a plain name that the caller
 /// names, never a text of a file.
 pub(crate) fn not_of_this_store(
     connection: &Connection,
@@ -137,6 +148,14 @@ pub(crate) fn not_of_this_store(
             format!(
                 "SELECT coalesce(max(held), 0) FROM (SELECT count(*) AS held
                  FROM \"{schema}\".group_map GROUP BY source, issuer)"
+            ),
+        ),
+        (
+            "links of one account to login providers",
+            MAX_LINKS_OF_ACCOUNT,
+            format!(
+                "SELECT coalesce(max(held), 0) FROM (SELECT count(*) AS held
+                 FROM \"{schema}\".outside_identities GROUP BY account)"
             ),
         ),
         // The union keeps each pair once, so a group that came in two ways is one group.

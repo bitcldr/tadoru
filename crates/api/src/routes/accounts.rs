@@ -749,7 +749,9 @@ pub struct AccountChangeRow {
     /// What was done: `create`, `rename`, `role`, `display`, `password`, `disable` or `enable` for an account
     /// that went off or on, `totp-on` where a second factor of the account came on, `totp-off` where one was taken away, `recovery-codes` for new recovery codes, `delete`, `token` or `revoke-token`, and `right` for one right of the account. For a group of accounts:
     /// `group-create`, `group-rename`, `group-role`, `group-delete`, `group-right`, and `member-add` and
-    /// `member-remove` for an account that came into a group or went. `unknown` for a change that this
+    /// `member-remove` for an account that came into a group or went. `group-map` and `group-unmap` for a group of a
+    /// login provider that gives this group from now on or no longer, and `link-remove` for an account whose link to a
+    /// login provider was taken away. `unknown` for a change that this
     /// build cannot name, which a newer build wrote.
     pub action: AccountChangeAction,
     /// Which account it was done to, by identifier, or which group for an action of a group.

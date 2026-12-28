@@ -18,30 +18,30 @@ use crate::{GroupMade, MemberAdded};
 
 const DAY: i64 = 86_400;
 const LOGIN: i64 = 1_000 * DAY;
-const NOW: UnixSeconds = UnixSeconds::new(LOGIN + DAY);
-const HOME: &str = "https://login.home.example";
-const AWAY: &str = "https://login.away.example";
-const MARK: [u8; 16] = [7; 16];
+pub(in crate::auth::outside) const NOW: UnixSeconds = UnixSeconds::new(LOGIN + DAY);
+pub(in crate::auth::outside) const HOME: &str = "https://login.home.example";
+pub(in crate::auth::outside) const AWAY: &str = "https://login.away.example";
+pub(in crate::auth::outside) const MARK: [u8; 16] = [7; 16];
 
 /// What a case changes in its store.
 type Step<'a> = &'a dyn Fn(&Home);
 
-fn by() -> Acting {
+pub(in crate::auth::outside) fn by() -> Acting {
     Acting::cli("root", "uid 0")
 }
 
 /// Root, an administrator with a password, and ada, whom the provider let in at [`LOGIN`]. A group with the role
 /// `operator` comes to her from the provider. All that counts is right: the switch, the issuer, the mark and the time.
-struct Home {
+pub(in crate::auth::outside) struct Home {
     _dir: tempfile::TempDir,
-    store: AuthStore,
-    root: Account,
-    ada: Account,
-    family: String,
+    pub(in crate::auth::outside) store: AuthStore,
+    pub(in crate::auth::outside) root: Account,
+    pub(in crate::auth::outside) ada: Account,
+    pub(in crate::auth::outside) family: String,
 }
 
 impl Home {
-    fn new() -> Self {
+    pub(in crate::auth::outside) fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let store = crate::state_file::testing::command_store(dir.path()).unwrap();
         let account = |name, role| {
@@ -66,11 +66,11 @@ impl Home {
         home
     }
 
-    fn sql(&self, sql: &str) {
+    pub(in crate::auth::outside) fn sql(&self, sql: &str) {
         self.store.locked().execute_batch(sql).unwrap();
     }
 
-    fn group(&self, name: &str, role: Role) -> String {
+    pub(in crate::auth::outside) fn group(&self, name: &str, role: Role) -> String {
         match self
             .store
             .create_account_group(name, role, Vouch::Host, &by(), NOW)
@@ -82,19 +82,24 @@ impl Home {
     }
 
     /// The provider of `link` gives `group` to its person.
-    fn gives(&self, link: &str, group: &str) {
+    pub(in crate::auth::outside) fn gives(&self, link: &str, group: &str) {
         put_outside_group(&self.store, link, group).unwrap();
     }
 
     /// The groups that give ada a right at `now`, by name.
-    fn groups(&self, now: UnixSeconds) -> Vec<String> {
+    pub(in crate::auth::outside) fn groups(&self, now: UnixSeconds) -> Vec<String> {
         let whole = self.store.account_rights(&self.ada.id, now).unwrap();
         let groups = whole.unwrap().groups.into_iter();
         groups.map(|(group, _)| group.name).collect()
     }
 
     /// Start a session of `account`: of a password, or of the login at the provider with this mark and this link.
-    fn session(&self, id: &str, account: &Account, through: Option<([u8; 16], &str)>) {
+    pub(in crate::auth::outside) fn session(
+        &self,
+        id: &str,
+        account: &Account,
+        through: Option<([u8; 16], &str)>,
+    ) {
         let session = Session {
             id: id.to_owned(),
             verifier: format!("v-{id}"),

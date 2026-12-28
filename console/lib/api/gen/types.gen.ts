@@ -21,7 +21,7 @@ export type Accepting = {
 /**
  * What one change of the account history did.
  */
-export type AccountChangeAction = 'create' | 'rename' | 'role' | 'display' | 'password' | 'delete' | 'token' | 'revoke-token' | 'group-create' | 'group-rename' | 'group-role' | 'group-delete' | 'member-add' | 'member-remove' | 'right' | 'group-right' | 'disable' | 'enable' | 'totp-off' | 'totp-on' | 'recovery-codes' | 'unknown';
+export type AccountChangeAction = 'create' | 'rename' | 'role' | 'display' | 'password' | 'delete' | 'token' | 'revoke-token' | 'group-create' | 'group-rename' | 'group-role' | 'group-delete' | 'member-add' | 'member-remove' | 'right' | 'group-right' | 'disable' | 'enable' | 'totp-off' | 'totp-on' | 'recovery-codes' | 'group-map' | 'group-unmap' | 'link-remove' | 'unknown';
 
 /**
  * One account change, as a read answers it.
@@ -35,7 +35,9 @@ export type AccountChangeRow = {
      * What was done: `create`, `rename`, `role`, `display`, `password`, `disable` or `enable` for an account
      * that went off or on, `totp-on` where a second factor of the account came on, `totp-off` where one was taken away, `recovery-codes` for new recovery codes, `delete`, `token` or `revoke-token`, and `right` for one right of the account. For a group of accounts:
      * `group-create`, `group-rename`, `group-role`, `group-delete`, `group-right`, and `member-add` and
-     * `member-remove` for an account that came into a group or went. `unknown` for a change that this
+     * `member-remove` for an account that came into a group or went. `group-map` and `group-unmap` for a group of a
+     * login provider that gives this group from now on or no longer, and `link-remove` for an account whose link to a
+     * login provider was taken away. `unknown` for a change that this
      * build cannot name, which a newer build wrote.
      */
     action: AccountChangeAction;
@@ -9838,7 +9840,8 @@ export type Setup = {
 export type SetupState = {
     /**
      * True while no account with the role `admin` can log in. That is when a start writes a
-     * setup token.
+     * setup token. False also while an administrator logs in through a login provider and this
+     * server cannot judge that login.
      */
     needed: boolean;
     /**
@@ -17987,7 +17990,7 @@ export type SetupErrors = {
      */
     400: Problem;
     /**
-     * Not the setup token, or it is spent
+     * Not the setup token, or it is spent. Or: an administrator logs in through a login provider and this server cannot judge that login now, so it takes no setup token. The words of the answer say which one
      */
     401: Problem;
     /**
@@ -18466,7 +18469,7 @@ export type RevokeTokenErrors = {
      */
     400: Problem;
     /**
-     * No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * No credentials, or none this server knows. Or: the credential ended while the request ran. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     401: Problem;
     /**

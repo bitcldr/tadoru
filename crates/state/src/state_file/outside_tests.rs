@@ -259,6 +259,15 @@ fn an_archive_with_rows_of_no_store_is_refused() {
              INSERT INTO group_map SELECT i + 1, 'oidc', '{ISSUER}', 'line ' || i, 'g-1' FROM n"
         )
     };
+    // Bob has two of them.
+    let links = |last: usize| {
+        format!(
+            "WITH RECURSIVE n (i) AS (SELECT 3 UNION ALL SELECT i + 1 FROM n WHERE i < {last})
+             INSERT INTO outside_identities
+                 SELECT 'old-' || i, 'oidc', 'https://old-' || i || '.example', 's', accounts.id, NULL, 0
+                 FROM n, accounts WHERE name = 'bob'"
+        )
+    };
     for (what, sql, wanted) in [
         (
             "an identity of nobody",
@@ -292,6 +301,12 @@ fn an_archive_with_rows_of_no_store_is_refused() {
             "a line of another issuer",
             String::from("UPDATE group_map SET issuer = 'https://other.example' WHERE id = 1"),
             Some("another provider"),
+        ),
+        ("8 links of an account", links(8), None),
+        (
+            "9 links of an account",
+            links(9),
+            Some("9 links of one account"),
         ),
         ("256 lines of an issuer", lines(256), None),
         (

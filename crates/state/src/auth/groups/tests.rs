@@ -361,6 +361,7 @@ fn each_write_has_its_rows() {
     let (dir, store) = store();
     let root = dir.path();
     let ada = made(&store, "ada", Role::Viewer, None);
+    let bea = made(&store, "bea", Role::Viewer, None);
     let known = history(root).len();
     let group = group(&store, "dns", Role::Limited);
     let id = group.id.as_str();
@@ -437,6 +438,12 @@ fn each_write_has_its_rows() {
     assert_eq!(own(&store, Holder::Group(id)), second);
     assert_eq!(history(root).len(), before);
 
+    // Ada comes through a login provider too, and counts once. Bea comes from there alone.
+    for (link, account) in [("l-ada", &ada.id), ("l-bea", &bea.id)] {
+        let issuer = format!("https://{link}.example");
+        crate::auth::hooks::put_outside_identity(&store, link, account, &issuer, None).unwrap();
+        crate::auth::hooks::put_outside_group(&store, link, id).unwrap();
+    }
     assert!(store.remove_account_group(id, &by(), NOW).unwrap());
     let with = format!("{id} dns");
     let renamed = format!("{id} names");
@@ -456,7 +463,7 @@ fn each_write_has_its_rows() {
             row("right", "ada", "zone lab.lan.: none -> view"),
             row("member-remove", "ada", &renamed),
             row("member-add", "ada", &renamed),
-            row("group-delete", "names", "members: 1, rights: 3"),
+            row("group-delete", "names", "members: 2, rights: 3"),
         ]
     );
 }

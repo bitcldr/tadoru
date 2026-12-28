@@ -16,7 +16,7 @@ use crate::error::StoreError;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
-mod tests;
+pub(in crate::auth::outside) mod tests;
 
 /// The function of the connection that says whether the switch is on.
 const COUNTS: &str = "tadoru_outside_counts";
