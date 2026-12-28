@@ -520,7 +520,8 @@ fn admin(method: &str, path: &str, body: &str) -> Request<Body> {
 }
 
 /// The writes of an account, a password and a token, whose tasks copy fields of the body. Break:
-/// pass no charge to the task of one of the four, or to one of the two tasks of a new token, the hash and the write.
+/// pass no charge to the task of one of the four, or to one of the two tasks of a change with a proof, the check of
+/// it and the write.
 #[tokio::test(start_paused = true)]
 async fn a_write_of_the_accounts_keeps_its_charge_past_its_answer() {
     let (_dir, mut state, _manager, _token) = crate::testing::served_as(Role::Admin);
@@ -528,7 +529,8 @@ async fn a_write_of_the_accounts_keeps_its_charge_past_its_answer() {
     let keeper = state.auth.account_named("keeper").unwrap().unwrap().id;
     let (bodies, auth) = (Arc::clone(&state.bodies), Arc::clone(&state.auth));
     let router = crate::testing::router(state, crate::Door::Socket);
-    let password = r#"{"password": "another long passphrase"}"#;
+    let password = r#"{"password": "another long passphrase", "proof": {"password": "a long enough passphrase"}}"#;
+    let first = r#"{"name": "held", "role": "viewer", "password": "another long passphrase", "proof": {"password": "a long enough passphrase"}}"#;
     for (method, path, body, before_it) in [
         (
             "POST",
@@ -549,6 +551,14 @@ async fn a_write_of_the_accounts_keeps_its_charge_past_its_answer() {
             0,
         ),
         (
+            "PUT",
+            format!("/api/accounts/{keeper}/password"),
+            password,
+            1,
+        ),
+        ("POST", String::from("/api/accounts"), first, 0),
+        ("POST", String::from("/api/accounts"), first, 1),
+        (
             "POST",
             String::from("/api/tokens"),
             r#"{"label": "held", "proof": {"password": "a long enough passphrase"}}"#,
@@ -562,7 +572,7 @@ async fn a_write_of_the_accounts_keeps_its_charge_past_its_answer() {
         ),
     ] {
         let name = format!("{method} {path}, task {before_it}");
-        let request = if path == "/api/tokens" {
+        let request = if body.contains("proof") {
             super::tests::person(&auth)
                 .method(method)
                 .uri(&path)
@@ -595,13 +605,31 @@ async fn a_hash_keeps_its_place_past_its_answer() {
             r#"{"label": "held", "proof": {"password": "a long enough passphrase"}}"#,
         ))
         .unwrap();
-    let password = admin(
+    let changed = |method: &str, path: &str, body: &'static str| {
+        super::tests::person(&auth)
+            .method(method)
+            .uri(path)
+            .header(JSON.0, JSON.1)
+            .body(Body::from(body))
+            .unwrap()
+    };
+    let password = changed(
         "PUT",
         &format!("/api/accounts/{keeper}/password"),
-        r#"{"password": "another long passphrase"}"#,
+        r#"{"password": "another long passphrase", "proof": {"password": "a long enough passphrase"}}"#,
     );
-    for (name, request) in [("the proof", proof), ("a new password", password)] {
-        a_held_task_keeps_its_charge(name, &router, request, 0, || {
+    let first = changed(
+        "POST",
+        "/api/accounts",
+        r#"{"name": "held", "role": "viewer", "password": "another long passphrase", "proof": {"password": "a long enough passphrase"}}"#,
+    );
+    // The check of the proof comes before the new hash.
+    for (name, request, before_it) in [
+        ("the proof", proof, 0),
+        ("a new password", password, 1),
+        ("a first password", first, 1),
+    ] {
+        a_held_task_keeps_its_charge(name, &router, request, before_it, || {
             places - hashing.available_permits()
         })
         .await;

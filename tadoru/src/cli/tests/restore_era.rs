@@ -767,9 +767,11 @@ fn a_restore_that_stops_after_the_era_is_finished_by_a_rerun() {
                     tadoru_core::Role::Viewer,
                     None,
                     Some("a-verifier"),
+                    state::Vouch::Host,
                     &by,
                     UnixSeconds::new(NOW),
                 )
+                .unwrap()
                 .unwrap();
             let session = state::Session {
                 id: String::from("a-session"),

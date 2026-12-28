@@ -51,7 +51,7 @@ pub(super) fn signed() -> axum::http::request::Builder {
 }
 
 /// A request of a session of the tester that starts here, on the socket, with its forgery token.
-pub(super) fn person(auth: &state::AuthStore) -> axum::http::request::Builder {
+pub(crate) fn person(auth: &state::AuthStore) -> axum::http::request::Builder {
     person_until(auth, now_seconds() + 600)
 }
 
@@ -75,6 +75,15 @@ pub(super) fn person_until(auth: &state::AuthStore, ends: i64) -> axum::http::re
     Request::builder()
         .header("cookie", format!("tadoru_session={}", whole.expose()))
         .header("x-csrf-token", "the-forgery-token")
+}
+
+/// [`person`] on a TCP door, where the cookie of a session has another name.
+pub(crate) fn person_on_tcp(auth: &state::AuthStore) -> axum::http::request::Builder {
+    let mut session = person(auth);
+    let headers = session.headers_mut().unwrap();
+    let cookie = format!("__Host-{}", headers["cookie"].to_str().unwrap());
+    headers.insert("cookie", cookie.parse().unwrap());
+    session
 }
 
 /// The status and the body of one request.
@@ -171,7 +180,8 @@ async fn the_schema_says_which_contract_it_is() {
     assert_eq!(document["info"]["version"], CONTRACT_VERSION);
     // The query log on a log of segments changes the answers of its routes and of the health,
     // which breaks a client of contract 4.
-    assert_eq!(CONTRACT_VERSION, "6");
+    // A change that can make somebody an administrator, and a new token, take a proof in the body.
+    assert_eq!(CONTRACT_VERSION, "7");
 }
 
 /// A repeat that the ledger holds unsettled goes on to the applier, which decides it under its
@@ -556,21 +566,21 @@ async fn an_unreadable_body_is_a_problem_document() {
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     assert!(!body.contains("unreadable-body"), "{body}");
 
-    // With a credential, the same body names what is wrong with it.
+    // With a credential, a body that lacks a field names it. The body of a route that takes a password names none.
     let (status, body) = call(
         &router,
         signed()
-            .method("POST")
-            .uri("/api/accounts")
+            .method("PUT")
+            .uri("/api/blocking/state")
             .header("content-type", "application/json")
-            .body(Body::from(r#"{"name":"bob"}"#))
+            .body(Body::from(r#"{"seconds":60}"#))
             .unwrap(),
     )
     .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert!(body.contains("unreadable-body"), "{body}");
     assert!(
-        body.contains("role"),
+        body.contains("disabled"),
         "the detail does not name the field: {body}"
     );
 
@@ -1688,6 +1698,7 @@ fn the_debug_of_a_body_shows_no_secret() {
     let change = NewPassword {
         password: String::from("hunter2-new"),
         current: Some(String::from("hunter2-current")),
+        proof: None,
     };
     for shown in [
         format!("{setup:?}"),

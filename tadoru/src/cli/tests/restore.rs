@@ -1518,9 +1518,11 @@ fn a_restore_without_the_passphrase_keeps_the_existing_credentials() {
             tadoru_core::Role::Admin,
             None,
             None,
+            state::Vouch::Host,
             &tadoru_core::Acting::cli("test", "test"),
             UnixSeconds::new(100),
         )
+        .unwrap()
         .unwrap();
     let archive = dir.path().join("backup.tar.gz");
     let passphrase_file = dir.path().join("passphrase");
@@ -1558,9 +1560,11 @@ fn a_restore_without_the_passphrase_keeps_the_existing_credentials() {
             tadoru_core::Role::Viewer,
             None,
             None,
+            state::Vouch::Host,
             &tadoru_core::Acting::cli("test", "test"),
             UnixSeconds::new(200),
         )
+        .unwrap()
         .unwrap();
     let before = store.accounts().unwrap();
     drop(store);

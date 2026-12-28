@@ -57,9 +57,11 @@ fn admin_state(dir: &Path, control: SecretControl) -> (api::ApiState, String) {
             tadoru_core::Role::Admin,
             None,
             None,
+            state::Vouch::Host,
             &by,
             UnixSeconds::new(100),
         )
+        .unwrap()
         .unwrap();
     let presented = tadoru_core::Presented::parse(TOKEN).unwrap();
     let token = state::Token {

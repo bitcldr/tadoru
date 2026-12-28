@@ -283,7 +283,7 @@ fn on_section(section: Section, level: Level) -> Grants {
 fn group_of(state: &ApiState, id: &str, role: Role, grants: &Grants) -> String {
     let made = state
         .auth
-        .create_account_group("dns", role, &by(), NOW)
+        .create_account_group("dns", role, state::Vouch::Host, &by(), NOW)
         .unwrap();
     let GroupMade::Applied(group) = made else {
         panic!("{made:?}");
@@ -291,7 +291,7 @@ fn group_of(state: &ApiState, id: &str, role: Role, grants: &Grants) -> String {
     give(state, Holder::Group(&group.id), &Grants::default(), grants);
     let added = state
         .auth
-        .add_group_member(&group.id, id, &by(), NOW)
+        .add_group_member(&group.id, id, state::Vouch::Host, &by(), NOW)
         .unwrap();
     assert_eq!(added, MemberAdded::Applied);
     group.id
@@ -425,7 +425,16 @@ async fn an_admin_by_a_group_is_an_admin_in_each_handler() {
         group_of(&state, &id, role, &grants);
         let other = state
             .auth
-            .create_account("other", Role::Viewer, None, None, &by(), NOW)
+            .create_account(
+                "other",
+                Role::Viewer,
+                None,
+                None,
+                state::Vouch::Host,
+                &by(),
+                NOW,
+            )
+            .unwrap()
             .unwrap();
         let theirs = state::Token {
             id: String::from("0123456789abcdef"),
@@ -482,11 +491,9 @@ async fn an_admin_by_a_group_is_an_admin_in_each_handler() {
         );
         let password = format!("/api/accounts/{}/password", other.id);
         let (status, body) = ask("PUT", password, r#"{"password":"a long enough one"}"#).await;
-        assert_eq!(
-            (refused(status), status.is_success()),
-            (!admin, admin),
-            "{status} {body}"
-        );
+        // An admin lacks no right here, and a token is no person.
+        assert!(refused(status), "{status} {body}");
+        assert_eq!(body.contains("proof-needed"), admin, "{body}");
         let grant =
             "[[source]]\nid = \"house\"\nurl = \"https://nas.example/l.txt\"\nprivate = true\n";
         let (status, body) = ask("PUT", "/api/blocking".into(), grant).await;

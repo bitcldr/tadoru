@@ -58,7 +58,14 @@ fn door() -> (tempfile::TempDir, axum::Router, crate::ApiState, String) {
     let by = tadoru_core::Acting::cli("test", "test");
     state
         .auth
-        .set_password(&tester.id, &verifier, None, &by, UnixSeconds::new(100))
+        .set_password(
+            &tester.id,
+            &verifier,
+            None,
+            state::Vouch::Host,
+            &by,
+            UnixSeconds::new(100),
+        )
         .unwrap();
     the_test_token_again(&state.auth, &tester.id);
     let router = crate::testing::router(state.clone(), crate::Door::Api);
@@ -146,10 +153,11 @@ async fn failures_at_many_accounts_from_one_network_do_not_log() {
             role,
             None,
             Some(&verifier),
+            state::Vouch::Host,
             &by,
             UnixSeconds::new(100),
         );
-        made.unwrap();
+        made.unwrap().unwrap();
         guess(&router, &format!("2001:db8:1:{n}::1"), &name, 9).await;
     }
     assert!(alarms(&kept).is_empty(), "{}", kept.text());
@@ -359,9 +367,11 @@ async fn a_success_clears_no_count_of_the_account() {
             tadoru_core::Role::Viewer,
             None,
             Some(&verifier),
+            state::Vouch::Host,
             &by,
             UnixSeconds::new(100),
         )
+        .unwrap()
         .unwrap();
     failed_at(&state, &tester, "tester", 100);
     let own = log_in("203.0.113.66", "mallory", "another passphrase");
@@ -533,7 +543,14 @@ async fn a_login_whose_session_does_not_start_keeps_no_prefix() {
     let by = tadoru_core::Acting::cli("test", "test");
     state
         .auth
-        .set_password(&tester, &verifier, None, &by, UnixSeconds::new(200))
+        .set_password(
+            &tester,
+            &verifier,
+            None,
+            state::Vouch::Host,
+            &by,
+            UnixSeconds::new(200),
+        )
         .unwrap();
     drop(held);
     assert_eq!(waiting.await.unwrap(), StatusCode::UNAUTHORIZED);
@@ -590,9 +607,11 @@ fn account_of(state: &crate::ApiState, name: &str, password: &str) -> String {
             tadoru_core::Role::Viewer,
             None,
             Some(&verifier),
+            state::Vouch::Host,
             &by,
             UnixSeconds::new(100),
         )
+        .unwrap()
         .unwrap()
         .id
 }
@@ -610,11 +629,10 @@ async fn a_new_password_by_any_path_leaves_the_prefix_waiting() {
         assert_eq!(status_of(&router, own).await, StatusCode::OK);
         assert_eq!(state.attempts.accounts_kept(&id), 1, "{name}");
         if through_the_api {
-            let body = serde_json::json!({"password": "a third long passphrase"}).to_string();
-            let change = Request::builder()
+            let body = serde_json::json!({"password": "a third long passphrase", "proof": {"password": "the right passphrase"}}).to_string();
+            let change = super::super::tests::person_on_tcp(&state.auth)
                 .method("PUT")
                 .uri(format!("/api/accounts/{id}/password"))
-                .header("authorization", format!("Bearer {}", crate::testing::TOKEN))
                 .header("content-type", "application/json")
                 .header("x-forwarded-for", "198.51.100.40")
                 .body(Body::from(body))
@@ -627,7 +645,14 @@ async fn a_new_password_by_any_path_leaves_the_prefix_waiting() {
             let by = tadoru_core::Acting::cli("test", "test");
             state
                 .auth
-                .set_password(&id, &verifier, None, &by, UnixSeconds::new(200))
+                .set_password(
+                    &id,
+                    &verifier,
+                    None,
+                    state::Vouch::Host,
+                    &by,
+                    UnixSeconds::new(200),
+                )
                 .unwrap();
         }
         failed_at(&state, &id, name, 100);
@@ -722,11 +747,10 @@ async fn a_password_that_an_admin_sets_keeps_no_address() {
     let (_dir, router, state, _) = door();
     let id = account_of(&state, "mallory", "another passphrase");
     failed_at(&state, &id, "mallory", 100);
-    let body = serde_json::json!({"password": "a third long passphrase"}).to_string();
-    let change = Request::builder()
+    let body = serde_json::json!({"password": "a third long passphrase", "proof": {"password": "the right passphrase"}}).to_string();
+    let change = super::super::tests::person_on_tcp(&state.auth)
         .method("PUT")
         .uri(format!("/api/accounts/{id}/password"))
-        .header("authorization", format!("Bearer {}", crate::testing::TOKEN))
         .header("content-type", "application/json")
         .header("x-forwarded-for", "203.0.113.72")
         .body(Body::from(body))

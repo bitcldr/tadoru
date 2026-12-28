@@ -864,9 +864,16 @@ async fn each_change_has_a_row_in_its_ledger() {
         rights,
     )
     .await;
-    let password = "{\"password\":\"a long enough passphrase\"}";
+    let password = "{\"password\":\"a long enough passphrase\",\"proof\":{\"password\":\"a long enough passphrase\"}}";
     let of_bob = format!("{bob}/password");
-    walk.sent("PUT", "/api/accounts/{account}/password", &of_bob, password)
+    // The password of another account takes a person, and no token.
+    let by_a_person = crate::routes::tests::person_on_tcp(&walk.server.state.auth)
+        .method("PUT")
+        .uri(&of_bob)
+        .header("content-type", "application/json")
+        .body(Body::from(password))
+        .unwrap();
+    walk.step("/api/accounts/{account}/password", &of_bob, by_a_person)
         .await;
     let (made, _) = walk
         .sent(

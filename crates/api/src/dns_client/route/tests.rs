@@ -467,6 +467,7 @@ async fn the_handler_proves_the_caller_after_the_body() {
                 role: Some(Role::Viewer),
                 ..state::Change::default()
             },
+            state::Vouch::Host,
             &by,
             UnixSeconds::new(now),
         )
@@ -490,6 +491,7 @@ async fn the_handler_proves_the_caller_after_the_body() {
                 role: Some(Role::Operator),
                 ..state::Change::default()
             },
+            state::Vouch::Host,
             &by,
             UnixSeconds::new(now),
         )

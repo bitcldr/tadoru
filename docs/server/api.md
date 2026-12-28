@@ -71,10 +71,13 @@ revision routes, the blocking routes, the cache routes and the zone routes. That
 `tadoru blocklist status` use, and it is why those commands need no token. Every other
 route still wants a header or a cookie.
 
-A new token needs the current password of your account again, as `"proof": {"password": "..."}` in the body. With a
+A change that can make somebody an administrator, or that lets you log in as another account, needs the current
+password of your own account again, as `"proof": {"password": "..."}` in the body, and so does a new token. With a
 session and no `proof` the answer is 403 `proof-needed`, with `setting` set to `proof`. An API token gets the same
 type with no `setting`, and other words, because no password helps it: log in and use the session. A wrong password is
-401 with `setting` set to `proof`, and the session goes on.
+401 with `setting` set to `proof`, and the session goes on. A proof that comes is always checked and used, also where
+the change does not need it. The first password of a new account always needs the proof, whatever the role is.
+[Accounts](accounts.md#your-password-again) has the list of these changes.
 
 Every failure is a problem document (RFC 9457), as `application/problem+json`. That
 includes a body this server cannot read: one that is not JSON, one whose JSON a route
@@ -4150,14 +4153,15 @@ Role: `admin`.
 | --- | --- | --- | --- | --- |
 | header | `x-csrf-token` | string | no | The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token |
 | body | `name` | string | yes | By the rule of the names of accounts: lower case letters, digits, and `-` `_` `.`, at most 64 characters. |
+| body | `proof` | [`Proof`](#schema-proof) | no | Needed where the group gets the role `admin`, because each member is an administrator then. |
 | body | `role` | [`AccountRole`](#schema-accountrole) | yes | The role that each member has beside its own. `limited` gives nothing by itself. |
 
 | Answer | Body | Means |
 | --- | --- | --- |
 | 201 | [`AccountGroup`](#schema-accountgroup) as `application/json` | The group now exists |
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | The body is not JSON, or not an object. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
-| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
-| 403 | [`Problem`](#schema-problem) as `application/problem+json` | An account that is not allowed to change who can do what, or a session cookie without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows. Or: The password in `proof` is not the one of your account, which counts as a failed login, with `setting` set to `proof`. Or: your account changed during the request, and nothing was written. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
+| 403 | [`Problem`](#schema-problem) as `application/problem+json` | An account that is not allowed to change who can do what, or a session cookie without its forgery token. Or: the change needs the proof of a person and none came, or an API token asked (`proof-needed`). An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
 | 408 | [`Problem`](#schema-problem) as `application/problem+json` | The body was not whole 10 seconds after the head (`body-too-slow`). |
 | 409 | [`Problem`](#schema-problem) as `application/problem+json` | Another group has the name (`name-taken`), or there are 256 groups already (`too-many-groups`) |
 | 413 | [`Problem`](#schema-problem) as `application/problem+json` | The body passes the limit of this route, 16 KiB (`body-too-large`). |
@@ -4165,7 +4169,7 @@ Role: `admin`.
 | 422 | [`Problem`](#schema-problem) as `application/problem+json` | A name or a role that the server cannot use (`invalid-group`), or a body that does not read |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Reading or writing the store failed |
-| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | Too many passwords are being checked at once. Or: a read of the accounts did not end within 3 seconds (`accounts-busy`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
 
 ```bash
 curl -s -X POST --unix-socket $S -H "$A" \
@@ -4214,14 +4218,15 @@ Role: `admin`.
 | path | `group` | string | yes | The identifier of the group, which a rename does not move |
 | header | `x-csrf-token` | string | no | The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token |
 | body | `name` | string | no |  |
+| body | `proof` | [`Proof`](#schema-proof) | no | Needed where the group gets the role `admin`, because each member is an administrator then. |
 | body | `role` | [`AccountRole`](#schema-accountrole) | no |  |
 
 | Answer | Body | Means |
 | --- | --- | --- |
 | 200 | [`AccountGroup`](#schema-accountgroup) as `application/json` | The group as it is now |
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | The body is not JSON, or not an object. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
-| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
-| 403 | [`Problem`](#schema-problem) as `application/problem+json` | An account that is not allowed to change who can do what, or a session cookie without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows. Or: The password in `proof` is not the one of your account, which counts as a failed login, with `setting` set to `proof`. Or: your account changed during the request, and nothing was written. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
+| 403 | [`Problem`](#schema-problem) as `application/problem+json` | An account that is not allowed to change who can do what, or a session cookie without its forgery token. Or: the change needs the proof of a person and none came, or an API token asked (`proof-needed`). An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
 | 404 | [`Problem`](#schema-problem) as `application/problem+json` | No group with that identifier |
 | 408 | [`Problem`](#schema-problem) as `application/problem+json` | The body was not whole 10 seconds after the head (`body-too-slow`). |
 | 409 | [`Problem`](#schema-problem) as `application/problem+json` | Another group has the name (`name-taken`) |
@@ -4230,7 +4235,7 @@ Role: `admin`.
 | 422 | [`Problem`](#schema-problem) as `application/problem+json` | A name or a role that the server cannot use (`invalid-group`), or a body that does not read |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Reading or writing the store failed, or the group does not read in this build |
-| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | Too many passwords are being checked at once. Or: a read of the accounts did not end within 3 seconds (`accounts-busy`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
 
 ```bash
 curl -s -X PATCH --unix-socket $S -H "$A" \
@@ -4280,23 +4285,28 @@ Role: `admin`.
 | path | `group` | string | yes | The identifier of the group |
 | path | `account` | string | yes | The identifier of the account |
 | header | `x-csrf-token` | string | no | The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token |
+| body | `application/json` | [`NewGroupMember`](#schema-newgroupmember) | no |  |
 
 | Answer | Body | Means |
 | --- | --- | --- |
 | 204 | none | The account is in the group |
-| 400 | [`Problem`](#schema-problem) as `application/problem+json` | On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
-| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
-| 403 | [`Problem`](#schema-problem) as `application/problem+json` | An account that is not allowed to change who can do what, or a session cookie without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
+| 400 | [`Problem`](#schema-problem) as `application/problem+json` | The body is not JSON (`unreadable-body`). Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows. Or: The password in `proof` is not the one of your account, which counts as a failed login, with `setting` set to `proof`. Or: your account changed during the request, and nothing was written. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
+| 403 | [`Problem`](#schema-problem) as `application/problem+json` | An account that is not allowed to change who can do what, or a session cookie without its forgery token. Or: the change needs the proof of a person and none came, or an API token asked (`proof-needed`). An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
 | 404 | [`Problem`](#schema-problem) as `application/problem+json` | No group or no account with that identifier |
 | 408 | [`Problem`](#schema-problem) as `application/problem+json` | The body was not whole 10 seconds after the head (`body-too-slow`). |
 | 409 | [`Problem`](#schema-problem) as `application/problem+json` | The account is in 64 groups already (`too-many-groups`), or the role or the rights of the group do not read in this build (`group-unread`), so a member of it could do nothing |
 | 413 | [`Problem`](#schema-problem) as `application/problem+json` | The body passes the limit of this route, 16 KiB (`body-too-large`). |
+| 415 | [`Problem`](#schema-problem) as `application/problem+json` | The content type of the body is not `application/json` (`wrong-content-type`) |
+| 422 | [`Problem`](#schema-problem) as `application/problem+json` | A body that does not read |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Reading or writing the store failed |
-| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | Too many passwords are being checked at once. Or: a read of the accounts did not end within 3 seconds (`accounts-busy`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
 
 ```bash
 curl -s -X PUT --unix-socket $S -H "$A" \
+  -H 'content-type: application/json' \
+  -d '{"proof":{"password":"a long enough passphrase"}}' \
   http://localhost/api/account-groups/7de6046c6554b95c/members/b470dfe3a6d01b92
 ```
 
@@ -4387,6 +4397,9 @@ curl -s --unix-socket $S -H "$A" \
 
 Make an account.
 
+The role `admin` and a first password need your own password again, as `proof`. An API token can make an
+account of another role with no password.
+
 Role: `admin`.
 
 | In | Name | Type | Required | Description |
@@ -4394,32 +4407,35 @@ Role: `admin`.
 | header | `x-csrf-token` | string | no | The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token |
 | body | `display` | string | no | The name to show a person instead of the login name. At most 128 characters and no control characters. |
 | body | `name` | string | yes | The name to log in with: lower case letters, digits, and `-` `_` `.`, at most 64 characters. Refused otherwise, so that one person cannot become two accounts. |
+| body | `password` | string | no | The first password of the new account, at least 12 characters. Without one nobody can log in to the account until an administrator sets a password. |
+| body | `proof` | [`Proof`](#schema-proof) | no | Needed for the role `admin`, and for a first password. A proof that comes is checked in any case. |
 | body | `role` | string | yes | `admin`, `operator`, `viewer` or `limited`. Required: there is no safe one to assume. |
 
 | Answer | Body | Means |
 | --- | --- | --- |
-| 201 | [`AccountRow`](#schema-accountrow) as `application/json` | The account now exists, and has no password |
+| 201 | [`AccountRow`](#schema-accountrow) as `application/json` | The account now exists |
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | The body is not JSON, or not an object. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
-| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
-| 403 | [`Problem`](#schema-problem) as `application/problem+json` | An account that is not allowed to change who exists, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows. Or: The password in `proof` is not the one of your account, which counts as a failed login, with `setting` set to `proof`. Or: your account changed during the request, and nothing was written. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
+| 403 | [`Problem`](#schema-problem) as `application/problem+json` | An account that is not allowed to change who exists, or a session cookie without its forgery token. Or: the change needs the proof of a person and none came, or an API token asked (`proof-needed`). An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
 | 408 | [`Problem`](#schema-problem) as `application/problem+json` | The body was not whole 10 seconds after the head (`body-too-slow`). |
 | 409 | [`Problem`](#schema-problem) as `application/problem+json` | That name is taken |
 | 413 | [`Problem`](#schema-problem) as `application/problem+json` | The body passes the limit of this route, 16 KiB (`body-too-large`). |
-| 422 | [`Problem`](#schema-problem) as `application/problem+json` | A name or a role the server cannot use |
+| 415 | [`Problem`](#schema-problem) as `application/problem+json` | The content type is not `application/json` (`wrong-content-type`) |
+| 422 | [`Problem`](#schema-problem) as `application/problem+json` | A name, a role or a first password the server cannot use |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Reading or writing the store failed |
-| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | Too many passwords are being checked at once. Or: a read of the accounts did not end within 3 seconds (`accounts-busy`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
 
 ```bash
 curl -s -X POST --unix-socket $S -H "$A" \
   -H 'content-type: application/json' \
-  -d '{"display":"Bob Smith","name":"bob","role":"operator"}' \
+  -d '{"display":"Bob Smith","name":"bob","password":"bob long passphrase","proof":{"password":"a long enough passphrase"},"role":"operator"}' \
   http://localhost/api/accounts
 ```
 
 ```json
 {
-  "can_log_in": false,
+  "can_log_in": true,
   "created_at": 1789137404,
   "display": "Bob Smith",
   "id": "7de6046c6554b95c",
@@ -4511,7 +4527,10 @@ curl -s -X DELETE --unix-socket $S -H "$A" \
 
 ### PATCH /api/accounts/{account}
 
-Change an account's role, its name, or the name shown for it.
+Change an account: its role, its name, the name shown for it, or whether it is on.
+
+To make somebody an administrator needs your own password again, as `proof`. So does turning on an account
+that is an administrator then, by its own role or by a group. An API token does neither.
 
 Role: `admin`.
 
@@ -4519,24 +4538,27 @@ Role: `admin`.
 | --- | --- | --- | --- | --- |
 | path | `account` | string | yes | The account's identifier, which a rename does not move |
 | header | `x-csrf-token` | string | no | The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token |
+| body | `disabled` | boolean | no | `true` turns the account off: its sessions end, nobody logs in to it, and its API tokens rest. `false` turns it on again, and its tokens work again. |
 | body | `display` | string | no | The name to show, at most 128 characters and no control characters. An empty string clears it. |
 | body | `name` | string | no | A new name: lower case letters, digits, and `-` `_` `.`, at most 64 characters. The tokens and the sessions stay, because they hang off the identifier rather than the name. |
+| body | `proof` | [`Proof`](#schema-proof) | no | Needed for a role that becomes `admin`, and to turn on an account that is an administrator then, by its own role or by a group. A proof that comes is checked in any case. |
 | body | `role` | string | no | A new role: `admin`, `operator`, `viewer` or `limited`. |
 
 | Answer | Body | Means |
 | --- | --- | --- |
-| 200 | [`AccountRow`](#schema-accountrow) as `application/json` | The account as it is now |
+| 200 | [`ChangedAccount`](#schema-changedaccount) as `application/json` | The account as it is now |
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | The body is not JSON, or not an object. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
-| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
-| 403 | [`Problem`](#schema-problem) as `application/problem+json` | An account that is not allowed to change who exists, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows. Or: The password in `proof` is not the one of your account, which counts as a failed login, with `setting` set to `proof`. Or: your account changed during the request, and nothing was written. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
+| 403 | [`Problem`](#schema-problem) as `application/problem+json` | An account that is not allowed to change who exists, or a session cookie without its forgery token. Or: the change needs the proof of a person and none came, or an API token asked (`proof-needed`). An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
 | 404 | [`Problem`](#schema-problem) as `application/problem+json` | No account with that identifier |
 | 408 | [`Problem`](#schema-problem) as `application/problem+json` | The body was not whole 10 seconds after the head (`body-too-slow`). |
 | 409 | [`Problem`](#schema-problem) as `application/problem+json` | The new name is taken, or this is the last administrator |
 | 413 | [`Problem`](#schema-problem) as `application/problem+json` | The body passes the limit of this route, 16 KiB (`body-too-large`). |
+| 415 | [`Problem`](#schema-problem) as `application/problem+json` | The content type is not `application/json` (`wrong-content-type`) |
 | 422 | [`Problem`](#schema-problem) as `application/problem+json` | A name or a role the server cannot use |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Reading or writing the store failed |
-| 503 | [`Problem`](#schema-problem) as `application/problem+json` | A read of the accounts did not end within 3 seconds (`accounts-busy`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | Too many passwords are being checked at once. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). |
 
 ```bash
 curl -s -X PATCH --unix-socket $S -H "$A" \
@@ -4563,8 +4585,8 @@ Set your own password. An administrator can set anybody's.
 
 This is what makes an account somebody added able to log in. Changing your own takes
 the password being replaced, always, so a borrowed session cannot lock its owner out.
-An administrator setting somebody else's does not, because they are not proving that
-they are that person.
+An administrator who sets somebody else's shows the own password as `proof`, because the new
+password lets them log in as that person. An API token cannot do that.
 
 A new password ends every session and every API token of the account, in the change itself,
 and the answer says how many tokens ended. A password changed after a leak has to end every
@@ -4578,13 +4600,14 @@ Role: your own, whatever your role, or anybody's with `admin`.
 | header | `x-csrf-token` | string | no | The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token |
 | body | `current` | string | no | The password being replaced. Required for your own password, and ignored for an administrator setting somebody else's. |
 | body | `password` | string | yes | The new password, at least 12 characters. |
+| body | `proof` | [`Proof`](#schema-proof) | no | Needed for the password of another account, and not for your own. A proof that comes is checked in any case. |
 
 | Answer | Body | Means |
 | --- | --- | --- |
 | 200 | [`PasswordSet`](#schema-passwordset) as `application/json` | The password is changed, and the sessions and the API tokens of that account are over |
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | A body this cannot read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
-| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or the current password is wrong. Or: your account changed while the password was set, and no password was set. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
-| 403 | [`Problem`](#schema-problem) as `application/problem+json` | Somebody else's password, without the role for it, or a session cookie without its forgery token. A session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or the current password is wrong. Or: your account changed while the password was set, and no password was set. Or: The password in `proof` is not the one of your account, which counts as a failed login, with `setting` set to `proof`. Or: your account changed during the request, and nothing was written. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
+| 403 | [`Problem`](#schema-problem) as `application/problem+json` | Somebody else's password, without the role for it, or a session cookie without its forgery token. Or: the change needs the proof of a person and none came, or an API token asked (`proof-needed`). A session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
 | 404 | [`Problem`](#schema-problem) as `application/problem+json` | No account with that identifier |
 | 408 | [`Problem`](#schema-problem) as `application/problem+json` | The body was not whole 10 seconds after the head (`body-too-slow`). |
 | 413 | [`Problem`](#schema-problem) as `application/problem+json` | The body passes the limit of this route, 16 KiB (`body-too-large`). |
@@ -4597,7 +4620,7 @@ Role: your own, whatever your role, or anybody's with `admin`.
 ```bash
 curl -s -X PUT --unix-socket $S -H "$A" \
   -H 'content-type: application/json' \
-  -d '{"password":"bob long passphrase"}' \
+  -d '{"password":"bob long passphrase","proof":{"password":"a long enough passphrase"}}' \
   http://localhost/api/accounts/7de6046c6554b95c/password
 ```
 
@@ -6285,7 +6308,7 @@ One account change, as a read answers it.
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `account` | string | yes | Which account it was done to, by identifier, or which group for an action of a group. |
-| `action` | [`AccountChangeAction`](#schema-accountchangeaction) | yes | What was done: `create`, `rename`, `role`, `display`, `password`, `delete`, `token` or `revoke-token`, and `right` for one right of the account. For a group of accounts: `group-create`, `group-rename`, `group-role`, `group-delete`, `group-right`, and `member-add` and `member-remove` for an account that came into a group or went. `unknown` for a change that this build cannot name, which a newer build wrote. |
+| `action` | [`AccountChangeAction`](#schema-accountchangeaction) | yes | What was done: `create`, `rename`, `role`, `display`, `password`, `disable` or `enable` for an account that went off or on, `delete`, `token` or `revoke-token`, and `right` for one right of the account. For a group of accounts: `group-create`, `group-rename`, `group-role`, `group-delete`, `group-right`, and `member-add` and `member-remove` for an account that came into a group or went. `unknown` for a change that this build cannot name, which a newer build wrote. |
 | `actor` | string | yes | Who did it, by identifier, or `setup` or `cli` for the ones nobody was logged in for. |
 | `actor_name` | string | yes | The name that actor had at the time, so a reader recognises who it was without looking up a row that can be gone. |
 | `at` | integer | yes | When it happened, in seconds since the Unix epoch. |
@@ -6341,6 +6364,7 @@ One account, as a read answers it. Never a verifier.
 | --- | --- | --- | --- |
 | `can_log_in` | boolean | yes | Whether this account has a password. An account can exist without one. |
 | `created_at` | integer | yes | When the account was made, in seconds since the Unix epoch. |
+| `disabled_at` | integer | no | Since when the account is off, in seconds since the Unix epoch. Absent for an account that is on. |
 | `display` | string | no | The name to show a person instead of the login name. Absent for an account without one. |
 | `id` | string | yes | Immutable. What a change is recorded against, and what a rename does not move. |
 | `name` | string | yes | What somebody types to log in: lower case letters, digits, and `-` `_` `.`. |
@@ -7044,8 +7068,10 @@ What to change about an account. Anything left out is left alone.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
+| `disabled` | boolean | no | `true` turns the account off: its sessions end, nobody logs in to it, and its API tokens rest. `false` turns it on again, and its tokens work again. |
 | `display` | string | no | The name to show, at most 128 characters and no control characters. An empty string clears it. |
 | `name` | string | no | A new name: lower case letters, digits, and `-` `_` `.`, at most 64 characters. The tokens and the sessions stay, because they hang off the identifier rather than the name. |
+| `proof` | [`Proof`](#schema-proof) | no | Needed for a role that becomes `admin`, and to turn on an account that is an administrator then, by its own role or by a group. A proof that comes is checked in any case. |
 | `role` | string | no | A new role: `admin`, `operator`, `viewer` or `limited`. |
 
 <a id="schema-changeaccountgroup"></a>
@@ -7057,6 +7083,7 @@ The body of `PATCH /api/account-groups/{group}`. A field that is left out stays.
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `name` | string | no |  |
+| `proof` | [`Proof`](#schema-proof) | no | Needed where the group gets the role `admin`, because each member is an administrator then. |
 | `role` | [`AccountRole`](#schema-accountrole) | no |  |
 
 <a id="schema-changeresult"></a>
@@ -7066,6 +7093,25 @@ The body of `PATCH /api/account-groups/{group}`. A field that is left out stays.
 The result of a change of records.
 
 One of `applied`, `unchanged`.
+
+<a id="schema-changedaccount"></a>
+
+### ChangedAccount
+
+An account after a change, with what the change did to the ways in to it.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `can_log_in` | boolean | yes | Whether this account has a password. An account can exist without one. |
+| `created_at` | integer | yes | When the account was made, in seconds since the Unix epoch. |
+| `disabled_at` | integer | no | Since when the account is off, in seconds since the Unix epoch. Absent for an account that is on. |
+| `display` | string | no | The name to show a person instead of the login name. Absent for an account without one. |
+| `id` | string | yes | Immutable. What a change is recorded against, and what a rename does not move. |
+| `name` | string | yes | What somebody types to log in: lower case letters, digits, and `-` `_` `.`. |
+| `role` | [`AccountRole`](#schema-accountrole) | yes | `admin`, `operator`, `viewer` or `limited`. |
+| `updated_at` | integer | yes | When it last changed, in seconds since the Unix epoch. |
+| `sessions_ended` | integer | no | How many sessions ended, where this change turned the account off. |
+| `tokens_again` | integer | no | How many API tokens work again, where this change turned the account on. |
 
 <a id="schema-changedfile"></a>
 
@@ -9186,6 +9232,8 @@ An account to make.
 | --- | --- | --- | --- |
 | `display` | string | no | The name to show a person instead of the login name. At most 128 characters and no control characters. |
 | `name` | string | yes | The name to log in with: lower case letters, digits, and `-` `_` `.`, at most 64 characters. Refused otherwise, so that one person cannot become two accounts. |
+| `password` | string | no | The first password of the new account, at least 12 characters. Without one nobody can log in to the account until an administrator sets a password. |
+| `proof` | [`Proof`](#schema-proof) | no | Needed for the role `admin`, and for a first password. A proof that comes is checked in any case. |
 | `role` | string | yes | `admin`, `operator`, `viewer` or `limited`. Required: there is no safe one to assume. |
 
 <a id="schema-newaccountgroup"></a>
@@ -9197,7 +9245,18 @@ The body of `POST /api/account-groups`.
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `name` | string | yes | By the rule of the names of accounts: lower case letters, digits, and `-` `_` `.`, at most 64 characters. |
+| `proof` | [`Proof`](#schema-proof) | no | Needed where the group gets the role `admin`, because each member is an administrator then. |
 | `role` | [`AccountRole`](#schema-accountrole) | yes | The role that each member has beside its own. `limited` gives nothing by itself. |
+
+<a id="schema-newgroupmember"></a>
+
+### NewGroupMember
+
+The body of `PUT /api/account-groups/{group}/members/{account}`. A request can leave the body out.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `proof` | [`Proof`](#schema-proof) | no | Needed where the group has the role `admin` and the account is not in it yet. |
 
 <a id="schema-newpassword"></a>
 
@@ -9209,6 +9268,7 @@ What a password change is asked for.
 | --- | --- | --- | --- |
 | `current` | string | no | The password being replaced. Required for your own password, and ignored for an administrator setting somebody else's. |
 | `password` | string | yes | The new password, at least 12 characters. |
+| `proof` | [`Proof`](#schema-proof) | no | Needed for the password of another account, and not for your own. A proof that comes is checked in any case. |
 
 <a id="schema-newstubserver"></a>
 
@@ -9773,7 +9833,8 @@ it.
 ### Proof
 
 What you show again before a change that outlives your session: the current password of your own account.
-A wrong one counts as a failed login.
+A wrong one counts as a failed login. The server checks a proof that comes also where the change does not need
+it, and a proof that works once is used up then.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |

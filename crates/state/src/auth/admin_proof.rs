@@ -19,7 +19,6 @@ impl PersonProved {
     /// # Errors
     ///
     /// The errors of the store, and those of a role of the account or of one of its groups.
-    #[allow(dead_code, reason = "no write of an administrator takes it yet")]
     pub(super) fn spend_as_admin(
         &self,
         transaction: &Transaction<'_>,

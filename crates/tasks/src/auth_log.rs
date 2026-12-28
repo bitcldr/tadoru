@@ -58,9 +58,11 @@ mod tests {
                 tadoru_core::Role::Operator,
                 None,
                 None,
+                state::Vouch::Host,
                 &tadoru_core::Acting::cli("test", "test"),
                 UnixSeconds::new(100),
             )
+            .unwrap()
             .unwrap();
         (dir, store)
     }

@@ -61,8 +61,17 @@ fn each_new_entry_has_one_line() {
         manager.acts().end(act, Ok(None), AT).unwrap();
     }
     let by = Acting::server();
-    auth.create_account("bob", Role::Viewer, None, Some("held"), &by, AT)
-        .unwrap();
+    auth.create_account(
+        "bob",
+        Role::Viewer,
+        None,
+        Some("held"),
+        state::Vouch::Host,
+        &by,
+        AT,
+    )
+    .unwrap()
+    .unwrap();
     let said = looked(&mut lines, &manager, &auth, now);
     assert_eq!(said.len(), 3, "{said:?}");
     assert!(said[0].starts_with("accounts "), "{said:?}");

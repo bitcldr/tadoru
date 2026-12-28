@@ -6,6 +6,7 @@ use sqlite_base::write::{WRITE_WAIT, WriteQueue};
 use tadoru_core::{Role, UnixSeconds};
 
 use super::AuthStore;
+use crate::Vouch;
 use crate::record_times::tests::{HANG, in_a_child};
 
 /// The variable that runs [`a_write_behind_a_writer_in_the_queue_fails_at_its_deadline`] in its
@@ -47,6 +48,7 @@ fn a_write_behind_a_writer_in_the_queue_fails_at_its_deadline() {
             Role::Admin,
             None,
             None,
+            Vouch::Host,
             &tadoru_core::Acting::cli("test", "test"),
             UnixSeconds::new(100),
         )
@@ -66,7 +68,7 @@ fn a_write_behind_a_writer_in_the_queue_fails_at_its_deadline() {
     );
     release.send(()).unwrap();
     holder.join().unwrap();
-    add().unwrap();
+    add().unwrap().unwrap();
     assert!(store.account_named("alice").unwrap().is_some());
 }
 
@@ -89,6 +91,7 @@ fn a_command_write_behind_a_busy_file_says_to_run_it_again() {
             Role::Admin,
             None,
             None,
+            Vouch::Host,
             &tadoru_core::Acting::cli("test", "test"),
             UnixSeconds::new(100),
         )
@@ -101,7 +104,7 @@ fn a_command_write_behind_a_busy_file_says_to_run_it_again() {
     );
     drop(held);
     assert_eq!(store.account_named("alice").unwrap(), None);
-    add().unwrap();
+    add().unwrap().unwrap();
 }
 
 /// The store of a command of a person waits 30 seconds for the lock of the file, on each write,

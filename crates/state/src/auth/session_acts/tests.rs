@@ -5,6 +5,7 @@ use rusqlite::Connection;
 use tadoru_core::{Acting, Role, UnixSeconds, WayIn};
 
 use super::SessionAct;
+use crate::Vouch;
 use crate::auth::{Account, AccountMark, AuthStore, Removed, Session};
 use crate::state_file::STATE_FILE as FILE;
 
@@ -19,7 +20,16 @@ fn store() -> (tempfile::TempDir, AuthStore) {
 
 fn account(store: &AuthStore, name: &str, role: Role) -> Account {
     store
-        .create_account(name, role, None, Some(HELD), &Acting::server(), NOW)
+        .create_account(
+            name,
+            role,
+            None,
+            Some(HELD),
+            Vouch::Host,
+            &Acting::server(),
+            NOW,
+        )
+        .unwrap()
         .unwrap()
 }
 
@@ -153,7 +163,7 @@ fn an_act_with_no_row_does_not_happen() {
     assert!(store.forget_session("s-1", None, NOW).is_err());
     assert!(
         store
-            .set_password(&alice.id, "a-newer-one", None, &admin(), NOW)
+            .set_password(&alice.id, "a-newer-one", None, Vouch::Host, &admin(), NOW)
             .is_err()
     );
     assert!(store.remove_account(&alice.id, &admin(), NOW).is_err());
@@ -187,7 +197,7 @@ fn a_session_ends_once() {
             assert_eq!(row.credential.as_deref(), Some("s-1"));
         }
         store
-            .set_password(&alice.id, "a-newer-one", None, &admin(), NOW)
+            .set_password(&alice.id, "a-newer-one", None, Vouch::Host, &admin(), NOW)
             .unwrap();
         if !logout_first {
             assert!(!logout());

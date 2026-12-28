@@ -18,6 +18,7 @@ use tadoru_core::rights::{Level, Rights, Section};
 use tadoru_core::{Role, UnixSeconds};
 
 use super::accounts::actor;
+use super::proof::{self, Proof};
 use super::{AccountRole, Held, now_seconds};
 use crate::guard::{Charge, Needs};
 use crate::{ApiState, Problem, auth};
@@ -404,6 +405,9 @@ pub struct NewAccountGroup {
     /// The role that each member has beside its own. `limited` gives nothing by itself.
     #[schema(value_type = AccountRole)]
     pub role: String,
+    /// Needed where the group gets the role `admin`, because each member is an administrator then.
+    #[schema(nullable = false)]
+    pub proof: Option<Proof>,
 }
 
 /// The body of `PATCH /api/account-groups/{group}`. A field that is left out stays.
@@ -414,6 +418,18 @@ pub struct ChangeAccountGroup {
     pub name: Option<String>,
     #[schema(value_type = Option<AccountRole>, nullable = false)]
     pub role: Option<String>,
+    /// Needed where the group gets the role `admin`, because each member is an administrator then.
+    #[schema(nullable = false)]
+    pub proof: Option<Proof>,
+}
+
+/// The body of `PUT /api/account-groups/{group}/members/{account}`. A request can leave the body out.
+#[derive(Debug, Default, Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NewGroupMember {
+    /// Needed where the group has the role `admin` and the account is not in it yet.
+    #[schema(nullable = false)]
+    pub proof: Option<Proof>,
 }
 
 fn name_of(asked: &str) -> Result<String, Problem> {
@@ -576,12 +592,13 @@ pub(super) async fn read_account_groups(
         (status = 201, body = AccountGroup, description = "The group now exists"),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "The body is not JSON, or not an object"),
         (status = 415, body = Problem, content_type = "application/problem+json", description = "The content type is not `application/json` (`wrong-content-type`)"),
-        (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
-        (status = 403, body = Problem, content_type = "application/problem+json", description = "An account that is not allowed to change who can do what, or a session cookie without its forgery token"),
+        (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows. Or: The password in `proof` is not the one of your account, which counts as a failed login, with `setting` set to `proof`. Or: your account changed during the request, and nothing was written"),
+        (status = 403, body = Problem, content_type = "application/problem+json", description = "An account that is not allowed to change who can do what, or a session cookie without its forgery token. Or: the change needs the proof of a person and none came, or an API token asked (`proof-needed`)"),
         (status = 409, body = Problem, content_type = "application/problem+json", description = "Another group has the name (`name-taken`), or there are 256 groups already (`too-many-groups`)"),
         (status = 422, body = Problem, content_type = "application/problem+json", description = "A name or a role that the server cannot use (`invalid-group`), or a body that does not read"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "Reading or writing the store failed"),
+        (status = 503, body = Problem, content_type = "application/problem+json", description = "Too many passwords are being checked at once. Or: a read of the accounts did not end within 3 seconds (`accounts-busy`)"),
     ),
 )]
 pub(super) async fn create_account_group(
@@ -593,19 +610,25 @@ pub(super) async fn create_account_group(
 ) -> Response {
     let made = async {
         let caller = auth::writer(&state, &headers, client, Needs::Admin, now_seconds).await?;
-        let asked: NewAccountGroup =
-            crate::problem::placed_json_of(&headers, &body).map_err(cut)?;
+        let asked: NewAccountGroup = crate::problem::secret_json_of(&headers, &body)?;
         let (name, role) = (name_of(&asked.name)?, role_of(&asked.role)?);
+        let mut shown = proof::shown(&state, &caller, client, charge.clone(), asked.proof).await?;
+        let proved = shown.proved.take();
         let by = actor(&caller);
         let now = UnixSeconds::new(now_seconds());
         let made = on_store(
             &state,
             charge,
             "The group could not be made",
-            move |store| store.create_account_group(&name, role, &by, now),
+            move |store| {
+                let clock = || UnixSeconds::new(now_seconds());
+                let vouch = proof::vouch(proved.as_ref(), &clock);
+                store.create_account_group(&name, role, vouch, &by, now)
+            },
         );
         match made.await? {
             GroupMade::Applied(group) => {
+                shown.succeeded();
                 tracing::info!(target: "api::routes", by = caller.name.as_str(), group = group.name.as_str(), role = group.role.label(), "a group of accounts was made");
                 Ok(AccountGroup::from(state::WholeGroup {
                     group,
@@ -613,6 +636,7 @@ pub(super) async fn create_account_group(
                     members: Vec::new(),
                 }))
             }
+            GroupMade::Unproved(unproved) => Err(shown.refused(&state, &caller, unproved)),
             GroupMade::NameTaken => Err(group_name_taken()),
             GroupMade::TooMany => Err(full(
                 "too-many-groups",
@@ -646,13 +670,14 @@ pub(super) async fn create_account_group(
         (status = 200, body = AccountGroup, description = "The group as it is now"),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "The body is not JSON, or not an object"),
         (status = 415, body = Problem, content_type = "application/problem+json", description = "The content type is not `application/json` (`wrong-content-type`)"),
-        (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
-        (status = 403, body = Problem, content_type = "application/problem+json", description = "An account that is not allowed to change who can do what, or a session cookie without its forgery token"),
+        (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows. Or: The password in `proof` is not the one of your account, which counts as a failed login, with `setting` set to `proof`. Or: your account changed during the request, and nothing was written"),
+        (status = 403, body = Problem, content_type = "application/problem+json", description = "An account that is not allowed to change who can do what, or a session cookie without its forgery token. Or: the change needs the proof of a person and none came, or an API token asked (`proof-needed`)"),
         (status = 404, body = Problem, content_type = "application/problem+json", description = "No group with that identifier"),
         (status = 409, body = Problem, content_type = "application/problem+json", description = "Another group has the name (`name-taken`)"),
         (status = 422, body = Problem, content_type = "application/problem+json", description = "A name or a role that the server cannot use (`invalid-group`), or a body that does not read"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "Reading or writing the store failed, or the group does not read in this build"),
+        (status = 503, body = Problem, content_type = "application/problem+json", description = "Too many passwords are being checked at once. Or: a read of the accounts did not end within 3 seconds (`accounts-busy`)"),
     ),
 )]
 pub(super) async fn patch_account_group(
@@ -669,24 +694,31 @@ pub(super) async fn patch_account_group(
         let Ok(Path(id)) = path else {
             return Err(no_group());
         };
-        let asked: ChangeAccountGroup =
-            crate::problem::placed_json_of(&headers, &body).map_err(cut)?;
+        let asked: ChangeAccountGroup = crate::problem::secret_json_of(&headers, &body)?;
         let name = asked.name.as_deref().map(name_of).transpose()?;
         let role = asked.role.as_deref().map(role_of).transpose()?;
+        let mut shown = proof::shown(&state, &caller, client, charge.clone(), asked.proof).await?;
+        let proved = shown.proved.take();
         let by = actor(&caller);
         let now = UnixSeconds::new(now_seconds());
         let changed = on_store(
             &state,
             charge,
             "The group could not be changed",
-            move |store| store.change_account_group(&id, name.as_deref(), role, &by, now),
+            move |store| {
+                let clock = || UnixSeconds::new(now_seconds());
+                let vouch = proof::vouch(proved.as_ref(), &clock);
+                store.change_account_group(&id, name.as_deref(), role, vouch, &by, now)
+            },
         );
         match changed.await? {
             GroupChanged::Applied(whole) => {
+                shown.succeeded();
                 tracing::info!(target: "api::routes", by = caller.name.as_str(), group = whole.group.name.as_str(), role = whole.group.role.label(), "a group of accounts changed");
                 Ok(AccountGroup::from(*whole))
             }
             GroupChanged::Missing => Err(no_group()),
+            GroupChanged::Unproved(unproved) => Err(shown.refused(&state, &caller, unproved)),
             GroupChanged::NameTaken => Err(group_name_taken()),
         }
     };
@@ -760,14 +792,19 @@ pub(super) async fn delete_account_group(
         ("account" = String, Path, description = "The identifier of the account", example = "b470dfe3a6d01b92"),
         ("x-csrf-token" = Option<String>, Header, description = "The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token"),
     ),
+    request_body(content = Option<NewGroupMember>, example = json!({"proof": {"password": "a long enough passphrase"}})),
     responses(
+        (status = 400, body = Problem, content_type = "application/problem+json", description = "The body is not JSON (`unreadable-body`)"),
+        (status = 415, body = Problem, content_type = "application/problem+json", description = "The content type of the body is not `application/json` (`wrong-content-type`)"),
+        (status = 422, body = Problem, content_type = "application/problem+json", description = "A body that does not read"),
         (status = 204, description = "The account is in the group"),
-        (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
-        (status = 403, body = Problem, content_type = "application/problem+json", description = "An account that is not allowed to change who can do what, or a session cookie without its forgery token"),
+        (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows. Or: The password in `proof` is not the one of your account, which counts as a failed login, with `setting` set to `proof`. Or: your account changed during the request, and nothing was written"),
+        (status = 403, body = Problem, content_type = "application/problem+json", description = "An account that is not allowed to change who can do what, or a session cookie without its forgery token. Or: the change needs the proof of a person and none came, or an API token asked (`proof-needed`)"),
         (status = 404, body = Problem, content_type = "application/problem+json", description = "No group or no account with that identifier"),
         (status = 409, body = Problem, content_type = "application/problem+json", description = "The account is in 64 groups already (`too-many-groups`), or the role or the rights of the group do not read in this build (`group-unread`), so a member of it could do nothing"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "Reading or writing the store failed"),
+        (status = 503, body = Problem, content_type = "application/problem+json", description = "Too many passwords are being checked at once. Or: a read of the accounts did not end within 3 seconds (`accounts-busy`)"),
     ),
 )]
 pub(super) async fn add_group_member(
@@ -775,24 +812,42 @@ pub(super) async fn add_group_member(
     path: Result<Path<(String, String)>, PathRejection>,
     headers: HeaderMap,
     client: crate::guard::Client,
+    charge: Option<axum::Extension<Arc<Charge>>>,
+    body: axum::body::Bytes,
 ) -> Response {
     let added = async {
         let caller = auth::writer(&state, &headers, client, Needs::Admin, now_seconds).await?;
         let Ok(Path((group, account))) = path else {
             return Err(no_group());
         };
+        // A request of before the proof has no body, and most of them need none.
+        let asked = match body.is_empty() {
+            true => NewGroupMember::default(),
+            false => crate::problem::secret_json_of(&headers, &body)?,
+        };
+        let mut shown = proof::shown(&state, &caller, client, charge.clone(), asked.proof).await?;
+        let proved = shown.proved.take();
         let by = actor(&caller);
         let now = UnixSeconds::new(now_seconds());
-        let added = on_store(&state, None, "The member could not be added", {
+        let added = on_store(&state, charge, "The member could not be added", {
             let (group, account) = (group.clone(), account.clone());
-            move |store| store.add_group_member(&group, &account, &by, now)
+            move |store| {
+                let clock = || UnixSeconds::new(now_seconds());
+                let vouch = proof::vouch(proved.as_ref(), &clock);
+                store.add_group_member(&group, &account, vouch, &by, now)
+            }
         });
         match added.await? {
             MemberAdded::Applied => {
+                shown.succeeded();
                 tracing::info!(target: "api::routes", by = caller.name.as_str(), group = group.as_str(), account = account.as_str(), "an account came into a group");
                 Ok(())
             }
-            MemberAdded::Already => Ok(()),
+            MemberAdded::Already => {
+                shown.succeeded();
+                Ok(())
+            }
+            MemberAdded::Unproved(unproved) => Err(shown.refused(&state, &caller, unproved)),
             MemberAdded::MissingGroup => Err(no_group()),
             MemberAdded::MissingAccount => Err(no_account()),
             MemberAdded::TooMany => Err(full(

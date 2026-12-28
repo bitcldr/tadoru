@@ -5,6 +5,7 @@ use rusqlite::Connection;
 use tadoru_core::{Acting, Role, UnixSeconds};
 
 use super::{AccountCredential, AccountMark, PasswordChecked, PersonProved, Stood};
+use crate::Vouch;
 use crate::auth::{
     Account, AuthStore, Change, Changed, Removed, Replaced, Session, SetUp, Switched, Token,
     TokenKind,
@@ -34,7 +35,8 @@ fn store() -> (tempfile::TempDir, AuthStore) {
 
 fn made(store: &AuthStore, name: &str, role: Role) -> Account {
     store
-        .create_account(name, role, None, Some(verifier()), &by(), NOW)
+        .create_account(name, role, None, Some(verifier()), Vouch::Host, &by(), NOW)
+        .unwrap()
         .unwrap()
 }
 
@@ -44,7 +46,7 @@ fn off(store: &AuthStore, account: &Account, disabled: bool) -> Changed {
         ..Change::default()
     };
     store
-        .change_account(&account.id, &change, &by(), NOW)
+        .change_account(&account.id, &change, Vouch::Host, &by(), NOW)
         .unwrap()
 }
 
@@ -203,7 +205,7 @@ fn a_switch_counts_once_what_it_moved() {
     assert!(started.is_done(), "{started:?}");
 
     let switched = |change: &Change, at: i64| match store
-        .change_account(&alice.id, change, &by(), UnixSeconds::new(at))
+        .change_account(&alice.id, change, Vouch::Host, &by(), UnixSeconds::new(at))
         .unwrap()
     {
         Changed::Applied { account, switched } => {
@@ -311,7 +313,7 @@ fn a_login_does_not_outlive_a_change_that_was_taken_back() {
             ..Change::default()
         };
         store
-            .change_account(&alice.id, &change, &by(), NOW)
+            .change_account(&alice.id, &change, Vouch::Host, &by(), NOW)
             .unwrap();
     };
     let start = |id: &str, mark: &AccountMark| {
@@ -354,12 +356,12 @@ fn a_new_mark_for_what_proves_or_can_do() {
     };
     let change = |change: Change| {
         store
-            .change_account(&alice.id, &change, &by(), NOW)
+            .change_account(&alice.id, &change, Vouch::Host, &by(), NOW)
             .unwrap();
     };
     let password = |verifier: &str| {
         let done = store
-            .set_password(&alice.id, verifier, None, &by(), NOW)
+            .set_password(&alice.id, verifier, None, Vouch::Host, &by(), NOW)
             .unwrap();
         assert!(matches!(done, Replaced::Applied { .. }));
     };
@@ -401,17 +403,18 @@ fn the_last_administrator_stays_on() {
     let second = made(&store, "second", Role::Admin);
     let member = made(&store, "member", Role::Viewer);
     store
-        .create_account("empty", Role::Admin, None, None, &by(), NOW)
+        .create_account("empty", Role::Admin, None, None, Vouch::Host, &by(), NOW)
+        .unwrap()
         .unwrap();
     let group = match store
-        .create_account_group("admins", Role::Admin, &by(), NOW)
+        .create_account_group("admins", Role::Admin, Vouch::Host, &by(), NOW)
         .unwrap()
     {
         crate::GroupMade::Applied(group) => group,
         other => panic!("{other:?}"),
     };
     store
-        .add_group_member(&group.id, &member.id, &by(), NOW)
+        .add_group_member(&group.id, &member.id, Vouch::Host, &by(), NOW)
         .unwrap();
     assert!(
         store
@@ -443,7 +446,7 @@ fn the_last_administrator_stays_on() {
     ] {
         assert_eq!(
             store
-                .change_account(&root.id, &both(role, disabled), &by(), NOW)
+                .change_account(&root.id, &both(role, disabled), Vouch::Host, &by(), NOW)
                 .unwrap(),
             Changed::LastAdministrator
         );
@@ -497,7 +500,14 @@ fn a_slow_change_does_not_outlive_off_and_on() {
     off(&store, &alice, false);
     let password = |mark: &AccountMark| {
         store
-            .set_password(&alice.id, "another", Some(Stood::Mark(mark)), &by(), NOW)
+            .set_password(
+                &alice.id,
+                "another",
+                Some(Stood::Mark(mark)),
+                Vouch::Host,
+                &by(),
+                NOW,
+            )
             .unwrap()
     };
     assert_eq!(password(&alice.mark), Replaced::Moved);
@@ -582,7 +592,9 @@ fn a_write_asks_again_for_all_that_the_check_stood_on() {
             role: Some(role),
             ..Change::default()
         };
-        let changed = store.change_account(id, &change, &by(), NOW).unwrap();
+        let changed = store
+            .change_account(id, &change, Vouch::Host, &by(), NOW)
+            .unwrap();
         assert!(matches!(changed, Changed::Applied { .. }), "{changed:?}");
     };
     type Between<'a> = &'a dyn Fn(&AuthStore, &Connection, &str);
@@ -681,7 +693,7 @@ fn a_write_asks_again_for_all_that_the_check_stood_on() {
                     let checked = checked(&alice);
                     let stood = Stood::Checked(&checked, &clock);
                     let replaced = store
-                        .set_password(&alice.id, "another", Some(stood), &by(), NOW)
+                        .set_password(&alice.id, "another", Some(stood), Vouch::Host, &by(), NOW)
                         .unwrap();
                     matches!(replaced, Replaced::Applied { .. })
                 };
@@ -717,7 +729,7 @@ fn a_check_of_one_person_writes_nothing_of_another() {
     let checked = given(AccountCredential::Session(String::from("s-1")), &alice);
     let stood = Stood::Checked(&checked, &|| NOW);
     let replaced = store
-        .set_password(&bob.id, "another", Some(stood), &by(), NOW)
+        .set_password(&bob.id, "another", Some(stood), Vouch::Host, &by(), NOW)
         .unwrap();
     assert_eq!(replaced, Replaced::Moved);
     assert!(store.tokens().unwrap().is_empty());
@@ -731,7 +743,7 @@ fn a_new_password_does_not_turn_it_on() {
     let alice = made(&store, "alice", Role::Operator);
     off(&store, &alice, true);
     store
-        .set_password(&alice.id, "another", None, &by(), NOW)
+        .set_password(&alice.id, "another", None, Vouch::Host, &by(), NOW)
         .unwrap();
     assert_eq!(now(&store, &alice).disabled_at, Some(NOW));
 }
@@ -748,7 +760,7 @@ fn the_setup_token_turns_an_admin_on() {
     off(&store, &alice, true);
     off(&store, &viewer, true);
     store
-        .set_password(&root.id, "damaged", None, &by(), NOW)
+        .set_password(&root.id, "damaged", None, Vouch::Host, &by(), NOW)
         .unwrap();
     assert!(!store.administrator_can_log_in().unwrap());
     setup_token(&store, 2_000);
@@ -824,7 +836,7 @@ fn a_switch_with_no_row_does_not_happen() {
         ..Change::default()
     };
     store
-        .change_account(&alice.id, &change, &by(), NOW)
+        .change_account(&alice.id, &change, Vouch::Host, &by(), NOW)
         .expect_err("the row does not go in");
     assert_eq!(now(&store, &alice), alice);
     assert!(store.session_in_use("s-1").unwrap().is_some());

@@ -567,7 +567,14 @@ async fn an_account_reads_its_own_rights_alone() {
 async fn an_admin_by_a_group_can_leave_it() {
     let served = served();
     let (ada, ada_id) = token_of(&served.state, Role::Limited, &Grants::default());
-    let id = served.group("admins", "admin").await;
+    // The host makes the group, because a route asks a person for one that makes administrators.
+    let (by, now) = (tadoru_core::Acting::server(), UnixSeconds::new(1000));
+    let (auth, host) = (&served.state.auth, state::Vouch::Host);
+    let made = auth.create_account_group("admins", Role::Admin, host, &by, now);
+    let state::GroupMade::Applied(group) = made.unwrap() else {
+        panic!("the group is not made");
+    };
+    let id = group.id;
     let member = format!("/api/account-groups/{id}/members/{ada_id}");
     let list = async || {
         let path = "/api/account-groups";
@@ -577,7 +584,8 @@ async fn an_admin_by_a_group_can_leave_it() {
             .0
     };
     assert_eq!(list().await, StatusCode::FORBIDDEN);
-    served.ask(Method::PUT, &member, &Value::Null).await;
+    let added = auth.add_group_member(&id, &ada_id, host, &by, now);
+    assert_eq!(added.unwrap(), state::MemberAdded::Applied);
     assert_eq!(list().await, StatusCode::OK);
     let (status, _) = served
         .ask_with(&ada, Method::DELETE, &member, &[], &Value::Null)
@@ -645,7 +653,7 @@ async fn a_login_gives_the_rights_of_the_account() {
     served
         .state
         .auth
-        .set_password(&ada, &hash, None, &by, now)
+        .set_password(&ada, &hash, None, state::Vouch::Host, &by, now)
         .unwrap();
     let name = served.state.auth.account(&ada).unwrap().unwrap().name;
     let body = json!({"user": name, "password": password}).to_string();
@@ -729,11 +737,23 @@ async fn a_group_that_does_not_read_can_go() {
         "it names the group: {problem}"
     );
     let member = format!("{list}/{odd}/members/{ada}");
+    // A role that does not read can be the one of an administrator, so the answer asks for the proof first.
     let (status, problem) = served.ask(Method::PUT, &member, &Value::Null).await;
     assert_eq!(
         (status, kind(&problem)),
-        (StatusCode::CONFLICT, "/problems/group-unread")
+        (StatusCode::FORBIDDEN, "/problems/proof-needed")
     );
+    let proved = crate::routes::tests::person_on_tcp(&served.state.auth)
+        .method(Method::PUT)
+        .uri(&member)
+        .header("content-type", "application/json")
+        .body(axum::body::Body::from(
+            r#"{"proof": {"password": "a long enough passphrase"}}"#,
+        ))
+        .unwrap();
+    let (status, _, problem) = crate::zones::tests::call(&served.router, proved).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{problem}");
+    assert!(problem.contains("/problems/group-unread"), "{problem}");
     let rights = json!({"sections": [{"section": "cache", "level": "view"}], "zones": []});
     let path = format!("{list}/{good}/rights");
     assert_eq!(
@@ -758,10 +778,13 @@ async fn the_bounds_on_groups_answer_a_conflict() {
     let mut ids = Vec::new();
     for n in 0..state::MAX_GROUPS {
         let name = format!("g{n}");
-        let made = served
-            .state
-            .auth
-            .create_account_group(&name, Role::Limited, &by, now);
+        let made = served.state.auth.create_account_group(
+            &name,
+            Role::Limited,
+            state::Vouch::Host,
+            &by,
+            now,
+        );
         let state::GroupMade::Applied(group) = made.unwrap() else {
             panic!("{n}");
         };
@@ -771,7 +794,7 @@ async fn the_bounds_on_groups_answer_a_conflict() {
         served
             .state
             .auth
-            .add_group_member(id, &ada, &by, now)
+            .add_group_member(id, &ada, state::Vouch::Host, &by, now)
             .unwrap();
     }
     let more = json!({"name": "more", "role": "limited"});

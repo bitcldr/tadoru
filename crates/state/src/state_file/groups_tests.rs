@@ -1,6 +1,7 @@
 //! The groups and the rights in the state file as a whole: a file and an archive of the version
 //! before them, their copy by a backup, a restore and a salvage, and an archive that passes a bound.
 
+use crate::Vouch;
 use std::path::{Path, PathBuf};
 
 use rusqlite::Connection;
@@ -95,14 +96,14 @@ fn add_a_group(root: &Path) {
     let store = command_store(root).unwrap();
     let alice = store.account_named("alice").unwrap().unwrap();
     let GroupMade::Applied(group) = store
-        .create_account_group("dns", Role::Operator, &by(), NOW)
+        .create_account_group("dns", Role::Operator, Vouch::Host, &by(), NOW)
         .unwrap()
     else {
         panic!("no group");
     };
     assert_eq!(
         store
-            .add_group_member(&group.id, &alice.id, &by(), NOW)
+            .add_group_member(&group.id, &alice.id, Vouch::Host, &by(), NOW)
             .unwrap(),
         MemberAdded::Applied
     );
@@ -388,7 +389,8 @@ fn the_facts_live_through_a_restore_and_a_salvage() {
     let by = Acting::session("a-9", "keeper", "s-1", Some(client));
     command_store(root.path())
         .unwrap()
-        .create_account("alice", Role::Admin, None, None, &by, NOW)
+        .create_account("alice", Role::Admin, None, None, Vouch::Host, &by, NOW)
+        .unwrap()
         .unwrap();
     let before = first_change(root.path());
     assert_eq!(before.how, Some(tadoru_core::WayIn::Session));

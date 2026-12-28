@@ -390,6 +390,7 @@ async fn removing_an_account_takes_away_what_proved_it() {
         &bob.id,
         "verifier",
         None,
+        state::Vouch::Host,
         &tadoru_core::Acting::cli("test", "test"),
         UnixSeconds::new(100),
     )
@@ -497,13 +498,13 @@ async fn a_password_makes_an_account_usable() {
         .unwrap();
     assert_eq!(call(&router, add).await.0, StatusCode::CREATED);
 
-    // An administrator sets it, without knowing a current password there is not.
+    // An administrator sets it with the own password, without a current one, which there is not.
     let set = |user: &str, body: serde_json::Value| {
         let who = accounts
             .account_named(user)
             .unwrap()
             .map_or_else(|| String::from("no-such-account"), |account| account.id);
-        signed()
+        super::super::tests::person(&accounts)
             .method("PUT")
             .uri(format!("/api/accounts/{who}/password"))
             .header("content-type", "application/json")
@@ -514,7 +515,7 @@ async fn a_password_makes_an_account_usable() {
         &router,
         set(
             "bob",
-            serde_json::json!({"password": "bob's long passphrase"}),
+            serde_json::json!({"password": "bob's long passphrase", "proof": {"password": "a long enough passphrase"}}),
         ),
     )
     .await;
@@ -568,6 +569,7 @@ async fn changing_your_own_password_needs_the_current_one() {
         &tester.id,
         &tadoru_core::hash_password(&tadoru_core::Secret::new("the first passphrase")).unwrap(),
         None,
+        state::Vouch::Host,
         &tadoru_core::Acting::cli("test", "test"),
         UnixSeconds::new(100),
     )

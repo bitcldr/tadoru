@@ -169,8 +169,10 @@ pub(super) fn account(state: &api::ApiState, role: tadoru_core::Role, apexes: &[
     let by = tadoru_core::Acting::cli("test", "test");
     let now = tadoru_core::UnixSeconds::new(100);
     let name = format!("{role:?}").to_lowercase();
-    let account = state.auth.create_account(&name, role, None, None, &by, now);
-    let account = account.unwrap().id;
+    let account = state
+        .auth
+        .create_account(&name, role, None, None, state::Vouch::Host, &by, now);
+    let account = account.unwrap().unwrap().id;
     let zone = |apex: &&str| (dns_proto::Name::from_text(apex).unwrap(), Level::Modify);
     let grants = Grants::new([], apexes.iter().map(zone)).unwrap();
     let holder = state::Holder::Account(&account);

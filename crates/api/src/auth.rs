@@ -572,6 +572,11 @@ impl Caller {
     pub(crate) fn refused(&self, state: &ApiState, missing: &str) {
         state.attempts.refusals.say(self, missing, None);
     }
+
+    /// Say in the log that this caller asked for a change that needs a proof of the person, and gave none.
+    pub(crate) fn gave_no_proof(&self, state: &ApiState) {
+        state.attempts.refusals.unproved(self);
+    }
 }
 
 /// The local caller on this connection, when the accept loop accepted one.
@@ -1660,6 +1665,18 @@ impl Refusals {
             return None;
         }
         Some(std::mem::take(&mut said.left_out))
+    }
+
+    /// The line of a change that needs a proof of the person, where the caller gave none. It lacks no right.
+    fn unproved(&self, caller: &Caller) {
+        if let Some(left_out) = self.place(&caller.id, "a proof of the person") {
+            tracing::warn!(
+                account = caller.id,
+                name = caller.name,
+                left_out,
+                "a request was refused, because it needs a proof of the person"
+            );
+        }
     }
 
     fn say(&self, caller: &Caller, missing: &str, zone: Option<&str>) {

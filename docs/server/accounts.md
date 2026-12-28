@@ -216,7 +216,8 @@ belongs to no part, such as `lists/house.txt`, needs `view` on `zones`, `blockin
 
 ### Give a right
 
-`POST /api/account-groups` makes a group, and `PUT /api/account-groups/{group}/members/{account}` puts an account into
+A group with the role `admin` makes each member an administrator, so it needs
+[your password again](#your-password-again). `POST /api/account-groups` makes a group, and `PUT /api/account-groups/{group}/members/{account}` puts an account into
 it. `PUT /api/account-groups/{group}/rights` sets all rights of the group, and `PUT /api/accounts/{account}/rights` all
 own rights of an account. The body is the whole set, so a right that it leaves out goes. This gives an account one zone:
 
@@ -296,10 +297,11 @@ read does not make the session last longer: a session still ends eight hours aft
 a logout or a new password ends it at once. With no session the answer is 401, and a bearer token
 gets 400. Because the cookie alone gets the forgery token back, somebody who steals the cookie can
 make changes until the session ends. They cannot make an API token of that account with it,
-because a new token needs the password of the account. A stolen cookie of an admin can still make
-an account, or set the password of another account, and then log in as it and make a token. So a
-new password of the admin does not end what was made that way: check the accounts and their
-tokens after a leak.
+because a new token needs the password of the account. With a stolen cookie of an admin they cannot
+make another administrator either, and cannot set the password of another account, as
+[Your password again](#your-password-again) says. They can still change roles below `admin`, rights and
+settings. A new password of the admin does not undo that, so read the history of the accounts after a
+leak.
 
 The login answer and the read of the session send `Cache-Control: no-store` and `Vary: Cookie`.
 A proxy that keeps a copy of an answer despite `no-store` keeps one per cookie, and so stores
@@ -443,9 +445,10 @@ people write it down. Passwords are stored as argon2id verifiers, never as text.
 
 An account can exist with no password, which is what an administrator adding somebody
 leaves behind. That person cannot set the first one themselves, because nothing can
-authenticate as an account with no password. An administrator sets it. After that, a change
-of your own password takes the password being replaced, so a borrowed session cannot lock
-its owner out.
+authenticate as an account with no password. An administrator sets it, with `password` when the
+account is made or later. Both need [the own password of the administrator again](#your-password-again).
+After that, a change of your own password takes the password being replaced, so a borrowed session
+cannot lock its owner out.
 
 A new password ends every session and every API token of the account at once. This is so for
 your own change, for an administrator's, for `tadoru accounts password` and for the setup token.
@@ -463,27 +466,62 @@ rather than recovered.
 Every account can make a token for itself and revoke its own. An administrator sees and
 revokes anybody's.
 
-A new token needs the current password of your account, as `"proof": {"password": "..."}` in the body
-of `POST /api/tokens`, and the session of a login. A session alone does not make one. So somebody who
-steals a session cookie cannot turn it into a token of that account that outlives the session. A
-body with no `proof` gets 403 `proof-needed`, with `setting` set to `proof`.
-An API token cannot make another one, even with the right password. The answer is 403
-`proof-needed` with no `setting`. A script that makes tokens logs in first and sends the session cookie with its
-forgery token. If the account or the session changes while the server compares the password, the
-answer is 401, and no token is made.
-A wrong password gets 401, and counts as a failed login, as [Failed attempts](#failed-attempts)
-says. [API Reference](api.md) has the call.
+A new token needs the session of a login and [your password again](#your-password-again), in the body of
+`POST /api/tokens`. A session alone does not make one. So somebody who steals a session cookie cannot turn it
+into a token of that account that outlives the session. An API token cannot make another one. A script that
+makes tokens logs in first and sends the session cookie with its forgery token.
+[API Reference](api.md) has the call.
 
 A token does not expire. A new password of its account ends it, with every other token of that
 account, so a script needs a new token after a change of the password.
 
+## Your password again
+
+Some changes last longer than your session, and a stolen session cookie or API token must not make them. So they
+need the current password of your own account again, in the object `proof` of the body:
+
+```json
+{"role": "admin", "proof": {"password": "a long enough passphrase"}}
+```
+
+These changes need it:
+
+- a new API token
+- a new account with the role `admin`, or with a first password, whatever its role is
+- an account that gets the role `admin`
+- an account that you turn on again and that is an administrator then, by its own role or by a group
+- a group that gets the role `admin`, also one with no member, and a new group with that role
+- a new member of a group with the role `admin`
+- the password of another account, whatever its role is
+
+A first password and the password of another account need it for each role, because whoever sets the password can
+log in as that account. The server decides by the accounts and groups at the moment of the write. So if a group gets
+the role `admin` just before you add a member to it, the answer asks for the proof.
+
+Where the proof does not stand, the server changes nothing and answers in one of these ways:
+
+- `403 proof-needed` with `setting` set to `proof`: you have a session, and the body has no `proof`. Send the request
+  again with it.
+- `403 proof-needed` with no `setting`: an API token asked. It cannot make this change, even with the right password.
+  Log in, and use the session.
+- `401` with `setting` set to `proof`: the password is wrong. Your session goes on. It counts as a failed login of
+  your account, as [Failed attempts](#failed-attempts) says, with one count for the login and all of these changes.
+- `401` with no `setting`: your account, your role or your session changed during the request. Log in again.
+
+A proof that comes is always checked and used, also where the change does not need it. So a wrong password in `proof`
+refuses a new display name too.
+
+On the host, `tadoru accounts` makes these changes with no proof, because whoever runs it can write the file of the
+accounts. A program on the management socket cannot make them with the word of the kernel alone.
+
 ## Changing an account
 
 While the server runs, use the API. `POST /api/accounts` makes one. `PATCH` changes a
-role, a display name or the name. `DELETE` removes the account with its tokens and its
+role, a display name or the name, and `disabled` turns the account off or on. `DELETE` removes the account with its tokens and its
 sessions. `PUT /api/accounts/{account}/password` sets a password, ends the sessions and the API
 tokens of the account, and answers how many tokens ended. `GET /api/accounts/history` says what
-was done to the accounts and by whom.
+was done to the accounts and by whom. A change that can make somebody an administrator needs
+[your password again](#your-password-again).
 
 `GET /api/accounts/history` answers one page at a time, newest first, in the order of the
 writes. Each row has a `seq`, a number that grows with each change. While the server runs it never
@@ -521,6 +559,11 @@ last administrator who can log in cannot be turned off.
 other proof, also for an administrator, because a person on the host with the rights of the server
 can change each account. The command says how many tokens work again, and so does the row `enable` in
 the history. An account that already is off or on stays as it is, and the command says so.
+
+Through the API, `PATCH /api/accounts/{account}` with `{"disabled": true}` turns the account off, and `false` turns it
+on again. The answer has `sessions_ended` or `tokens_again` where the account changed, and `disabled_at` says since
+when it is off. To turn on an account that is an administrator then, the API needs
+[your password again](#your-password-again).
 
 If you turned an account off after a leak, end its tokens before you turn it on again. Revoke each
 one with `DELETE /api/tokens/{token}`, or set a new password, which ends all of them:

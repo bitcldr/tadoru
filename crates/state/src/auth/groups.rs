@@ -18,6 +18,7 @@ use tadoru_core::rights::{Level, Rights, Section};
 use tadoru_core::{Acting, Role, UnixSeconds};
 
 use super::in_use::{self, AccountCredential};
+use super::vouch::{Unproved, Vouch};
 use super::{
     ACCOUNT_ID_BYTES, Account, AccountAction, AuthStore, IDENTIFIER_TRIES, allowed_name,
     read_account, write_row,
@@ -261,6 +262,8 @@ impl<'a> Holder<'a> {
 pub enum GroupMade {
     Applied(AccountGroup),
     NameTaken,
+    /// It needs a proof of the person, and none stands. Nothing changed.
+    Unproved(Unproved),
     /// There are [`MAX_GROUPS`] already.
     TooMany,
 }
@@ -272,6 +275,8 @@ pub enum GroupChanged {
     Applied(Box<WholeGroup>),
     Missing,
     NameTaken,
+    /// It needs a proof of the person, and none stands. Nothing changed.
+    Unproved(Unproved),
 }
 
 /// What `add_group_member` did.
@@ -282,6 +287,8 @@ pub enum MemberAdded {
     Already,
     MissingGroup,
     MissingAccount,
+    /// It needs a proof of the person, and none stands. Nothing changed.
+    Unproved(Unproved),
     /// The account is in [`MAX_GROUPS_OF_ACCOUNT`] groups already.
     TooMany,
     /// The role or the rights of the group do not read in this build. Each request of a member would be
@@ -314,10 +321,11 @@ impl AuthStore {
         &self,
         name: &str,
         role: Role,
+        vouch: Vouch<'_>,
         by: &Acting,
         now: UnixSeconds,
     ) -> Result<GroupMade, StoreError> {
-        self.create_group_as(name, role, by, now, || {
+        self.create_group_as(name, role, vouch, by, now, || {
             tadoru_core::Secret::generate(ACCOUNT_ID_BYTES)
                 .expose()
                 .to_string()
@@ -329,6 +337,7 @@ impl AuthStore {
         &self,
         name: &str,
         role: Role,
+        vouch: Vouch<'_>,
         by: &Acting,
         now: UnixSeconds,
         mut next: impl FnMut() -> String,
@@ -337,6 +346,9 @@ impl AuthStore {
         let ids: Vec<String> = (0..IDENTIFIER_TRIES).map(|_| next()).collect();
         self.write(
             |transaction| {
+                if let Err(unproved) = vouch.stands(transaction, role == Role::Admin)? {
+                    return Ok(GroupMade::Unproved(unproved));
+                }
                 let groups = count(transaction, "SELECT count(*) FROM account_groups", None)?;
                 if groups >= MAX_GROUPS {
                     return Ok(GroupMade::TooMany);
@@ -389,6 +401,7 @@ impl AuthStore {
         id: &str,
         name: Option<&str>,
         role: Option<Role>,
+        vouch: Vouch<'_>,
         by: &Acting,
         now: UnixSeconds,
     ) -> Result<GroupChanged, StoreError> {
@@ -396,7 +409,7 @@ impl AuthStore {
             allowed_name(name)?;
         }
         self.write(
-            |transaction| group_changed(transaction, id, name, role, by, now),
+            |transaction| group_changed(transaction, id, (name, role), vouch, by, now),
             |_| false,
         )
     }
@@ -456,11 +469,12 @@ impl AuthStore {
         &self,
         group: &str,
         account: &str,
+        vouch: Vouch<'_>,
         by: &Acting,
         now: UnixSeconds,
     ) -> Result<MemberAdded, StoreError> {
         self.write(
-            |transaction| member_added(transaction, group, account, by, now),
+            |transaction| member_added(transaction, group, account, vouch, by, now),
             |_| false,
         )
     }
@@ -938,14 +952,19 @@ fn levels_of(
 fn group_changed(
     transaction: &Transaction<'_>,
     id: &str,
-    name: Option<&str>,
-    role: Option<Role>,
+    (name, role): (Option<&str>, Option<Role>),
+    vouch: Vouch<'_>,
     by: &Acting,
     now: UnixSeconds,
 ) -> Result<GroupChanged, StoreError> {
     let Some(mut group) = groups_where(transaction, "WHERE id = ?1", Some(id))?.pop() else {
         return Ok(GroupChanged::Missing);
     };
+    // A group with no member too: an account that comes in later is an administrator then.
+    let raised = role == Some(Role::Admin) && group.role != Role::Admin;
+    if let Err(unproved) = vouch.stands(transaction, raised)? {
+        return Ok(GroupChanged::Unproved(unproved));
+    }
     if let Some(name) = name
         && named(transaction, name)?.is_some_and(|other| other != id)
     {
@@ -994,11 +1013,46 @@ fn group_changed(
     Ok(GroupChanged::Applied(Box::new(whole(transaction, group)?)))
 }
 
+/// Whether the group `id` makes its members administrators. A role that this build does not know counts as one,
+/// so damage asks for the proof.
+fn gives_admin(connection: &Connection, id: &str) -> Result<bool, StoreError> {
+    admin_among(connection, "id = ?1", id)
+}
+
+/// Whether a group of the account `id` makes it an administrator, by the rule of [`gives_admin`].
+pub(super) fn one_gives_admin(connection: &Connection, id: &str) -> Result<bool, StoreError> {
+    admin_among(
+        connection,
+        "id IN (SELECT account_group FROM group_members WHERE account = ?1)",
+        id,
+    )
+}
+
+/// Whether one of the groups that `which` finds for `id` has a role that is `admin`, or none that reads.
+fn admin_among(connection: &Connection, which: &str, id: &str) -> Result<bool, StoreError> {
+    let failed = |error| StoreError::failed("reading the roles of the groups", &error);
+    let mut statement = connection
+        .prepare(&format!("SELECT role FROM account_groups WHERE {which}"))
+        .map_err(failed)?;
+    let mut rows = statement.query(params![id]).map_err(failed)?;
+    while let Some(row) = rows.next().map_err(failed)? {
+        let role = row.get_ref(0).map_err(failed)?.as_str().ok();
+        if role
+            .and_then(Role::from_label)
+            .is_none_or(|role| role == Role::Admin)
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// The change of [`AuthStore::add_group_member`], inside its write.
 fn member_added(
     transaction: &Transaction<'_>,
     group: &str,
     account: &str,
+    vouch: Vouch<'_>,
     by: &Acting,
     now: UnixSeconds,
 ) -> Result<MemberAdded, StoreError> {
@@ -1015,6 +1069,10 @@ fn member_added(
             |row| row.get(0),
         )
         .map_err(|error| StoreError::failed("looking for a member", &error))?;
+    let admin = !there && gives_admin(transaction, group)?;
+    if let Err(unproved) = vouch.stands(transaction, admin)? {
+        return Ok(MemberAdded::Unproved(unproved));
+    }
     // Before the bound, so the same request at the bound is no refusal.
     if there {
         return Ok(MemberAdded::Already);

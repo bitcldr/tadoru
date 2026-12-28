@@ -162,9 +162,11 @@ pub fn api_state() -> (tempfile::TempDir, api::ApiState) {
             tadoru_core::Role::Viewer,
             None,
             None,
+            state::Vouch::Host,
             &by,
             UnixSeconds::new(100),
         )
+        .unwrap()
         .unwrap();
     let presented = tadoru_core::Presented::parse(TOKEN).unwrap();
     let token = state::Token {

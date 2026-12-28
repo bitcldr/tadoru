@@ -24,7 +24,16 @@ fn account(state: &ApiState, name: &str, role: Role) -> String {
     let at = UnixSeconds::new(500);
     state
         .auth
-        .create_account(name, role, None, Some("a-verifier"), &Acting::server(), at)
+        .create_account(
+            name,
+            role,
+            None,
+            Some("a-verifier"),
+            state::Vouch::Host,
+            &Acting::server(),
+            at,
+        )
+        .unwrap()
         .unwrap()
         .id
 }

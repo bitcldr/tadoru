@@ -23,9 +23,11 @@ fn a_restore_leaves_no_session_of_its_archive_in_the_file() {
                 tadoru_core::Role::Operator,
                 None,
                 Some(held),
+                state::Vouch::Host,
                 &tadoru_core::Acting::cli("test", "test"),
                 UnixSeconds::new(100),
             )
+            .unwrap()
             .unwrap();
         // Five accounts, because one account keeps at most 64 sessions.
         let crowd: Vec<String> = std::iter::once(bob.id.clone())
@@ -36,9 +38,11 @@ fn a_restore_leaves_no_session_of_its_archive_in_the_file() {
                         tadoru_core::Role::Operator,
                         None,
                         Some(held),
+                        state::Vouch::Host,
                         &tadoru_core::Acting::cli("test", "test"),
                         UnixSeconds::new(100),
                     )
+                    .unwrap()
                     .unwrap()
                     .id
             }))

@@ -404,10 +404,12 @@ fn add(
             role,
             display,
             verifier,
+            state::Vouch::Host,
             &by_the_command_line(),
             UnixSeconds::new(now),
         )
-        .map_err(|error| format!("{name} could not be added: {error}"))?;
+        .map_err(|error| format!("{name} could not be added: {error}"))?
+        .map_err(|_| unproved())?;
 
     match verifier {
         Some(_) => println!("{name} can log in with the {} role", role.label()),
@@ -457,6 +459,7 @@ fn change_role(store: &AuthStore, name: &str, role: &str, now: i64) -> Result<()
         .change_account(
             &account.id,
             &change,
+            state::Vouch::Host,
             &by_the_command_line(),
             UnixSeconds::new(now),
         )
@@ -481,6 +484,7 @@ fn change_role(store: &AuthStore, name: &str, role: &str, now: i64) -> Result<()
         }
         state::Changed::Missing => return Err(no_such_account(name)),
         state::Changed::LastAdministrator => return Err(last_administrator(name)),
+        state::Changed::Unproved(_) => return Err(unproved()),
         state::Changed::NameTaken => {
             return Err(String::from("another account already has that name"));
         }
@@ -500,6 +504,7 @@ fn turn(store: &AuthStore, roots: &Roots, name: &str, off: bool, now: i64) -> Re
         .change_account(
             &account.id,
             &change,
+            state::Vouch::Host,
             &by_the_command_line(),
             UnixSeconds::new(now),
         )
@@ -515,6 +520,7 @@ fn turn(store: &AuthStore, roots: &Roots, name: &str, off: bool, now: i64) -> Re
         }
         state::Changed::Missing => Err(no_such_account(name)),
         state::Changed::LastAdministrator => Err(last_administrator(name)),
+        state::Changed::Unproved(_) => Err(unproved()),
         state::Changed::NameTaken => Err(String::from("another account already has that name")),
     }
 }
@@ -561,6 +567,11 @@ fn turned(asked: &str, account: &state::Account, switched: Option<state::Switche
     }
 }
 
+/// What no command meets, because the host stands behind each write of one.
+fn unproved() -> String {
+    String::from("the write asked for a proof of a person, so nothing was written")
+}
+
 fn set_password(store: &AuthStore, name: &str, verifier: &str, now: i64) -> Result<(), String> {
     let account = found(store, name)?;
 
@@ -574,6 +585,7 @@ fn set_password(store: &AuthStore, name: &str, verifier: &str, now: i64) -> Resu
             &account.id,
             verifier,
             Some(state::Stood::Mark(&account.mark)),
+            state::Vouch::Host,
             &by_the_command_line(),
             UnixSeconds::new(now),
         )
@@ -583,6 +595,7 @@ fn set_password(store: &AuthStore, name: &str, verifier: &str, now: i64) -> Resu
             println!("{}", password_set(name, tokens_ended));
         }
         state::Replaced::Missing => return Err(no_such_account(name)),
+        state::Replaced::Unproved(_) => return Err(unproved()),
         state::Replaced::Moved => {
             return Err(format!(
                 "somebody changed the account {name} while this ran, so nothing was \

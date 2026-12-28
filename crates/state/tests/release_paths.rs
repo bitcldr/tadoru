@@ -465,10 +465,28 @@ fn an_account_command_goes_through_every_fallback_of_the_accounts() {
     let by = tadoru_core::Acting::cli("release test", "release test");
     let now = UnixSeconds::new(1_793_188_800);
     store
-        .create_account("admin", Role::Admin, None, None, &by, now)
+        .create_account(
+            "admin",
+            Role::Admin,
+            None,
+            None,
+            state::Vouch::Host,
+            &by,
+            now,
+        )
+        .unwrap()
         .unwrap();
     let viewer = store
-        .create_account("viewer", Role::Viewer, None, None, &by, now)
+        .create_account(
+            "viewer",
+            Role::Viewer,
+            None,
+            None,
+            state::Vouch::Host,
+            &by,
+            now,
+        )
+        .unwrap()
         .unwrap();
     let removed = store.remove_account(&viewer.id, &by, now).unwrap();
     assert!(matches!(removed, Removed::Applied(_)), "{removed:?}");
@@ -756,7 +774,16 @@ fn two_writers_of_one_part_wait_for_each_other_through_the_fallback_of_the_take(
             for at in 0..WRITES {
                 let name = format!("{writer}-{at}");
                 store
-                    .create_account(&name, Role::Viewer, None, None, &by, now)
+                    .create_account(
+                        &name,
+                        Role::Viewer,
+                        None,
+                        None,
+                        state::Vouch::Host,
+                        &by,
+                        now,
+                    )
+                    .unwrap()
                     .unwrap();
             }
             let _ = done.send(writer);

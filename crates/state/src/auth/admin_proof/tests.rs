@@ -3,6 +3,7 @@
 
 use tadoru_core::{Acting, Role, UnixSeconds};
 
+use crate::Vouch;
 use crate::auth::in_use::tests::proved_by;
 use crate::auth::{Account, AuthStore, Change, Changed, PersonProved, Session};
 use crate::{GroupMade, MemberAdded, PasswordWrite};
@@ -34,9 +35,11 @@ fn account(store: &AuthStore, name: &str, role: Role) -> Account {
             role,
             None,
             Some("a-verifier"),
+            Vouch::Host,
             &Acting::server(),
             at(100),
         )
+        .unwrap()
         .unwrap()
 }
 
@@ -73,7 +76,7 @@ fn role(store: &AuthStore, person: &Account, role: Role) {
         ..Change::default()
     };
     let changed = store
-        .change_account(&person.id, &change, &Acting::server(), at(200))
+        .change_account(&person.id, &change, Vouch::Host, &Acting::server(), at(200))
         .unwrap();
     assert!(matches!(changed, Changed::Applied { .. }), "{changed:?}");
 }
@@ -115,13 +118,13 @@ fn an_administrator_by_a_group_holds_while_it_is_a_member() {
     let person = account(store, "person", Role::Operator);
     let by = Acting::server();
     let made = store
-        .create_account_group("admins", Role::Admin, &by, at(100))
+        .create_account_group("admins", Role::Admin, Vouch::Host, &by, at(100))
         .unwrap();
     let GroupMade::Applied(group) = made else {
         panic!("{made:?}")
     };
     let added = store
-        .add_group_member(&group.id, &person.id, &by, at(100))
+        .add_group_member(&group.id, &person.id, Vouch::Host, &by, at(100))
         .unwrap();
     assert!(matches!(added, MemberAdded::Applied), "{added:?}");
     let person = store.account(&person.id).unwrap().unwrap();

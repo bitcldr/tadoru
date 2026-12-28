@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::ControlStore;
+use crate::Vouch;
 use crate::witness::tests::{apex, by_hand, served};
 use crate::witness::{MAX_WITNESS_ROWS, WitnessWrite};
 use sqlite_base::part::SCHEMA_PARTS;
@@ -293,9 +294,11 @@ fn a_part_that_does_not_read_whole_is_damaged() {
                 tadoru_core::Role::Admin,
                 None,
                 Some("$argon2id$v=19$m=19456,t=2,p=1$held"),
+                Vouch::Host,
                 &tadoru_core::Acting::cli("test", "test"),
                 UnixSeconds::new(100),
             )
+            .unwrap()
             .unwrap();
         drop(accounts);
         mark(&dir);

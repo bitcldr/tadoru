@@ -31,7 +31,10 @@ fn grants(sections: &[(Section, Level)], zones: &[(&str, Level)]) -> Grants {
 }
 
 fn group(store: &AuthStore, name: &str, role: Role) -> AccountGroup {
-    match store.create_account_group(name, role, &by(), NOW).unwrap() {
+    match store
+        .create_account_group(name, role, Vouch::Host, &by(), NOW)
+        .unwrap()
+    {
         GroupMade::Applied(group) => group,
         other => panic!("{other:?}"),
     }
@@ -58,7 +61,9 @@ fn own(store: &AuthStore, holder: Holder<'_>) -> Grants {
 
 fn join(store: &AuthStore, group: &str, account: &str) {
     assert_eq!(
-        store.add_group_member(group, account, &by(), NOW).unwrap(),
+        store
+            .add_group_member(group, account, Vouch::Host, &by(), NOW)
+            .unwrap(),
         MemberAdded::Applied
     );
 }
@@ -232,7 +237,9 @@ fn a_group_never_makes_the_last_administrator() {
         ..Change::default()
     };
     assert_eq!(
-        store.change_account(&ada.id, &demoted, &by(), NOW).unwrap(),
+        store
+            .change_account(&ada.id, &demoted, Vouch::Host, &by(), NOW)
+            .unwrap(),
         Changed::LastAdministrator
     );
     assert_eq!(
@@ -275,7 +282,9 @@ fn two_administrators_cannot_demote_each_other() {
         role: Some(Role::Operator),
         ..Change::default()
     };
-    let second = store.change_account(&ada.id, &demoted, &by(), NOW).unwrap();
+    let second = store
+        .change_account(&ada.id, &demoted, Vouch::Host, &by(), NOW)
+        .unwrap();
     assert!(waited.get(), "the second write never waited");
     assert_eq!(second, Changed::LastAdministrator);
     assert!(store.administrator_can_log_in().unwrap());
@@ -299,7 +308,9 @@ fn a_read_never_mixes_two_moments() {
                         role: Some(Role::Viewer),
                         ..Change::default()
                     };
-                    other.change_account(&ada.id, &role, &by(), NOW).unwrap();
+                    other
+                        .change_account(&ada.id, &role, Vouch::Host, &by(), NOW)
+                        .unwrap();
                     join(&other, &zones.id, &ada.id);
                     let set = grants(&[(Section::Logs, Level::View)], &[]);
                     give(&other, Holder::Account(&ada.id), &set);
@@ -338,7 +349,7 @@ fn each_write_has_its_rows() {
     assert_eq!(own(&store, Holder::Group(id)), second);
     let admin = Some(Role::Admin);
     let changed = store
-        .change_account_group(id, Some("names"), admin, &by(), NOW)
+        .change_account_group(id, Some("names"), admin, Vouch::Host, &by(), NOW)
         .unwrap();
     assert!(matches!(changed, GroupChanged::Applied(_)));
     let one = grants(&[], &[("lab.lan", Level::View)]);
@@ -350,12 +361,14 @@ fn each_write_has_its_rows() {
     // None of these changes anything.
     assert_eq!(give(&store, Holder::Group(id), &second), 0);
     assert_eq!(
-        store.add_group_member(id, &ada.id, &by(), NOW).unwrap(),
+        store
+            .add_group_member(id, &ada.id, Vouch::Host, &by(), NOW)
+            .unwrap(),
         MemberAdded::Already
     );
     assert!(matches!(
         store
-            .change_account_group(id, Some("names"), admin, &by(), NOW)
+            .change_account_group(id, Some("names"), admin, Vouch::Host, &by(), NOW)
             .unwrap(),
         GroupChanged::Applied(_)
     ));
@@ -364,17 +377,19 @@ fn each_write_has_its_rows() {
     assert!(!store.remove_account_group(missing, &by(), NOW).unwrap());
     assert_eq!(
         store
-            .add_group_member(missing, &ada.id, &by(), NOW)
+            .add_group_member(missing, &ada.id, Vouch::Host, &by(), NOW)
             .unwrap(),
         MemberAdded::MissingGroup
     );
     assert_eq!(
-        store.add_group_member(id, missing, &by(), NOW).unwrap(),
+        store
+            .add_group_member(id, missing, Vouch::Host, &by(), NOW)
+            .unwrap(),
         MemberAdded::MissingAccount
     );
     assert_eq!(
         store
-            .create_account_group("names", Role::Limited, &by(), NOW)
+            .create_account_group("names", Role::Limited, Vouch::Host, &by(), NOW)
             .unwrap(),
         GroupMade::NameTaken
     );
@@ -487,7 +502,7 @@ fn an_identifier_of_a_group_is_never_used_again() {
     assert!(store.remove_account_group(&old.id, &by(), NOW).unwrap());
     let mut ids = vec!["00000000000000aa".to_string(), old.id.clone()];
     let made = store
-        .create_group_as("dns", Role::Limited, &by(), NOW, || {
+        .create_group_as("dns", Role::Limited, Vouch::Host, &by(), NOW, || {
             ids.pop().unwrap_or_else(|| old.id.clone())
         })
         .unwrap();
@@ -497,7 +512,9 @@ fn an_identifier_of_a_group_is_never_used_again() {
     assert_eq!(new.id, "00000000000000aa");
     let id = old.id.clone();
     store
-        .create_group_as("more", Role::Limited, &by(), NOW, || id.clone())
+        .create_group_as("more", Role::Limited, Vouch::Host, &by(), NOW, || {
+            id.clone()
+        })
         .unwrap_err();
 }
 
@@ -513,7 +530,7 @@ fn the_bounds_hold_at_their_edges() {
     }
     assert_eq!(
         store
-            .create_account_group("more", Role::Limited, &by(), NOW)
+            .create_account_group("more", Role::Limited, Vouch::Host, &by(), NOW)
             .unwrap(),
         GroupMade::TooMany
     );
@@ -521,7 +538,11 @@ fn the_bounds_hold_at_their_edges() {
     for id in &groups[..MAX_GROUPS_OF_ACCOUNT] {
         join(&store, id, &ada.id);
     }
-    let added = |id: &str| store.add_group_member(id, &ada.id, &by(), NOW).unwrap();
+    let added = |id: &str| {
+        store
+            .add_group_member(id, &ada.id, Vouch::Host, &by(), NOW)
+            .unwrap()
+    };
     assert_eq!(added(&groups[MAX_GROUPS_OF_ACCOUNT]), MemberAdded::TooMany);
     assert_eq!(added(&groups[0]), MemberAdded::Already);
     let whole = store.account_rights(&ada.id).unwrap().unwrap();
@@ -627,7 +648,7 @@ fn a_text_with_a_quote_is_a_value() {
     give(&store, Holder::Account(&ada.id), &set);
     assert_eq!(own(&store, Holder::Account(&ada.id)), set);
     for name in [quote, "", "Dns", "d s"] {
-        let made = store.create_account_group(name, Role::Limited, &by(), NOW);
+        let made = store.create_account_group(name, Role::Limited, Vouch::Host, &by(), NOW);
         assert!(matches!(made, Err(StoreError::Refused { .. })), "{name:?}");
     }
 }
@@ -695,7 +716,9 @@ fn a_group_that_does_not_read_takes_no_member() {
         join(&store, &id, &ada.id);
         plant(dir.path(), &damage.replace("{id}", &id));
         assert_eq!(
-            store.add_group_member(&id, &bob.id, &by(), NOW).unwrap(),
+            store
+                .add_group_member(&id, &bob.id, Vouch::Host, &by(), NOW)
+                .unwrap(),
             MemberAdded::Unread,
             "{damage}"
         );
@@ -729,7 +752,7 @@ fn a_change_of_a_group_gives_the_whole_group() {
     give(&store, Holder::Group(&id), &some);
     for name in ["names", "names"] {
         let changed = store
-            .change_account_group(&id, Some(name), None, &by(), NOW)
+            .change_account_group(&id, Some(name), None, Vouch::Host, &by(), NOW)
             .unwrap();
         let GroupChanged::Applied(whole) = changed else {
             panic!("{changed:?}");

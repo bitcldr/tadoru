@@ -49,7 +49,16 @@ pub(super) fn token_of(state: &ApiState, role: Role, grants: &Grants) -> (String
     let (presented, whole) = tadoru_core::Presented::generate();
     let made = state
         .auth
-        .create_account(&presented.id, role, None, None, &by, now)
+        .create_account(
+            &presented.id,
+            role,
+            None,
+            None,
+            state::Vouch::Host,
+            &by,
+            now,
+        )
+        .unwrap()
         .unwrap();
     let set = state
         .auth

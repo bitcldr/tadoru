@@ -126,9 +126,11 @@ fn role_there_and_back(state: &crate::ApiState) {
             Role::Admin,
             None,
             Some(crate::testing::verifier()),
+            state::Vouch::Host,
             &by,
             now,
         )
+        .unwrap()
         .unwrap();
     assert_eq!(admin.role, Role::Admin);
     for role in [other, tester.role] {
@@ -138,7 +140,7 @@ fn role_there_and_back(state: &crate::ApiState) {
         };
         let changed = state
             .auth
-            .change_account(&tester.id, &change, &by, now)
+            .change_account(&tester.id, &change, state::Vouch::Host, &by, now)
             .unwrap();
         assert!(
             matches!(changed, state::Changed::Applied { .. }),
@@ -334,3 +336,6 @@ async fn a_token_revoked_during_the_hash_sets_no_password() {
 #[cfg(debug_assertions)]
 #[path = "second_factor_tests.rs"]
 mod second_factor;
+
+#[path = "ways_tests.rs"]
+mod ways;

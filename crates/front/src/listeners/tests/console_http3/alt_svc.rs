@@ -446,9 +446,11 @@ async fn the_patch_of_console_http3_answers_with_no_alt_svc() {
             tadoru_core::Role::Admin,
             None,
             None,
+            state::Vouch::Host,
             &by,
             UnixSeconds::new(100),
         )
+        .unwrap()
         .unwrap();
     let presented = tadoru_core::Presented::parse(ADMIN).unwrap();
     state

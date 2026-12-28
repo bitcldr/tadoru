@@ -673,9 +673,11 @@ fn a_restore_takes_the_acts_with_the_part_that_holds_them() {
                 tadoru_core::Role::Operator,
                 None,
                 Some("held"),
+                state::Vouch::Host,
                 &tadoru_core::Acting::cli("test", "test"),
                 UnixSeconds::new(100),
             )
+            .unwrap()
             .unwrap();
         act_and_login(root, &bob.id, "in-the-archive");
         act_and_login(root, &bob.id, "gone");

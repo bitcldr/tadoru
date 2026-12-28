@@ -1,6 +1,7 @@
 //! The part `auth` in the state file: its copy whole by a salvage, its refusal where it does not
 //! copy, and its place in a restore, from an archive or kept.
 
+use crate::Vouch;
 use std::path::Path;
 
 use rusqlite::Connection;
@@ -24,9 +25,11 @@ pub(super) fn with_a_session(root: &Path, name: &str) {
             Role::Admin,
             None,
             Some(VERIFIER),
+            Vouch::Host,
             &tadoru_core::Acting::cli("test", "test"),
             UnixSeconds::new(100),
         )
+        .unwrap()
         .unwrap();
     let session = Session {
         id: format!("{name}-session"),
@@ -171,9 +174,11 @@ fn an_account_that_is_off_stays_off_in_a_copy() {
             Role::Viewer,
             None,
             Some(VERIFIER),
+            Vouch::Host,
             &by,
             UnixSeconds::new(100),
         )
+        .unwrap()
         .unwrap();
     let token = crate::Token {
         id: String::from("t-1"),
@@ -191,7 +196,7 @@ fn an_account_that_is_off_stays_off_in_a_copy() {
         ..crate::Change::default()
     };
     store
-        .change_account(&bob.id, &off, &by, UnixSeconds::new(200))
+        .change_account(&bob.id, &off, Vouch::Host, &by, UnixSeconds::new(200))
         .unwrap();
     let bob = store.account(&bob.id).unwrap().unwrap();
     assert_eq!(bob.disabled_at, Some(UnixSeconds::new(200)));

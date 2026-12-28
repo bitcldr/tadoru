@@ -1,6 +1,7 @@
 //! Who ends which session, what each end writes, and the most sessions of an account.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use crate::Vouch;
 use std::net::IpAddr;
 
 use tadoru_core::{Acting, Role, UnixSeconds};
@@ -22,7 +23,16 @@ fn store() -> Store {
     let store = crate::state_file::testing::command_store(dir.path()).unwrap();
     let account = |name, role| {
         store
-            .create_account(name, role, None, Some("a-verifier"), &Acting::server(), NOW)
+            .create_account(
+                name,
+                role,
+                None,
+                Some("a-verifier"),
+                Vouch::Host,
+                &Acting::server(),
+                NOW,
+            )
+            .unwrap()
             .unwrap()
     };
     let (root, bob) = (account("root", Role::Admin), account("bob", Role::Viewer));
@@ -209,9 +219,11 @@ fn a_right_or_a_credential_that_went_ends_nothing() {
             Role::Admin,
             None,
             Some("a-verifier"),
+            Vouch::Host,
             &Acting::server(),
             NOW,
         )
+        .unwrap()
         .unwrap();
     let token = Token {
         id: String::from("t-1"),
@@ -237,7 +249,7 @@ fn a_right_or_a_credential_that_went_ends_nothing() {
         ..Change::default()
     };
     let changed = store
-        .change_account(&held.root.id, &change, &by, NOW)
+        .change_account(&held.root.id, &change, Vouch::Host, &by, NOW)
         .unwrap();
     assert!(matches!(changed, Changed::Applied { .. }), "{changed:?}");
     let root = asker(&held.root, "r-1");

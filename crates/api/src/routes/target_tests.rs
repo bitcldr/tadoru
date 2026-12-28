@@ -257,11 +257,14 @@ async fn the_lines_of_the_accounts_and_the_tokens_carry_the_target_of_routes() {
             "an account changed",
         ),
         (
-            json(
-                "PUT",
-                &password,
-                r#"{"password":"a long enough passphrase"}"#,
-            ),
+            super::tests::person(&auth)
+                .method("PUT")
+                .uri(&password)
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    r#"{"password":"a long enough passphrase","proof":{"password":"a long enough passphrase"}}"#,
+                ))
+                .unwrap(),
             "a password was set",
         ),
         (bare("DELETE", &account), "an account was removed"),

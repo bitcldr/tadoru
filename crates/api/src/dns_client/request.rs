@@ -383,8 +383,8 @@ impl DnsClientQuery {
     ///
     /// The words name a field of [`FIELDS`] or nothing, never a value or a key of the body: the
     /// errors of serde quote the value they refuse, and a value can hold a URL with a token or a
-    /// password. The four routes that take a password, `POST /api/tokens`, `POST /api/session`,
-    /// `PUT /api/accounts/{account}/password` and `POST /api/setup`, read with
+    /// password. The routes that take a password or a proof, those of the accounts, of their groups and of
+    /// `/api/tokens`, `POST /api/session` and `POST /api/setup`, read with
     /// [`crate::problem::secret_json_of`] or [`crate::problem::SecretBody`]. The other routes keep
     /// [`crate::problem::json_of`].
     pub fn read(headers: &axum::http::HeaderMap, body: &[u8]) -> Result<Self, Problem> {

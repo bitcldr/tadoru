@@ -1,5 +1,6 @@
 //! The seal of a seed, the rules of the two tables, and what a password does where a second factor is on.
 
+use crate::Vouch;
 use std::sync::Arc;
 
 use rusqlite::Connection;
@@ -76,7 +77,16 @@ fn account(store: &AuthStore, name: &str) -> Account {
         tadoru_core::hash_password(&tadoru_core::Secret::new(PASSWORD)).unwrap()
     });
     store
-        .create_account(name, Role::Admin, None, Some(&VERIFIER), &by(), NOW)
+        .create_account(
+            name,
+            Role::Admin,
+            None,
+            Some(&VERIFIER),
+            Vouch::Host,
+            &by(),
+            NOW,
+        )
+        .unwrap()
         .unwrap()
 }
 
@@ -465,7 +475,9 @@ fn a_factor_that_is_on_stops_each_write_of_a_password() {
                 ..crate::Change::default()
             };
             for role in [role(Role::Viewer), role(Role::Admin)] {
-                store.change_account(&alice.id, &role, &by(), NOW).unwrap();
+                store
+                    .change_account(&alice.id, &role, Vouch::Host, &by(), NOW)
+                    .unwrap();
             }
         }
         let before = all_of(&store, &alice);
@@ -480,7 +492,7 @@ fn a_factor_that_is_on_stops_each_write_of_a_password() {
         assert_eq!(minted, wanted, "{name}: a token");
         let stood = Stood::Checked(&for_password, &|| NOW);
         let replaced = store
-            .set_password(&alice.id, "another", Some(stood), &by(), NOW)
+            .set_password(&alice.id, "another", Some(stood), Vouch::Host, &by(), NOW)
             .unwrap();
         match wanted {
             PasswordWrite::Done => {
@@ -529,12 +541,12 @@ fn a_question_that_fails_in_a_write_counts_as_on() {
     let minted = store.put_api_token(&token("t-2", &alice), &for_token, &by(), || NOW);
     assert_eq!(minted.unwrap(), PasswordWrite::FactorOn);
     let stood = Stood::Checked(&for_password, &|| NOW);
-    let replaced = store.set_password(&alice.id, "another", Some(stood), &by(), NOW);
+    let replaced = store.set_password(&alice.id, "another", Some(stood), Vouch::Host, &by(), NOW);
     assert_eq!(replaced.unwrap(), Replaced::FactorOn);
     assert!(all_of(&store, &alice) == before, "something changed");
     let log = String::from_utf8(log.lock().unwrap().clone()).unwrap();
     assert_eq!(log.matches("so it counts as on").count(), 3, "{log}");
-    let by_host = store.set_password(&alice.id, "another", None, &by(), NOW);
+    let by_host = store.set_password(&alice.id, "another", None, Vouch::Host, &by(), NOW);
     assert_eq!(by_host.unwrap(), Replaced::Applied { tokens_ended: 0 });
 }
 
@@ -549,7 +561,7 @@ fn the_host_sets_a_password_beside_a_factor() {
     put_second_factor(&store, &alice.id, &made).unwrap();
     let stood = Stood::Mark(&alice.mark);
     let replaced = store
-        .set_password(&alice.id, "another", Some(stood), &by(), NOW)
+        .set_password(&alice.id, "another", Some(stood), Vouch::Host, &by(), NOW)
         .unwrap();
     assert_eq!(replaced, Replaced::Applied { tokens_ended: 0 });
     assert_eq!(store.second_factor(&alice.id).unwrap(), Some(made));

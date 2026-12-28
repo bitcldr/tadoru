@@ -79,11 +79,12 @@ use zones::AddZones;
 
 pub use account_groups::{
     AccountGroup, AccountRights, ChangeAccountGroup, EffectiveRights, GivingGroup, GroupMember,
-    NewAccountGroup, RightLevel, RightSection, RightsList, SectionRight, TaggedRights, ZoneRight,
+    NewAccountGroup, NewGroupMember, RightLevel, RightSection, RightsList, SectionRight,
+    TaggedRights, ZoneRight,
 };
 pub use accounts::{
-    AccountChangeRow, AccountHistoryPage, AccountRow, ChangeAccount, NewAccount, NewPassword,
-    PasswordSet,
+    AccountChangeRow, AccountHistoryPage, AccountRow, ChangeAccount, ChangedAccount, NewAccount,
+    NewPassword, PasswordSet,
 };
 pub use blocking_sources::{
     Accepting, LastAttempt, Serving, SourceCounts, SourceReport, UnreachedKind, UnreadCounts,
@@ -1478,6 +1479,8 @@ pub(crate) fn now_seconds() -> i64 {
         NewToken,
         Created,
         Proof,
+        ChangedAccount,
+        NewGroupMember,
         NewPassword,
         PasswordSet,
         TopKind,
@@ -1715,8 +1718,10 @@ impl utoipa::Modify for HealthIsEither {
 ///   `rounded_to_days`, and `telemetry` of the health gains the health of the flow of the log.
 /// - 6: `POST /api/tokens` takes a session alone. A bearer token gets 403 `proof-needed`, even with the
 ///   right password.
-/// - 7: `POST /api/tokens` takes the current password of the caller in the object `proof`, in place of
-///   `password`. With no `proof` a session gets 403 `proof-needed`, with `setting` set to `proof`.
+/// - 7: a change that can make somebody an administrator needs a session and the object `proof` with the
+///   current password of the caller, or it answers 403 `proof-needed`. `POST /api/tokens` takes the same
+///   object in place of `password`. `POST /api/accounts` takes a first password, `PATCH
+///   /api/accounts/{account}` takes `disabled`, and an account that is off has `disabled_at`.
 pub const CONTRACT_VERSION: &str = "7";
 
 #[cfg(test)]
@@ -1737,4 +1742,4 @@ mod secret_bodies_tests;
 mod shape_tests;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

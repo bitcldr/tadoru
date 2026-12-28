@@ -815,10 +815,13 @@ revision routes, the blocking routes, the cache routes and the zone routes. That
 `tadoru blocklist status` use, and it is why those commands need no token. Every other
 route still wants a header or a cookie.
 
-A new token needs the current password of your account again, as `"proof": {"password": "..."}` in the body. With a
+A change that can make somebody an administrator, or that lets you log in as another account, needs the current
+password of your own account again, as `"proof": {"password": "..."}` in the body, and so does a new token. With a
 session and no `proof` the answer is 403 `proof-needed`, with `setting` set to `proof`. An API token gets the same
 type with no `setting`, and other words, because no password helps it: log in and use the session. A wrong password is
-401 with `setting` set to `proof`, and the session goes on.
+401 with `setting` set to `proof`, and the session goes on. A proof that comes is always checked and used, also where
+the change does not need it. The first password of a new account always needs the proof, whatever the role is.
+[Accounts](accounts.md#your-password-again) has the list of these changes.
 
 Every failure is a problem document (RFC 9457), as `application/problem+json`. That
 includes a body this server cannot read: one that is not JSON, one whose JSON a route

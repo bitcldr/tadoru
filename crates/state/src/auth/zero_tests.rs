@@ -50,9 +50,11 @@ fn account(store: &AuthStore, name: &str, role: Role) -> Account {
             role,
             None,
             Some(&verifier_of(name)),
+            Vouch::Host,
             &by(),
             UnixSeconds::new(100),
         )
+        .unwrap()
         .unwrap()
 }
 
@@ -212,6 +214,7 @@ fn a_new_password_leaves_no_old_verifier() {
                 &bob.id,
                 &new,
                 Some(crate::Stood::Mark(&bob.mark)),
+                Vouch::Host,
                 &by(),
                 UnixSeconds::new(110),
             )
@@ -308,9 +311,11 @@ fn the_setup_mend_leaves_no_old_verifier() {
             Role::Admin,
             None,
             Some(&damaged),
+            Vouch::Host,
             &by(),
             UnixSeconds::new(100),
         )
+        .unwrap()
         .unwrap();
     assert!(!store.administrator_can_log_in().unwrap());
     let mut markers = of_session(&session(&store, "older", &admin, 9_000));

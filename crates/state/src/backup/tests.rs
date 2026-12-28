@@ -1,6 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use super::*;
+use crate::Vouch;
 
 /// [`put_in_place`] over the state root at `state_root`, pinned now, made where it is not
 /// there yet, as the roots of a restore are made before its claim.
@@ -1903,9 +1904,11 @@ fn an_archive_holds_the_credentials_as_their_copy_ended() {
             tadoru_core::Role::Operator,
             None,
             Some(held),
+            Vouch::Host,
             &by,
             UnixSeconds::new(100),
         )
+        .unwrap()
         .unwrap();
     // Five accounts, because one account keeps at most 64 sessions.
     let crowd: Vec<String> = std::iter::once(bob.id.clone())
@@ -1916,9 +1919,11 @@ fn an_archive_holds_the_credentials_as_their_copy_ended() {
                     tadoru_core::Role::Operator,
                     None,
                     Some(held),
+                    Vouch::Host,
                     &by,
                     UnixSeconds::new(100),
                 )
+                .unwrap()
                 .unwrap()
                 .id
         }))
@@ -2451,9 +2456,11 @@ fn the_credentials_are_encrypted_when_there_is_a_passphrase() {
             tadoru_core::Role::Admin,
             None,
             Some(crate::auth::tests::verifier()),
+            Vouch::Host,
             &tadoru_core::Acting::cli("test", "test"),
             UnixSeconds::new(100),
         )
+        .unwrap()
         .unwrap();
     drop(store);
 

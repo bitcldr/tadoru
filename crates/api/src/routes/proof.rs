@@ -17,7 +17,8 @@ use crate::guard::{Charge, Client};
 use crate::problem::Problem;
 
 /// What you show again before a change that outlives your session: the current password of your own account.
-/// A wrong one counts as a failed login.
+/// A wrong one counts as a failed login. The server checks a proof that comes also where the change does not need
+/// it, and a proof that works once is used up then.
 // Its `Debug` shows no password.
 #[derive(serde::Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
@@ -61,6 +62,73 @@ impl Attempt<'_> {
         let (id, name) = &self.account;
         factor_refused(name);
         wrong(state, self.place, (id, name))
+    }
+}
+
+/// The proof of a request that can come without one, on its way through the write.
+pub(super) struct Shown<'a> {
+    /// What the write takes. It goes to the thread of the write, and the try stays here.
+    pub(super) proved: Option<state::PersonProved>,
+    attempt: Option<Attempt<'a>>,
+}
+
+impl Shown<'_> {
+    /// The write is done.
+    pub(super) fn succeeded(self) {
+        if let Some(attempt) = self.attempt {
+            attempt.succeeded();
+        }
+    }
+
+    /// The answer where the write found no proof that stands, and did nothing. The log says who was refused.
+    pub(super) fn refused(
+        self,
+        state: &ApiState,
+        caller: &Caller,
+        unproved: state::Unproved,
+    ) -> Problem {
+        match (unproved, self.attempt) {
+            (state::Unproved::FactorOn, Some(attempt)) => attempt.factor_on(state),
+            (state::Unproved::Needed, _) => {
+                caller.gave_no_proof(state);
+                session_alone(caller).err().unwrap_or_else(needed)
+            }
+            // The password was right for the verifier it was checked against, so this is no guess.
+            (state::Unproved::Moved | state::Unproved::FactorOn, _) => moved(),
+        }
+    }
+}
+
+/// Check the proof of a request where one came. The write decides whether it needs one, so a wrong password is
+/// refused here in any case.
+pub(super) async fn shown<'a>(
+    state: &'a ApiState,
+    caller: &Caller,
+    client: Client,
+    charge: Option<axum::Extension<Arc<Charge>>>,
+    proof: Option<Proof>,
+) -> Result<Shown<'a>, Problem> {
+    let Some(proof) = proof else {
+        return Ok(Shown {
+            proved: None,
+            attempt: None,
+        });
+    };
+    let Person { proved, attempt } = self::proved(state, caller, client, charge, proof).await?;
+    Ok(Shown {
+        proved: Some(proved),
+        attempt: Some(attempt),
+    })
+}
+
+/// Who stands behind a write of a request. The host never does: its word is for the commands alone.
+pub(super) fn vouch<'a>(
+    proved: Option<&'a state::PersonProved>,
+    clock: &'a dyn Fn() -> tadoru_core::UnixSeconds,
+) -> state::Vouch<'a> {
+    match proved {
+        Some(proved) => state::Vouch::Person(proved, clock),
+        None => state::Vouch::Nobody,
     }
 }
 

@@ -15,6 +15,7 @@ use super::first_admin::Refusal;
 use super::login::{
     Changed, busy_hashing, factor_on, factor_on_again, factor_refused, hooks, waiting_to_hash,
 };
+use super::proof::{self, Proof};
 use super::{AccountChangeAction, AccountRole, Held, PASSWORD_LENGTH, RevisionPage, now_seconds};
 use crate::guard::Charge;
 use crate::problem::Problem;
@@ -59,6 +60,9 @@ pub(super) async fn read_accounts(
 
 /// Make an account.
 ///
+/// The role `admin` and a first password need your own password again, as `proof`. An API token can make an
+/// account of another role with no password.
+///
 /// Role: `admin`.
 #[utoipa::path(
     post,
@@ -67,15 +71,17 @@ pub(super) async fn read_accounts(
     params(
         ("x-csrf-token" = Option<String>, Header, description = "The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token"),
     ),
-    request_body(content = NewAccount, example = json!({"name": "bob", "role": "operator", "display": "Bob Smith"})),
+    request_body(content = NewAccount, example = json!({"name": "bob", "role": "operator", "display": "Bob Smith", "password": "bob long passphrase", "proof": {"password": "a long enough passphrase"}})),
     responses(
-        (status = 201, body = AccountRow, description = "The account now exists, and has no password", example = json!({"id": "7de6046c6554b95c", "name": "bob", "role": "operator", "display": "Bob Smith", "can_log_in": false, "created_at": 1789137404, "updated_at": 1789137404})),
-        (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
-        (status = 403, body = Problem, content_type = "application/problem+json", description = "An account that is not allowed to change who exists, or a session cookie without its forgery token"),
+        (status = 201, body = AccountRow, description = "The account now exists", example = json!({"id": "7de6046c6554b95c", "name": "bob", "role": "operator", "display": "Bob Smith", "can_log_in": true, "created_at": 1789137404, "updated_at": 1789137404})),
+        (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows. Or: The password in `proof` is not the one of your account, which counts as a failed login, with `setting` set to `proof`. Or: your account changed during the request, and nothing was written"),
+        (status = 403, body = Problem, content_type = "application/problem+json", description = "An account that is not allowed to change who exists, or a session cookie without its forgery token. Or: the change needs the proof of a person and none came, or an API token asked (`proof-needed`)"),
         (status = 409, body = Problem, content_type = "application/problem+json", description = "That name is taken"),
-        (status = 422, body = Problem, content_type = "application/problem+json", description = "A name or a role the server cannot use"),
+        (status = 422, body = Problem, content_type = "application/problem+json", description = "A name, a role or a first password the server cannot use"),
+        (status = 415, body = Problem, content_type = "application/problem+json", description = "The content type is not `application/json` (`wrong-content-type`)"),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "The body is not JSON, or not an object"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "Reading or writing the store failed"),
+        (status = 503, body = Problem, content_type = "application/problem+json", description = "Too many passwords are being checked at once. Or: a read of the accounts did not end within 3 seconds (`accounts-busy`)"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
     ),
 )]
@@ -99,7 +105,7 @@ pub(super) async fn create_account(
     // Read after the caller is known, and refused with a problem document that says
     // which part of the body is wrong. It used to be an optional extractor, so every
     // reason read as "this needs a JSON body". Found by review.
-    let asked: NewAccount = match crate::problem::json_of(&headers, &body) {
+    let asked: NewAccount = match crate::problem::secret_json_of(&headers, &body) {
         Ok(asked) => asked,
         Err(problem) => return problem.into_response(),
     };
@@ -122,7 +128,31 @@ pub(super) async fn create_account(
         return Problem::invalid_account(error.to_string()).into_response();
     }
 
-    let now = UnixSeconds::new(now_seconds());
+    if let Some(password) = &asked.password
+        && password.chars().count() < PASSWORD_LENGTH
+    {
+        return weak_password().into_response();
+    }
+    let mut shown = match proof::shown(&state, &caller, client, charge.clone(), asked.proof).await {
+        Ok(shown) => shown,
+        Err(problem) => return problem.into_response(),
+    };
+    let proved = shown.proved.take();
+    // The write refuses this too. Here it comes before the hash, which is slow.
+    if asked.password.is_some() && proved.is_none() {
+        return shown
+            .refused(&state, &caller, state::Unproved::Needed)
+            .into_response();
+    }
+    let password = asked.password.map(tadoru_core::Secret::new);
+    let permit = match &password {
+        None => None,
+        Some(_) => match waiting_to_hash(&state).await {
+            Some(permit) => Some(permit),
+            None => return busy_hashing().into_response(),
+        },
+    };
+
     // Off the request thread, like every write to this store. A write takes the
     // database's write lock and waits for another writer up to
     // `state::open::BUSY_TIMEOUT`, and the command line is a second writer now.
@@ -136,19 +166,40 @@ pub(super) async fn create_account(
         let held = Held::of(charge);
         tokio::task::spawn_blocking(move || {
             let _held = held.begin();
-            auth.create_account(&name, role, display.as_deref(), None, &by, now)
+            let verifier = password
+                .map(|password| tadoru_core::hash_password(&password))
+                .transpose()
+                .map_err(|error| Refusal::Hashing(error.to_string()))?;
+            drop(permit);
+            let clock = || UnixSeconds::new(now_seconds());
+            let vouch = proof::vouch(proved.as_ref(), &clock);
+            let made = auth.create_account(
+                &name,
+                role,
+                display.as_deref(),
+                verifier.as_deref(),
+                vouch,
+                &by,
+                clock(),
+            );
+            Ok::<_, Refusal>(made)
         })
         .await
     };
     match made {
-        Ok(Ok(account)) => {
+        Ok(Ok(Ok(Ok(account)))) => {
+            shown.succeeded();
             tracing::info!(target: "api::routes", by = %caller.name, user = %name, role = %role.label(), "an account was made");
             (StatusCode::CREATED, Json(AccountRow::from(&account))).into_response()
         }
+        Ok(Ok(Ok(Err(unproved)))) => shown.refused(&state, &caller, unproved).into_response(),
+        Ok(Err(refusal)) => refusal.into_problem().into_response(),
         // A name another account holds arrives as a refusal from the store, which
         // `Problem::store` answers as a conflict. This used to match on the text of the
         // SQLite error here, and that branch is unreachable now. Found by review.
-        Ok(Err(error)) => Problem::store("The account could not be made", &error).into_response(),
+        Ok(Ok(Err(error))) => {
+            Problem::store("The account could not be made", &error).into_response()
+        }
         Err(error) => Problem::storage(
             "The account could not be made",
             crate::problem::ended(&error),
@@ -157,7 +208,10 @@ pub(super) async fn create_account(
     }
 }
 
-/// Change an account's role, its name, or the name shown for it.
+/// Change an account: its role, its name, the name shown for it, or whether it is on.
+///
+/// To make somebody an administrator needs your own password again, as `proof`. So does turning on an account
+/// that is an administrator then, by its own role or by a group. An API token does neither.
 ///
 /// Role: `admin`.
 #[utoipa::path(
@@ -170,16 +224,17 @@ pub(super) async fn create_account(
     ),
     request_body(content = ChangeAccount, example = json!({"role": "viewer", "display": "Bob"})),
     responses(
-        (status = 200, body = AccountRow, description = "The account as it is now", example = json!({"id": "7de6046c6554b95c", "name": "bob", "role": "viewer", "display": "Bob", "can_log_in": true, "created_at": 1789137404, "updated_at": 1789137416})),
-        (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
-        (status = 403, body = Problem, content_type = "application/problem+json", description = "An account that is not allowed to change who exists, or a session cookie without its forgery token"),
+        (status = 200, body = ChangedAccount, description = "The account as it is now", example = json!({"id": "7de6046c6554b95c", "name": "bob", "role": "viewer", "display": "Bob", "can_log_in": true, "created_at": 1789137404, "updated_at": 1789137416})),
+        (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows. Or: The password in `proof` is not the one of your account, which counts as a failed login, with `setting` set to `proof`. Or: your account changed during the request, and nothing was written"),
+        (status = 403, body = Problem, content_type = "application/problem+json", description = "An account that is not allowed to change who exists, or a session cookie without its forgery token. Or: the change needs the proof of a person and none came, or an API token asked (`proof-needed`)"),
         (status = 404, body = Problem, content_type = "application/problem+json", description = "No account with that identifier"),
         (status = 409, body = Problem, content_type = "application/problem+json", description = "The new name is taken, or this is the last administrator"),
         (status = 422, body = Problem, content_type = "application/problem+json", description = "A name or a role the server cannot use"),
+        (status = 415, body = Problem, content_type = "application/problem+json", description = "The content type is not `application/json` (`wrong-content-type`)"),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "The body is not JSON, or not an object"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "Reading or writing the store failed"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
-        (status = 503, body = Problem, content_type = "application/problem+json", description = "A read of the accounts did not end within 3 seconds (`accounts-busy`)"),
+        (status = 503, body = Problem, content_type = "application/problem+json", description = "Too many passwords are being checked at once. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`)"),
     ),
 )]
 pub(super) async fn patch_account(
@@ -194,7 +249,7 @@ pub(super) async fn patch_account(
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
     };
-    let asked: ChangeAccount = match crate::problem::json_of(&headers, &body) {
+    let asked: ChangeAccount = match crate::problem::secret_json_of(&headers, &body) {
         Ok(asked) => asked,
         Err(problem) => return problem.into_response(),
     };
@@ -202,7 +257,10 @@ pub(super) async fn patch_account(
     // Every field checked before anything is written, and then one call that writes
     // all of them. A field at a time left a `PATCH` half applied when a later field
     // was refused. Found by review.
-    let mut change = state::Change::default();
+    let mut change = state::Change {
+        disabled: asked.disabled,
+        ..state::Change::default()
+    };
     if let Some(label) = &asked.role {
         let Some(role) = Role::from_label(label) else {
             return Problem::invalid_account(format!(
@@ -231,7 +289,11 @@ pub(super) async fn patch_account(
         Ok(account) => account,
         Err(problem) => return problem.into_response(),
     };
-    let now = UnixSeconds::new(now_seconds());
+    let mut shown = match proof::shown(&state, &caller, client, charge.clone(), asked.proof).await {
+        Ok(shown) => shown,
+        Err(problem) => return problem.into_response(),
+    };
+    let proved = shown.proved.take();
     let auth = std::sync::Arc::clone(&state.auth);
     let root = state.config.roots().state.path.clone();
     let changed = {
@@ -240,7 +302,9 @@ pub(super) async fn patch_account(
         let held = Held::of(charge);
         tokio::task::spawn_blocking(move || {
             let _held = held.begin();
-            let changed = auth.change_account(&id, &change, &by, now);
+            let clock = || UnixSeconds::new(now_seconds());
+            let vouch = proof::vouch(proved.as_ref(), &clock);
+            let changed = auth.change_account(&id, &change, vouch, &by, clock());
             if matches!(changed, Ok(state::Changed::Applied { .. })) {
                 settle_setup_token(&root, &auth);
             }
@@ -254,10 +318,25 @@ pub(super) async fn patch_account(
         // that had happened, whenever somebody removed the account in between, and it
         // could answer with another request's state. Found by review.
         Ok(Ok(state::Changed::Applied {
-            account: changed, ..
+            account: changed,
+            switched,
         })) => {
+            shown.succeeded();
             tracing::info!(target: "api::routes", by = %caller.name, user = %changed.name, "an account changed");
-            Json(AccountRow::from(&changed)).into_response()
+            let (sessions_ended, tokens_again) = match switched {
+                Some(state::Switched::Off { sessions }) => (Some(sessions), None),
+                Some(state::Switched::On { tokens }) => (None, Some(tokens)),
+                None => (None, None),
+            };
+            Json(ChangedAccount {
+                account: AccountRow::from(&changed),
+                sessions_ended,
+                tokens_again,
+            })
+            .into_response()
+        }
+        Ok(Ok(state::Changed::Unproved(unproved))) => {
+            shown.refused(&state, &caller, unproved).into_response()
         }
         Ok(Ok(state::Changed::Missing)) => no_such_account(&account.name).into_response(),
         Ok(Ok(state::Changed::LastAdministrator)) => {
@@ -532,6 +611,15 @@ fn name_taken() -> Problem {
     )
 }
 
+fn weak_password() -> Problem {
+    Problem::new(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "weak-password",
+        "That password is too short",
+        format!("it has to be at least {PASSWORD_LENGTH} characters"),
+    )
+}
+
 fn not_the_password_being_replaced() -> Problem {
     Problem::new(
         StatusCode::UNAUTHORIZED,
@@ -554,6 +642,21 @@ fn settle_setup_token(state_root: &std::path::Path, auth: &state::AuthStore) {
     setup_token::after_a_change(state_root, auth, UnixSeconds::new(now_seconds()));
 }
 
+/// An account after a change, with what the change did to the ways in to it.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct ChangedAccount {
+    #[serde(flatten)]
+    pub account: AccountRow,
+    /// How many sessions ended, where this change turned the account off.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub sessions_ended: Option<usize>,
+    /// How many API tokens work again, where this change turned the account on.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub tokens_again: Option<usize>,
+}
+
 /// One account, as a read answers it. Never a verifier.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct AccountRow {
@@ -570,6 +673,10 @@ pub struct AccountRow {
     pub display: Option<String>,
     /// Whether this account has a password. An account can exist without one.
     pub can_log_in: bool,
+    /// Since when the account is off, in seconds since the Unix epoch. Absent for an account that is on.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<i64>, nullable = false)]
+    pub disabled_at: Option<UnixSeconds>,
     /// When the account was made, in seconds since the Unix epoch.
     #[schema(value_type = i64)]
     pub created_at: UnixSeconds,
@@ -586,6 +693,7 @@ impl From<&state::Account> for AccountRow {
             role: AccountRole::from(account.role),
             display: account.display.clone(),
             can_log_in: account.has_password(),
+            disabled_at: account.disabled_at,
             created_at: account.created_at,
             updated_at: account.updated_at,
         }
@@ -610,8 +718,8 @@ pub struct AccountChangeRow {
     // Here as well as the identifier because the store records both, and the first
     // version of this answer dropped this one. Found by review.
     pub actor_name: String,
-    /// What was done: `create`, `rename`, `role`, `display`, `password`, `delete`,
-    /// `token` or `revoke-token`, and `right` for one right of the account. For a group of accounts:
+    /// What was done: `create`, `rename`, `role`, `display`, `password`, `disable` or `enable` for an account
+    /// that went off or on, `delete`, `token` or `revoke-token`, and `right` for one right of the account. For a group of accounts:
     /// `group-create`, `group-rename`, `group-role`, `group-delete`, `group-right`, and `member-add` and
     /// `member-remove` for an account that came into a group or went. `unknown` for a change that this
     /// build cannot name, which a newer build wrote.
@@ -642,7 +750,8 @@ impl AccountChangeRow {
 }
 
 /// An account to make.
-#[derive(Debug, serde::Deserialize, utoipa::ToSchema)]
+// Its `Debug` shows no password.
+#[derive(serde::Deserialize, utoipa::ToSchema)]
 pub struct NewAccount {
     /// The name to log in with: lower case letters, digits, and `-` `_` `.`, at most
     /// 64 characters. Refused otherwise, so that one person cannot become two accounts.
@@ -653,6 +762,15 @@ pub struct NewAccount {
     /// no control characters.
     #[serde(default)]
     pub display: Option<String>,
+    /// The first password of the new account, at least 12 characters. Without one nobody can log in to the
+    /// account until an administrator sets a password.
+    #[serde(default)]
+    #[schema(nullable = false)]
+    pub password: Option<String>,
+    /// Needed for the role `admin`, and for a first password. A proof that comes is checked in any case.
+    #[serde(default)]
+    #[schema(nullable = false)]
+    pub proof: Option<Proof>,
 }
 
 /// What to change about an account. Anything left out is left alone.
@@ -670,6 +788,16 @@ pub struct ChangeAccount {
     /// string clears it.
     #[serde(default)]
     pub display: Option<String>,
+    /// `true` turns the account off: its sessions end, nobody logs in to it, and its API tokens rest.
+    /// `false` turns it on again, and its tokens work again.
+    #[serde(default)]
+    #[schema(nullable = false)]
+    pub disabled: Option<bool>,
+    /// Needed for a role that becomes `admin`, and to turn on an account that is an administrator then, by
+    /// its own role or by a group. A proof that comes is checked in any case.
+    #[serde(default)]
+    #[schema(nullable = false)]
+    pub proof: Option<Proof>,
 }
 
 /// What a password change is asked for.
@@ -681,6 +809,10 @@ pub struct NewPassword {
     /// The password being replaced. Required for your own password, and ignored for
     /// an administrator setting somebody else's.
     pub current: Option<String>,
+    /// Needed for the password of another account, and not for your own. A proof that comes is checked in any case.
+    #[serde(default)]
+    #[schema(nullable = false)]
+    pub proof: Option<Proof>,
 }
 
 /// What a password change did.
@@ -691,11 +823,24 @@ pub struct PasswordSet {
     pub tokens_ended: usize,
 }
 
+impl std::fmt::Debug for NewAccount {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NewAccount")
+            .field("name", &self.name)
+            .field("role", &self.role)
+            .field("display", &self.display)
+            .field("password", &self.password.as_ref().map(|_| "<redacted>"))
+            .field("proof", &self.proof)
+            .finish()
+    }
+}
+
 impl std::fmt::Debug for NewPassword {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("NewPassword")
             .field("password", &"<redacted>")
             .field("current", &self.current.as_ref().map(|_| "<redacted>"))
+            .field("proof", &self.proof)
             .finish()
     }
 }
@@ -704,8 +849,8 @@ impl std::fmt::Debug for NewPassword {
 ///
 /// This is what makes an account somebody added able to log in. Changing your own takes
 /// the password being replaced, always, so a borrowed session cannot lock its owner out.
-/// An administrator setting somebody else's does not, because they are not proving that
-/// they are that person.
+/// An administrator who sets somebody else's shows the own password as `proof`, because the new
+/// password lets them log in as that person. An API token cannot do that.
 ///
 /// A new password ends every session and every API token of the account, in the change itself,
 /// and the answer says how many tokens ended. A password changed after a leak has to end every
@@ -720,11 +865,11 @@ impl std::fmt::Debug for NewPassword {
         ("account" = String, Path, description = "Whose password, by the account's identifier", example = "7de6046c6554b95c"),
         ("x-csrf-token" = Option<String>, Header, description = "The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token"),
     ),
-    request_body(content = NewPassword, example = json!({"password": "bob long passphrase"})),
+    request_body(content = NewPassword, example = json!({"password": "bob long passphrase", "proof": {"password": "a long enough passphrase"}})),
     responses(
         (status = 200, body = PasswordSet, description = "The password is changed, and the sessions and the API tokens of that account are over", example = json!({"tokens_ended": 2})),
-        (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or the current password is wrong. Or: your account changed while the password was set, and no password was set"),
-        (status = 403, body = Problem, content_type = "application/problem+json", description = "Somebody else's password, without the role for it, or a session cookie without its forgery token"),
+        (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or the current password is wrong. Or: your account changed while the password was set, and no password was set. Or: The password in `proof` is not the one of your account, which counts as a failed login, with `setting` set to `proof`. Or: your account changed during the request, and nothing was written"),
+        (status = 403, body = Problem, content_type = "application/problem+json", description = "Somebody else's password, without the role for it, or a session cookie without its forgery token. Or: the change needs the proof of a person and none came, or an API token asked (`proof-needed`)"),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "A body this cannot read"),
         (status = 415, body = Problem, content_type = "application/problem+json", description = "The content type is not one this route takes. A JSON body needs `application/json`, and a configuration file is sent as text"),
         (status = 404, body = Problem, content_type = "application/problem+json", description = "No account with that identifier"),
@@ -767,13 +912,20 @@ pub(super) async fn set_password(
         .into_response();
     }
     if asked.password.chars().count() < PASSWORD_LENGTH {
-        return Problem::new(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "weak-password",
-            "That password is too short",
-            format!("it has to be at least {PASSWORD_LENGTH} characters"),
-        )
-        .into_response();
+        return weak_password().into_response();
+    }
+
+    let mut shown = match proof::shown(&state, &caller, client, charge.clone(), asked.proof).await {
+        Ok(shown) => shown,
+        Err(problem) => return problem.into_response(),
+    };
+    // A change of the own password stands on the current one, and not on a proof beside it.
+    let proved = shown.proved.take().filter(|_| !own);
+    // The write refuses this too. Here it comes before the hash, which is slow.
+    if !own && proved.is_none() {
+        return shown
+            .refused(&state, &caller, state::Unproved::Needed)
+            .into_response();
     }
 
     // Guessing the current password is guessing a password, so a change of one's own password
@@ -864,7 +1016,14 @@ pub(super) async fn set_password(
         let stood = checked
             .as_ref()
             .map(|checked| state::Stood::Checked(checked, &clock));
-        let replaced = auth.set_password(&target.id, &verifier, stood, &by, clock())?;
+        let replaced = auth.set_password(
+            &target.id,
+            &verifier,
+            stood,
+            proof::vouch(proved.as_ref(), &clock),
+            &by,
+            clock(),
+        )?;
         Ok((Changed::Stored(replaced), Some(verifier)))
     })
     .await;
@@ -880,6 +1039,7 @@ pub(super) async fn set_password(
             if let Some(attempt) = attempt {
                 attempt.succeeded();
             }
+            shown.succeeded();
             // A change of one's own password proves the new password from this address, as a login
             // does, so the address keeps logging in past the count of the account with it.
             if own && let Some(verifier) = new_verifier.as_deref() {
@@ -892,6 +1052,9 @@ pub(super) async fn set_password(
         }
         Ok(Ok(Changed::Stored(state::Replaced::Missing))) => {
             no_such_account(&account.name).into_response()
+        }
+        Ok(Ok(Changed::Stored(state::Replaced::Unproved(unproved)))) => {
+            shown.refused(&state, &caller, unproved).into_response()
         }
         // The current password was right, so nothing was guessed and nothing counts.
         Ok(Ok(Changed::Stored(state::Replaced::Moved))) => Problem::new(

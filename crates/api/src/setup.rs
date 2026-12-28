@@ -552,9 +552,11 @@ mod tests {
             tadoru_core::Role::Operator,
             None,
             Some(crate::testing::verifier()),
+            state::Vouch::Host,
             &tadoru_core::Acting::cli("test", "test"),
             UnixSeconds::new(1000),
         )
+        .unwrap()
         .unwrap();
         assert!(matches!(
             ensure(dir.path(), &auth, UnixSeconds::new(2000)).unwrap(),
@@ -568,9 +570,11 @@ mod tests {
                 tadoru_core::Role::Admin,
                 None,
                 None,
+                state::Vouch::Host,
                 &tadoru_core::Acting::cli("test", "test"),
                 UnixSeconds::new(1000),
             )
+            .unwrap()
             .unwrap();
         assert!(matches!(
             ensure(dir.path(), &auth, UnixSeconds::new(2000)).unwrap(),
@@ -582,6 +586,7 @@ mod tests {
             &administrator.id,
             crate::testing::verifier(),
             None,
+            state::Vouch::Host,
             &tadoru_core::Acting::cli("test", "test"),
             UnixSeconds::new(2000),
         )
@@ -662,15 +667,22 @@ mod tests {
             ("a row of the kind api", |root, auth, _| {
                 let by = tadoru_core::Acting::cli("test", "test");
                 let viewer = tadoru_core::Role::Viewer;
-                let bob =
-                    auth.create_account("bob", viewer, None, None, &by, UnixSeconds::new(1000));
+                let bob = auth.create_account(
+                    "bob",
+                    viewer,
+                    None,
+                    None,
+                    state::Vouch::Host,
+                    &by,
+                    UnixSeconds::new(1000),
+                );
                 let (presented, whole) = Presented::generate();
                 let row = Token {
                     id: presented.id,
                     verifier: hash_token(&presented.secret),
                     kind: TokenKind::Api,
                     label: None,
-                    account: Some(bob.unwrap().id),
+                    account: Some(bob.unwrap().unwrap().id),
                     created_at: UnixSeconds::new(1000),
                     expires_at: None,
                     spent_at: None,
@@ -755,9 +767,11 @@ mod tests {
             tadoru_core::Role::Operator,
             None,
             verifier,
+            state::Vouch::Host,
             &by,
             UnixSeconds::new(1000),
         )
+        .unwrap()
         .unwrap();
         assert_eq!(
             answer(UnixSeconds::new(1000)),
@@ -768,9 +782,11 @@ mod tests {
             tadoru_core::Role::Admin,
             None,
             verifier,
+            state::Vouch::Host,
             &by,
             UnixSeconds::new(1000),
         )
+        .unwrap()
         .unwrap();
         assert_eq!(
             answer(UnixSeconds::new(1000)),
@@ -836,9 +852,11 @@ mod tests {
             tadoru_core::Role::Admin,
             None,
             Some(crate::testing::verifier()),
+            state::Vouch::Host,
             &by,
             UnixSeconds::new(100),
         )
+        .unwrap()
         .unwrap();
         after_a_change(dir.path(), &auth, UnixSeconds::new(200));
         assert!(!path(dir.path()).exists());
@@ -849,9 +867,11 @@ mod tests {
             tadoru_core::Role::Admin,
             None,
             None,
+            state::Vouch::Host,
             &by,
             UnixSeconds::new(250),
         )
+        .unwrap()
         .unwrap();
         after_a_change(dir.path(), &auth, UnixSeconds::new(250));
         assert!(!path(dir.path()).exists(), "alice can still administer");
@@ -869,9 +889,11 @@ mod tests {
                 tadoru_core::Role::Admin,
                 None,
                 Some(crate::testing::verifier()),
+                state::Vouch::Host,
                 &by,
                 UnixSeconds::new(100),
             )
+            .unwrap()
             .unwrap();
         // A second one, so the guard lets the first go.
         auth.create_account(
@@ -879,9 +901,11 @@ mod tests {
             tadoru_core::Role::Admin,
             None,
             Some(crate::testing::verifier()),
+            state::Vouch::Host,
             &by,
             UnixSeconds::new(100),
         )
+        .unwrap()
         .unwrap();
         auth.put_token(
             &Token {

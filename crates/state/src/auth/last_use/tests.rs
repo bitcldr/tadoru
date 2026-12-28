@@ -5,6 +5,7 @@ use rusqlite::Connection;
 use tadoru_core::{Acting, Role, UnixSeconds};
 
 use super::KEPT;
+use crate::Vouch;
 use crate::auth::{AccountCredential, AuthStore, PasswordWrite, Session, Token, TokenKind};
 use crate::state_file::STATE_FILE as FILE;
 
@@ -15,7 +16,16 @@ fn store() -> (tempfile::TempDir, AuthStore) {
     let dir = tempfile::tempdir().unwrap();
     let store = crate::state_file::testing::command_store(dir.path()).unwrap();
     let account = store
-        .create_account("bob", Role::Operator, None, None, &Acting::server(), NOW)
+        .create_account(
+            "bob",
+            Role::Operator,
+            None,
+            None,
+            Vouch::Host,
+            &Acting::server(),
+            NOW,
+        )
+        .unwrap()
         .unwrap();
     for id in ["t-1", "t-2"] {
         let token = Token {

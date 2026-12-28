@@ -46,7 +46,13 @@ fn the_list_says_which_account_is_off() {
     };
     let by = tadoru_core::Acting::cli("test", "test");
     store
-        .change_account(&bob.id, &off, &by, UnixSeconds::new(200))
+        .change_account(
+            &bob.id,
+            &off,
+            state::Vouch::Host,
+            &by,
+            UnixSeconds::new(200),
+        )
         .unwrap();
     let shown = super::lines(&store).unwrap();
     assert!(shown[0].ends_with("has a password"), "{shown:?}");
@@ -181,13 +187,13 @@ fn a_new_administrator_reads_where_a_group_does_not() {
     let now = UnixSeconds::new(100);
     let store = AuthStore::open(&roots.state.path).unwrap();
     let alice = store.account_named("alice").unwrap().unwrap();
-    let made = store.create_account_group("dns", Role::Limited, &by, now);
+    let made = store.create_account_group("dns", Role::Limited, state::Vouch::Host, &by, now);
     let Ok(GroupMade::Applied(group)) = made else {
         panic!("{made:?}");
     };
     assert_eq!(
         store
-            .add_group_member(&group.id, &alice.id, &by, now)
+            .add_group_member(&group.id, &alice.id, state::Vouch::Host, &by, now)
             .unwrap(),
         MemberAdded::Applied
     );
@@ -228,12 +234,12 @@ fn the_list_shows_the_groups_of_an_account() {
     let store = AuthStore::open(&roots.state.path).unwrap();
     let alice = store.account_named("alice").unwrap().unwrap();
     for (name, role) in [("ops", Role::Operator), ("dns", Role::Limited)] {
-        let made = store.create_account_group(name, role, &by, now);
+        let made = store.create_account_group(name, role, state::Vouch::Host, &by, now);
         let Ok(state::GroupMade::Applied(group)) = made else {
             panic!("{made:?}");
         };
         store
-            .add_group_member(&group.id, &alice.id, &by, now)
+            .add_group_member(&group.id, &alice.id, state::Vouch::Host, &by, now)
             .unwrap();
     }
     let shown = super::lines(&store).unwrap();

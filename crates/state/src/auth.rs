@@ -507,6 +507,8 @@ pub enum Changed {
     LastAdministrator,
     /// The new name belongs to somebody else.
     NameTaken,
+    /// It needs a proof of the person, and none stands. Nothing changed.
+    Unproved(Unproved),
 }
 
 /// What the switch of an account did, by the rows that its own transaction read.
@@ -569,6 +571,8 @@ pub enum Replaced {
     },
     /// There is no such account.
     Missing,
+    /// It needs a proof of the person, and none stands. Nothing changed.
+    Unproved(Unproved),
     /// The verifier is not the one the caller checked against, so somebody else
     /// changed the password first.
     Moved,
@@ -913,19 +917,27 @@ impl AuthStore {
     /// `verifier` is `None` for an account that cannot log in yet, which is what an
     /// administrator adding somebody leaves behind until that person sets a password.
     ///
+    /// An administrator, and an account that has a password from the start, need a proof of the person
+    /// behind `vouch`. Without one nothing is made.
+    ///
     /// One call rather than a create and then a write for each field. Every mutation
     /// this store exposes keeps its invariants and writes its own history, because two
     /// ways to change an account are two ways to leave one half changed. Found by
     /// review.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "each part of an account is one argument, and none has a good default"
+    )]
     pub fn create_account(
         &self,
         name: &str,
         role: Role,
         display: Option<&str>,
         verifier: Option<&str>,
+        vouch: Vouch<'_>,
         by: &Acting,
         now: UnixSeconds,
-    ) -> Result<Account, StoreError> {
+    ) -> Result<Result<Account, Unproved>, StoreError> {
         allowed_name(name)?;
         if let Some(display) = display {
             allowed_display(display)?;
@@ -955,6 +967,10 @@ impl AuthStore {
             };
             let made = self.write(
                 |transaction| {
+                    let needed = role == Role::Admin || verifier.is_some();
+                    if let Err(unproved) = vouch.stands(transaction, needed)? {
+                        return Ok(Err(unproved));
+                    }
                     match transaction.execute(
                         "INSERT INTO accounts
                              (id, name, role, display, verifier, created_at, updated_at, mark)
@@ -970,7 +986,7 @@ impl AuthStore {
                         ],
                     ) {
                         Ok(_) => {}
-                        Err(error) if taken_identifier(&error) => return Ok(false),
+                        Err(error) if taken_identifier(&error) => return Ok(Ok(false)),
                         Err(error) if taken_name(&error) => {
                             return Err(StoreError::refused(&TAKEN_NAME));
                         }
@@ -984,12 +1000,14 @@ impl AuthStore {
                         (&account.id, &account.name),
                         Some(role.label()),
                     )?;
-                    Ok(true)
+                    Ok(Ok(true))
                 },
                 |_| false,
             )?;
-            if made {
-                return Ok(account);
+            match made {
+                Ok(true) => return Ok(Ok(account)),
+                Ok(false) => {}
+                Err(unproved) => return Ok(Err(unproved)),
             }
         }
         Err(StoreError::failed(
@@ -1121,6 +1139,7 @@ impl AuthStore {
         &self,
         id: &str,
         asked: &Change,
+        vouch: Vouch<'_>,
         by: &Acting,
         now: UnixSeconds,
     ) -> Result<Changed, StoreError> {
@@ -1132,7 +1151,7 @@ impl AuthStore {
         }
 
         self.write(
-            |transaction| changed(transaction, id, asked, by, now),
+            |transaction| changed(transaction, id, asked, vouch, by, now),
             // An account that went off lost its sessions.
             |changed| {
                 matches!(
@@ -1165,12 +1184,14 @@ impl AuthStore {
     /// `expected` is what the caller stood on, such as its session and the current password. The write
     /// happens only while all of it holds, so a change made while the caller was hashing is not overwritten
     /// by a decision taken before it, and a session that ended by then changes nothing. Found by review.
-    /// Without one it takes the account as it is, and an account that is off stays off.
+    /// Without one it takes the account as it is, and an account that is off stays off. A write that stands
+    /// on nothing replaces the password of somebody else, so it needs a proof of the person behind `vouch`.
     pub fn set_password(
         &self,
         id: &str,
         verifier: &str,
         expected: Option<Stood<'_>>,
+        vouch: Vouch<'_>,
         by: &Acting,
         now: UnixSeconds,
     ) -> Result<Replaced, StoreError> {
@@ -1181,6 +1202,9 @@ impl AuthStore {
                 let Some(account) = one_account(transaction, id)? else {
                     return Ok(Replaced::Missing);
                 };
+                if let Err(unproved) = vouch.stands(transaction, expected.is_none())? {
+                    return Ok(Replaced::Unproved(unproved));
+                }
                 if let Some(expected) = expected {
                     match expected.holds(transaction, &account)? {
                         PasswordWrite::Done => {}
@@ -1911,12 +1935,22 @@ fn changed(
     transaction: &Transaction<'_>,
     id: &str,
     asked: &Change,
+    vouch: Vouch<'_>,
     by: &Acting,
     now: UnixSeconds,
 ) -> Result<Changed, StoreError> {
     let Some(account) = one_account(transaction, id)? else {
         return Ok(Changed::Missing);
     };
+    let raised = asked.role == Some(Role::Admin) && account.role != Role::Admin;
+    let on_again = asked.disabled == Some(false) && account.disabled_at.is_some();
+    let needed = raised
+        || on_again
+            && (asked.role.unwrap_or(account.role) == Role::Admin
+                || groups::one_gives_admin(transaction, id)?);
+    if let Err(unproved) = vouch.stands(transaction, needed)? {
+        return Ok(Changed::Unproved(unproved));
+    }
 
     // Demoting the last administrator who can log in, or turning that one off, leaves a server nobody can
     // administer, and the way back is a setup token rather than a file to edit. The two are judged
@@ -2415,9 +2449,11 @@ mod admin_proof;
 pub(crate) mod groups;
 mod in_use;
 mod last_use;
+mod vouch;
 pub use in_use::{
     AccountCredential, AccountMark, PasswordChecked, PasswordWrite, PersonProved, Stood,
 };
+pub use vouch::{Unproved, Vouch};
 pub(crate) mod second_factor;
 pub use second_factor::{
     FactorId, NoRandom, NotOpened, NotSealed, SealKey, SealedSeed, SealingKey, SecondFactor,

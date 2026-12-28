@@ -80,9 +80,11 @@ fn the_old_acts_of_the_sessions_go_with_a_row() {
             Role::Admin,
             None,
             Some("held"),
+            state::Vouch::Host,
             &Acting::server(),
             old,
         )
+        .unwrap()
         .unwrap();
     for (id, at) in [("s-1", old), ("s-2", UnixSeconds::new(LATE - 365 * DAY))] {
         let session = state::Session {

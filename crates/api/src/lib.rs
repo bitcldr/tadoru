@@ -1742,9 +1742,11 @@ pub(crate) mod testing {
                 tadoru_core::Role::Admin,
                 None,
                 Some(verifier()),
+                state::Vouch::Host,
                 &by,
                 UnixSeconds::new(100),
             )
+            .unwrap()
             .unwrap();
         let tester = store
             .create_account(
@@ -1752,9 +1754,11 @@ pub(crate) mod testing {
                 role,
                 None,
                 Some(verifier()),
+                state::Vouch::Host,
                 &by,
                 UnixSeconds::new(100),
             )
+            .unwrap()
             .unwrap();
 
         // A known token, so a test can send one without being handed it. Its

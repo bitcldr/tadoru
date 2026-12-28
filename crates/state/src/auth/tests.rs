@@ -131,7 +131,16 @@ pub(crate) fn verifier() -> &'static str {
 /// An account, with whatever this test needs about it.
 pub(super) fn made(store: &AuthStore, name: &str, role: Role, verifier: Option<&str>) -> Account {
     store
-        .create_account(name, role, None, verifier, &by(), UnixSeconds::new(100))
+        .create_account(
+            name,
+            role,
+            None,
+            verifier,
+            Vouch::Host,
+            &by(),
+            UnixSeconds::new(100),
+        )
+        .unwrap()
         .expect(name)
 }
 
@@ -147,7 +156,7 @@ fn rename(store: &AuthStore, id: &str, to: &str, now: i64) -> Changed {
         ..Change::default()
     };
     store
-        .change_account(id, &change, &by(), UnixSeconds::new(now))
+        .change_account(id, &change, Vouch::Host, &by(), UnixSeconds::new(now))
         .expect(to)
 }
 
@@ -158,7 +167,7 @@ fn set_role(store: &AuthStore, id: &str, role: Role, now: i64) -> Changed {
         ..Change::default()
     };
     store
-        .change_account(id, &change, &by(), UnixSeconds::new(now))
+        .change_account(id, &change, Vouch::Host, &by(), UnixSeconds::new(now))
         .expect("a role change")
 }
 
@@ -238,9 +247,11 @@ fn an_account_is_written_and_read_back() {
             Role::Operator,
             Some("D Fisenko"),
             None,
+            Vouch::Host,
             &by(),
             UnixSeconds::new(100),
         )
+        .unwrap()
         .unwrap();
 
     assert!(!made.can_log_in(), "a new account has no password");
@@ -253,7 +264,14 @@ fn an_account_is_written_and_read_back() {
 
     assert!(matches!(
         store
-            .set_password(&made.id, verifier(), None, &by(), UnixSeconds::new(200))
+            .set_password(
+                &made.id,
+                verifier(),
+                None,
+                Vouch::Host,
+                &by(),
+                UnixSeconds::new(200)
+            )
             .unwrap(),
         Replaced::Applied { .. }
     ));
@@ -274,6 +292,7 @@ fn two_accounts_cannot_share_a_name() {
             Role::Viewer,
             None,
             None,
+            Vouch::Host,
             &by(),
             UnixSeconds::new(200),
         )
@@ -293,7 +312,14 @@ fn a_second_verifier_replaces_the_first() {
     let made = account(&store, "dfisenko");
     assert!(matches!(
         store
-            .set_password(&made.id, "second", None, &by(), UnixSeconds::new(200))
+            .set_password(
+                &made.id,
+                "second",
+                None,
+                Vouch::Host,
+                &by(),
+                UnixSeconds::new(200)
+            )
             .unwrap(),
         Replaced::Applied { .. }
     ));
@@ -302,7 +328,14 @@ fn a_second_verifier_replaces_the_first() {
     assert_eq!(read.verifier.as_deref(), Some("second"));
     assert_eq!(
         store
-            .set_password("no-such-account", "x", None, &by(), UnixSeconds::new(300))
+            .set_password(
+                "no-such-account",
+                "x",
+                None,
+                Vouch::Host,
+                &by(),
+                UnixSeconds::new(300)
+            )
             .unwrap(),
         Replaced::Missing
     );
@@ -423,7 +456,14 @@ fn a_new_password_ends_the_api_tokens_of_its_account_alone() {
 
     assert_eq!(
         store
-            .set_password(&alice.id, "second", None, &by(), UnixSeconds::new(200))
+            .set_password(
+                &alice.id,
+                "second",
+                None,
+                Vouch::Host,
+                &by(),
+                UnixSeconds::new(200)
+            )
             .unwrap(),
         Replaced::Applied { tokens_ended: 2 }
     );
@@ -460,7 +500,14 @@ fn a_new_password_ends_the_api_tokens_of_its_account_alone() {
     // A second new password finds none left, and says so.
     assert_eq!(
         store
-            .set_password(&alice.id, "third", None, &by(), UnixSeconds::new(300))
+            .set_password(
+                &alice.id,
+                "third",
+                None,
+                Vouch::Host,
+                &by(),
+                UnixSeconds::new(300)
+            )
             .unwrap(),
         Replaced::Applied { tokens_ended: 0 }
     );
@@ -485,6 +532,7 @@ fn a_moved_password_ends_no_token() {
                 &alice.id,
                 "second",
                 Some(Stood::Mark(&AccountMark::from_store([1; 16]))),
+                Vouch::Host,
                 &by(),
                 UnixSeconds::new(200)
             )
@@ -522,7 +570,14 @@ fn an_api_token_goes_in_only_while_the_password_is_the_one_checked() {
 
     assert!(matches!(
         store
-            .set_password(&alice.id, "second", None, &by(), UnixSeconds::new(200))
+            .set_password(
+                &alice.id,
+                "second",
+                None,
+                Vouch::Host,
+                &by(),
+                UnixSeconds::new(200)
+            )
             .unwrap(),
         Replaced::Applied { tokens_ended: 1 }
     ));
@@ -626,7 +681,7 @@ fn a_display_name_is_set_and_cleared() {
             ..Change::default()
         };
         store
-            .change_account(&made.id, &change, &by(), UnixSeconds::new(now))
+            .change_account(&made.id, &change, Vouch::Host, &by(), UnixSeconds::new(now))
             .unwrap()
     };
 
@@ -845,7 +900,15 @@ fn text_that_is_too_long_is_refused_rather_than_cut() {
     // A name is refused by the rule for a name, which is stricter than this store's
     // own bound: 64 characters, and only the ones a name may hold.
     let refused = store
-        .create_account(&long, Role::Admin, None, None, &by(), UnixSeconds::new(100))
+        .create_account(
+            &long,
+            Role::Admin,
+            None,
+            None,
+            Vouch::Host,
+            &by(),
+            UnixSeconds::new(100),
+        )
         .expect_err("the name is too long");
     assert!(refused.to_string().contains("longer than"), "{refused}");
     assert_eq!(
@@ -857,7 +920,14 @@ fn text_that_is_too_long_is_refused_rather_than_cut() {
     // A verifier has no rule of its own, so the store's own bound refuses it.
     let made = account(&store, "dfisenko");
     let refused = store
-        .set_password(&made.id, &long, None, &by(), UnixSeconds::new(100))
+        .set_password(
+            &made.id,
+            &long,
+            None,
+            Vouch::Host,
+            &by(),
+            UnixSeconds::new(100),
+        )
         .expect_err("the verifier is too long");
     assert!(refused.to_string().contains("accepts"), "{refused}");
 }
@@ -904,6 +974,7 @@ fn the_store_keeps_the_rule_for_a_name_itself() {
                 Role::Operator,
                 None,
                 None,
+                Vouch::Host,
                 &by(),
                 UnixSeconds::new(100),
             )
@@ -915,6 +986,7 @@ fn the_store_keeps_the_rule_for_a_name_itself() {
             Role::Operator,
             Some("Bob\nroot logged in"),
             None,
+            Vouch::Host,
             &by(),
             UnixSeconds::new(100),
         )
@@ -928,6 +1000,7 @@ fn the_store_keeps_the_rule_for_a_name_itself() {
                 name: Some(String::from("Alice")),
                 ..Change::default()
             },
+            Vouch::Host,
             &by(),
             UnixSeconds::new(200),
         )
@@ -1301,7 +1374,14 @@ fn a_state_root_with_nobody_who_can_administer_says_so() {
 
     // A password as well.
     store
-        .set_password(&alice.id, verifier(), None, &by(), UnixSeconds::new(100))
+        .set_password(
+            &alice.id,
+            verifier(),
+            None,
+            Vouch::Host,
+            &by(),
+            UnixSeconds::new(100),
+        )
         .unwrap();
     assert!(store.administrator_can_log_in().unwrap());
 
@@ -1438,7 +1518,14 @@ fn ending_one_accounts_sessions_leaves_the_others() {
 
     assert!(matches!(
         store
-            .set_password(&alice.id, "a new one", None, &by(), UnixSeconds::new(200))
+            .set_password(
+                &alice.id,
+                "a new one",
+                None,
+                Vouch::Host,
+                &by(),
+                UnixSeconds::new(200)
+            )
             .unwrap(),
         Replaced::Applied { .. }
     ));
@@ -1463,7 +1550,7 @@ fn the_last_administrator_who_can_log_in_stays() {
     };
     assert!(matches!(
         store
-            .change_account(&bob.id, &demote, &by, UnixSeconds::new(200))
+            .change_account(&bob.id, &demote, Vouch::Host, &by, UnixSeconds::new(200))
             .unwrap(),
         Changed::Applied { .. }
     ));
@@ -1471,7 +1558,7 @@ fn the_last_administrator_who_can_log_in_stays() {
     // The last one cannot, and neither can they be removed.
     assert_eq!(
         store
-            .change_account(&alice.id, &demote, &by, UnixSeconds::new(300))
+            .change_account(&alice.id, &demote, Vouch::Host, &by, UnixSeconds::new(300))
             .unwrap(),
         Changed::LastAdministrator
     );
@@ -1488,7 +1575,7 @@ fn the_last_administrator_who_can_log_in_stays() {
     made(&store, "carol", Role::Admin, None);
     assert_eq!(
         store
-            .change_account(&alice.id, &demote, &by, UnixSeconds::new(400))
+            .change_account(&alice.id, &demote, Vouch::Host, &by, UnixSeconds::new(400))
             .unwrap(),
         Changed::LastAdministrator
     );
@@ -1513,7 +1600,7 @@ fn a_change_that_is_refused_changes_nothing() {
     };
     assert_eq!(
         store
-            .change_account(&alice.id, &asked, &by, UnixSeconds::new(200))
+            .change_account(&alice.id, &asked, Vouch::Host, &by, UnixSeconds::new(200))
             .unwrap(),
         Changed::NameTaken
     );
@@ -1716,7 +1803,7 @@ fn a_change_records_itself_with_who_made_it() {
     };
     assert!(matches!(
         store
-            .change_account(&alice.id, &asked, &by, UnixSeconds::new(200))
+            .change_account(&alice.id, &asked, Vouch::Host, &by, UnixSeconds::new(200))
             .unwrap(),
         Changed::Applied { .. }
     ));
@@ -1766,7 +1853,7 @@ fn a_change_records_itself_with_who_made_it() {
         ..Change::default()
     };
     store
-        .change_account(&alice.id, &cleared, &by, UnixSeconds::new(300))
+        .change_account(&alice.id, &cleared, Vouch::Host, &by, UnixSeconds::new(300))
         .unwrap();
     let newest = store.account_changes(1).unwrap();
     assert_eq!(was(&newest, AccountAction::Display), (text("Alice"), None));
@@ -1784,7 +1871,14 @@ fn a_password_is_not_written_over_a_newer_one() {
     // Somebody else changes it first.
     assert!(matches!(
         store
-            .set_password(&alice.id, "the newer one", None, &by, UnixSeconds::new(200))
+            .set_password(
+                &alice.id,
+                "the newer one",
+                None,
+                Vouch::Host,
+                &by,
+                UnixSeconds::new(200)
+            )
             .unwrap(),
         Replaced::Applied { .. }
     ));
@@ -1796,6 +1890,7 @@ fn a_password_is_not_written_over_a_newer_one() {
                 &alice.id,
                 "from the old check",
                 Some(Stood::Mark(&alice.mark)),
+                Vouch::Host,
                 &by,
                 UnixSeconds::new(300)
             )
@@ -1824,7 +1919,14 @@ fn a_password_change_fences_a_login_that_was_in_flight() {
 
     assert!(matches!(
         store
-            .set_password(&alice.id, "the newer one", None, &by, UnixSeconds::new(200))
+            .set_password(
+                &alice.id,
+                "the newer one",
+                None,
+                Vouch::Host,
+                &by,
+                UnixSeconds::new(200)
+            )
             .unwrap(),
         Replaced::Applied { .. }
     ));

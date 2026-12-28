@@ -371,6 +371,7 @@ async fn a_damaged_verifier_answers_as_a_wrong_password() {
             &alice.id,
             foreign,
             Some(state::Stood::Mark(&alice.mark)),
+            state::Vouch::Host,
             &tadoru_core::Acting::cli("test", "test"),
             UnixSeconds::new(100),
         )

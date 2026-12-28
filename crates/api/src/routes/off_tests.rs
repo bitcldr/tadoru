@@ -22,6 +22,7 @@ fn change(state: &ApiState, change: &state::Change) {
         .change_account(
             &tester.id,
             change,
+            state::Vouch::Host,
             &Acting::cli("test", "test"),
             UnixSeconds::new(500),
         )
@@ -179,6 +180,7 @@ async fn a_login_of_an_account_that_is_off_still_compares_the_password() {
             &tester.id,
             "not a verifier",
             None,
+            state::Vouch::Host,
             &by,
             UnixSeconds::new(600),
         )

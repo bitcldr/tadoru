@@ -383,6 +383,7 @@ async fn a_password_changed_during_a_mint_makes_no_token() {
             &tester.id,
             &verifier,
             None,
+            state::Vouch::Host,
             &tadoru_core::Acting::cli("test", "test"),
             tadoru_core::UnixSeconds::new(200),
         )

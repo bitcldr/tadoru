@@ -134,9 +134,11 @@ async fn setup_is_refused_once_somebody_can_administer() {
             Role::Admin,
             None,
             Some(&verifier),
+            state::Vouch::Host,
             &tadoru_core::Acting::cli("test", "test"),
             UnixSeconds::new(1000),
         )
+        .unwrap()
         .unwrap();
 
     let (status, body) = call(&router, redeem_as(&token, "bob")).await;
@@ -165,9 +167,11 @@ async fn setup_still_works_when_the_administrator_cannot_log_in() {
             Role::Admin,
             None,
             None,
+            state::Vouch::Host,
             &tadoru_core::Acting::cli("test", "test"),
             UnixSeconds::new(1000),
         )
+        .unwrap()
         .unwrap();
     assert!(!alice.can_log_in());
 

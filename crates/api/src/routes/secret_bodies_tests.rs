@@ -48,8 +48,8 @@ async fn refused_without_the_value(router: &axum::Router, request: Request<Body>
     );
 }
 
-/// A login, a change of a password and a new token each refuse a password of the wrong type with
-/// no part of it in the answer. Break: read any of the three bodies with `json_of` or `Body`.
+/// Each route that takes a password or a proof refuses one of the wrong type with no part of it in the answer.
+/// Break: read any of these bodies with `json_of` or `Body`.
 #[tokio::test]
 async fn a_password_of_the_wrong_type_is_not_repeated_in_the_answer() {
     let (_dir, state, _manager, _token) = crate::testing::served();
@@ -65,6 +65,35 @@ async fn a_password_of_the_wrong_type_is_not_repeated_in_the_answer() {
         refused_without_the_value(&router, json("PUT", &change, &new, true), mark).await;
         let current = serde_json::json!({"password": "a new long passphrase", "current": password});
         refused_without_the_value(&router, json("PUT", &change, &current, true), mark).await;
+
+        let first = serde_json::json!({"name": "bob", "role": "viewer", "password": password});
+        refused_without_the_value(&router, json("POST", "/api/accounts", &first, true), mark).await;
+        let account = format!("/api/accounts/{}", tester.id);
+        let group = "/api/account-groups/0123456789abcdef";
+        let member = format!("{group}/members/{}", tester.id);
+        for (method, path, mut body) in [
+            (
+                "POST",
+                "/api/accounts",
+                serde_json::json!({"name": "bob", "role": "admin"}),
+            ),
+            ("PATCH", &account, serde_json::json!({"role": "admin"})),
+            (
+                "PUT",
+                &change,
+                serde_json::json!({"password": "a new long passphrase"}),
+            ),
+            (
+                "POST",
+                "/api/account-groups",
+                serde_json::json!({"name": "bobs", "role": "admin"}),
+            ),
+            ("PATCH", group, serde_json::json!({"role": "admin"})),
+            ("PUT", &member, serde_json::json!({})),
+        ] {
+            body["proof"] = serde_json::json!({"password": password});
+            refused_without_the_value(&router, json(method, path, &body, true), mark).await;
+        }
 
         let mint = serde_json::json!({"label": "a script", "proof": {"password": password}});
         let mint = super::tests::person(&person)

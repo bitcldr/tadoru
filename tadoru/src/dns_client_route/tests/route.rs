@@ -43,9 +43,11 @@ fn operator_state(dir: &Path, control: DnsClientControl) -> api::ApiState {
             tadoru_core::Role::Operator,
             None,
             None,
+            state::Vouch::Host,
             &by,
             UnixSeconds::new(100),
         )
+        .unwrap()
         .unwrap();
     let presented = tadoru_core::Presented::parse(TOKEN).unwrap();
     let token = state::Token {
