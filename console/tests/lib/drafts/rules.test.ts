@@ -211,13 +211,13 @@ test("withRules makes a choice with no closed words a text field", () => {
 test("items.enum of an array gives the choices of a set, in the order of the server", () => {
   assert.deepEqual(NODE.get("outbound_proxy_for"), {
     restart: false,
-    most: 4,
+    most: 5,
     initial: ["blocklists", "acme", "updates"],
-    choices: ["blocklists", "acme", "updates", "forwarders"],
+    choices: ["blocklists", "acme", "updates", "forwarders", "sign-in"],
   })
   const ruled = withRules(field("outbound_proxy_for"), NODE)
   assert.equal(ruled.kind, "set")
-  assert.deepEqual(ruled.choices, ["blocklists", "acme", "updates", "forwarders"])
+  assert.deepEqual(ruled.choices, ["blocklists", "acme", "updates", "forwarders", "sign-in"])
 })
 
 test("an array with no items.enum gives no choices, and a list stays a list", () => {

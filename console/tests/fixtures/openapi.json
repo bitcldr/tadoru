@@ -24295,11 +24295,11 @@
             "type": ["array", "null"],
             "items": {
               "type": "string",
-              "enum": ["blocklists", "acme", "updates", "forwarders"]
+              "enum": ["blocklists", "acme", "updates", "forwarders", "sign-in"]
             },
-            "description": "Which requests use the proxy: any of `blocklists`, `acme`, `updates` and `forwarders`, each\nonce. `[\"blocklists\", \"acme\", \"updates\"]` by default. An empty list beside a proxy is\nrefused.",
+            "description": "Which requests use the proxy: any of `blocklists`, `acme`, `updates`, `forwarders` and\n`sign-in`, each once. `[\"blocklists\", \"acme\", \"updates\"]` by default. An empty list beside a\nproxy is refused.",
             "default": ["blocklists", "acme", "updates"],
-            "maxItems": 4,
+            "maxItems": 5,
             "uniqueItems": true
           },
           "outbound_proxy_user": {
@@ -24747,10 +24747,10 @@
             "type": ["array", "null"],
             "items": {
               "type": "string",
-              "enum": ["blocklists", "acme", "updates", "forwarders"]
+              "enum": ["blocklists", "acme", "updates", "forwarders", "sign-in"]
             },
-            "description": "Which requests use the proxy: any of `blocklists`, `acme`, `updates` and `forwarders`, each\nonce. `[\"blocklists\", \"acme\", \"updates\"]` by default. An empty list beside a proxy is\nrefused.",
-            "maxItems": 4,
+            "description": "Which requests use the proxy: any of `blocklists`, `acme`, `updates`, `forwarders` and\n`sign-in`, each once. `[\"blocklists\", \"acme\", \"updates\"]` by default. An empty list beside a\nproxy is refused.",
+            "maxItems": 5,
             "uniqueItems": true
           },
           "outbound_proxy_user": {

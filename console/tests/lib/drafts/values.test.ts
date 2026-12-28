@@ -410,10 +410,11 @@ test("a set keeps a word that the schema does not list, after the words of the s
     "acme",
     "updates",
     "forwarders",
+    "sign-in",
     "mail",
     "dhcp",
   ])
-  assert.deepEqual(setBoxes(set, null, ""), ["blocklists", "acme", "updates", "forwarders"])
+  assert.deepEqual(setBoxes(set, null, ""), ["blocklists", "acme", "updates", "forwarders", "sign-in"])
 })
 
 test("a click on a box puts its word in or takes it out, in the order of the schema", () => {

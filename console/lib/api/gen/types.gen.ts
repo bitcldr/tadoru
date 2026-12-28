@@ -5796,11 +5796,11 @@ export type Node = {
      */
     outbound_proxy_bypass?: Array<string> | null;
     /**
-     * Which requests use the proxy: any of `blocklists`, `acme`, `updates` and `forwarders`, each
-     * once. `["blocklists", "acme", "updates"]` by default. An empty list beside a proxy is
-     * refused.
+     * Which requests use the proxy: any of `blocklists`, `acme`, `updates`, `forwarders` and
+     * `sign-in`, each once. `["blocklists", "acme", "updates"]` by default. An empty list beside a
+     * proxy is refused.
      */
-    outbound_proxy_for?: Array<'blocklists' | 'acme' | 'updates' | 'forwarders'> | null;
+    outbound_proxy_for?: Array<'blocklists' | 'acme' | 'updates' | 'forwarders' | 'sign-in'> | null;
     /**
      * The user of the proxy, where it asks for one. 1 to 255 bytes. Through an HTTP proxy it holds
      * no colon and no control character. Not set by default. The node secret
@@ -6273,11 +6273,11 @@ export type NodePatch = {
      */
     outbound_proxy_bypass?: Array<string> | null;
     /**
-     * Which requests use the proxy: any of `blocklists`, `acme`, `updates` and `forwarders`, each
-     * once. `["blocklists", "acme", "updates"]` by default. An empty list beside a proxy is
-     * refused.
+     * Which requests use the proxy: any of `blocklists`, `acme`, `updates`, `forwarders` and
+     * `sign-in`, each once. `["blocklists", "acme", "updates"]` by default. An empty list beside a
+     * proxy is refused.
      */
-    outbound_proxy_for?: Array<'blocklists' | 'acme' | 'updates' | 'forwarders'> | null;
+    outbound_proxy_for?: Array<'blocklists' | 'acme' | 'updates' | 'forwarders' | 'sign-in'> | null;
     /**
      * The user of the proxy, where it asks for one. 1 to 255 bytes. Through an HTTP proxy it holds
      * no colon and no control character. Not set by default. The node secret
