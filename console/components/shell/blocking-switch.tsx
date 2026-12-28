@@ -15,16 +15,17 @@ import type { BlockingChange } from "@/lib/api/blocking"
 import { CHOICES, changedPhrase, countdownOf, endOf, endPhrase, type Switch, switchAt } from "@/lib/blocking/switch"
 import { problemMessage } from "@/lib/feedback/problem-message"
 import { failed, info, saved } from "@/lib/feedback/toast"
-import { canWrite } from "@/lib/session/store"
+import { can } from "@/lib/session/rights"
 
 // The ring of a plain button with no look of its own: a tooltip trigger, such as the
 // stale mark. It only shows its tooltip, so the ring of a Button would be too much.
 const FOCUS_RING = "focus-visible:ring-ring/50 rounded-md outline-none focus-visible:ring-3"
 
 // The blocking switch, at the right end of the top bar. It shows the state of
-// blocking as an icon and a word in its color. An operator and an admin can
-// turn blocking off from a menu, and on with one button. A viewer sees the
-// state and the countdown, with no menu and no button. At 360 px,
+// blocking as an icon and a word in its color. A person with the right
+// to change blocking can turn it off from a menu, and on with one button. A
+// person who can only view it sees the state and the countdown, with no menu
+// and no button. Without that right, there is no switch. At 360 px,
 // the words "Blocking on" and "Blocking off" are only for screen readers, and
 // the end time moves into the tooltip of the countdown. While the setting of
 // blocking.toml turns blocking off, SwitchSettingOff takes the place of the
@@ -61,7 +62,7 @@ export function BlockingSwitch() {
     readNow()
   }, [until, now, readNow])
 
-  const writer = session !== null && canWrite(session.identity.role)
+  const writer = can(session, "blocking", "modify")
 
   // The change gets no signal: it runs to its end, and its toast says what
   // happened, also after the switch has closed. The toast comes from the
@@ -94,6 +95,7 @@ export function BlockingSwitch() {
     target.focus()
   }, [kind, busy])
 
+  if (!can(session, "blocking", "view")) return null
   if (shown === null) {
     if (problem === null) {
       return (
@@ -153,7 +155,7 @@ export function BlockingSwitch() {
 type SwitchProps = {
   // The mark of a failed read, or null.
   stale: React.ReactNode
-  // True for an operator and an admin, who can change the state.
+  // True for a person who can change the state.
   writer: boolean
   busy: boolean
   onChange: (change: BlockingChange) => Promise<boolean>

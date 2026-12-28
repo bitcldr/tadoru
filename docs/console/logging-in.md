@@ -1,8 +1,9 @@
 # Logging In and Out
 
 You log in to the console with the name and password of your account. The console then shows the
-overview and the sidebar. Each person has a role: administrator, operator or viewer. The role sets
-the pages that you see.
+overview and the sidebar. Each person has a role: administrator, operator, viewer or limited. The role
+and the rights of your account set the pages that you see. If you cannot open the overview, the console
+starts with the first page that you can open.
 
 ## Log in
 

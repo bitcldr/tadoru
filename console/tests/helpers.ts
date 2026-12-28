@@ -7,6 +7,8 @@ import { runInNewContext } from "node:vm"
 
 import type { OpenApiDocument } from "../lib/api/openapi.ts"
 
+import type { Rights, Role, Session } from "../lib/session/store.ts"
+
 export type Call = { url: string; init: RequestInit }
 
 // A word that a later server can send, outside the closed set of the
@@ -113,6 +115,15 @@ export function serverTag(revision: number): string {
 export function headersOf(call: Call | undefined): Headers {
   assert.ok(call, "fetch was not called")
   return new Headers(call.init.headers)
+}
+
+// A session of an account: of an older server, which sends no rights, or with the rights that the test
+// gives, where each part that it leaves out gives nothing.
+export function sessionOf(role: Role, rights?: Partial<Rights>): Session {
+  return {
+    identity: { id: "1", user: "ada", role },
+    ...(rights === undefined ? {} : { rights: { admin: false, sections: [], zones: [], ...rights } }),
+  }
 }
 
 // The folder of the repository.

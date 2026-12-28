@@ -3,7 +3,7 @@
 // view.test.ts and words.test.ts. Each assert compares a text, a number or a boolean.
 import assert from "node:assert/strict"
 
-import { screen, waitFor, within } from "@testing-library/react"
+import { screen, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { test } from "vitest"
 
@@ -185,20 +185,6 @@ test("each of the 17 faults, and a word that the console does not know, gives it
     assert.equal(screen.queryByRole("table") === null, true, word)
     view.unmount()
   }
-})
-
-test("a viewer sees the closed page, and the page sends no read", async () => {
-  const { calls } = playServer(() => json(LIST))
-  const { queryClient } = openPage()
-  // renderPage sets the session of an admin, and the viewer takes its place before the page renders.
-  session.set({ identity: { id: "3", user: "vic", role: "viewer" }, csrf: "token-3" })
-  await screen.findByText(words("sharedKeys.closed"))
-  for (let round = 0; round < 2; round += 1) {
-    await waitFor(() => assert.equal(queryClient.isFetching(), 0))
-    await new Promise((done) => setTimeout(done, 20))
-  }
-  assert.equal(callsTo(calls, "GET", "/api/tsig-keys").length, 0)
-  assert.equal(screen.queryByRole("table") === null, true)
 })
 
 test("an operator gets the table and Read again, with no New key and no menu", async () => {

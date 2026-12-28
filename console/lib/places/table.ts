@@ -9,7 +9,7 @@ import { FIELDS, SECRETS, type SettingsFile, TABS } from "../drafts/fields.ts"
 import { ACCOUNT_PATH, ACCOUNTS_PATH, canOpen, findPage, navigation } from "../navigation.ts"
 import { stringifySearch } from "../nav-target.ts"
 import { zoneName } from "../record-line.ts"
-import type { Role } from "../session/store.ts"
+import type { Session } from "../session/store.ts"
 
 export type PlaceKind = "page" | "tab" | "setting" | "zone"
 
@@ -186,11 +186,11 @@ export function placeEntries(): PlaceEntry[] {
   return [...pages, ...tabs, ...settingPlaces()]
 }
 
-// The places that the role can open, with their words. canOpen applies the
-// roles of the sidebar, so an operator and a viewer get no Accounts.
-export function placesFor(role: Role, t: Translate): Place[] {
+// The places that the account can open, with their words. canOpen applies the
+// needs of the sidebar, so only an admin gets Accounts.
+export function placesFor(session: Session | null, t: Translate): Place[] {
   return placeEntries()
-    .filter((entry) => canOpen(role, entry.page))
+    .filter((entry) => canOpen(session, entry.page))
     .map((entry) => ({
       ...entry,
       label: t(entry.label),
@@ -215,18 +215,23 @@ export function zoneAddress(id: string, panel?: ZonePanel): string {
   return address(`${ZONES_PAGE}${encodeURIComponent(id)}/`, { panel })
 }
 
-// Tells whether the role can open the Zones page, so the box reads the list
+// Tells whether the account can open the Zones page, so the box reads the list
 // of zones and shows them.
-export function seesZones(role: Role): boolean {
-  return canOpen(role, ZONES_PAGE)
+export function seesZones(session: Session | null): boolean {
+  return canOpen(session, ZONES_PAGE)
 }
 
 // The zones of the list of the server as places, sorted by name as the Zones
 // page sorts them. A zone is data, so its label is its name with no final
 // dot, or "." for the root zone, not a key of common.json. Its trail is
-// "Serve > Zones", and it opens the page of the zone. A role that cannot open the Zones page gets none.
-export function zonePlaces(zones: readonly { id: string; name: string }[], role: Role, t: Translate): Place[] {
-  if (!seesZones(role)) return []
+// "Serve > Zones", and it opens the page of the zone. An account that cannot open the Zones
+// page gets none.
+export function zonePlaces(
+  zones: readonly { id: string; name: string }[],
+  session: Session | null,
+  t: Translate,
+): Place[] {
+  if (!seesZones(session)) return []
   const words = pageWords(ZONES_PAGE)
   const trail = [...words.trail, words.label].map((key) => t(key))
   return zones

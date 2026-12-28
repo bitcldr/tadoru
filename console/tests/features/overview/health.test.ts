@@ -15,7 +15,7 @@ import {
   problemLink,
 } from "../../../features/overview/health.ts"
 import { faultGroup } from "../../../features/shared-keys/view.ts"
-import { english, laterWord, withZone } from "../../helpers.ts"
+import { english, laterWord, sessionOf, withZone } from "../../helpers.ts"
 
 // 2026-10-18 21:00:00 UTC. The tests run with TZ=UTC.
 const NOW = Date.UTC(2026, 9, 18, 21, 0, 0)
@@ -814,7 +814,7 @@ test("an unreadable oidc_client_secret names its own directory and form, with no
       ],
       reason,
     )
-    assert.equal(problems[0] && problemLink(problems[0], "admin"), undefined)
+    assert.equal(problems[0] && problemLink(problems[0], sessionOf("admin")), undefined)
   }
 })
 
@@ -1560,11 +1560,14 @@ test("a viewer gets no link to Shared keys, and keeps the links of the pages tha
   const [keys] = healthProblems({ ...BASE, tsig_keys: { reason: "unread" } }, NOW, null)
   const [secret] = healthProblems({ ...BASE, secrets: [{ name: "tls_pkcs12_password", reason: "unread" }] }, NOW, null)
   assert.ok(keys && secret)
-  assert.equal(problemLink(keys, "viewer"), undefined)
-  assert.equal(problemLink(keys, "operator"), "/settings/keys/")
-  assert.equal(problemLink(keys, "admin"), "/settings/keys/")
-  assert.equal(problemLink(secret, "viewer"), "/settings/node/")
-  assert.equal(problemLink({ key: "overview.health.clock", level: "failing", values: {} }, "admin"), undefined)
+  assert.equal(problemLink(keys, sessionOf("viewer")), undefined)
+  assert.equal(problemLink(keys, sessionOf("operator")), "/settings/keys/")
+  assert.equal(problemLink(keys, sessionOf("admin")), "/settings/keys/")
+  assert.equal(problemLink(secret, sessionOf("viewer")), "/settings/node/")
+  assert.equal(
+    problemLink({ key: "overview.health.clock", level: "failing", values: {} }, sessionOf("admin")),
+    undefined,
+  )
 })
 
 // The local root is a copy of the root zone that the walk of the resolver reads in place of the
@@ -1691,7 +1694,7 @@ test("a viewer and an operator read the state of the transfer identity alone, wi
   assert.ok(problem)
   assert.equal(problem.detail, undefined)
   assert.deepEqual(problemHelp(problem), { key: "overview.health.help.transferIdentity.unopened", values: {} })
-  assert.equal(problemLink(problem, "viewer"), "/settings/node/")
+  assert.equal(problemLink(problem, sessionOf("viewer")), "/settings/node/")
 })
 
 test("a state of the transfer identity that the console does not know names the state", () => {

@@ -7,9 +7,9 @@ this page to see your own rules first. To open the page, click "Rules" in the si
 
 When you open the page, it reads `blocking.toml`. It does not read again by itself.
 
-An `operator` and an `admin` can add, change and remove a blocked name, an allowed name and a
-pattern. [Change the names](#change-the-names) and [Change the patterns](#change-the-patterns) say
-how. They can also import a file of names or of patterns. A `viewer` reads the lists, and every role
+An `operator` and an `admin` can add, change and remove a blocked name, an allowed name and a pattern.
+[Change the names](#change-the-names) and [Change the patterns](#change-the-patterns) say how. They can
+also import a file of names or of patterns. A `viewer` reads the lists. Each person who can open the page
 can export the names as a file.
 
 Import and export show only on a server that has their routes.

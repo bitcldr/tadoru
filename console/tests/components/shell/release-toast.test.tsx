@@ -13,9 +13,14 @@ import { afterEach, beforeEach, test, vi } from "vitest"
 
 import { keys } from "@/lib/api/keys"
 import { makeQueryClient } from "@/lib/api/query-client"
+import type { Session } from "@/lib/session/store"
 
-import { json } from "../../helpers.ts"
+import { json, sessionOf } from "../../helpers.ts"
 import { serve } from "../../render-page.tsx"
+
+// The session of the test. The read needs the right to view the node.
+const seat = vi.hoisted(() => ({ session: null as unknown }))
+vi.mock("@/contexts/session", () => ({ useSession: () => seat.session as Session }))
 
 const URL_120 = "https://github.com/bitcldr/tadoru/releases/tag/v1.2.0"
 const CHECKED = 1_790_000_000
@@ -27,6 +32,7 @@ let shown: ReturnType<typeof vi.spyOn>
 beforeEach(() => {
   window.sessionStorage.clear()
   vi.resetModules()
+  seat.session = sessionOf("viewer")
   shown = vi.spyOn(toast, "info").mockImplementation(() => 1)
 })
 
@@ -139,3 +145,17 @@ for (const [name, update] of [
     assert.equal(window.sessionStorage.length, 0)
   })
 }
+
+test("an account with no right to view the node reads nothing and gets no toast", async () => {
+  seat.session = sessionOf("limited", { sections: [{ section: "queries", level: "view" }] })
+  const { calls } = serve((_request, path) => (path === "/api/info" ? json({ ...BASE, update: NEWER }) : undefined))
+  const Toast = await component()
+  render(
+    <QueryClientProvider client={makeQueryClient()}>
+      <Toast />
+    </QueryClientProvider>,
+  )
+  await new Promise((done) => setTimeout(done, 50))
+  assert.equal(calls.length, 0)
+  assert.equal(shown.mock.calls.length, 0)
+})

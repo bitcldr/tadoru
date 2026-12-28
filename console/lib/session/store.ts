@@ -3,6 +3,7 @@
 // console reads the session of the cookie back from the server.
 
 import type { Problem } from "../api/problem.ts"
+import { can, rightsOf } from "./rights.ts"
 
 // A limited account has its own account and nothing else, but for the rights that an admin gives it.
 export type Role = "admin" | "operator" | "viewer" | "limited"
@@ -26,6 +27,9 @@ export type Rights = {
   admin: boolean
   // The highest level of each section that has one, such as { section: "history", level: "modify" }.
   sections: readonly { section: string; level: string }[]
+  // Each zone with a right of its own, such as { zone: "home.lan.", level: "modify" }. A right on the
+  // section "zones" holds for each zone beside these.
+  zones: readonly { zone: string; level: string }[]
 }
 
 // The forgery token is optional, because the server sends none for a bearer
@@ -33,25 +37,22 @@ export type Rights = {
 // Unix epoch.
 export type Session = {
   identity: Identity
-  // An older server sends none.
+  // An older server sends none, and the role then decides (rights.ts).
   rights?: Rights
   csrf?: string
   expiresAt?: number
 }
 
-// Whether the account is an admin, by its own role or by a group. Without rights, the role says it.
+// Whether the account is an admin, by its own role or by a group. No set of rights makes one. Without
+// rights, the role says it.
 export function isAdmin(session: Session | null): boolean {
-  if (session === null) return false
-  return session.rights?.admin ?? session.identity.role === "admin"
+  return rightsOf(session).admin
 }
 
 // Whether the account can send a rollback. The server also asks for the right on each part that the
 // rollback changes, and refuses without it.
 export function canRollBackSettings(session: Session | null): boolean {
-  if (session === null) return false
-  if (session.rights === undefined) return canWrite(session.identity.role)
-  const { admin, sections } = session.rights
-  return admin || sections.some(({ section, level }) => section === "history" && level === "modify")
+  return can(session, "history", "modify")
 }
 
 // Why the store holds no session. "start": nobody has logged in since the
@@ -101,6 +102,14 @@ export function generation(): number {
 export function set(session: Session): void {
   currentGeneration += 1
   change({ kind: "active", session })
+}
+
+// Puts a newer answer of the server about the same session in the store, such as rights that an admin
+// changed. The session goes on, so its generation stays, and a request in flight keeps its session. Like
+// clear, it acts only on the generation of the read.
+export function refresh(sentUnder: number, session: Session): void {
+  if (sentUnder !== currentGeneration) return
+  if (current.kind === "active" || current.kind === "leaving") change({ kind: current.kind, session })
 }
 
 // Ends the session. If the user asked to log out, the reason is "logout".

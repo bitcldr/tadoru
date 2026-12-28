@@ -13,7 +13,6 @@ const WORDS: readonly (readonly [string, string])[] = [
   ["nav.serverLog", "Server log"],
   ["serverLog.title", "Server log"],
   ["serverLog.intro", "The recent lines of the log of this server, newest first, from its last start."],
-  ["serverLog.closed", "Only an operator or an administrator can read the server log."],
   ["serverLog.range.label", "Time range"],
   ["serverLog.range.15m", "Last 15 minutes"],
   ["serverLog.range.1h", "Last hour"],

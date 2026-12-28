@@ -5,7 +5,8 @@ device cannot reach a name, use it to find the list or the rule that blocks it. 
 use it to learn why no rule blocks it. To open the page, click "Search lists" in the Tools group of
 the sidebar.
 
-Every role can search. The page changes nothing on the server.
+An administrator, an operator and a viewer can search, and so can each account with the right `view` on
+`blocking`. The page changes nothing on the server.
 
 ## Search a name
 

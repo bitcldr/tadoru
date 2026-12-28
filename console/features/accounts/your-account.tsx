@@ -8,13 +8,16 @@ import { OwnTokens } from "@/features/accounts/own-tokens"
 import { PageTab } from "@/components/shell/page-tab"
 import { Tabs, TabsContent, TabsList } from "@/components/ui/tabs"
 import { useSession } from "@/contexts/session"
+import { hasNoRight } from "@/lib/session/rights"
 import { useAddressTab, useOpenTab } from "@/hooks/use-address-tab"
 import { ACCOUNT_TABS, accountTab } from "@/features/accounts/tabs"
 import { rolePhrase } from "@/features/accounts/view"
 
 // Your account: the name and the role of the user, then three tabs. "Password"
 // holds the form that changes the own password, "Tokens" holds the tokens of
-// the user, and "Sessions" holds the places where the user is logged in. Every role opens it.
+// the user, and "Sessions" holds the places where the user is logged in. Every
+// account opens it. An account with no right sees no other page, so a line says
+// who can give it one.
 export function YourAccount() {
   const { t } = useTranslation()
   const session = useSession()
@@ -27,7 +30,12 @@ export function YourAccount() {
     <Page>
       <PageHeader
         title={t("yourAccount.title")}
-        about={t("yourAccount.who", { name: user, role: t(word.key, word.values) })}
+        about={
+          <>
+            <p>{t("yourAccount.who", { name: user, role: t(word.key, word.values) })}</p>
+            {hasNoRight(session) ? <p className="mt-1">{t("shell.askForRights")}</p> : null}
+          </>
+        }
       />
       <AccountTabs id={id} user={user} />
     </Page>

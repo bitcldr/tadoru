@@ -4,9 +4,9 @@ The Server log page shows the recent lines of the log of the server, newest firs
 learn why the server refused a change or why a list did not load. You need no shell on the
 machine. To open it, click "Server log" in the Monitor group of the sidebar.
 
-Only an operator and an administrator see the page. A line can name an account, the address of a
-device and the path of a file. A viewer who opens the address gets the line "Only an operator or
-an administrator can read the server log.", and the page reads nothing. A failed login names an
+An operator and an administrator see the page, and so does each account with the right `view` on `logs`. A
+line can name an account, the address of a device and the path of a file. Another person can open the
+address. The page then says "This account cannot open this page", and reads nothing. A failed login names an
 account only where an account has that name, so an operator can learn from the lines which
 accounts exist.
 

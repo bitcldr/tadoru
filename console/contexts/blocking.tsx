@@ -1,6 +1,7 @@
 import { useMutation, useQuery } from "@tanstack/react-query"
 import { createContext, use, useMemo } from "react"
 
+import { useSession } from "@/contexts/session"
 import { usePolling } from "@/hooks/use-polling"
 import type { BlockingChange, BlockingState } from "@/lib/api/blocking"
 import type { Result } from "@/lib/api/client"
@@ -8,6 +9,7 @@ import { keys } from "@/lib/api/keys"
 import type { Problem } from "@/lib/api/problem"
 import { switchChange, switchQuery } from "@/lib/blocking/state"
 import type { Switch } from "@/lib/blocking/switch"
+import { can } from "@/lib/session/rights"
 
 export type Blocking = {
   // The last state that a read or a change gave, or null before the first.
@@ -30,9 +32,11 @@ const BlockingContext = createContext<Blocking | null>(null)
 // 15 seconds while the tab is visible. The poll has no pause and no
 // poll bar: the top bar has no room for one, and a paused switch shows a stale
 // state of a control that changes what the server blocks. The query and the
-// change, with the rules of each step, are in lib/blocking/state.ts.
+// change, with the rules of each step, are in lib/blocking/state.ts. An
+// account that cannot view blocking reads nothing.
 export function BlockingProvider({ children }: Readonly<{ children: React.ReactNode }>) {
-  const { data, error, dataUpdatedAt, errorUpdatedAt } = useQuery(switchQuery())
+  const enabled = can(useSession(), "blocking", "view")
+  const { data, error, dataUpdatedAt, errorUpdatedAt } = useQuery({ ...switchQuery(), enabled })
   const polling = usePolling({ keys: [keys.blockingState] })
   const { mutateAsync } = useMutation(switchChange())
 

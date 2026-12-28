@@ -5,7 +5,7 @@ import { test } from "node:test"
 
 import { enterKey, fold, noneKey, type PlaceGroup, searchPlaces, zonesNote } from "../../../lib/places/match.ts"
 import { type Place, placesFor, zonePlaces } from "../../../lib/places/table.ts"
-import { ROOT } from "../../helpers.ts"
+import { ROOT, sessionOf } from "../../helpers.ts"
 
 // common.json, read once, because text() reads the file at each call.
 const MESSAGES: unknown = JSON.parse(readFileSync(join(ROOT, "i18n/locales/en/common.json"), "utf8"))
@@ -16,7 +16,7 @@ const t = (key: string) => {
   const found = text(key)
   return typeof found === "string" ? found : key
 }
-const PLACES = placesFor("admin", t)
+const PLACES = placesFor(sessionOf("admin"), t)
 
 const ids = (groups: PlaceGroup[]) => groups.flatMap((group) => group.items.map((place) => place.id))
 const first = (query: string, from: readonly Place[] = PLACES) => ids(searchPlaces(from, query))[0]
@@ -228,7 +228,7 @@ const WITH_ZONES = [
       { id: "lan", name: "lan." },
       { id: "root", name: "." },
     ],
-    "admin",
+    sessionOf("admin"),
     t,
   ),
 ]

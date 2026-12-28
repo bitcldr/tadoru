@@ -31,7 +31,7 @@ import {
 import { runningPhrase } from "@/features/overview/info"
 import { UpdatePart } from "@/features/overview/update-part"
 import { failureLines } from "@/lib/blocking/unreached"
-import type { Role } from "@/lib/session/store"
+import { isAdmin, type Session } from "@/lib/session/store"
 import type { Translate } from "@/lib/feedback/problem-message"
 import type { Panel } from "@/lib/polling/panel"
 import { cn } from "@/lib/utils"
@@ -63,7 +63,7 @@ type PopupState = { open: boolean; onOpenChange: (open: boolean) => void }
 // in place, so a screen reader hears a first read that fails.
 export function HealthStatus({ panel, retry, open, onOpenChange }: HealthStatusProps & PopupState) {
   const { t } = useTranslation()
-  const { problems, role } = useProblems(panel)
+  const { problems, session } = useProblems(panel)
   if (panel.data === null && panel.problem === null) {
     return (
       <span className="flex size-8 items-center justify-center">
@@ -83,7 +83,7 @@ export function HealthStatus({ panel, retry, open, onOpenChange }: HealthStatusP
           failed: true,
           children: panel.problem ? <PanelFailure problem={panel.problem} {...retry} /> : null,
         }
-      : knownPopup(panel.data, problems, role, t)
+      : knownPopup(panel.data, problems, session, t)
   return (
     <span className="flex items-center">
       <StatusPopup {...popup} open={open} onOpenChange={onOpenChange} />
@@ -107,7 +107,7 @@ function LiveLine({ text }: { text: string }) {
 function knownPopup(
   read: HealthRead,
   problems: readonly HealthProblem[],
-  role: Role | null,
+  session: Session | null,
   t: Translate,
 ): Omit<StatusPopupProps, "open" | "onOpenChange"> {
   const look = LOOK[healthLevel(problems)]
@@ -125,9 +125,9 @@ function knownPopup(
             {problems.map((problem, index) => {
               return (
                 <li key={`${problem.key}-${index}`} className="break-words">
-                  <ProblemText problem={problem} role={role} />
+                  <ProblemText problem={problem} session={session} />
                   {problem.detail ? <ServerWords text={problem.detail} /> : null}
-                  {problem.lists ? <EmptyLists lists={problem.lists} role={role} /> : null}
+                  {problem.lists ? <EmptyLists lists={problem.lists} session={session} /> : null}
                   <span className="text-muted-foreground block">
                     {t(problemHelp(problem).key, problemHelp(problem).values)}
                   </span>
@@ -160,14 +160,14 @@ function ServerWords({ text }: { text: string }) {
 // console, as the row of the Blocklists page says it. An admin also reads the text of the server, with
 // the address. A list that no pass has read yet, or that the server read and that holds no rule to
 // serve, has its id alone. The Blocklists page says which.
-function EmptyLists({ lists, role }: { lists: NonNullable<HealthProblem["lists"]>; role: Role | null }) {
+function EmptyLists({ lists, session }: { lists: NonNullable<HealthProblem["lists"]>; session: Session | null }) {
   const { t } = useTranslation()
   return (
     <ul className="mt-1 flex flex-col gap-1">
       {lists.map((list) => (
         <li key={list.id} className="break-words">
           <span className="block font-mono">{list.id}</span>
-          {failureLines(list, role).map((line, index) =>
+          {failureLines(list, isAdmin(session) ? "admin" : null).map((line, index) =>
             typeof line === "string" ? (
               <ServerWords key={index} text={line} />
             ) : (
@@ -188,11 +188,11 @@ function linkSearch({ setting, tab }: HealthProblem) {
   return tab === undefined ? undefined : { tab }
 }
 
-// The words of a problem, as the link to the page that fixes it where the role can open one.
-function ProblemText({ problem, role }: { problem: HealthProblem; role: Role | null }) {
+// The words of a problem, as the link to the page that fixes it where the account can open one.
+function ProblemText({ problem, session }: { problem: HealthProblem; session: Session | null }) {
   const { t } = useTranslation()
   const text = t(problem.key, problem.values)
-  const href = problemLink(problem, role)
+  const href = problemLink(problem, session)
   const look = "underline underline-offset-4"
   if (problem.zone !== undefined) {
     return (
@@ -215,7 +215,7 @@ function ProblemText({ problem, role }: { problem: HealthProblem; role: Role | n
 export function HealthProblems({ panel, retry, onDetails }: HealthStatusProps & { onDetails: () => void }) {
   const { t } = useTranslation()
   const titleId = useId()
-  const { problems, role } = useProblems(panel)
+  const { problems, session } = useProblems(panel)
   if (panel.data === null) {
     return panel.problem === null ? null : (
       <section aria-labelledby={titleId} className="border-crimson/40 flex flex-col gap-2 rounded-lg border p-4">
@@ -250,7 +250,7 @@ export function HealthProblems({ panel, retry, onDetails }: HealthStatusProps & 
             <li key={`${problem.key}-${index}`} className="flex items-start gap-2 wrap-anywhere">
               <Icon aria-hidden="true" className={cn("mt-0.5 size-4 shrink-0", color)} />
               <span className="min-w-0">
-                <ProblemText problem={problem} role={role} />
+                <ProblemText problem={problem} session={session} />
               </span>
             </li>
           )
@@ -262,11 +262,11 @@ export function HealthProblems({ panel, retry, onDetails }: HealthStatusProps & 
 
 // The problems of the health answer now. While a timed off of blocking runs, it renders again each second,
 // so the problem goes at its end.
-function useProblems(panel: Panel<HealthRead>): { problems: HealthProblem[]; role: Role | null } {
+function useProblems(panel: Panel<HealthRead>): { problems: HealthProblem[]; session: Session | null } {
   const { current, answeredAt } = useBlocking()
-  const role = useSession()?.identity.role ?? null
+  const session = useSession()
   const clock = Math.max(useNow(needsClock(panel.data, current)), answeredAt)
-  return { problems: panel.data === null ? [] : lineProblems(panel.data, clock, current), role }
+  return { problems: panel.data === null ? [] : lineProblems(panel.data, clock, current), session }
 }
 
 type StatusPopupProps = {

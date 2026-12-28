@@ -19,7 +19,7 @@ import {
   subscribe,
   unreachable,
 } from "../../../lib/session/store.ts"
-import { ROOT, sourceFiles, usesWebStorage } from "../../helpers.ts"
+import { ROOT, sessionOf, sourceFiles, usesWebStorage } from "../../helpers.ts"
 
 const SESSION: Session = {
   identity: { id: "u-1", user: "alice", role: "admin" },
@@ -230,24 +230,17 @@ test("canWrite is true for an operator and an admin, and false for a viewer", ()
 })
 
 test("the rights of the session say who is an admin, and the role says it where there are none", () => {
-  const of = (role: Session["identity"]["role"], rights?: Session["rights"]): Session => ({
-    identity: { id: "1", user: "ada", role },
-    ...(rights === undefined ? {} : { rights }),
-  })
-  assert.equal(isAdmin(of("limited", { admin: true, sections: [] })), true)
-  assert.equal(isAdmin(of("operator", { admin: false, sections: [] })), false)
-  assert.equal(isAdmin(of("admin")), true)
-  assert.equal(isAdmin(of("operator")), false)
+  assert.equal(isAdmin(sessionOf("limited", { admin: true })), true)
+  assert.equal(isAdmin(sessionOf("operator", {})), false)
+  assert.equal(isAdmin(sessionOf("admin")), true)
+  assert.equal(isAdmin(sessionOf("operator")), false)
   assert.equal(isAdmin(null), false)
-  const history = (level: string) => ({ admin: false, sections: [{ section: "history", level }] })
-  assert.equal(canRollBackSettings(of("limited", history("modify"))), true)
-  assert.equal(canRollBackSettings(of("limited", history("view"))), false)
-  assert.equal(
-    canRollBackSettings(of("limited", { admin: false, sections: [{ section: "zones", level: "modify" }] })),
-    false,
-  )
-  assert.equal(canRollBackSettings(of("limited", { admin: true, sections: [] })), true)
-  assert.equal(canRollBackSettings(of("operator")), true)
-  assert.equal(canRollBackSettings(of("viewer")), false)
+  const history = (level: string) => ({ sections: [{ section: "history", level }] })
+  assert.equal(canRollBackSettings(sessionOf("limited", history("modify"))), true)
+  assert.equal(canRollBackSettings(sessionOf("limited", history("view"))), false)
+  assert.equal(canRollBackSettings(sessionOf("limited", { sections: [{ section: "zones", level: "modify" }] })), false)
+  assert.equal(canRollBackSettings(sessionOf("limited", { admin: true })), true)
+  assert.equal(canRollBackSettings(sessionOf("operator")), true)
+  assert.equal(canRollBackSettings(sessionOf("viewer")), false)
   assert.equal(canRollBackSettings(null), false)
 })

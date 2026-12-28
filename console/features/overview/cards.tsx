@@ -13,12 +13,13 @@ import type { OverviewRange } from "@/lib/polling/overview-range"
 import type { Panel } from "@/lib/polling/panel"
 import { cn } from "@/lib/utils"
 
+// A panel that the account cannot read is null, and its card is not there.
 type CardsProps = {
-  hours: Panel<Hour[]>
+  hours: Panel<Hour[]> | null
   // The response times of the whole range, from their own read.
-  latency: Panel<LatencyCard>
+  latency: Panel<LatencyCard> | null
   // The sum of the rules on lists, or "none" for a server that keeps no lists.
-  rules: Panel<number | "none">
+  rules: Panel<number | "none"> | null
   range: OverviewRange
   retry: Retry
 }
@@ -32,92 +33,109 @@ type CardsProps = {
 // those five rows through subgrids. So a label that wraps in one card moves
 // the figures of all three cards down together, the figures of all three
 // share one line, and the cards have one height. Blocklists has at least the
-// width of its content, so its count never breaks. The fourth row, of the notes, takes the
+// width of its content, so its count never breaks. An account that cannot read
+// all three sees the others, which share the row. The fourth row, of the notes, takes the
 // rest of the height, so the links line up at the bottom.
 export function Cards({ hours, latency, rules, range, retry }: CardsProps) {
   const { t, i18n } = useTranslation()
   const lang = i18n.language
-  const cards = hours.data === null ? null : overviewCards(hours.data)
+  const cards = hours === null || hours.data === null ? null : overviewCards(hours.data)
   const activityId = useId()
   const rangeId = useId()
   const linkClass = "self-start text-sm underline underline-offset-4"
 
   return (
-    <div className="grid grid-cols-1 gap-3 xl:grid-cols-[minmax(0,6fr)_minmax(0,4fr)_minmax(max-content,2fr)] xl:grid-rows-[auto_auto_auto_1fr_auto] xl:gap-y-1">
-      <Card
-        title={t("overview.cards.activity")}
-        aside={
-          // The counts are of the range, so the card names it, as Response time
-          // does. Blocklists shows a current count and names none.
-          <p id={activityId} className="text-muted-foreground text-sm">
-            {t(`overview.cards.last.${range}`)}
-          </p>
-        }
-        panel={hours}
-        retry={retry}
-        link={
-          <NavLink {...logHref({ range, device: null })} className={linkClass}>
-            {t("overview.cards.openQueries")}
-          </NavLink>
-        }
-      >
-        {cards ? (
-          <dl
-            aria-describedby={activityId}
-            className="grid grid-cols-2 gap-x-4 gap-y-4 sm:grid-cols-3 xl:grid-rows-subgrid xl:gap-y-1"
-          >
-            <Stat label={t("overview.cards.queries")} className="col-span-2 sm:col-span-1">
-              <Figure value={formatCount(cards.queries, lang)} />
-            </Stat>
-            <Stat
-              label={t("overview.cards.blocked")}
-              note={t("overview.cards.share", { share: formatShare(cards.blocked, cards.queries, lang) })}
+    <div
+      className={cn(
+        "grid grid-cols-1 gap-3 xl:grid-rows-[auto_auto_auto_1fr_auto] xl:gap-y-1",
+        hours && latency && rules && "xl:grid-cols-[minmax(0,6fr)_minmax(0,4fr)_minmax(max-content,2fr)]",
+        hours && latency && !rules && "xl:grid-cols-[minmax(0,6fr)_minmax(0,4fr)]",
+        // One card with one number keeps the width of a card.
+        !hours && !latency && "sm:max-w-sm",
+      )}
+    >
+      {hours ? (
+        <Card
+          title={t("overview.cards.activity")}
+          aside={
+            // The counts are of the range, so the card names it, as Response time
+            // does. Blocklists shows a current count and names none.
+            <p id={activityId} className="text-muted-foreground text-sm">
+              {t(`overview.cards.last.${range}`)}
+            </p>
+          }
+          panel={hours}
+          retry={retry}
+          link={
+            <NavLink {...logHref({ range, device: null })} className={linkClass}>
+              {t("overview.cards.openQueries")}
+            </NavLink>
+          }
+        >
+          {cards ? (
+            <dl
+              aria-describedby={activityId}
+              className="grid grid-cols-2 gap-x-4 gap-y-4 sm:grid-cols-3 xl:grid-rows-subgrid xl:gap-y-1"
             >
-              <Figure value={formatCount(cards.blocked, lang)} />
-            </Stat>
-            <Stat label={t("overview.cards.cached")}>
-              <Figure value={formatShare(cards.cached, cards.queries, lang)} />
-            </Stat>
-          </dl>
-        ) : null}
-      </Card>
-      <Card
-        title={t("overview.cards.responseTime")}
-        aside={
-          // The times are of the whole range, so the card names the range.
-          <p id={rangeId} className="text-muted-foreground text-sm">
-            {t(`overview.cards.last.${range}`)}
-          </p>
-        }
-        panel={latency}
-        retry={retry}
-        link={
-          <NavLink {...logHref({ range, device: null, sort: "duration", order: "desc" })} className={linkClass}>
-            {t("overview.cards.slowQueries")}
-          </NavLink>
-        }
-      >
-        {latency.data ? <ResponseTimes card={latency.data} range={range} rangeId={rangeId} lang={lang} /> : null}
-      </Card>
-      <Card
-        title={t("overview.cards.blocklists")}
-        panel={rules}
-        retry={retry}
-        link={
-          <NavLink to="/blocklists/" className={linkClass}>
-            {t("overview.cards.openBlocklists")}
-          </NavLink>
-        }
-      >
-        {typeof rules.data === "number" ? (
-          <dl className="xl:grid xl:grid-rows-subgrid">
-            <Stat label={t("overview.cards.rules")} note={t("overview.cards.currentRules")}>
-              <Figure value={formatCount(rules.data, lang)} />
-            </Stat>
-          </dl>
-        ) : null}
-        {rules.data === "none" ? <p className="text-muted-foreground text-sm">{t("overview.cards.noLists")}</p> : null}
-      </Card>
+              <Stat label={t("overview.cards.queries")} className="col-span-2 sm:col-span-1">
+                <Figure value={formatCount(cards.queries, lang)} />
+              </Stat>
+              <Stat
+                label={t("overview.cards.blocked")}
+                note={t("overview.cards.share", { share: formatShare(cards.blocked, cards.queries, lang) })}
+              >
+                <Figure value={formatCount(cards.blocked, lang)} />
+              </Stat>
+              <Stat label={t("overview.cards.cached")}>
+                <Figure value={formatShare(cards.cached, cards.queries, lang)} />
+              </Stat>
+            </dl>
+          ) : null}
+        </Card>
+      ) : null}
+      {latency ? (
+        <Card
+          title={t("overview.cards.responseTime")}
+          aside={
+            // The times are of the whole range, so the card names the range.
+            <p id={rangeId} className="text-muted-foreground text-sm">
+              {t(`overview.cards.last.${range}`)}
+            </p>
+          }
+          panel={latency}
+          retry={retry}
+          link={
+            <NavLink {...logHref({ range, device: null, sort: "duration", order: "desc" })} className={linkClass}>
+              {t("overview.cards.slowQueries")}
+            </NavLink>
+          }
+        >
+          {latency.data ? <ResponseTimes card={latency.data} range={range} rangeId={rangeId} lang={lang} /> : null}
+        </Card>
+      ) : null}
+      {rules ? (
+        <Card
+          title={t("overview.cards.blocklists")}
+          panel={rules}
+          retry={retry}
+          link={
+            <NavLink to="/blocklists/" className={linkClass}>
+              {t("overview.cards.openBlocklists")}
+            </NavLink>
+          }
+        >
+          {typeof rules.data === "number" ? (
+            <dl className="xl:grid xl:grid-rows-subgrid">
+              <Stat label={t("overview.cards.rules")} note={t("overview.cards.currentRules")}>
+                <Figure value={formatCount(rules.data, lang)} />
+              </Stat>
+            </dl>
+          ) : null}
+          {rules.data === "none" ? (
+            <p className="text-muted-foreground text-sm">{t("overview.cards.noLists")}</p>
+          ) : null}
+        </Card>
+      ) : null}
     </div>
   )
 }

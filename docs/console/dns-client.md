@@ -4,8 +4,9 @@ The DNS client asks one DNS server one question, and shows what the server answe
 took. Use it to see what a forwarder answers, or why a name answers what it does at its source. To
 open the page, click "DNS client" in the Tools group of the sidebar.
 
-Only an operator and an administrator see the page. A viewer who opens its address sees "Only an
-operator or an administrator can ask a DNS server.".
+An operator and an administrator see the page, and so does each account with the right `modify` on
+`dns_client`. Another person can open its address. The page then says "This account cannot open this
+page", and reads nothing.
 
 The page keeps nothing. The form and the answer go when you leave the page, reload it or log out.
 The address of the page never holds the server, and the browser keeps no list of what you typed in

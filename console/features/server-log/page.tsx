@@ -11,8 +11,6 @@ import { NavLink } from "@/components/nav/link"
 import { PollBar } from "@/components/polling/poll-bar"
 import { Pager } from "@/components/tables/pager"
 import { Button } from "@/components/ui/button"
-import { EmptyPage } from "@/components/shell/empty-page"
-import { useSession } from "@/contexts/session"
 import { usePolling } from "@/hooks/use-polling"
 import { anyFilter } from "@/features/server-log/choices"
 import { ClearFilters, Filters } from "@/features/server-log/filters"
@@ -41,7 +39,6 @@ import {
 } from "@/features/server-log/reads"
 import { LineTable, type OpenLine } from "@/features/server-log/table"
 import type { LogLine } from "@/lib/api/logs"
-import { canOpen, SERVER_LOG_PATH } from "@/lib/navigation"
 import { NEWEST, type Walk } from "@/lib/page-walk"
 import { pollFailure } from "@/lib/polling/panel"
 import {
@@ -53,19 +50,8 @@ import {
   type ServerLogSize,
 } from "@/lib/polling/server-log-filters"
 
-// The sidebar shows the Server log to an operator and an administrator alone, because a line can
-// name an account, the address of a device and the path of a file. A viewer who opens the address
-// anyway sees that the page is closed, and the page reads nothing.
-export function ServerLogPage() {
-  const session = useSession()
-  // The dashboard layout shows no page without a session. The check on null is there for the type.
-  const allowed = session ? canOpen(session.identity.role, SERVER_LOG_PATH) : false
-  if (!allowed) return <EmptyPage title="nav.serverLog" emptyTitle="serverLog.closed" />
-  return <ServerLog />
-}
-
 // The page: the title and its intro, the filters, and the lines, one page at a time.
-function ServerLog() {
+export function ServerLogPage() {
   const { t } = useTranslation()
   const filters = parseServerLog(useSearch({ from: "/dashboard/logs" }))
   const navigate = useNavigate()

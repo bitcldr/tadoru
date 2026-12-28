@@ -19,7 +19,7 @@ import {
   zonePlaces,
 } from "../../../lib/places/table.ts"
 import type { Role } from "../../../lib/session/store.ts"
-import { ROOT } from "../../helpers.ts"
+import { ROOT, sessionOf } from "../../helpers.ts"
 
 // common.json, read once, because text() reads the file at each call.
 const MESSAGES: unknown = JSON.parse(readFileSync(join(ROOT, "i18n/locales/en/common.json"), "utf8"))
@@ -66,8 +66,8 @@ test("each id is unique", () => {
 
 test("the pages are the pages of the sidebar of the role, and Your account", () => {
   for (const role of ROLES) {
-    const pages = placesFor(role, t).filter((place) => place.kind === "page")
-    const sidebar = visibleNavigation(role).flatMap((group) => group.items.map((item) => item.path))
+    const pages = placesFor(sessionOf(role), t).filter((place) => place.kind === "page")
+    const sidebar = visibleNavigation(sessionOf(role)).flatMap((group) => group.items.map((item) => item.path))
     assert.deepEqual(
       pages.map((place) => place.href),
       [...sidebar, "/account/"],
@@ -77,16 +77,16 @@ test("the pages are the pages of the sidebar of the role, and Your account", () 
 })
 
 test("an operator and a viewer get no place of Accounts, and an admin gets it", () => {
-  assert.ok(placesFor("admin", t).some((place) => place.page === ACCOUNTS_PATH))
+  assert.ok(placesFor(sessionOf("admin"), t).some((place) => place.page === ACCOUNTS_PATH))
   for (const role of ["operator", "viewer"] as const) {
-    assert.ok(!placesFor(role, t).some((place) => place.page === ACCOUNTS_PATH), role)
+    assert.ok(!placesFor(sessionOf(role), t).some((place) => place.page === ACCOUNTS_PATH), role)
   }
 })
 
 // A line of the server log can name an account.
 test("a viewer gets no place of the Server log, and an operator and an admin get it", () => {
   const logs = (role: "admin" | "operator" | "viewer") =>
-    placesFor(role, t).filter((place) => place.page === SERVER_LOG_PATH)
+    placesFor(sessionOf(role), t).filter((place) => place.page === SERVER_LOG_PATH)
   assert.deepEqual(
     logs("viewer").map((place) => place.href),
     [],
@@ -103,13 +103,15 @@ test("a viewer gets no place of the Server log, and an operator and an admin get
 // The name of a key says who can change a zone, so a viewer gets no place of the page.
 test("the search box finds Shared keys by its name for an operator and an admin, and not for a viewer", () => {
   const found = (role: Role) =>
-    searchPlaces(placesFor(role, t), "shared keys").flatMap((group) => group.items.map((place) => place.href))
+    searchPlaces(placesFor(sessionOf(role), t), "shared keys").flatMap((group) =>
+      group.items.map((place) => place.href),
+    )
   for (const role of ["operator", "admin"] as const) assert.equal(found(role)[0], SHARED_KEYS_PATH, role)
   assert.ok(!found("viewer").includes(SHARED_KEYS_PATH))
 })
 
 test("a viewer gets each setting, because a viewer reads them on the settings pages", () => {
-  const settings = placesFor("viewer", t).filter((place) => place.kind === "setting")
+  const settings = placesFor(sessionOf("viewer"), t).filter((place) => place.kind === "setting")
   assert.equal(settings.length, FIELDS.length + SECRETS.length)
 })
 
@@ -167,7 +169,7 @@ test("the address of a tab opens its page with ?tab=, and the first tab with non
 })
 
 test("the trail names the places above each place", () => {
-  const trail = (id: string) => placesFor("admin", t).find((place) => place.id === id)?.trail
+  const trail = (id: string) => placesFor(sessionOf("admin"), t).find((place) => place.id === id)?.trail
   assert.deepEqual(trail("page:/zones/"), ["Serve"])
   assert.deepEqual(trail("page:/account/"), ["User menu"])
   assert.deepEqual(trail("tab:/settings/dns/:zones"), ["Settings", "DNS"])
@@ -177,7 +179,7 @@ test("the trail names the places above each place", () => {
 })
 
 test("a place takes its words from the keys of the page", () => {
-  const place = placesFor("viewer", t).find((each) => each.id === "setting:server:zones.ns_ttl")
+  const place = placesFor(sessionOf("viewer"), t).find((each) => each.id === "setting:server:zones.ns_ttl")
   assert.equal(place?.label, text("settingsFields.server.zones.ns_ttl.label"))
   // The box matches the short text under the label and the whole help of
   // the popup.
@@ -186,7 +188,7 @@ test("a place takes its words from the keys of the page", () => {
     `${text("settingsFields.server.zones.ns_ttl.short")} ${text("settingsFields.server.zones.ns_ttl.help")}`,
   )
   assert.equal(place?.key, "zones.ns_ttl")
-  const page = placesFor("viewer", t).find((each) => each.id === "page:/zones/")
+  const page = placesFor(sessionOf("viewer"), t).find((each) => each.id === "page:/zones/")
   assert.equal(page?.label, text("nav.zones"))
   assert.equal(page?.help, "")
   assert.equal(page?.key, "")
@@ -199,8 +201,8 @@ const ZONES = [
 
 test("each role gets the zones of the list, sorted by name, with no final dot", () => {
   for (const role of ROLES) {
-    assert.ok(seesZones(role), role)
-    const zones = zonePlaces(ZONES, role, t)
+    assert.ok(seesZones(sessionOf(role)), role)
+    const zones = zonePlaces(ZONES, sessionOf(role), t)
     assert.deepEqual(
       zones.map((place) => [place.id, place.kind, place.label]),
       [
@@ -213,7 +215,7 @@ test("each role gets the zones of the list, sorted by name, with no final dot", 
 })
 
 test("a zone opens the page of the zone, and its trail is the Zones page", () => {
-  const [zone] = zonePlaces([{ id: "home-lan", name: "home.lan." }], "viewer", t)
+  const [zone] = zonePlaces([{ id: "home-lan", name: "home.lan." }], sessionOf("viewer"), t)
   assert.equal(zone?.href, "/zones/home-lan/")
   assert.equal(zone?.page, "/zones/")
   assert.deepEqual(zone?.trail, ["Serve", "Zones"])
@@ -222,17 +224,17 @@ test("a zone opens the page of the zone, and its trail is the Zones page", () =>
 })
 
 test("the id of a zone goes into the path as one part", () => {
-  const [zone] = zonePlaces([{ id: "a/b", name: "odd." }], "viewer", t)
+  const [zone] = zonePlaces([{ id: "a/b", name: "odd." }], sessionOf("viewer"), t)
   assert.equal(zone?.href, "/zones/a%2Fb/")
 })
 
 test("the root zone shows as a dot", () => {
-  const [zone] = zonePlaces([{ id: "root", name: "." }], "viewer", t)
+  const [zone] = zonePlaces([{ id: "root", name: "." }], sessionOf("viewer"), t)
   assert.equal(zone?.label, ".")
 })
 
 test("no list gives no zone", () => {
-  assert.deepEqual(zonePlaces([], "admin", t), [])
+  assert.deepEqual(zonePlaces([], sessionOf("admin"), t), [])
 })
 
 // The box finds each secret as it finds a field, right after the field

@@ -12,7 +12,7 @@ import { formatHour, formatHourOfDate } from "../../lib/format.ts"
 import { DAY_MS } from "../../lib/hours.ts"
 import { canOpen } from "../../lib/navigation.ts"
 import type { Phrase } from "../../lib/phrase.ts"
-import type { Role } from "../../lib/session/store.ts"
+import type { Session } from "../../lib/session/store.ts"
 import { restartProblem } from "./info.ts"
 
 export type HealthLevel = "failing" | "degraded" | "normal"
@@ -506,11 +506,11 @@ function transferIdentityProblem(identity: TransferIdentity): HealthProblem {
   }
 }
 
-// The link of a problem for the role of the user: a page that the role cannot open, such as
+// The link of a problem for the user: a page that the account cannot open, such as
 // Shared keys for a viewer, gets no link.
-export function problemLink(problem: HealthProblem, role: Role | null): HealthPage | undefined {
-  if (problem.href === undefined || role === null) return problem.href
-  return canOpen(role, problem.href) ? problem.href : undefined
+export function problemLink(problem: HealthProblem, session: Session | null): HealthPage | undefined {
+  if (problem.href === undefined || session === null) return problem.href
+  return canOpen(session, problem.href) ? problem.href : undefined
 }
 
 // The setting that each problem of the query log opens: the first of the section "Query log

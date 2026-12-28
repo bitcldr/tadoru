@@ -5,10 +5,10 @@ signs a DNS message with a secret that two servers share. With a shared key, a p
 transfer a zone, send a NOTIFY or send an update that this server trusts. To open the page, click
 "Shared keys" in the Serve group of the sidebar. Its address is `/settings/keys/`.
 
-Only an operator and an administrator see the page, because the name of a key says who can change
-a zone. A viewer who opens the address gets the line "Only an operator or an administrator can see
-this page.", and the page reads nothing. An operator gets the line "Only an administrator can add
-or remove a key." under the intro.
+An operator and an administrator see the page, and so does each account with the right `modify` on
+`node`, because the name of a key says who can change a zone. Another person can open the address. The
+page then says "This account cannot open this page", and reads nothing. A person who is not an
+administrator gets the line "Only an administrator can add or remove a key." under the intro.
 
 The page reads the list at its open. Click "Read again" to read it once more. The page does not read
 the list by itself, because the keys change only by a change of a key.

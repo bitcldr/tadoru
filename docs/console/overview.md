@@ -1,13 +1,27 @@
 # The Overview
 
-The overview is the first page after you log in. It tells you whether the server is healthy, and
-how many queries it answered. To open it, click "Overview" in the sidebar.
+The overview is the first page after you log in, if your account can read a part of it. It tells you
+whether the server is healthy, and how many queries it answered. To open it, click "Overview" in the
+sidebar.
 
 From top to bottom, the page shows the title with the status icon, then the time range and the
 poll bar on one row, then three grouped cards. On a narrow screen, such as a phone, the poll bar is under
 the time range. Under the cards are the chart "Queries per hour, by answer" and the panel "Active
 devices per hour", then the panel "Upstream servers". Under them are three top lists. At the bottom are four rings: "How answered",
 "Record types", "Response codes" and "Transports". On a wide screen, they stand two to a row.
+
+The page shows only the parts that your account can read. An administrator, an operator and a viewer see
+all of them. An account with other rights sees these:
+
+| Right                | What the page shows                                                                                 |
+| -------------------- | --------------------------------------------------------------------------------------------------- |
+| `view` on `queries`  | The time range, the cards "Query activity" and "Response time", the charts, the lists and the rings |
+| `view` on `blocking` | The card "Blocklists"                                                                               |
+| `view` on `node`     | The status icon, the problems, and the part about releases                                          |
+
+The names of the top devices need `view` on `clients` too. Without it, the list shows addresses. With
+none of the three rights, the page is not in the sidebar. [The
+Console](the-console.md#what-you-see-with-other-rights) says which page opens then.
 
 On a new server, or when no device asked it in the time range, a box above the cards says what to do
 next: set the address of the server on your router, add a blocklist, and ask a name with the DNS client.
@@ -292,11 +306,11 @@ A problem with a link opens the page where you fix it. Click the words of the pr
 
 ### What the update check found
 
-"Check for updates" is a switch on the tab "Disk and API" of the This node page. While it is on,
-the panel of the status icon has a part about releases. The part comes after the problems and
-before "Running since", with a line above it. A newer release is not a problem, so the icon keeps
-its color. A failed check does not change the icon either. Every role sees the part. While the
-check is off, the part is not there.
+"Check for updates" is a switch on the tab "Disk and API" of the This node page. While it is on, the
+panel of the status icon has a part about releases. The part comes after the problems and before "Running
+since", with a line above it. A newer release is not a problem, so the icon keeps its color. A failed
+check does not change the icon either. Each person who sees the icon sees the part. While the check is
+off, the part is not there.
 
 The part says one of these things, for a server that runs 0.1.0:
 

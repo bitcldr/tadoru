@@ -14,11 +14,14 @@ import {
   oldZoneAddress,
   searchHref,
   SHARED_KEYS_PATH,
+  startPath,
   zoneRedirect,
   topCrumbs,
   visibleNavigation,
 } from "../../lib/navigation.ts"
-import type { Role } from "../../lib/session/store.ts"
+import { LEVELS, type Section } from "../../lib/session/rights.ts"
+import type { Rights, Role, Session } from "../../lib/session/store.ts"
+import { sessionOf } from "../helpers.ts"
 
 const ROLES: Role[] = ["admin", "operator", "viewer"]
 
@@ -87,7 +90,7 @@ test("every path of navigation starts and ends in a slash", () => {
 })
 
 test("visibleNavigation shows Accounts to an administrator only", () => {
-  const paths = (role: Role) => flatten(visibleNavigation(role)).map((row) => row.path)
+  const paths = (role: Role) => flatten(visibleNavigation(sessionOf(role))).map((row) => row.path)
   assert.ok(paths("admin").includes("/settings/accounts/"))
   assert.deepEqual(
     paths("admin"),
@@ -100,48 +103,138 @@ test("visibleNavigation shows Accounts to an administrator only", () => {
   assert.equal(paths("viewer").length, 12)
 })
 
+// The rights that the server sends for each role with no group and no own right.
+const levels = (names: string, level: string) => names.split(" ").map((section) => ({ section, level }))
+const WRITER = [
+  ...levels("zones", "delete"),
+  ...levels("blocking clients resolver node cache", "modify"),
+  ...levels("queries", "delete"),
+  ...levels("logs", "view"),
+  ...levels("dns_client history", "modify"),
+]
+const USUAL: Record<Role, Partial<Rights>> = {
+  admin: { admin: true, sections: WRITER },
+  operator: { sections: WRITER },
+  viewer: { sections: levels("zones blocking clients resolver node cache queries history", "view") },
+  limited: {},
+}
+
+// The pages that each role opened when the sidebar went by the role: all but these.
+const CLOSED: Record<Role, readonly string[]> = {
+  admin: [],
+  operator: ["/settings/accounts/"],
+  viewer: ["/logs/", "/settings/keys/", "/tools/dns-client/", "/settings/accounts/"],
+  limited: SIDEBAR_ROWS.map((row) => row.path),
+}
+
+const shown = (session: Session | null) => flatten(visibleNavigation(session)).map((row) => row.path)
+
+test("each role with its usual rights opens the same pages as by its role, one by one", () => {
+  for (const role of ["admin", "operator", "viewer", "limited"] as const) {
+    for (const session of [sessionOf(role), sessionOf(role, USUAL[role])]) {
+      const words = `${role} ${session.rights ? "with rights" : "by its role"}`
+      for (const { path } of SIDEBAR_ROWS) {
+        const open = !CLOSED[role].includes(path)
+        assert.equal(canOpen(session, path), open, `${words}: ${path}`)
+        assert.equal(shown(session).includes(path), open, `${words}: ${path} in the sidebar`)
+      }
+      assert.equal(startPath(session), role === "limited" ? "/account/" : "/", words)
+    }
+  }
+})
+
+test("an account with one right sees the pages of that right alone, and starts on the first of them", () => {
+  const pages: Record<Section, { view: readonly string[]; modify?: readonly string[] }> = {
+    zones: { view: ["/zones/"] },
+    blocking: { view: ["/", "/blocklists/", "/rules/", "/tools/search-lists/", "/settings/blocking/"] },
+    clients: { view: ["/devices/"] },
+    resolver: { view: ["/settings/dns/"] },
+    node: { view: ["/", "/settings/node/"], modify: ["/", "/settings/keys/", "/settings/node/"] },
+    cache: { view: ["/cache/"] },
+    queries: { view: ["/", "/queries/"] },
+    logs: { view: ["/logs/"] },
+    dns_client: { view: [], modify: ["/tools/dns-client/"] },
+    history: { view: ["/settings/audit/"] },
+  }
+  for (const section of Object.keys(LEVELS) as Section[]) {
+    for (const level of LEVELS[section]) {
+      const session = sessionOf("limited", { sections: [{ section, level }] })
+      const wanted = (level === "view" ? undefined : pages[section].modify) ?? pages[section].view
+      assert.deepEqual(shown(session), wanted, `${section} ${level}`)
+      assert.equal(startPath(session), wanted[0], `${section} ${level}`)
+      assert.equal(canOpen(session, "/account/"), true)
+    }
+  }
+})
+
+test("an account with a right on one zone sees Zones alone, and starts there", () => {
+  for (const level of ["view", "modify", "delete"]) {
+    const session = sessionOf("limited", { zones: [{ zone: "home.lan.", level }] })
+    assert.deepEqual(shown(session), ["/zones/"], level)
+    assert.equal(startPath(session), "/zones/", level)
+    assert.equal(canOpen(session, "/zones/home-lan/"), true, level)
+  }
+})
+
+test("a right that the console does not know opens no page, and hides no page of another right", () => {
+  const sections = [
+    { section: "cluster", level: "view" },
+    { section: "logs", level: "own" },
+    { section: "cache", level: "view" },
+  ]
+  assert.deepEqual(shown(sessionOf("limited", { sections, zones: [{ zone: "home.lan.", level: "own" }] })), ["/cache/"])
+})
+
+test("every right on every section opens every page but Accounts, and an admin of a group opens it", () => {
+  const all = sessionOf("limited", { sections: WRITER, zones: [{ zone: "home.lan.", level: "delete" }] })
+  assert.equal(canOpen(all, "/settings/accounts/"), false)
+  assert.equal(shown(all).length, 15)
+  assert.equal(canOpen(sessionOf("viewer", { admin: true }), "/settings/accounts/"), true)
+  assert.deepEqual(shown(null), [])
+})
+
 // The route of the DNS client takes an operator and an administrator alone.
 test("visibleNavigation and canOpen give the DNS client to an operator and an administrator only", () => {
-  const paths = (role: Role) => flatten(visibleNavigation(role)).map((row) => row.path)
+  const paths = (role: Role) => flatten(visibleNavigation(sessionOf(role))).map((row) => row.path)
   assert.equal(DNS_CLIENT_PATH, "/tools/dns-client/")
   assert.ok(paths("admin").includes(DNS_CLIENT_PATH))
   assert.ok(paths("operator").includes(DNS_CLIENT_PATH))
   assert.ok(!paths("viewer").includes(DNS_CLIENT_PATH))
-  assert.equal(canOpen("viewer", DNS_CLIENT_PATH), false)
-  assert.equal(canOpen("viewer", "/tools/dns-client"), false)
-  assert.equal(canOpen("operator", DNS_CLIENT_PATH), true)
-  assert.equal(canOpen("admin", DNS_CLIENT_PATH), true)
+  assert.equal(canOpen(sessionOf("viewer"), DNS_CLIENT_PATH), false)
+  assert.equal(canOpen(sessionOf("viewer"), "/tools/dns-client"), false)
+  assert.equal(canOpen(sessionOf("operator"), DNS_CLIENT_PATH), true)
+  assert.equal(canOpen(sessionOf("admin"), DNS_CLIENT_PATH), true)
 })
 
 // A line of the log can name an account, the address of a device and the path of a file.
 test("visibleNavigation and canOpen give the Server log to an operator and an administrator only", () => {
-  const paths = (role: Role) => flatten(visibleNavigation(role)).map((row) => row.path)
+  const paths = (role: Role) => flatten(visibleNavigation(sessionOf(role))).map((row) => row.path)
   assert.ok(paths("admin").includes("/logs/"))
   assert.ok(paths("operator").includes("/logs/"))
   assert.ok(!paths("viewer").includes("/logs/"))
-  assert.equal(canOpen("viewer", "/logs/"), false)
-  assert.equal(canOpen("viewer", "/logs"), false)
-  assert.equal(canOpen("operator", "/logs/"), true)
-  assert.equal(canOpen("admin", "/logs/"), true)
+  assert.equal(canOpen(sessionOf("viewer"), "/logs/"), false)
+  assert.equal(canOpen(sessionOf("viewer"), "/logs"), false)
+  assert.equal(canOpen(sessionOf("operator"), "/logs/"), true)
+  assert.equal(canOpen(sessionOf("admin"), "/logs/"), true)
 })
 
 // The read of the keys refuses a viewer, because the name of a key says who can change a zone.
 test("visibleNavigation and canOpen give Shared keys to an operator and an administrator only", () => {
-  const paths = (role: Role) => flatten(visibleNavigation(role)).map((row) => row.path)
+  const paths = (role: Role) => flatten(visibleNavigation(sessionOf(role))).map((row) => row.path)
   assert.equal(SHARED_KEYS_PATH, "/settings/keys/")
   assert.ok(paths("admin").includes(SHARED_KEYS_PATH))
   assert.ok(paths("operator").includes(SHARED_KEYS_PATH))
   assert.ok(!paths("viewer").includes(SHARED_KEYS_PATH))
-  assert.equal(canOpen("viewer", SHARED_KEYS_PATH), false)
-  assert.equal(canOpen("viewer", "/settings/keys"), false)
-  assert.equal(canOpen("operator", SHARED_KEYS_PATH), true)
-  assert.equal(canOpen("admin", SHARED_KEYS_PATH), true)
+  assert.equal(canOpen(sessionOf("viewer"), SHARED_KEYS_PATH), false)
+  assert.equal(canOpen(sessionOf("viewer"), "/settings/keys"), false)
+  assert.equal(canOpen(sessionOf("operator"), SHARED_KEYS_PATH), true)
+  assert.equal(canOpen(sessionOf("admin"), SHARED_KEYS_PATH), true)
 })
 
 test("visibleNavigation keeps every group, and does not change navigation", () => {
   for (const role of ROLES) {
     assert.deepEqual(
-      visibleNavigation(role).map((group) => group.label),
+      visibleNavigation(sessionOf(role)).map((group) => group.label),
       navigation.map((group) => group.label),
     )
   }
@@ -150,18 +243,18 @@ test("visibleNavigation keeps every group, and does not change navigation", () =
 
 test("visibleNavigation removes a group with no item left for the role", () => {
   const groups = [
-    { label: "nav.monitor", items: [{ label: "nav.overview", path: "/" }] },
+    { label: "nav.monitor", items: [{ label: "nav.overview", path: "/", needs: [["node", "view"]] as const }] },
     {
       label: "nav.settings",
-      items: [{ label: "nav.accounts", path: "/settings/accounts/", roles: ["admin"] as const }],
+      items: [{ label: "nav.accounts", path: "/settings/accounts/", needs: ["admin"] as const }],
     },
   ]
   assert.deepEqual(
-    visibleNavigation("viewer", groups).map((group) => group.label),
+    visibleNavigation(sessionOf("viewer"), groups).map((group) => group.label),
     ["nav.monitor"],
   )
   assert.deepEqual(
-    visibleNavigation("admin", groups).map((group) => group.label),
+    visibleNavigation(sessionOf("admin"), groups).map((group) => group.label),
     ["nav.monitor", "nav.settings"],
   )
 })
@@ -183,25 +276,25 @@ test("isCurrentPage does not mark another page or a page with the same start", (
 })
 
 test("canOpen lets an administrator open every page", () => {
-  for (const { path } of flatten(navigation)) assert.equal(canOpen("admin", path), true, path)
+  for (const { path } of flatten(navigation)) assert.equal(canOpen(sessionOf("admin"), path), true, path)
 })
 
 test("canOpen keeps Accounts from a user who is not an administrator", () => {
   for (const role of ROLES.filter((r) => r !== "admin")) {
-    assert.equal(canOpen(role, "/settings/accounts/"), false, role)
-    assert.equal(canOpen(role, "/settings/dns/"), true, role)
+    assert.equal(canOpen(sessionOf(role), "/settings/accounts/"), false, role)
+    assert.equal(canOpen(sessionOf(role), "/settings/dns/"), true, role)
   }
 })
 
 test("canOpen reads a path without its last slash as the page", () => {
   for (const role of ROLES.filter((r) => r !== "admin")) {
-    assert.equal(canOpen(role, "/settings/accounts"), false, role)
+    assert.equal(canOpen(sessionOf(role), "/settings/accounts"), false, role)
   }
-  assert.equal(canOpen("admin", "/settings/accounts"), true)
+  assert.equal(canOpen(sessionOf("admin"), "/settings/accounts"), true)
 })
 
 test("canOpen lets every role open a path that is not in navigation", () => {
-  for (const role of ROLES) assert.equal(canOpen(role, "/account/"), true, role)
+  for (const role of ROLES) assert.equal(canOpen(sessionOf(role), "/account/"), true, role)
 })
 
 test("findPage gives the group and item of a page, with or without the last slash", () => {
@@ -235,7 +328,7 @@ test("isCurrentItem marks the item for its own path and for a child path", () =>
   assert.equal(isCurrentItem(item, "/zones/"), true)
   assert.equal(isCurrentItem(item, "/zones/home-arpa"), true)
   assert.equal(isCurrentItem(item, "/zones/home-arpa/records/"), false)
-  assert.equal(isCurrentItem({ label: "nav.cache", path: "/cache/" }, "/zones/home-arpa/"), false)
+  assert.equal(isCurrentItem({ path: "/cache/" }, "/zones/home-arpa/"), false)
 })
 
 test("matchesPattern matches one part of the path for each $ part", () => {
@@ -294,16 +387,16 @@ test("canOpen gives a child path the roles of its item", () => {
         {
           label: "nav.accounts",
           path: "/settings/accounts/",
-          roles: ["admin"] as const,
+          needs: ["admin"] as const,
           children: ["/settings/accounts/one/"],
         },
       ],
     },
   ]
-  assert.equal(canOpen("viewer", "/settings/accounts/one/", groups), false)
-  assert.equal(canOpen("operator", "/settings/accounts/one", groups), false)
-  assert.equal(canOpen("admin", "/settings/accounts/one/", groups), true)
-  assert.equal(canOpen("viewer", "/elsewhere/", groups), true)
+  assert.equal(canOpen(sessionOf("viewer"), "/settings/accounts/one/", groups), false)
+  assert.equal(canOpen(sessionOf("operator"), "/settings/accounts/one", groups), false)
+  assert.equal(canOpen(sessionOf("admin"), "/settings/accounts/one/", groups), true)
+  assert.equal(canOpen(sessionOf("viewer"), "/elsewhere/", groups), true)
 })
 
 test("topCrumbs gives the group and the page, and the page of your account alone", () => {

@@ -286,7 +286,7 @@ test("a refusal of one row hides its facts, and the list reads again", async () 
 test("a limited account that a group makes an administrator sees each kind, and no line about administrators", async () => {
   const user = userEvent.setup()
   const { calls } = playServer({ entry: () => json(ROWS[0]) })
-  open("?ledger=sessions", "limited", { admin: true, sections: [] })
+  open("?ledger=sessions", "limited", { admin: true, sections: [], zones: [] })
   const table = await findTable()
   assert.equal(asked(calls)[0]?.get("ledger"), "sessions")
   await within(table).findByText("kim")

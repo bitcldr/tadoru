@@ -1,9 +1,8 @@
-import { useQuery } from "@tanstack/react-query"
 import { RiExternalLinkLine } from "@remixicon/react"
 import { useEffect } from "react"
 import { useTranslation } from "react-i18next"
 
-import { infoQuery } from "@/lib/api/info"
+import { useInfo } from "@/hooks/use-info"
 import { info } from "@/lib/feedback/toast"
 import { markShown, wasShown } from "@/lib/release-seen"
 import { newerRelease } from "@/lib/update"
@@ -20,7 +19,7 @@ export const RELEASE_TOAST_MS = 10_000
 // too. The sidebar line and the popup still name a release whose toast this tab showed.
 export function ReleaseToast() {
   const { t } = useTranslation()
-  const answer = useQuery(infoQuery()).data
+  const answer = useInfo().data
   const release = answer ? newerRelease(answer) : null
   const latest = release?.latest ?? null
   const url = release?.url ?? null

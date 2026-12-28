@@ -32,7 +32,7 @@ import { enterKey, noneKey, type PlaceGroup, searchPlaces, zonesNote } from "@/l
 import { isCurrentPage } from "@/lib/navigation"
 import { isApple, MODAL_PARTS, opensSearch, shortcutOf } from "@/lib/places/shortcut"
 import { type Place, type PlaceKind, placesFor, seesZones, zonePlaces } from "@/lib/places/table"
-import type { Role } from "@/lib/session/store"
+import type { Session } from "@/lib/session/store"
 import { cn } from "@/lib/utils"
 
 // The icon at the start of a result, by its kind: an arrow for a page or a
@@ -65,7 +65,6 @@ export function SearchBox() {
   const pathname = useLocation({ select: (location) => location.pathname })
   const apple = useMemo(() => isApple(navigator.platform), [])
   const keys = shortcutOf(apple)
-  const role = session?.identity.role ?? "viewer"
 
   const change = useCallback((next: boolean) => {
     if (next) setChoice(null)
@@ -144,7 +143,14 @@ export function SearchBox() {
           className="bg-popover ring-foreground/10 flex min-h-0 flex-col overflow-hidden rounded-xl ring-1"
           role="presentation"
         >
-          <SearchPanel open={open} role={role} query={query} onQuery={setQuery} onChoose={choose} onClose={change} />
+          <SearchPanel
+            open={open}
+            session={session}
+            query={query}
+            onQuery={setQuery}
+            onChoose={choose}
+            onClose={change}
+          />
         </div>
       </DialogContent>
     </Dialog>
@@ -169,7 +175,7 @@ const KEY_CAP = "bg-background inline-flex h-5 min-w-5 items-center justify-cent
 
 type PanelProps = {
   open: boolean
-  role: Role
+  session: Session | null
   query: string
   onQuery: (query: string) => void
   onChoose: (place: Place | null) => void
@@ -182,16 +188,16 @@ type PanelProps = {
 // too. While the Zones page holds the list, the box uses it with no read.
 // The pages and the settings match while the list reads, and when its
 // read fails.
-function SearchPanel({ open, role, query, onQuery, onChoose, onClose }: PanelProps) {
+function SearchPanel({ open, session, query, onQuery, onChoose, onClose }: PanelProps) {
   const { t } = useTranslation()
   // A list in the cache, such as the one of the Zones page, serves as it is.
   const read = useQuery({
     ...zonesQuery(),
-    enabled: seesZones(role),
+    enabled: seesZones(session),
     refetchOnMount: (query) => query.state.data === undefined,
   })
-  const places = useMemo(() => placesFor(role, t), [role, t])
-  const zones = useMemo(() => zonePlaces(read.data?.data ?? [], role, t), [read.data, role, t])
+  const places = useMemo(() => placesFor(session, t), [session, t])
+  const zones = useMemo(() => zonePlaces(read.data?.data ?? [], session, t), [read.data, session, t])
   const all = useMemo(() => [...places, ...zones], [places, zones])
   const groups = useMemo(() => searchPlaces(all, query), [all, query])
   const note = zonesNote({ loading: read.isLoading, failed: read.isError && read.data === undefined }, query)

@@ -112,6 +112,16 @@ export function endsSession(problem: Problem): boolean {
   return problem.status === 401 || (problem.status === 403 && problem.type === FORGERY_TOKEN_PROBLEM_TYPE)
 }
 
+// The server refuses a request that the account has no right to with the first
+// type, and a change that touches a part that the account cannot change with
+// the second.
+const NO_RIGHT_PROBLEM_TYPES: readonly string[] = ["/problems/forbidden", "/problems/not-permitted"]
+
+// True when the problem means that the account does not have a right.
+export function lacksRight(problem: Problem): boolean {
+  return problem.status === 403 && NO_RIGHT_PROBLEM_TYPES.includes(problem.type)
+}
+
 export type ConsoleProblemType =
   | typeof NETWORK_PROBLEM_TYPE
   | typeof BAD_BODY_PROBLEM_TYPE

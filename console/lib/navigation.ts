@@ -3,10 +3,10 @@
 // Labels are i18next keys, not English text. Each path ends in "/", because the
 // router uses trailingSlash.
 
-import type { Role } from "./session/store.ts"
+import { can, canSomeZone, type Level, type Section } from "./session/rights.ts"
+import { isAdmin, type Session } from "./session/store.ts"
 
-// The paths of the pages that are not in the sidebar, and of Accounts, the
-// Server log, the DNS client and Shared keys, which their pages check.
+// The paths of the pages that are not in the sidebar, and of those that other files name.
 export const LOGIN_PATH = "/login/"
 export const SETUP_PATH = "/setup/"
 export const ACCOUNT_PATH = "/account/"
@@ -15,11 +15,14 @@ export const SERVER_LOG_PATH = "/logs/"
 export const DNS_CLIENT_PATH = "/tools/dns-client/"
 export const SHARED_KEYS_PATH = "/settings/keys/"
 
+// What opens a page: a level on a section, "zone" for a right to view one zone at least, or "admin".
+export type Need = readonly [Section, Level] | "zone" | "admin"
+
 export type NavigationItem<Path extends string = string> = {
   label: string
   path: Path
-  // The roles that see the item. An item without roles is for every role.
-  roles?: readonly Role[]
+  // What the account needs to see the item. Any one of them is enough.
+  needs: readonly Need[]
   // The patterns of pages that belong to this item and are not in the
   // sidebar, such as /zones/$id/ for the page of one zone. A part that
   // starts with "$" matches any one part of a path. findPage and
@@ -36,45 +39,53 @@ export const navigation = [
   {
     label: "nav.monitor",
     items: [
-      { label: "nav.overview", path: "/" },
-      { label: "nav.queries", path: "/queries/" },
-      { label: "nav.cache", path: "/cache/" },
+      // The page shows the cards that the account can read, so it needs the right to one of them.
+      {
+        label: "nav.overview",
+        path: "/",
+        needs: [
+          ["queries", "view"],
+          ["blocking", "view"],
+          ["node", "view"],
+        ],
+      },
+      { label: "nav.queries", path: "/queries/", needs: [["queries", "view"]] },
+      { label: "nav.cache", path: "/cache/", needs: [["cache", "view"]] },
       // A line can name an account, the address of a device and the path of a file.
-      { label: "nav.serverLog", path: SERVER_LOG_PATH, roles: ["operator", "admin"] },
+      { label: "nav.serverLog", path: SERVER_LOG_PATH, needs: [["logs", "view"]] },
     ],
   },
   {
     label: "nav.filter",
     items: [
-      { label: "nav.blocklists", path: "/blocklists/" },
-      { label: "nav.rules", path: "/rules/" },
-      { label: "nav.devices", path: "/devices/" },
+      { label: "nav.blocklists", path: "/blocklists/", needs: [["blocking", "view"]] },
+      { label: "nav.rules", path: "/rules/", needs: [["blocking", "view"]] },
+      { label: "nav.devices", path: "/devices/", needs: [["clients", "view"]] },
     ],
   },
   {
     label: "nav.serve",
     items: [
-      { label: "nav.zones", path: "/zones/", children: ["/zones/$id/"] },
-      // The read refuses a viewer, because the name of a key says who can change a zone.
-      { label: "nav.sharedKeys", path: SHARED_KEYS_PATH, roles: ["operator", "admin"] },
+      { label: "nav.zones", path: "/zones/", needs: ["zone"], children: ["/zones/$id/"] },
+      // The read needs the right to change the node, because the name of a key says who can change a zone.
+      { label: "nav.sharedKeys", path: SHARED_KEYS_PATH, needs: [["node", "modify"]] },
     ],
   },
   {
     label: "nav.tools",
     items: [
-      { label: "nav.searchLists", path: "/tools/search-lists/" },
-      // The route takes an operator and an administrator alone.
-      { label: "nav.dnsClient", path: DNS_CLIENT_PATH, roles: ["operator", "admin"] },
+      { label: "nav.searchLists", path: "/tools/search-lists/", needs: [["blocking", "view"]] },
+      { label: "nav.dnsClient", path: DNS_CLIENT_PATH, needs: [["dns_client", "modify"]] },
     ],
   },
   {
     label: "nav.settings",
     items: [
-      { label: "nav.dns", path: "/settings/dns/" },
-      { label: "nav.node", path: "/settings/node/" },
-      { label: "nav.blocking", path: "/settings/blocking/" },
-      { label: "nav.accounts", path: ACCOUNTS_PATH, roles: ["admin"] },
-      { label: "nav.audit", path: "/settings/audit/" },
+      { label: "nav.dns", path: "/settings/dns/", needs: [["resolver", "view"]] },
+      { label: "nav.node", path: "/settings/node/", needs: [["node", "view"]] },
+      { label: "nav.blocking", path: "/settings/blocking/", needs: [["blocking", "view"]] },
+      { label: "nav.accounts", path: ACCOUNTS_PATH, needs: ["admin"] },
+      { label: "nav.audit", path: "/settings/audit/", needs: [["history", "view"]] },
     ],
   },
 ] as const satisfies readonly NavigationGroup[]
@@ -85,32 +96,44 @@ export type PagePath = (typeof navigation)[number]["items"][number]["path"]
 
 const groups: readonly NavigationGroup<PagePath>[] = navigation
 
-// An item without roles is for every role.
-function allowed(item: NavigationItem, role: Role): boolean {
-  return !item.roles || item.roles.includes(role)
+function has(session: Session | null, need: Need): boolean {
+  if (need === "admin") return isAdmin(session)
+  if (need === "zone") return canSomeZone(session, "view")
+  return can(session, ...need)
 }
 
-// Gives the groups and items that the role can see. A group with no item
+function allowed(item: NavigationItem, session: Session | null): boolean {
+  return item.needs.some((need) => has(session, need))
+}
+
+// Gives the groups and items that the account can see. A group with no item
 // left is removed. Tests give their own groups.
-export function visibleNavigation(role: Role): NavigationGroup<PagePath>[]
+export function visibleNavigation(session: Session | null): NavigationGroup<PagePath>[]
 export function visibleNavigation<Path extends string>(
-  role: Role,
+  session: Session | null,
   from: readonly NavigationGroup<Path>[],
 ): NavigationGroup<Path>[]
-export function visibleNavigation(role: Role, from: readonly NavigationGroup[] = groups): NavigationGroup[] {
+export function visibleNavigation(
+  session: Session | null,
+  from: readonly NavigationGroup[] = groups,
+): NavigationGroup[] {
   return from
-    .map((group) => ({ label: group.label, items: group.items.filter((item) => allowed(item, role)) }))
+    .map((group) => ({ label: group.label, items: group.items.filter((item) => allowed(item, session)) }))
     .filter((group) => group.items.length > 0)
 }
 
-// Tells whether the role can open the page at the path, with or without its
-// last slash. A child path has the roles of its item. A path that is not in navigation, such as Your account, is
-// open to every role.
-export function canOpen(role: Role, path: string): boolean
-export function canOpen(role: Role, path: string, from: readonly NavigationGroup[]): boolean
-export function canOpen(role: Role, path: string, from: readonly NavigationGroup[] = groups): boolean {
+// Tells whether the account can open the page at the path, with or without its
+// last slash. A child path has the needs of its item. A path that is not in navigation, such as Your account, is
+// open to every account.
+export function canOpen(session: Session | null, path: string, from: readonly NavigationGroup[] = groups): boolean {
   const item = from.flatMap((group) => group.items).find((entry) => isCurrentItem(entry, path))
-  return !item || allowed(item, role)
+  return !item || allowed(item, session)
+}
+
+// The page that the console opens for the account: the first page of its sidebar, which is Overview
+// where the account can see it, or Your account where the sidebar has no page.
+export function startPath(session: Session | null): PagePath | typeof ACCOUNT_PATH {
+  return visibleNavigation(session)[0]?.items[0]?.path ?? ACCOUNT_PATH
 }
 
 // Tells whether the item is the page at the path. The browser can give the
@@ -133,7 +156,7 @@ export function matchesPattern(pattern: string, pathname: string): boolean {
 }
 
 // Tells whether the path is the page of the item or one of its children.
-export function isCurrentItem(item: NavigationItem, pathname: string): boolean {
+export function isCurrentItem(item: Pick<NavigationItem, "path" | "children">, pathname: string): boolean {
   return (
     isCurrentPage(item.path, pathname) || (item.children?.some((child) => matchesPattern(child, pathname)) ?? false)
   )

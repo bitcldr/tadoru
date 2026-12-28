@@ -4,7 +4,6 @@ import { useTranslation } from "react-i18next"
 
 import { Page, PageHeader } from "@/components/shell/page-header"
 import { Empty, Failure, Loading, StaleProblem } from "@/components/feedback/states"
-import { EmptyPage } from "@/components/shell/empty-page"
 import { Button } from "@/components/ui/button"
 import { useSession } from "@/contexts/session"
 import { NewKeyDrawer } from "@/features/shared-keys/new-key"
@@ -13,23 +12,13 @@ import { KeyTable } from "@/features/shared-keys/table"
 import { beforeOf, faultLines } from "@/features/shared-keys/view"
 import { keys } from "@/lib/api/keys"
 import { type TsigKeys, tsigKeysQuery } from "@/lib/api/tsig-keys"
-import { canOpen, SHARED_KEYS_PATH } from "@/lib/navigation"
-
-// The sidebar shows Shared keys to an operator and an administrator alone, because the name of a
-// key says who can change a zone. A viewer who opens the address anyway sees that the page is
-// closed, and the page reads nothing.
-export function SharedKeysPage() {
-  const session = useSession()
-  // The dashboard layout shows no page without a session. The check on null is there for the type.
-  const allowed = session ? canOpen(session.identity.role, SHARED_KEYS_PATH) : false
-  if (!allowed) return <EmptyPage title="nav.sharedKeys" emptyTitle="sharedKeys.closed" />
-  return <SharedKeys admin={session?.identity.role === "admin"} />
-}
+import { isAdmin } from "@/lib/session/store"
 
 // The page: the title and its intro, and the keys of the server. It reads on open and on "Read
 // again", and does not poll. An admin gets "New key", also during a fault, because the next change
 // of a key reads the file again first.
-function SharedKeys({ admin }: { admin: boolean }) {
+export function SharedKeysPage() {
+  const admin = isAdmin(useSession())
   const { t } = useTranslation()
   const client = useQueryClient()
   const read = useQuery(tsigKeysQuery())

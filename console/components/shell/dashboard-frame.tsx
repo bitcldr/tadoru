@@ -4,6 +4,7 @@ import { useEffect } from "react"
 
 import { Loading } from "@/components/feedback/states"
 import { ContractLine } from "@/components/shell/contract-line"
+import { PageGuard } from "@/components/shell/page-guard"
 import { ReleaseToast } from "@/components/shell/release-toast"
 import { SessionUnreachable } from "@/components/shell/session-unreachable"
 import { ShellSidebar } from "@/components/shell/sidebar"
@@ -17,7 +18,8 @@ import { leaveSession } from "@/lib/api/end-session"
 import { loginAddress } from "@/lib/session/login-address"
 import { sidebarOpenFromCookie } from "@/lib/sidebar-state"
 
-// The frame of every page but login and setup: the sidebar, the top bar and the contract line.
+// The frame of every page but login and setup: the sidebar, the top bar, the contract line and the
+// guard of the page.
 // On a wide screen, the page sits in a rounded panel with a small margin, on
 // the gray of the sidebar (the inset sidebar of shadcn). The contract line and
 // the top bar are at the top of the panel.
@@ -75,7 +77,9 @@ export function DashboardFrame({ children }: Readonly<{ children: React.ReactNod
               {/* The toast of a newer release reads GET /api/info, which is not open, so it
                   mounts only here, with a session. */}
               <ReleaseToast />
-              <div className="flex-1">{children}</div>
+              <div className="flex-1">
+                <PageGuard session={state.session}>{children}</PageGuard>
+              </div>
             </CrumbProvider>
           </BlockingProvider>
         </SidebarInset>

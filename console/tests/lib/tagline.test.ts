@@ -10,6 +10,8 @@ import { english } from "../helpers.ts"
 const SHELL_WORDS: readonly (readonly [string, string])[] = [
   ["app.tagline", "<ja>辿る</ja>, to trace a path to its end"],
   ["shell.node", "Node {{node}}"],
+  ["shell.closed", "This account cannot open this page"],
+  ["shell.askForRights", "An administrator can give you rights."],
 ]
 
 // The line under "Tadoru" in the sidebar.
@@ -40,4 +42,13 @@ test("the old line of the node under the tagline is gone", () => {
     SHELL_WORDS.some(([key]) => key === "app.node"),
     false,
   )
+})
+
+test("the words of a closed page are the lines of the words table of the shell", () => {
+  for (const key of ["shell.closed", "shell.askForRights"]) {
+    assert.deepEqual(
+      SHELL_WORDS.find(([name]) => name === key),
+      [key, english(key)],
+    )
+  }
 })

@@ -118,7 +118,9 @@
     "help": "Help",
     "newTab": "(opens in a new tab)",
     "unreachable": "Tadoru does not answer",
-    "unreachableHelp": "The console did not get your session from the server. The session can still be open. When the server answers, try again."
+    "unreachableHelp": "The console did not get your session from the server. The session can still be open. When the server answers, try again.",
+    "closed": "This account cannot open this page",
+    "askForRights": "An administrator can give you rights."
   },
   "blocking": {
     "on": "Blocking on",
@@ -3097,7 +3099,6 @@
   "serverLog": {
     "title": "Server log",
     "intro": "The recent lines of the log of this server, newest first, from its last start.",
-    "closed": "Only an operator or an administrator can read the server log.",
     "range": {
       "label": "Time range",
       "15m": "Last 15 minutes",
@@ -5123,7 +5124,6 @@
   "sharedKeys": {
     "title": "Shared keys",
     "intro": "A shared key signs the zone transfers, NOTIFY messages and updates between this server and a peer, with TSIG. Both servers hold the same secret.",
-    "closed": "Only an operator or an administrator can see this page.",
     "adminOnly": "Only an administrator can add or remove a key.",
     "readAgain": "Read again",
     "new": "New key",
@@ -5554,7 +5554,6 @@
     "noClient": "clients.toml has no device {{client}} now. Pick another device."
   },
   "dnsClient": {
-    "closed": "Only an operator or an administrator can ask a DNS server.",
     "title": "DNS client",
     "intro": "Ask a DNS server one question, and see what it answers.",
     "server": "Server",

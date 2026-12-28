@@ -1,4 +1,4 @@
-// GET /api/info: what runs, and since when. Any role reads it. Tests give
+// GET /api/info: what runs, and since when. It needs the right to view the node (hooks/use-info.ts). Tests give
 // their own fetch as the last parameter.
 import type { QueryFunctionContext } from "@tanstack/query-core"
 

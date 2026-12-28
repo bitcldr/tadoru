@@ -8,6 +8,7 @@ import {
   BAD_BODY_PROBLEM_TYPE,
   consoleProblem,
   endsSession,
+  lacksRight,
   NETWORK_PROBLEM_TYPE,
   type Problem,
   problemOf,
@@ -42,6 +43,17 @@ export function setUnauthorizedHandler(handler: UnauthorizedHandler | null): voi
   onUnauthorized = handler
 }
 
+// Gets the generation as UnauthorizedHandler does, and the request that the server refused because the
+// account has no right to it: its method, its path and the type of the problem.
+type ForbiddenHandler = (generation: number, refusal: string) => void
+
+let onForbidden: ForbiddenHandler | null = null
+
+// The session context registers the handler. Give null to remove it.
+export function setForbiddenHandler(handler: ForbiddenHandler | null): void {
+  onForbidden = handler
+}
+
 // The calls go to the origin of the page, and never to another origin. Node
 // has no page, and a Request in Node needs a whole URL, so the tests use an
 // address that cannot resolve.
@@ -74,16 +86,22 @@ client.interceptors.request.use((request, options) => {
 // generation of the call. So a late answer never ends a newer session. A
 // call with no generation runs no handler, so it fails safe. The problem of
 // a 403, and of a 401 to a call with refusedSetting, comes from a clone, so
-// the client still reads the body.
-client.interceptors.response.use(async (response, _request, options) => {
+// the client still reads the body. A 403 for a right that the account does not
+// have runs the handler of a refusal, because the rights can have changed.
+client.interceptors.response.use(async (response, request, options) => {
   const meta: ClientMeta | undefined = (options as { meta?: ClientMeta }).meta
   const generation = generations.get(options)
   if (meta?.ignoreUnauthorized || generation === undefined) return response
   if (response.status === 401 && meta?.refusedSetting !== undefined) {
     if ((await toProblem(response.clone())).setting === meta.refusedSetting) return response
   }
-  if (response.status === 401 || (response.status === 403 && endsSession(await toProblem(response.clone())))) {
-    onUnauthorized?.(generation)
+  if (response.status === 401) onUnauthorized?.(generation)
+  if (response.status === 403) {
+    const refused = await toProblem(response.clone())
+    if (endsSession(refused)) onUnauthorized?.(generation)
+    if (lacksRight(refused)) {
+      onForbidden?.(generation, `${request.method} ${new URL(request.url).pathname} ${refused.type}`)
+    }
   }
   return response
 })

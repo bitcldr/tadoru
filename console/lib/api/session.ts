@@ -136,6 +136,64 @@ async function readBack(send: typeof fetch | undefined, cancel: AbortSignal, dea
   session.set(toSession(identity.data, answer.data))
 }
 
+// The refusals that a second read of the session did not explain: it gave the same rights. The same
+// refusal then says nothing new, so a poll that the server refuses each time reads the session once.
+// Other rights, or another session, start the list again.
+const explained = { generation: -1, refusals: new Set<string>() }
+
+// The second read that runs, with its generation, so the refusals of one poll share it.
+let rereading: { generation: number; done: Promise<void> } | null = null
+
+// Reads the session again after the server refused a request for a right that the account does not have,
+// because an admin can have changed the rights. The store then holds the new rights, and the pages and
+// the parts that they do not give go away. The session goes on, with its generation. A read that fails
+// changes nothing, and the next refusal reads again. A 401 ends the session, as for any call. refusal
+// names the request that was refused (setForbiddenHandler).
+export function readRightsAgain(
+  sentUnder: number,
+  refusal: string,
+  send?: typeof fetch,
+  deadline = READ_DEADLINE_MS,
+): Promise<void> {
+  const generation = session.generation()
+  // A late answer to a call of an older session says nothing about this one.
+  if (sentUnder !== generation || session.get() === null) return Promise.resolve()
+  if (explained.generation !== generation) {
+    explained.generation = generation
+    explained.refusals.clear()
+  }
+  if (explained.refusals.has(refusal)) return Promise.resolve()
+  explained.refusals.add(refusal)
+  if (rereading?.generation !== generation) {
+    const mine = { generation, done: rereadRights(generation, send, deadline) }
+    rereading = mine
+    void mine.done.finally(() => {
+      if (rereading === mine) rereading = null
+    })
+  }
+  return rereading.done
+}
+
+async function rereadRights(generation: number, send: typeof fetch | undefined, deadline: number): Promise<void> {
+  const signal = AbortSignal.timeout(deadline)
+  const answer = await call(sdk.readSession({ headers: SET_ELSEWHERE, signal, fetch: send }))
+  const held = session.get()
+  if (session.generation() !== generation || held === null) return
+  const identity = answer.ok ? toIdentity(answer.data) : answer
+  if (!answer.ok || !identity.ok) {
+    explained.refusals.clear()
+    return
+  }
+  // A login in another tab replaced the cookie, so this session is over.
+  if (identity.data.id !== held.identity.id) return session.clear(generation)
+  const next = toSession(identity.data, answer.data)
+  if (JSON.stringify(next) === JSON.stringify(held)) return
+  if (JSON.stringify([next.identity, next.rights]) !== JSON.stringify([held.identity, held.rights])) {
+    explained.refusals.clear()
+  }
+  session.refresh(generation, next)
+}
+
 function notReached(problem: Problem): boolean {
   return problem.type === NETWORK_PROBLEM_TYPE || problem.status >= 500
 }
@@ -159,16 +217,33 @@ function toSession(identity: Identity, answer: unknown): session.Session {
   const { csrf, expires_at: expiresAt, rights } = answer as { csrf?: unknown; expires_at?: unknown; rights?: unknown }
   return {
     identity,
-    ...(isRights(rights) ? { rights: { admin: rights.admin, sections: rights.sections } } : {}),
+    ...(isRights(rights) ? { rights: toRights(rights) } : {}),
     csrf: typeof csrf === "string" ? csrf : undefined,
     ...(typeof expiresAt === "number" ? { expiresAt } : {}),
   }
 }
 
-function isRights(rights: unknown): rights is session.Rights {
+type RightsAnswer = { admin: boolean; sections: unknown[]; zones?: unknown }
+
+function isRights(rights: unknown): rights is RightsAnswer {
   if (typeof rights !== "object" || rights === null) return false
   const { admin, sections } = rights as Record<string, unknown>
   return typeof admin === "boolean" && Array.isArray(sections)
+}
+
+// The rights with each entry that has its two words. An entry of another shape gives nothing.
+function toRights({ admin, sections, zones }: RightsAnswer): session.Rights {
+  return {
+    admin,
+    sections: sections.flatMap((right) => {
+      const { section, level } = (right ?? {}) as Record<string, unknown>
+      return typeof section === "string" && typeof level === "string" ? [{ section, level }] : []
+    }),
+    zones: (Array.isArray(zones) ? (zones as unknown[]) : []).flatMap((right) => {
+      const { zone, level } = (right ?? {}) as Record<string, unknown>
+      return typeof zone === "string" && typeof level === "string" ? [{ zone, level }] : []
+    }),
+  }
 }
 
 // POST /api/setup. The server answers the identity of the new administrator,

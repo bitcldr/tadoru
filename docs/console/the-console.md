@@ -15,12 +15,46 @@ The pages are in five groups:
 | -------- | ----------------------------------------- |
 | Monitor  | Overview, Query log, Cache, Server log    |
 | Filter   | Blocklists, Rules, Devices                |
-| Serve    | Zones                                     |
+| Serve    | Zones, Shared keys                        |
 | Tools    | Search lists, DNS client                  |
 | Settings | DNS, This node, Blocking, Accounts, Audit |
 
-The sidebar marks the page that is open. Only an administrator sees Accounts. Only an operator and
-an administrator see Server log and DNS client.
+The sidebar marks the page that is open. Only an administrator sees Accounts. An operator sees every
+other page. A viewer does not see Server log, Shared keys and DNS client.
+
+### What you see with other rights
+
+An administrator can give an account a right on a part of the server, or on one zone. The sidebar then
+shows the pages that the account can open, and no other:
+
+| Page                                         | The right that opens it                         |
+| -------------------------------------------- | ----------------------------------------------- |
+| Overview                                     | `view` on `queries`, on `blocking` or on `node` |
+| Query log                                    | `view` on `queries`                             |
+| Cache                                        | `view` on `cache`                               |
+| Server log                                   | `view` on `logs`                                |
+| Blocklists, Rules, Search lists and Blocking | `view` on `blocking`                            |
+| Devices                                      | `view` on `clients`                             |
+| Zones                                        | `view` on `zones`, or on one zone               |
+| Shared keys                                  | `modify` on `node`                              |
+| DNS client                                   | `modify` on `dns_client`                        |
+| DNS                                          | `view` on `resolver`                            |
+| This node                                    | `view` on `node`                                |
+| Audit                                        | `view` on `history`                             |
+| Accounts                                     | None. It needs the role administrator           |
+
+[Rights](../server/accounts.md) says what each right gives on the server. With a right on one zone, the
+page Zones lists that zone alone.
+
+If you cannot open Overview, the console starts with the first page of your sidebar. An account with no
+right starts with Your account, and has no other page.
+
+If you open the address of a page that you cannot see, the page says "This account cannot open this
+page" and "An administrator can give you rights.". It reads nothing from the server.
+
+The console reads your rights when it loads, and again when the server refuses a request because a right
+is missing. So a page that you lost goes away at the next refusal. To see a page that an administrator
+just gave you, reload the console.
 
 A settings form can hold changes that you did not save. Then the links of the sidebar,
 "Your account" in the user menu, and the Back and Forward buttons of the browser ask "Leave this
@@ -63,8 +97,8 @@ pointer on it, tap it, or move to it with the Tab key.
 
 ### The blocking switch
 
-The blocking switch is at the right end of the top bar on every page. It shows whether the server
-blocks names now:
+The blocking switch is at the right end of the top bar on every page. An account without the right
+`view` on `blocking` does not see it. It shows whether the server blocks names now:
 
 - "Blocking on", with a green shield: the server blocks names.
 - "Blocking off", with a yellow-brown shield with a cross: the server blocks nothing. If the off
@@ -77,7 +111,8 @@ blocks names now:
   [When the setting turns blocking off](#when-the-setting-turns-blocking-off).
 - A gray bar: the console did not read the state yet.
 
-To turn blocking off, you must be an operator or an administrator:
+To turn blocking off, you must be an operator or an administrator, or have the right `modify` on
+`blocking`:
 
 1. Click "Blocking on".
 2. Click one choice: "Turn off for 5 minutes", "Turn off for 30 minutes", "Turn off for 1 hour" or
@@ -93,7 +128,8 @@ that time, the message of your change says so. "Turn on" gives "The switch is on
 still turns blocking off.". A choice of the menu gives "The switch is off. blocking.toml also turns
 blocking off, so blocking stays off after the switch turns on.".
 
-A viewer sees the state and the countdown, but no menu and no "Turn on" button.
+A viewer sees the state and the countdown, but no menu and no "Turn on" button. So does each account that
+can only view blocking.
 
 A restart of the server turns blocking on, also after "Turn off until you turn it on". If you want
 blocking to stay off, look at the switch after a restart.
@@ -123,7 +159,7 @@ countdown and no menu.
 Click the switch to open a small panel with the title "blocking.toml turns blocking off". It says
 why, and it has the link "Open the setting", which opens the Blocking settings page at the setting.
 If the switch is off too, the panel says until when, such as "The switch of this bar is off too,
-until 21:40.". An operator or an administrator then gets "Turn the switch on". Click it, and
+until 21:40.". A person who can change blocking then gets "Turn the switch on". Click it, and
 blocking runs again as soon as the setting turns on. The message "The switch is on. blocking.toml
 still turns blocking off." shows. A viewer sees the same panel with no button.
 
@@ -168,8 +204,8 @@ Esc closes the box.
 - To close the box with no choice, press Escape, click the cross at the end of the field ("Close
   the search"), or click outside the box. The focus goes back to where it was.
 
-The box lists only the pages that your role can open. If you are not an administrator, Accounts is
-not in it. If you are a viewer, Server log and DNS client are not in it.
+The box lists only the pages that your account can open, the same as the sidebar. It finds only the zones
+that you can view.
 
 The box reads the list of zones each time it opens. While it reads, the line under the results
 says "Reading the zones", and the pages and the settings still show. If the read fails, the line
@@ -202,7 +238,7 @@ Escape closes the list with no change, and the focus goes back to the button.
 ## The user menu
 
 The user menu is at the bottom of the sidebar, above the version line. Its button shows your
-user name and your role: "Administrator", "Operator" or "Viewer". When the sidebar is folded, the
+user name and your role: "Administrator", "Operator", "Viewer" or "Limited". When the sidebar is folded, the
 button shows the first letter of your user name. Click it to open the menu. Its top shows your name and
 your role again, and when your session ends, such as "Logged in until 16:32". Then:
 

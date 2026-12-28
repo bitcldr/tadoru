@@ -174,7 +174,7 @@ no bar of changes. The menu of a device holds only "Search lists for this device
   - "Search lists for this device" opens [Search Lists](search-lists.md) with the device picked.
     Type a name there to learn which list or rule blocks it for the device. A new or changed device
     gets this item after you save, because the server does not know it before. The row "Every
-    other device" has a menu with this item alone, for every role.
+    other device" has a menu with this item alone.
   - "Edit" opens the same panel, and so does a click on the row of the device. A new name shows on new queries only. The query log keeps the old
     name on the old queries. "Top devices" on the overview shows the new name for the whole time
     range ([Names of the top devices](overview.md#names-of-the-top-devices)).

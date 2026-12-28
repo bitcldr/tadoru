@@ -1,11 +1,12 @@
 # The Zones
 
-The Zones page lists the local zones of the server, and adds and removes them. The page of one zone
-turns it off and on, freezes it, thaws it, replaces its records from a file and removes it. A local
-zone is a name that the server answers
-for itself, such as `home.arpa` for the machines of a house. For each zone, the page shows its kind,
-its state, how many records it holds and its serial. To open the page, click "Zones" in the
-sidebar, under "Serve". Every role reads it.
+The Zones page lists the local zones of the server, and adds and removes them. The page of one zone turns
+it off and on, freezes it, thaws it, replaces its records from a file and removes it. A local zone is a
+name that the server answers for itself, such as `home.arpa` for the machines of a house. For each zone,
+the page shows its kind, its state, how many records it holds and its serial. To open the page, click
+"Zones" in the sidebar, under "Serve". An administrator, an operator and a viewer see every zone. An
+account with a right on some zones sees those zones alone. If it opens the address of another zone, the
+page says "No zone has the id office-example.", with the id of that zone.
 
 The page reads the list at two times: when you open it, and after a click on "Read again". It does
 not read again by itself. A freeze or a change that somebody made on the server shows at the next
@@ -1035,12 +1036,12 @@ or idle, and one that waits for the refresh task, has no tries, so these two row
 
 ## Transfers and NOTIFY
 
-A zone transfer copies the whole zone to a secondary server, which then answers for it too. NOTIFY
-is a short message that tells a secondary server that the zone changed, so that it asks for the new
-version at once. Click the title of the panel to read both meanings. Every role reads the panel. An
-operator and an admin change both settings with "Edit"
-([Change the transfers of a zone](#change-the-transfers-of-a-zone)). On the server, they are in the
-file `zones/<zone-id>/zone.toml` of the [config root](../server/glossary.md#config-root), the directory that holds the settings files of
+A zone transfer copies the whole zone to a secondary server, which then answers for it too. NOTIFY is a
+short message that tells a secondary server that the zone changed, so that it asks for the new version at
+once. Click the title of the panel to read both meanings. Each person who can view the zone reads the
+panel. An operator and an admin change both settings with "Edit" ([Change the transfers of a
+zone](#change-the-transfers-of-a-zone)). On the server, they are in the file `zones/<zone-id>/zone.toml`
+of the [config root](../server/glossary.md#config-root), the directory that holds the settings files of
 the server.
 
 A primary zone has the panel in its tab "Settings", and a catalog zone beside its members. A
@@ -1197,10 +1198,10 @@ closes, the focus goes back to "Edit".
 
 ## Dynamic updates
 
-A dynamic update is a DNS message that adds or removes records of a zone. A DHCP server sends one,
-for example, to register the name of a laptop. The panel "Dynamic updates" of a primary zone shows
-who can send one. Every role reads the panel. Other kinds of zone have no such panel. On the
-server, the rules are `[[update.allow]]` in the file `zones/<zone-id>/zone.toml`.
+A dynamic update is a DNS message that adds or removes records of a zone. A DHCP server sends one, for
+example, to register the name of a laptop. The panel "Dynamic updates" of a primary zone shows who can
+send one. Each person who can view the zone reads the panel. Other kinds of zone have no such panel. On
+the server, the rules are `[[update.allow]]` in the file `zones/<zone-id>/zone.toml`.
 
 The panel has one block for each rule. The server takes an update where one rule matches the sender
 in every condition, and where rules that match the sender cover each record of the update:

@@ -26,7 +26,7 @@ import { UserMenu } from "./user-menu"
 import { VersionLine } from "./version-line"
 
 // The sidebar: the name of the console and its tagline at the top, the
-// groups and pages that the role can see, the link to the help low in the
+// groups and pages that the account can see, the link to the help low in the
 // list, and the user menu and the version in the footer. Under the version,
 // the line of a newer release is last. It is the inset sidebar of shadcn:
 // it sits on the gray of the sidebar, and the page sits beside it in a
@@ -39,7 +39,6 @@ import { VersionLine } from "./version-line"
 // The leave guard asks before a move while the page holds changes that are
 // not saved.
 export function ShellSidebar({ session }: { session: Session }) {
-  const { identity } = session
   const { t } = useTranslation()
   const pathname = useLocation({ select: (location) => location.pathname })
   const { isMobile, setOpenMobile } = useSidebar()
@@ -91,7 +90,7 @@ export function ShellSidebar({ session }: { session: Session }) {
       {/* The folded rail can be taller than a short window. The primitive
           clips it there, so the list scrolls, and each icon stays in reach. */}
       <SidebarContent className="group-data-[collapsible=icon]:overflow-y-auto">
-        {visibleNavigation(identity.role).map((group) => (
+        {visibleNavigation(session).map((group) => (
           <SidebarGroup key={group.label}>
             {/* On the rail, the label fades out and slides up over the icon
                 above it. It takes no pointer there, so a click on the lower

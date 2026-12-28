@@ -16,12 +16,13 @@ import { UpstreamsTable } from "@/features/overview/upstreams-table"
 import { NavLink } from "@/components/nav/link"
 import { PollBar } from "@/components/polling/poll-bar"
 import { RangeControl } from "@/components/polling/range-control"
+import { useSession } from "@/contexts/session"
+import { useInfo } from "@/hooks/use-info"
 import { usePolling } from "@/hooks/use-polling"
 import { sourcesQuery } from "@/lib/api/blocklists"
 import { devicesQuery } from "@/lib/api/devices"
 import { healthQuery } from "@/lib/api/health"
 import { NO_HEALTH_PROBLEM_TYPE } from "@/lib/api/problem"
-import { infoQuery } from "@/lib/api/info"
 import { keys } from "@/lib/api/keys"
 import { latencyPanel, rulesCard } from "@/features/overview/card-data"
 import { deviceNames } from "@/features/overview/device-names"
@@ -51,12 +52,14 @@ import { logHref } from "@/lib/polling/log-filters"
 import { OVERVIEW_RANGES, overviewHref, type OverviewRange, parseRange } from "@/lib/polling/overview-range"
 import { chartBehind, hasQueries, hourlySeries } from "@/features/overview/series"
 import { upstreamsPanel } from "@/features/overview/upstream-rows"
+import { can } from "@/lib/session/rights"
 import { blockedRows, topRows } from "@/lib/top-rows"
 import { type Panel, panelOf, pollFailure } from "@/lib/polling/panel"
 
 // The overview: the title with the status icon, the range control, the poll
 // bar, the cards, the charts, the upstream servers, the top lists and the
-// four donuts, two to a row on a wide screen.
+// four donuts, two to a row on a wide screen. A part that the account cannot
+// read is not there, and its read does not go out.
 export function Overview() {
   return (
     <Page>
@@ -97,18 +100,24 @@ const blockedViewOf = (read: TopBlockedRead) => ({ rows: blockedRows(read.names)
 // the addresses of the top devices once their read arrives. Their read has no
 // panel, so a failure fails no panel. A failed first read leaves the
 // addresses, and a later failed read keeps the names of the last read.
+// The health and the info need the right to view the node, the blocklists the one of blocking, and the
+// names of the devices the one of the devices. All other reads need the one of the query log.
 function OverviewPanels({ range, control }: { range: OverviewRange; control: React.ReactNode }) {
-  const healthRead = useQuery(healthQuery())
-  const info = useQuery(infoQuery())
-  const hourly = useQuery(hourlyQuery(range))
-  const sources = useQuery(sourcesQuery())
-  const names = useQuery({ ...topQuery("names", range), select: viewOf })
-  const devices = useQuery({ ...topQuery("devices", range), select: viewOf })
-  const policy = useQuery(devicesQuery()).data
+  const session = useSession()
+  const node = can(session, "node", "view")
+  const queries = can(session, "queries", "view")
+  const blocking = can(session, "blocking", "view")
+  const healthRead = useQuery({ ...healthQuery(), enabled: node })
+  const info = useInfo()
+  const hourly = useQuery({ ...hourlyQuery(range), enabled: queries })
+  const sources = useQuery({ ...sourcesQuery(), enabled: blocking })
+  const names = useQuery({ ...topQuery("names", range), enabled: queries, select: viewOf })
+  const devices = useQuery({ ...topQuery("devices", range), enabled: queries, select: viewOf })
+  const policy = useQuery({ ...devicesQuery(), enabled: queries && can(session, "clients", "view") }).data
   const named = useMemo(() => (policy ? deviceNames(policy) : null), [policy])
-  const blocked = useQuery({ ...topBlockedQuery(range), select: blockedViewOf })
-  const latencyRead = useQuery(latencyQuery(range))
-  const upstreamsRead = useQuery(upstreamsQuery())
+  const blocked = useQuery({ ...topBlockedQuery(range), enabled: queries, select: blockedViewOf })
+  const latencyRead = useQuery({ ...latencyQuery(range), enabled: queries })
+  const upstreamsRead = useQuery({ ...upstreamsQuery(), enabled: queries })
   const polling = usePolling({
     keys: [
       keys.health,
@@ -186,79 +195,93 @@ function OverviewPanels({ range, control }: { range: OverviewRange; control: Rea
       {/* The status icon of the health sits beside the title. */}
       <PageHeader
         title={t("nav.overview")}
-        mark={<HealthStatus panel={health} retry={retry} open={detailsOpen} onOpenChange={setDetailsOpen} />}
+        mark={
+          node ? (
+            <HealthStatus panel={health} retry={retry} open={detailsOpen} onOpenChange={setDetailsOpen} />
+          ) : undefined
+        }
         about={t("overview.intro")}
       />
-      <HealthProblems panel={health} retry={retry} onDetails={() => setDetailsOpen(true)} />
-      {points && !hasQueries(points) ? <NextSteps noLists={sources.data?.length === 0} /> : null}
+      {node ? <HealthProblems panel={health} retry={retry} onDetails={() => setDetailsOpen(true)} /> : null}
+      {queries && points && !hasQueries(points) ? <NextSteps noLists={sources.data?.length === 0} /> : null}
       {/* One row on a wide screen: the range at the left, the poll bar at
           the right. On a narrow screen, the poll bar goes under the range. */}
       <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3">
-        {control}
+        {queries ? control : null}
         <PollBar
           polling={polling}
           failure={pollFailure([health, hours, latency, rules, upstreams, topNames, topDevices, topBlocked])}
         />
       </div>
-      <Cards hours={hours} latency={latency} rules={rules} range={range} retry={retry} />
-      <QueriesChart panel={series} range={range} behind={behind} retry={retry} />
-      <DevicesChart panel={activeDevices} range={range} retry={retry} />
-      <UpstreamsTable panel={upstreams} retry={retry} />
-      <div className="grid grid-cols-1 gap-3 lg:grid-cols-3">
-        <TopTable
-          title={t("overview.top.names")}
-          list="names"
-          panel={topNames}
-          notes={listNotes(names.data?.read, hoursData?.hours, range)}
-          sample={listSample(names.data?.read)}
-          range={range}
-          retry={retry}
-        />
-        <BlockedTable
-          panel={topBlocked}
-          notes={blockedListNotes(blocked.data?.read, hoursData?.hours, range)}
-          sample={listSample(blocked.data?.read)}
-          retry={retry}
-        />
-        <TopTable
-          title={t("overview.top.devices")}
-          list="devices"
-          deviceNames={named}
-          panel={topDevices}
-          notes={listNotes(devices.data?.read, hoursData?.hours, range)}
-          sample={listSample(devices.data?.read)}
-          range={range}
-          retry={retry}
-        />
-      </div>
-      <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
-        <Donut
-          title={t("overview.donut.answered")}
-          panel={panelOf({ data: how.donut, error: hourly.error })}
-          {...SOURCES_DONUT}
-          note={howNote}
-          link={failedLink}
-          retry={retry}
-        />
-        <Donut
-          title={t("overview.qtypes")}
-          panel={panelOf({ data: types, error: hourly.error })}
-          {...TYPES_DONUT}
-          retry={retry}
-        />
-        <Donut
-          title={t("overview.rcodes")}
-          panel={panelOf({ data: codes, error: hourly.error })}
-          {...CODES_DONUT}
-          retry={retry}
-        />
-        <Donut
-          title={t("overview.transports")}
-          panel={panelOf({ data: transports, error: hourly.error })}
-          {...TRANSPORT_DONUT}
-          retry={retry}
-        />
-      </div>
+      <Cards
+        hours={queries ? hours : null}
+        latency={queries ? latency : null}
+        rules={blocking ? rules : null}
+        range={range}
+        retry={retry}
+      />
+      {queries ? (
+        <>
+          <QueriesChart panel={series} range={range} behind={behind} retry={retry} />
+          <DevicesChart panel={activeDevices} range={range} retry={retry} />
+          <UpstreamsTable panel={upstreams} retry={retry} />
+          <div className="grid grid-cols-1 gap-3 lg:grid-cols-3">
+            <TopTable
+              title={t("overview.top.names")}
+              list="names"
+              panel={topNames}
+              notes={listNotes(names.data?.read, hoursData?.hours, range)}
+              sample={listSample(names.data?.read)}
+              range={range}
+              retry={retry}
+            />
+            <BlockedTable
+              panel={topBlocked}
+              notes={blockedListNotes(blocked.data?.read, hoursData?.hours, range)}
+              sample={listSample(blocked.data?.read)}
+              retry={retry}
+            />
+            <TopTable
+              title={t("overview.top.devices")}
+              list="devices"
+              deviceNames={named}
+              panel={topDevices}
+              notes={listNotes(devices.data?.read, hoursData?.hours, range)}
+              sample={listSample(devices.data?.read)}
+              range={range}
+              retry={retry}
+            />
+          </div>
+          <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+            <Donut
+              title={t("overview.donut.answered")}
+              panel={panelOf({ data: how.donut, error: hourly.error })}
+              {...SOURCES_DONUT}
+              note={howNote}
+              link={failedLink}
+              retry={retry}
+            />
+            <Donut
+              title={t("overview.qtypes")}
+              panel={panelOf({ data: types, error: hourly.error })}
+              {...TYPES_DONUT}
+              retry={retry}
+            />
+            <Donut
+              title={t("overview.rcodes")}
+              panel={panelOf({ data: codes, error: hourly.error })}
+              {...CODES_DONUT}
+              retry={retry}
+            />
+            <Donut
+              title={t("overview.transports")}
+              panel={panelOf({ data: transports, error: hourly.error })}
+              {...TRANSPORT_DONUT}
+              retry={retry}
+            />
+          </div>
+        </>
+      ) : null}
     </>
   )
 }

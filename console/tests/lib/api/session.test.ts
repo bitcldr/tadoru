@@ -3,7 +3,7 @@ import { afterEach, test } from "node:test"
 
 import { MutationObserver } from "@tanstack/query-core"
 
-import { setUnauthorizedHandler } from "../../../lib/api/client.ts"
+import { setForbiddenHandler, setUnauthorizedHandler } from "../../../lib/api/client.ts"
 import { readHealth } from "../../../lib/api/health.ts"
 import { keys } from "../../../lib/api/keys.ts"
 import { makeQueryClient } from "../../../lib/api/query-client.ts"
@@ -13,6 +13,7 @@ import {
   logInChange,
   logOut,
   logOutChange,
+  readRightsAgain,
   readSession,
   setUp,
   setUpChange,
@@ -590,16 +591,150 @@ test("a log out runs as a mutation, and clears the store", async () => {
 })
 
 test("the login and the read of the session keep the rights, and drop those of another shape", async () => {
-  const rights = { admin: false, sections: [{ section: "history", level: "modify" }], zones: [] }
-  const kept = { admin: false, sections: rights.sections }
+  const rights = {
+    admin: false,
+    sections: [{ section: "history", level: "modify" }],
+    zones: [{ zone: "home.lan.", level: "view" }],
+  }
   await logIn({ user: "bob", password: "x" }, stubFetch(() => json({ ...BOB, csrf: "t", rights })).send)
-  assert.deepEqual(session.get()?.rights, kept)
+  assert.deepEqual(session.get()?.rights, rights)
   session.clear()
   await readSession(cache, stubFetch(() => json({ ...BOB, csrf: "t", rights })).send)
-  assert.deepEqual(session.get()?.rights, kept)
+  assert.deepEqual(session.get()?.rights, rights)
+  // An entry without its two words goes, and the others stay.
+  const odd = {
+    admin: false,
+    sections: [null, "zones", { section: "zones" }, ...rights.sections],
+    zones: [7, ...rights.zones],
+  }
+  session.clear()
+  await logIn({ user: "bob", password: "x" }, stubFetch(() => json({ ...BOB, csrf: "t", rights: odd })).send)
+  assert.deepEqual(session.get()?.rights, rights)
+  session.clear()
+  await logIn(
+    { user: "bob", password: "x" },
+    stubFetch(() => json({ ...BOB, csrf: "t", rights: { ...rights, zones: undefined } })).send,
+  )
+  assert.deepEqual(session.get()?.rights, { ...rights, zones: [] })
   for (const other of [null, "all", { admin: "yes", sections: [] }, { admin: true }]) {
     session.clear()
     await logIn({ user: "bob", password: "x" }, stubFetch(() => json({ ...BOB, csrf: "t", rights: other })).send)
     assert.equal(session.get()?.rights, undefined)
   }
+})
+
+// The rights are read again after a refusal for a missing right.
+const CACHE = { admin: false, sections: [{ section: "cache", level: "view" }], zones: [] }
+const NO_RIGHTS = { admin: false, sections: [], zones: [] }
+const REFUSAL = "GET /api/cache /problems/forbidden"
+
+function bobWith(rights: session.Rights): number {
+  session.set({ identity: BOB, rights, csrf: "t" })
+  return session.generation()
+}
+
+test("readRightsAgain puts the new rights in the store and keeps the generation", async () => {
+  const generation = bobWith(CACHE)
+  const { calls, send } = stubFetch(() => json({ ...BOB, csrf: "t", rights: NO_RIGHTS }))
+  await readRightsAgain(generation, REFUSAL, send)
+  assert.deepEqual(
+    calls.map((call) => `${call.init.method} ${call.url}`),
+    ["GET /api/session"],
+  )
+  assert.deepEqual(session.get()?.rights, NO_RIGHTS)
+  assert.equal(session.generation(), generation)
+  assert.equal(session.state().kind, "active")
+})
+
+test("the same refusal reads the session once while the rights stay, and again after they change", async () => {
+  const generation = bobWith(CACHE)
+  let rights: session.Rights = CACHE
+  const { calls, send } = stubFetch(() => json({ ...BOB, csrf: "t", rights }))
+  const before = session.get()
+  for (let poll = 0; poll < 5; poll += 1) await readRightsAgain(generation, REFUSAL, send)
+  assert.equal(calls.length, 1)
+  assert.equal(session.get(), before, "the same answer changed the store")
+  // Another request that the server refuses is a new sign of other rights.
+  rights = NO_RIGHTS
+  await readRightsAgain(generation, "GET /api/clients /problems/forbidden", send)
+  assert.equal(calls.length, 2)
+  assert.deepEqual(session.get()?.rights, NO_RIGHTS)
+  for (let poll = 0; poll < 5; poll += 1) await readRightsAgain(generation, REFUSAL, send)
+  assert.equal(calls.length, 3)
+})
+
+test("the refusals of one poll share one read of the session", async () => {
+  const generation = bobWith(CACHE)
+  const { calls, send } = stubFetch(() => json({ ...BOB, csrf: "t", rights: CACHE }))
+  const all = ["a", "b", "c", "a"].map((path) => readRightsAgain(generation, path, send))
+  await Promise.all(all)
+  await readRightsAgain(generation, "b", send)
+  assert.equal(calls.length, 1)
+})
+
+test("a refusal of an older session, or with no session, reads nothing", async () => {
+  const old = bobWith(CACHE)
+  bobWith(CACHE)
+  const { calls, send } = stubFetch(() => json({ ...BOB, csrf: "t", rights: NO_RIGHTS }))
+  await readRightsAgain(old, REFUSAL, send)
+  session.clear()
+  await readRightsAgain(session.generation(), REFUSAL, send)
+  assert.equal(calls.length, 0)
+})
+
+test("a read of the rights that fails keeps the session, and the next refusal reads again", async () => {
+  const generation = bobWith(CACHE)
+  const failing = stubFetch(() => problem(503, "Busy", "the accounts are busy"))
+  await readRightsAgain(generation, REFUSAL, failing.send)
+  assert.deepEqual(session.get()?.rights, CACHE)
+  assert.equal(session.state().kind, "active")
+  const { calls, send } = stubFetch(() => json({ ...BOB, csrf: "t", rights: NO_RIGHTS }))
+  await readRightsAgain(generation, REFUSAL, send)
+  assert.equal(calls.length, 1)
+  assert.deepEqual(session.get()?.rights, NO_RIGHTS)
+})
+
+test("a second read that finds another account, or no session, ends the session", async () => {
+  await readRightsAgain(bobWith(CACHE), REFUSAL, stubFetch(() => json({ ...ADMIN, csrf: "t" })).send)
+  assert.deepEqual(session.state(), { kind: "none", reason: "expired" })
+  setUnauthorizedHandler(session.clear)
+  try {
+    await readRightsAgain(bobWith(CACHE), REFUSAL, stubFetch(() => problem(401, "Unauthorized", "no session")).send)
+  } finally {
+    setUnauthorizedHandler(null)
+  }
+  assert.deepEqual(session.state(), { kind: "none", reason: "expired" })
+})
+
+test("new rights that come while the user logs out keep the mark of the logout", async () => {
+  const generation = bobWith(CACHE)
+  session.beginLogout()
+  await readRightsAgain(generation, REFUSAL, stubFetch(() => json({ ...BOB, csrf: "t", rights: NO_RIGHTS })).send)
+  assert.equal(session.state().kind, "leaving")
+  assert.deepEqual(session.get()?.rights, NO_RIGHTS)
+})
+
+test("the client names a refusal for a missing right, and no other 403", async () => {
+  const refusals: string[] = []
+  const generation = bobWith(CACHE)
+  setForbiddenHandler((sentUnder, refusal) => void refusals.push(`${sentUnder === generation} ${refusal}`))
+  const refuse = (type: string, status = 403) =>
+    new Response(JSON.stringify({ type, title: "No", status }), {
+      status,
+      headers: { "content-type": "application/problem+json" },
+    })
+  try {
+    for (const type of ["forbidden", "not-permitted", "needs-admin", "proof-needed", "forgery-token"]) {
+      const answer = await readHealth(undefined, stubFetch(() => refuse(`/problems/${type}`)).send)
+      // The caller still reads the body that the handler read.
+      assert.equal(answer.ok ? "" : answer.problem.type, `/problems/${type}`)
+    }
+    await readHealth(undefined, stubFetch(() => refuse("/problems/forbidden", 404)).send)
+  } finally {
+    setForbiddenHandler(null)
+  }
+  assert.deepEqual(refusals, [
+    "true GET /api/health /problems/forbidden",
+    "true GET /api/health /problems/not-permitted",
+  ])
 })

@@ -1,9 +1,8 @@
-import { useQuery } from "@tanstack/react-query"
 import { useTranslation } from "react-i18next"
 
 import { Badge } from "@/components/ui/badge"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
-import { infoQuery } from "@/lib/api/info"
+import { useInfo } from "@/hooks/use-info"
 import { newerRelease } from "@/lib/update"
 import { versionPhrase } from "@/lib/version"
 
@@ -17,13 +16,14 @@ import { versionPhrase } from "@/lib/version"
 // release, the badge "New" stands at the end of the same line. It links to the
 // release, and its tooltip names the version. The line is as high as the badge
 // before the answer, while it is empty and with no badge, so the user menu
-// never moves. A failed read, or a server with no route, shows no version. The
+// never moves. A failed read, an account that cannot view the node, or a server with
+// no route, shows no version. The
 // query reads again after a save of node.toml (afterChange of
 // lib/api/keys.ts), after a rollback and on the poll of the overview. The
 // folded rail of icons hides the line.
 export function VersionLine() {
   const { t } = useTranslation()
-  const info = useQuery(infoQuery())
+  const info = useInfo()
   const phrase = info.data ? versionPhrase(info.data) : null
   const release = info.data ? newerRelease(info.data) : null
   const version = phrase ? t(phrase.key, phrase.values) : undefined

@@ -3,10 +3,7 @@ import { useTranslation } from "react-i18next"
 
 import { Page, PageHeader } from "@/components/shell/page-header"
 import { Failure, Loading, ProblemLines } from "@/components/feedback/states"
-import { EmptyPage } from "@/components/shell/empty-page"
-import { useSession } from "@/contexts/session"
 import type { DnsClientQuery } from "@/lib/api/dns-client"
-import { canOpen, DNS_CLIENT_PATH } from "@/lib/navigation"
 import { type AskField, lockedFields, NEW_FIELDS } from "@/features/dns-client/ask"
 import { AskForm, fieldId } from "@/features/dns-client/form"
 import { AskedMessage } from "@/features/dns-client/message"
@@ -14,21 +11,10 @@ import { AskedPath } from "@/features/dns-client/path"
 import { placeOf, refusalOf, shownProblem } from "@/features/dns-client/states"
 import { useAsk } from "@/features/dns-client/use-ask"
 
-// The sidebar shows the DNS client to an operator and an administrator alone, because the route
-// takes those two roles. A viewer who opens the address anyway sees that the page is closed, and
-// the page asks nothing.
-export function DnsClientPage() {
-  const session = useSession()
-  // The dashboard layout shows no page without a session. The check on null is there for the type.
-  const allowed = session ? canOpen(session.identity.role, DNS_CLIENT_PATH) : false
-  if (!allowed) return <EmptyPage title="nav.dnsClient" emptyTitle="dnsClient.closed" />
-  return <DnsClient />
-}
-
 // The DNS client: the form, and the result of the last ask. The form and the result live in the
 // state of the page alone, because the answer shows parts of the server text that can hold a
 // token. The page has no query string, makes no toast and does not poll.
-function DnsClient() {
+export function DnsClientPage() {
   const { t } = useTranslation()
   const id = useId()
   const ask = useAsk()

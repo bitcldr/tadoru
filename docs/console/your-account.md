@@ -1,14 +1,15 @@
 # Your Account
 
 Your account is the page of the account that you logged in with. On this page, you change your own
-password, you make and revoke your own tokens, and you see where you are logged in. Every role can
-open it: administrator, operator and viewer. To open the page, click your user name at the bottom of the
-sidebar, or its first letter when the sidebar is folded, then click "Your account".
+password, you make and revoke your own tokens, and you see where you are logged in. Every account can
+open it, also one with no right. To open the page, click your user name at the bottom of the sidebar, or
+its first letter when the sidebar is folded, then click "Your account".
 
 ## The header
 
-The header says "Your account". Under it are your user name and your role, such as "dana,
-Administrator".
+The header says "Your account". Under it are your user name and your role, such as "dana, Administrator".
+If your account has no right, a line says "An administrator can give you rights.". You then see no other
+page.
 
 ## The tabs
 

@@ -3,7 +3,6 @@
 // text. A change of a word changes this table and common.json together.
 export const DNS_CLIENT_WORDS: readonly (readonly [string, string])[] = [
   ["nav.dnsClient", "DNS client"],
-  ["dnsClient.closed", "Only an operator or an administrator can ask a DNS server."],
   ["dnsClient.title", "DNS client"],
   ["dnsClient.intro", "Ask a DNS server one question, and see what it answers."],
   ["dnsClient.server", "Server"],

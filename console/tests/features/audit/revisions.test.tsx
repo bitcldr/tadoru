@@ -206,7 +206,7 @@ test("a limited account with the right to change the history can roll back, and 
     ["view", false],
   ] as const) {
     playServer()
-    const { unmount } = open("limited", { admin: false, sections: [{ section: "history", level }] })
+    const { unmount } = open("limited", { admin: false, sections: [{ section: "history", level }], zones: [] })
     await screen.findByRole("table", { name: words("revisions.title") })
     assert.equal(menu(), offered, level)
     unmount()
