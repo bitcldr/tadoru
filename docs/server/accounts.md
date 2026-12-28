@@ -467,6 +467,8 @@ rather than recovered.
 Every account can make a token for itself and revoke its own. An administrator sees and
 revokes anybody's.
 
+`GET /api/health` counts the tokens that end within 14 days as `tokens_ending_soon`, with no name.
+
 A new token needs the session of a login and [your password again](#your-password-again), in the body of
 `POST /api/tokens`. A session alone does not make one. So somebody who steals a session cookie cannot turn it
 into a token of that account that outlives the session. An API token cannot make another one. A script that

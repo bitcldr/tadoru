@@ -198,6 +198,36 @@ pub struct Health {
     /// where no account has, and on the answer that needs no credential.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub guessed_accounts: Vec<GuessedAccount>,
+    /// How many API tokens stop working within 14 days, over all accounts that are on. A script with such a
+    /// token fails then, so make a new token before. It names no token and no account: `GET /api/tokens`
+    /// gives the end of each one. Absent where no token ends so soon, on the answer that needs no
+    /// credential, and where the accounts did not answer.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub tokens_ending_soon: Option<usize>,
+}
+
+/// How long before its end a token counts as ending soon.
+const TOKEN_ENDS_SOON: i64 = 14 * 24 * 60 * 60;
+
+/// The count of `tokens_ending_soon`, or `None` where there is none or the store does not answer. The health
+/// answers either way.
+async fn tokens_ending_soon(state: &ApiState) -> Option<usize> {
+    let now = now_seconds();
+    let count = auth::read(state, move |store| {
+        let until = UnixSeconds::new(now.saturating_add(TOKEN_ENDS_SOON));
+        store.tokens_ending(UnixSeconds::new(now), until)
+    })
+    .await;
+    match count {
+        Ok(Ok(count)) => Some(count).filter(|count| *count > 0),
+        Ok(Err(error)) => {
+            tracing::warn!(target: "api::routes", error = error.to_string().as_str(), "could not count the tokens that end soon for /health");
+            None
+        }
+        // The answer says `accounts-busy`, and the read has its own line.
+        Err(_) => None,
+    }
 }
 
 /// An account that many addresses guess at.
@@ -1350,7 +1380,9 @@ pub(super) async fn health(
     // The state of the query log, its reports and the health of its flow in one read, so
     // `query_log` and `telemetry` never disagree.
     let reports = state.queries.as_ref().map(query_log::LogStore::reports);
+    let tokens_ending_soon = tokens_ending_soon(&state).await;
     Json(Health {
+        tokens_ending_soon,
         live: true,
         revision: snapshot.revision,
         listen: snapshot

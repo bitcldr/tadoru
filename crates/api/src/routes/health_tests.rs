@@ -473,6 +473,51 @@ async fn the_health_route_carries_the_clock_of_its_gate() {
     assert!(health["clock"].get("grace_left").is_none(), "{health}");
 }
 
+/// The health counts the tokens that end within 14 days, with no name, and says nothing where none does.
+/// Break: a longer span, or the id of a token in the answer.
+#[tokio::test]
+async fn the_health_route_counts_the_tokens_that_end_soon() {
+    let (_dir, state, _manager, _token) = crate::testing::served();
+    let account = state.auth.account_named("tester").unwrap().unwrap();
+    let router = crate::testing::router(state.clone(), crate::Door::Socket);
+    let health = async || {
+        let (status, body) = call(&router, get("/api/health")).await;
+        assert_eq!(status, StatusCode::OK);
+        body
+    };
+    let put = |id: &str, days: i64| {
+        let token = state::Token {
+            id: id.to_string(),
+            verifier: String::from("the-hash-of-the-secret"),
+            kind: state::TokenKind::Api,
+            label: Some(format!("label of {id}")),
+            account: Some(account.id.clone()),
+            created_at: UnixSeconds::new(100),
+            expires_at: Some(UnixSeconds::new(now_seconds() + days * 86_400)),
+            spent_at: None,
+        };
+        let by = tadoru_core::Acting::server();
+        state
+            .auth
+            .put_token(&token, &by, UnixSeconds::new(100))
+            .unwrap();
+    };
+
+    put("ends-later", 15);
+    let body = health().await;
+    assert!(!body.contains("tokens_ending_soon"), "{body}");
+
+    put("ends-soon", 13);
+    put("ends-sooner", 1);
+    let body = health().await;
+    let report: serde_json::Value = serde_json::from_str(&body).expect("json");
+    assert_eq!(report["tokens_ending_soon"], 2, "{body}");
+    assert!(
+        !body.contains("ends-soon") && !body.contains("label of"),
+        "{body}"
+    );
+}
+
 /// A source that is serving nothing makes the health line say which one, and why.
 ///
 /// A dashboard showing green while a list blocks nothing is a dashboard hiding a failure of
