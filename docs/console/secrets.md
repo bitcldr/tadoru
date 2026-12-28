@@ -91,6 +91,8 @@ damaged file to a private place before you restore it.
 [A key in the list of the secrets that is unreadable](../server/troubleshooting.md#a-key-in-the-list-of-the-secrets-that-is-unreadable)
 in the server manual has more about each reason.
 
+[Secrets](../server/secrets.md) in the server manual says where each file is, and what to do after a leak.
+
 ## The secrets of the accounts
 
 The passwords, the API tokens and the second factors of people are not in the list. They are with
