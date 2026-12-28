@@ -56,21 +56,6 @@ pub fn state_file_made(state_root: &Path) -> Result<bool, StoreError> {
     Ok(true)
 }
 
-/// Make what [`state_file`] makes, where no state file stands, for a test of what comes after a start.
-/// A root that holds no file gets a copy of the parts that hold no identity and no time
-/// ([`state_file_where_none`]), and its witness is made in it by its steps, with a lineage of its own.
-/// Every step of every other part takes most of the time of a short test. In a build with no debug
-/// assertions there is no copy, and the start makes the file.
-fn state_file_in(state_root: &Path) -> Result<(), StateFileError> {
-    #[cfg(any(test, debug_assertions))]
-    if hooks::holds_no_file(state_root)? {
-        hooks::state_file_where_none(state_root)?;
-        drop(SerialWitness::open(state_root)?);
-        return Ok(());
-    }
-    state_file(state_root)
-}
-
 /// The part `auth` of the state file of `state_root`, as a server opens it: the file is made as a
 /// start makes it, where it does not stand, and every write goes through the write queue of the
 /// process.
@@ -92,7 +77,7 @@ pub fn auth_store(state_root: &Path) -> Result<AuthStore, StateFileError> {
 /// The errors of [`super::open_at_start`] and of the open of a part.
 pub fn command_store(state_root: &Path) -> Result<AuthStore, StateFileError> {
     if !super::stands(&state_root.join(part::FILE))? {
-        state_file_in(state_root)?;
+        hooks::state_file_in(state_root)?;
     }
     Ok(AuthStore::open(state_root)?)
 }
@@ -106,7 +91,7 @@ pub fn command_store(state_root: &Path) -> Result<AuthStore, StateFileError> {
 /// The errors of [`super::open_at_start`] and of the open of the ledger.
 pub fn control(state_root: &Path) -> Result<crate::ControlStore, StateFileError> {
     if !super::stands(&state_root.join(part::FILE))? {
-        state_file_in(state_root)?;
+        hooks::state_file_in(state_root)?;
     }
     Ok(crate::ControlStore::open(state_root)?)
 }
@@ -142,7 +127,7 @@ pub fn older_ledger_file(state_root: &Path) -> Result<(), StoreError> {
 /// The errors of [`super::open_at_start`] and of the open of a part.
 pub fn witness(state_root: &Path) -> Result<SerialWitness, StateFileError> {
     if !super::stands(&state_root.join(part::FILE))? {
-        state_file_in(state_root)?;
+        hooks::state_file_in(state_root)?;
     }
     Ok(SerialWitness::open(state_root)?)
 }
@@ -251,6 +236,16 @@ pub fn restored_in_place(
     Ok(built)
 }
 
+/// The fallback of the hooks that every build of the tests calls: with no debug assertions there is no
+/// copy, and the start makes the file.
+#[cfg(not(any(test, debug_assertions)))]
+mod hooks {
+    /// [`super::state_file`], with no copy.
+    pub(super) fn state_file_in(state_root: &std::path::Path) -> Result<(), super::StateFileError> {
+        super::state_file(state_root)
+    }
+}
+
 /// What breaks a table, holds the lock of the file, hooks a write or drops the serial witness, and
 /// the ledger at given steps: only in a build with debug assertions or the tests, so a release
 /// build of the tests of another crate has none of it.
@@ -259,6 +254,23 @@ pub(crate) mod hooks {
     use super::*;
 
     use rusqlite::{Connection, OptionalExtension as _};
+
+    /// Make what [`state_file`] makes, where no state file stands, for a test of what comes after a
+    /// start. A root that holds no file gets a copy of the parts that hold no identity and no time
+    /// ([`state_file_where_none`]), and its witness is made in it by its steps, with a lineage of its
+    /// own. Every step of every other part takes most of the time of a short test.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`state_file`] and of the open of the witness.
+    pub(super) fn state_file_in(state_root: &Path) -> Result<(), StateFileError> {
+        if holds_no_file(state_root)? {
+            state_file_where_none(state_root)?;
+            drop(SerialWitness::open(state_root)?);
+            return Ok(());
+        }
+        state_file(state_root)
+    }
 
     /// [`state_file`] where no state file stands, and nothing where one does: the step that the binary
     /// runs before it opens a manager, for a test that opens a manager on a root that no start took.
