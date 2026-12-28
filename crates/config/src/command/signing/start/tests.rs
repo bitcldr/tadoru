@@ -148,7 +148,7 @@ impl Fixture {
         Self::copied(&MADE, Self::made_with_expiry)
     }
 
-    fn made_with_expiry() -> Self {
+    pub(in crate::command::signing) fn made_with_expiry() -> Self {
         // Its own command, because a zone that waits for its first signature takes no such line.
         let expires = |dir: &tempfile::TempDir| {
             offline(dir, NOW + 2, |manager| {

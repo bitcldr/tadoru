@@ -65,7 +65,7 @@ impl Tree {
     }
 
     /// Write the tree under `root`, an empty directory. The names of one file are the names of one file
-    /// there too.
+    /// there too. A read of the new tree has to give the same names, modes and octets.
     pub(in crate::command) fn write(&self, root: &Path) {
         let mut written = HashMap::new();
         for (name, entry) in self
@@ -89,6 +89,13 @@ impl Tree {
         // The names of a directory come first, because its mode can refuse them.
         for (name, entry) in self.0.iter().rev() {
             std::fs::set_permissions(root.join(name), Permissions::from_mode(entry.mode)).unwrap();
+        }
+        let read = Self::read(root);
+        assert_eq!(read.shape(), self.shape());
+        for (name, entry) in &self.0 {
+            let copy = read.0[name].file.as_ref().map(|file| &file.octets);
+            let is_same = copy == entry.file.as_ref().map(|file| &file.octets);
+            assert!(is_same, "{} has other octets", name.display());
         }
     }
 
@@ -150,9 +157,18 @@ fn differs(left: &Values, right: &Values) -> BTreeSet<String> {
         .collect()
 }
 
+/// The columns that hold a time in whole seconds, so two disks have the same one or not.
+const TIMES: [&str; 4] = [
+    "served_signed.brought_at",
+    "served_signed.since",
+    "store.made_at",
+    "witness.served_at",
+];
+
 /// `copies` against two new disks, `one` and `other`: the same names with the same modes, as many
 /// names for each file, and the same tables and rows. A value that two new disks share is the one of
-/// a copy, and only the columns of `random` differ between two new disks.
+/// a copy, and only the columns of `random` differ between two new disks. It names the times that a disk of
+/// this kind holds too.
 pub(in crate::command) fn are_new_disks(
     [one, other]: [&Path; 2],
     copies: &[&Path],
@@ -161,8 +177,8 @@ pub(in crate::command) fn are_new_disks(
     let new = Tree::read(one);
     let of_one = values(one);
     let mut differ = differs(&of_one, &values(other));
-    // A time in whole seconds, so two disks have the same one or not.
-    differ.insert(String::from("store.made_at"));
+    let times = TIMES.iter().filter(|time| random.contains(time));
+    differ.extend(times.map(|time| String::from(*time)));
     assert_eq!(differ.iter().collect::<Vec<_>>(), random);
     let is_linked = new.shape().iter().any(|(_, _, names)| *names > Some(1));
     assert!(is_linked, "no file of a new disk has two names");

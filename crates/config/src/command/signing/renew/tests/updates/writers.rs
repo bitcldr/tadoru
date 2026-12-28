@@ -17,7 +17,7 @@ use crate::command::journal::record_submit::{
 };
 
 use crate::command::signing::start::tests::Made;
-use crate::command::tests::disk_copy::made_once;
+use crate::command::tests::disk_copy::{are_new_disks, made_once};
 
 mod after_proof;
 mod ends;
@@ -73,7 +73,7 @@ fn number(body: &[u8], field: &str) -> Option<u32> {
 impl Writer {
     /// A server whose zone is ready for this writer, with the serial that it serves.
     fn ready(self) -> (Fixture, Vec<u8>, Updated, u32) {
-        let (fixture, keys, serial) = signed();
+        let (fixture, keys, serial) = signed_with_expiry();
         let server = Updated::of(&fixture, &keys);
         if self != Expiry {
             return (fixture, keys, server, serial);
@@ -101,17 +101,58 @@ impl Writer {
     }
 }
 
-/// A copy of a disk of this process whose zone has its first signatures, with its key file and the serial
-/// that serves. All copies share the key.
-fn signed() -> (Fixture, Vec<u8>, u32) {
+/// A new disk whose zone has records with an expiry and its first signatures, with its key file and the
+/// serial that serves.
+fn new_signed_with_expiry() -> (Fixture, Vec<u8>, u32) {
+    let fixture = Fixture::made_with_expiry();
+    let keys = key_octets(1);
+    let serial = moved(&Run::of(&fixture, Some(&keys)).renew(T0));
+    (fixture, keys, serial)
+}
+
+/// A copy of one disk of [`new_signed_with_expiry`], which a process makes once. All copies share the key.
+fn signed_with_expiry() -> (Fixture, Vec<u8>, u32) {
     static MADE: OnceLock<(Made, Vec<u8>, u32)> = OnceLock::new();
     let (made, keys, serial) = made_once(&MADE, || {
-        let fixture = Fixture::with_expiry();
-        let keys = key_octets(1);
-        let serial = moved(&Run::of(&fixture, Some(&keys)).renew(T0));
+        let (fixture, keys, serial) = new_signed_with_expiry();
         (Made::of(fixture), keys, serial)
     });
     (made.copied(), keys.clone(), *serial)
+}
+
+/// A copy of the disk that each writer starts from is as a new disk is, and it serves the same serial.
+/// Break: the copies are the ones of a disk with no expiry, or of one with no signature.
+#[test]
+fn a_copy_of_a_signed_disk_is_as_a_new_one() {
+    let random: &[&str] = &[
+        "commands.generation",
+        "journal_first_revision.journal",
+        "journal_highest.journal",
+        "journal_places.journal",
+        "journals.journal",
+        "served_signed.brought_at",
+        "served_signed.key",
+        "served_signed.since",
+        "store.lineage",
+        "store.made_at",
+        "witness.digest",
+        "witness.served_at",
+    ];
+    let (new, copies) = (
+        [(); 2].map(|()| new_signed_with_expiry()),
+        [(); 2].map(|()| signed_with_expiry()),
+    );
+    are_new_disks(
+        new.each_ref().map(|(fixture, ..)| fixture.dir.path()),
+        &copies.each_ref().map(|(fixture, ..)| fixture.dir.path()),
+        random,
+    );
+    assert!(copies[0].1 == copies[1].1, "the copies share the key");
+    for (fixture, keys, serial) in &copies {
+        assert_eq!(*serial, new[0].2);
+        assert_eq!(fixture.zone.digest(), new[0].0.zone.digest());
+        assert_eq!(Updated::of(fixture, keys).run.serves(), Ok(*serial));
+    }
 }
 
 impl Updated {
