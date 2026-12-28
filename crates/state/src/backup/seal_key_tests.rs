@@ -114,7 +114,7 @@ fn a_backup_with_no_passphrase_leaves_the_key_out() {
     assert!(
         files
             .iter()
-            .any(|(path, _)| path.ends_with("parts/auth.sqlite"))
+            .any(|(path, _)| path.ends_with(accounts_entry()))
     );
     for (path, octets) in &files {
         let path = path.display();
