@@ -103,7 +103,7 @@ fn each_answer_has_its_words() {
     };
     let before = of("in_place_before", None).unwrap();
     assert!(before.contains("already, so nothing changed"), "{before}");
-    let half = of("in_place_before", Some("not all of the change came: why")).unwrap();
+    let half = of("in_place_before", Some("not all of the change came: why")).unwrap_err();
     assert!(
         half.contains("why") && !half.contains("nothing changed"),
         "{half}"
@@ -120,7 +120,6 @@ fn each_answer_has_its_words() {
     for (status, kind, is_known) in [
         ("409 Conflict", "signing-refused", true),
         ("403 Forbidden", "forbidden", true),
-        ("409 Conflict", "not-settled", false),
         ("409 Conflict", "already-refused", false),
         ("500 Internal Server Error", "storage", false),
     ] {
@@ -138,14 +137,115 @@ fn each_answer_has_its_words() {
             "{kind}: {said}"
         );
     }
-    let lost = run(
-        "signed",
-        vec![
-            String::new(),
-            problem("409 Conflict", "signing-refused", "why"),
-        ],
-    );
-    assert!(lost.0.unwrap_err().contains("not known if the change came"));
+}
+
+/// Once a try left the outcome open, the same request goes again, and no later answer of the run says that
+/// nothing changed. The person looks before a new run. A 503 whose type says that nothing was written opens
+/// nothing.
+/// Breaks: a bare 503 counts as one that wrote nothing. A change that goes on ends the run.
+#[test]
+fn an_open_try_stays_open_to_the_end_of_the_run() {
+    const BUSY: &str = "503 Service Unavailable";
+    let refusal = || problem("409 Conflict", "signing-refused", "why");
+    let open = [
+        ("lost", String::new()),
+        ("bare", http(BUSY, "", "")),
+        (
+            "still-writing",
+            problem(BUSY, "still-writing", "it goes on"),
+        ),
+        ("later", problem(BUSY, "a-later-word", "it says so")),
+        (
+            "not-settled",
+            problem("409 Conflict", "not-settled", "it goes on"),
+        ),
+    ];
+    for (case, answer) in open {
+        for (answers, sends) in [
+            (vec![answer.clone(), refusal()], 2),
+            (
+                vec![answer.clone(), problem(BUSY, "stopping", "it stops")],
+                4,
+            ),
+            (vec![answer.clone()], 4),
+        ] {
+            let (said, puts) = run("signed", answers);
+            let said = said.unwrap_err();
+            assert_eq!(puts.len(), sends, "{case}: {said}");
+            assert!(
+                said.contains("not known if the change came"),
+                "{case}: {said}"
+            );
+            assert!(
+                said.contains("Do not run this command again before that"),
+                "{case}: {said}"
+            );
+            let lower = said.to_lowercase();
+            assert!(
+                !lower.contains("nothing changed") && !lower.contains("nothing of this change"),
+                "{case}: {said}"
+            );
+        }
+        let made = json!({"key": {"outcome": "made", "tag": 7, "algorithm": "ed25519"}});
+        let (said, puts) = run("signed", vec![answer, done(made)]);
+        assert!(
+            said.unwrap().contains("the key 7 is in its place"),
+            "{case}"
+        );
+        assert_eq!(key_of(&puts[0]), key_of(&puts[1]), "{case}");
+    }
+    for kind in [
+        "accounts-busy",
+        "busy",
+        "configuration-moving",
+        "out-of-time",
+        "stopping",
+        "too-many-changes",
+        "unavailable",
+    ] {
+        let said = run("signed", vec![problem(BUSY, kind, "later"), refusal()]);
+        let said = said.0.unwrap_err();
+        assert!(
+            said.starts_with("nothing of this change was made"),
+            "{kind}: {said}"
+        );
+        let said = run("signed", vec![problem(BUSY, kind, "later")])
+            .0
+            .unwrap_err();
+        assert!(
+            said.contains("Nothing changed. Run this again later"),
+            "{kind}: {said}"
+        );
+    }
+}
+
+/// A key that is in its place and a later part that failed end as a failure, with the key, the revision, the
+/// reason and the way to look.
+/// Break: such an end is a success.
+#[test]
+fn a_change_that_came_in_part_is_no_success() {
+    for (key, first) in [
+        (
+            json!({"outcome": "made", "tag": 7, "algorithm": "ed25519"}),
+            "the key 7 is in its place",
+        ),
+        (
+            json!({"outcome": "in_place_before"}),
+            "the key that was in its place stays",
+        ),
+    ] {
+        let body = json!({"revision": 9, "key": key, "problem": "not all of the change came: why"});
+        let said = run("waits", vec![done(body)]).0.unwrap_err();
+        for part in [
+            first,
+            "in force as revision 9",
+            "not all of the change came: why",
+            "This is no success",
+            "tadoru zone signing show a-test",
+        ] {
+            assert!(said.contains(part), "{part}: {said}");
+        }
+    }
 }
 
 /// A held name keeps its hold, and the steps do not start a server that runs.

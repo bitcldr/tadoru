@@ -33,8 +33,43 @@ fn body(asks: Settings) -> String {
     body.to_string()
 }
 
-/// Turn the signing of the zone on. Where the answer is lost, or the server is still at it, the same request
-/// goes again with the same key, so one run makes one key at most. `report` gets a line for each such try.
+/// What one try got. Where it leaves open if the change came, it is a lost answer: the same request goes
+/// again with the same key, and no later answer says that nothing changed.
+fn settled(answer: Answer) -> Result<Answer, String> {
+    let kind = crate::cli::problem_type(&answer);
+    let kind = kind
+        .as_deref()
+        .map(|kind| kind.trim_start_matches("/problems/"));
+    let is_open = match answer.status {
+        409 => kind == Some("not-settled"),
+        // Each of these types says that the server wrote nothing. A 503 with no type is the bound of the
+        // request, and the write behind it can go on.
+        503 => !matches!(
+            kind,
+            Some(
+                "accounts-busy"
+                    | "busy"
+                    | "configuration-moving"
+                    | "out-of-time"
+                    | "stopping"
+                    | "too-many-changes"
+                    | "unavailable"
+            )
+        ),
+        _ => false,
+    };
+    match (is_open, answer.problem()) {
+        (false, _) => Ok(answer),
+        (true, words) if words.is_empty() => Err(format!(
+            "the server answered {} and gave no reason",
+            answer.status
+        )),
+        (true, words) => Err(words),
+    }
+}
+
+/// Turn the signing of the zone on. Each try of a run has the same key, so one run makes one key at most.
+/// `report` gets a line for each try that is sent again.
 pub(super) fn on(
     server: &Running,
     id: &ZoneId,
@@ -48,29 +83,33 @@ pub(super) fn on(
         waits,
         report,
         "Sending it again with the same key, which answers what a try that landed got",
-        || asking(server.change_keyed_bytes("PUT", &route, body.as_bytes(), None, &key)),
+        || {
+            asking(server.change_keyed_bytes("PUT", &route, body.as_bytes(), None, &key))
+                .and_then(settled)
+        },
         true,
     )
     .map_err(|gave| no_answer(id, &gave))?;
     if !answer.ok() {
         return Err(refused(id, &answer, lost));
     }
-    let first = said(id, &answer.body)?;
+    let (first, is_whole) = said(id, &answer.body)?;
     // The read changes nothing, so its failure is no failure of the change.
     let now = shown(server, id).ok();
-    Ok(
-        match now.and_then(|now| Some((next(&now)?, lines(&now)?))) {
-            Some((next, lines)) => format!("{first}\n{}{next}", lines.join("\n")),
-            None => format!(
-                "{first}\nThe signing of the zone did not read. Run `tadoru zone signing show {id}`"
-            ),
-        },
-    )
+    let said = match now.and_then(|now| Some((next(&now)?, lines(&now)?))) {
+        Some((next, lines)) => format!("{first}\n{}{next}", lines.join("\n")),
+        None => format!(
+            "{first}\nThe signing of the zone did not read. Run `tadoru zone signing show {id}`"
+        ),
+    };
+    super::ended(id, said, is_whole)
 }
 
 fn not_known(id: &ZoneId) -> String {
     format!(
-        "It is not known if the change came. Run `tadoru zone signing show {id}`, which says what stands now"
+        "It is not known if the change came. Run `tadoru zone signing show {id}`, which says what stands now. \
+         Do not run this command again before that. A new run is another change, and with --new-key it can \
+         make one more key"
     )
 }
 
@@ -85,22 +124,21 @@ fn no_answer(id: &ZoneId, gave: &Gave) -> String {
     )
 }
 
-/// A refusal. Where an earlier try of this run lost its answer, where the change is not at its end, and
-/// where it failed after its key came, something of it can be there all the same.
+/// A refusal. Where an earlier try of this run left the outcome open, and where the change failed after its key
+/// came, something of it can be there all the same.
 fn refused(id: &ZoneId, answer: &Answer, lost: bool) -> String {
     let document = serde_json::from_str::<Value>(&answer.body).unwrap_or_default();
     let kind = document.get("type").and_then(Value::as_str);
-    let is_open = kind
-        .is_some_and(|kind| kind.ends_with("/not-settled") || kind.ends_with("/already-refused"));
+    let has_failed = kind.is_some_and(|kind| kind.ends_with("/already-refused"));
     let problem = answer.problem();
-    match lost || is_open || answer.status == 500 {
+    match lost || has_failed || answer.status == 500 {
         true => format!("{problem}. {}", not_known(id)),
         false => format!("nothing of this change was made: {problem}"),
     }
 }
 
-/// The line on the change that ran, or why the key is not in its place.
-fn said(id: &ZoneId, body: &str) -> Result<String, String> {
+/// The line on the change that ran, and whether all of it came, or why the key is not in its place.
+fn said(id: &ZoneId, body: &str) -> Result<(String, bool), String> {
     let unread = || {
         format!(
             "the server did this, and its answer has no form that this build reads: {body}. {}",
@@ -137,10 +175,11 @@ fn said(id: &ZoneId, body: &str) -> Result<String, String> {
             "\nThe settings are in force as revision {revision}"
         ));
     }
+    let is_whole = problem.is_none();
     if let Some(problem) = problem {
         said.push_str(&format!("\n{problem}"));
     }
-    Ok(said)
+    Ok((said, is_whole))
 }
 
 /// What the person does next, with a line of its own, or nothing where the lines above say it.

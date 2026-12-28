@@ -45,12 +45,12 @@ pub enum ZoneSigningCommand {
         #[arg(long, value_name = "APEX")]
         confirm: Option<String>,
     },
-    /// Give a zone a private key of your own, with the server stopped.
+    /// Give a zone a private key of your own. This version refuses it, because it cannot sign zones yet.
     ///
-    /// The key is one PKCS #8 file with no encryption, in PEM or DER. A key file that is in its place
-    /// already stays under another name. Delete your copy of the key after the import. The command takes
-    /// the lock of the state root before it reads the key. A signed zone keeps its key, so the command
-    /// refuses it. This version cannot sign zones yet, so it refuses each import.
+    /// The server must be stopped. The key is one PKCS #8 file with no encryption, in PEM or DER. A key
+    /// file that is in its place already stays under another name. Delete your copy of the key after the
+    /// import. The command takes the lock of the state root before it reads the key. A signed zone keeps
+    /// its key, so the command refuses it.
     Import {
         /// The zone, by the name of its directory under `zones/`.
         #[arg(value_name = "ZONE")]
@@ -62,13 +62,13 @@ pub enum ZoneSigningCommand {
         #[arg(long, value_enum)]
         algorithm: Option<zone_key::KeyAlgorithm>,
     },
-    /// Turn the signing of a zone on, and make its key where it has none.
+    /// Turn the signing of a zone on. This version refuses it, because it cannot sign zones yet.
     ///
-    /// The server must run, because it makes the signatures. A setting that you leave out stays as it is.
-    /// A key file that is in its place stays, but with `--new-key` the zone gets another key. A held
-    /// name takes a new key with the server running or stopped. Its table `[signing]` must have the
-    /// settings that you ask for, and its hold stays until `tadoru zone signing override`. This version
-    /// cannot sign zones yet, so it refuses each zone.
+    /// The change makes the key of the zone where it has none. The server must run, because it makes the
+    /// signatures. A setting that you leave out stays as it is. A key file that is in its place stays, but
+    /// with `--new-key` the zone gets another key. A held name takes a new key with the server running or
+    /// stopped. Its table `[signing]` must have the settings that you ask for, and its hold stays until
+    /// `tadoru zone signing override`.
     On {
         /// The zone, by the name of its directory under `zones/`.
         #[arg(value_name = "ZONE")]
@@ -102,15 +102,20 @@ pub(super) fn run(
             algorithm,
         } => (
             "signing import",
-            roots().and_then(|roots| {
-                let (stdin, mut notes) = (std::io::stdin(), std::io::stderr());
-                let input = stdin.as_fd();
-                zone_key::import(&roots, &zone, &key_file, algorithm, input, &mut notes)
-            }),
+            // The gate comes before the roots, whose read can fail for a reason of its own.
+            zone_key::is_open()
+                .and_then(|()| roots())
+                .and_then(|roots| {
+                    let (stdin, mut notes) = (std::io::stdin(), std::io::stderr());
+                    let input = stdin.as_fd();
+                    zone_key::import(&roots, &zone, &key_file, algorithm, input, &mut notes)
+                }),
         ),
         ZoneSigningCommand::On { zone, settings } => (
             "signing on",
-            roots().and_then(|roots| zone_key::on(&roots, &zone, settings)),
+            zone_key::is_open()
+                .and_then(|()| roots())
+                .and_then(|roots| zone_key::on(&roots, &zone, settings)),
         ),
     }
 }

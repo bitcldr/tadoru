@@ -123,7 +123,7 @@ impl<'a> Stopped<'a> {
         (command, way_out): (&str, &str),
     ) -> Result<Self, String> {
         let id = zone_id(zone)?;
-        open_here(settings::zones::signing_is_open())?;
+        is_open()?;
         // Another user would make the directories of the secrets its own, and the server opens none of them.
         refusal_of_root(&roots.state.path, command)?;
         let owner = Arc::new(claim(roots, way_out)?);
@@ -149,20 +149,37 @@ impl<'a> Stopped<'a> {
 
     /// The text of the change `done`, with the signing of the zone as `show` prints it.
     fn says(self, done: (KeyOutcome, Option<String>)) -> Result<String, String> {
+        let is_whole = done.1.is_none();
         let first = outcome(&self.id, done)?;
         // The read opens the state root again.
         drop(self.manager);
         let shown = shown_of(self.roots, &self.id, &self.owner);
-        Ok(
-            match shown.ok().and_then(|now| Some((next(&now)?, lines(&now)?))) {
-                Some((next, lines)) => format!("{first}\n{}\n{next}", lines.join("\n")),
-                None => format!(
-                    "{first}\nThe signing of the zone did not read. Run `tadoru zone signing show {}`",
-                    self.id
-                ),
-            },
-        )
+        let said = match shown.ok().and_then(|now| Some((next(&now)?, lines(&now)?))) {
+            Some((next, lines)) => format!("{first}\n{}\n{next}", lines.join("\n")),
+            None => format!(
+                "{first}\nThe signing of the zone did not read. Run `tadoru zone signing show {}`",
+                self.id
+            ),
+        };
+        ended(&self.id, said, is_whole)
     }
+}
+
+/// The end of a change whose key is in its place. Where not all of it came, that is a failure, so a script
+/// stops there.
+fn ended(id: &ZoneId, said: String, is_whole: bool) -> Result<String, String> {
+    match is_whole {
+        true => Ok(said),
+        false => Err(format!(
+            "{said}\nThis is no success, because not all of the change came. Run `tadoru zone signing show \
+             {id}`, which says what stands now"
+        )),
+    }
+}
+
+/// Whether this build can sign, for a caller that has not looked at any file yet.
+pub(super) fn is_open() -> Result<(), String> {
+    open_here(settings::zones::signing_is_open())
 }
 
 fn open_here(is_open: bool) -> Result<(), String> {
@@ -210,7 +227,7 @@ pub(super) fn import(
 /// makes a new key for a held zone alone, because each other way makes signatures.
 pub(super) fn on(roots: &Roots, zone: &str, asks: Settings) -> Result<String, String> {
     let id = zone_id(zone)?;
-    open_here(settings::zones::signing_is_open())?;
+    is_open()?;
     if let Some(server) = answering(roots)? {
         return online::on(&server, &id, asks, Waits::RUN, &mut |note| {
             eprintln!("tadoru zone signing on: {note}");
@@ -290,9 +307,12 @@ fn outcome(id: &ZoneId, (key, problem): (KeyOutcome, Option<String>)) -> Result<
             }
             Ok(said)
         }
-        KeyOutcome::InPlaceBefore => Ok(format!(
-            "zone {id}: this key is in its place already, so nothing changed"
-        )),
+        KeyOutcome::InPlaceBefore => Ok(match problem {
+            None => format!("zone {id}: this key is in its place already, so nothing changed"),
+            Some(problem) => format!(
+                "zone {id}: the key that was in its place stays\nNot all of the change came: {problem}"
+            ),
+        }),
         KeyOutcome::NotInPlace => Err(format!("the key did not come into its place: {why}")),
         KeyOutcome::NotKnown => Err(format!(
             "it is not known if the key came into its place: {why}. Run `tadoru zone signing show {id}`"
@@ -336,7 +356,9 @@ fn held_steps(apex: &str, runs: bool) -> String {
         "The name is still held. Compare the DS record with the ones of the parent zone. If the parent has \
          a DS record of another key, delete that record there first. From the moment when each server of \
          the parent zone no longer has it, wait 7 days, or the TTL of that record and 3 days where that is \
-         longer. Do this also where the parent shows no DS record now and an old one went less than that \
+         longer. Use the largest TTL that the old record had, because a resolver can still have it from \
+         before a lower one. If a server of the parent shows the old record again, begin the wait again. Do \
+         this also where the parent shows no DS record now and an old one went less than that \
          time ago. A resolver that cannot reach the servers can serve an old answer for up to three days \
          past its TTL. Where the parent had the DS record of this key alone for all of that time, no wait \
          is needed. {start} `tadoru zone signing override {apex} --serve`. Add the DS record of a new key \

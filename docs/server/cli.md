@@ -1467,7 +1467,9 @@ For a held name, the parent zone decides when resolvers accept the zone again:
    this key alone for the whole time that step 4 names, go to step 5. If it has a DS record of another key,
    delete that record there.
 4. From the moment when each server of the parent zone no longer has the old record, wait 7 days. If the TTL
-   of that record and 3 days are longer than that, wait that time. Do this also where the parent zone shows
+   of that record and 3 days are longer than that, wait that time. Use the largest TTL that the old record
+   had, because a resolver can still have it from before a lower one. If a server of the parent zone shows
+   the old record again, begin the wait again. Do this also where the parent zone shows
    no DS record now, and an old one went less than that time ago.
 5. Start the server, and run `tadoru zone signing override <apex> --serve`.
 6. If the parent zone has no DS record of this key, wait until each server of the zone serves the new
@@ -1512,8 +1514,14 @@ With `--new-key` the server makes another key also where a key file is in its pl
 name `keys.retired-<number>.toml`. A zone that is served signed is refused, because a new key at once would
 make it wrong for each resolver that checks signatures.
 
-If the answer of the server is lost, the command sends the same request again, and the server makes no
-second key for it. If the command says that it is not known if the change came, run `zone signing show`.
+If the answer of the server is lost, or the change has not settled yet, the command sends the same request
+again, and the server makes no second key for it. If the command says that it is not known if the change came,
+run `zone signing show`. Do not run `zone signing on` again before that. A new run is another change, and with
+`--new-key` it can make one more key.
+
+`zone signing on` and `zone signing import` end with exit code 0 only if all of the change came. If the new key
+is in its place and a later part failed, such as the first signed version, the exit code is 1. The text then
+says which key is in its place and what did not come. A refusal and an outcome that is not known also give 1.
 
 A held name takes a new key with `--new-key`, with the server running or stopped. With the server stopped,
 run the command as the user that owns the state root, as the import. The table `[signing]` must be in the

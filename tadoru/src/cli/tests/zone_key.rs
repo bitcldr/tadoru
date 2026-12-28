@@ -260,6 +260,21 @@ fn the_arguments_are_checked() {
     }
 }
 
+/// With the server stopped, too, a change that came in part is a failure that keeps its words.
+/// Break: such an end is a success.
+#[test]
+fn an_end_in_part_is_a_failure() {
+    let id = ZoneId::new("a-test").unwrap();
+    let whole = ended(&id, String::from("the key 7 is in its place"), true);
+    assert_eq!(whole.unwrap(), "the key 7 is in its place");
+    let half = ended(&id, String::from("the key 7 is in its place"), false).unwrap_err();
+    assert!(
+        half.starts_with("the key 7 is in its place\nThis is no success"),
+        "{half}"
+    );
+    assert!(half.contains("tadoru zone signing show a-test"), "{half}");
+}
+
 /// The words of each end. A key that did not come is no success, and it does not read as one that was there.
 /// Break: such an end gives the words of a key in its place.
 #[test]
@@ -279,6 +294,11 @@ fn each_end_has_its_words() {
         "{said}"
     );
     assert!(said.contains("Not all of the change came: why"), "{said}");
+    let said = outcome(&id, (KeyOutcome::InPlaceBefore, Some("why".into()))).unwrap();
+    assert!(
+        said.contains("why") && !said.contains("nothing changed"),
+        "{said}"
+    );
     for failed in [KeyOutcome::NotInPlace, KeyOutcome::NotKnown] {
         let said = outcome(&id, (failed, Some("why".into()))).unwrap_err();
         assert!(said.contains("why") && !said.contains("already"), "{said}");
@@ -331,6 +351,8 @@ fn the_next_step_fits_the_state() {
     assert!(at("override a.test. --serve") < at("Add the DS record of a new key 7 days after"));
     assert!(at("wait 7 days, or the TTL of that record and 3 days") < at("start the server"));
     assert!(at("shows no DS record now") < at("start the server"));
+    assert!(at("Use the largest TTL that the old record had") < at("start the server"));
+    assert!(at("shows the old record again, begin the wait again") < at("start the server"));
 }
 
 /// For a zone that is not held, the refusal with the server stopped says to start the server and to run the

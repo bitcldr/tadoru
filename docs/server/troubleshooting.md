@@ -2230,8 +2230,10 @@ zones takes a new key: `tadoru zone signing import` or `tadoru zone signing on <
 order of the steps keeps the zone from an answer that resolvers refuse:
 
 1. Delete the DS record of the old key at the parent zone. From the moment when each server of the parent
-   zone no longer has it, wait 7 days, or the TTL of that record and 3 days where that is longer. Do this
-   also where the parent zone shows no DS record now, and an old one went less than that time ago.
+   zone no longer has it, wait 7 days, or the TTL of that record and 3 days where that is longer. Use the
+   largest TTL that the old record had, because a resolver can still have it from before a lower one. If a
+   server of the parent zone shows the old record again, begin the wait again. Do this also where the parent
+   zone shows no DS record now, and an old one went less than that time ago.
 2. If the zone is frozen, start the server and run `tadoru zone thaw <zone-id>`.
 3. Give the zone the new key. The import needs the server stopped, and `zone signing on` works with the
    server running too.
@@ -2249,10 +2251,12 @@ These lines come from `zone signing import` and `zone signing on`:
 | The line says | What to do |
 | ------------- | ---------- |
 | `this version cannot sign zones yet` | Nothing was read or changed. No option opens the command in this version |
-| `this needs the state root to itself` | Stop the server, run the command again, and start the server afterwards |
+| `this needs the state root to itself`, from `zone signing import` | Stop the server, run the command again, and start the server afterwards |
+| `this needs the state root to itself`, from `zone signing on` | Do not stop the server for it. Wait until the other command ends or the server answers, then run the command again |
 | `is not settled. Start the server first` | An earlier change did not end. Start the server, which ends it, then stop it and run the command again |
 | `it is not known if the key` | The key can be in its place. If the line says that the store does not read, repair that first. Then start the server, and run `tadoru zone signing show <zone-id>` |
-| `not known if the change came` | The server can have done it. Run `tadoru zone signing show <zone-id>`, which says what stands now |
+| `not known if the change came` | The server can have done it. Run `tadoru zone signing show <zone-id>`, which says what stands now. Do not run the command again before that, because a new run with `--new-key` can make one more key |
+| `This is no success, because not all of the change came` | The key is in its place, and the text says what did not come. Run `tadoru zone signing show <zone-id>`, and correct that reason |
 | `is not held, so turning its signing on makes signatures` | Start the server, and run the same command again |
 | `the change failed:` | Run `tadoru zone signing show <zone-id>`, which says which key is in its place. Repair the cause that the line gives |
 | `belongs to user` | Run the command as that user, as in `sudo -u tadoru`. Nothing was read or changed |
