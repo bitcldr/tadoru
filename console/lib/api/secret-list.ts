@@ -27,11 +27,19 @@ export async function readSecretList(signal?: AbortSignal, send?: typeof fetch):
 }
 
 // The page reads on open and on "Read again". It does not poll, because the server takes one look at its files
-// at a time.
+// at a time. A 403 says that the account is no administrator now, so it takes the older list out of the cache.
+// Another failure keeps that list.
 export function secretListQuery(send?: typeof fetch) {
   return {
     queryKey: keys.secretList,
-    queryFn: async ({ signal }: QueryFunctionContext) => unwrap(await readSecretList(signal, send)),
+    queryFn: async ({ signal, client }: QueryFunctionContext) => {
+      const result = await readSecretList(signal, send)
+      if (!result.ok && result.problem.status === 403) {
+        const query = client.getQueryCache().find({ queryKey: keys.secretList, exact: true })
+        query?.setState({ data: undefined, dataUpdatedAt: 0 })
+      }
+      return unwrap(result)
+    },
   }
 }
 

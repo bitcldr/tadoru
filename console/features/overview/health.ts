@@ -560,9 +560,9 @@ function certificateProblem(certificate: Certificate, now: number): HealthProble
 // A secret that does not read. The server still runs, so it is degraded. The
 // texts name the directory of its file, so nobody looks in the wrong one. The
 // link opens its row on the This node page, where an admin writes it again. A
-// secret with no row there, such as oidc_client_secret, gives no link, because
-// no page of the console writes it. The server sends the name and the reason,
-// never the value.
+// secret with no row there, such as oidc_client_secret, opens the page Secrets,
+// which says how to change it. The server sends the name and the reason, never
+// the value.
 function secretProblem(secret: Secret): HealthProblem {
   const known = Object.hasOwn(SECRET_HELP, secret.reason)
   const shared = Object.hasOwn(SHARED_SECRETS, secret.name)

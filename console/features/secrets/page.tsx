@@ -16,7 +16,7 @@ export function SecretsPage() {
   const { t } = useTranslation()
   const { data, error, isFetching: reading, refetch, dataUpdatedAt: at } = useQuery(secretListQuery())
   const readAgain = () => void refetch()
-  // The account is no administrator now, so the rows of an older answer go too.
+  // The account is no administrator now. The read took the older rows out of the cache.
   const closed = error?.status === 403
   return (
     <Page>

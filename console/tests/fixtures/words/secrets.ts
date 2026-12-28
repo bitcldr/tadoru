@@ -95,6 +95,19 @@ export const SECRETS_WORDS: readonly (readonly [string, string])[] = [
   ],
   ["secrets.fix.directoryMode", "On the host of the server, run chmod 700 on the directory. Then restart the server."],
   ["secrets.fix.missing", "Restore the files from a backup, or make a new key."],
+  ["secrets.fix.firstOrder", "The server makes this key by itself at its first order of a certificate."],
+  [
+    "secrets.fix.accountKeyLost",
+    "Restore the file from a backup, or let the server make a new key at its next order of a certificate.",
+  ],
+  [
+    "secrets.fix.certificateKeyLost",
+    "Restore the files from a backup. Or stop the server, move pki/acme/ to a private directory outside the state root, and start the server. It then makes a new account and orders a new certificate. The key of the ACME account goes with the directory, and the authority limits how many certificates it issues for the same names.",
+  ],
+  [
+    "secrets.fix.zoneKey",
+    "Stop the server and move the damaged key file to a private place, because a restore keeps a key file that is there. Then restore it from a backup and start the server.",
+  ],
   ["secrets.howTitle", "How to change it"],
   ["secrets.how.tls_pkcs12_password", "Set the password of the new file on This node, or with the command."],
   [
@@ -102,12 +115,15 @@ export const SECRETS_WORDS: readonly (readonly [string, string])[] = [
     "Change it at the proxy first. Then set the same password on This node, or with the command.",
   ],
   ["secrets.how.oidc_client_secret", "Make the new one at the provider first. Then set it with the command."],
-  ["secrets.how.tsig_keys", "Add a key with a new name, change both servers to it, then remove the old key."],
+  [
+    "secrets.how.tsig_keys",
+    "Add a key with a new name, change both servers to it, then remove the old key. With the command, put the name of the new key after tadoru tsig add.",
+  ],
   [
     "secrets.how.acme_account_key",
     "Stop the server, run the command, and start the server again. While the server runs, it refuses the command.",
   ],
-  ["secrets.how.acme_certificate_key", "You change nothing here. Each renewal of the certificate makes a new key."],
+  ["secrets.how.acme_certificate_key", "Each renewal of the certificate makes a new key."],
   [
     "secrets.how.self_signed_key",
     "Stop the server, remove pki/self-signed/ from the state root, and start the server. A client that trusts the old key refuses the new one until you give it the new one.",
@@ -118,7 +134,7 @@ export const SECRETS_WORDS: readonly (readonly [string, string])[] = [
   ],
   [
     "secrets.how.zone_signing_keys",
-    "Each zone has its own keys. A change of a key goes in steps, on the page of the zone.",
+    "Each zone has its own key. The page of a zone makes a new one only while the zone asks for no signature. It cannot change the key of a signed zone.",
   ],
   [
     "secrets.how.setup_token",

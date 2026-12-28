@@ -179,3 +179,30 @@ test("the open detail follows a new read of the list", async () => {
   await within(panel).findByText("Not known")
   assert.equal(within(panel).queryAllByText("Set").length, 0)
 })
+
+test("a 403 takes the older list out of the cache, so a later failure does not bring it back", async () => {
+  const { calls } = playServer(
+    list,
+    () => problem(403, { type: "about:blank", title: "Forbidden" }),
+    () => problem(503, UNAVAILABLE),
+  )
+  openPage()
+  await findTable()
+  await readAgain()
+  await screen.findByText(words("accounts.adminOnly"))
+  await readAgain()
+  await screen.findByRole("button", { name: words("feedback.tryAgain") })
+  assert.equal(callsTo(calls, "GET", "/api/secrets").length, 3)
+  assert.equal(screen.queryAllByRole("table").length, 0)
+})
+
+test("the detail of an ACME account key that is not set has no command and no title of a change", async () => {
+  playServer(() => json({ secrets: [{ ...SECRET_LIST[4], set: false, changed_at: undefined }] }))
+  openPage()
+  await findTable()
+  await openSecret("acme_account_key")
+  const panel = await screen.findByRole("dialog", { name: words("secrets.name.acme_account_key") })
+  assert.equal(within(panel).queryAllByText(words("secrets.fix.firstOrder")).length, 1)
+  assert.equal(within(panel).queryAllByText(words("secrets.howTitle")).length, 0)
+  assert.equal(within(panel).queryAllByRole("textbox").length, 0)
+})

@@ -17,7 +17,8 @@ export type SecretDetail = {
   // What is wrong, or what the state means, and what to correct. Both are absent for a secret that reads.
   wrong: Phrase | null
   fix: Phrase | null
-  // How to change it: the page first, and then the command of the host.
+  // How to change it: the page first, and then the command of the host. All three are absent where the state
+  // leaves nothing to change.
   how: Phrase | null
   page: SecretPage | null
   command: string | null
@@ -63,15 +64,23 @@ const FIXES = {
   unfinished: null,
 } satisfies Record<ListedReason, Fix | null>
 
+// The keys that the server makes again by itself, each with its own way after the file is gone.
+const LOST: Readonly<Record<string, string>> = {
+  acme_account_key: "accountKeyLost",
+  acme_certificate_key: "certificateKeyLost",
+} satisfies Partial<Record<ListedSecret, string>>
+
 export function secretDetail(entry: ListedEntry): SecretDetail {
   const { name, command } = entry
   const known = isKnown(name)
+  // The change of the ACME account key signs with the old key, so only a key that is there and reads takes it.
+  const noRotation = name === "acme_account_key" && secretState(entry) !== "set"
   return {
     about: phrase(known ? `is.${name}` : "is.other"),
     ...problemOf(entry),
-    how: known ? phrase(`how.${name}`) : null,
+    how: known && !noRotation ? phrase(`how.${name}`) : null,
     page: known ? (PAGES[name] ?? null) : null,
-    command: command ?? null,
+    command: noRotation ? null : (command ?? null),
   }
 }
 
@@ -79,7 +88,12 @@ function problemOf(entry: ListedEntry): Pick<SecretDetail, "wrong" | "fix"> {
   const { name, reason } = entry
   const state = secretState(entry)
   if (state === "set") return { wrong: null, fix: null }
-  if (state === "notSet") return { wrong: phrase("none"), fix: null }
+  if (state === "notSet")
+    return {
+      wrong: phrase("none"),
+      // The server makes this key by itself, at a time that nobody sees here.
+      fix: name === "acme_account_key" ? phrase("fix.firstOrder") : null,
+    }
   if (!reason || !Object.hasOwn(FIXES, reason)) {
     return { wrong: reason ? phrase("wrong.other", { reason }) : phrase("wrong.noReason"), fix: null }
   }
@@ -90,5 +104,8 @@ function problemOf(entry: ListedEntry): Pick<SecretDetail, "wrong" | "fix"> {
   const fix = unnamed ? "missing" : FIXES[reason]
   // An administrator exists, so nobody needs the token now. The lines of `how` remove it.
   if (fix === null || name === "setup_token") return { wrong, fix: null }
-  return { wrong, fix: phrase(`fix.${fix === "value" && !typed ? "key" : fix}`) }
+  if (fix === "missing") return { wrong, fix: phrase(`fix.${LOST[name] ?? "missing"}`) }
+  if (fix === "value" && !typed)
+    return { wrong, fix: phrase(`fix.${name === "zone_signing_keys" ? "zoneKey" : "key"}`) }
+  return { wrong, fix: phrase(`fix.${fix}`) }
 }

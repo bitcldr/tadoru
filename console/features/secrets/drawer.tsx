@@ -73,7 +73,7 @@ function SecretBody({ entry, at }: { entry: ListedEntry; at: number }) {
         </div>
       )}
       <section className="flex flex-col gap-3 text-sm">
-        <h3 className="font-semibold">{t("secrets.howTitle")}</h3>
+        {how === null && command === null ? null : <h3 className="font-semibold">{t("secrets.howTitle")}</h3>}
         {how === null ? null : <p>{textOf(how, t)}</p>}
         {page === null ? null : (
           <p>

@@ -55,18 +55,38 @@ Under "How to change it", the panel gives a link to the page of the console wher
 secret. Where the server has a command for it, the command stands there with "Copy". Run the command on
 the host of the server.
 
-| Secret                              | How to change it                                                                       |
-| ----------------------------------- | -------------------------------------------------------------------------------------- |
-| Password of the PKCS #12 file       | [This node](settings.md), or the command                                               |
-| Proxy password                      | At the proxy first, then on [This node](settings.md) or with the command               |
-| Client secret of the login provider | At the provider first, then with the command                                           |
-| Shared keys                         | [Shared keys](shared-keys.md): add a key, change both servers, then remove the old key |
-| Key of the ACME account             | With the server stopped, the command                                                   |
-| Key of the ACME certificate         | Each renewal of the certificate makes a new key                                        |
-| Key of the self-signed certificate  | With the server stopped, remove `pki/self-signed/`. The next start makes a new key     |
-| Key of the transfer identity        | [This node](settings.md), or the command. Then give the new pin to each primary server |
-| Zone signing keys                   | [The page of the zone](zones.md)                                                       |
-| Setup token                         | Remove the file `setup-token`, then restart the server                                 |
+| Secret                              | How to change it                                                                                                                                                              |
+| ----------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Password of the PKCS #12 file       | [This node](settings.md), or the command                                                                                                                                      |
+| Proxy password                      | At the proxy first, then on [This node](settings.md) or with the command                                                                                                      |
+| Client secret of the login provider | At the provider first, then with the command                                                                                                                                  |
+| Shared keys                         | [Shared keys](shared-keys.md): add a key with a new name, change both servers, then remove the old key. With the command, put the name of the new key after `tadoru tsig add` |
+| Key of the ACME account             | Only for a key that is set and reads: with the server stopped, the command                                                                                                    |
+| Key of the ACME certificate         | Each renewal of the certificate makes a new key                                                                                                                               |
+| Key of the self-signed certificate  | With the server stopped, remove `pki/self-signed/`. The next start makes a new key                                                                                            |
+| Key of the transfer identity        | [This node](settings.md), or the command. Then give the new pin to each primary server                                                                                        |
+| Zone signing keys                   | [The page of the zone](zones.md#make-a-new-key), only while the zone asks for no signature                                                                                    |
+| Setup token                         | Remove the file `setup-token`, then restart the server                                                                                                                        |
+
+The key of the ACME account signs its own change, so the panel gives the command only for a key that is
+set and reads. The server makes this key at its first order of a certificate, and again at the next
+order if the file is gone.
+
+If the key of the ACME certificate is gone, restore the files of `pki/acme/` from a backup. If you have
+no backup, do these steps:
+
+1. Stop the server.
+2. Move `pki/acme/` to a private directory outside the state root. The key of the ACME account goes with it.
+3. If the moved directory has the file `challenges.toml`, delete by hand each DNS record that it names.
+4. Start the server. It makes a new account and orders a new certificate.
+
+Until the order ends, no listener that uses this certificate works, and this console is one of them where
+it uses TLS. The authority limits how many certificates it issues for the same names
+([The limits](../server/encrypted-dns.md#the-limits)), so this can last days after a failed order. Use
+the commands on the host of the server in that time.
+
+A restore keeps a key file of a zone that is there, also a damaged one. Stop the server and move the
+damaged file to a private place before you restore it.
 
 [A key in the list of the secrets that is unreadable](../server/troubleshooting.md#a-key-in-the-list-of-the-secrets-that-is-unreadable)
 in the server manual has more about each reason.

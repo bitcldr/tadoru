@@ -32,7 +32,7 @@ test("each name with each reason of the API document has its words", () => {
   for (const name of NAMES) {
     for (const reason of REASONS) {
       const { about, wrong, fix, how } = secretDetail(broken(name, reason))
-      for (const line of [about, wrong, how])
+      for (const line of [about, wrong, ...(name === "acme_account_key" ? [] : [how])])
         assert.equal(typeof (line && english(line.key)), "string", `${name}: ${reason}`)
       if (fix !== null) assert.equal(typeof english(fix.key), "string", `${name}: ${reason}`)
     }
@@ -54,11 +54,21 @@ test("a look that did not end says to read again, and corrects nothing", () => {
   }
 })
 
+// The correction of a key that nothing names, and of a damaged key.
+const KEY_FIX: Record<string, readonly [string, string]> = {
+  tsig_keys: ["missing", "key"],
+  acme_account_key: ["accountKeyLost", "key"],
+  acme_certificate_key: ["certificateKeyLost", "key"],
+  self_signed_key: ["missing", "key"],
+  transfer_identity_key: ["missing", "key"],
+  zone_signing_keys: ["missing", "zoneKey"],
+}
+
 test("only one of the three values is set again, and a key comes from a backup", () => {
   for (const name of NAMES.filter((each) => each !== "setup_token")) {
     for (const reason of ["empty", "too_large", "not_utf8", "bad_character", "unsettled"]) {
       const { fix } = secretDetail(broken(name, reason))
-      const expected = VALUES.includes(name) ? "value" : reason === "unsettled" ? "missing" : "key"
+      const expected = VALUES.includes(name) ? "value" : KEY_FIX[name]?.[reason === "unsettled" ? 0 : 1]
       assert.equal(fix?.key, `secrets.fix.${expected}`, `${name}: ${reason}`)
     }
   }
@@ -77,13 +87,41 @@ test("the setup token has no correction, because an administrator exists", () =>
   for (const reason of REASONS) assert.equal(secretDetail(broken("setup_token", reason)).fix, null, reason)
 })
 
-test("the key of the ACME account always says to stop the server", () => {
-  const states: ListedEntry[] = [
-    { name: "acme_account_key", scope: "node", set: false, readable: true },
-    { name: "acme_account_key", scope: "node", set: true, readable: true },
-    ...REASONS.map((reason) => broken("acme_account_key", reason)),
-  ]
-  for (const entry of states) assert.equal(text(secretDetail(entry).how)?.startsWith("Stop the server"), true)
+// The rotation signs with the old key, and the server refuses it without one.
+test("only an ACME account key that is there and reads has the steps and the command of a new one", () => {
+  const key: ListedEntry = {
+    name: "acme_account_key",
+    scope: "node",
+    set: true,
+    readable: true,
+    command: "tadoru acme rotate-account-key",
+  }
+  const good = secretDetail(key)
+  assert.equal(text(good.how)?.startsWith("Stop the server, run the command"), true)
+  assert.equal(good.command, "tadoru acme rotate-account-key")
+  const none = secretDetail({ ...key, set: false })
+  assert.deepEqual([none.how, none.command, none.fix?.key], [null, null, "secrets.fix.firstOrder"])
+  for (const reason of [...REASONS, "melted"]) {
+    const { how, command, fix } = secretDetail({ ...broken("acme_account_key", reason), command: key.command })
+    assert.deepEqual([how, command], [null, null], reason)
+    if (reason === "missing") assert.equal(fix?.key, "secrets.fix.accountKeyLost")
+    if (reason === "empty") assert.equal(fix?.key, "secrets.fix.key")
+  }
+})
+
+test("a lost key of the ACME certificate has the way with a new account, and never a bare new key", () => {
+  for (const reason of ["missing", "unsettled"]) {
+    const words = text(secretDetail(broken("acme_certificate_key", reason)).fix) ?? ""
+    for (const part of ["Restore the files", "stop the server", "outside the state root", "ACME account", "limits"]) {
+      assert.equal(words.includes(part), true, `${reason}: ${part}`)
+    }
+  }
+})
+
+test("a damaged zone signing key goes away before the restore, because a restore keeps it", () => {
+  const words = text(secretDetail(broken("zone_signing_keys", "too_large")).fix) ?? ""
+  assert.equal(words.indexOf("move the damaged key file") < words.indexOf("Then restore it"), true)
+  assert.equal(words.includes("move the damaged key file"), true)
 })
 
 test("each page of a secret is a page of the sidebar, and each setting is one of This node", () => {
@@ -112,6 +150,7 @@ test("each page of a secret is a page of the sidebar, and each setting is one of
 })
 
 test("the command is the one of the server, and a name of a newer server keeps its own", () => {
+  // The fixture has an ACME account key that reads.
   for (const entry of SECRET_LIST) assert.equal(secretDetail(entry).command, entry.command ?? null)
   const later = secretDetail({ ...broken("cluster_seal_key", "melted"), command: "tadoru seal" })
   assert.equal(later.about.key, "secrets.is.other")
