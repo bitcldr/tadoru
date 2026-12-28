@@ -6,6 +6,7 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use rusqlite::limits::Limit;
 use rusqlite::{Connection, ErrorCode, OptionalExtension as _};
@@ -406,10 +407,11 @@ pub(crate) fn structure(
             .into()),
         };
     }
-    for table in tables_at(part, steps, version).map_err(|error| StoreError::Failed {
+    let tables = tables_at(part, steps, version).map_err(|error| StoreError::Failed {
         operation: "making the reference of a part",
         problem: error.to_string(),
-    })? {
+    })?;
+    for table in tables.iter() {
         let stands: bool = connection
             .query_row(
                 "SELECT EXISTS (SELECT 1 FROM main.sqlite_master WHERE type = 'table' AND name = ?1)",
@@ -423,7 +425,7 @@ pub(crate) fn structure(
                  stand"
             )));
         }
-        match integrity(connection, &table) {
+        match integrity(connection, table) {
             Ok(answer) if answer == ["ok"] => {}
             Ok(answer) => {
                 return Ok(Err(format!(
@@ -443,8 +445,31 @@ pub(crate) fn structure(
     Ok(Ok(()))
 }
 
-/// The tables of `part` that its steps make up to `version`, from its reference in memory.
-fn tables_at(part: Part, steps: &[Migration], version: u32) -> rusqlite::Result<Vec<String>> {
+/// The tables of `part` that its steps make up to `version`, kept for the process once they are
+/// made: each start and each look at the serial witness asks for them, and each make runs every
+/// step on a database in memory. The steps are code of the build and the key holds the text of
+/// each one that ran, so what is kept does not change. An error is not kept, and no lock is held
+/// while a reference is made: two threads that ask first make the same tables.
+fn tables_at(part: Part, steps: &[Migration], version: u32) -> rusqlite::Result<Arc<[String]>> {
+    /// The part, and the version and the statements of each step up to the version asked for.
+    type Key = (Part, Vec<(u32, &'static str)>);
+    static MADE: Mutex<BTreeMap<Key, Arc<[String]>>> = Mutex::new(BTreeMap::new());
+    let kept = || MADE.lock().unwrap_or_else(PoisonError::into_inner);
+    let ran = steps.iter().filter(|step| step.version <= version);
+    let key = (
+        part,
+        ran.map(|step| (step.version, step.statements)).collect(),
+    );
+    if let Some(tables) = kept().get(&key) {
+        return Ok(Arc::clone(tables));
+    }
+    let tables = made_tables(part, steps, version)?.into();
+    Ok(Arc::clone(kept().entry(key).or_insert(tables)))
+}
+
+/// The tables of `part` in the reference that `steps` make up to `version`.
+fn made_tables(part: Part, steps: &[Migration], version: u32) -> rusqlite::Result<Vec<String>> {
+    hooks::made_tables();
     let reference = crate::part_copy::schema::reference(steps, version)?;
     let mut statement =
         reference.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY rowid")?;
@@ -521,3 +546,30 @@ fn rows(
         .into()),
     }
 }
+
+/// Outside the tests of this crate, nothing counts the makes.
+#[cfg(not(test))]
+mod hooks {
+    #[inline(always)]
+    pub(super) fn made_tables() {}
+}
+
+#[cfg(test)]
+mod hooks {
+    thread_local! {
+        /// How many times [`super::made_tables`] ran on this thread.
+        static MAKES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    pub(super) fn made_tables() {
+        MAKES.with(|makes| makes.set(makes.get() + 1));
+    }
+
+    pub(super) fn makes() -> usize {
+        MAKES.with(std::cell::Cell::get)
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests;
