@@ -159,7 +159,8 @@ To close the panel before the end:
 
 A token needs no code. Somebody who had your password before you turned on the second factor can have made one. If
 your account has tokens that are older than the second factor and still work, the part says how many. Click "Show
-the tokens", and revoke each one that you do not know.
+the tokens", and revoke each one that you do not know. If the tab "Tokens" shows an error, the part cannot count
+these tokens and says nothing of them.
 
 ## Make new recovery codes
 
@@ -183,7 +184,8 @@ recovery code, and turn it on again with your new phone.
 
 If the panel says "The new recovery codes did not arrive", the connection broke before the answer, or the server did
 not finish in time. The old codes can be gone. Wait for the next code of your app, click "Try again", and make new
-ones.
+ones. After a broken connection, "That code is wrong, or it was used before" can also mean that the server made new
+codes. Send the next code of your app to make new ones again.
 
 ## Turn off the second factor
 
@@ -191,14 +193,15 @@ ones.
 2. In "Your password", type the password that you log in with.
 3. In "Code", type the code that the app on your phone shows, or one of your recovery codes.
 4. Click "Turn off" in the panel.
-5. Delete the entry in your app. Its codes do not work any more.
+5. Wait until the page says "The second factor is off." Then delete the entry in your app. Its codes do not work any
+   more.
 
 From now on, your login needs the password alone, and no form asks for a code. The recovery codes stop working. The
 server ends your other sessions, and a message says how many. This session goes on, and your tokens stay.
 
 If the connection breaks before the answer, the console asks the server. The panel then closes with "The second
 factor is off.", or it stays open and says "It is not known if the second factor is off". In the second case, the
-server can still turn it off. Load the page again after a minute, and look at the part "Second factor" before you
+server can still turn it off, so keep the entry in your app. Load the page again after a minute, and look at the part "Second factor" before you
 try again.
 
 "The second factor of your account is off already." says that you turned it off in another browser, or that

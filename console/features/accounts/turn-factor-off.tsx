@@ -13,9 +13,9 @@ import { useUnmountSignal } from "@/hooks/use-unmount-signal"
 import type { Problem } from "@/lib/api/problem"
 import { FACTOR_OFF_PROBLEM_TYPE } from "@/lib/api/second-factor"
 import { runSecret } from "@/lib/api/secret-change"
-import { readOwnRights } from "@/lib/api/session"
 import { failed, info, saved, warned } from "@/lib/feedback/toast"
 import { takesDone } from "@/lib/form-close"
+import { isOfAnother } from "@/lib/session/store"
 
 // A toast that says what to do next stays longer than the 4 seconds of the others.
 const LONG_TOAST_MS = 15_000
@@ -66,14 +66,14 @@ function TurnOffForm({ account, open, busy, setBusy, onClose }: Busy & Omit<Turn
     const answer = await own
       .sendWith((proof) => runSecret(send, reset, { account, ...proof }))
       .finally(() => setBusy(false))
+    // Another person uses the page now.
+    if (isOfAnother(account)) return
     if (answer.ok) {
       const { sessions_ended: ended } = answer.data
       saved(t("factor.turnedOff"), undefined, ended > 0 ? t("factor.ended", { count: ended }) : undefined)
     } else if ("found" in answer && answer.found === "off") saved(t("factor.turnedOff"))
-    else if (answer.problem.type === FACTOR_OFF_PROBLEM_TYPE) {
-      await readOwnRights()
-      info(t("factor.alreadyOff"))
-    } else if ("found" in answer) {
+    else if (answer.problem.type === FACTOR_OFF_PROBLEM_TYPE) info(t("factor.alreadyOff"))
+    else if ("found" in answer) {
       const ended = answer.found === "ended"
       if (ended || alive().aborted) {
         const help = t(ended ? "factor.offUnknownLogin" : "factor.offUnknownHelp")

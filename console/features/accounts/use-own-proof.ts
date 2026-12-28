@@ -8,6 +8,7 @@ import { codeRefusal, isRecoveryCode } from "@/lib/api/code"
 import type { Problem } from "@/lib/api/problem"
 import { type ProofPart, proofOf, refusesProof } from "@/lib/api/proof"
 import { readOwnRights } from "@/lib/api/session"
+import * as session from "@/lib/session/store"
 
 export type OwnProofState = {
   password: string
@@ -58,6 +59,7 @@ export function useOwnProof(first: Problem | null = null, phoneOnly = false): Ow
     sendWith: async (send) => {
       setError(null)
       code.clearError()
+      const user = session.get()?.identity.id
       let keeps = false
       try {
         const answer = await send(proofOf(password, code.plain))
@@ -66,7 +68,7 @@ export function useOwnProof(first: Problem | null = null, phoneOnly = false): Ow
       } finally {
         if (!keeps) clear()
         // The server can have used up a recovery code, so the count of the session is old.
-        if (!keeps && isRecoveryCode(code.plain)) void readOwnRights()
+        if (!keeps && isRecoveryCode(code.plain) && session.get()?.identity.id === user) void readOwnRights()
       }
     },
     takes: (problem) => {

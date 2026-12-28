@@ -12,11 +12,14 @@ import { useOwnProof } from "@/features/accounts/use-own-proof"
 import { useRefusalFocus } from "@/features/accounts/use-refusal-focus"
 import { useUnmountSignal } from "@/hooks/use-unmount-signal"
 import type { Problem } from "@/lib/api/problem"
-import { FACTOR_OFF_PROBLEM_TYPE, leavesOpen } from "@/lib/api/second-factor"
+import { FACTOR_OFF_PROBLEM_TYPE, isOpenEnd } from "@/lib/api/second-factor"
 import { runSecret } from "@/lib/api/secret-change"
-import { readOwnRights } from "@/lib/api/session"
 import { failed, info, warned } from "@/lib/feedback/toast"
 import { takesDone } from "@/lib/form-close"
+import { isOfAnother } from "@/lib/session/store"
+
+// A toast that says what to do next stays longer than the 4 seconds of the others.
+const LONG_TOAST_MS = 15_000
 
 // - ask: the password and a code of the phone. `again` is true after "Try again".
 // - codes: the new codes.
@@ -113,24 +116,24 @@ function ProofStep({ account, again, open, busy, setBusy, onCodes, onLost, onClo
     const answer = await own
       .sendWith((proof) => runSecret(send, reset, { account, ...proof }))
       .finally(() => setBusy(false))
+    // Another person uses the page now.
+    if (isOfAnother(account)) return reset()
+    const warnUnseen = () => warned(t("factor.renewUnseen"), undefined, undefined, LONG_TOAST_MS)
     if (answer.ok) {
       const { recovery_codes: codes } = takeSecret(answer, reset)
       // A drawer that went, such as by the back gesture of a phone, shows no codes.
-      if (alive().aborted) warned(t("factor.renewUnseen"))
+      if (alive().aborted) warnUnseen()
       else onCodes(codes)
       return
     }
     const refusal = answer.problem
     if (refusal.type === FACTOR_OFF_PROBLEM_TYPE) {
-      await readOwnRights()
       info(t("factor.alreadyOff"))
       if (!alive().aborted) onClose()
       return
     }
-    if (leavesOpen(refusal)) {
-      // The count of the session can be old.
-      void readOwnRights()
-      if (alive().aborted) warned(t("factor.renewUnseen"))
+    if (isOpenEnd(refusal)) {
+      if (alive().aborted) warnUnseen()
       else onLost()
       return
     }

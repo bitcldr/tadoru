@@ -111,6 +111,13 @@ export function generation(): number {
   return currentGeneration
 }
 
+// True where another account logged in since. A late answer to a change of `account` then says nothing on the
+// page, because the page belongs to another person.
+export function isOfAnother(account: string): boolean {
+  const held = get()
+  return held !== null && held.identity.id !== account
+}
+
 export function set(session: Session): void {
   currentGeneration += 1
   change({ kind: "active", session })

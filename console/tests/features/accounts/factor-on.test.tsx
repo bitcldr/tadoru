@@ -16,15 +16,23 @@ import { callsTo, renderPage, serve } from "../../render-page.tsx"
 
 const words = (key: string, values?: Record<string, unknown>) => i18n.t(key, values ?? {})
 const toasts: string[] = []
+// How long each warning stays.
+const durations: (number | undefined)[] = []
 vi.mock("@/lib/feedback/toast", async (original) => ({
   ...(await original<typeof import("@/lib/feedback/toast")>()),
   saved: (message: string, _action?: unknown, description = "") =>
     void toasts.push([message, description].filter(Boolean).join(" | ")),
   info: (message: string) => void toasts.push(message),
-  warned: (message: string, help = "") => void toasts.push([message, help].filter(Boolean).join(" | ")),
+  warned: (message: string, help = "", _action?: unknown, duration?: number) => {
+    toasts.push([message, help].filter(Boolean).join(" | "))
+    durations.push(duration)
+  },
   failed: (found: { title: string }) => void toasts.push(found.title),
 }))
-beforeEach(() => void (toasts.length = 0))
+beforeEach(() => {
+  toasts.length = 0
+  durations.length = 0
+})
 afterEach(() => session.clear())
 
 const PASSWORD = "the password of ada for a proof"
@@ -39,6 +47,20 @@ const TOTP = "/api/accounts/1/totp"
 type Give = () => Response | Promise<Response>
 const refuse = (status: number, type: string, more: Record<string, unknown> = {}) =>
   problem(status, { type: `/problems/${type}`, title: "The title", ...more })
+// An answer that waits for the test.
+function waiting() {
+  let give: (answer: Response) => void = () => undefined
+  let lose: () => void = () => undefined
+  const answer = new Promise<Response>((done, fail) => {
+    give = done
+    lose = () => fail(new TypeError("the connection broke"))
+  })
+  return {
+    answer: () => answer,
+    give: (response: Response) => act(async () => give(response)),
+    lose: () => act(async () => lose()),
+  }
+}
 const lost: Give = () => Promise.reject(new TypeError("the connection broke"))
 
 // The server of an account whose factor is on. `who` answers each read of the session.
@@ -243,14 +265,92 @@ test("new recovery codes: a drawer that went shows no codes, and says so", async
   page.unmount()
   await act(async () => give(json({ recovery_codes: CODES })))
   await waitFor(() => assert.deepEqual(toasts, [words("factor.renewUnseen")]))
+  assert.deepEqual(durations, [15_000])
 })
+
+test("new recovery codes: a session that ended before a lost answer says that the old codes can be gone", async () => {
+  const user = userEvent.setup()
+  const late = waiting()
+  play([late.answer])
+  openPage()
+  const box = await open(user, "factor.renew")
+  await send(user, box, "factor.renewSend")
+  act(() => session.clear())
+  await late.lose()
+  await waitFor(() => assert.deepEqual(toasts, [words("factor.renewUnseen")]))
+  assert.deepEqual(durations, [15_000])
+})
+
+// Another person logs in on the same page before the answer comes.
+const BOB: session.Session = { identity: { id: "2", user: "bob", role: "viewer" }, csrf: "bob" }
+for (const key of ["factor.renew", "factor.turnOff"] as const) {
+  for (const how of ["a good answer", "a lost answer", "a refusal"] as const) {
+    test(`${key}: ${how} that comes after another account logged in changes nothing and says nothing`, async () => {
+      const user = userEvent.setup()
+      const late = waiting()
+      const { calls } = play([late.answer])
+      const page = openPage()
+      const box = await open(user, key)
+      await send(user, box, key === "factor.renew" ? "factor.renewSend" : "factor.turnOff", RECOVERY)
+      page.unmount()
+      act(() => {
+        session.clear()
+        session.set(BOB)
+      })
+      const before = calls.length
+      if (how === "a lost answer") await late.lose()
+      else if (how === "a refusal") await late.give(refuse(409, "factor-off"))
+      else await late.give(json({ recovery_codes: CODES, sessions_ended: 1 }))
+      await act(() => new Promise((done) => setTimeout(done, 20)))
+      assert.deepEqual(toasts, [])
+      assert.equal(calls.length, before)
+      assert.deepEqual(session.get(), BOB)
+      const old = page.queryClient.getQueryCache().getAll()
+      assert.equal(old.filter((query) => query.state.isInvalidated).length, 0)
+    })
+  }
+}
+
+for (const [key, sent] of [
+  ["factor.renew", "factor.renewSend"],
+  ["factor.turnOff", "factor.turnOff"],
+] as const) {
+  test(`${key}: a server that refuses for sure shows its own words, and no uncertain end`, async () => {
+    for (const [status, type] of [
+      [503, "too-busy"],
+      [500, "store-failed"],
+    ] as const) {
+      const user = userEvent.setup()
+      const { calls } = play([() => refuse(status, type)])
+      const page = openPage()
+      const box = await open(user, key)
+      const before = reads(calls)
+      await send(user, box, sent)
+      await waitFor(() => assert.equal(within(box).queryAllByText("The title").length, 1))
+      assert.equal(box.textContent?.includes(words("factor.offUnknown")), false)
+      assert.equal(reads(calls), before)
+      page.unmount()
+    }
+  })
+
+  test(`${key}: an uncertain end reads the lists of the account again`, async () => {
+    const user = userEvent.setup()
+    const { calls } = play([lost])
+    openPage()
+    const box = await open(user, key)
+    await waitFor(() => assert.equal(callsTo(calls, "GET", "/api/sessions").length, 1))
+    await send(user, box, sent)
+    await waitFor(() => assert.equal(callsTo(calls, "GET", "/api/sessions").length, 2))
+  })
+}
 
 for (const key of ["factor.renew", "factor.turnOff"] as const) {
   test(`${key}: a factor that is off already closes the drawer, and the page offers "Turn on"`, async () => {
     const user = userEvent.setup()
     const { who } = play([
       () => {
-        who.answer = () => json(ADA)
+        // The read after it fails, and the refusal says enough.
+        who.answer = lost
         return refuse(409, "factor-off")
       },
     ])

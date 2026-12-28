@@ -11,7 +11,7 @@ import {
   takeFactor as deleteFactor,
 } from "./gen/sdk.gen.ts"
 import type * as Gen from "./gen/types.gen.ts"
-import { BAD_BODY_PROBLEM_TYPE, consoleProblem, isUnknown, type Problem } from "./problem.ts"
+import { BAD_BODY_PROBLEM_TYPE, consoleProblem, isUnknown, NETWORK_PROBLEM_TYPE, type Problem } from "./problem.ts"
 import { codeRefusal } from "./code.ts"
 import { PROOF_META, type ProofPart } from "./proof.ts"
 import { LOGIN_DEADLINE_MS, readOwnRights } from "./session.ts"
@@ -42,8 +42,18 @@ type OpenEnd = { ok: false; problem: Problem; found: FactorFound }
 export type FirstCodeAnswer = Result<FactorTurnedOn> | OpenEnd
 export type FactorOffAnswer = Result<FactorOff> | OpenEnd
 
-// True where a change of the factor or of its codes can be in place all the same.
-export function leavesOpen(problem: Problem): boolean {
+// No answer came, or one that the console cannot read.
+export const isLost = (problem: Problem) =>
+  problem.type === NETWORK_PROBLEM_TYPE || problem.type === BAD_BODY_PROBLEM_TYPE
+
+// A removal of a factor, or new recovery codes, can be in place now or later: the server did not wait for its own
+// write, or a proxy answered in place of the server. Each other problem of the server says that nothing changed.
+export const isOpenEnd = (problem: Problem) =>
+  isLost(problem) || problem.type === STILL_WRITING || (problem.status >= 500 && problem.type === "about:blank")
+const STILL_WRITING = "/problems/still-writing"
+
+// True where a first code can have turned the factor on all the same.
+function leavesOpen(problem: Problem): boolean {
   if (codeRefusal(problem) !== null || problem.type === NO_SEAL_KEY_PROBLEM_TYPE) return false
   return problem.type === FACTOR_ON_PROBLEM_TYPE || isUnknown(problem)
 }
@@ -187,6 +197,7 @@ export async function renewCodes(
     }),
   )
   const answer = bodyOf(raw, ({ recovery_codes: codes }) => areCodes(codes))
+  if (!answer.ok && answer.problem.type === FACTOR_OFF_PROBLEM_TYPE) forgetFactor(sentUnder)
   const held = session.get()
   if (answer.ok && held !== null) {
     session.refresh(sentUnder, { ...held, recoveryCodesLeft: answer.data.recovery_codes.length })
@@ -195,17 +206,23 @@ export async function renewCodes(
 }
 
 // Takes the own second factor away. The session goes on and forgets the factor, so no form asks for a code.
-// If the answer leaves open whether the factor is off, the session is read once.
+// The same where the server says that no factor is on. If the answer leaves open whether the factor is off, the
+// session is read once, but never the one of another account that logged in meanwhile.
 export async function takeOwnFactor(account: string, mine: ProofPart, send?: typeof fetch): Promise<FactorOffAnswer> {
   const sentUnder = session.generation()
   const answer = await takeFactor(account, mine, send)
-  if (!answer.ok) return leavesOpen(answer.problem) ? { ...answer, found: await askFactor(send) } : answer
-  const held = session.get()
-  if (held !== null) {
-    const next = { ...held }
-    delete next.secondFactorSince
-    delete next.recoveryCodesLeft
-    session.refresh(sentUnder, next)
+  if (answer.ok || answer.problem.type === FACTOR_OFF_PROBLEM_TYPE) forgetFactor(sentUnder)
+  else if (isOpenEnd(answer.problem) && !session.isOfAnother(account)) {
+    return { ...answer, found: await askFactor(send) }
   }
   return answer
+}
+
+function forgetFactor(sentUnder: number): void {
+  const held = session.get()
+  if (held === null) return
+  const next = { ...held }
+  delete next.secondFactorSince
+  delete next.recoveryCodesLeft
+  session.refresh(sentUnder, next)
 }

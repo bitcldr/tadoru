@@ -13,8 +13,8 @@ import { accountMenuId, factorRemovedPhrase } from "@/features/accounts/view"
 import { useKept } from "@/hooks/use-kept"
 import { useUnmountSignal } from "@/hooks/use-unmount-signal"
 import type { AccountRow } from "@/lib/api/accounts"
-import { BAD_BODY_PROBLEM_TYPE, NETWORK_PROBLEM_TYPE, type Problem } from "@/lib/api/problem"
-import { FACTOR_OFF_PROBLEM_TYPE } from "@/lib/api/second-factor"
+import type { Problem } from "@/lib/api/problem"
+import { FACTOR_OFF_PROBLEM_TYPE, isLost, isOpenEnd } from "@/lib/api/second-factor"
 import { runSecret } from "@/lib/api/secret-change"
 import { failed, info, saved, warned } from "@/lib/feedback/toast"
 import { inputsEdited, takesDone } from "@/lib/form-close"
@@ -23,15 +23,6 @@ import * as session from "@/lib/session/store"
 
 // The toast of an uncertain end says what to do next, so it stays longer than the others.
 const UNKNOWN_TOAST_MS = 15_000
-
-// No answer came, or one that the console cannot read.
-const isLost = (problem: Problem) => problem.type === NETWORK_PROBLEM_TYPE || problem.type === BAD_BODY_PROBLEM_TYPE
-
-// The factor can be off now, or go off later: the server did not wait for its own write, or a proxy answered in
-// place of the server. Each other problem of the server says that nothing was removed.
-const isOpenEnd = (problem: Problem) =>
-  isLost(problem) || problem.type === STILL_WRITING || (problem.status >= 500 && problem.type === "about:blank")
-const STILL_WRITING = "/problems/still-writing"
 
 type RemoveFactorProps = {
   // The account that loses its second factor, or null while the drawer is closed. The row of the user has no

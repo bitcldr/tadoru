@@ -38,17 +38,18 @@ import type { ProofPart } from "../../lib/api/proof.ts"
 import { readOwnRights } from "../../lib/api/session.ts"
 import {
   beginFactor,
-  FACTOR_OFF_PROBLEM_TYPE,
-  type FactorFound,
   type FactorOffAnswer,
+  FACTOR_OFF_PROBLEM_TYPE,
   type FirstCode,
   type FirstCodeAnswer,
+  isOpenEnd,
   renewCodes,
   takeFactor,
   takeOwnFactor,
   turnFactorOn,
 } from "../../lib/api/second-factor.ts"
 import { secretChange } from "../../lib/api/secret-change.ts"
+import { isOfAnother } from "../../lib/session/store.ts"
 import { endSession, endSessions, readSessions } from "../../lib/api/sessions.ts"
 import {
   createAccountToken,
@@ -226,7 +227,7 @@ export function factorBegin(send?: typeof fetch) {
 export function factorTurnOn(send?: typeof fetch) {
   return secretChange({
     mutationFn: ({ account, ...first }: { account: string } & FirstCode) => turnFactorOn(account, first, send),
-    onSuccess: factorChanged(send, "on"),
+    onSuccess: factorChanged(send, (answer) => answer.ok || ("found" in answer && answer.found === "on")),
   })
 }
 
@@ -249,31 +250,37 @@ export function factorRemove(send?: typeof fetch) {
 export function codesRenew(send?: typeof fetch) {
   return secretChange({
     mutationFn: ({ account, ...mine }: { account: string } & ProofPart) => renewCodes(account, mine, send),
-    onSuccess: factorChanged(send, "on"),
+    onSuccess: factorChanged(send, touchesFactor),
   })
 }
 
 export function ownFactorOff(send?: typeof fetch) {
   return secretChange({
     mutationFn: ({ account, ...mine }: { account: string } & ProofPart) => takeOwnFactor(account, mine, send),
-    onSuccess: factorChanged(send, "off"),
+    onSuccess: factorChanged(send, touchesFactor),
   })
 }
 
+type OwnFactorAnswer = Result<unknown> | FirstCodeAnswer | FactorOffAnswer
+
+// True where the change is done or can be done, or where another one took the factor away before.
+const touchesFactor = (answer: OwnFactorAnswer) =>
+  answer.ok || answer.problem.type === FACTOR_OFF_PROBLEM_TYPE || isOpenEnd(answer.problem)
+
 // After a change of the own factor: the other sessions can have ended, and the history has a new row. The
 // answer can renew the session, so the marks belong to the session of now and not to the one of the start.
-// The new read of the session takes the place of one that began before the change. `done` is what a read of
-// the session finds where the change worked and its answer got lost.
-function factorChanged(send: typeof fetch | undefined, done: FactorFound) {
+// But where another account logged in since, they say nothing of it. The new read of the session takes the
+// place of one that began before the change. An answer with `found` had its read already.
+function factorChanged(send: typeof fetch | undefined, isOld: (answer: OwnFactorAnswer) => boolean) {
   return (
-    answer: Result<unknown> | FirstCodeAnswer | FactorOffAnswer,
-    _variables: unknown,
+    answer: OwnFactorAnswer,
+    { account }: { account: string },
     _apply: unknown,
     context: MutationFunctionContext,
   ) => {
-    if (!answer.ok && !("found" in answer && answer.found === done)) return
+    if (!isOld(answer) || isOfAnother(account)) return
     void startChange(context.client)({ kind: "account" })
-    if (answer.ok) void readOwnRights(send)
+    if (!("found" in answer)) void readOwnRights(send)
   }
 }
 

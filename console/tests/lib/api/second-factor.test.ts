@@ -415,7 +415,9 @@ test("Turn off takes both facts of the factor out of the session, and nothing el
 test("Turn off reads the session only where the answer leaves the end open", async () => {
   for (const [status, type, found] of [
     [503, "still-writing", "off"],
-    [500, "store-failed", "off"],
+    [500, "store-failed", null],
+    [503, "too-busy", null],
+    [502, "about:blank", "off"],
     [401, "code-wrong", null],
     [503, "clock-wrong", null],
     [503, "no-seal-key", null],
@@ -423,15 +425,39 @@ test("Turn off reads the session only where the answer leaves the end open", asy
   ] as const) {
     startOn()
     const { calls, send } = server({
-      "DELETE totp": () => problem(status, { type: `/problems/${type}`, title: "No", setting: "proof" }),
+      "DELETE totp": () =>
+        problem(status, { type: type === "about:blank" ? type : `/problems/${type}`, title: "No", setting: "proof" }),
       "GET session": () => json({ ...ADA, csrf: "token-1" }),
     })
     const answer = await takeOwnFactor("1", PROOF, send)
     assert.equal("found" in answer ? answer.found : null, found, type)
     assert.equal(calls.length, found === null ? 1 : 2, type)
     assert.equal(session.state().kind, "active")
-    assert.equal(session.get()?.secondFactorSince, found === null ? 1789137416 : undefined, type)
+    const isOff = found === "off" || type === "factor-off"
+    assert.equal(session.get()?.secondFactorSince, isOff ? undefined : 1789137416, type)
   }
+})
+
+test("a refusal that says that no factor is on takes both facts out of the session", async () => {
+  for (const run of [renewCodes, takeOwnFactor]) {
+    const before = startOn()
+    const refused = () => problem(409, { type: "/problems/factor-off", title: "No" })
+    await run("1", PROOF, stubFetch(refused).send)
+    assert.deepEqual(factorOf(), [undefined, undefined])
+    assert.deepEqual([session.generation(), session.get()?.csrf], [before, "token-1"])
+  }
+})
+
+test("a lost answer to Turn off does not read the session of the next account", async () => {
+  startOn()
+  const late = waiting()
+  const { calls, send } = server({ "DELETE totp": late.answer })
+  const running = takeOwnFactor("1", PROOF, send)
+  await settled()
+  session.set({ identity: { id: "2", user: "bob", role: "viewer" }, csrf: "bob" })
+  late.lose()
+  assert.equal("found" in (await running), false)
+  assert.equal(calls.length, 1)
 })
 
 test("a late answer to new codes or to Turn off of an older session does not touch a newer one", async () => {
