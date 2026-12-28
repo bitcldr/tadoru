@@ -271,6 +271,101 @@ async fn an_old_ds_starts_the_wait_again_at_once() {
     }
 }
 
+impl Lab {
+    /// Each server of the parent gives its DS set with this TTL, `None` for one that nobody can read.
+    fn parent_ttl(&self, ttl: Option<u32>) {
+        for reply in self.network.parent.lock().unwrap().iter_mut() {
+            reply.ttl = DsTtl {
+                largest: ttl.and_then(dns_proto::Ttl::new),
+                not_known: ttl.is_none(),
+            };
+        }
+    }
+}
+
+/// The TTL of the old DS, or the word that nobody could read it, comes in a look whose writes do not end. The
+/// server runs on, and the parent then shows the right DS with a low TTL. The old key stays for the longer
+/// wait, because a cache can still have the old DS.
+/// Breaks: a TTL that was not written is forgotten. The word that a TTL is not known is. The later writes do not
+/// store it.
+#[tokio::test]
+async fn a_ttl_that_was_not_written_still_counts() {
+    let week = 7 * 24 * 60 * 60;
+    for (ttl, refuses) in [
+        (Some(week), Refuses::All),
+        (Some(week), Refuses::Nothing),
+        (None, Refuses::All),
+        (None, Refuses::Nothing),
+    ] {
+        let lab = Lab::chosen(doubled_csk(), GoalChoice::Finish, &[(1, Shows::Keys)]);
+        lab.parent_ttl(Some(300));
+        lab.look(Duration::ZERO).await;
+        lab.look(HOUR).await;
+        lab.parent_names(&[&[Active, Incoming]]);
+        lab.parent_ttl(ttl);
+        *lab.store.refuses.lock().unwrap() = refuses;
+        // Where the store takes the other writes, it refuses those with a TTL.
+        lab.store.refuses_ttl.store(1_000, Ordering::SeqCst);
+        lab.look(HOUR).await;
+        *lab.store.refuses.lock().unwrap() = Refuses::Nothing;
+        lab.store.refuses_ttl.store(0, Ordering::SeqCst);
+
+        lab.parent_names(&[&[Incoming]]);
+        lab.parent_ttl(Some(300));
+        lab.look(Duration::ZERO).await;
+        let stored = lab.store.look().ds_ttl;
+        let expected = (ttl.or(Some(300)), ttl.is_none());
+        let case = format!("{ttl:?}, {refuses:?}");
+        assert_eq!((stored.largest, stored.is_unknown), expected, "{case}");
+        let (passed, _) = lab.until_step().await;
+        assert!(passed >= 10 * DAY, "{case}: {passed:?}");
+    }
+}
+
+/// One server of the parent gives the right DS with a large TTL, another one is silent, and no write with a TTL
+/// ends in that look. The step still comes: the row has the longer length only where the store has the TTL. The
+/// judgment takes the length from the TTL of the store, and a row of another length never ends its wait.
+/// The next look asks for no step after the shorter wait.
+/// Breaks: the TTL is forgotten, so the row gets the longer length without it. The next look writes the TTL and
+/// counts with that of its read.
+#[tokio::test]
+async fn a_longer_wait_has_the_ttl_that_made_it_longer() {
+    let lab = Lab::chosen(doubled_csk(), GoalChoice::Finish, &[(1, Shows::Keys)]);
+    lab.parent_ttl(Some(300));
+    lab.look(Duration::ZERO).await;
+    lab.look(HOUR).await;
+    lab.parent_names(&[&[Incoming], &[Incoming]]);
+    lab.parent_ttl(Some(7 * 24 * 60 * 60));
+    lab.network.parent.lock().unwrap()[1].ds = DsAnswer::Silent;
+    lab.store.refuses_ttl.store(1_000, Ordering::SeqCst);
+    lab.look(HOUR).await;
+    lab.store.refuses_ttl.store(0, Ordering::SeqCst);
+
+    lab.parent_names(&[&[Incoming]]);
+    lab.parent_ttl(Some(300));
+    lab.store.prove(8 * DAY);
+    assert!(matches!(lab.look(HOUR).await.next, Next::Nothing));
+    let (passed, _) = lab.until_step().await;
+    assert!((DAY..=3 * DAY).contains(&passed), "{passed:?}");
+}
+
+/// A write that stored less than what is owed ends no debt.
+/// Break: each write that ends takes the debt away.
+#[test]
+fn a_smaller_ttl_does_not_pay_a_larger_one() {
+    let (debts, zone) = (Debts::default(), own());
+    let ttl = |largest, is_unknown| DsTtlSeen {
+        largest,
+        is_unknown,
+    };
+    let first = debts.ds_ttl(&zone, ttl(Some(300), false));
+    assert_eq!(debts.ds_ttl(&zone, ttl(None, true)), ttl(Some(300), true));
+    debts.ds_ttl_stored(&zone, first);
+    assert_eq!(debts.of(&zone).ds_ttl, ttl(Some(300), true));
+    debts.ds_ttl_stored(&zone, ttl(Some(777), true));
+    assert_eq!(debts.of(&zone).ds_ttl, DsTtlSeen::default());
+}
+
 /// The parent names the new key when a person cancels. The new key stays until its DS is gone for the whole
 /// wait, and one look that sees the DS again starts that wait again.
 /// Breaks: the cancel takes the key away at once. The reset is left out.

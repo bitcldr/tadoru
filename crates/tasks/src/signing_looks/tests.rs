@@ -168,7 +168,7 @@ enum Wrote {
 }
 
 /// Which writes the store refuses.
-#[derive(Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 enum Refuses {
     #[default]
     Nothing,
@@ -576,6 +576,10 @@ impl Disk {
         let mut held = self.held.lock().unwrap();
         let held = held.as_mut().unwrap();
         let mut revision = None;
+        if let LookWrite::PutWait { ds_ttl, .. } | LookWrite::SawParent { ds_ttl, .. } = &write {
+            held.ds_ttl.largest = held.ds_ttl.largest.max(ds_ttl.largest);
+            held.ds_ttl.is_unknown |= ds_ttl.is_unknown;
+        }
         let wrote = match write {
             LookWrite::SawParent {
                 ds_ttl, named, cut, ..

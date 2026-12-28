@@ -94,6 +94,15 @@ impl DsTtlSeen {
     pub const fn is_seen(self) -> bool {
         self.largest.is_some() || self.is_unknown
     }
+
+    /// Both of them: the larger TTL, and the word that one is not known where either has it.
+    #[must_use]
+    pub fn with(self, other: Self) -> Self {
+        Self {
+            largest: self.largest.max(other.largest),
+            is_unknown: self.is_unknown || other.is_unknown,
+        }
+    }
 }
 
 /// What the parent of an apex showed.

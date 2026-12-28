@@ -130,8 +130,17 @@ impl<S: Store> Writer<S> {
     /// Make `write`, and give what it gave where it ended. Each write is judged on its own: one that
     /// the zone refuses now says nothing of the next one, which can take time away and still pass.
     /// The debts of the zone are kept here, as their type says.
-    pub(super) fn write(&self, write: LookWrite<'_>) -> Option<Option<u64>> {
+    ///
+    /// A TTL of a DS set that an earlier write could not store goes with each write that has room for one.
+    pub(super) fn write(&self, mut write: LookWrite<'_>) -> Option<Option<u64>> {
         let zone = &self.zone.zone;
+        let ds_ttl = match &mut write {
+            LookWrite::PutWait { ds_ttl, .. } | LookWrite::SawParent { ds_ttl, .. } => {
+                *ds_ttl = self.debts.ds_ttl(zone, *ds_ttl);
+                Some(*ds_ttl)
+            }
+            _ => None,
+        };
         let owed = match &write {
             LookWrite::WithdrawReady { key, .. } | LookWrite::DropReady { key } => {
                 self.debts.key(zone, *key)
@@ -163,6 +172,9 @@ impl<S: Store> Writer<S> {
                 }
                 if let Some(owed) = owed {
                     self.debts.paid(zone, owed);
+                }
+                if let Some(stored) = ds_ttl {
+                    self.debts.ds_ttl_stored(zone, stored);
                 }
                 Some(revision)
             }

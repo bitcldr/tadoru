@@ -100,7 +100,10 @@ pub(super) async fn look<N: Network, S: Store>(
 ) -> Looked {
     // One setting of the server for the whole look.
     let network = network.pin();
-    let zone = Arc::new(zone);
+    // The read does not have what no write could store. A write of this look can store it and end the
+    // debt, so the look takes it before that.
+    let ds_ttl = zone.ds_ttl.with(kept.debts.of(&zone.zone).ds_ttl);
+    let zone = Arc::new(SignedZone { ds_ttl, ..zone });
     let writer = Writer {
         store,
         clock: Arc::clone(&clock),

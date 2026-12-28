@@ -4,7 +4,7 @@
 //! something old, or where time passed that no look can speak for. Such a fact has to reach the
 //! row of the wait. Where its write did not end, the fact stands here as a debt of the zone.
 //!
-//! **What a debt holds.** Four things, each on its own:
+//! **What a debt holds.** Five things, each on its own:
 //!
 //! - `key`: the key with which the first DS wait ended is not ready any more, because a server went
 //!   back. The look takes it away.
@@ -13,13 +13,16 @@
 //! - `cut`: no wait of the zone counts the time since its last look.
 //! - `unread`: the same, because a read said that nobody can speak for the zone. It stands apart, so
 //!   that a look which began before that read does not pay it.
+//! - `ds_ttl`: what the parent showed of the TTL of the DS sets and no write has stored. A wait for a DS
+//!   is as long as the largest one, so a lost one lets a key go while a cache still has its DS.
 //!
 //! **Who sets it.** The writer of a look sets `key` and `again` *before* it writes what takes a key
 //! back or starts a wait again, so a write that fails or panics leaves the debt. A write that the
 //! store refuses or fails, of any kind, sets `cut`. The task sets `cut` for a zone that is new to
 //! this run. A read sets `unread` for a zone that it does not give, before it gives up the lock of
 //! the applier, also where it fails or panics, and the task does it where the thread of the read
-//! panics. A panic of a look sets `again` and `cut`.
+//! panics. A panic of a look sets `again` and `cut`. The writer sets `ds_ttl` before each write that has
+//! one.
 //!
 //! A server that did not confirm at the look before is no debt: the look cuts the waits for a step
 //! itself, and owes only where that write does not end.
@@ -27,11 +30,13 @@
 //! **Who clears it.** Only the one that knows that the write it stands for ended. Each entry has a
 //! number, and [`Debts::paid`] takes an entry away only while its number is the same. A look also
 //! pays an `unread` only where its number is not newer than the look, so what a read sets while a
-//! look runs stands until a later look.
+//! look runs stands until a later look. A `ds_ttl` has no number: it goes once a write stored no less.
 //!
 //! **What it stops.** Each write of a look passes one gate under the lock of the applier. While the
 //! zone has a debt, the gate refuses a write that adds time to a wait, begins one, ends one or
-//! deletes a row of the history. A write that takes time away goes on.
+//! deletes a row of the history. A write that takes time away goes on. A `ds_ttl` alone does not close the
+//! gate. Each write of a wait takes it along in the same transaction, and a look counts with it, so no wait
+//! gets a length that the disk has no TTL for.
 //!
 //! The debts are in memory alone. A crash of the process before the write loses what was seen, and
 //! each start owes a `cut`.
@@ -39,6 +44,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use state::DsTtlSeen;
 use zone::ZoneId;
 
 /// The number of one entry, which a payment of an earlier one does not take away.
@@ -51,6 +57,7 @@ pub(super) struct Debt {
     pub(super) again: Option<Number>,
     pub(super) cut: Option<Number>,
     pub(super) unread: Option<Number>,
+    pub(super) ds_ttl: DsTtlSeen,
 }
 
 #[derive(Debug, Default)]
@@ -129,6 +136,27 @@ impl Debts {
                 debt.key = Some((key, number));
                 Some(number)
             }
+        }
+    }
+
+    /// Owe `seen` beside what is owed already, and give both. The write that comes now has to store them.
+    pub(super) fn ds_ttl(&self, zone: &ZoneId, seen: DsTtlSeen) -> DsTtlSeen {
+        let mut held = self.held();
+        if !seen.is_seen() && !held.zones.contains_key(zone) {
+            return seen;
+        }
+        let debt = held.zones.entry(zone.clone()).or_default();
+        debt.ds_ttl = debt.ds_ttl.with(seen);
+        debt.ds_ttl
+    }
+
+    /// A write stored `stored`, so it is owed no more where no more than that is owed.
+    pub(super) fn ds_ttl_stored(&self, zone: &ZoneId, stored: DsTtlSeen) {
+        let mut held = self.held();
+        if let Some(debt) = held.zones.get_mut(zone)
+            && debt.ds_ttl.with(stored) == stored
+        {
+            debt.ds_ttl = DsTtlSeen::default();
         }
     }
 
