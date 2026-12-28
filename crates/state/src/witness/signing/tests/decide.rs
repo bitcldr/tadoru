@@ -206,6 +206,45 @@ fn no_other_write_moves_a_row_that_is_owed() {
     }
 }
 
+/// An ordinary read gives each name whose signing or whose hold a decision ended, once that is done. It
+/// gives no name whose end is owed or failed, and none whose signing goes on.
+/// Breaks: the state of a target does not count. The end of a hold is left out, or it counts as the end
+/// of a signing.
+#[test]
+fn a_read_gives_each_name_whose_signing_or_hold_ended() {
+    let (dir, store) = store();
+    let targets = vec![
+        signed("a.test", Some(base(5)), 8),
+        unsigned("b.test", Some(base(5)), 9, SignedFact::End),
+        stays("c.test", Some(base(5))),
+        unsigned("d.test", Some(base(5)), 9, SignedFact::End),
+    ];
+    let names = ["a.test", "b.test", "c.test", "d.test"];
+    for name in names {
+        serve(&store, name, 1, 5);
+    }
+    store
+        .decides(&decision("g", GENERATION, targets), AT)
+        .unwrap();
+    assert_eq!(rows(&store).ended, []);
+    store.settles(&command("g"), &names.map(apex), AT).unwrap();
+    by_hand(&dir)
+        .execute_batch(
+            "UPDATE signing_targets SET ends_hold = 1 WHERE name = 'c.test.';
+             UPDATE signing_targets SET state = 'failed', cleanup = 'none' WHERE name = 'd.test.'",
+        )
+        .unwrap();
+    let line = |name: &str, is_of_signing: bool| EndedLine {
+        command: command("g"),
+        apex: apex(name),
+        is_of_signing,
+    };
+    assert_eq!(
+        rows(&store).ended,
+        [line("b.test", true), line("c.test", false)]
+    );
+}
+
 /// A write of the writer that fences a row that is owed is refused whole, with a row of the same serial
 /// too, and the target settles after it. A target that leaves its row as it stands settles under a
 /// fence, so its row can go under one. Break: judge the values of the row alone.

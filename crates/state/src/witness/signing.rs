@@ -775,6 +775,17 @@ impl TargetLine {
     }
 }
 
+/// A name whose signing or whose hold a decision ended. A decision of which nothing else reads still says
+/// this.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EndedLine {
+    pub command: CommandId,
+    /// The apex in lowercased wire form.
+    pub apex: Vec<u8>,
+    /// Whether it ended the signing. Where it did not, it ended the hold alone.
+    pub is_of_signing: bool,
+}
+
 /// How the cleanup of an end of signing ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DebtEnd {
@@ -835,6 +846,8 @@ pub struct SigningRows {
     /// Each target that is owed or whose cleanup is left, of which an apex has one at most, and the
     /// target of each ended change of keys. In the order of the apex, and then of the command.
     pub targets: Vec<TargetLine>,
+    /// Each target that is done and ended a signing or a hold, in the order of the command and the apex.
+    pub ended: Vec<EndedLine>,
 }
 
 impl SigningRows {

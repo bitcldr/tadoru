@@ -16,8 +16,8 @@ use tadoru_core::{CommandId, UnixSeconds};
 use super::decide::{NO_PERMISSION, parts_fit};
 use super::{
     ActiveZsk, BaseRow, Cleanup, DecisionEnd, DecisionHead, DecisionKind, DecisionResult, DsReady,
-    DsTtlSeen, Frames, FramesOf, GoalChoice, HoldWord, JournalEnd, KeyBrought, MAX_ALL_FRAMES,
-    MAX_DECISIONS, MAX_EVIDENCE, MAX_FACTS, MAX_FRAMES, MAX_KEY_NOTE, MAX_PROBLEM,
+    DsTtlSeen, EndedLine, Frames, FramesOf, GoalChoice, HoldWord, JournalEnd, KeyBrought,
+    MAX_ALL_FRAMES, MAX_DECISIONS, MAX_EVIDENCE, MAX_FACTS, MAX_FRAMES, MAX_KEY_NOTE, MAX_PROBLEM,
     MAX_RETIRED_NAME, MAX_SERVER_ROWS, MAX_SIGNED_ROWS, MAX_TARGETS, MAX_WAITS, MAX_ZONE_ID,
     NewRow, Permission, PermissionEvidence, RestoreId, RunningWait, SaidFact, ServedSigned,
     SignedFact, SigningDecision, SigningFact, SigningHold, SigningParent, SigningRollover,
@@ -495,6 +495,22 @@ pub(in crate::witness) fn read(connection: &Connection) -> Result<SigningRows, S
         line_of,
     )?;
     targets.sort_by(|one, other| (&one.apex, &one.command).cmp(&(&other.apex, &other.command)));
+    // The state of a target lies behind its frames, so the two short columns before them come first.
+    let ended = every(
+        connection,
+        ("signing_targets", MAX_TARGETS),
+        "SELECT command, apex, fact FROM signing_targets
+             WHERE (fact = 'end' OR ends_hold = 1) AND state = 'done' ORDER BY command, apex",
+        |row| {
+            let (cells, apex) = Cells::of_apex(row, "signing_targets", 1)?;
+            let command = CommandId::new(cells.command(0)?);
+            Ok(EndedLine {
+                command: command.ok_or_else(|| cells.bad("no id of a command"))?,
+                apex,
+                is_of_signing: cells.word(2, SignedFact::of_word)? == SignedFact::End,
+            })
+        },
+    )?;
     // A decision is open exactly while something of it is left.
     let open = targets.iter().filter(|line| line.is_open());
     let mut left: BTreeSet<&str> = open.map(|line| line.command.as_str()).collect();
@@ -541,6 +557,7 @@ pub(in crate::witness) fn read(connection: &Connection) -> Result<SigningRows, S
             facts,
             decisions,
             targets,
+            ended,
         }),
     }
 }

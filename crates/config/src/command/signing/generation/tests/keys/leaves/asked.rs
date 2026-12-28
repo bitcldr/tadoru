@@ -220,6 +220,52 @@ fn gives_the_end(starts: usize) {
     }
 }
 
+/// The change that carries out an override does not read at a start. The start proves the row of the name,
+/// because nothing says what carries the override out. That proof does not let the name go: it stays withheld
+/// for the change, and so does each name below it. A pass that does not read the change either leaves all
+/// of it. Where the proof of the row fails too, the start publishes nothing.
+/// Breaks: the read that failed stops the start. The proof of the row lets the name go. The override
+/// counts as one of a generation, so a proof that fails is not asked for.
+#[test]
+fn a_start_goes_on_where_the_change_of_an_override_does_not_read() {
+    let zoned = Zoned::new();
+    let server = zoned.start();
+    let ask = server.offers().unwrap();
+    zoned.cut(Cut::Rows);
+    server.end(&ask).unwrap_err();
+    drop(server);
+    UNREAD.set(Some((0, usize::MAX)));
+    let roots = crate::command::tests::roots_of(&zoned.disk.dir);
+    let manager = ConfigManager::open(&roots).unwrap();
+    let witness = manager.witness().open_witness(at(60)).unwrap();
+    let error = manager.recover(at(60)).unwrap_err().to_string();
+    assert!(error.contains("the disk takes no write"), "{error}");
+    assert!(error.contains(APEX), "{error}");
+    drop((manager, witness));
+
+    zoned.repair(Cut::Rows);
+    let server = zoned.start();
+    let stays = |when: &str| {
+        for apex in [APEX, "www.example.test"] {
+            assert_ne!(answers(&server.live, apex), "serves", "{when}, {apex}");
+        }
+        assert_eq!(answers(&server.live, "lab.test"), "serves", "{when}");
+        let audit = server.audit("leave");
+        assert_eq!(audit, Some((AuditState::Received, None)), "{when}");
+        assert!(zoned.disk.is_open(), "{when}");
+    };
+    stays("after the start");
+    super::super::super::starts::pass(&server, 80);
+    stays("after a pass");
+    UNREAD.take().unwrap();
+    super::super::super::starts::pass(&server, 90);
+    if !facts(&zoned.disk).targets.is_empty() {
+        server.manager.settle_signing(at(95));
+    }
+    assert_eq!(server.audit("leave"), applied());
+    zoned.serves_after(&server, After::Zone, "the change reads");
+}
+
 /// Make each end of an override fail in the ledger, or let it work again.
 fn stop_the_audit(zoned: &Zoned, stops: bool) {
     zoned.disk.outside(match stops {

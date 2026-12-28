@@ -415,7 +415,6 @@ fn a_change_of_keys_that_retires_the_ended_key_signs() {
 /// counts as no record.
 #[test]
 fn a_record_with_no_identity_counts_for_each_key_at_the_id() {
-    use crate::command::signing::walk::tests::UNREAD;
     let zoned = Zoned::new();
     let server = zoned.start();
     let permitted = Permitted::new();

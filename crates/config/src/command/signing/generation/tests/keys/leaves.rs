@@ -9,6 +9,7 @@ use super::*;
 use crate::command::applying::owner::State;
 use crate::command::signing::guard::STOP_OWED;
 use crate::command::signing::guard::hooks::permit;
+use crate::command::signing::walk::tests::UNREAD;
 use state::CLEANUP_CANCELLED;
 
 mod asked;
@@ -581,6 +582,101 @@ fn is_withheld(group: (Cut, bool)) {
         zoned.serves_after(&server, after, &case);
         assert_eq!(answers(&server.live, "lab.test"), "serves", "{case}");
     }
+}
+
+/// No read of the change that ended a signing works at a start. The start then withholds that name and
+/// each one below it, and every other zone serves. The change stays with the owner, and the next pass
+/// that reads it gives the name to the clients.
+/// Breaks: the read that failed stops the start. It counts as a change that ended no signing. The names
+/// come from no read of before.
+#[test]
+fn a_start_withholds_what_a_change_that_does_not_read_ended() {
+    for cut in [Cut::Rows, Cut::Ledger] {
+        for (way, payload, after) in ways() {
+            let case = format!("{cut:?}, {way}");
+            let zoned = Zoned::new();
+            let server = zoned.start();
+            let permitted = Permitted::new();
+            zoned.cut(cut);
+            server.save("leave", payload).unwrap_err();
+            drop((permitted, server));
+            zoned.repair(cut);
+            UNREAD.set(Some((0, usize::MAX)));
+            let server = zoned.start();
+            let withheld = |when: &str| {
+                for apex in [APEX, "www.example.test"] {
+                    let says = answers(&server.live, apex);
+                    assert_ne!(says, "serves", "{case}, {when}, {apex}");
+                }
+                assert_eq!(answers(&server.live, "lab.test"), "serves", "{case}");
+                assert!(!held(&server).is_empty(), "{case}, {when}");
+                let facts = server.manager.locked_for_tests(|one| one.protected_names());
+                assert!(facts.unwrap().protects(&name(APEX)), "{case}, {when}");
+            };
+            withheld("after the start");
+            super::super::starts::pass(&server, 80);
+            withheld("after a pass");
+            UNREAD.take().unwrap();
+            super::super::starts::pass(&server, 90);
+            if !facts(&zoned.disk).targets.is_empty() {
+                server.manager.settle_signing(at(95));
+            }
+            zoned.has_left(&server, ("leave", &sentence()), &case);
+            zoned.serves_after(&server, after, &case);
+        }
+    }
+}
+
+/// A change that does not read and ended no signing withholds nothing: the start says so from its first
+/// read of the witness.
+/// Breaks: the read that failed stops the start. Each name of the change is withheld.
+#[test]
+fn a_change_that_does_not_read_and_ended_nothing_withholds_nothing() {
+    let zoned = Zoned::new();
+    let server = zoned.start();
+    zoned.cut(Cut::Rows);
+    let days = replace(META, &signed_for(20));
+    server.save("days", days).unwrap_err();
+    drop(server);
+    zoned.repair(Cut::Rows);
+    UNREAD.set(Some((0, usize::MAX)));
+    let server = zoned.start();
+    assert!(server.serves().is_ok());
+    assert_eq!(answers(&server.live, "lab.test"), "serves");
+    let waits = CommandId::new("days").unwrap();
+    let withheld = |server: &Server| {
+        server
+            .manager
+            .locked_for_tests(|one| one.withheld_for(&waits))
+    };
+    assert!(withheld(&server).is_empty());
+    assert!(!held(&server).is_empty());
+    UNREAD.take().unwrap();
+    super::super::starts::pass(&server, 90);
+    assert!(held(&server).is_empty());
+    assert_eq!(server.state("days"), CommandState::Activated);
+}
+
+/// Where a change does not read and no read of the names worked after the last write, nothing says which
+/// names to withhold. The error then stays, and it stops the start.
+/// Break: names of before that write count.
+#[test]
+fn a_change_that_does_not_read_beside_names_of_before_stops_the_start() {
+    let zoned = Zoned::new();
+    let server = zoned.start();
+    let command = CommandId::new("leave").unwrap();
+    let withholds = || {
+        let unread = crate::command::CommandError::TooLate;
+        let locked = |one: crate::command::Locked<'_>| one.withholds_unread(&command, unread);
+        server.manager.locked_for_tests(locked)
+    };
+    let held = |call: fn(&mut crate::command::witness::Held)| {
+        call(server.manager.witness_lock().as_mut().unwrap());
+    };
+    held(|held| held.fall_behind());
+    assert!(withholds().is_err());
+    held(|held| held.reload().unwrap());
+    assert!(withholds().is_ok());
 }
 
 /// A start withholds no name whose state does not wait for the proof that fails: one whose end is in the

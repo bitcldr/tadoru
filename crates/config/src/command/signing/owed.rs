@@ -27,7 +27,7 @@ use super::walk::{self, Waits};
 use crate::command::applying::Purpose;
 use crate::command::applying::owner::State;
 use crate::command::journal::updates::{GenerationReplay, THAW_NOT_APPENDED};
-use crate::command::witness::{CatalogMove, GenerationGate, apex_key};
+use crate::command::witness::{CatalogMove, GenerationGate, apex_key, apex_shown};
 use crate::command::{CommandError, ConfigManager, Flipped, Locked};
 use crate::generation::{FileSet, manifest_of};
 
@@ -105,7 +105,8 @@ impl Locked<'_> {
                 }
             };
             // A name whose signing ended serves nothing until the end is proven, which can come later.
-            self.withholds_ends_of(command, now)?;
+            self.withholds_ends_of(command, now)
+                .or_else(|error| self.withholds_unread(command, error))?;
             if let Err(Waits(problem)) = ended {
                 tracing::error!(
                     %command,
@@ -761,6 +762,38 @@ impl Locked<'_> {
         if let Some(held) = self.witness_lock().as_mut() {
             held.set_unproven(command, apexes);
         }
+        Ok(())
+    }
+
+    /// Withhold each name whose signing the change `command` ended, where a start could not judge that
+    /// change for `error`. The first read of the witness says which names these are, and it needs nothing
+    /// else of the change. One that ended no signing withholds nothing.
+    ///
+    /// # Errors
+    ///
+    /// `error`, where no read of the names worked after the last write of a change.
+    pub(super) fn withholds_unread(
+        &self,
+        command: &CommandId,
+        error: CommandError,
+    ) -> Result<(), CommandError> {
+        let mut held = self.witness_lock();
+        let Some(held) = held.as_mut().filter(|held| !held.is_behind()) else {
+            return Err(error);
+        };
+        let facts = held.protected();
+        let ended = facts.ended_by(command).filter(|line| line.is_of_signing);
+        let apexes: Vec<Vec<u8>> = ended.map(|line| line.apex.clone()).collect();
+        let zones: Vec<String> = apexes.iter().map(|apex| apex_shown(apex)).collect();
+        let problem = error.to_string();
+        tracing::error!(
+            command = command.as_str(),
+            problem,
+            withheld = zones.join(", "),
+            "a change of signed zones could not be judged at the start. Each name whose signing it \
+             ended, and each name below it, stays withheld until a later pass reads the change"
+        );
+        held.set_unproven(command, apexes);
         Ok(())
     }
 

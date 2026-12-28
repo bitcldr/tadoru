@@ -33,7 +33,7 @@ use settings::Snapshot;
 use settings::error::ConfigError;
 pub(super) use settings::zones::SigningKind as Kind;
 use signer::KeyFileId;
-use state::{DecisionHead, DecisionKind, TargetState, WitnessRow};
+use state::{DecisionHead, DecisionKind, EndedLine, TargetState, WitnessRow};
 use tadoru_core::{CommandId, Revision, UnixSeconds};
 use zone::{Origin, Zone, ZoneId, Zones};
 
@@ -207,6 +207,8 @@ pub(in crate::command) struct Protected {
     holds: BTreeMap<Vec<u8>, state::SigningHold>,
     /// What each end of signing still has to do.
     owed: Owed,
+    /// Each name whose signing or whose hold a decision ended.
+    ended: Vec<EndedLine>,
 }
 
 /// What stands at a name that the guard judges.
@@ -285,6 +287,7 @@ impl Protected {
                 .map(|hold| (hold.apex.clone(), hold.clone()))
                 .collect(),
             owed: debt::entries(rows),
+            ended: rows.ended.clone(),
         }
     }
 
@@ -333,6 +336,16 @@ impl Protected {
     /// Each decision that the store holds, open or ended, in the order of its command.
     pub(super) fn decisions(&self) -> &[DecisionHead] {
         &self.decisions
+    }
+
+    /// Each name whose signing or whose hold `command` ended.
+    pub(super) fn ended_by<'p>(
+        &'p self,
+        command: &'p CommandId,
+    ) -> impl Iterator<Item = &'p EndedLine> {
+        self.ended
+            .iter()
+            .filter(move |line| line.command == *command)
     }
 
     /// Each open change that brings a key file alone, with the id of its zone.

@@ -180,7 +180,11 @@ impl Locked<'_> {
     /// Make the row of the witness durable for each apex that an override with no end names, and for
     /// each one of a receipt. It runs at a start, before anything is published. A start with no
     /// override writes nothing. An override that a generation carries out is left out, because the
-    /// recovery of that generation proves its rows, or the start withholds the name.
+    /// recovery of that generation proves its rows, or the start withholds the name. The names of the
+    /// receipts come from the last read of the whole witness, so none of them is read here. The receipt of
+    /// words about a rollover names none there, because the words end nothing. Its override names the apex
+    /// here, and [`Self::settle_override`] proves the words before it ends their row. The proof of a row lets
+    /// no name go that a change with no proven end withholds.
     ///
     /// # Errors
     ///
@@ -193,15 +197,30 @@ impl Locked<'_> {
             if row.asked == OverrideWay::Resume {
                 continue;
             }
-            let decision = self.decision_of(&row.command)?;
-            if !decision.is_some_and(|decision| is_by_generation(&row, &decision)) {
+            let is_left_out = match self.decision_of(&row.command) {
+                Ok(decision) => decision.is_some_and(|decision| is_by_generation(&row, &decision)),
+                Err(error) => {
+                    // Nothing says then what carries it out, so its name is proven too.
+                    let problem = error.to_string();
+                    tracing::error!(
+                        command = row.command.as_str(),
+                        zone = apex_shown(&row.apex),
+                        problem,
+                        "the decision of an override does not read, so the start proves the row of \
+                         its zone, and the override gets its end later"
+                    );
+                    false
+                }
+            };
+            if !is_left_out {
                 apexes.insert(row.apex);
             }
         }
-        for command in self.receipts() {
-            let receipt = self.decision_of(&command)?;
-            let targets = receipt.into_iter().flat_map(|receipt| receipt.targets);
-            apexes.extend(targets.map(|stored| stored.target.apex));
+        // With no such read there is no receipt either.
+        if let Some(facts) = self.protected_names() {
+            for command in self.receipts() {
+                apexes.extend(facts.ended_by(&command).map(|line| line.apex.clone()));
+            }
         }
         if apexes.is_empty() {
             return Ok(());

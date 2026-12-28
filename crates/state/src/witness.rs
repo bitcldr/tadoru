@@ -77,8 +77,8 @@ pub use quarantine::{MAX_QUARANTINE_ROWS, QuarantineRow, UNKNOWN_EXPIRE};
 pub use restore::WitnessHere;
 pub use signing::{
     ActiveZsk, ApexSeen, BaseRow, CLEANUP_CANCELLED, Cleanup, DebtEnd, DecisionEnd, DecisionHead,
-    DecisionKind, DecisionResult, DecisionSide, DsReady, DsTtlSeen, EndedDecision, Frames,
-    FramesOf, GoalChoice, HoldCause, HoldWord, JournalEnd, KeyBrought, KeyStood, LookWrite,
+    DecisionKind, DecisionResult, DecisionSide, DsReady, DsTtlSeen, EndedDecision, EndedLine,
+    Frames, FramesOf, GoalChoice, HoldCause, HoldWord, JournalEnd, KeyBrought, KeyStood, LookWrite,
     MAX_ALL_FRAMES, MAX_DECISIONS, MAX_EVIDENCE, MAX_FACTS, MAX_FRAMES, MAX_KEY_NOTE, MAX_PROBLEM,
     MAX_RETIRED_NAME, MAX_SERVER_ROWS, MAX_SERVERS_OF_APEX, MAX_SIGNED_ROWS, MAX_TARGETS,
     MAX_WAITS, MAX_ZONE_ID, NewDecision, NewHold, NewRow, NewSource, ParentLook, Permission,

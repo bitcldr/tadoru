@@ -120,8 +120,8 @@ pub use witness::{
 };
 pub use witness::{
     ActiveZsk, ApexSeen, BaseRow, Cleanup, DECISIONS_SINCE, DebtEnd, DecisionEnd, DecisionHead,
-    DecisionKind, DecisionResult, DecisionSide, DsReady, DsTtlSeen, EndedDecision, Frames,
-    FramesOf, GoalChoice, HoldCause, HoldWord, JournalEnd, KeyBrought, KeyStood, LookWrite,
+    DecisionKind, DecisionResult, DecisionSide, DsReady, DsTtlSeen, EndedDecision, EndedLine,
+    Frames, FramesOf, GoalChoice, HoldCause, HoldWord, JournalEnd, KeyBrought, KeyStood, LookWrite,
     MAX_SERVER_ROWS, MAX_SERVERS_OF_APEX, NewDecision, NewHold, NewRow, NewSource, ParentLook,
     Permission, PermissionEvidence, RanBefore, RanPointer, RestoreId, RestoreSigning,
     RestoredSigning, RestsOn, RunningWait, SaidFact, SaidStep, ServedKey, ServedSigned, Settled,

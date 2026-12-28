@@ -14,6 +14,7 @@ use crate::command::ConfigManager;
 use crate::command::signing::guard::tests::{at as answers, hold, id, word};
 use crate::command::signing::start::serve_of;
 use crate::command::signing::start::tests::Fixture;
+use crate::command::signing::walk::tests::UNREAD;
 use crate::command::tests::roots_of;
 use crate::command::witness::tests::restores::{built_with, copy_of, staged_ledger};
 use crate::command::witness::tests::{NOW, RESTORE, started, wire};
@@ -360,6 +361,69 @@ fn a_start_ends_where_an_override_is_not_proven() {
         cut.run(state::STATE_FILE, "DROP TRIGGER no_write");
         assert_eq!(cut.start(), "serves");
         assert_eq!(cut.row().state, AuditState::Applied);
+    }
+}
+
+/// A receipt does not read at a start. Its name comes from the first read of the witness, so the start
+/// proves the row and serves the zone. A pass that does not read it either leaves the receipt and its
+/// override, and another override gets its own end in that pass. A later pass that reads it ends it.
+/// Breaks: the read that failed stops the start. The row of the name is not proven. The override gets an
+/// end with no look at its receipt. The pass stops at the receipt.
+#[test]
+fn a_start_goes_on_where_a_receipt_does_not_read() {
+    let aborts = "CREATE TRIGGER no_write BEFORE UPDATE ON witness
+         BEGIN SELECT RAISE(ABORT, 'no write, for a test'); END";
+    // An override with no end in the ledger is read once more than one that has its end.
+    for (has_end, works) in [(false, 0), (false, 1), (true, 0)] {
+        let case = format!("{has_end}, {works}");
+        let cut = Cut::after_the_release(AUDIT);
+        if has_end {
+            let ledger = ControlStore::open(&cut.fixture.root()).unwrap();
+            let end = OverrideEnd::Applied("as it was said");
+            ledger.settle_override(&cut.row(), end, at(5)).unwrap();
+        }
+        let before = cut.row();
+        cut.run(state::STATE_FILE, aborts);
+        let manager = ConfigManager::open(&roots_of(&cut.fixture.dir)).unwrap();
+        let witness = manager.witness().open_witness(at(10)).unwrap();
+        UNREAD.set(Some((works, usize::MAX)));
+        let error = manager.recover(at(10)).unwrap_err().to_string();
+        assert!(error.contains("no write, for a test"), "{case}: {error}");
+        assert!(error.contains(APEX), "{case}: {error}");
+        drop((manager, witness));
+        cut.run(state::STATE_FILE, "DROP TRIGGER no_write");
+
+        UNREAD.set(Some((works, usize::MAX)));
+        let (manager, live) = cut.fixture.start().unwrap();
+        assert_eq!(answers(&live, APEX), "serves", "{case}");
+        assert!(UNREAD.take().is_some());
+        if works == 0 {
+            // The first read of this pass fails, and it is the one of the receipt.
+            let other = CommandId::new("the-other").unwrap();
+            let row = asked(&wire("other.test"), OverrideWay::Serve);
+            let new = NewOverride {
+                audit: [8; 16],
+                command: &other,
+                apex: &row.apex,
+                asked: row.asked,
+                actor: &row.actor,
+                by: &Acting::socket("uid:0"),
+                shown: &row.shown,
+                said: &row.said,
+            };
+            manager.control.record_override(&new, at(11)).unwrap();
+            manager.locked_for_tests(|locked| locked.owes_an_end(&other, "it waits, for a test"));
+            UNREAD.set(Some((0, 1)));
+            manager.settle_signing(at(11));
+            assert_eq!(UNREAD.take(), None, "{case}");
+            assert_eq!(cut.row(), before, "{case}");
+            assert!(cut.has_receipt(), "{case}");
+            let ended = manager.control.signing_override(&other).unwrap().unwrap();
+            assert_eq!(ended.state, AuditState::Failed, "{case}");
+        }
+        manager.settle_signing(at(12));
+        assert_eq!(cut.row().state, AuditState::Applied, "{case}");
+        assert!(!cut.has_receipt(), "{case}");
     }
 }
 
