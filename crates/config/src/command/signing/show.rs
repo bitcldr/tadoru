@@ -9,12 +9,16 @@ use state::SigningHold;
 use tadoru_core::Clock;
 use zone::{Origin, ZoneId};
 
-use super::guard::{Kind, Named, STOP_HELD, STOP_LOST, STOP_OWED, STOP_UNSIGNED, kind_of};
+use super::ds_gone::{LookRoute, NotYet};
+use super::guard::{
+    Cause, Kind, Named, STOP_HELD, STOP_LOST, STOP_OWED, STOP_UNSIGNED, kind_of, meta_of,
+};
 use super::key_read::Reads;
 use super::start::STOP_FILES;
-use crate::command::applying::Purpose;
+use crate::command::applying::{Locked, Purpose};
 use crate::command::handles::SigningHandle;
 use crate::command::stopped::export::opened_to_read;
+use crate::command::zone_files::freeze;
 use crate::command::{ConfigManager, KeyFileFault, KeyFiles, RetiredFiles};
 
 mod first_ds;
@@ -42,6 +46,58 @@ pub struct SigningShown {
     pub warnings: Vec<SignWarning>,
     /// The identity of the key file, to compare it with what a look was about. No answer has it.
     pub key_file: Option<[u8; 32]>,
+    /// Which parent the looks ask. `None` for a zone that is no primary, and with the server stopped.
+    pub parent_kind: Option<ParentKind>,
+    /// What `[signing]` of the `zone.toml` says, with each default filled in, also where it does not
+    /// ask for a signature. `None` for a zone that is no primary, and where the text does not read.
+    pub declared: Option<zone::SigningPolicy>,
+    /// Where the end of the signing stands, for a signed zone with the server running.
+    pub stop_wait: Option<StopWait>,
+}
+
+/// Which parent a name has for the looks of the server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ParentKind {
+    /// They ask the parent in the public tree.
+    Public,
+    /// A name of local use, which has no parent to ask.
+    LocalUse,
+    /// A `[[forward]]` or a stub covers the name or its parent, so they ask nobody.
+    Routed,
+}
+
+/// Where a change that ends the signing of a zone stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StopWait {
+    pub reason: StopReason,
+    /// How far the wait is, in whole seconds, where a row of this signing says it.
+    pub times: Option<DsTimes>,
+}
+
+/// What a change that ends the signing meets now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StopReason {
+    /// The wait is over, and the looks permit it at this moment.
+    Over,
+    /// No wait of this signing stands.
+    NotSeen,
+    Running,
+    /// The wait is not whole, and no time counts now.
+    Standing,
+    ParentRouted,
+    /// The last look did not show that the parent has no DS record.
+    NotLast,
+    /// The last look is too old.
+    OldLook,
+    /// A look saw a DS record again.
+    SeenAgain,
+    /// The clock lets no wait end.
+    Clock,
+    FactsUnknown,
+    /// A name of local use, which the looks do not judge.
+    LocalUse,
+    /// The zone is frozen, which is refused before the looks are asked.
+    Frozen,
 }
 
 /// The public part of a key and its place in a rollover.
@@ -296,7 +352,7 @@ impl SigningHandle<'_> {
         gate: Clock,
         until: Option<Instant>,
     ) -> Result<SigningShown, ShowError> {
-        let _applying = self
+        let applying = self
             .manager
             .hold_for(Purpose::Read)
             .map_err(|_| ShowError::Stopping)?;
@@ -328,6 +384,9 @@ impl SigningHandle<'_> {
         let is_held = protected
             .as_ref()
             .is_some_and(|names| names.is_held(&facts.apex));
+        let protected_cause = protected
+            .as_ref()
+            .and_then(|names| names.cause(&facts.apex));
         let hold = protected.and_then(|names| names.hold(&facts.apex));
         let keys = file.as_ref().map(KeyFile::keys).unwrap_or_default();
         // Nothing of a file that does not read says that it is another one, and the fault has a field
@@ -351,6 +410,17 @@ impl SigningHandle<'_> {
             },
             _ => DsState::Wait(DsWait::NotServed),
         };
+        let parent_kind = self
+            .manager
+            .live
+            .as_ref()
+            .filter(|_| has_keys)
+            .map(|live| ParentKind::of(LookRoute::of(&live.snapshot(), &facts.apex)));
+        // The names for which a change asks the looks: a signed zone whose name was served or is
+        // held, with a server that runs.
+        let cause = protected_cause.filter(|cause| matches!(cause, Cause::Served | Cause::Held));
+        let stop_wait = (cause.is_some() && facts.policy.is_some() && parent_kind.is_some())
+            .then(|| applying.locked().stop_stands(id, &facts.apex));
         let ds = keys
             .iter()
             .filter(|key| key.can_have_a_ds())
@@ -382,6 +452,9 @@ impl SigningHandle<'_> {
             ds,
             hold,
             retired,
+            parent_kind,
+            declared: has_keys.then(|| self.manager.declared_values(id)).flatten(),
+            stop_wait,
         })
     }
 }
@@ -410,6 +483,56 @@ pub fn shown_with_no_server(
         })?;
     let signing = manager.zones().signing();
     signing.shown(id, Clock::Unconfirmed, None)
+}
+
+impl ParentKind {
+    const fn of(route: LookRoute) -> Self {
+        match route {
+            LookRoute::Ask => Self::Public,
+            LookRoute::LocalUse => Self::LocalUse,
+            LookRoute::Routed => Self::Routed,
+        }
+    }
+}
+
+impl Locked<'_> {
+    /// [`StopWait`] of the zone `id` at `apex`: a freeze first, and then what the looks judge.
+    fn stop_stands(&self, id: &ZoneId, apex: &Name<'_>) -> StopWait {
+        let (judged, times) = self.stop_wait(id, apex);
+        let frozen = matches!(self.files_held(id), freeze::Held::Frozen(_));
+        let reason = match judged {
+            _ if frozen => StopReason::Frozen,
+            Ok(()) => StopReason::Over,
+            Err(NotYet::NotSeen) => StopReason::NotSeen,
+            Err(NotYet::Runs(_)) => StopReason::Running,
+            Err(NotYet::Stands(_)) => StopReason::Standing,
+            Err(NotYet::Routed) => StopReason::ParentRouted,
+            Err(NotYet::NotLast) => StopReason::NotLast,
+            Err(NotYet::Old) => StopReason::OldLook,
+            Err(NotYet::SeenAgain) => StopReason::SeenAgain,
+            Err(NotYet::Clock) => StopReason::Clock,
+            Err(NotYet::NotRead) => StopReason::FactsUnknown,
+            Err(NotYet::Unconfirmed) => StopReason::LocalUse,
+        };
+        StopWait {
+            reason,
+            times: times.map(|times| DsTimes {
+                proved: times.proved.as_secs(),
+                needed: times.needed.as_secs(),
+            }),
+        }
+    }
+}
+
+impl ConfigManager {
+    /// What the running `zone.toml` of `id` would sign with, or `None` where it does not read.
+    fn declared_values(&self, id: &ZoneId) -> Option<zone::SigningPolicy> {
+        let revision = self.generations.current().ok().flatten()?;
+        let path = meta_of(id);
+        let text = self.running_text(revision, &path)?;
+        let path = self.roots.config.path.join(path);
+        settings::zones::signing_values_in(&text, &path).ok()
+    }
 }
 
 fn state_of(facts: &Facts, is_held: bool, has_key: bool) -> ShownState {

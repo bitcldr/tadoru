@@ -93,6 +93,7 @@ const zone = (parts: Partial<ZoneRow>): ZoneRow => ({
   name: "corp.example.",
   kind: "stub",
   enabled: true,
+  signed: false,
   state: "static",
   stub: STUB,
   ...parts,

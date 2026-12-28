@@ -7,7 +7,15 @@ import { type UpdateLine, updatesView } from "../../../../features/zones/updates
 import { readFixture } from "../../../helpers.ts"
 
 function zone(parts: Partial<ZoneRow> = {}): ZoneRow {
-  return { id: "home-arpa", name: "home.arpa.", kind: "primary", enabled: true, state: "dynamic", ...parts }
+  return {
+    id: "home-arpa",
+    name: "home.arpa.",
+    kind: "primary",
+    enabled: true,
+    signed: false,
+    state: "dynamic",
+    ...parts,
+  }
 }
 
 const LAPTOPS: UpdateAllowRow = { from: ["192.168.1.2/32"], names: ["*.dhcp.home.arpa"], types: ["A", "DHCID"] }

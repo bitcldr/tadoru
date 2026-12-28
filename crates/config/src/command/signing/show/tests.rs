@@ -14,6 +14,8 @@ use crate::command::signing::start::tests::Fixture;
 use crate::command::tests::{ZONE_META, replace, roots_of};
 use crate::command::witness::restore_keys::tests::{Files, key};
 use crate::command::witness::tests::{NOW, started, state_root};
+use zone::PolicyAlgorithm;
+use zone::signed_file::Denial;
 
 const APEX: &str = "example.test";
 const GATE: Clock = Clock::Synchronized;
@@ -549,5 +551,32 @@ fn what_can_tell_of_another_zone_has_words_in_its_place() {
         format!("a disk fault: {STOP_LOST}: why"),
     ] {
         assert_eq!(SigningStop::in_place_of(&reason), None, "{reason}");
+    }
+}
+
+/// The read says what `[signing]` would sign with, also where it asks for no signature, with each
+/// default filled in. A zone that asks for none has no end of a signing.
+/// Breaks: a table that is off gives nothing. A default is another one. A zone with no signature
+/// reads a wait.
+#[test]
+fn a_zone_says_what_it_would_sign_with() {
+    let off = format!(
+        "{ZONE_META}[signing]\nenabled = false\nalgorithm = \"ed25519\"\ndenial = \"nsec3\"\n\
+         signature_days = 45\n"
+    );
+    let usual = (PolicyAlgorithm::EcdsaP256Sha256, Denial::Nsec, 30);
+    let other = (PolicyAlgorithm::Ed25519, Denial::Nsec3, 45);
+    for (meta, expected) in [(ZONE_META.to_owned(), usual), (off, other)] {
+        let dir = adopted(&meta, &[]);
+        let (manager, _live) = running(&dir, &Files::new());
+        let read = shown(&manager);
+        let declared = read.declared.unwrap();
+        let said = (
+            declared.algorithm(),
+            declared.denial(),
+            declared.signature_days(),
+        );
+        assert_eq!(said, expected);
+        assert_eq!(read.stop_wait, None);
     }
 }

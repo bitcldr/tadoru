@@ -14,12 +14,14 @@ use axum::extract::{Path, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::IntoResponse as _;
 use config::{
-    DsState, DsWait, KeyFaultKind, PublicKey, ShowError, ShownState, SignWarning, SigningShown,
-    SigningStop,
+    DsState, DsWait, KeyFaultKind, ParentKind, PublicKey, ShowError, ShownState, SignWarning,
+    SigningShown, SigningStop, StopReason,
 };
 use serde::Serialize;
 use tadoru_core::rights::Level;
 use tadoru_core::{RenewalFault, SigningReport, UnixSeconds, ZoneSigningReport};
+use zone::PolicyAlgorithm;
+use zone::signed_file::Denial;
 
 use crate::guard::Needs;
 use crate::problem::Problem;
@@ -80,6 +82,102 @@ pub struct ZoneSigning {
     pub retired_keys: Option<usize>,
     /// What needs a look and stops nothing.
     pub warnings: Vec<SigningWarningRow>,
+    /// Which parent the zone has for the looks of the server: `public`, `local_use`, a name of
+    /// private use with no parent to ask, or `routed`, where a `[[forward]]` or a stub covers the
+    /// name or its parent. A private name such as `corp.lan` reads as `public`. Present for a
+    /// primary zone while the server runs. A client accepts a value that it does not know.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false, example = "public")]
+    pub parent_kind: Option<&'static str>,
+    /// The algorithm that `[signing]` of `zone.toml` asks for, with the default filled in, also
+    /// where it asks for no signature. Present for a primary zone, as `denial` and `signature_days`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false, example = "ecdsap256sha256")]
+    pub algorithm: Option<&'static str>,
+    /// How `[signing]` proves that a name is not there: `nsec` or `nsec3`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false, example = "nsec")]
+    pub denial: Option<&'static str>,
+    /// How many days a signature holds by `[signing]`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false, example = 30)]
+    pub signature_days: Option<u16>,
+    /// Where a change that ends the signing stands, judged as that change is. The read asks for no
+    /// look at the parent. Present while the server runs, for a zone that asks for a signature and
+    /// whose name was served signed or is held.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub stop_wait: Option<StopWaitRow>,
+}
+
+/// Where a change that sets `enabled` of `[signing]` to false stands.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct StopWaitRow {
+    /// What the change meets now, one of the words of `StopWaitCode`. `over` is no promise: the
+    /// change is judged again, and the last look can be too old by then.
+    pub reason: StopWaitCode,
+    /// How much of the wait at the parent is over, in seconds. Present where the wait of this signing
+    /// is begun, together with `needed_seconds`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub proved_seconds: Option<u64>,
+    /// How long the whole wait is, in seconds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub needed_seconds: Option<u64>,
+}
+
+/// What a change that ends the signing meets now. A later server can add a value. A client that does
+/// not know a value treats it as one that does not permit the change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum StopWaitCode {
+    /// The wait is over and the server permits the change at this moment. It is no promise: the
+    /// change is judged again, and the last look can be too old by then.
+    Over,
+    /// No wait is begun, so no look saw that the parent has no DS record.
+    NotSeen,
+    /// The wait runs.
+    Running,
+    /// The wait is not over, and no time counts now, because the last look did not show that the
+    /// parent has no DS record.
+    Standing,
+    /// A `[[forward]]` or a stub covers the name or its parent, so no look asks the parent and no
+    /// wait runs.
+    ParentRouted,
+    /// The wait is over, and the last look did not show that the parent has no DS record.
+    NotLast,
+    /// The wait is over, and the last look is too old. The change itself asks for a new look.
+    OldLook,
+    /// A look saw a DS record again, so the wait begins again.
+    SeenAgain,
+    /// The wait is over, and the clock of the server lets no wait end now.
+    Clock,
+    /// The server cannot read the facts of the signing now.
+    FactsUnknown,
+    /// A name of local use, which has no parent to ask. The change does not take it.
+    LocalUse,
+    /// The zone is frozen, so the change is refused until a thaw.
+    Frozen,
+}
+
+impl From<StopReason> for StopWaitCode {
+    fn from(reason: StopReason) -> Self {
+        match reason {
+            StopReason::Over => Self::Over,
+            StopReason::NotSeen => Self::NotSeen,
+            StopReason::Running => Self::Running,
+            StopReason::Standing => Self::Standing,
+            StopReason::ParentRouted => Self::ParentRouted,
+            StopReason::NotLast => Self::NotLast,
+            StopReason::OldLook => Self::OldLook,
+            StopReason::SeenAgain => Self::SeenAgain,
+            StopReason::Clock => Self::Clock,
+            StopReason::FactsUnknown => Self::FactsUnknown,
+            StopReason::LocalUse => Self::LocalUse,
+            StopReason::Frozen => Self::Frozen,
+        }
+    }
 }
 
 /// Where the signing of a zone stands. A later server can add a value, so a client accepts one that it
@@ -441,6 +539,32 @@ impl ZoneSigning {
                     at_most: None,
                 }))
                 .collect(),
+            parent_kind: shown.parent_kind.map(|kind| match kind {
+                ParentKind::Public => "public",
+                ParentKind::LocalUse => "local_use",
+                ParentKind::Routed => "routed",
+            }),
+            algorithm: shown
+                .declared
+                .as_ref()
+                .map(|policy| match policy.algorithm() {
+                    PolicyAlgorithm::RsaSha256 => "rsasha256",
+                    PolicyAlgorithm::EcdsaP256Sha256 => "ecdsap256sha256",
+                    PolicyAlgorithm::Ed25519 => "ed25519",
+                }),
+            denial: shown.declared.as_ref().map(|policy| match policy.denial() {
+                Denial::Nsec => "nsec",
+                Denial::Nsec3 => "nsec3",
+            }),
+            signature_days: shown
+                .declared
+                .as_ref()
+                .map(zone::SigningPolicy::signature_days),
+            stop_wait: shown.stop_wait.map(|wait| StopWaitRow {
+                reason: wait.reason.into(),
+                proved_seconds: wait.times.map(|times| times.proved),
+                needed_seconds: wait.times.map(|times| times.needed),
+            }),
         }
     }
 }
@@ -504,6 +628,10 @@ const LOOK: Duration = Duration::from_secs(2);
 /// value that it does not know in each field that is a code, and it treats an unknown state of a DS
 /// record as `wait`.
 ///
+/// `stop_wait` says where the end of the signing stands, and the read asks for no look at the parent.
+/// Its reason `over` is no promise: the change that ends the signing is judged again, and the last
+/// look can be too old by then.
+///
 /// Role: `admin`, `operator` or `viewer`, or the right `view` on `zones` or on this zone, or the server's own uid or root on the socket.
 #[utoipa::path(
     get,
@@ -516,7 +644,7 @@ const LOOK: Duration = Duration::from_secs(2);
             body = ZoneSigning,
             description = "The signing of the zone. A key that does not apply is absent, never null. A secondary and a catalog zone read as `not_signed`, because this server does not sign them, unless the name is held or the signing stops the zone",
             headers(("cache-control" = String, description = "`no-store`, because the state moves with no new revision")),
-            example = json!({"zone": "example-org", "name": "example.org.", "state": "signed", "keys": [{"tag": 60485, "algorithm": "ecdsap256sha256", "role": "csk", "state": "active", "dnskey": "257 3 13 oJMRESz5E4gYzS/q6XDrvU1qMPYIjCWz"}], "ds": [{"tag": 60485, "record": "60485 13 2 D4B7D520E7BB5F0F67674A0CCEB1E3E0614B93C4F9E99B8383F6A1E4469DA50A", "state": "wait", "wait": {"reason": "caches", "proved_seconds": 172800, "needed_seconds": 604800}}], "serial": 2026122501, "source_serial": 2026122500, "signatures_end": 1769644800, "renewal": {"due_at": 1768345200}, "retired_keys": 0, "warnings": []}),
+            example = json!({"zone": "example-org", "name": "example.org.", "state": "signed", "keys": [{"tag": 60485, "algorithm": "ecdsap256sha256", "role": "csk", "state": "active", "dnskey": "257 3 13 oJMRESz5E4gYzS/q6XDrvU1qMPYIjCWz"}], "ds": [{"tag": 60485, "record": "60485 13 2 D4B7D520E7BB5F0F67674A0CCEB1E3E0614B93C4F9E99B8383F6A1E4469DA50A", "state": "wait", "wait": {"reason": "caches", "proved_seconds": 172800, "needed_seconds": 604800}}], "serial": 2026122501, "source_serial": 2026122500, "signatures_end": 1769644800, "renewal": {"due_at": 1768345200}, "retired_keys": 0, "warnings": [], "parent_kind": "public", "algorithm": "ecdsap256sha256", "denial": "nsec", "signature_days": 30}),
         ),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "The id is not the id of a zone: lower-case letters, digits and hyphens, 40 at most"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows, and not the server's own uid or root on the socket"),

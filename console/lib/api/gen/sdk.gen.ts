@@ -2309,6 +2309,10 @@ export const refresh = <ThrowOnError extends boolean = false>(options: Options<R
  * value that it does not know in each field that is a code, and it treats an unknown state of a DS
  * record as `wait`.
  *
+ * `stop_wait` says where the end of the signing stands, and the read asks for no look at the parent.
+ * Its reason `over` is no promise: the change that ends the signing is judged again, and the last
+ * look can be too old by then.
+ *
  * Role: `admin`, `operator` or `viewer`, or the right `view` on `zones` or on this zone, or the server's own uid or root on the socket.
  */
 export const show = <ThrowOnError extends boolean = false>(options: Options<ShowData, ThrowOnError>): RequestResult<ShowResponses, ShowErrors, ThrowOnError> => (options.client ?? client).get<ShowResponses, ShowErrors, ThrowOnError>({

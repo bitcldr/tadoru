@@ -198,6 +198,28 @@ fn a_key_file_leaves_its_place_for_an_admin_alone() {
         for part in ["tag", "algorithm"] {
             assert_eq!(done["key"][part], shown["keys"][0][part], "{part}");
         }
+        // What the pages of the console read of a signed zone and of the others. `test` is a name
+        // of local use, so no look asks a parent and no wait runs.
+        let what = ["state", "parent_kind", "algorithm", "denial"];
+        let said: Vec<_> = what.map(|field| shown[field].clone()).into();
+        assert_eq!(said, ["signed", "local_use", "ecdsap256sha256", "nsec"]);
+        assert_eq!(shown["signature_days"], 30, "{shown}");
+        assert_eq!(
+            shown["stop_wait"],
+            serde_json::json!({"reason": "local_use"})
+        );
+        let (_, one_row) = asked(&runtime, ("GET", "/api/zones/plain", "g"), Some(&one), "").await;
+        let one_row = parsed(&one_row);
+        assert_eq!(
+            (&one_row["signed"], &one_row["can_sign"]),
+            (&true.into(), &true.into())
+        );
+        let (_, list) = asked(&runtime, ("GET", "/api/zones", "g"), Some(&one), "").await;
+        let list = parsed(&list);
+        for row in list.as_array().unwrap() {
+            assert_eq!(row["signed"], row["id"] == "plain", "{row}");
+            assert!(row.get("can_sign").is_none(), "{row}");
+        }
 
         for (zone, token) in [("home", None), ("other", Some(admin.as_str()))] {
             let (status, answer) = asks.put(zone, NEW, token).await;

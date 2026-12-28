@@ -16,7 +16,15 @@ import {
 import { english } from "../../helpers.ts"
 
 function zone(parts: Partial<ZoneRow> = {}): ZoneRow {
-  return { id: "home-arpa", name: "home.arpa.", kind: "primary", enabled: true, state: "static", ...parts }
+  return {
+    id: "home-arpa",
+    name: "home.arpa.",
+    kind: "primary",
+    enabled: true,
+    signed: false,
+    state: "static",
+    ...parts,
+  }
 }
 
 function problem(status: number, type: string, more: Partial<Problem> = {}): Problem {

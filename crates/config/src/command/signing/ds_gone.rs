@@ -113,6 +113,13 @@ impl Judged {
     }
 }
 
+/// How far a wait of the looks is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct WaitTimes {
+    pub proved: Duration,
+    pub needed: Duration,
+}
+
 /// Why the looks do not yet permit a name to leave the signed state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum NotYet {
@@ -224,6 +231,36 @@ impl Locked<'_> {
         apex: &Name<'_>,
         said: Option<&NoParentSaid>,
     ) -> Result<(Permission, KeyFileId, Judged), NotYet> {
+        let judged = self.ds_judged(id, apex, said, &mut None);
+        let judged = judged.and_then(|(text, key, judged)| {
+            let failed = match judged {
+                Judged::Said => NotYet::NotRead,
+                Judged::Waited(_) => NotYet::Clock,
+            };
+            let shown = self.shown_now(text).ok_or(failed)?;
+            Ok((shown, key, judged))
+        });
+        // A look can show what is missing, or show it sooner than at its own time. No look helps a
+        // name that none asks about.
+        if !matches!(
+            judged,
+            Ok(_) | Err(NotYet::Clock | NotYet::NotRead | NotYet::Routed | NotYet::Unconfirmed)
+        ) {
+            self.renewal_marks.asked.ask(id);
+        }
+        judged
+    }
+
+    /// What [`Self::ds_gone`] judges, with no permission and no ask for a look, so a read can ask it.
+    /// It gives the words of the evidence in place of the permission. `times` gets how far the wait of
+    /// the looks is, where a row of this signing says it.
+    fn ds_judged(
+        &self,
+        id: &ZoneId,
+        apex: &Name<'_>,
+        said: Option<&NoParentSaid>,
+        times: &mut Option<WaitTimes>,
+    ) -> Result<(String, KeyFileId, Judged), NotYet> {
         let served = self.live.as_ref().map(|live| live.snapshot());
         let served = served.ok_or(NotYet::NotRead)?;
         let route = LookRoute::of(&served, apex);
@@ -238,27 +275,33 @@ impl Locked<'_> {
             };
             let key = said.filter(is_of_this).ok_or(NotYet::Unconfirmed)?.key;
             let text = format!("a person confirmed that {NO_PARENT}");
-            let shown = self.shown_now(text).ok_or(NotYet::NotRead)?;
-            return Ok((shown, key, Judged::Said));
+            return Ok((text, key, Judged::Said));
         }
-        let judged = self.ds_waited(apex, current);
-        let judged = judged.and_then(|(shown, wait)| {
-            let key = current.ok_or(NotYet::NotSeen)?;
-            Ok((shown, key, Judged::Waited(Box::new(wait))))
-        });
-        // A look can show what is missing, or show it sooner than at its own time.
-        if !matches!(judged, Ok(_) | Err(NotYet::Clock | NotYet::NotRead)) {
-            self.renewal_marks.asked.ask(id);
-        }
-        judged
+        let (text, wait) = self.ds_waited(apex, current, times)?;
+        let key = current.ok_or(NotYet::NotSeen)?;
+        Ok((text, key, Judged::Waited(Box::new(wait))))
     }
 
-    /// The permission of the wait of the looks, where the zone `id` has the key file `current`.
+    /// Where a change that ends the signing of the zone `id` at `apex` stands now, judged as that
+    /// change is. It changes nothing and asks for no look.
+    pub(super) fn stop_wait(
+        &self,
+        id: &ZoneId,
+        apex: &Name<'_>,
+    ) -> (Result<(), NotYet>, Option<WaitTimes>) {
+        let mut times = None;
+        let judged = self.ds_judged(id, apex, None, &mut times);
+        (judged.map(drop), times)
+    }
+
+    /// The words of the evidence and the row of the wait of the looks, where the zone `id` has the
+    /// key file `current`.
     fn ds_waited(
         &self,
         apex: &Name<'_>,
         current: Option<KeyFileId>,
-    ) -> Result<(Permission, SigningWait), NotYet> {
+        times: &mut Option<WaitTimes>,
+    ) -> Result<(String, SigningWait), NotYet> {
         let apex = apex_key(apex);
         let rows = {
             let held = self.witness_lock();
@@ -296,6 +339,10 @@ impl Locked<'_> {
         let needed = Duration::from_millis(wait.needed_ms)
             .max(Lengths::default().ds_after(ttl.largest, ttl.is_unknown || ttl.largest.is_none()));
         let proved = Duration::from_millis(wait.proved_ms);
+        *times = Some(WaitTimes {
+            proved: proved.min(needed),
+            needed,
+        });
         if proved < needed {
             let left = needed - proved;
             return Err(match wait.boot_id == [0; 16] {
@@ -319,8 +366,7 @@ impl Locked<'_> {
             "no server of the parent showed a DS record for {} days",
             proved.as_secs() / DAY
         );
-        let shown = self.shown_now(text).ok_or(NotYet::Clock)?;
-        Ok((shown, wait.clone()))
+        Ok((text, wait.clone()))
     }
 
     /// The marks, held for the decision that rests on `waits`, where the clock at `now` lets a wait

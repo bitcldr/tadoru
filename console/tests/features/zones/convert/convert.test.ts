@@ -50,7 +50,15 @@ const NEWER = '"8.4567"'
 const STUB: StubRow = { source: "learned", servers: [], dnssec: "validate", rebind_protection: true }
 
 function zone(parts: Partial<ZoneRow> = {}): ZoneRow {
-  return { id: "home-arpa", name: "home.arpa.", kind: "primary", enabled: true, state: "dynamic", ...parts }
+  return {
+    id: "home-arpa",
+    name: "home.arpa.",
+    kind: "primary",
+    enabled: true,
+    signed: false,
+    state: "dynamic",
+    ...parts,
+  }
 }
 
 const learned = (stub: Partial<StubRow> = {}) =>

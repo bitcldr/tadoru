@@ -32,7 +32,15 @@ const NOW = Date.UTC(2026, 9, 21, 12, 0, 0)
 const NOW_S = NOW / 1000
 
 function zone(parts: Partial<ZoneRow> = {}): ZoneRow {
-  return { id: "home-arpa", name: "home.arpa.", kind: "primary", enabled: true, state: "dynamic", ...parts }
+  return {
+    id: "home-arpa",
+    name: "home.arpa.",
+    kind: "primary",
+    enabled: true,
+    signed: false,
+    state: "dynamic",
+    ...parts,
+  }
 }
 
 const frozenAgo = (ms: number, parts: Partial<ZoneRow> = {}) =>

@@ -37,7 +37,15 @@ import { english, readFixture } from "../../helpers.ts"
 const fixture = readFixture()
 
 function zone(parts: Partial<ZoneRow> = {}): ZoneRow {
-  return { id: "home-arpa", name: "home.arpa.", kind: "primary", enabled: true, state: "static", ...parts }
+  return {
+    id: "home-arpa",
+    name: "home.arpa.",
+    kind: "primary",
+    enabled: true,
+    signed: false,
+    state: "static",
+    ...parts,
+  }
 }
 
 // A zone that sets each default, and one that inherits each. A server gives all three.

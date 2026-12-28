@@ -44,6 +44,7 @@ const zone = (id: string, name: string, parts: Partial<ZoneRow> = {}): ZoneRow =
   name,
   kind: "primary",
   enabled: true,
+  signed: false,
   state: "dynamic",
   ...parts,
 })

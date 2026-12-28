@@ -99,6 +99,15 @@ pub struct ZoneRow {
     pub enabled: bool,
     /// How the records of the zone change.
     pub state: ZoneEdits,
+    /// Whether the zone serves a signed version now. It is false for a zone that asks for a
+    /// signature and serves none, for a held name, and for a zone turned off or stopped.
+    pub signed: bool,
+    /// `true` where this server can sign the zone: a primary zone, on `GET /api/zones/{id}` alone.
+    /// Absent where the server does not sign zones, and for each other kind. It says nothing of
+    /// what stands in the way of this zone.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub can_sign: Option<bool>,
     /// When the freeze was made, in seconds since 1970. Present for a frozen zone alone.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(value_type = Option<u64>)]
@@ -311,6 +320,8 @@ impl ZoneRow {
             kind: ZoneKind::LocalRoot,
             enabled: zone.enabled(),
             state: ZoneEdits::Static,
+            signed: false,
+            can_sign: None,
             frozen_since: None,
             serving: (!zone.enabled()).then_some(ZoneState::Off),
             reason: (!zone.enabled()).then(|| String::from(crate::zone_local_root::OFF_WORDS)),
@@ -929,6 +940,9 @@ pub async fn one(
                         .ns_lifetime(zone.overrides()),
                 });
                 row.record_expiry = primary.map(zone::Zone::record_expiry);
+                row.can_sign = primary
+                    .filter(|_| settings::zones::signing_is_open())
+                    .map(|_| true);
                 row.default_ttl = primary.map(|zone| {
                     let defaults = view.snapshot.server.zone_defaults();
                     DefaultTtlRow {
@@ -1150,6 +1164,8 @@ fn stub_row_of(stub: &zone::StubZone) -> ZoneRow {
         kind: ZoneKind::Stub,
         enabled: stub.enabled(),
         state: ZoneEdits::Static,
+        signed: false,
+        can_sign: None,
         frozen_since: None,
         serving: (!stub.enabled()).then_some(ZoneState::Off),
         reason: (!stub.enabled()).then(|| {
@@ -1443,6 +1459,8 @@ fn row_of(
         kind,
         enabled: zone.enabled(),
         state,
+        signed: zone.enabled() && zone.stopped().is_none() && zone.signed().is_some(),
+        can_sign: None,
         frozen_since: frozen.map(|frozen| unsigned_seconds(frozen.since)),
         serving: serving.map(|(state, _)| match (state, stop) {
             (_, Some(crate::zone_secondary::SecondaryStop::Unloaded)) => ZoneState::Unloaded,

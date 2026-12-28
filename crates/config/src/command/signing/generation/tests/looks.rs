@@ -11,6 +11,7 @@ use crate::command::signing::ds_gone::{LookRoute, NoParentSaid, NotYet};
 use crate::command::signing::guard::hooks::after_judged;
 use crate::command::signing::rollover::hooks::{IN_WRITE, OLD_AT};
 use crate::command::witness::apex_key;
+use crate::command::{DsTimes, ParentKind, SigningShown, StopReason, StopWait};
 use crate::command::{
     KeyFileFault, LookKeyFault, LookNotWritten, LookRead, LookUnread, LookWrite, SignedZone,
 };
@@ -1196,4 +1197,111 @@ fn a_delete_is_told_to_end_the_signing_first() {
     let says = "`tadoru zone signing override example.org. --leave`, which shows the risk first, \
                 and then sends this change";
     assert!(refused.contains(says), "{refused}");
+}
+
+/// The read of the signing of the zone `id`.
+fn shown(server: &Server, id: &zone::ZoneId) -> SigningShown {
+    let signing = server.manager.zones().signing();
+    signing
+        .shown(id, tadoru_core::Clock::Synchronized, None)
+        .unwrap()
+}
+
+/// The read says of each state of the wait what a change that ends the signing meets there, with the
+/// times of the wait where a row has them. It asks for no look and writes no row.
+/// Breaks: the read asks for a look. A reason is another one. A time is that of another row.
+#[test]
+fn the_read_says_what_the_end_of_signing_meets() {
+    let disk = public();
+    let server = disk.start(T0);
+    let seen = looked_at(&server);
+    let stands = |server: &Server| {
+        let before = rows(&disk);
+        let stands = shown(server, &public_id()).stop_wait.unwrap();
+        assert_eq!(server.manager.zones().signing().asked_looks(), []);
+        assert_eq!(rows(&disk), before);
+        stands
+    };
+    let days = |proved: u64, needed: u64| {
+        Some(DsTimes {
+            proved: proved * DAY_MS / 1_000,
+            needed: needed * DAY_MS / 1_000,
+        })
+    };
+    let said = |reason, times| StopWait { reason, times };
+
+    assert_eq!(stands(&server), said(StopReason::NotSeen, None));
+    let whole = ds_wait(&server, &seen);
+    let mut revision = None;
+    let mut store = |wait: &SigningWait| {
+        let expect = revision.map(|revision| SigningWait {
+            revision,
+            ..wait.clone()
+        });
+        revision = put(&server, &seen, wait, expect.as_ref()).unwrap();
+    };
+    let short = SigningWait {
+        proved_ms: 3 * DAY_MS,
+        ..whole.clone()
+    };
+    store(&short);
+    assert_eq!(stands(&server), said(StopReason::Running, days(3, 10)));
+    store(&SigningWait {
+        boot_id: [0; 16],
+        boot_ms: 0,
+        ..short
+    });
+    assert_eq!(stands(&server), said(StopReason::Standing, days(3, 10)));
+    store(&SigningWait {
+        boot_id: [0; 16],
+        boot_ms: 0,
+        ..whole.clone()
+    });
+    assert_eq!(stands(&server), said(StopReason::NotLast, days(10, 10)));
+    store(&SigningWait {
+        boot_id: [9; 16],
+        ..whole.clone()
+    });
+    assert_eq!(stands(&server), said(StopReason::OldLook, days(10, 10)));
+    store(&whole);
+    assert_eq!(stands(&server), said(StopReason::Over, days(10, 10)));
+
+    let row = rows(&disk).waits.into_iter().next().unwrap();
+    server.manager.zones().signing().old_coming(&row);
+    assert_eq!(stands(&server), said(StopReason::SeenAgain, None));
+    let mark = server.manager.zones().signing().saw_old(&row);
+    server.manager.zones().signing().old_written(&mark);
+
+    let wall = &server.hands.wall;
+    wall.store(T0 - 86_400, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(stands(&server).reason, StopReason::Clock);
+    wall.store(T0, std::sync::atomic::Ordering::SeqCst);
+
+    forward(&server, "route", "org");
+    assert_eq!(stands(&server), said(StopReason::ParentRouted, None));
+    assert_eq!(
+        shown(&server, &public_id()).parent_kind,
+        Some(ParentKind::Routed)
+    );
+}
+
+/// The read names the parent of a name as the looks take it, and a name of local use has no wait.
+/// Breaks: each name reads as public. The end of the signing of a local name reads as a wait.
+#[test]
+fn the_read_names_the_parent_of_a_name() {
+    let disk = public();
+    let server = disk.start(T0);
+    let shown_public = shown(&server, &public_id());
+    assert_eq!(shown_public.parent_kind, Some(ParentKind::Public));
+
+    let (disk, _) = Disk::signed();
+    let server = disk.start(T0);
+    let local = shown(&server, &id());
+    assert_eq!(local.parent_kind, Some(ParentKind::LocalUse));
+    let stands = local.stop_wait.unwrap();
+    assert_eq!((stands.reason, stands.times), (StopReason::LocalUse, None));
+    forward(&server, "route", "test");
+    let routed = shown(&server, &id());
+    assert_eq!(routed.parent_kind, Some(ParentKind::Routed));
+    assert_eq!(routed.stop_wait.unwrap().reason, StopReason::ParentRouted);
 }

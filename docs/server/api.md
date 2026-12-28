@@ -3681,6 +3681,10 @@ It changes nothing. The answer has no private key and no name of a key file. A c
 value that it does not know in each field that is a code, and it treats an unknown state of a DS
 record as `wait`.
 
+`stop_wait` says where the end of the signing stands, and the read asks for no look at the parent.
+Its reason `over` is no promise: the change that ends the signing is judged again, and the last
+look can be too old by then.
+
 Role: `admin`, `operator` or `viewer`, or the right `view` on `zones` or on this zone, or the server's own uid or root on the socket.
 
 | In | Name | Type | Required | Description |
@@ -3705,6 +3709,8 @@ curl -s --unix-socket $S -H "$A" \
 
 ```json
 {
+  "algorithm": "ecdsap256sha256",
+  "denial": "nsec",
   "ds": [
     {
       "record": "60485 13 2 D4B7D520E7BB5F0F67674A0CCEB1E3E0614B93C4F9E99B8383F6A1E4469DA50A",
@@ -3727,11 +3733,13 @@ curl -s --unix-socket $S -H "$A" \
     }
   ],
   "name": "example.org.",
+  "parent_kind": "public",
   "renewal": {
     "due_at": 1768345200
   },
   "retired_keys": 0,
   "serial": 2026122501,
+  "signature_days": 30,
   "signatures_end": 1769644800,
   "source_serial": 2026122500,
   "state": "signed",
@@ -11431,6 +11439,27 @@ A value the log still holds after the setting that writes it was turned off.
 | `column` | [`QueryColumn`](#schema-querycolumn) | yes | `name` or `client`. `name` covers the name asked for, the rule and the name that matched, the alias chain, the upstream that answered, and the path of the answer. `client` covers the address, the client's name, the relay and the group. |
 | `rows` | integer | no | How many rows still carry it. Absent where the count is not known: the query log is still opening, it is off, or the count failed. Absent is not zero. A column nobody can count is still a column with something in it. |
 
+<a id="schema-stopwaitcode"></a>
+
+### StopWaitCode
+
+What a change that ends the signing meets now. A later server can add a value. A client that does
+not know a value treats it as one that does not permit the change.
+
+One of `over`, `not_seen`, `running`, `standing`, `parent_routed`, `not_last`, `old_look`, `seen_again`, `clock`, `facts_unknown`, `local_use`, `frozen`.
+
+<a id="schema-stopwaitrow"></a>
+
+### StopWaitRow
+
+Where a change that sets `enabled` of `[signing]` to false stands.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `needed_seconds` | integer | no | How long the whole wait is, in seconds. |
+| `proved_seconds` | integer | no | How much of the wait at the parent is over, in seconds. Present where the wait of this signing is begun, together with `needed_seconds`. |
+| `reason` | [`StopWaitCode`](#schema-stopwaitcode) | yes | What the change meets now, one of the words of `StopWaitCode`. `over` is no promise: the change is judged again, and the last look can be too old by then. |
+
 <a id="schema-stubdnssec"></a>
 
 ### StubDnssec
@@ -12383,6 +12412,7 @@ One zone of an operator, as the server runs it.
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `anames` | array of [`AnameRow`](#schema-anamerow) | no | Each ANAME owner of the zone, in the canonical order of its names, with where its set stands. Present for a zone with ANAME records on `GET /api/zones/{id}` alone. |
+| `can_sign` | boolean | no | `true` where this server can sign the zone: a primary zone, on `GET /api/zones/{id}` alone. Absent where the server does not sign zones, and for each other kind. It says nothing of what stands in the way of this zone. |
 | `catalog` | [`CatalogField`](#schema-catalogfield) | no | On a catalog zone, the object with its members, as its build lists them, each with its label and its salt. On a primary or a secondary zone that names a catalog zone, the id of that catalog zone, the `catalog` of its `zone.toml`. Present on `GET /api/zones/{id}` alone. |
 | `catalog_epoch` | integer | no | The `catalog_epoch` that the `zone.toml` of a primary or a secondary zone writes, which can be 0. Absent where it writes none, and the label then takes the epoch 0. Present on `GET /api/zones/{id}` alone. |
 | `catalog_groups` | array of string | no | The `catalog_groups` that the `zone.toml` of a primary or a secondary zone writes, which can be an empty list. Absent where it writes none. Present on `GET /api/zones/{id}` alone. |
@@ -12412,6 +12442,7 @@ One zone of an operator, as the server runs it.
 | `serial_scheme` | [`SerialSchemeRow`](#schema-serialschemerow) | no | How the server moves the serial of the zone, with the key `serial` of `zone.toml` that sets it. Present for a primary zone on `GET /api/zones/{id}` alone, as `default_ttl` is. It is not the serial number, which is `serial`. |
 | `served_serial` | integer | no | The last serial that the apex of the zone served, from its row in the serial witness. A zone of the apex never serves a serial behind it. The value is the last copy of the rows that the witness published, so a write in flight can leave it behind the row on the disk for a moment. It can be ahead of `serial`: the row is written before the zone serves its new serial, and a zone that the witness stops can hold a serial behind its row until its serial moves. Present on `GET /api/zones/{id}` alone, for a zone whose apex has a row, fenced or past the bound too, and absent for a secondary zone that holds no copy yet, whatever row stands at its apex. A row stays after its zone goes, so a zone made again at the apex, under any id, counts from it. |
 | `serving` | [`ZoneState`](#schema-zonestate) | no | What the zone answers where it is not served as usual: turned off, stopped for its journal, at its files, or unsettled, and for a secondary zone with no copy or whose copy expired. Absent where the zone answers from its records and takes the changes that its state says. It follows the stop that the server published: a copy whose deadline passed answers until its stop is published, a moment later. |
+| `signed` | boolean | yes | Whether the zone serves a signed version now. It is false for a zone that asks for a signature and serves none, for a held name, and for a zone turned off or stopped. |
 | `state` | [`ZoneEdits`](#schema-zoneedits) | yes | How the records of the zone change. |
 | `stub` | [`StubRow`](#schema-stubrow) | no | Where the servers of a stub zone come from, and where its last refresh stands. Present for a stub zone on `GET /api/zones/{id}` alone, so the list stays small. |
 | `update` | [`UpdateRow`](#schema-updaterow) | no | The `[update]` table of `zone.toml`, as the file writes it: who can change the zone with an RFC 2136 update, and the intervals of aging. `PATCH` writes it by its keys, `update.allow` as a list of objects in the shape of `allow`, and `update.aging.no_refresh_interval` and `update.aging.refresh_interval`, so the parts of a read go back as they came. Present for a primary zone on `GET /api/zones/{id}` alone, with both parts `null` where the file has no table. Absent where the file did not read, or the server could not read it now (no free place, or past 2 s). A line of the log says which, and the rest of the row answers as before. |
@@ -12425,18 +12456,23 @@ The signing of one zone.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
+| `algorithm` | string | no | The algorithm that `[signing]` of `zone.toml` asks for, with the default filled in, also where it asks for no signature. Present for a primary zone, as `denial` and `signature_days`. |
+| `denial` | string | no | How `[signing]` proves that a name is not there: `nsec` or `nsec3`. |
 | `ds` | array of [`DsRow`](#schema-dsrow) | yes | The DS records for the parent zone. |
 | `hold` | [`SigningHoldRow`](#schema-signingholdrow) | no | The hold of the name. Where `warnings` has `facts_unknown`, an absent hold does not say that none is there. |
 | `key_fault` | [`KeyFaultCode`](#schema-keyfaultcode) | no | Why the key file gave no key. Absent where the file read, and where none is there. |
 | `keys` | array of [`ZoneKeyRow`](#schema-zonekeyrow) | yes | The public part of each key, in the order of the key file. |
 | `name` | string | yes | The apex of the zone, with its final dot. |
+| `parent_kind` | string | no | Which parent the zone has for the looks of the server: `public`, `local_use`, a name of private use with no parent to ask, or `routed`, where a `[[forward]]` or a stub covers the name or its parent. A private name such as `corp.lan` reads as `public`. Present for a primary zone while the server runs. A client accepts a value that it does not know. |
 | `renewal` | [`RenewalRow`](#schema-renewalrow) | no | The next new signatures. Absent where `signatures_end` is. |
 | `retired_keys` | integer | no | How many old key files stay on the disk of the server. Absent where the list of them failed. |
 | `serial` | integer | no | The serial that the server serves. Absent where no signed version serves. |
+| `signature_days` | integer | no | How many days a signature holds by `[signing]`. |
 | `signatures_end` | integer | no | When the first signature of the zone ends, in seconds since 1970. Absent where no signed version serves, where the server is stopped, and for a moment after a change of the zone. |
 | `source_serial` | integer | no | The serial of the records before they were signed. Absent where `serial` is. |
 | `state` | [`SigningState`](#schema-signingstate) | yes |  |
 | `stop` | [`SigningStopCode`](#schema-signingstopcode) | no | Why the zone gives no signed answer. Present with `waits` and `stopped` alone. |
+| `stop_wait` | [`StopWaitRow`](#schema-stopwaitrow) | no | Where a change that ends the signing stands, judged as that change is. The read asks for no look at the parent. Present while the server runs, for a zone that asks for a signature and whose name was served signed or is held. |
 | `warnings` | array of [`SigningWarningRow`](#schema-signingwarningrow) | yes | What needs a look and stops nothing. |
 | `zone` | string | yes | The id of the zone. |
 

@@ -41,6 +41,7 @@ afterEach(() => {
 const ROWS: ZoneRow[] = [
   {
     enabled: true,
+    signed: false,
     id: "home-arpa",
     kind: "primary",
     name: "home.arpa.",

@@ -86,7 +86,8 @@ mod secondary_key_tests;
 mod secondary_tests;
 pub(crate) mod signing;
 pub use signing::{
-    Declared, SigningKind, declared_signed, signing_in, signing_is_open, zsk_days_in,
+    Declared, SigningKind, declared_signed, signing_in, signing_is_open, signing_values_in,
+    zsk_days_in,
 };
 pub mod update_forward;
 #[cfg(test)]

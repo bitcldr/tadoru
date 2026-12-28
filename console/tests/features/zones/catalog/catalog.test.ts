@@ -45,6 +45,7 @@ const zone = (parts: Partial<ZoneRow> = {}): ZoneRow => ({
   name: "example.com.",
   kind: "primary",
   enabled: true,
+  signed: false,
   state: "static",
   ...parts,
 })

@@ -16675,7 +16675,7 @@
       "get": {
         "tags": ["zones"],
         "summary": "The signing of one zone: its state, its public keys and the DS records for the parent zone.",
-        "description": "It changes nothing. The answer has no private key and no name of a key file. A client accepts a\nvalue that it does not know in each field that is a code, and it treats an unknown state of a DS\nrecord as `wait`.\n\nRole: `admin`, `operator` or `viewer`, or the right `view` on `zones` or on this zone, or the server's own uid or root on the socket.",
+        "description": "It changes nothing. The answer has no private key and no name of a key file. A client accepts a\nvalue that it does not know in each field that is a code, and it treats an unknown state of a DS\nrecord as `wait`.\n\n`stop_wait` says where the end of the signing stands, and the read asks for no look at the parent.\nIts reason `over` is no promise: the change that ends the signing is judged again, and the last\nlook can be too old by then.\n\nRole: `admin`, `operator` or `viewer`, or the right `view` on `zones` or on this zone, or the server's own uid or root on the socket.",
         "operationId": "show",
         "parameters": [
           {
@@ -16705,6 +16705,8 @@
                   "$ref": "#/components/schemas/ZoneSigning"
                 },
                 "example": {
+                  "algorithm": "ecdsap256sha256",
+                  "denial": "nsec",
                   "ds": [
                     {
                       "record": "60485 13 2 D4B7D520E7BB5F0F67674A0CCEB1E3E0614B93C4F9E99B8383F6A1E4469DA50A",
@@ -16727,11 +16729,13 @@
                     }
                   ],
                   "name": "example.org.",
+                  "parent_kind": "public",
                   "renewal": {
                     "due_at": 1768345200
                   },
                   "retired_keys": 0,
                   "serial": 2026122501,
+                  "signature_days": 30,
                   "signatures_end": 1769644800,
                   "source_serial": 2026122500,
                   "state": "signed",
@@ -28849,6 +28853,47 @@
           }
         }
       },
+      "StopWaitCode": {
+        "type": "string",
+        "description": "What a change that ends the signing meets now. A later server can add a value. A client that does\nnot know a value treats it as one that does not permit the change.",
+        "enum": [
+          "over",
+          "not_seen",
+          "running",
+          "standing",
+          "parent_routed",
+          "not_last",
+          "old_look",
+          "seen_again",
+          "clock",
+          "facts_unknown",
+          "local_use",
+          "frozen"
+        ]
+      },
+      "StopWaitRow": {
+        "type": "object",
+        "description": "Where a change that sets `enabled` of `[signing]` to false stands.",
+        "required": ["reason"],
+        "properties": {
+          "needed_seconds": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How long the whole wait is, in seconds.",
+            "minimum": 0
+          },
+          "proved_seconds": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How much of the wait at the parent is over, in seconds. Present where the wait of this signing\nis begun, together with `needed_seconds`.",
+            "minimum": 0
+          },
+          "reason": {
+            "$ref": "#/components/schemas/StopWaitCode",
+            "description": "What the change meets now, one of the words of `StopWaitCode`. `over` is no promise: the\nchange is judged again, and the last look can be too old by then."
+          }
+        }
+      },
       "StubDnssec": {
         "type": "string",
         "description": "The `dnssec` setting of a stub zone.",
@@ -30588,7 +30633,7 @@
       "ZoneRow": {
         "type": "object",
         "description": "One zone of an operator, as the server runs it.",
-        "required": ["id", "name", "kind", "enabled", "state"],
+        "required": ["id", "name", "kind", "enabled", "state", "signed"],
         "properties": {
           "anames": {
             "type": "array",
@@ -30596,6 +30641,10 @@
               "$ref": "#/components/schemas/AnameRow"
             },
             "description": "Each ANAME owner of the zone, in the canonical order of its names, with where its set\nstands. Present for a zone with ANAME records on `GET /api/zones/{id}` alone."
+          },
+          "can_sign": {
+            "type": "boolean",
+            "description": "`true` where this server can sign the zone: a primary zone, on `GET /api/zones/{id}` alone.\nAbsent where the server does not sign zones, and for each other kind. It says nothing of\nwhat stands in the way of this zone."
           },
           "catalog": {
             "$ref": "#/components/schemas/CatalogField",
@@ -30731,6 +30780,10 @@
             "$ref": "#/components/schemas/ZoneState",
             "description": "What the zone answers where it is not served as usual: turned off, stopped for its\njournal, at its files, or unsettled, and for a secondary zone with no copy or whose copy\nexpired. Absent where the zone answers from its records and takes the changes that its\nstate says. It follows the stop that the server published: a copy whose deadline passed\nanswers until its stop is published, a moment later."
           },
+          "signed": {
+            "type": "boolean",
+            "description": "Whether the zone serves a signed version now. It is false for a zone that asks for a\nsignature and serves none, for a held name, and for a zone turned off or stopped."
+          },
           "state": {
             "$ref": "#/components/schemas/ZoneEdits",
             "description": "How the records of the zone change."
@@ -30754,6 +30807,16 @@
         "description": "The signing of one zone.",
         "required": ["zone", "name", "state", "keys", "ds", "warnings"],
         "properties": {
+          "algorithm": {
+            "type": "string",
+            "description": "The algorithm that `[signing]` of `zone.toml` asks for, with the default filled in, also\nwhere it asks for no signature. Present for a primary zone, as `denial` and `signature_days`.",
+            "example": "ecdsap256sha256"
+          },
+          "denial": {
+            "type": "string",
+            "description": "How `[signing]` proves that a name is not there: `nsec` or `nsec3`.",
+            "example": "nsec"
+          },
           "ds": {
             "type": "array",
             "items": {
@@ -30780,6 +30843,11 @@
             "type": "string",
             "description": "The apex of the zone, with its final dot."
           },
+          "parent_kind": {
+            "type": "string",
+            "description": "Which parent the zone has for the looks of the server: `public`, `local_use`, a name of\nprivate use with no parent to ask, or `routed`, where a `[[forward]]` or a stub covers the\nname or its parent. A private name such as `corp.lan` reads as `public`. Present for a\nprimary zone while the server runs. A client accepts a value that it does not know.",
+            "example": "public"
+          },
           "renewal": {
             "$ref": "#/components/schemas/RenewalRow",
             "description": "The next new signatures. Absent where `signatures_end` is."
@@ -30793,6 +30861,13 @@
             "type": "integer",
             "format": "int32",
             "description": "The serial that the server serves. Absent where no signed version serves.",
+            "minimum": 0
+          },
+          "signature_days": {
+            "type": "integer",
+            "format": "int32",
+            "description": "How many days a signature holds by `[signing]`.",
+            "example": 30,
             "minimum": 0
           },
           "signatures_end": {
@@ -30812,6 +30887,10 @@
           "stop": {
             "$ref": "#/components/schemas/SigningStopCode",
             "description": "Why the zone gives no signed answer. Present with `waits` and `stopped` alone."
+          },
+          "stop_wait": {
+            "$ref": "#/components/schemas/StopWaitRow",
+            "description": "Where a change that ends the signing stands, judged as that change is. The read asks for no\nlook at the parent. Present while the server runs, for a zone that asks for a signature and\nwhose name was served signed or is held."
           },
           "warnings": {
             "type": "array",

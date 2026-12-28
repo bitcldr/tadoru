@@ -6,7 +6,15 @@ import { canChangeRecords, takesChange, zoneRights } from "../../lib/zone-rights
 import { ADMIN, NONE, OPERATOR, sessionOf, VIEWER, ZONE_OWNER, ZONE_WRITER } from "../helpers.ts"
 
 function zone(parts: Partial<ZoneRow> = {}): ZoneRow {
-  return { id: "home-arpa", name: "home.arpa.", kind: "primary", enabled: true, state: "dynamic", ...parts }
+  return {
+    id: "home-arpa",
+    name: "home.arpa.",
+    kind: "primary",
+    enabled: true,
+    signed: false,
+    state: "dynamic",
+    ...parts,
+  }
 }
 
 test("the rights on a zone come from the section, and a right on the zone gives no settings", () => {

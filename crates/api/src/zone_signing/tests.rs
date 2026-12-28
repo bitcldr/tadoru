@@ -54,6 +54,9 @@ pub(super) fn bare(apex: &str, state: ShownState) -> SigningShown {
         retired: Err(config::command::KeyFileFault::Linked),
         warnings: Vec::new(),
         key_file: None,
+        parent_kind: None,
+        declared: None,
+        stop_wait: None,
     }
 }
 
@@ -391,4 +394,20 @@ fn the_renewal_is_the_one_of_the_served_version() {
             word
         );
     }
+}
+
+/// A build that signs no zone says so by no `can_sign`, and no zone of it reads as signed.
+/// Breaks: the field is there whatever the build can do. A row reads as signed.
+#[cfg(debug_assertions)]
+#[tokio::test]
+async fn a_build_that_signs_no_zone_offers_it_on_no_zone() {
+    let (_dir, state, _manager) = crate::zones::tests::four_zones_state(Role::Admin);
+    let router = crate::testing::router(state, crate::Door::Api);
+    let token = crate::testing::TOKEN;
+    let path = "/api/zones/static-zone";
+    let (status, _, body) = send(&router, token, (&Method::GET, path), &[], "").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let row = parsed(&body);
+    assert_eq!(row["signed"], false, "{row}");
+    assert!(row.get("can_sign").is_none(), "{row}");
 }

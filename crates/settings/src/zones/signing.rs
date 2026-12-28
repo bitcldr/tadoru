@@ -94,6 +94,20 @@ pub fn signing_in(text: &str, meta: &Path) -> Result<Declared, ConfigError> {
     })
 }
 
+/// The algorithm, the denial and the other values that the `zone.toml` with the text `text` at `meta`
+/// would sign its zone with, with each default filled in, also where `enabled` is `false` or no
+/// `[signing]` is there.
+///
+/// # Errors
+///
+/// As [`signing_in`].
+pub fn signing_values_in(text: &str, meta: &Path) -> Result<SigningPolicy, ConfigError> {
+    let raw: raw::Zone =
+        toml::from_str(text).map_err(|error| ConfigError::unparsable(meta, &error, text))?;
+    super::validate_meta(&raw, meta)?;
+    values_of(&raw.signing.unwrap_or_default(), meta)
+}
+
 /// How many days the key that signs the zone stays by the `zone.toml` with the text `text` at `meta`,
 /// 0 for good. `None` for a zone that is not signed and for one with one key.
 ///
@@ -146,6 +160,23 @@ pub(super) fn policy_of(
     let Some(raw) = raw else {
         return Ok(None);
     };
+    let values = values_of(raw, meta)?;
+    if raw.enabled != Some(true) {
+        return Ok(None);
+    }
+    if !hooks::open() {
+        return Err(ConfigError::invalid(
+            meta,
+            "signing.enabled",
+            "is true, and signing a zone is not open in this build. Set it to false",
+        ));
+    }
+    Ok(Some(values))
+}
+
+/// The policy that a signed zone would have by `raw`, with each default filled in, whatever
+/// `enabled` says. Each value is checked.
+fn values_of(raw: &raw::ZoneSigning, meta: &Path) -> Result<SigningPolicy, ConfigError> {
     let algorithm = match raw.algorithm.as_deref() {
         None | Some("ecdsap256sha256") => PolicyAlgorithm::EcdsaP256Sha256,
         Some("ed25519") => PolicyAlgorithm::Ed25519,
@@ -188,22 +219,12 @@ pub(super) fn policy_of(
         ));
     }
     zsk_days_of(Some(raw), meta)?;
-    if raw.enabled != Some(true) {
-        return Ok(None);
-    }
-    if !hooks::open() {
-        return Err(ConfigError::invalid(
-            meta,
-            "signing.enabled",
-            "is true, and signing a zone is not open in this build. Set it to false",
-        ));
-    }
-    Ok(Some(SigningPolicy::new(
+    Ok(SigningPolicy::new(
         algorithm,
         denial,
         signature_days,
         split_keys,
-    )))
+    ))
 }
 
 /// How many days the key that signs the zone stays, with the default filled in, or `None` for a zone

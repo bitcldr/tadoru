@@ -10048,6 +10048,32 @@ export type StillStored = {
 };
 
 /**
+ * What a change that ends the signing meets now. A later server can add a value. A client that does
+ * not know a value treats it as one that does not permit the change.
+ */
+export type StopWaitCode = 'over' | 'not_seen' | 'running' | 'standing' | 'parent_routed' | 'not_last' | 'old_look' | 'seen_again' | 'clock' | 'facts_unknown' | 'local_use' | 'frozen';
+
+/**
+ * Where a change that sets `enabled` of `[signing]` to false stands.
+ */
+export type StopWaitRow = {
+    /**
+     * How long the whole wait is, in seconds.
+     */
+    needed_seconds?: number;
+    /**
+     * How much of the wait at the parent is over, in seconds. Present where the wait of this signing
+     * is begun, together with `needed_seconds`.
+     */
+    proved_seconds?: number;
+    /**
+     * What the change meets now, one of the words of `StopWaitCode`. `over` is no promise: the
+     * change is judged again, and the last look can be too old by then.
+     */
+    reason: StopWaitCode;
+};
+
+/**
  * The `dnssec` setting of a stub zone.
  */
 export type StubDnssec = 'validate' | 'insecure';
@@ -11591,6 +11617,12 @@ export type ZoneRow = {
      */
     anames?: Array<AnameRow>;
     /**
+     * `true` where this server can sign the zone: a primary zone, on `GET /api/zones/{id}` alone.
+     * Absent where the server does not sign zones, and for each other kind. It says nothing of
+     * what stands in the way of this zone.
+     */
+    can_sign?: boolean;
+    /**
      * On a catalog zone, the object with its members, as its build lists them, each with its
      * label and its salt. On a primary or a secondary zone that names a catalog zone, the id of
      * that catalog zone, the `catalog` of its `zone.toml`. Present on `GET /api/zones/{id}` alone.
@@ -11773,6 +11805,11 @@ export type ZoneRow = {
      */
     serving?: ZoneState;
     /**
+     * Whether the zone serves a signed version now. It is false for a zone that asks for a
+     * signature and serves none, for a held name, and for a zone turned off or stopped.
+     */
+    signed: boolean;
+    /**
      * How the records of the zone change.
      */
     state: ZoneEdits;
@@ -11804,6 +11841,15 @@ export type ZoneRow = {
  */
 export type ZoneSigning = {
     /**
+     * The algorithm that `[signing]` of `zone.toml` asks for, with the default filled in, also
+     * where it asks for no signature. Present for a primary zone, as `denial` and `signature_days`.
+     */
+    algorithm?: string;
+    /**
+     * How `[signing]` proves that a name is not there: `nsec` or `nsec3`.
+     */
+    denial?: string;
+    /**
      * The DS records for the parent zone.
      */
     ds: Array<DsRow>;
@@ -11825,6 +11871,13 @@ export type ZoneSigning = {
      */
     name: string;
     /**
+     * Which parent the zone has for the looks of the server: `public`, `local_use`, a name of
+     * private use with no parent to ask, or `routed`, where a `[[forward]]` or a stub covers the
+     * name or its parent. A private name such as `corp.lan` reads as `public`. Present for a
+     * primary zone while the server runs. A client accepts a value that it does not know.
+     */
+    parent_kind?: string;
+    /**
      * The next new signatures. Absent where `signatures_end` is.
      */
     renewal?: RenewalRow;
@@ -11836,6 +11889,10 @@ export type ZoneSigning = {
      * The serial that the server serves. Absent where no signed version serves.
      */
     serial?: number;
+    /**
+     * How many days a signature holds by `[signing]`.
+     */
+    signature_days?: number;
     /**
      * When the first signature of the zone ends, in seconds since 1970. Absent where no signed version
      * serves, where the server is stopped, and for a moment after a change of the zone.
@@ -11850,6 +11907,12 @@ export type ZoneSigning = {
      * Why the zone gives no signed answer. Present with `waits` and `stopped` alone.
      */
     stop?: SigningStopCode;
+    /**
+     * Where a change that ends the signing stands, judged as that change is. The read asks for no
+     * look at the parent. Present while the server runs, for a zone that asks for a signature and
+     * whose name was served signed or is held.
+     */
+    stop_wait?: StopWaitRow;
     /**
      * What needs a look and stops nothing.
      */

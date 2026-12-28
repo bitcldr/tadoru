@@ -46,7 +46,15 @@ import { ADMIN, NONE, OPERATOR, VIEWER, ZONE_OWNER, ZONE_WRITER, english, readFi
 const fixture = readFixture()
 
 function zone(parts: Partial<ZoneRow> = {}): ZoneRow {
-  return { id: "home-arpa", name: "home.arpa.", kind: "primary", enabled: true, state: "static", ...parts }
+  return {
+    id: "home-arpa",
+    name: "home.arpa.",
+    kind: "primary",
+    enabled: true,
+    signed: false,
+    state: "static",
+    ...parts,
+  }
 }
 
 test("the panel has its four rows in their order", () => {

@@ -15,7 +15,7 @@ import { ADMIN, OPERATOR, VIEWER } from "../helpers.ts"
 const HANDED: RecordsHanded = { zone: "lab", lines: ["www.lab.test. 300 IN A 192.0.2.80"] }
 
 function zone(parts: Partial<ZoneRow> = {}): ZoneRow {
-  return { id: "lab", name: "lab.test.", kind: "primary", enabled: true, state: "dynamic", ...parts }
+  return { id: "lab", name: "lab.test.", kind: "primary", enabled: true, signed: false, state: "dynamic", ...parts }
 }
 
 test("a log out drops the lines, so the same account that logs in again does not get them back", () => {
