@@ -148,63 +148,75 @@ fn a_person_ends_the_signing_of_a_zone() {
 /// Breaks: a generation is no receipt of an override, so a start writes that nothing was carried out.
 /// The record of the change goes before the audit row has its end.
 /// A start that cannot prove the end serves the zone with no signature.
-#[test]
-fn each_cut_gives_the_override_the_end_of_its_change() {
-    for cut in CUTS {
-        for starts in 0..3 {
-            for is_held in [false, true] {
-                let case = format!("{cut:?}, {starts}, held: {is_held}");
-                let zoned = Zoned::new();
-                if is_held {
-                    hold(&zoned.disk.dir, APEX);
-                }
-                let mut server = zoned.start();
-                let ask = server.offers().unwrap();
-                zoned.cut(cut);
-                let ended = server.end(&ask);
-                BEFORE_POINTER.with(|hook| hook.borrow_mut().take());
-                if matches!(cut, Cut::Key | Cut::Renamed) {
-                    assert_eq!(ended.as_deref(), Ok(ENDED), "{case}");
-                    assert_eq!(server.audit("leave"), applied(), "{case}");
-                } else {
-                    let open = matches!(ended, Err(OverrideError::NotSettled(_)));
-                    assert!(open, "{case}: {ended:?}");
-                    let audit = server.audit("leave");
-                    assert_eq!(audit, Some((AuditState::Received, None)), "{case}");
-                    let again = server.end(&ask);
-                    assert!(
-                        matches!(again, Err(OverrideError::NotSettled(_))),
-                        "{case}: {again:?}"
-                    );
-                }
-                if starts == 2 && cut != Cut::Ledger {
-                    drop(server);
-                    server = zoned.start();
-                    // The fault is still there, so nothing says to a client that the signing ended.
-                    if !matches!(cut, Cut::Key | Cut::Renamed) {
-                        let says = answers(&server.live, APEX);
-                        assert_ne!(says, "serves", "{case}");
-                        let audit = server.audit("leave");
-                        assert_eq!(audit, Some((AuditState::Received, None)), "{case}");
-                    }
-                    assert_eq!(answers(&server.live, "lab.test"), "serves", "{case}");
-                }
-                zoned.repair(cut);
-                if starts > 0 {
-                    drop(server);
-                    server = zoned.start();
-                } else {
-                    super::super::super::starts::pass(&server, 90);
-                    if !facts(&zoned.disk).targets.is_empty() {
-                        server.manager.settle_signing(at(95));
-                    }
-                }
-                assert_eq!(server.audit("leave"), applied(), "{case}");
-                assert_eq!(server.end(&ask).as_deref(), Ok(ENDED), "{case}");
-                zoned.has_left(&server, ("leave", &sentence()), &case);
-                zoned.serves_after(&server, After::Zone, &case);
+pub(super) mod each_cut_gives_the_override_the_end_of_its_change {
+    use super::*;
+
+    grouped! {
+        gives_the_end(usize):
+        with_a_later_pass = 0,
+        after_a_start = 1,
+        after_two_starts = 2,
+    }
+}
+
+/// The cases that end after `starts` starts.
+pub(super) fn ended_after(starts: usize) -> Vec<(Cut, usize, bool)> {
+    let of_cut = |cut| [false, true].map(|is_held| (cut, starts, is_held));
+    CUTS.into_iter().flat_map(of_cut).collect()
+}
+
+fn gives_the_end(starts: usize) {
+    for (cut, starts, is_held) in ended_after(starts) {
+        let case = format!("{cut:?}, {starts}, held: {is_held}");
+        let zoned = Zoned::new();
+        if is_held {
+            hold(&zoned.disk.dir, APEX);
+        }
+        let mut server = zoned.start();
+        let ask = server.offers().unwrap();
+        zoned.cut(cut);
+        let ended = server.end(&ask);
+        BEFORE_POINTER.with(|hook| hook.borrow_mut().take());
+        if matches!(cut, Cut::Key | Cut::Renamed) {
+            assert_eq!(ended.as_deref(), Ok(ENDED), "{case}");
+            assert_eq!(server.audit("leave"), applied(), "{case}");
+        } else {
+            let open = matches!(ended, Err(OverrideError::NotSettled(_)));
+            assert!(open, "{case}: {ended:?}");
+            let audit = server.audit("leave");
+            assert_eq!(audit, Some((AuditState::Received, None)), "{case}");
+            let again = server.end(&ask);
+            assert!(
+                matches!(again, Err(OverrideError::NotSettled(_))),
+                "{case}: {again:?}"
+            );
+        }
+        if starts == 2 && cut != Cut::Ledger {
+            drop(server);
+            server = zoned.start();
+            // The fault is still there, so nothing says to a client that the signing ended.
+            if !matches!(cut, Cut::Key | Cut::Renamed) {
+                let says = answers(&server.live, APEX);
+                assert_ne!(says, "serves", "{case}");
+                let audit = server.audit("leave");
+                assert_eq!(audit, Some((AuditState::Received, None)), "{case}");
+            }
+            assert_eq!(answers(&server.live, "lab.test"), "serves", "{case}");
+        }
+        zoned.repair(cut);
+        if starts > 0 {
+            drop(server);
+            server = zoned.start();
+        } else {
+            super::super::super::starts::pass(&server, 90);
+            if !facts(&zoned.disk).targets.is_empty() {
+                server.manager.settle_signing(at(95));
             }
         }
+        assert_eq!(server.audit("leave"), applied(), "{case}");
+        assert_eq!(server.end(&ask).as_deref(), Ok(ENDED), "{case}");
+        zoned.has_left(&server, ("leave", &sentence()), &case);
+        zoned.serves_after(&server, After::Zone, &case);
     }
 }
 

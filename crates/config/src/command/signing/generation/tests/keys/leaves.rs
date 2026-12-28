@@ -261,6 +261,131 @@ const CUTS: [Cut; 6] = [
     Cut::Ledger,
 ];
 
+/// One test for each group of the cases of a sweep, so that the harness spreads them and a failure
+/// names its group. `GROUPS` is made from the same lines, so it holds what the tests run.
+macro_rules! grouped {
+    ($run:ident($group:ty): $($name:ident = $of:expr,)+) => {
+        pub(in crate::command::signing::generation::tests::keys::leaves) const GROUPS: &[$group] = &[$($of),+];
+        $(
+            #[test]
+            fn $name() {
+                $run($of);
+            }
+        )+
+    };
+}
+use grouped;
+
+/// The name of each way of [`ways`].
+const WAYS: [&str; 7] = [
+    "no table",
+    "the table is off",
+    "the zone is off",
+    "deleted",
+    "another id",
+    "another name",
+    "another kind",
+];
+
+fn way_of(name: &str) -> (Payload, After) {
+    let mut all = ways().into_iter();
+    let found = all.find(|(way, ..)| *way == name);
+    let (_, payload, after) = found.unwrap_or_else(|| panic!("no way {name}"));
+    (payload, after)
+}
+
+/// How often the server starts after the change, with the fault too where it is twice.
+const STARTS: [usize; 3] = [0, 1, 2];
+
+/// The cases of a way out that stops at `cut`.
+fn stopped_at(cut: Cut) -> Vec<(Cut, &'static str, usize)> {
+    let of_way = |way| STARTS.map(|starts| (cut, way, starts));
+    WAYS.into_iter().flat_map(of_way).collect()
+}
+
+/// What brings the end that a start waits for.
+const ENDERS: [&str; 3] = ["writer", "pass", "restart"];
+
+/// The cases of a name that is withheld after `cut`, and that was held before it or not.
+fn withheld_after((cut, is_held): (Cut, bool)) -> Vec<(Cut, bool, &'static str, &'static str)> {
+    let of_way = |way| ENDERS.map(|by| (cut, is_held, way, by));
+    WAYS.into_iter().flat_map(of_way).collect()
+}
+
+/// The groups of the sweeps hold each case once: each cut with each way and each number of starts, each
+/// withheld name with each way and each end, and each seed. Each list of the test is written out here.
+/// Break: a group, a way, a number of starts, an end or a seed is left out of a list.
+#[test]
+fn the_groups_hold_each_case_once() {
+    let cuts = ["Decided", "Pointer", "Rows", "Key", "Renamed", "Ledger"];
+    let ways_out = [
+        "no table",
+        "the table is off",
+        "the zone is off",
+        "deleted",
+        "another id",
+        "another name",
+        "another kind",
+    ];
+    assert_eq!(
+        ways().iter().map(|(way, ..)| *way).collect::<Vec<_>>(),
+        ways_out
+    );
+    let sorted = |mut cases: Vec<String>| {
+        cases.sort();
+        cases
+    };
+
+    let groups = a_way_out_that_stops_ends_later::GROUPS.iter();
+    let ran = groups
+        .flat_map(|cut| stopped_at(*cut))
+        .map(|case| format!("{case:?}"));
+    let mut all = Vec::new();
+    for cut in cuts {
+        for way in ways_out {
+            all.extend(["0", "1", "2"].map(|starts| format!("({cut}, {way:?}, {starts})")));
+        }
+    }
+    assert_eq!(all.len(), 126);
+    assert_eq!(sorted(ran.collect()), sorted(all));
+
+    let groups = a_start_withholds_a_name_until_its_end_is_proven::GROUPS.iter();
+    let ran = groups
+        .flat_map(|group| withheld_after(*group))
+        .map(|case| format!("{case:?}"));
+    let mut all = Vec::new();
+    for group in [
+        "Rows, false",
+        "Rows, true",
+        "Pointer, false",
+        "Decided, false",
+    ] {
+        for way in ways_out {
+            let by = ["writer", "pass", "restart"];
+            all.extend(by.map(|by| format!("({group}, {way:?}, {by:?})")));
+        }
+    }
+    assert_eq!(all.len(), 84);
+    assert_eq!(sorted(ran.collect()), sorted(all));
+
+    let groups = no_order_of_ends_and_faults_leaves_a_debt::GROUPS.iter();
+    let seeds: Vec<u64> = groups.cloned().flatten().collect();
+    assert_eq!(seeds, (1..=24).collect::<Vec<u64>>());
+
+    let groups = asked::each_cut_gives_the_override_the_end_of_its_change::GROUPS.iter();
+    let ran = groups
+        .flat_map(|starts| asked::ended_after(*starts))
+        .map(|case| format!("{case:?}"));
+    let mut all = Vec::new();
+    for cut in cuts {
+        for starts in ["0", "1", "2"] {
+            all.extend(["false", "true"].map(|held| format!("({cut}, {starts}, {held})")));
+        }
+    }
+    assert_eq!(all.len(), 36);
+    assert_eq!(sorted(ran.collect()), sorted(all));
+}
+
 impl Zoned {
     fn cut(&self, cut: Cut) {
         match cut {
@@ -300,62 +425,72 @@ impl Zoned {
 /// undone, and no client has an answer that the change takes back. Then a pass of the running server,
 /// a start, or two starts bring the change to the same end.
 /// Breaks: each step of the change is left out of the later try. The key file goes before the row.
-#[test]
-fn a_way_out_that_stops_ends_later() {
-    for cut in CUTS {
-        for (way, payload, after) in ways() {
-            for starts in 0..3 {
-                let case = format!("{cut:?}, {way}, {starts}");
-                let zoned = Zoned::new();
-                let mut server = zoned.start();
-                let permitted = Permitted::new();
-                zoned.cut(cut);
-                let saved = server.save("leave", payload.clone());
-                BEFORE_POINTER.with(|hook| hook.borrow_mut().take());
-                drop(permitted);
-                let key = zoned.keys.identity(CURRENT);
-                assert_eq!(key.is_some(), cut != Cut::Renamed, "{case}");
-                if matches!(cut, Cut::Key | Cut::Renamed) {
-                    // The end of the signing is made, and only the old files wait.
-                    saved.unwrap_or_else(|error| panic!("{case}: {error}"));
-                    zoned.serves_after(&server, after, &case);
-                    let last = server.row("leave").problem.unwrap();
-                    assert!(last.ends_with("Its key file is not retired yet"), "{last}");
-                    assert!(held(&server).is_empty(), "{case}");
-                    server.update("u0", 5).unwrap();
-                } else {
-                    let refused = saved.unwrap_err();
-                    assert!(
-                        matches!(refused, CommandError::NotSettled { .. }),
-                        "{case}: {refused:?}"
-                    );
-                    assert!(!held(&server).is_empty(), "{case}");
-                    // Where only the ledger waits, each zone serves already and takes its edits.
-                    let edit = server.update("u0", 6);
-                    assert_eq!(edit.is_ok(), cut == Cut::Ledger, "{case}: {edit:?}");
-                }
-                // The ledger does not open with a trigger that is not its own.
-                if starts == 2 && cut != Cut::Ledger {
-                    // One start with the fault too.
-                    drop(server);
-                    server = zoned.start();
-                }
-                zoned.repair(cut);
-                if starts > 0 {
-                    drop(server);
-                    server = zoned.start();
-                } else {
-                    super::super::starts::pass(&server, 90);
-                    if !facts(&zoned.disk).targets.is_empty() {
-                        server.manager.settle_signing(at(95));
-                    }
-                }
-                zoned.has_left(&server, ("leave", &sentence()), &case);
-                assert_eq!(zoned.keys.names(), [RETIRED], "{case}");
-                zoned.serves_after(&server, after, &case);
-                server.update("u1", 7).unwrap();
+mod a_way_out_that_stops_ends_later {
+    use super::*;
+
+    grouped! {
+        ends_later(Cut):
+        before_the_pointer = Cut::Decided,
+        at_the_pointer = Cut::Pointer,
+        before_the_proof = Cut::Rows,
+        with_the_key_file_in_place = Cut::Key,
+        with_the_rename_not_known = Cut::Renamed,
+        with_no_end_in_the_ledger = Cut::Ledger,
+    }
+}
+
+fn ends_later(cut: Cut) {
+    for (cut, way, starts) in stopped_at(cut) {
+        let (payload, after) = way_of(way);
+        let case = format!("{cut:?}, {way}, {starts}");
+        let zoned = Zoned::new();
+        let mut server = zoned.start();
+        let permitted = Permitted::new();
+        zoned.cut(cut);
+        let saved = server.save("leave", payload);
+        BEFORE_POINTER.with(|hook| hook.borrow_mut().take());
+        drop(permitted);
+        let key = zoned.keys.identity(CURRENT);
+        assert_eq!(key.is_some(), cut != Cut::Renamed, "{case}");
+        if matches!(cut, Cut::Key | Cut::Renamed) {
+            // The end of the signing is made, and only the old files wait.
+            saved.unwrap_or_else(|error| panic!("{case}: {error}"));
+            zoned.serves_after(&server, after, &case);
+            let last = server.row("leave").problem.unwrap();
+            assert!(last.ends_with("Its key file is not retired yet"), "{last}");
+            assert!(held(&server).is_empty(), "{case}");
+            server.update("u0", 5).unwrap();
+        } else {
+            let refused = saved.unwrap_err();
+            assert!(
+                matches!(refused, CommandError::NotSettled { .. }),
+                "{case}: {refused:?}"
+            );
+            assert!(!held(&server).is_empty(), "{case}");
+            // Where only the ledger waits, each zone serves already and takes its edits.
+            let edit = server.update("u0", 6);
+            assert_eq!(edit.is_ok(), cut == Cut::Ledger, "{case}: {edit:?}");
+        }
+        // The ledger does not open with a trigger that is not its own.
+        if starts == 2 && cut != Cut::Ledger {
+            // One start with the fault too.
+            drop(server);
+            server = zoned.start();
+        }
+        zoned.repair(cut);
+        if starts > 0 {
+            drop(server);
+            server = zoned.start();
+        } else {
+            super::super::starts::pass(&server, 90);
+            if !facts(&zoned.disk).targets.is_empty() {
+                server.manager.settle_signing(at(95));
             }
         }
+        zoned.has_left(&server, ("leave", &sentence()), &case);
+        assert_eq!(zoned.keys.names(), [RETIRED], "{case}");
+        zoned.serves_after(&server, after, &case);
+        server.update("u1", 7).unwrap();
     }
 }
 
@@ -366,82 +501,85 @@ fn a_way_out_that_stops_ends_later() {
 /// Breaks: the rows alone say what the name serves. A read of the store drops the name. The name goes
 /// with the first try that fails, or it stays after the proof. A name with no zone counts as one that
 /// this server does not have.
-#[test]
-fn a_start_withholds_a_name_until_its_end_is_proven() {
-    for (cut, is_held) in [
-        (Cut::Rows, false),
-        (Cut::Rows, true),
-        (Cut::Pointer, false),
-        (Cut::Decided, false),
-    ] {
-        for (way, payload, after) in ways() {
-            for by in ["writer", "pass", "restart"] {
-                let case = format!("{cut:?}, held: {is_held}, {way}, {by}");
-                let zoned = Zoned::new();
-                if is_held {
-                    hold(&zoned.disk.dir, APEX);
+mod a_start_withholds_a_name_until_its_end_is_proven {
+    use super::*;
+
+    grouped! {
+        is_withheld((Cut, bool)):
+        before_the_proof = (Cut::Rows, false),
+        before_the_proof_of_a_held_name = (Cut::Rows, true),
+        at_the_pointer = (Cut::Pointer, false),
+        before_the_pointer = (Cut::Decided, false),
+    }
+}
+
+fn is_withheld(group: (Cut, bool)) {
+    for (cut, is_held, way, by) in withheld_after(group) {
+        let (payload, after) = way_of(way);
+        let case = format!("{cut:?}, held: {is_held}, {way}, {by}");
+        let zoned = Zoned::new();
+        if is_held {
+            hold(&zoned.disk.dir, APEX);
+        }
+        let mut server = zoned.start();
+        let permitted = Permitted::new();
+        zoned.cut(cut);
+        server.save("leave", payload).unwrap_err();
+        BEFORE_POINTER.with(|hook| hook.borrow_mut().take());
+        drop(permitted);
+        let withheld = |server: &Server, when: &str| {
+            for name in [APEX, "www.example.test"] {
+                let says = answers(&server.live, name);
+                assert_ne!(says, "serves", "{case}, {when}, {name}");
+                if cut == Cut::Rows && matches!(after, After::Zone | After::Nothing) {
+                    assert!(says.starts_with(STOP_OWED), "{case}, {when}: {says}");
                 }
-                let mut server = zoned.start();
-                let permitted = Permitted::new();
-                zoned.cut(cut);
-                server.save("leave", payload.clone()).unwrap_err();
-                BEFORE_POINTER.with(|hook| hook.borrow_mut().take());
-                drop(permitted);
-                let withheld = |server: &Server, when: &str| {
-                    for name in [APEX, "www.example.test"] {
-                        let says = answers(&server.live, name);
-                        assert_ne!(says, "serves", "{case}, {when}, {name}");
-                        if cut == Cut::Rows && matches!(after, After::Zone | After::Nothing) {
-                            assert!(says.starts_with(STOP_OWED), "{case}, {when}: {says}");
-                        }
-                    }
-                    assert_eq!(answers(&server.live, "lab.test"), "serves", "{case}");
-                    assert!(!held(server).is_empty(), "{case}, {when}");
-                    assert_ne!(server.state("leave"), CommandState::Activated, "{case}");
-                };
-                for start in ["the first start", "the second start"] {
-                    drop(server);
-                    server = zoned.start();
-                    withheld(&server, start);
-                    super::super::starts::pass(&server, 80);
-                    withheld(&server, "after a pass");
-                    server.update("u0", 6).unwrap_err();
-                    withheld(&server, "after a writer");
-                    server.manager.locked_for_tests(|locked| {
-                        let mut held = locked.witness_lock();
-                        held.as_mut().unwrap().reload().unwrap();
-                    });
-                    withheld(&server, "after a read of the store");
-                    let facts = server
-                        .manager
-                        .locked_for_tests(|locked| locked.protected_names());
-                    assert!(facts.unwrap().protects(&name(APEX)), "{case}, {start}");
-                }
-                zoned.repair(cut);
-                match by {
-                    "writer" if cut == Cut::Rows => {
-                        let taken = server.update("u1", 7);
-                        taken.unwrap_or_else(|error| panic!("{case}: {error}"));
-                    }
-                    // The store itself protects a name whose end is owed, so its change waits for a pass.
-                    "writer" => {
-                        server.update("u1", 7).unwrap_err();
-                        super::super::starts::pass(&server, 90);
-                    }
-                    "pass" => super::super::starts::pass(&server, 90),
-                    _ => {
-                        drop(server);
-                        server = zoned.start();
-                    }
-                }
-                if !facts(&zoned.disk).targets.is_empty() {
-                    server.manager.settle_signing(at(95));
-                }
-                zoned.has_left(&server, ("leave", &sentence()), &case);
-                zoned.serves_after(&server, after, &case);
-                assert_eq!(answers(&server.live, "lab.test"), "serves", "{case}");
+            }
+            assert_eq!(answers(&server.live, "lab.test"), "serves", "{case}");
+            assert!(!held(server).is_empty(), "{case}, {when}");
+            assert_ne!(server.state("leave"), CommandState::Activated, "{case}");
+        };
+        for start in ["the first start", "the second start"] {
+            drop(server);
+            server = zoned.start();
+            withheld(&server, start);
+            super::super::starts::pass(&server, 80);
+            withheld(&server, "after a pass");
+            server.update("u0", 6).unwrap_err();
+            withheld(&server, "after a writer");
+            server.manager.locked_for_tests(|locked| {
+                let mut held = locked.witness_lock();
+                held.as_mut().unwrap().reload().unwrap();
+            });
+            withheld(&server, "after a read of the store");
+            let facts = server
+                .manager
+                .locked_for_tests(|locked| locked.protected_names());
+            assert!(facts.unwrap().protects(&name(APEX)), "{case}, {start}");
+        }
+        zoned.repair(cut);
+        match by {
+            "writer" if cut == Cut::Rows => {
+                let taken = server.update("u1", 7);
+                taken.unwrap_or_else(|error| panic!("{case}: {error}"));
+            }
+            // The store itself protects a name whose end is owed, so its change waits for a pass.
+            "writer" => {
+                server.update("u1", 7).unwrap_err();
+                super::super::starts::pass(&server, 90);
+            }
+            "pass" => super::super::starts::pass(&server, 90),
+            _ => {
+                drop(server);
+                server = zoned.start();
             }
         }
+        if !facts(&zoned.disk).targets.is_empty() {
+            server.manager.settle_signing(at(95));
+        }
+        zoned.has_left(&server, ("leave", &sentence()), &case);
+        zoned.serves_after(&server, after, &case);
+        assert_eq!(answers(&server.live, "lab.test"), "serves", "{case}");
     }
 }
 
@@ -910,10 +1048,19 @@ fn a_debt_holds_no_other_name() {
 /// no old file is left, and each command has its last word.
 /// Breaks: a new serial is the one of the last signature. A cut change is taken back. A debt is left out
 /// of the later tries.
-#[test]
-fn no_order_of_ends_and_faults_leaves_a_debt() {
+mod no_order_of_ends_and_faults_leaves_a_debt {
+    use super::*;
+
+    grouped! {
+        leaves_no_debt(std::ops::RangeInclusive<u64>):
+        of_the_first_seeds = 1..=12,
+        of_the_last_seeds = 13..=24,
+    }
+}
+
+fn leaves_no_debt(seeds: std::ops::RangeInclusive<u64>) {
     let mut counts = BTreeMap::new();
-    for seed in 1..=24_u64 {
+    for seed in seeds {
         let mut state = seed.wrapping_mul(0x5851_f42d_4c95_7f2d);
         let mut draw = |below: usize| {
             state ^= state << 13;
