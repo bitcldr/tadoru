@@ -3,6 +3,7 @@
 use super::*;
 use crate::witness::{MAX_QUARANTINE_ROWS, OldSerials, QuarantineRow, UNKNOWN_EXPIRE};
 use dns_proto::Serial;
+use std::collections::BTreeMap;
 
 /// `row` with the EXPIRE `max_expire`.
 fn expiring(row: WitnessRow, max_expire: Option<u32>) -> WitnessRow {
@@ -489,9 +490,14 @@ fn every_union_keeps_the_later_deadline_and_the_larger_expire() {
     put_deadlines(&copy_dir, &archived);
     merge(&local, &copy).unwrap();
 
+    // One read of the store after the merge, not one for each of the apexes.
+    let mut after: BTreeMap<Vec<u8>, QuarantineRow> = BTreeMap::new();
+    for row in deadlines(&local) {
+        assert_eq!(after.insert(row.apex.clone(), row), None);
+    }
     let mut met = [0_usize; 3];
     for (name, here, there) in cases {
-        let found = deadline_of(&local, &name);
+        let found = after.remove(&apex(&name));
         let case = format!("{here:?} {there:?} -> {found:?}");
         let standing: Vec<&QuarantineRow> = [here.as_ref(), there.as_ref()]
             .into_iter()
@@ -535,6 +541,7 @@ fn every_union_keeps_the_later_deadline_and_the_larger_expire() {
             met[usize::from(found.command[0] - 1)] += 1;
         }
     }
+    assert_eq!(after, BTreeMap::new());
     assert!(met.iter().all(|&count| count > 100), "{met:?}");
 }
 
