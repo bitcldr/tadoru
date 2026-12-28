@@ -849,6 +849,8 @@ finding	b	crates/tasks/src/secondary.rs	start_expiries	a statement under cfg(tes
 finding	b	crates/tasks/src/secondary.rs	start_expiries	a statement under cfg(test): shared.hooks.expiry_answers.fetch_add
 finding	b	crates/tasks/src/secondary.rs	start_removal	a statement under cfg(not(test)): let _
 finding	b	crates/tasks/src/secondary.rs	start_removal	a statement under cfg(test): let _held
+finding	b	crates/tasks/src/secondary.rs	start_removal	a statement under cfg(test): shared.hooks.removals_ended.fetch_add
+finding	b	crates/tasks/src/secondary.rs	start_removal	a statement under cfg(test): shared.hooks.removals_started.fetch_add
 finding	b	crates/tasks/src/secondary.rs	took	a statement under cfg(test): shared
 finding	b	crates/tasks/src/secondary.rs	watch	a statement under cfg(test): hooks: Hooks::default
 finding	b	crates/tasks/src/secondary/attempt.rs	attempt_linked	a statement under cfg(not(test)): let _
