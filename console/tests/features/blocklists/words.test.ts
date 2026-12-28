@@ -111,7 +111,7 @@ const WORDS: readonly (readonly [string, string])[] = [
     "blocklists.emptyHelp",
     "A blocklist names the ads and the trackers that the server blocks. Pick one that the server knows, or add a list by its address.",
   ],
-  ["blocklists.emptyViewer", "An operator can add a list."],
+  ["blocklists.emptyViewer", "A person who can change the blocklists can add a list."],
   ["blocklists.add", "Add a list"],
   ["blocklists.edit", "Edit"],
   ["blocklists.moveUp", "Move up"],

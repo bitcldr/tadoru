@@ -34,8 +34,6 @@ export function MembersPanel({ zone, tag }: { zone: ZoneRow; tag: string | undef
   const { t } = useTranslation()
   const rights = useZoneRights(zone.name)
   const writer = rights.settings
-  const reads = useOtherCatalogs(zone, writer)
-  const rows = memberRows(zone, reads.state, rights)
   const catalogName = withoutFinalDot(zone.name)
   const headingId = useId()
   const addButton = useRef<HTMLButtonElement>(null)
@@ -43,6 +41,9 @@ export function MembersPanel({ zone, tag }: { zone: ZoneRow; tag: string | undef
   // "Add member": the drawer, and the save of the zone that its review
   // shows. Each save names its zone, so the two can never differ.
   const [adding, setAdding] = useState(false)
+  // An open drawer keeps its reads and its text where the right goes away, so it still shows a refusal.
+  const reads = useOtherCatalogs(zone, writer || adding)
+  const rows = memberRows(zone, reads.state, rights)
   const add = useZoneSettingsSave<MemberChange, MemberStep>({
     id: zone.id,
     name: catalogName,
@@ -124,35 +125,31 @@ export function MembersPanel({ zone, tag }: { zone: ZoneRow; tag: string | undef
           }
         />
       )}
-      {writer ? (
-        <AddMemberDrawer
-          open={adding}
-          onClose={() => setAdding(false)}
-          catalog={zone}
-          tag={tag}
-          list={reads.list}
-          others={reads.state}
-          onRetry={reads.retry}
-          retrying={reads.retrying}
-          saving={add.saving}
-          onSave={addMember}
-        />
-      ) : null}
-      {writer ? (
-        <RemoveMember
-          member={leaving}
-          catalogName={catalogName}
-          sending={leave.saving}
-          onClose={() => setLeaving(null)}
-          onSend={async () => {
-            const step = await leave.save(leaveBody(), draft.tag)
-            if (step?.kind === "stay" && step.line === "moved") draft.onConflict(step.revision ?? null)
-            if (step?.kind === "close") rowGoes.current = step.notice.kind !== "failedPhrase"
-            return step
-          }}
-          finalFocus={leaveFocus}
-        />
-      ) : null}
+      <AddMemberDrawer
+        open={adding}
+        onClose={() => setAdding(false)}
+        catalog={zone}
+        tag={tag}
+        list={reads.list}
+        others={reads.state}
+        onRetry={reads.retry}
+        retrying={reads.retrying}
+        saving={add.saving}
+        onSave={addMember}
+      />
+      <RemoveMember
+        member={leaving}
+        catalogName={catalogName}
+        sending={leave.saving}
+        onClose={() => setLeaving(null)}
+        onSend={async () => {
+          const step = await leave.save(leaveBody(), draft.tag)
+          if (step?.kind === "stay" && step.line === "moved") draft.onConflict(step.revision ?? null)
+          if (step?.kind === "close") rowGoes.current = step.notice.kind !== "failedPhrase"
+          return step
+        }}
+        finalFocus={leaveFocus}
+      />
     </PanelSection>
   )
 }

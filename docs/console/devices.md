@@ -278,7 +278,7 @@ first. Under it, each part has its title before it, for example "Blocking On".
 "No devices are named yet.": `clients.toml` names no device. The tab "Devices" shows this line in
 place of the search and the devices table. The tab "Groups" still shows the groups, because the
 group `default` applies to every device. A person who can change the devices clicks "Add a
-device" under the line. Another person sees "An operator or an admin can name them on this page."
+device" under the line. Another person sees "A person who can change the devices can name them on this page."
 
 ## Errors
 

@@ -342,6 +342,8 @@ test("checkCommand reads the newest page only for a pending write with a command
   assert.equal(reads, 1)
   assert.deepEqual(await checkCommand({ key: FIRST, request: UPLOAD }, answer([])), { kind: "unknown" })
   assert.deepEqual(await checkCommand(null, answer([])), { kind: "unknown" })
+  // An account that cannot see the history has no read.
+  assert.deepEqual(await checkCommand(PENDING, null), { kind: "unknown" })
   assert.equal(reads, 1)
   const failed = async (): Promise<Result<Revision[]>> => ({
     ok: false,

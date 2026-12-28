@@ -524,7 +524,7 @@
       "unreadableUnsettled": "The last change did not end in a known state. Save the password again.",
       "stateNow": "The state of the password on the server:",
       "adminOnly": "An admin can change this password.",
-      "viewer": "An operator or an admin can see whether this password is set.",
+      "viewer": "A person who can change the settings of this node can see whether this password is set.",
       "unread": "The state of the password did not load.",
       "setButton": "Set password",
       "change": "Change password",
@@ -613,7 +613,7 @@
       "unread": "The transfer identity did not load.",
       "busy": "A change of the identity is not settled yet, so the server names no pin. Try again in a few seconds.",
       "adminOnly": "An admin can make or replace the identity.",
-      "viewer": "An operator or an admin can see the transfer identity.",
+      "viewer": "A person who can change the settings of this node can see the transfer identity.",
       "make": "Make identity",
       "replace": "Replace identity",
       "running": {
@@ -3600,7 +3600,7 @@
     "waitsRead": "This waits until the page reads blocking.toml again.",
     "changesFirst": "Save or discard the changes of the list first.",
     "deleteGone": "{{id}} is gone already.",
-    "emptyViewer": "An operator can add a list.",
+    "emptyViewer": "A person who can change the blocklists can add a list.",
     "add": "Add a list",
     "known": {
       "open": "Add a known list",
@@ -3848,7 +3848,7 @@
     "queriesOf": "Show the queries of {{address}}",
     "everyOther": "Every other device",
     "unnamed": "No devices are named yet.",
-    "unnamedViewer": "An operator or an admin can name them on this page.",
+    "unnamedViewer": "A person who can change the devices can name them on this page.",
     "seen": {
       "tab": "Without a name",
       "about": "These addresses asked this server in the last 7 days, and no device of this page has them. Click an address to see what it asked.",
@@ -5035,7 +5035,7 @@
         "other": "{{reason}}"
       },
       "heldCounts": "From serial {{serial}} of the catalog: {{adds}} to add, {{removes}} to remove and {{changes}} to change, of {{members}} now.",
-      "heldHelp": "Look at the catalog on its primary first. This change waits until an operator or an admin releases it, or until the list changes again.",
+      "heldHelp": "Look at the catalog on its primary first. This change waits until a person who can change the settings of the zones releases it, or until the list changes again.",
       "turnOffDescription": "The server stops answering for {{name}} and stops copying it. Its members stay: each one answers and copies its records as before. A change of the list reaches no member until you turn the catalog on again.",
       "removeDescription_one": "The server stops answering for {{name}} and for the zone that it made. The server deletes the files of both. The names of the member go to the next zone or to the upstream.",
       "removeDescription": "The server stops answering for {{name}} and for the {{count, number}} zones that it made. The server deletes the files of all of them. The names of the members go to the next zone or to the upstream.",

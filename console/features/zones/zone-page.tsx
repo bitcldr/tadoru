@@ -47,7 +47,9 @@ import { useCrumb } from "@/contexts/crumb"
 import { type RecordsHanded, useRecordsHandoff } from "@/contexts/records-handoff"
 import { handoffStep } from "@/lib/records-handoff"
 import { useCan } from "@/hooks/use-can"
+import { useSession } from "@/contexts/session"
 import { useZoneRights } from "@/hooks/use-zone-rights"
+import { menuRights } from "@/features/zones/remove"
 import { useUnsaved } from "@/contexts/unsaved"
 import { importOpen } from "@/features/zones/import/records-import"
 import { useRecordsImport } from "@/features/zones/import/use-records-import"
@@ -129,6 +131,7 @@ function ZoneBody({ id }: { id: string }) {
   const readAgain = () => void refetch()
   const client = useQueryClient()
   const zone = query.data ?? null
+  const session = useSession()
   const rights = useZoneRights(zone?.data.name ?? "")
   const seesDns = useCan("resolver", "view")
   // ?panel= of a link, such as one of Shared keys. It runs before the early returns below, so the
@@ -246,7 +249,7 @@ function ZoneBody({ id }: { id: string }) {
   const editable = zone !== null && canChangeRecords(zone.data, rights)
   // A zone that froze or went off closes the import, so the drawer does not
   // open by itself after a later Thaw or Turn on (importOpen).
-  if (zone !== null && imports.open && !importOpen(imports.open, zone.data, rights)) imports.setOpen(false)
+  if (zone !== null && imports.open && !importOpen(imports.open, zone.data)) imports.setOpen(false)
   // The shell asks before it leaves a page with changes, also while the zone
   // cannot take them, so the draft is not lost.
   useUnsaved(changeCount(draft))
@@ -292,7 +295,7 @@ function ZoneBody({ id }: { id: string }) {
 
   const stub = zone.data.kind === "stub"
   const showsRecords = readsRecords(zone.data.kind)
-  const menu = zoneMenu(zone.data, rights)
+  const menu = zoneMenu(zone.data, menuRights(session, zone.data))
   const catalog = zone.data.kind === "catalog"
   // A read of one zone gives the local root with its sources. A read with no sources draws no panel.
   const rootPanel = zone.data.kind === "local_root" ? localRootPanel(zone.data) : null
@@ -605,61 +608,56 @@ function ZoneBody({ id }: { id: string }) {
           replaces={(name, type) => replacesSet(draft, absoluteName(name, apex), type)}
         />
       ) : null}
-      {menu.length > 0 ? (
-        <>
-          <Ask
-            open={change.open}
-            onOpenChange={change.setOpen}
-            question={t(keys.title, { name: header.name })}
-            description={t(keys.description, { name: header.name, count: memberCount })}
-            action={t(keys.action)}
-            onConfirm={change.confirm}
-          />
-          {menu.includes("convert") || convert.open ? (
-            <ConvertPanel
-              convert={convert}
-              zone={zone.data}
-              tag={zone.etag}
-              ids={ids}
-              blocked={
-                count > 0 || save.saving || imports.sending ? { key: "zones.convert.waitsRecords", values: {} } : null
-              }
-              download={<Download id={id} name={zone.data.name} />}
-            />
-          ) : null}
-          <ReplaceDialog
-            open={change.replace.open}
-            onOpenChange={change.replace.setOpen}
-            name={header.name}
-            busy={change.busy || reading}
-            shown={change.replace.shown}
-            onReplace={change.replace.submit}
-            download={<Download id={id} name={zone.data.name} />}
-          />
-          {editable ? (
-            <RecordsImportDrawer
-              open={importOpen(imports.open, zone.data, rights)}
-              onOpenChange={imports.setOpen}
-              zone={zone.data}
-              count={count}
-              saving={save.saving}
-              sending={imports.sending}
-              onSend={imports.send}
-              onReadAgain={reload}
-              download={<Download id={id} name={zone.data.name} />}
-            />
-          ) : null}
-          <ThawDialog
-            open={change.thaw.open}
-            onOpenChange={change.thaw.setOpen}
-            name={header.name}
-            busy={change.busy || reading}
-            problem={change.thaw.problem}
-            unknown={change.thaw.unknown}
-            onThaw={change.thaw.submit}
-          />
-        </>
+      {/* What the menu opens stays where the right goes away, so it still shows the answer of the server. */}
+      <Ask
+        open={change.open}
+        onOpenChange={change.setOpen}
+        question={t(keys.title, { name: header.name })}
+        description={t(keys.description, { name: header.name, count: memberCount })}
+        action={t(keys.action)}
+        onConfirm={change.confirm}
+      />
+      {menu.includes("convert") || convert.open ? (
+        <ConvertPanel
+          convert={convert}
+          zone={zone.data}
+          tag={zone.etag}
+          ids={ids}
+          blocked={
+            count > 0 || save.saving || imports.sending ? { key: "zones.convert.waitsRecords", values: {} } : null
+          }
+          download={<Download id={id} name={zone.data.name} />}
+        />
       ) : null}
+      <ReplaceDialog
+        open={change.replace.open}
+        onOpenChange={change.replace.setOpen}
+        name={header.name}
+        busy={change.busy || reading}
+        shown={change.replace.shown}
+        onReplace={change.replace.submit}
+        download={<Download id={id} name={zone.data.name} />}
+      />
+      <RecordsImportDrawer
+        open={importOpen(imports.open, zone.data)}
+        onOpenChange={imports.setOpen}
+        zone={zone.data}
+        count={count}
+        saving={save.saving}
+        sending={imports.sending}
+        onSend={imports.send}
+        onReadAgain={reload}
+        download={<Download id={id} name={zone.data.name} />}
+      />
+      <ThawDialog
+        open={change.thaw.open}
+        onOpenChange={change.thaw.setOpen}
+        name={header.name}
+        busy={change.busy || reading}
+        problem={change.thaw.problem}
+        unknown={change.thaw.unknown}
+        onThaw={change.thaw.submit}
+      />
     </Shell>
   )
 }

@@ -5,6 +5,9 @@ import { BAD_BODY_PROBLEM_TYPE, consoleProblem, type Problem } from "../../lib/a
 import type { Result } from "../../lib/api/client.ts"
 import type { ZoneRow } from "../../lib/api/zones.ts"
 import type { Notice } from "../../lib/feedback/toast.ts"
+import { can, canZone } from "../../lib/session/rights.ts"
+import type { Session } from "../../lib/session/store.ts"
+import { type ZoneRights, zoneRights } from "../../lib/zone-rights.ts"
 import { consumerOf } from "./catalog/made-members.ts"
 
 export type AfterZoneRead =
@@ -33,6 +36,16 @@ export function afterZoneRead(result: Result<ZoneRow>, name: string): AfterZoneR
     }
   }
   return toastOf(result.problem)
+}
+
+// What the account can do with the zone, for its menu. The removal of a secondary catalog deletes each
+// zone that it made, so it takes the right on each of them too. A row of the list does not name the
+// members, and an account does not see each one, so there the right on "zones" alone gives the removal.
+export function menuRights(session: Session | null, zone: Pick<ZoneRow, "kind" | "name" | "catalog">): ZoneRights {
+  const rights = zoneRights(session, zone.name)
+  if (zone.kind !== "secondary_catalog" || !rights.remove || can(session, "zones", "delete")) return rights
+  const members = consumerOf(zone)?.members
+  return { ...rights, remove: members?.every((member) => canZone(session, member.name, "delete")) === true }
 }
 
 // The failure of a change that needs the tag of a read, when the answer had none.

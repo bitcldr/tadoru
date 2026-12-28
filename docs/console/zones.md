@@ -31,6 +31,10 @@ button. A viewer has `view` on `zones`, and sees no button that changes a zone.
 | `modify` | Change, import and replace the records, freeze, thaw and refresh  | The same, and "Add zone", each "Edit", the turn off and on, and "Change kind" |
 | `delete` | The same, and "Remove zone"                                       | The same, and "Remove zone"                                                   |
 
+The removal of a secondary catalog also removes each zone that it made. So an account with rights on single
+zones needs `delete` on the catalog and on each of these zones. It then finds "Remove zone" on the page of the
+catalog, and not in the list of the zones.
+
 A setting of a zone can reach past its records. So the server changes the settings only for an account with
 `modify` on `zones`. On this page, "a person who can change the zone" has `modify` on the zone or on `zones`, and
 "a person who can change the settings" has it on `zones`. The rights and their groups are in

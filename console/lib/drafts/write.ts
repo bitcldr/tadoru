@@ -193,15 +193,16 @@ export function commandCheck(
 }
 
 // Looks for the command of a pending write on the newest page of the
-// history, with `read`, which reads that page. A pending write with no
-// command, and a read that fails, give `unknown`, so the line of an unknown
-// outcome and the key stay.
+// history, with `read`, which reads that page, or null for an account that
+// cannot see the history. A pending write with no command, no `read`, and a
+// read that fails give `unknown`, so the line of an unknown outcome and the key
+// stay. The same request then settles the outcome.
 export async function checkCommand(
   pending: PendingWrite<unknown> | null,
-  read: () => Promise<Result<Revision[]>>,
+  read: (() => Promise<Result<Revision[]>>) | null,
 ): Promise<CommandCheck> {
   const command = pending?.command
-  if (command === undefined) return { kind: "unknown" }
+  if (command === undefined || read === null) return { kind: "unknown" }
   const result = await read()
   return result.ok ? commandCheck(result.data, command) : { kind: "unknown" }
 }

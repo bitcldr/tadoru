@@ -68,34 +68,33 @@ function Panel({ zone, tag, view }: { zone: ZoneRow; tag: string | undefined; vi
       {edit !== "none" && !canEditUpdates(update) ? (
         <p className="text-muted-foreground">{t("zones.updates.noEdit")}</p>
       ) : null}
-      {/* The drawer stays while a read freezes the zone or gives no rules, so the form says what it can do. */}
-      {edit !== "none" ? (
-        <FormDrawer
-          open={open}
-          title={t("zones.updates.editTitle", { name })}
-          onClose={() => setOpen(false)}
-          onClosed={() => {
-            if (edit === "thawFirst") focusThaw()
-          }}
-          finalFocus={finalFocus}
-        >
-          {first === null ? null : (
-            <UpdatesForm
-              id={zone.id}
-              open={open}
-              onClose={() => setOpen(false)}
-              zoneName={zone.name}
-              first={first}
-              read={update}
-              tag={tag}
-              frozen={edit === "thawFirst"}
-              saving={save.saving}
-              requests={save.requests}
-              onSave={save.save}
-            />
-          )}
-        </FormDrawer>
-      ) : null}
+      {/* The drawer stays while a read freezes the zone, gives no rules or takes the right away, so the
+          form says what it can do, and shows the answer of the server to a save. */}
+      <FormDrawer
+        open={open}
+        title={t("zones.updates.editTitle", { name })}
+        onClose={() => setOpen(false)}
+        onClosed={() => {
+          if (edit === "thawFirst") focusThaw()
+        }}
+        finalFocus={finalFocus}
+      >
+        {first === null ? null : (
+          <UpdatesForm
+            id={zone.id}
+            open={open}
+            onClose={() => setOpen(false)}
+            zoneName={zone.name}
+            first={first}
+            read={update}
+            tag={tag}
+            frozen={edit === "thawFirst"}
+            saving={save.saving}
+            requests={save.requests}
+            onSave={save.save}
+          />
+        )}
+      </FormDrawer>
     </PanelSection>
   )
 }

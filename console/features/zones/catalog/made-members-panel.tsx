@@ -50,7 +50,7 @@ export function MadeMembersPanel({ id, name, made, tag, primaries }: MadeMembers
           <span className="text-muted-foreground font-normal tabular-nums">{made.rows.length}</span>
         </span>
       }
-      aside={writer ? <EditScope id={id} name={name} made={made} tag={tag} primaries={primaries} /> : null}
+      aside={<EditScope canEdit={writer} id={id} name={name} made={made} tag={tag} primaries={primaries} />}
       className="gap-4 text-sm"
     >
       <p className="text-muted-foreground">{t("zones.made.line")}</p>
@@ -134,7 +134,7 @@ export function MadeMembersPanel({ id, name, made, tag, primaries }: MadeMembers
           )}
         </section>
       )}
-      {writer && words !== null ? (
+      {words !== null ? (
         <ZoneQuestion
           open={release.open}
           title={t("zones.made.releaseTitle", { name })}

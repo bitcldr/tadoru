@@ -87,27 +87,25 @@ function Panel({ zone, read, tag }: { zone: ZoneRow; read: boolean; tag: string 
           <span className="text-muted-foreground">{textOf(switchLine(read), t)}</span>
         </dd>
       </dl>
-      {/* The drawer stays while a read freezes the zone, so a save then gets the answer of the
-          server. */}
-      {edit !== "none" ? (
-        <FormDrawer
-          open={open}
-          title={t("zones.recordExpiry.titleOf", { name })}
+      {/* The drawer stays while a read freezes the zone or takes the right away, so it still shows the
+          answer of the server to a save. */}
+      <FormDrawer
+        open={open}
+        title={t("zones.recordExpiry.titleOf", { name })}
+        onClose={() => setOpen(false)}
+        onClosed={() => {
+          if (edit === "thawFirst") focusThaw()
+        }}
+        finalFocus={finalFocus}
+      >
+        <RecordExpiryForm
           onClose={() => setOpen(false)}
-          onClosed={() => {
-            if (edit === "thawFirst") focusThaw()
-          }}
-          finalFocus={finalFocus}
-        >
-          <RecordExpiryForm
-            onClose={() => setOpen(false)}
-            read={read}
-            tag={tag}
-            saving={save.saving}
-            onSave={save.save}
-          />
-        </FormDrawer>
-      ) : null}
+          read={read}
+          tag={tag}
+          saving={save.saving}
+          onSave={save.save}
+        />
+      </FormDrawer>
     </PanelSection>
   )
 }

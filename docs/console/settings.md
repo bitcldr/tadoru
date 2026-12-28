@@ -1178,7 +1178,7 @@ The row shows the state of the password:
 
 An admin sees "Set password" where none is set, and "Change password" and "Clear password" where
 one is set, and "Change file and password" in both cases. A person with the right `modify` on `node`, such as an
-operator, sees the state and the line "An admin can change this password.". Another person sees the line "An operator or an admin can see whether this password is set.", because
+operator, sees the state and the line "An admin can change this password.". Another person sees the line "A person who can change the settings of this node can see whether this password is set.", because
 the server does not give that person the state.
 
 "Set password" and "Change password" open a panel with one field, "New password". Type the
@@ -1256,8 +1256,8 @@ In other cases the row says:
 
 An admin sees "Make identity" where none is made, and "Replace identity" where one is in force,
 also one that does not read. A person with the right `modify` on `node`, such as an operator, sees the
-identity and the line "An admin can make or replace the identity.". Another person sees the line "An operator or an admin can see the transfer
-identity.", because the server does not give that person the identity.
+identity and the line "An admin can make or replace the identity.". Another person sees the line "A person who can change the settings of this node
+can see the transfer identity.", because the server does not give that person the identity.
 
 "Make identity" makes it at once, and a message says "Transfer identity made. Add its pin to each
 primary that asks for a client certificate.". "Replace identity" asks first: "Replace the transfer

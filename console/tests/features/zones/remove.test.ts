@@ -2,7 +2,8 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 
 import type { ZoneRow } from "../../../lib/api/zones.ts"
-import { afterZoneRead } from "../../../features/zones/remove.ts"
+import { afterZoneRead, menuRights } from "../../../features/zones/remove.ts"
+import { sessionOf } from "../../helpers.ts"
 
 const ZONE = { id: "home-arpa", name: "home.arpa." } as ZoneRow
 
@@ -44,4 +45,34 @@ test("another failure and an answer with no tag show the failed toast", () => {
   assert.deepEqual(failure, { kind: "toast", notice: { kind: "failed", problem }, reload: false })
   const untagged = afterZoneRead({ ok: true, data: ZONE, etag: undefined }, "home.arpa")
   assert.equal(untagged.kind, "toast")
+})
+
+// The server puts the files of each member that the catalog made into the removal of the catalog, and asks
+// for the right to delete each of these zones.
+test("the removal of a secondary catalog takes the right on each zone that it made", () => {
+  const member = (name: string) => ({ zone: name, name, label: "m", groups: [], profile: null, leaving_to: null })
+  const catalogOf = (...names: string[]) =>
+    ({
+      ...ZONE,
+      name: "catalog.partner.example.",
+      kind: "secondary_catalog",
+      catalog: { state: "valid", members: names.map(member) },
+    }) as unknown as ZoneRow
+  const owner = (...zones: string[]) =>
+    sessionOf("limited", { zones: zones.map((zone) => ({ zone, level: "delete" })) })
+  const removes = (session: ReturnType<typeof owner>, zone: ZoneRow) => menuRights(session, zone).remove
+  const both = catalogOf("a.partner.example.", "b.partner.example.")
+  assert.equal(removes(owner(both.name), both), false)
+  assert.equal(removes(owner(both.name, "a.partner.example"), both), false)
+  assert.equal(removes(owner(both.name, "a.partner.example", "b.partner.example"), both), true)
+  assert.equal(removes(owner("a.partner.example", "b.partner.example"), both), false)
+  assert.equal(removes(owner(both.name), catalogOf()), true)
+  assert.equal(removes(sessionOf("operator"), both), true)
+  assert.equal(removes(sessionOf("limited", { sections: [{ section: "zones", level: "delete" }] }), both), true)
+  // A row of the list names no member.
+  const row = { kind: both.kind, name: both.name }
+  assert.equal(menuRights(owner(both.name, "a.partner.example"), row).remove, false)
+  assert.equal(menuRights(sessionOf("operator"), row).remove, true)
+  // A catalog of this server keeps its members at its removal.
+  assert.equal(menuRights(owner(both.name), { ...row, kind: "catalog" }).remove, true)
 })

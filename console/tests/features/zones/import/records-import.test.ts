@@ -22,7 +22,6 @@ import {
   RECORDS_IMPORT_LIMIT,
   reviewWaits,
 } from "../../../../features/zones/import/records-import.ts"
-import { ADMIN, OPERATOR, VIEWER } from "../../../helpers.ts"
 
 const NAME = "home.arpa"
 const TAG = '"v1"'
@@ -166,11 +165,10 @@ test("reviewWaits says to go back for a failed read, and keeps every other line"
 
 test("importOpen keeps the drawer open only while the zone can take a change of its records", () => {
   const live = { kind: "primary", state: "static", enabled: true } as const
-  assert.equal(importOpen(true, live, OPERATOR), true)
-  assert.equal(importOpen(false, live, OPERATOR), false)
-  assert.equal(importOpen(true, { ...live, state: "frozen" }, OPERATOR), false)
-  assert.equal(importOpen(true, { ...live, enabled: false }, ADMIN), false)
-  assert.equal(importOpen(true, live, VIEWER), false)
+  assert.equal(importOpen(true, live), true)
+  assert.equal(importOpen(false, live), false)
+  assert.equal(importOpen(true, { ...live, state: "frozen" }), false)
+  assert.equal(importOpen(true, { ...live, enabled: false }), false)
 })
 
 test("importReview names the file, the choice, the count and the serial", () => {

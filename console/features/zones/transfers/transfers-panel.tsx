@@ -123,9 +123,9 @@ function Panel({ zone, tag, rows, lines, serials, limits }: PanelProps) {
           <QueryFromLine zone={zone} />
         </div>
       ) : null}
-      {/* The drawer stays while a read freezes the zone, so a save then gets
-          the answer of the server. */}
-      {edit !== "none" && zone.replication ? (
+      {/* The drawer stays while a read freezes the zone or takes the right away, so it still shows the
+          answer of the server to a save. */}
+      {zone.replication ? (
         <TransfersDrawer
           open={open}
           onClose={() => setOpen(false)}

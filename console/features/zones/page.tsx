@@ -78,17 +78,16 @@ export function Zones() {
         }
       />
       {body}
-      {adds ? (
-        <AddZoneDialog
-          open={adding}
-          onOpenChange={setAdding}
-          pendingRef={pending}
-          signal={alive}
-          onAdded={(name, revision, warnings) =>
-            savedToast(name === ROOT_NAME ? "zones.localRoot.added" : "zones.added", name, revision, {}, warnings)
-          }
-        />
-      ) : null}
+      {/* The drawer needs no right of its own, so it still shows a refusal that says that the right is gone. */}
+      <AddZoneDialog
+        open={adding}
+        onOpenChange={setAdding}
+        pendingRef={pending}
+        signal={alive}
+        onAdded={(name, revision, warnings) =>
+          savedToast(name === ROOT_NAME ? "zones.localRoot.added" : "zones.added", name, revision, {}, warnings)
+        }
+      />
       {canSomeZone(session, "delete") ? (
         <Ask
           open={remove.open}

@@ -3,6 +3,7 @@ import { useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import { useAuditAction } from "@/hooks/use-audit-action"
+import { useCan } from "@/hooks/use-can"
 import type { ListUploaded } from "@/lib/api/blocklists"
 import { startChange } from "@/lib/api/keys"
 import { FIRST_PAGE, readRevisions } from "@/lib/api/revisions"
@@ -34,6 +35,7 @@ export function useUpload(etag: string | undefined): Uploads {
   const { t } = useTranslation()
   const inAudit = useAuditAction()
   const client = useQueryClient()
+  const seesHistory = useCan("history", "view")
   const [pending, setPending] = useState<PendingUpload | null>(null)
   const { mutateAsync, isPending } = useMutation(uploadChange())
 
@@ -62,7 +64,7 @@ export function useUpload(etag: string | undefined): Uploads {
     const asked = pending
     // A change that lands runs the actions of a 200 on the cache, in the session of its start.
     const apply = startChange(client)
-    const found = await checkCommand(asked, () => readRevisions(FIRST_PAGE))
+    const found = await checkCommand(asked, seesHistory ? () => readRevisions(FIRST_PAGE) : null)
     if (asked === null || found.kind === "unknown") return found
     setPending((current) => settled(current, asked))
     if (found.kind === "landed") void apply({ kind: "settings", file: "blocking" })

@@ -117,29 +117,27 @@ function Panel({ zone, keys, tag, limits }: PanelProps) {
           {t("zones.transfers.dnsSettings")}
         </NavLink>
       ) : null}
-      {/* The drawer stays while a read freezes the zone, so a save then gets
-          the answer of the server. */}
-      {edit !== "none" ? (
-        <FormDrawer
-          open={open}
-          title={t("zones.defaults.titleOf", { name })}
+      {/* The drawer stays while a read freezes the zone or takes the right away, so it still shows the
+          answer of the server to a save. */}
+      <FormDrawer
+        open={open}
+        title={t("zones.defaults.titleOf", { name })}
+        onClose={() => setOpen(false)}
+        onClosed={() => {
+          if (edit === "thawFirst") focusThaw()
+        }}
+        finalFocus={finalFocus}
+      >
+        <DefaultsForm
           onClose={() => setOpen(false)}
-          onClosed={() => {
-            if (edit === "thawFirst") focusThaw()
-          }}
-          finalFocus={finalFocus}
-        >
-          <DefaultsForm
-            onClose={() => setOpen(false)}
-            read={zone}
-            keys={keys}
-            tag={tag}
-            limits={limits}
-            saving={save.saving}
-            onSave={save.save}
-          />
-        </FormDrawer>
-      ) : null}
+          read={zone}
+          keys={keys}
+          tag={tag}
+          limits={limits}
+          saving={save.saving}
+          onSave={save.save}
+        />
+      </FormDrawer>
     </PanelSection>
   )
 }

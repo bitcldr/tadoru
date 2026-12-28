@@ -29,7 +29,10 @@ export const TRANSFER_IDENTITY_WORDS: readonly (readonly [string, string])[] = [
     "A change of the identity is not settled yet, so the server names no pin. Try again in a few seconds.",
   ],
   ["settings.transferIdentity.adminOnly", "An admin can make or replace the identity."],
-  ["settings.transferIdentity.viewer", "An operator or an admin can see the transfer identity."],
+  [
+    "settings.transferIdentity.viewer",
+    "A person who can change the settings of this node can see the transfer identity.",
+  ],
   ["settings.transferIdentity.make", "Make identity"],
   ["settings.transferIdentity.replace", "Replace identity"],
   ["settings.transferIdentity.running.make", "Making identity"],

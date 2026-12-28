@@ -103,7 +103,7 @@ export function PrimaryCheckPanel({ zone, tag }: { zone: ZoneRow; tag: string | 
       <Panel zone={zone} read={read} tag={tag} canEdit={canEdit} scopeLine={scopeLine} />
       {/* The question stays while a read shows that its change landed, so a second send after an
           unknown outcome gets its answer. */}
-      {canEdit && zone.member !== undefined ? (
+      {zone.member !== undefined ? (
         <ReturnQuestion
           zone={zone}
           tag={tag}
@@ -228,25 +228,23 @@ function Panel({ zone, read, tag, canEdit, scopeLine }: PanelProps) {
         )}
       </dl>
       {scopeLine}
-      {canEdit ? (
-        <FormDrawer
+      <FormDrawer
+        open={open}
+        title={t("zones.primaryCheck.titleOf", { name })}
+        onClose={() => setOpen(false)}
+        finalFocus={() => editButton.current ?? true}
+      >
+        <CheckForm
+          id={zone.id}
           open={open}
-          title={t("zones.primaryCheck.titleOf", { name })}
           onClose={() => setOpen(false)}
-          finalFocus={() => editButton.current ?? true}
-        >
-          <CheckForm
-            id={zone.id}
-            open={open}
-            onClose={() => setOpen(false)}
-            read={read}
-            tag={tag}
-            saving={save.saving}
-            requests={save.requests}
-            onSave={save.save}
-          />
-        </FormDrawer>
-      ) : null}
+          read={read}
+          tag={tag}
+          saving={save.saving}
+          requests={save.requests}
+          onSave={save.save}
+        />
+      </FormDrawer>
     </PanelSection>
   )
 }

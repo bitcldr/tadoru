@@ -12,7 +12,7 @@ import { STATE_CLASS } from "@/features/zones/state-class"
 import { textOf } from "@/lib/phrase"
 import { canSomeZone } from "@/lib/session/rights"
 import type { Session } from "@/lib/session/store"
-import { zoneRights } from "@/lib/zone-rights"
+import { menuRights } from "@/features/zones/remove"
 import { rowMenu, type ZoneListRow, zoneHref } from "@/features/zones/view"
 
 type ColumnId = "name" | "kind" | "state" | "records" | "serial" | "actions"
@@ -48,7 +48,7 @@ function MenuCell({ zone }: { zone: ZoneListRow }) {
   if (parts === null) throw new Error("A cell of the zones table needs its ZoneTable.")
   const menu = rowMenu(
     { kind: zone.rawKind, state: zone.rawState, made_by: zone.madeBy },
-    zoneRights(parts.session, zone.name),
+    menuRights(parts.session, { kind: zone.rawKind, name: zone.name }),
   )
   if (menu === "none") return null
   return <ZoneRowMenu menu={menu} name={zone.name} onRemove={() => parts.onRemove(zone)} />

@@ -58,6 +58,8 @@ const LABELS: Record<ScopeField, string> = {
 }
 
 type EditScopeProps = {
+  // Whether the account can change the settings. An open drawer stays without it, and still shows a refusal.
+  canEdit: boolean
   id: string
   // The name of the catalog, with no final dot.
   name: string
@@ -69,7 +71,7 @@ type EditScopeProps = {
 
 // "Edit" of the panel "Members" of a secondary catalog, for an account that can change the settings: the drawer with the names at or
 // below which the catalog makes its members, and the most members that it makes.
-export function EditScope({ id, name, made, tag, primaries }: EditScopeProps) {
+export function EditScope({ canEdit, id, name, made, tag, primaries }: EditScopeProps) {
   const { t } = useTranslation()
   const read = useMemo(() => scopeRead(made), [made])
   const [open, setOpen] = useState(false)
@@ -77,9 +79,11 @@ export function EditScope({ id, name, made, tag, primaries }: EditScopeProps) {
   const save = useZoneSettingsSave<ScopeBody, ScopeStep>({ id, name, open, step: scopeStep })
   return (
     <>
-      <Button ref={editButton} size="sm" variant="outline" onClick={() => setOpen(true)}>
-        {t("zones.edit.edit")}
-      </Button>
+      {canEdit ? (
+        <Button ref={editButton} size="sm" variant="outline" onClick={() => setOpen(true)}>
+          {t("zones.edit.edit")}
+        </Button>
+      ) : null}
       <FormDrawer
         open={open}
         title={t("zones.made.scope.titleOf", { name })}

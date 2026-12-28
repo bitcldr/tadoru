@@ -51,7 +51,7 @@ export const SECONDARY_CATALOG_WORDS: readonly (readonly [string, string])[] = [
   ],
   [
     "zones.made.heldHelp",
-    "Look at the catalog on its primary first. This change waits until an operator or an admin releases it, or until the list changes again.",
+    "Look at the catalog on its primary first. This change waits until a person who can change the settings of the zones releases it, or until the list changes again.",
   ],
   ["zones.made.freesAt", "Next sync from"],
   ["zones.made.names", "Member names"],

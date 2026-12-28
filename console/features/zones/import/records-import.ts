@@ -15,7 +15,7 @@ import type { Phrase } from "../../../lib/phrase.ts"
 import { withoutFinalDot } from "../../../lib/record-line.ts"
 import type { FileBound } from "./import.ts"
 import { recordsPendingAfter } from "../records/records-outcome.ts"
-import { canChangeRecords, type ZoneRights } from "../../../lib/zone-rights.ts"
+import { canChangeRecords } from "../../../lib/zone-rights.ts"
 import { recordsOf } from "../view.ts"
 
 // The most bytes that the route takes in a file: 1 MiB.
@@ -53,13 +53,10 @@ export function reviewWaits(waits: Phrase | null): Phrase | null {
 
 // Whether the drawer of the import stays open: only while the zone can take
 // a change of its records. A zone that froze or went off closes it, so it
-// does not open by itself after a later Thaw or Turn on.
-export function importOpen(
-  open: boolean,
-  zone: Pick<ZoneRow, "kind" | "state" | "enabled">,
-  rights: Pick<ZoneRights, "write">,
-) {
-  return open && canChangeRecords(zone, rights)
+// does not open by itself after a later Thaw or Turn on. An account that lost
+// its right keeps it open, so it still shows the refusal.
+export function importOpen(open: boolean, zone: Pick<ZoneRow, "kind" | "state" | "enabled">) {
+  return open && canChangeRecords(zone, { write: true })
 }
 
 // What the server names a merge by, apart from the id of the zone: the text

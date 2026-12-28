@@ -1,6 +1,7 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query"
 import { useState } from "react"
 
+import { useCan } from "@/hooks/use-can"
 import { startChange } from "@/lib/api/keys"
 import { FIRST_PAGE, readRevisions } from "@/lib/api/revisions"
 import type { Applied } from "@/lib/api/settings"
@@ -38,6 +39,7 @@ export function useDelete(
   const kept = deleteKept(pending, read)
   if (kept !== pending) setPending(kept)
   const client = useQueryClient()
+  const seesHistory = useCan("history", "view")
   const { mutateAsync, isPending } = useMutation(deleteChange())
 
   async function send(id: string) {
@@ -55,7 +57,7 @@ export function useDelete(
     const asked = kept
     // A change that lands runs the actions of a 200 on the cache, in the session of its start.
     const apply = startChange(client)
-    const found = await checkCommand(asked, () => readRevisions(FIRST_PAGE))
+    const found = await checkCommand(asked, seesHistory ? () => readRevisions(FIRST_PAGE) : null)
     if (asked !== null && found.kind !== "unknown") setPending((current) => settled(current, asked))
     if (found.kind === "landed") void apply({ kind: "settings", file: "blocking" })
     return found

@@ -84,8 +84,8 @@ export const NEW_SETTINGS_WORDS: readonly (readonly [string, string, string])[] 
   ["settings.secret.adminOnly", "An admin can change this password.", "An admin can change this password."],
   [
     "settings.secret.viewer",
-    "An operator or an admin can see whether this password is set.",
-    "An operator or an admin can see whether this password is set.",
+    "A person who can change the settings of this node can see whether this password is set.",
+    "A person who can change the settings of this node can see whether this password is set.",
   ],
   ["settings.secret.unread", "The state of the password did not load.", "The state of the password did not load."],
   ["settings.secret.setButton", "Set password", "Set password"],

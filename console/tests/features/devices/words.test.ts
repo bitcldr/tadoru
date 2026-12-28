@@ -58,7 +58,7 @@ const WORDS: readonly (readonly [string, string])[] = [
   ["devices.queriesOf", "Show the queries of {{address}}"],
   ["devices.everyOther", "Every other device"],
   ["devices.unnamed", "No devices are named yet."],
-  ["devices.unnamedViewer", "An operator or an admin can name them on this page."],
+  ["devices.unnamedViewer", "A person who can change the devices can name them on this page."],
   ["devices.seen.tab", "Without a name"],
   [
     "devices.seen.about",
