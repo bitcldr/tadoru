@@ -113,6 +113,7 @@ pub use health::{
     ZoneHealthState, ZoneState,
 };
 pub use proof::Proof;
+pub(crate) use proof::session_alone;
 pub use queries::{Queries, Query, QueryTransport, Range, Redact, Redacted};
 pub use query_cursor::{QueryOrder, QuerySort};
 pub use query_filter::{QueryPolicy, QuerySource};

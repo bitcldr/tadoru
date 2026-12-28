@@ -333,6 +333,9 @@ pub struct Route {
     /// reads the body into one buffer of that room that never grows, and hands it on wiped at the
     /// drop of its last handle.
     pub wiped: bool,
+    /// Whether a session alone calls the route: a person who then shows a proof. The guard refuses an API
+    /// token before it reads the body, so nothing that a token sends is looked at.
+    pub session_alone: bool,
     /// Where the audit has a row of what the route does.
     pub ledger: Ledger,
 }
@@ -392,6 +395,7 @@ const fn read(path: &'static str, needs: Needs, socket: bool) -> Route {
         socket_alone: false,
         body: 0,
         wiped: false,
+        session_alone: false,
         ledger: Ledger::None("a read"),
     }
 }
@@ -406,6 +410,7 @@ const fn socket_read(path: &'static str, needs: Needs) -> Route {
         socket_alone: true,
         body: 0,
         wiped: false,
+        session_alone: false,
         ledger: Ledger::None("a read"),
     }
 }
@@ -426,6 +431,7 @@ const fn change(
         socket_alone: false,
         body,
         wiped: false,
+        session_alone: false,
         ledger,
     }
 }
@@ -441,6 +447,7 @@ const fn signing_override(path: &'static str, ledger: Ledger) -> Route {
         socket_alone: false,
         body: SMALL_BODY,
         wiped: false,
+        session_alone: false,
         ledger,
     }
 }
@@ -462,6 +469,23 @@ const fn secret_change(
         socket_alone: false,
         body,
         wiped: true,
+        session_alone: false,
+        ledger,
+    }
+}
+
+/// A change that a person makes with a proof: [`Route::session_alone`]. The body has the password, and with a
+/// second factor a code, so it is wiped. The word of the kernel never serves it, because it names no person.
+const fn person_change(method: Method, path: &'static str, needs: Needs, ledger: Ledger) -> Route {
+    Route {
+        method,
+        path,
+        needs,
+        socket: SocketWord::Refused,
+        socket_alone: false,
+        body: SMALL_BODY,
+        wiped: true,
+        session_alone: true,
         ledger,
     }
 }
@@ -829,6 +853,7 @@ pub const ROUTES: &[Route] = &[
         socket_alone: true,
         body: config::KeyImport::MAX_OCTETS,
         wiped: true,
+        session_alone: false,
         ledger: Ledger::Commands,
     },
     change(
@@ -1112,20 +1137,11 @@ pub const ROUTES: &[Route] = &[
         SMALL_BODY,
         Ledger::Sessions,
     ),
-    change(
-        Method::POST,
-        "/api/tokens",
-        Needs::Own,
-        false,
-        SMALL_BODY,
-        Ledger::Accounts,
-    ),
-    change(
+    person_change(Method::POST, "/api/tokens", Needs::Own, Ledger::Accounts),
+    person_change(
         Method::POST,
         "/api/accounts/{account}/tokens",
         Needs::Admin,
-        false,
-        SMALL_BODY,
         Ledger::Accounts,
     ),
     change(
@@ -1156,6 +1172,7 @@ pub fn row(method: &Method, template: &str) -> Option<&'static Route> {
             socket_alone: false,
             body: 0,
             wiped: false,
+            session_alone: false,
             ledger: Ledger::None("a route of a test"),
         });
     }
@@ -1175,9 +1192,9 @@ pub struct Arrived(pub tokio::time::Instant);
 /// it reads no body. It finds the row of the matched template and method. An open row passes. For a
 /// protected row, it proves the caller from the headers and checks the need of the row: no
 /// credential, or one that proves nobody, is 401, too many failures are 429, and a caller without
-/// what the row needs is 403. On the socket, the kernel's word counts for a row that takes it, where no credential
-/// arrived, as a rule of the guard: a credential that arrives wins. The handler keeps its own
-/// check.
+/// what the row needs is 403. So is an API token on a row that takes a session alone. On the socket,
+/// the kernel's word counts for a row that takes it, where no credential arrived, as a rule of the
+/// guard: a credential that arrives wins. The handler keeps its own check.
 pub async fn role(
     axum::extract::State(state): axum::extract::State<crate::ApiState>,
     mut request: axum::extract::Request,
@@ -1246,6 +1263,8 @@ struct Asked {
     address: Option<std::net::IpAddr>,
     changes: crate::auth::Changes,
     needs: Needs,
+    /// [`Route::session_alone`].
+    session_alone: bool,
     /// Whether the request is an import that makes a zone, which a right on one zone never covers.
     makes: bool,
 }
@@ -1270,6 +1289,9 @@ impl Asked {
         )
         .await?;
         caller.has(state, self.needs)?;
+        if self.session_alone {
+            crate::routes::session_alone(&caller).inspect_err(|_| caller.gave_no_proof(state))?;
+        }
         let (Needs::Zone(level) | Needs::OfZone(level)) = self.needs else {
             return Ok(None);
         };
@@ -1344,6 +1366,7 @@ fn admit(request: &axum::extract::Request) -> Result<Admission, Problem> {
         address: extensions.get::<Remote>().map(|remote| remote.client),
         changes,
         needs: route.needs,
+        session_alone: route.session_alone,
         makes: crate::zone_import::makes(route.path, request.uri().query()),
     }))
 }
@@ -1935,6 +1958,14 @@ impl utoipa::Modify for TheGuardAnswers {
             // The reason of a 403 is the one that the guard can give on this row: the forgery token
             // alone on a change of one's own credentials, the missing right alone on a read.
             let refused = match (route.needs, change) {
+                (Needs::Own, true) if route.session_alone => Some(
+                    "An API token, which is no person (`proof-needed`), or a session cookie without its \
+                     forgery token",
+                ),
+                (_, true) if route.session_alone => Some(
+                    "An account that is not allowed to make this change, an API token, which is no person \
+                     (`proof-needed`), or a session cookie without its forgery token",
+                ),
                 (Needs::Own, true) => Some("A session cookie without its forgery token"),
                 (Needs::Own, false) | (Needs::Open, _) => None,
                 (_, false) => Some("An account that is not allowed to read this"),
@@ -2076,6 +2107,11 @@ mod history_tests;
 #[path = "guard/refusal_tests.rs"]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod refusal_tests;
+
+#[cfg(test)]
+#[path = "guard/person_tests.rs"]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod person_tests;
 
 #[cfg(test)]
 #[path = "guard/groups_tests.rs"]

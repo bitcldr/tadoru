@@ -191,9 +191,10 @@ pub(super) fn not_beside_current() -> Problem {
     }
 }
 
-/// Refuse a caller that is no session, before anything of the body is read. A bearer token proves a
-/// program and no person, so a token that somebody stole makes nothing that outlives it.
-pub(super) fn session_alone(caller: &Caller) -> Result<(), Problem> {
+/// Refuse a caller that is no session. A bearer token proves a program and no person, so a token that
+/// somebody stole makes nothing that outlives it. The guard asks it before the body is read, and each handler
+/// asks it again.
+pub(crate) fn session_alone(caller: &Caller) -> Result<(), Problem> {
     if caller.how == How::Session {
         return Ok(());
     }

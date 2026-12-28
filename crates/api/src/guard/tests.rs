@@ -633,10 +633,19 @@ async fn the_role_of_the_row_lets_its_callers_through() {
     );
 
     let (_dir, state, _manager, viewer) = crate::testing::served_as(Role::Viewer);
-    let router = guarded(state, Door::Api);
+    let cookie = [
+        ("cookie", session(&state)),
+        ("x-csrf-token", String::from("the-forgery-token")),
+    ];
+    let router = guarded(state, Door::Socket);
+    assert_eq!(
+        send(&router, "POST", "/api/tokens", &cookie, false).await,
+        (StatusCode::OK, true)
+    );
+    // The row takes a session alone.
     assert_eq!(
         ask(&router, "POST", "/api/tokens", Some(&viewer), false).await,
-        (StatusCode::OK, true)
+        (StatusCode::FORBIDDEN, false)
     );
 }
 
@@ -1449,11 +1458,12 @@ fn the_debug_report_and_the_key_import_alone_are_on_the_socket_alone() {
     );
 }
 
-/// The bodies of four rows alone go through the wiped path, because they hold a secret: the change
-/// of the PKCS #12 file and its password, and the write of a shared secret, at 16 KiB each, the
-/// `POST` of a TSIG key, at 4 KiB, and the import of a signing key, at 8 KiB. Break: set `wiped` on another row, or take it from one of these.
+/// The bodies of these rows alone go through the wiped path, because they hold a secret: the change
+/// of the PKCS #12 file and its password, the write of a shared secret and the two new API tokens with
+/// their password, at 16 KiB each, the `POST` of a TSIG key, at 4 KiB, and the import of a signing key, at
+/// 8 KiB. Break: set `wiped` on another row, or take it from one of these.
 #[test]
-fn only_the_bodies_of_four_changes_are_wiped() {
+fn the_wiped_bodies_are_those_with_a_secret() {
     let wiped: Vec<_> = ROUTES
         .iter()
         .filter(|route| route.wiped)
@@ -1470,9 +1480,11 @@ fn only_the_bodies_of_four_changes_are_wiped() {
             (Method::PUT, "/api/node/pkcs12", SMALL_BODY),
             (Method::PUT, "/api/secrets/{name}", SMALL_BODY),
             (Method::POST, "/api/tsig-keys", KEY_BODY),
+            (Method::POST, "/api/tokens", SMALL_BODY),
+            (Method::POST, "/api/accounts/{account}/tokens", SMALL_BODY),
         ]
     );
-    assert_eq!(KEY_BODY, 4096);
+    assert_eq!((KEY_BODY, SMALL_BODY), (4096, 16_384));
 }
 
 /// A wiped read of `parts`, with a limit of [`KEY_BODY`], from a budget of `budget` bytes.

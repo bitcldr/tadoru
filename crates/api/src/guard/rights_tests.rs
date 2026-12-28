@@ -357,6 +357,13 @@ async fn walk(router: &axum::Router, token: &str, who: &str, allowed: impl Fn(Ne
             assert_eq!(status, StatusCode::BAD_REQUEST, "{what}");
             continue;
         }
+        // A row that takes a session alone refuses each token at the guard, after the need.
+        if route.session_alone {
+            assert_eq!(status, StatusCode::FORBIDDEN, "{what}");
+            assert!(body.contains("proof-needed"), "{what}");
+            assert_eq!(passed, [route.needs], "{what}");
+            continue;
+        }
         assert_eq!(passed, [route.needs, route.needs], "{what}");
     }
 }

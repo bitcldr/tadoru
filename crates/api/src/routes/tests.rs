@@ -46,7 +46,7 @@ pub(super) async fn wait_for_rows(router: &Router, want: usize) {
 /// Every route but `/health`, `/openapi.json` and `/setup` needs credentials,
 /// so the default here is to have them. The tests that
 /// are about not having them build their own request.
-pub(super) fn signed() -> axum::http::request::Builder {
+pub(crate) fn signed() -> axum::http::request::Builder {
     Request::builder().header("authorization", format!("Bearer {}", crate::testing::TOKEN))
 }
 
@@ -87,7 +87,7 @@ pub(crate) fn person_on_tcp(auth: &state::AuthStore) -> axum::http::request::Bui
 }
 
 /// The status and the body of one request.
-pub(super) async fn call(router: &Router, request: Request<Body>) -> (StatusCode, String) {
+pub(crate) async fn call(router: &Router, request: Request<Body>) -> (StatusCode, String) {
     let response = router.clone().oneshot(request).await.unwrap();
     let status = response.status();
     // The document of the API is over 1 MiB.

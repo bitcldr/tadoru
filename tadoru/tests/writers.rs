@@ -2188,6 +2188,10 @@ const PART_WRITES: &[PartWrite] = &[
                 "through ApiState::auth",
             ),
             (
+                "crates/api/src/guard/person_tests.rs",
+                "through ApiState::auth: a test that makes the accounts and the sessions of its callers",
+            ),
+            (
                 "crates/api/src/guard/rights_tests.rs",
                 "through ApiState::auth",
             ),
