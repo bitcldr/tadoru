@@ -3744,6 +3744,11 @@ curl -s --unix-socket $S -H "$A" \
 
 Turn the signing of a zone on: write its settings, and make its key where it has none.
 
+A name whose signing ended before by an override can still have a DS record of an old key in the parent
+zone or in a cache. The server then refuses the change (`signing-refused`), lists each of these ends, says
+how long to wait, and gives a mark. An admin who looked and waited sends the change again with that mark as
+`old_ds_is_gone`. An end that came in between makes another mark, and the server asks again.
+
 The server signs the zone with that key, and the answer comes once the zone serves its signed version.
 Read `GET` on this path after it, for the keys and the DS records. Do not add a DS record to the parent
 zone while its state is `wait`.
@@ -3772,17 +3777,18 @@ Role: `operator` or `admin`, or the right `modify` on `zones`, or the server's o
 | body | `denial` | [`AskedDenial`](#schema-askeddenial) | no | How the zone proves that a name is not there. |
 | body | `enabled` | boolean | yes | Whether the zone is signed. This version takes `true` alone. |
 | body | `new_key` | boolean | no | Make a new key also where a key file is in its place, and keep that file under another name. It needs an admin then. |
+| body | `old_ds_is_gone` | string | no | The answer that the DS records of each earlier key of the name are gone: the mark that the refusal `signing-refused` gave with the list of the earlier ends, as 32 hex digits in lower case. It counts for this change and for the ends of that list alone. It needs an admin. Send it only after you looked at the parent zone and waited as long as the refusal says, because the server cannot see what a cache still has. A name that waits for no answer refuses it. |
 | body | `signature_days` | integer | no | How many days a signature lasts. |
 
 | Answer | Body | Means |
 | --- | --- | --- |
 | 200 | [`SigningTurnedOn`](#schema-signingturnedon) as `application/json` | The change ran. A key that does not apply is absent, never null. With `not_in_place` and `not_known` the change is no success, and `problem` says what did not happen. The new settings can be in force then, so this is no refusal. Carries `cache-control`. |
-| 400 | [`Problem`](#schema-problem) as `application/problem+json` | The id is not the id of a zone, a body that is not JSON, `new_key` with `enabled` as `false`, the request sends `If-Match`, which this route does not take, or a key that does not read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
+| 400 | [`Problem`](#schema-problem) as `application/problem+json` | The id is not the id of a zone, a body that is not JSON, `new_key` or `old_ds_is_gone` with `enabled` as `false`, the request sends `If-Match`, which this route does not take, or a key that does not read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
-| 403 | [`Problem`](#schema-problem) as `application/problem+json` | The account lacks the right that the route needs (`forbidden`, or `not-permitted` with what is missing), a key file would leave its place or a held name would get a key and the account is not an admin (`forbidden`), or a session cookie came without its forgery token. Nothing of this request changed. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
+| 403 | [`Problem`](#schema-problem) as `application/problem+json` | The account lacks the right that the route needs (`forbidden`, or `not-permitted` with what is missing), a key file would leave its place or a held name would get a key and the account is not an admin (`forbidden`), the signing of the name ended before and an admin has to answer for the old DS records (`forbidden`, with the list of the ends and no mark), or a session cookie came without its forgery token. Nothing of this request changed. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
 | 404 | [`Problem`](#schema-problem) as `application/problem+json` | The running revision holds no zone of an operator with this id, or the id is that of a stub zone or of the local root, which this route does not serve. A zone that the account cannot view answers the same |
 | 408 | [`Problem`](#schema-problem) as `application/problem+json` | The body was not whole 10 seconds after the head (`body-too-slow`). |
-| 409 | [`Problem`](#schema-problem) as `application/problem+json` | The zone cannot be signed as it stands, or this version cannot sign it (`signing-refused`), and the detail says why and what to do. Nothing of this request changed then. Or an earlier change is not at its end (`not-settled`), so send the request again. Or this change is recorded and not at its end (`not-settled`, and the detail says so): read `GET` on this path, and a request with the same key gets its answer. Or other changes sign zones now (`signing-busy`). Or this change failed (`already-refused`). Its new key can be in its place all the same, so read `GET` on this path before you send another request |
+| 409 | [`Problem`](#schema-problem) as `application/problem+json` | The zone cannot be signed as it stands, or this version cannot sign it (`signing-refused`), and the detail says why and what to do. Nothing of this request changed then. That is also the answer where the signing of the name ended before: the detail lists each end and has the mark for `old_ds_is_gone`. Or an earlier change is not at its end (`not-settled`), so send the request again. Or this change is recorded and not at its end (`not-settled`, and the detail says so): read `GET` on this path, and a request with the same key gets its answer. Or other changes sign zones now (`signing-busy`). Or this change failed (`already-refused`). Its new key can be in its place all the same, so read `GET` on this path before you send another request. Or a restore took what became of this change (`outcome-unknown`), so read `GET` on this path, and then send the change with another `Idempotency-Key` |
 | 413 | [`Problem`](#schema-problem) as `application/problem+json` | The body passes the limit of this route, 16 KiB (`body-too-large`). |
 | 415 | [`Problem`](#schema-problem) as `application/problem+json` | The body is not `application/json` |
 | 422 | [`Problem`](#schema-problem) as `application/problem+json` | The body is JSON and not one that this route can use (`unreadable-body`), or a setting that `zone.toml` does not take, such as `signature_days` out of its range, and the problem names it |
@@ -11159,6 +11165,7 @@ the setting out of it, which gives the default.
 | `denial` | [`AskedDenial`](#schema-askeddenial) | no | How the zone proves that a name is not there. |
 | `enabled` | boolean | yes | Whether the zone is signed. This version takes `true` alone. |
 | `new_key` | boolean | no | Make a new key also where a key file is in its place, and keep that file under another name. It needs an admin then. |
+| `old_ds_is_gone` | string | no | The answer that the DS records of each earlier key of the name are gone: the mark that the refusal `signing-refused` gave with the list of the earlier ends, as 32 hex digits in lower case. It counts for this change and for the ends of that list alone. It needs an admin. Send it only after you looked at the parent zone and waited as long as the refusal says, because the server cannot see what a cache still has. A name that waits for no answer refuses it. |
 | `signature_days` | integer | no | How many days a signature lasts. |
 
 <a id="schema-signingclockhealth"></a>

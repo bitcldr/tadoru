@@ -79,6 +79,7 @@ fn another_owner_of_the_state_root_is_refused() {
         denial: None,
         signature_days: None,
         new_key: true,
+        old_ds_is_gone: None,
     };
     let made = on(&roots, "home-arpa", asks).unwrap_err();
     OWNER.with(|cell| cell.set(None));
@@ -104,6 +105,7 @@ fn a_closed_build_says_so() {
         denial: None,
         signature_days: None,
         new_key: true,
+        old_ds_is_gone: None,
     };
     assert_eq!(on(&roots, "a-test", asks).unwrap_err(), CLOSED);
     assert_eq!(unread_by(&roots, "a-test"), CLOSED);
@@ -244,6 +246,7 @@ fn the_arguments_are_checked() {
         "on a-test",
         "on a-test --new-key --algorithm ed25519 --denial nsec3 --signature-days 14",
         "on a-test --signature-days 90",
+        "on a-test --old-ds-is-gone 0123456789abcdef0123456789abcdef",
     ] {
         assert!(parses(good), "{good}");
     }
@@ -253,6 +256,9 @@ fn the_arguments_are_checked() {
         "import a-test --key-file - --algorithm rsasha1",
         "on a-test --signature-days 13",
         "on a-test --signature-days 91",
+        "on a-test --old-ds-is-gone",
+        "on a-test --old-ds-is-gone 0123456789ABCDEF0123456789ABCDEF",
+        "on a-test --old-ds-is-gone yes",
         "on",
     ] {
         assert!(!parses(bad), "{bad}");

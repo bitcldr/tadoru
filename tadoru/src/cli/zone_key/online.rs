@@ -40,6 +40,9 @@ fn body(asks: Settings) -> String {
     if let Some(days) = asks.signature_days {
         body["signature_days"] = json!(days);
     }
+    if let Some(mark) = asks.old_ds_is_gone {
+        body["old_ds_is_gone"] = json!(mark.to_string());
+    }
     body.to_string()
 }
 
@@ -78,7 +81,7 @@ pub(super) fn on(
     if !answer.ok() {
         return Err(refused(id, &answer, lost));
     }
-    let (first, is_whole) = said(id, &answer.body)?;
+    let (first, is_whole) = said(id, &answer.body, asks.old_ds_is_gone.is_some())?;
     // The read changes nothing, so its failure is no failure of the change.
     let now = shown(server, id).ok();
     let said = match now.and_then(|now| Some((next(&now)?, lines(&now)?))) {
@@ -121,7 +124,9 @@ fn refused(id: &ZoneId, answer: &Answer, lost: bool) -> String {
     let kind = crate::cli::problem_type(answer);
     let problem = answer.problem();
     match kind.as_deref() {
-        Some("/problems/already-refused") => format!("{problem}. {}", not_known(id)),
+        Some("/problems/already-refused" | "/problems/outcome-unknown") => {
+            format!("{problem}. {}", not_known(id))
+        }
         _ if answer.status == 500 => format!(
             "{}. The last try: {}. The log of the server says why",
             not_known(id),
@@ -133,7 +138,8 @@ fn refused(id: &ZoneId, answer: &Answer, lost: bool) -> String {
 }
 
 /// The line on the change that ran, and whether all of it came, or why the key is not in its place.
-fn said(id: &ZoneId, body: &str) -> Result<(String, bool), String> {
+/// `answers` says that the change had the answer for the old DS records, which the server keeps.
+fn said(id: &ZoneId, body: &str, answers: bool) -> Result<(String, bool), String> {
     let unread = || {
         format!(
             "the server did this, and its answer has no form that this build reads: {body}. {}",
@@ -149,6 +155,12 @@ fn said(id: &ZoneId, body: &str) -> Result<(String, bool), String> {
         Some("made") => {
             let tag = key.get("tag").and_then(Value::as_u64).ok_or_else(unread)?;
             super::in_place(id, tag, text(key, "retired").as_deref())
+        }
+        Some("in_place_before") if revision.is_none() && problem.is_none() && answers => {
+            format!(
+                "zone {id}: the settings and the key were in their place, and the server took your answer \
+                 for the old DS records. It signs the zone with that key now"
+            )
         }
         Some("in_place_before") if revision.is_none() && problem.is_none() => {
             format!(

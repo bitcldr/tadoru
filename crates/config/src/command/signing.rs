@@ -59,4 +59,6 @@ mod walk;
 pub(in crate::command) mod write;
 
 pub(in crate::command) use admission::Admission;
+pub use ask::{AskId, HostClock};
+pub use first::OldDsWay;
 pub(in crate::command) use renewals::Marks;

@@ -92,7 +92,7 @@ pub use command::{
 };
 pub use command::{
     Client, DoubtShare, DsWaitsFor, FirstWrite, ImportError, KeyError, KeyImport, KeyImported,
-    KeyOutcome, LaterDs, RolloverStarted, SignChoice, SignOn, SignOnError, StartRefused,
+    KeyOutcome, LaterDs, OldDsWay, RolloverStarted, SignChoice, SignOn, SignOnError, StartRefused,
     StartRollover, TurnedOn,
 };
 pub use command::{

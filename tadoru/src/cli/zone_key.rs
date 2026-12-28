@@ -15,7 +15,7 @@ use front::secrets::DnssecFiles;
 use rustix::fs::{FileType, Mode, OFlags};
 use serde_json::Value;
 use signer::{Import, ImportError, SigningAlgorithm};
-use state::Owner;
+use state::{EndsMark, Owner};
 use tadoru_core::rights::Authority;
 use zeroize::Zeroizing;
 use zone::signed_file::Denial;
@@ -92,6 +92,19 @@ pub struct Settings {
     /// Make a new key also where a key file is in its place, and keep that file under another name.
     #[arg(long)]
     new_key: bool,
+    /// Say that the DS record of each earlier key of the name is gone from the parent zone and from each
+    /// cache. MARK is in the refusal that lists the earlier ends of the signing, and it is for these ends
+    /// alone. Look at the parent zone and wait first, as that refusal says.
+    #[arg(long, value_name = "MARK", value_parser = mark)]
+    old_ds_is_gone: Option<EndsMark>,
+}
+
+fn mark(text: &str) -> Result<EndsMark, String> {
+    EndsMark::from_text(text).ok_or_else(|| {
+        String::from(
+            "a mark has 32 hex digits in lower case. Copy it from the refusal of this command",
+        )
+    })
 }
 
 #[cfg(all(test, debug_assertions))]
@@ -103,6 +116,7 @@ impl Settings {
             denial: None,
             signature_days: None,
             new_key: true,
+            old_ds_is_gone: None,
         }
     }
 }
@@ -253,7 +267,7 @@ pub(super) fn on(roots: &Roots, zone: &str, asks: Settings) -> Result<String, St
         ("tadoru zone signing on ZONE --new-key", WAY_OUT),
     )?;
     let on = SignOn {
-        old_ds_is_gone: None,
+        old_ds_is_gone: asks.old_ds_is_gone,
         zone: stopped.id.clone(),
         algorithm: choice(asks.algorithm.map(KeyAlgorithm::of_policy)),
         denial: choice(asks.denial.map(|denial| match denial {
@@ -307,6 +321,8 @@ fn refusal(id: &ZoneId, why: SignOnError) -> String {
             "nothing changed: the name of the zone {id} is not held, so turning its signing on makes \
              signatures, and only the running server makes these. Start the server, and run this again"
         ),
+        // It says itself that nothing is known.
+        why @ SignOnError::NotKnown(_) => why.to_string(),
         why => format!("nothing changed: {why}"),
     }
 }

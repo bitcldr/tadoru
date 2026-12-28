@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::json;
+use state::EndsMark;
 
 use super::*;
 use crate::cli::secret::online::LOCK_PID;
@@ -24,6 +25,7 @@ fn asks() -> Settings {
         denial: None,
         signature_days: Some(40),
         new_key: true,
+        old_ds_is_gone: None,
     }
 }
 
@@ -35,6 +37,15 @@ fn shows(state: &str) -> String {
 /// The result of a run against a server that answers each `PUT` in turn with `answers`, the last one again
 /// past the end, and the requests that it got.
 fn run(state: &'static str, answers: Vec<String>) -> (Result<String, String>, Vec<String>) {
+    run_as(asks(), state, answers)
+}
+
+/// [`run`] for a command that asks for `asks`.
+fn run_as(
+    asks: Settings,
+    state: &'static str,
+    answers: Vec<String>,
+) -> (Result<String, String>, Vec<String>) {
     let dir = tempfile::tempdir().unwrap();
     let puts = AtomicUsize::new(0);
     let seen = fake_server_of(dir.path(), move |request| {
@@ -48,7 +59,7 @@ fn run(state: &'static str, answers: Vec<String>) -> (Result<String, String>, Ve
     });
     let server = fake_running(dir.path());
     let id = ZoneId::new("a-test").unwrap();
-    let done = on(&server, &id, asks(), QUICK, &mut |_| {});
+    let done = on(&server, &id, asks, QUICK, &mut |_| {});
     let seen = seen.lock().unwrap();
     let puts = seen.iter().filter(|one| one.starts_with("PUT "));
     (done, puts.cloned().collect())
@@ -56,6 +67,32 @@ fn run(state: &'static str, answers: Vec<String>) -> (Result<String, String>, Ve
 
 fn done(body: Value) -> String {
     http("200 OK", "", &body.to_string())
+}
+
+/// The answer for the old DS records goes to the server as its mark, and a run with none has no such field.
+/// The server keeps the answer, so a zone with all in place does not hear that nothing changed.
+/// Breaks: the option is not sent. The words say that nothing changed.
+#[test]
+fn the_answer_for_the_old_ds_records_is_sent() {
+    let text = "0123456789abcdef0123456789abcdef";
+    let answers = Settings {
+        algorithm: None,
+        denial: None,
+        signature_days: None,
+        new_key: false,
+        old_ds_is_gone: EndsMark::from_text(text),
+    };
+    let before = || vec![done(json!({"key": {"outcome": "in_place_before"}}))];
+    let (said, sent) = run_as(answers, "signed", before());
+    assert!(
+        sent[0].contains(&format!("\"old_ds_is_gone\":\"{text}\"")),
+        "{sent:?}"
+    );
+    let said = said.unwrap();
+    assert!(said.contains("took your answer"), "{said}");
+    assert!(!said.contains("nothing changed"), "{said}");
+    let (_, sent) = run("signed", before());
+    assert!(!sent[0].contains("old_ds_is_gone"), "{sent:?}");
 }
 
 /// The request has the settings that were asked and no other one, and a lost answer sends the same request
@@ -128,6 +165,7 @@ fn each_answer_has_its_words() {
         ("409 Conflict", "signing-refused", true),
         ("403 Forbidden", "forbidden", true),
         ("409 Conflict", "already-refused", false),
+        ("409 Conflict", "outcome-unknown", false),
         ("500 Internal Server Error", "storage", false),
     ] {
         let said = run("signed", vec![problem(status, kind, "the reason")]);

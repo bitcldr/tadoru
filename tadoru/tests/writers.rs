@@ -2461,6 +2461,10 @@ const PART_WRITES: &[PartWrite] = &[
                 "the steps of each command that the applier runs, in the one write path of the configuration, and their tests",
             ),
             (
+                "crates/front/src/secrets/dnssec/tests/turn_on.rs",
+                "a test of the answer for old DS records that writes the ends of a signing",
+            ),
+            (
                 "crates/front/src/secrets/pair/tests.rs",
                 "a test of a change of the PKCS #12 file whose save fails the write of activated in the ledger of its state root",
             ),

@@ -825,7 +825,7 @@ tadoru zone tlsa certificate.pem --port 853
 | `zone signing show` | A zone, by its directory under `zones/`    | `--json`                                                                 |
 | `zone signing override` | An apex                                    | `--serve`, `--leave` or `--delete-zone`, and `--confirm`                 |
 | `zone signing import` | A zone, by its directory under `zones/`  | `--key-file` and `--algorithm`                                           |
-| `zone signing on` | A zone, by its directory under `zones/`      | `--new-key`, `--algorithm`, `--denial` and `--signature-days`            |
+| `zone signing on` | A zone, by its directory under `zones/`      | `--new-key`, `--algorithm`, `--denial`, `--signature-days` and `--old-ds-is-gone` |
 | `zone journal remake` | A zone, by its directory under `zones/`  | none                                                                     |
 | `zone journal cut` | A zone, by its directory under `zones/`     | `--at`                                                                   |
 | `zone journal settle-freeze` | A zone, by its directory under `zones/` | `--not-frozen` or `--frozen-at`                                  |
@@ -1561,6 +1561,24 @@ run `zone signing show`. Do not run `zone signing on` again before that. A new r
 `zone signing on` and `zone signing import` end with exit code 0 only if all of the change came. If the new key
 is in its place and a later part failed, such as the first signed version, the exit code is 1. The text then
 says which key is in its place and what did not come. A refusal and an outcome that is not known also give 1.
+
+If the signing of the name ended before with `zone signing override`, the parent zone or a cache can still have
+the DS record of an old key. With such a record, resolvers that check signatures refuse a zone with a new key.
+The server cannot see what a cache has, so `zone signing on` is refused at first. The refusal lists each end
+of the signing, with its date and its command, and it gives a mark. Do these steps:
+
+1. Make sure that no server of the parent zone has the DS record of an old key.
+2. From the moment when the last server dropped it, wait 7 days. If the TTL of that record and 3 days are
+   longer, wait that time.
+3. Run the command again with the mark of the refusal.
+
+```bash
+tadoru zone signing on home-arpa --old-ds-is-gone 0123456789abcdef0123456789abcdef
+```
+
+The mark is for the ends of that list alone. If the signing ended once more in between, the command gives a
+new list and a new mark. Only an admin, root and the user of the server can give this answer, and the audit
+keeps it.
 
 A held name takes a new key with `--new-key`, with the server running or stopped. With the server stopped,
 run the command as the user that owns the state root, as the import. The table `[signing]` must be in the

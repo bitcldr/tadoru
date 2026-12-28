@@ -74,6 +74,30 @@ async fn a_request_that_does_not_read_is_refused() {
     for (headers, body, status, kind) in [
         (&[JSON][..], "{", 400, None),
         (&[JSON], r#"{"enabled": false, "new_key": true}"#, 400, None),
+        (
+            &[JSON],
+            r#"{"enabled": false, "old_ds_is_gone": "0123456789abcdef0123456789abcdef"}"#,
+            400,
+            None,
+        ),
+        (
+            &[JSON],
+            r#"{"enabled": true, "old_ds_is_gone": "0123456789ABCDEF0123456789ABCDEF"}"#,
+            422,
+            Some("unreadable-body"),
+        ),
+        (
+            &[JSON],
+            r#"{"enabled": true, "old_ds_is_gone": true}"#,
+            422,
+            Some("unreadable-body"),
+        ),
+        (
+            &[JSON],
+            r#"{"enabled": true, "old_ds_is_gone": null}"#,
+            422,
+            Some("unreadable-body"),
+        ),
         (&tag, ON, 400, None),
         (&[], ON, 415, None),
         (&[JSON], "{}", 422, Some("unreadable-body")),
@@ -217,6 +241,24 @@ async fn caller_of(state: &ApiState, token: &str) -> auth::Caller {
 
 fn own() -> config::CommandId {
     config::CommandId::new("own").unwrap()
+}
+
+/// A change whose end a restore took has a type of its own, and it never says that nothing changed.
+/// Break: it is a refusal as each other one.
+#[tokio::test]
+async fn an_end_that_is_not_known_says_so() {
+    let (_dir, state, _manager) = four_zones_state(Role::Operator);
+    let id = ZoneId::new("static-zone").unwrap();
+    let caller = caller_of(&state, crate::testing::TOKEN).await;
+    let sent = (&own(), SentAgain::ByKey);
+    let told = refusal(&state, &caller, (&id, sent), SignOnError::NotKnown(own()));
+    assert_eq!(told.status, 409, "{told:?}");
+    assert!(told.kind.ends_with("/outcome-unknown"), "{told:?}");
+    assert!(told.detail.contains("GET on this path"), "{told:?}");
+    assert!(told.detail.contains("another Idempotency-Key"), "{told:?}");
+    for wrong in ["nothing changed", "Nothing of this request"] {
+        assert!(!told.detail.contains(wrong), "{told:?}");
+    }
 }
 
 /// A change that is recorded and not at its end says so, and never that nothing was recorded. Only one with

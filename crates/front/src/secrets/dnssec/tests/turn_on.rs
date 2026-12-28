@@ -248,6 +248,128 @@ fn a_key_file_leaves_its_place_for_an_admin_alone() {
     assert!(log.contains("a request to turn the signing of a zone on ended"));
 }
 
+/// The mark in a refusal of the route, where it has one.
+fn mark_in(answer: &str) -> Option<String> {
+    let (_, rest) = answer.split_once("--old-ds-is-gone ")?;
+    let mark = rest.get(..32)?;
+    mark.bytes()
+        .all(|digit| digit.is_ascii_hexdigit())
+        .then(|| mark.to_owned())
+}
+
+/// The signing of a name ended before by an override. Who has no credential, and who cannot change the zone,
+/// hears nothing of that. An operator hears each end and gets no mark, also with the right one in the request.
+/// An admin gets the mark, and the change with it signs the zone. The mark of fewer ends is refused with the
+/// new one. The kernel's word on the socket counts as an admin. No refusal makes a key.
+/// Breaks: the role is not judged for the answer. The text for an operator has the mark. An old mark counts.
+#[test]
+fn an_admin_alone_answers_for_the_old_ds_records() {
+    let _open = settings::open_signing_for_tests();
+    let (dir, before, owner) = served(&[("home", "home.arpa"), ("other", "other.test")]);
+    let roots = before.config.roots().clone();
+    drop(before);
+    let state_root = roots.state.path.clone();
+    let clock = tempfile::tempdir().unwrap();
+    let (_accounts, mut state) = api_state();
+    let operator = account(&state, tadoru_core::Role::Operator, &[]);
+    let limited = account(&state, tadoru_core::Role::Limited, &["home.arpa"]);
+    let admin = account(&state, tadoru_core::Role::Admin, &[]);
+
+    traced(async {
+        let (manager, live) = signing((&roots, &owner), clock.path());
+        (state.config, state.live) = (Arc::new(manager), live);
+        let ledger = state::ControlStore::open(&state_root).unwrap();
+        let ends = |name: &str, apex: &[u8]| {
+            let new = state::NewOverride {
+                audit: [u8::try_from(name.len()).unwrap(); 16],
+                command: &config::CommandId::new(name).unwrap(),
+                apex,
+                asked: state::OverrideWay::Leave,
+                actor: "a person",
+                by: &tadoru_core::Acting::socket("a person"),
+                shown: "the state",
+                said: "the words",
+            };
+            let end = state::OverrideEnd::Applied("the signing ended");
+            ledger.end_override(&new, end, now()).unwrap();
+        };
+        let (home, other) = (b"\x04home\x04arpa\0", b"\x05other\x04test\0");
+        ends("one", home);
+        ends("elsewhere", other);
+        let runtime = runtime_in(&dir);
+        let (serves, api) = (runtime.clone(), state.clone());
+        let serving = tokio::spawn(async move { api::serve(&serves, api).await });
+        let asks = Asks {
+            runtime: &runtime,
+            answers: std::cell::RefCell::new(String::new()),
+            asked: std::cell::Cell::new(0),
+        };
+        let with = |mark: &str| -> &'static str {
+            format!(r#"{{"enabled": true, "old_ds_is_gone": "{mark}"}}"#).leak()
+        };
+        let has_no_key = || {
+            let place = state_root.join("secrets/dnssec/home");
+            std::fs::read_dir(place).map_or(0, Iterator::count) == 0
+        };
+
+        let (status, first) = asks.put("home", ON, Some(&admin)).await;
+        assert_eq!(status, 409, "{first}");
+        assert!(first.contains("/problems/signing-refused"), "{first}");
+        assert!(
+            first.contains("by command one") && first.contains("`old_ds_is_gone`"),
+            "{first}"
+        );
+        let old = mark_in(&first).unwrap();
+        for (token, body, status) in [
+            (Some("wrong"), with(&old), 401),
+            (Some(limited.as_str()), with(&old), 403),
+            (Some(operator.as_str()), ON, 403),
+            (Some(operator.as_str()), with(&old), 403),
+        ] {
+            let (got, answer) = asks.put("home", body, token).await;
+            assert_eq!(got, status, "{answer}");
+            assert!(
+                !answer.contains(&old) && mark_in(&answer).is_none(),
+                "{answer}"
+            );
+            let is_operator = token == Some(operator.as_str());
+            assert_eq!(answer.contains("by command one"), is_operator, "{answer}");
+            assert_eq!(
+                answer.contains("An admin has to say"),
+                is_operator,
+                "{answer}"
+            );
+            assert!(has_no_key(), "{answer}");
+        }
+
+        ends("three", home);
+        let (status, again) = asks.put("home", with(&old), Some(&admin)).await;
+        assert_eq!(status, 409, "{again}");
+        let new = mark_in(&again).unwrap();
+        assert!(new != old && again.contains("by command three"), "{again}");
+        assert!(has_no_key(), "{again}");
+        let (status, made) = asks.put_as("signs", "home", with(&new), Some(&admin)).await;
+        assert_eq!(status, 200, "{made}");
+        assert_eq!(parsed(&made)["key"]["outcome"], "made", "{made}");
+        assert!(ledger.open_ends(home).unwrap().is_none());
+        let repeat = asks.put_as("signs", "home", with(&new), Some(&admin)).await;
+        assert_eq!(repeat, (200, made));
+        let (status, answer) = asks.put("home", with(&new), Some(&admin)).await;
+        assert_eq!(status, 409, "{answer}");
+        assert!(answer.contains("no earlier end"), "{answer}");
+
+        let (status, refused) = asks.put("other", ON, None).await;
+        assert_eq!(status, 409, "{refused}");
+        let (status, made) = asks
+            .put("other", with(&mark_in(&refused).unwrap()), None)
+            .await;
+        assert_eq!(status, 200, "{made}");
+        assert!(ledger.open_ends(other).unwrap().is_none());
+        serving.abort();
+        let _ = serving.await;
+    });
+}
+
 /// After a loss of the facts of the signing, the name of a signed zone is held. A new key for it needs an
 /// admin or the kernel's word, and the refusal comes before a file moves. The hold stays.
 /// Break: an operator changes the key of a held name.

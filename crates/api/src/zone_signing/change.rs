@@ -4,6 +4,8 @@
 //! gives the outcome in the words of HTTP. The right to change the settings of the zones is enough where no
 //! key file leaves its place. Where one does, and for a key of a held name, the caller must be an admin. The kernel's word on
 //! the socket counts as one for that step alone, because its two users can move that file on the disk.
+//! The answer that the DS records of an earlier key are gone needs the same, and the config manager judges it in
+//! each turn of the change.
 //!
 //! No answer has the identity of a key file, a key or a DS record: `GET` on this path has what stands now,
 //! and a repeat of a change can come long after it.
@@ -13,8 +15,9 @@ use axum::extract::rejection::PathRejection;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::IntoResponse as _;
-use config::{CommandError, KeyOutcome, SignChoice, SignOn, SignOnError, TurnedOn};
+use config::{CommandError, KeyOutcome, OldDsWay, SignChoice, SignOn, SignOnError, TurnedOn};
 use serde::{Deserialize, Serialize};
+use state::EndsMark;
 use tadoru_core::rights::Level;
 use tadoru_core::{Revision, UnixSeconds};
 use zone::signed_file::Denial;
@@ -89,6 +92,24 @@ pub struct SigningAsked {
     /// needs an admin then.
     #[serde(default)]
     pub new_key: bool,
+    /// The answer that the DS records of each earlier key of the name are gone: the mark that the refusal
+    /// `signing-refused` gave with the list of the earlier ends, as 32 hex digits in lower case. It counts for
+    /// this change and for the ends of that list alone. It needs an admin. Send it only after you looked at the
+    /// parent zone and waited as long as the refusal says, because the server cannot see what a cache
+    /// still has. A name that waits for no answer refuses it.
+    #[serde(default, deserialize_with = "mark")]
+    #[schema(value_type = Option<String>, nullable = false, min_length = 32, max_length = 32, pattern = "^[0-9a-f]{32}$")]
+    pub old_ds_is_gone: Option<EndsMark>,
+}
+
+/// The mark that a request gives. `null` is none, so it is refused: an answer is given or it is absent.
+fn mark<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Option<EndsMark>, D::Error> {
+    let text = String::deserialize(from)?;
+    EndsMark::from_text(&text).map(Some).ok_or_else(|| {
+        serde::de::Error::custom(
+            "the mark of the earlier ends has 32 hex digits in lower case, as the refusal gave it",
+        )
+    })
 }
 
 impl SigningAsked {
@@ -100,7 +121,7 @@ impl SigningAsked {
             signature_days: choice(self.signature_days),
             new_key: self.new_key,
             may_replace,
-            old_ds_is_gone: None,
+            old_ds_is_gone: self.old_ds_is_gone,
         }
     }
 }
@@ -244,6 +265,11 @@ impl SigningTurnedOn {
 
 /// Turn the signing of a zone on: write its settings, and make its key where it has none.
 ///
+/// A name whose signing ended before by an override can still have a DS record of an old key in the parent
+/// zone or in a cache. The server then refuses the change (`signing-refused`), lists each of these ends, says
+/// how long to wait, and gives a mark. An admin who looked and waited sends the change again with that mark as
+/// `old_ds_is_gone`. An end that came in between makes another mark, and the server asks again.
+///
 /// The server signs the zone with that key, and the answer comes once the zone serves its signed version.
 /// Read `GET` on this path after it, for the keys and the DS records. Do not add a DS record to the parent
 /// zone while its state is `wait`.
@@ -284,11 +310,11 @@ impl SigningTurnedOn {
             headers(("cache-control" = String, description = "`no-store`")),
             example = json!({"revision": 12, "key": {"outcome": "made", "tag": 60485, "algorithm": "ecdsap256sha256"}, "warnings": ["backup_needs_passphrase"]}),
         ),
-        (status = 400, body = Problem, content_type = "application/problem+json", description = "The id is not the id of a zone, a body that is not JSON, `new_key` with `enabled` as `false`, the request sends `If-Match`, which this route does not take, or a key that does not read"),
+        (status = 400, body = Problem, content_type = "application/problem+json", description = "The id is not the id of a zone, a body that is not JSON, `new_key` or `old_ds_is_gone` with `enabled` as `false`, the request sends `If-Match`, which this route does not take, or a key that does not read"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows, and not the server's own uid or root on the socket"),
-        (status = 403, body = Problem, content_type = "application/problem+json", description = "The account lacks the right that the route needs (`forbidden`, or `not-permitted` with what is missing), a key file would leave its place or a held name would get a key and the account is not an admin (`forbidden`), or a session cookie came without its forgery token. Nothing of this request changed"),
+        (status = 403, body = Problem, content_type = "application/problem+json", description = "The account lacks the right that the route needs (`forbidden`, or `not-permitted` with what is missing), a key file would leave its place or a held name would get a key and the account is not an admin (`forbidden`), the signing of the name ended before and an admin has to answer for the old DS records (`forbidden`, with the list of the ends and no mark), or a session cookie came without its forgery token. Nothing of this request changed"),
         (status = 404, body = Problem, content_type = "application/problem+json", description = "The running revision holds no zone of an operator with this id, or the id is that of a stub zone or of the local root, which this route does not serve. A zone that the account cannot view answers the same"),
-        (status = 409, body = Problem, content_type = "application/problem+json", description = "The zone cannot be signed as it stands, or this version cannot sign it (`signing-refused`), and the detail says why and what to do. Nothing of this request changed then. Or an earlier change is not at its end (`not-settled`), so send the request again. Or this change is recorded and not at its end (`not-settled`, and the detail says so): read `GET` on this path, and a request with the same key gets its answer. Or other changes sign zones now (`signing-busy`). Or this change failed (`already-refused`). Its new key can be in its place all the same, so read `GET` on this path before you send another request"),
+        (status = 409, body = Problem, content_type = "application/problem+json", description = "The zone cannot be signed as it stands, or this version cannot sign it (`signing-refused`), and the detail says why and what to do. Nothing of this request changed then. That is also the answer where the signing of the name ended before: the detail lists each end and has the mark for `old_ds_is_gone`. Or an earlier change is not at its end (`not-settled`), so send the request again. Or this change is recorded and not at its end (`not-settled`, and the detail says so): read `GET` on this path, and a request with the same key gets its answer. Or other changes sign zones now (`signing-busy`). Or this change failed (`already-refused`). Its new key can be in its place all the same, so read `GET` on this path before you send another request. Or a restore took what became of this change (`outcome-unknown`), so read `GET` on this path, and then send the change with another `Idempotency-Key`"),
         (status = 415, body = Problem, content_type = "application/problem+json", description = "The body is not `application/json`"),
         (status = 422, body = Problem, content_type = "application/problem+json", description = "The body is JSON and not one that this route can use (`unreadable-body`), or a setting that `zone.toml` does not take, such as `signature_days` out of its range, and the problem names it"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
@@ -370,6 +396,12 @@ fn read(
     if !asked.enabled && asked.new_key {
         return Err(Problem::bad_request(
             "`new_key` asks for a key, and `enabled` is false. Send one of the two",
+        ));
+    }
+    if !asked.enabled && asked.old_ds_is_gone.is_some() {
+        return Err(Problem::bad_request(
+            "`old_ds_is_gone` is an answer for turning the signing on, and `enabled` is false. Send one of \
+             the two",
         ));
     }
     operator_zone(state, caller, id)?;
@@ -514,7 +546,13 @@ pub(super) fn refusal(
         SignOnError::NotOpen => {
             refused("this version cannot sign zones yet, so it made no key and changed nothing")
         }
-        SignOnError::NeedsAdmin(_) => {
+        // The text has the list of the ends for each caller who can change the zone, and the mark for an
+        // admin alone.
+        SignOnError::NeedsAdmin(_)
+        | SignOnError::OldDs {
+            way: OldDsWay::AskAnAdmin,
+            ..
+        } => {
             caller.lacked(
                 state,
                 &tadoru_core::rights::Touched::AdminOnly { proof: false },
@@ -522,6 +560,23 @@ pub(super) fn refusal(
             // An earlier change that was decided can come to its end before this look.
             Problem::forbidden(format!("{error}. Nothing of this request changed"))
         }
+        SignOnError::OldDs {
+            way: OldDsWay::Answer | OldDsWay::AnswerAgain,
+            ..
+        }
+        | SignOnError::NoOldDs(_) => refused(format!(
+            "{error}. In a request to this route, that option is the field `old_ds_is_gone`"
+        )),
+        SignOnError::NotKnown(_) => Problem::new(
+            StatusCode::CONFLICT,
+            "outcome-unknown",
+            "It is not known what became of this change",
+            format!(
+                "nothing says any more what became of this change, because a restore took its end. Read \
+                 the signing of the zone {id} with GET on this path, and then send the change with another \
+                 Idempotency-Key"
+            ),
+        ),
         SignOnError::NotSettled(_) | SignOnError::StartFirst(_) => {
             Problem::not_settled(error.to_string())
         }
