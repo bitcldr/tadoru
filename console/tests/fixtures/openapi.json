@@ -2437,6 +2437,195 @@
         }
       }
     },
+    "/api/accounts/{account}/tokens": {
+      "post": {
+        "tags": ["tokens"],
+        "summary": "Make a token that acts for an account.",
+        "description": "It needs `admin`, a session, and the current password of your own account, in `proof`. The token acts\nwith the rights of its account, not with yours. The account needs no password of its own, so a script\ncan have an account that nobody can log in to. The list of tokens names you as `made_by`. The token\nworks on when your password changes or your account goes, and it ends with the password of its own\naccount. A wrong password counts as a failed login. An API token cannot make one.\n\nRole: `admin`.",
+        "operationId": "create_account_token",
+        "parameters": [
+          {
+            "name": "account",
+            "in": "path",
+            "description": "The id of the account that the token acts as",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "b470dfe3a6d01b92"
+          },
+          {
+            "name": "x-csrf-token",
+            "in": "header",
+            "description": "The forgery token from the session, which this route always needs, because it takes a session alone",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "description": "The current password of your own account, and a label and a number of days if you want them",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewToken"
+              },
+              "example": {
+                "expires_in_days": 90,
+                "label": "a script",
+                "proof": {
+                  "password": "a long enough passphrase"
+                }
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The token, shown this once only",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Created"
+                },
+                "example": {
+                  "expires_at": 1796913404,
+                  "id": "7a9282af6cc6",
+                  "token": "7a9282af6cc6.9c459c458bee553bf742646574ac3299e0d29315c25230cfbabc28950e8c0f3a"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A body that is not JSON (`unreadable-body`). Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`proof.password` is not the password of your account, which counts as a failed login, with `setting` set to `proof`. Or: your account changed while the token was made, or you are no administrator any more, and no token was made. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller has no `admin`. Or (`proof-needed`): no `proof`, with `setting` set to `proof`, or an API token asked. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "There is no such account",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "The body was not whole 10 seconds after the head (`body-too-slow`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The account is off (`account-off`)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body passes the limit of this route, 16 KiB (`body-too-large`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "The content type is not `application/json`",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "A label longer than 200 characters, a number of days outside 1 to 3,650 (`invalid-expiry`), a field of the wrong type or a field that the body does not have",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many wrong passwords from your address, for your account or for all accounts together. Each count is a fixed window, and the answer says how long to wait. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Reading the account or writing the token failed, or the stored password of your account is damaged",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Too many passwords are being checked at once. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). Or: the request took too long, and then the token can exist. The list of tokens shows it. Or: The bodies in flight filled their budget for 5 seconds (`busy`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
     "/api/audit": {
       "get": {
         "tags": ["audit"],
@@ -12301,7 +12490,7 @@
       "post": {
         "tags": ["tokens"],
         "summary": "Make a token that acts for you.",
-        "description": "It needs a session and the current password of your account, in `proof`. A session alone does\nnot make one: a token never expires, and a session cookie that somebody stole must not become a\ntoken of its own account that outlives the session. An API token cannot make another one, even\nwith the right password, so a script logs in first. A wrong\npassword counts as a failed login, as a wrong current password on a change of your own\npassword does.\n\nRole: any role. The token acts as you, so it carries your role.",
+        "description": "It needs a session and the current password of your account, in `proof`. A session alone does\nnot make one: a token can live with no end, and a session cookie that somebody stole must not become a\ntoken of its own account that outlives the session. An API token cannot make another one, even\nwith the right password, so a script logs in first. A wrong\npassword counts as a failed login, as a wrong current password on a change of your own\npassword does.\n\nRole: any role. The token acts as you, so it carries your role.",
         "operationId": "create_token",
         "parameters": [
           {
@@ -12315,7 +12504,7 @@
           }
         ],
         "requestBody": {
-          "description": "The current password of your account, and a label if you want one",
+          "description": "The current password of your account, and a label and a number of days if you want them",
           "content": {
             "application/json": {
               "schema": {
@@ -12407,7 +12596,7 @@
             }
           },
           "422": {
-            "description": "A label longer than 200 characters, or a field of the wrong type",
+            "description": "A label longer than 200 characters, a number of days outside 1 to 3,650 (`invalid-expiry`), a field of the wrong type or a field that the body does not have",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -12437,7 +12626,7 @@
             }
           },
           "503": {
-            "description": "Too many passwords are being checked at once. The check is deliberately slow, so a few run at a time. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). Or: The bodies in flight filled their budget for 5 seconds (`busy`).",
+            "description": "Too many passwords are being checked at once. The check is deliberately slow, so a few run at a time. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). Or: the request took too long, and then the token can exist. The list of tokens shows it. Or: The bodies in flight filled their budget for 5 seconds (`busy`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -19726,6 +19915,11 @@
         "description": "A new token, shown once.",
         "required": ["id", "token"],
         "properties": {
+          "expires_at": {
+            "type": ["integer", "null"],
+            "format": "int64",
+            "description": "When it stops working, in seconds since the Unix epoch. Absent for a token with no end."
+          },
           "id": {
             "type": "string",
             "description": "The public half, which is what the list shows and what revoking it names."
@@ -21457,6 +21651,11 @@
           "telemetry": {
             "$ref": "#/components/schemas/TelemetryHealth",
             "description": "Where the query log is asked to run and where it runs, why it is off, full or beside an\nold copy, and the health of its flow: retention, damage, set asides, uncounted hours, how\nfar its writes are behind, and each wait or stop of its writes, its counts and its\nredactions.\nAbsent on the answer that needs no credential, and where this build has no query log."
+          },
+          "tokens_ending_soon": {
+            "type": "integer",
+            "description": "How many API tokens stop working within 14 days, over all accounts that are on. A script with such a\ntoken fails then, so make a new token before. It names no token and no account: `GET /api/tokens`\ngives the end of each one. Absent where no token ends so soon, on the answer that needs no\ncredential, and where the accounts did not answer.",
+            "minimum": 0
           },
           "transfer_identity": {
             "$ref": "#/components/schemas/TransferIdentityHealth",
@@ -23413,6 +23612,14 @@
         "description": "What a new token is asked for.",
         "required": ["proof"],
         "properties": {
+          "expires_in_days": {
+            "type": "integer",
+            "format": "int64",
+            "description": "After how many days the token stops working, from 1 to 3,650. Absent, it has no end.",
+            "example": 90,
+            "maximum": 3650,
+            "minimum": 1
+          },
           "label": {
             "type": ["string", "null"],
             "description": "What it is for, in your words, at most 200 characters. Shown in the list, so\nthat revoking the right one does not need a guess."
@@ -23421,7 +23628,8 @@
             "$ref": "#/components/schemas/Proof",
             "description": "Required: a session alone cannot make a token, so a stolen cookie does not become a token that\noutlives the session."
           }
-        }
+        },
+        "additionalProperties": false
       },
       "NewTsigKey": {
         "type": "object",
@@ -28711,6 +28919,21 @@
           }
         }
       },
+      "TokenMaker": {
+        "type": "object",
+        "description": "The administrator who made a token for another account.",
+        "required": ["id"],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "The id of the account."
+          },
+          "name": {
+            "type": "string",
+            "description": "Its name now. Absent where the account is gone."
+          }
+        }
+      },
       "TokenRow": {
         "type": "object",
         "description": "A token, as the list shows it. Never the token itself.",
@@ -28725,6 +28948,11 @@
             "format": "int64",
             "description": "When it was made, in seconds since the Unix epoch."
           },
+          "expires_at": {
+            "type": ["integer", "null"],
+            "format": "int64",
+            "description": "When it stops working, in seconds since the Unix epoch. Absent for a token with no end."
+          },
           "id": {
             "type": "string",
             "description": "The public half of the token, which is what a log records and what revoking\none names. Never the secret half."
@@ -28732,6 +28960,15 @@
           "label": {
             "type": ["string", "null"],
             "description": "What it is for, in the words whoever made it used."
+          },
+          "last_used_at": {
+            "type": ["integer", "null"],
+            "format": "int64",
+            "description": "About when it last proved its caller. The server writes it once an hour and at a stop, so after a\ncrash it can be an hour too old. Absent for a token that never did."
+          },
+          "made_by": {
+            "$ref": "#/components/schemas/TokenMaker",
+            "description": "The administrator who made it. Absent for a token that its account made itself."
           }
         }
       },

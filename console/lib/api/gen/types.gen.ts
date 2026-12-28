@@ -2306,6 +2306,10 @@ export type CopyTryOutcome = 'loaded' | 'current' | 'failed';
  */
 export type Created = {
     /**
+     * When it stops working, in seconds since the Unix epoch. Absent for a token with no end.
+     */
+    expires_at?: number | null;
+    /**
      * The public half, which is what the list shows and what revoking it names.
      */
     id: string;
@@ -3706,6 +3710,13 @@ export type Health = {
      * Absent on the answer that needs no credential, and where this build has no query log.
      */
     telemetry?: TelemetryHealth;
+    /**
+     * How many API tokens stop working within 14 days, over all accounts that are on. A script with such a
+     * token fails then, so make a new token before. It names no token and no account: `GET /api/tokens`
+     * gives the end of each one. Absent where no token ends so soon, on the answer that needs no
+     * credential, and where the accounts did not answer.
+     */
+    tokens_ending_soon?: number;
     /**
      * The client identity of zone transfers, while the identity in force does not read: its key
      * does not match its certificate, its chain holds more than one certificate, or `current` of
@@ -5349,6 +5360,10 @@ export type NewStubServer = {
  * What a new token is asked for.
  */
 export type NewToken = {
+    /**
+     * After how many days the token stops working, from 1 to 3,650. Absent, it has no end.
+     */
+    expires_in_days?: number;
     /**
      * What it is for, in your words, at most 200 characters. Shown in the list, so
      * that revoking the right one does not need a guess.
@@ -10296,6 +10311,20 @@ export type Thawed = {
 };
 
 /**
+ * The administrator who made a token for another account.
+ */
+export type TokenMaker = {
+    /**
+     * The id of the account.
+     */
+    id: string;
+    /**
+     * Its name now. Absent where the account is gone.
+     */
+    name?: string;
+};
+
+/**
  * A token, as the list shows it. Never the token itself.
  */
 export type TokenRow = {
@@ -10308,6 +10337,10 @@ export type TokenRow = {
      */
     created_at: number;
     /**
+     * When it stops working, in seconds since the Unix epoch. Absent for a token with no end.
+     */
+    expires_at?: number | null;
+    /**
      * The public half of the token, which is what a log records and what revoking
      * one names. Never the secret half.
      */
@@ -10316,6 +10349,15 @@ export type TokenRow = {
      * What it is for, in the words whoever made it used.
      */
     label?: string | null;
+    /**
+     * About when it last proved its caller. The server writes it once an hour and at a stop, so after a
+     * crash it can be an hour too old. Absent for a token that never did.
+     */
+    last_used_at?: number | null;
+    /**
+     * The administrator who made it. Absent for a token that its account made itself.
+     */
+    made_by?: TokenMaker;
 };
 
 /**
@@ -13155,6 +13197,89 @@ export type EndAccountSessionsResponses = {
 };
 
 export type EndAccountSessionsResponse = EndAccountSessionsResponses[keyof EndAccountSessionsResponses];
+
+export type CreateAccountTokenData = {
+    /**
+     * The current password of your own account, and a label and a number of days if you want them
+     */
+    body: NewToken;
+    headers: {
+        /**
+         * The forgery token from the session, which this route always needs, because it takes a session alone
+         */
+        'x-csrf-token': string;
+    };
+    path: {
+        /**
+         * The id of the account that the token acts as
+         */
+        account: string;
+    };
+    query?: never;
+    url: '/api/accounts/{account}/tokens';
+};
+
+export type CreateAccountTokenErrors = {
+    /**
+     * A body that is not JSON (`unreadable-body`). Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.
+     */
+    400: Problem;
+    /**
+     * `proof.password` is not the password of your account, which counts as a failed login, with `setting` set to `proof`. Or: your account changed while the token was made, or you are no administrator any more, and no token was made. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     */
+    401: Problem;
+    /**
+     * The caller has no `admin`. Or (`proof-needed`): no `proof`, with `setting` set to `proof`, or an API token asked. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     */
+    403: Problem;
+    /**
+     * There is no such account
+     */
+    404: Problem;
+    /**
+     * The body was not whole 10 seconds after the head (`body-too-slow`).
+     */
+    408: Problem;
+    /**
+     * The account is off (`account-off`)
+     */
+    409: Problem;
+    /**
+     * The body passes the limit of this route, 16 KiB (`body-too-large`).
+     */
+    413: Problem;
+    /**
+     * The content type is not `application/json`
+     */
+    415: Problem;
+    /**
+     * A label longer than 200 characters, a number of days outside 1 to 3,650 (`invalid-expiry`), a field of the wrong type or a field that the body does not have
+     */
+    422: Problem;
+    /**
+     * Too many wrong passwords from your address, for your account or for all accounts together. Each count is a fixed window, and the answer says how long to wait. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     */
+    429: Problem;
+    /**
+     * Reading the account or writing the token failed, or the stored password of your account is damaged
+     */
+    500: Problem;
+    /**
+     * Too many passwords are being checked at once. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). Or: the request took too long, and then the token can exist. The list of tokens shows it. Or: The bodies in flight filled their budget for 5 seconds (`busy`).
+     */
+    503: Problem;
+};
+
+export type CreateAccountTokenError = CreateAccountTokenErrors[keyof CreateAccountTokenErrors];
+
+export type CreateAccountTokenResponses = {
+    /**
+     * The token, shown this once only
+     */
+    200: Created;
+};
+
+export type CreateAccountTokenResponse = CreateAccountTokenResponses[keyof CreateAccountTokenResponses];
 
 export type AuditData = {
     body?: never;
@@ -17561,7 +17686,7 @@ export type ListTokensResponse = ListTokensResponses[keyof ListTokensResponses];
 
 export type CreateTokenData = {
     /**
-     * The current password of your account, and a label if you want one
+     * The current password of your account, and a label and a number of days if you want them
      */
     body: NewToken;
     headers: {
@@ -17601,7 +17726,7 @@ export type CreateTokenErrors = {
      */
     415: Problem;
     /**
-     * A label longer than 200 characters, or a field of the wrong type
+     * A label longer than 200 characters, a number of days outside 1 to 3,650 (`invalid-expiry`), a field of the wrong type or a field that the body does not have
      */
     422: Problem;
     /**
@@ -17613,7 +17738,7 @@ export type CreateTokenErrors = {
      */
     500: Problem;
     /**
-     * Too many passwords are being checked at once. The check is deliberately slow, so a few run at a time. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). Or: The bodies in flight filled their budget for 5 seconds (`busy`).
+     * Too many passwords are being checked at once. The check is deliberately slow, so a few run at a time. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). Or: the request took too long, and then the token can exist. The list of tokens shows it. Or: The bodies in flight filled their budget for 5 seconds (`busy`).
      */
     503: Problem;
 };
