@@ -4172,6 +4172,7 @@
     "state": "State",
     "records": "Records",
     "serial": "Serial",
+    "signed": "Signed",
     "kindWord": {
       "secondary": "Secondary",
       "secondaryCatalog": "Secondary catalog",

@@ -6,6 +6,7 @@ import { NavLink } from "@/components/nav/link"
 import { type ColumnClass, DataTable } from "@/components/tables/data-table"
 import { PhoneLabel } from "@/components/tables/phone-label"
 import { SortButton } from "@/components/tables/sort-button"
+import { Badge } from "@/components/ui/badge"
 import { type SortOrder, ZONE_SORTS, type ZoneSort } from "@/features/zones/list-find"
 import { ZoneRowMenu } from "@/features/zones/records/row-menu"
 import { STATE_CLASS } from "@/features/zones/state-class"
@@ -105,7 +106,14 @@ export function ZoneTable({
           cell: ({ row }) => {
             const { word, color } = row.original.state
             return (
-              <span className={color === null ? "text-muted-foreground" : STATE_CLASS[color]}>{textOf(word, t)}</span>
+              <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                <span className={color === null ? "text-muted-foreground" : STATE_CLASS[color]}>{textOf(word, t)}</span>
+                {row.original.signed ? (
+                  <Badge variant="secondary" className="shrink-0">
+                    {t("zones.signed")}
+                  </Badge>
+                ) : null}
+              </span>
             )
           },
         }),

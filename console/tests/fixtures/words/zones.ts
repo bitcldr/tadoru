@@ -55,6 +55,7 @@ export const ZONES_WORDS: readonly (readonly [string, string])[] = [
   ["zones.state", "State"],
   ["zones.records", "Records"],
   ["zones.serial", "Serial"],
+  ["zones.signed", "Signed"],
   ["zones.kindWord.primary", "Primary"],
   ["zones.kindWord.stub", "Stub"],
   ["zones.kindWord.secondary", "Secondary"],

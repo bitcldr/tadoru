@@ -32,6 +32,9 @@ export type ZoneListRow = {
   serial: number | null
   reason: string | null
   forgottenFreeze: Phrase | null
+  // True where the zone serves signed answers now. The primary of a secondary zone can be the one that
+  // signs. An older server says nothing, which is false.
+  signed: boolean
   // The kind and the state as the server gave them, for the menu of the row.
   rawKind: ZoneRow["kind"]
   rawState: ZoneRow["state"]
@@ -55,6 +58,7 @@ export function zoneRows(zones: readonly ZoneRow[], now: number, lang = "en"): Z
       serial: zone.serial ?? null,
       reason: zone.reason ?? null,
       forgottenFreeze: forgottenFreeze(zone, now) ? { key: "zones.forgottenFreeze", values: {} } : null,
+      signed: zone.signed === true,
       rawKind: zone.kind,
       rawState: zone.state,
       madeBy: zone.made_by,

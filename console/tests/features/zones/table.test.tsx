@@ -36,6 +36,7 @@ const ROWS: ZoneListRow[] = [
     serial: 2026112001,
     reason: null,
     forgottenFreeze: null,
+    signed: false,
     rawKind: "primary",
     rawState: "dynamic",
     madeBy: undefined,
@@ -49,6 +50,7 @@ const ROWS: ZoneListRow[] = [
     serial: null,
     reason: "The journal of the zone could not be written.",
     forgottenFreeze: null,
+    signed: false,
     rawKind: "primary",
     rawState: "static",
     madeBy: undefined,
@@ -72,6 +74,17 @@ test("each zone is a row with its cells, and the words of the server under its r
   const labRows = within(lab).getAllByRole("row")
   assert.equal(labRows.length, 2)
   assert.equal(labRows[1]?.textContent, "The journal of the zone could not be written.")
+})
+
+test("a zone that serves signed answers has the mark beside its state, and each other zone has none", () => {
+  const [home, lab] = ROWS
+  assert.ok(home && lab)
+  render(<ZoneTable {...SORT} rows={[{ ...home, signed: true }, lab]} session={VIEWER} onRemove={() => undefined} />)
+  const cells = (zone: string) =>
+    [...(screen.getByText(zone).closest("tr")?.querySelectorAll("td") ?? [])].map((cell) => cell.textContent)
+  assert.equal(cells("home.arpa")[2], "Takes updatesSigned")
+  assert.equal(cells("lab.example")[2], "Journal failed")
+  assert.equal(screen.queryAllByText("Signed").length, 1)
 })
 
 test("an open menu of a row stays open when the page draws the table again", async () => {
@@ -114,6 +127,7 @@ test("on a phone, the name and the menu share the first line, and the state take
       serial: 2026112001,
       reason: null,
       forgottenFreeze: null,
+      signed: false,
       rawKind: "catalog",
       rawState: "static",
       madeBy: undefined,

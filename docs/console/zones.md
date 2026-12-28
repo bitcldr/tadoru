@@ -123,6 +123,9 @@ page" under the table. The address keeps the search, the buttons and the sort.
   - A zone that is off, stopped, failed or unsettled and also frozen shows both, such as "Off,
     frozen for 2 days".
   - Another word in yellow-brown: a newer server sent a state that this console does not know.
+  - The mark "Signed" stands beside the state of a zone that answers with DNSSEC signatures now. This
+    server makes them for a primary zone ([Signing](#signing)). For a secondary zone, its primary
+    server makes them. A zone that is off, or that gives no answer, has no mark.
 - "Records": how many records the zone holds, such as "14". A catalog zone shows the records
   that the server built. A zone with some records turned off
   shows "9, 1 off". A dash means the server gives no count. A stopped zone has no count until the

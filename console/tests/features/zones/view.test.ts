@@ -46,6 +46,16 @@ function zone(parts: Partial<ZoneRow> = {}): ZoneRow {
 const frozenAgo = (ms: number, parts: Partial<ZoneRow> = {}) =>
   zone({ state: "frozen", frozen_since: NOW_S - ms / 1000, ...parts })
 
+test("a row is signed only where the server says so", () => {
+  const signed = (row: ZoneRow) => zoneRows([row], NOW)[0]?.signed
+  assert.equal(signed(zone({ signed: true })), true)
+  assert.equal(signed(zone({ signed: false, serving: "off" })), false)
+  // The primary of a secondary zone signs it, and this server serves the signatures.
+  assert.equal(signed(zone({ kind: "secondary", signed: true })), true)
+  // An older server does not send the field.
+  assert.equal(signed({ ...zone(), signed: undefined } as unknown as ZoneRow), false)
+})
+
 test("zoneState of a stub is gray whatever its state says", () => {
   assert.deepEqual(zoneState(zone({ kind: "stub", state: "static" }), NOW), {
     word: { key: "zones.stateWord.stub", values: {} },
