@@ -957,8 +957,15 @@ that time:
 - An old override of the signing of a zone stays, but it loses who asked for it.
 - A change of an account stays.
 
+A change of the records of a zone goes after 90 days, whatever this number is.
+
 A change of this setting needs no restart. The server cleans up about every ten minutes. If you enter a
 lower number, the next clean-up also deletes the entries that are older. Nobody can bring them back.
+
+This clean-up deletes nothing until the server ran for a day with a steady clock. The day starts again after
+a jump of the clock of more than an hour, and after the server was off for more than two days. A restart
+alone does not start it again. So after such a jump or time off, old entries can stay for up to a day more.
+A change of the records of a zone does not wait for this day.
 
 Only an administrator can change this setting. An operator sees the number, and the line "An admin can
 change this setting." If you enter a number out of the range, the server refuses the change, and its words
@@ -1021,7 +1028,8 @@ You can also only read "Where people open the console". It is the address that a
 service that checks who a person is, sends the browser back to, such as `https://dns1.lan:5343`. This
 version offers no login at a provider yet, so the setting changes nothing else. No account can change it
 through the API, also not an administrator. Write it in `node.toml` on the machine of the server, as
-[the server manual](../server/configuration.md#the-address-of-the-console) says. An older release refuses
+[the server manual](../server/configuration.md#the-address-of-the-console) says: `https`, the host in lower
+case and the port alone, with no `/` at the end and no `:443`. An older release refuses
 a file with this setting, so remove the line before you go back to one.
 
 ### Private addresses at a public address

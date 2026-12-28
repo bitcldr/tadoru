@@ -4,7 +4,7 @@
 // words.
 import { isSameDay } from "date-fns"
 
-import type { Health } from "../../lib/api/health.ts"
+import type { Health, SharedSecretName } from "../../lib/api/health.ts"
 import type { Info } from "../../lib/api/info.ts"
 import { SECRETS } from "../../lib/drafts/fields.ts"
 import { type Switch, switchAt, switchOf } from "../../lib/blocking/switch.ts"
@@ -73,6 +73,11 @@ const SECRET_HELP = {
   directory_unread: "unread",
   unsettled: "unsettled",
 } satisfies Record<Secret["reason"], string>
+
+// The secrets that are the same on every node. Their files are in
+// secrets/shared/, and the server takes only printable ASCII in them. The
+// health answer gives the name alone, so the console knows the kind by it.
+const SHARED_SECRETS = { oidc_client_secret: true } satisfies Record<SharedSecretName, true>
 
 type TsigKeysReason = NonNullable<Health["tsig_keys"]>["reason"]
 
@@ -440,18 +445,26 @@ function certificateProblem(certificate: Certificate, now: number): HealthProble
   }
 }
 
-// A secret of the node that does not read. The server still runs, so it is
-// degraded. The link opens its row on the This node page, where an admin
-// writes it again. A secret with no row there, such as oidc_client_secret,
-// gives no link, because no page of the console writes it. The server sends
-// the name and the reason, never the value.
+// A secret that does not read. The server still runs, so it is degraded. The
+// texts name the directory of its file, so nobody looks in the wrong one. The
+// link opens its row on the This node page, where an admin writes it again. A
+// secret with no row there, such as oidc_client_secret, gives no link, because
+// no page of the console writes it. The server sends the name and the reason,
+// never the value.
 function secretProblem(secret: Secret): HealthProblem {
   const known = Object.hasOwn(SECRET_HELP, secret.reason)
+  const shared = Object.hasOwn(SHARED_SECRETS, secret.name)
+  const group = known ? SECRET_HELP[secret.reason] : "other"
+  const word = known ? secret.reason : "other"
+  const directory = shared ? "secrets/shared/" : "secrets/node/"
   return {
-    key: `overview.health.secret.${known ? secret.reason : "other"}`,
+    key: `overview.health.secret.${word}${shared && word === "bad_character" ? "_shared" : ""}`,
     level: "degraded",
-    values: known ? { name: secret.name } : { name: secret.name, reason: secret.reason },
-    help: { key: `overview.health.help.secret.${known ? SECRET_HELP[secret.reason] : "other"}`, values: {} },
+    values: { name: secret.name, directory, ...(known ? {} : { reason: secret.reason }) },
+    help: {
+      key: `overview.health.help.secret.${group}${shared && group === "value" ? "_shared" : ""}`,
+      values: { directory },
+    },
     ...(SECRETS.some(({ name }) => name === secret.name) ? { href: "/settings/node/", setting: secret.name } : {}),
   }
 }

@@ -10,6 +10,9 @@ import { BAD_BODY_PROBLEM_TYPE, consoleProblem, NO_HEALTH_PROBLEM_TYPE } from ".
 
 export type Health = Gen.Health
 
+// A secret of the health answer whose file is in secrets/shared/.
+export type SharedSecretName = Gen.SharedSecretName
+
 // The server gives Liveness alone to an account that cannot read this node, such as a limited one.
 // That says nothing about its health, so it is a problem here, and never a report with no problems.
 // A report always has the list of the addresses that the server listens on.

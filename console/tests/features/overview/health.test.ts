@@ -777,8 +777,8 @@ test("each unreadable secret gives its name and reason as a degraded problem tha
         {
           key: `overview.health.secret.${reason}`,
           level: "degraded",
-          values: { name: "tls_pkcs12_password" },
-          help: { key: `overview.health.help.secret.${group}`, values: {} },
+          values: { name: "tls_pkcs12_password", directory: "secrets/node/" },
+          help: { key: `overview.health.help.secret.${group}`, values: { directory: "secrets/node/" } },
           href: "/settings/node/",
           setting: "tls_pkcs12_password",
         },
@@ -788,19 +788,49 @@ test("each unreadable secret gives its name and reason as a degraded problem tha
   }
 })
 
-// No page of the console writes the client secret of a provider, so its text is no link.
-test("an unreadable oidc_client_secret gives its problem with no link", () => {
-  const secrets: Health["secrets"] = [{ name: "oidc_client_secret", reason: "wrong_mode" }]
-  const problems = healthProblems({ ...BASE, secrets }, NOW, null)
-  assert.deepEqual(problems, [
-    {
-      key: "overview.health.secret.wrong_mode",
-      level: "degraded",
-      values: { name: "oidc_client_secret" },
-      help: { key: "overview.health.help.secret.mode", values: {} },
-    },
-  ])
-  assert.equal(problems[0] && problemLink(problems[0], "admin"), undefined)
+// No page of the console writes the client secret of a provider, so its text is
+// no link. Its file is in secrets/shared/, so its texts name that directory, and
+// it takes only printable ASCII.
+test("an unreadable oidc_client_secret names its own directory and form, with no link", () => {
+  const directory = "secrets/shared/"
+  const cases: [SecretReason, string, string][] = [
+    ["wrong_mode", "wrong_mode", "mode"],
+    ["directory_wrong_mode", "directory_wrong_mode", "mode"],
+    ["bad_character", "bad_character_shared", "value_shared"],
+    ["empty", "empty", "value_shared"],
+  ]
+  for (const [reason, word, group] of cases) {
+    const secrets: Health["secrets"] = [{ name: "oidc_client_secret", reason }]
+    const problems = healthProblems({ ...BASE, secrets }, NOW, null)
+    assert.deepEqual(
+      problems,
+      [
+        {
+          key: `overview.health.secret.${word}`,
+          level: "degraded",
+          values: { name: "oidc_client_secret", directory },
+          help: { key: `overview.health.help.secret.${group}`, values: { directory } },
+        },
+      ],
+      reason,
+    )
+    assert.equal(problems[0] && problemLink(problems[0], "admin"), undefined)
+  }
+})
+
+// A text with a fixed directory is wrong for one of the two kinds of secret.
+test("no text of an unreadable secret names a fixed directory", () => {
+  const secret = english("overview.health.secret") as unknown as Record<string, string>
+  const help = english("overview.health.help.secret") as unknown as Record<string, string>
+  for (const text of [...Object.values(secret), ...Object.values(help)]) {
+    assert.doesNotMatch(text, /secrets\/(node|shared)\//)
+  }
+  assert.ok(secret.directory_wrong_mode?.includes("{{directory}}"))
+  for (const group of ["mode", "owner", "kind", "directory_kind", "value", "value_shared", "unread"]) {
+    assert.ok(help[group]?.includes("{{directory}}"), group)
+  }
+  assert.ok(help.value_shared?.includes("printable ASCII"))
+  assert.ok(!help.value_shared?.includes("UTF-8"))
 })
 
 test("a secret with a reason the console does not know names the reason", () => {
@@ -809,8 +839,8 @@ test("a secret with a reason the console does not know names the reason", () => 
     {
       key: "overview.health.secret.other",
       level: "degraded",
-      values: { name: "tls_pkcs12_password", reason: "expired" },
-      help: { key: "overview.health.help.secret.other", values: {} },
+      values: { name: "tls_pkcs12_password", directory: "secrets/node/", reason: "expired" },
+      help: { key: "overview.health.help.secret.other", values: { directory: "secrets/node/" } },
       href: "/settings/node/",
       setting: "tls_pkcs12_password",
     },

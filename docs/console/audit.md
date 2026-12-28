@@ -12,7 +12,8 @@ The page does not read by itself again. To read the open tab again, click "Read 
 An old link to the page "History" opens the tab "Revisions".
 
 The server keeps an entry for a time, 365 days by default. An administrator changes this time with "Keep the
-audit for" on the DNS page. See [How long the audit keeps an entry](settings.md#how-long-the-audit-keeps-an-entry).
+audit for" on the DNS page. A change of the records of a zone goes after 90 days, whatever that number is.
+See [How long the audit keeps an entry](settings.md#how-long-the-audit-keeps-an-entry).
 
 ## The list of everything
 

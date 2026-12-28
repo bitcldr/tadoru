@@ -163,14 +163,15 @@ restart the server. The state root is the directory that holds the [revision](..
 secrets of the server. The server manual lists each cause in
 [A self-signed certificate that does not serve](../server/troubleshooting.md#a-self-signed-certificate-that-does-not-serve).
 
-A secret of this node, such as a password, is a file under `secrets/node/` of the state root of the
-server. When the server cannot read one, the panel names the secret and the reason, for example "The
-server cannot read the secret tls_pkcs12_password: the mode of its file is not 0600". The problem
-needs your attention. Its link opens the row of the password on the This node page, where an admin
-can write it again. The gray line under it says what the reason means, and in most cases what to
-change on the machine of the server. The console never shows the value of a secret. The problem of
-`oidc_client_secret`, the secret of the server at a provider of logins, is no link, because no page
-of the console changes it. That file is in `secrets/shared/`. The server manual says how to write it with
+A secret of the server, such as a password, is a file in the state root of the server: under `secrets/node/`
+for a secret of this node, and under `secrets/shared/` for one that all nodes share. The texts name the
+right directory. When the server cannot read a secret, the panel names it and the reason, for example "The
+server cannot read the secret tls_pkcs12_password: the mode of its file is not 0600". The problem needs your
+attention. Its link opens the row of the password on the This node page, where an admin can write it again.
+The gray line under it says what the reason means, and in most cases what to change on the machine of the
+server. The console never shows the value of a secret. The problem of `oidc_client_secret`, the secret of
+the server at a provider of logins, is no link, because no page of the console changes it. That file is in
+`secrets/shared/`, and it holds only printable ASCII. The server manual says how to write it with
 [`tadoru secret`](../server/cli.md#tadoru-secret).
 [A secret of the node that is unreadable](../server/troubleshooting.md#a-secret-of-the-node-that-is-unreadable)
 in the server manual lists each reason.

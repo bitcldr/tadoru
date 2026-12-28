@@ -676,42 +676,46 @@ export const OVERVIEW_WORDS: readonly (readonly [string, string])[] = [
     "The server cannot read the secret {{name}}: its file holds a NUL or a line break",
   ],
   [
+    "overview.health.secret.bad_character_shared",
+    "The server cannot read the secret {{name}}: its file holds a character that is not printable ASCII",
+  ],
+  [
     "overview.health.secret.unread",
     "The server cannot read the secret {{name}}: its file does not open or does not read",
   ],
   [
     "overview.health.secret.directory_link",
-    "The server cannot read the secret {{name}}: secrets/ or secrets/node/ is a symbolic link",
+    "The server cannot read the secret {{name}}: secrets/ or {{directory}} is a symbolic link",
   ],
   [
     "overview.health.secret.directory_not_a_directory",
-    "The server cannot read the secret {{name}}: secrets/ or secrets/node/ is not a directory",
+    "The server cannot read the secret {{name}}: secrets/ or {{directory}} is not a directory",
   ],
   [
     "overview.health.secret.directory_wrong_owner",
-    "The server cannot read the secret {{name}}: another account owns secrets/ or secrets/node/",
+    "The server cannot read the secret {{name}}: another account owns secrets/ or {{directory}}",
   ],
   [
     "overview.health.secret.directory_wrong_mode",
-    "The server cannot read the secret {{name}}: the mode of secrets/ or secrets/node/ is not 0700",
+    "The server cannot read the secret {{name}}: the mode of secrets/ or {{directory}} is not 0700",
   ],
   [
     "overview.health.secret.directory_unread",
-    "The server cannot read the secret {{name}}: secrets/ or secrets/node/ does not open or does not read",
+    "The server cannot read the secret {{name}}: secrets/ or {{directory}} does not open or does not read",
   ],
   ["overview.health.secret.unsettled", "The last change of the secret {{name}} did not end in a known state"],
   ["overview.health.secret.other", "The server cannot read the secret {{name}}, for the reason {{reason}}"],
   [
     "overview.health.help.secret.mode",
-    "A secret of this node, such as a password, is a file under secrets/node/ of the state root of the server. The server reads it only where the file has the mode 0600 and the directories secrets/ and secrets/node/ have the mode 0700, so no other account can read it. Run chmod 600 on the file, or chmod 700 on the directory, then restart the server.",
+    "A secret, such as a password, is a file under {{directory}} of the state root of the server. The server reads it only where the file has the mode 0600 and the directories secrets/ and {{directory}} have the mode 0700, so no other account can read it. Run chmod 600 on the file, or chmod 700 on the directory, then restart the server.",
   ],
   [
     "overview.health.help.secret.owner",
-    "A secret of this node, such as a password, is a file under secrets/node/ of the state root of the server. The server reads it only where the account that runs the server owns the file and the directories secrets/ and secrets/node/. As root, give them to that account with chown, then restart the server.",
+    "A secret, such as a password, is a file under {{directory}} of the state root of the server. The server reads it only where the account that runs the server owns the file and the directories secrets/ and {{directory}}. As root, give them to that account with chown, then restart the server.",
   ],
   [
     "overview.health.help.secret.kind",
-    "A secret of this node, such as a password, is a regular file under secrets/node/ of the state root of the server. The server follows no symbolic link, so no other file can take its place. Put a regular file at the path, then restart the server. Or remove it, and the secret is then not set.",
+    "A secret, such as a password, is a regular file under {{directory}} of the state root of the server. The server follows no symbolic link, so no other file can take its place. Put a regular file at the path, then restart the server. Or remove it, and the secret is then not set.",
   ],
   [
     "overview.health.help.secret.hard_link",
@@ -719,15 +723,19 @@ export const OVERVIEW_WORDS: readonly (readonly [string, string])[] = [
   ],
   [
     "overview.health.help.secret.directory_kind",
-    "The secrets of this node, such as a password, are files in the directories secrets/ and secrets/node/ of the state root of the server. The server follows no symbolic link, so no other directory can take their place. Put a real directory at the path, then restart the server. A removal of secrets/ or secrets/node/ clears every secret of the node.",
+    "The secrets of the server, such as a password, are files in the directories secrets/ and {{directory}} of the state root of the server. The server follows no symbolic link, so no other directory can take their place. Put a real directory at the path, then restart the server. A removal of either directory clears every secret in it.",
   ],
   [
     "overview.health.help.secret.value",
-    "A secret of this node, such as a password, is a file under secrets/node/ of the state root of the server. It holds 1 to 1024 bytes of UTF-8 text, with no NUL and no line break, also not at the end. Write the value again in that form, then restart the server. Or remove the file, and the secret is then not set.",
+    "A secret, such as a password, is a file under {{directory}} of the state root of the server. It holds 1 to 1024 bytes of UTF-8 text, with no NUL and no line break, also not at the end. Write the value again in that form, then restart the server. Or remove the file, and the secret is then not set.",
+  ],
+  [
+    "overview.health.help.secret.value_shared",
+    "A secret, such as a password, is a file under {{directory}} of the state root of the server. This one holds 1 to 1024 bytes of printable ASCII, which is the space, the letters without accents, the digits and the usual signs, with no line break, also not at the end. Write the value again in that form, then restart the server. Or remove the file, and the secret is then not set.",
   ],
   [
     "overview.health.help.secret.unread",
-    "A secret of this node, such as a password, is a file under secrets/node/ of the state root of the server. The server could not open or read the file or its directory, for example because of the permissions of the state root or a fault of the disk. Fix the cause, then restart the server.",
+    "A secret, such as a password, is a file under {{directory}} of the state root of the server. The server could not open or read the file or its directory, for example because of the permissions of the state root or a fault of the disk. Fix the cause, then restart the server.",
   ],
   [
     "overview.health.help.secret.unsettled",

@@ -20,7 +20,7 @@ type SecretReason = NonNullable<Health["secrets"]>[number]["reason"]
 type ExposureSetting = NonNullable<Health["exposure"]>[number]["setting"]
 type IdentityState = NonNullable<Health["transfer_identity"]>["state"]
 
-// The 16 reasons of an unreadable secret of the node.
+// The 16 reasons of an unreadable secret.
 const SECRET_REASONS: SecretReason[] = [
   "link",
   "hard_link",
@@ -39,6 +39,12 @@ const SECRET_REASONS: SecretReason[] = [
   "directory_unread",
   "unsettled",
 ]
+
+// Each reason, and one of a newer server, of a secret of the node and of a
+// shared one: the two kinds have their own texts for a bad value.
+const SECRETS_OF_BOTH_KINDS = (["tls_pkcs12_password", "oidc_client_secret"] as const).flatMap((name) =>
+  [...SECRET_REASONS, laterWord<SecretReason>("expired")].map((reason) => ({ name, reason })),
+)
 
 // The setting enabled of blocking.toml: on, and off, which gives the problem
 // of the setting.
@@ -103,10 +109,7 @@ test("each key that the helpers give has a text", () => {
     last_failure: { revision: 2 } as Health["last_failure"],
     zones: [{ zone: "example.com.", reason: "no key" }] as Health["zones"],
     local_root: { zone: "root", not_in_use: { reason: "withdrawn", since: 0, words: "a set failed" } },
-    secrets: [...SECRET_REASONS, laterWord<SecretReason>("expired")].map((reason) => ({
-      name: "tls_pkcs12_password" as const,
-      reason,
-    })),
+    secrets: SECRETS_OF_BOTH_KINDS,
   }
   const keys = [
     ...healthProblems(sick, 0, null).map((problem) => problem.key),
@@ -135,7 +138,9 @@ test("each key that the helpers give has a text", () => {
   }
   const table = new Set(OVERVIEW_WORDS.map(([key]) => key))
   const secrets = keys.filter((key) => key.startsWith("overview.health.secret."))
-  assert.equal(new Set(secrets).size, SECRET_REASONS.length + 1)
+  // One text for each reason, one for a later reason, and one more for a
+  // character that only a shared secret refuses.
+  assert.equal(new Set(secrets).size, SECRET_REASONS.length + 2)
   for (const key of secrets) assert.ok(table.has(key), `the words table has no ${key}`)
 })
 
@@ -195,10 +200,7 @@ test("each problem that the helpers give has its line of help", () => {
       })),
     ] as Health["zones"],
     local_root: { zone: "root", not_in_use: { reason: "withdrawn", since: 0, words: "a set failed" } },
-    secrets: [...SECRET_REASONS, laterWord<SecretReason>("expired")].map((reason) => ({
-      name: "tls_pkcs12_password" as const,
-      reason,
-    })),
+    secrets: SECRETS_OF_BOTH_KINDS,
   }
   const info = { waits_for_restart: ["listen"] } as unknown as Info
   const problems = [
@@ -257,6 +259,7 @@ test("each problem that the helpers give has its line of help", () => {
     "secret.kind",
     "secret.directory_kind",
     "secret.value",
+    "secret.value_shared",
     "secret.unread",
     "secret.unsettled",
     "secret.other",

@@ -1015,7 +1015,7 @@
         "keep_days": {
           "label": "Keep the audit for",
           "short": "How long the audit keeps who did what.",
-          "help": "How long the audit keeps who did what, and when: 30 to 3650 days, and 365 by default. After that, the server deletes an old login and an old action, such as a flush of the cache. An old change of the settings goes from the audit too, with its values and who made it. A change of an account stays, and so does a change of the settings that a rollback can still reach. Only an admin can change this setting. A change applies with no restart: the server cleans up about every ten minutes, and then a lower number also deletes the entries that are older. Nobody can bring them back. For example, with 90, the audit still says who changed the forwarders two months ago."
+          "help": "How long the audit keeps who did what, and when: 30 to 3650 days, and 365 by default. After that, the server deletes an old login and an old action, such as a flush of the cache. An old change of the settings goes from the audit too, with its values and who made it. A change of an account stays, and so does a change of the settings that a rollback can still reach. Only an admin can change this setting. A change applies with no restart: the server cleans up about every ten minutes, and then a lower number also deletes the entries that are older. Nobody can bring them back. This clean-up deletes nothing until the server ran for a day with a steady clock. A change of the records of a zone goes after 90 days, whatever this number is. For example, with 90, the audit still says who changed the forwarders two months ago."
         }
       },
       "zones": {
@@ -1443,7 +1443,7 @@
       "console_url": {
         "label": "Where people open the console",
         "short": "The address that a provider of logins sends the browser back to.",
-        "help": "The address where people open this console, such as https://dns1.lan:5343. A provider is a service that checks who a person is, and after a login there it sends the browser back to this address. This version offers no login at a provider yet, so the setting changes nothing else. You can only read it here, because no account can change it through the API. Write it in node.toml on the machine of the server. An older release refuses a file with this setting, so remove the line before you go back to one."
+        "help": "The address where people open this console, such as https://dns1.lan:5343. A provider is a service that checks who a person is, and after a login there it sends the browser back to this address. This version offers no login at a provider yet, so the setting changes nothing else. You can only read it here, because no account can change it through the API. Write it in node.toml on the machine of the server. Write https, the host in lower case and the port alone, with no / at the end and no :443. An older release refuses a file with this setting, so remove the line before you go back to one."
       },
       "api_listen": {
         "label": "API address",
@@ -2146,12 +2146,13 @@
         "too_large": "The server cannot read the secret {{name}}: its file is longer than 1024 bytes",
         "not_utf8": "The server cannot read the secret {{name}}: its file is not UTF-8 text",
         "bad_character": "The server cannot read the secret {{name}}: its file holds a NUL or a line break",
+        "bad_character_shared": "The server cannot read the secret {{name}}: its file holds a character that is not printable ASCII",
         "unread": "The server cannot read the secret {{name}}: its file does not open or does not read",
-        "directory_link": "The server cannot read the secret {{name}}: secrets/ or secrets/node/ is a symbolic link",
-        "directory_not_a_directory": "The server cannot read the secret {{name}}: secrets/ or secrets/node/ is not a directory",
-        "directory_wrong_owner": "The server cannot read the secret {{name}}: another account owns secrets/ or secrets/node/",
-        "directory_wrong_mode": "The server cannot read the secret {{name}}: the mode of secrets/ or secrets/node/ is not 0700",
-        "directory_unread": "The server cannot read the secret {{name}}: secrets/ or secrets/node/ does not open or does not read",
+        "directory_link": "The server cannot read the secret {{name}}: secrets/ or {{directory}} is a symbolic link",
+        "directory_not_a_directory": "The server cannot read the secret {{name}}: secrets/ or {{directory}} is not a directory",
+        "directory_wrong_owner": "The server cannot read the secret {{name}}: another account owns secrets/ or {{directory}}",
+        "directory_wrong_mode": "The server cannot read the secret {{name}}: the mode of secrets/ or {{directory}} is not 0700",
+        "directory_unread": "The server cannot read the secret {{name}}: secrets/ or {{directory}} does not open or does not read",
         "unsettled": "The last change of the secret {{name}} did not end in a known state",
         "other": "The server cannot read the secret {{name}}, for the reason {{reason}}"
       },
@@ -2316,13 +2317,14 @@
           "resetCopy": "If you cannot do that, make sure that a primary answers, because a reset deletes the copy here. Then stop this server, run tadoru zone witness reset with the DNS name of the zone, such as home.arpa, and start the server. The zone transfers again."
         },
         "secret": {
-          "mode": "A secret of this node, such as a password, is a file under secrets/node/ of the state root of the server. The server reads it only where the file has the mode 0600 and the directories secrets/ and secrets/node/ have the mode 0700, so no other account can read it. Run chmod 600 on the file, or chmod 700 on the directory, then restart the server.",
-          "owner": "A secret of this node, such as a password, is a file under secrets/node/ of the state root of the server. The server reads it only where the account that runs the server owns the file and the directories secrets/ and secrets/node/. As root, give them to that account with chown, then restart the server.",
-          "kind": "A secret of this node, such as a password, is a regular file under secrets/node/ of the state root of the server. The server follows no symbolic link, so no other file can take its place. Put a regular file at the path, then restart the server. Or remove it, and the secret is then not set.",
+          "mode": "A secret, such as a password, is a file under {{directory}} of the state root of the server. The server reads it only where the file has the mode 0600 and the directories secrets/ and {{directory}} have the mode 0700, so no other account can read it. Run chmod 600 on the file, or chmod 700 on the directory, then restart the server.",
+          "owner": "A secret, such as a password, is a file under {{directory}} of the state root of the server. The server reads it only where the account that runs the server owns the file and the directories secrets/ and {{directory}}. As root, give them to that account with chown, then restart the server.",
+          "kind": "A secret, such as a password, is a regular file under {{directory}} of the state root of the server. The server follows no symbolic link, so no other file can take its place. Put a regular file at the path, then restart the server. Or remove it, and the secret is then not set.",
           "hard_link": "A secret is a file under secrets/ of the state root of the server. The server reads it only where the file has one name, so nobody can read or change it through another one. Remove the other name of the file, or write the secret again.",
-          "directory_kind": "The secrets of this node, such as a password, are files in the directories secrets/ and secrets/node/ of the state root of the server. The server follows no symbolic link, so no other directory can take their place. Put a real directory at the path, then restart the server. A removal of secrets/ or secrets/node/ clears every secret of the node.",
-          "value": "A secret of this node, such as a password, is a file under secrets/node/ of the state root of the server. It holds 1 to 1024 bytes of UTF-8 text, with no NUL and no line break, also not at the end. Write the value again in that form, then restart the server. Or remove the file, and the secret is then not set.",
-          "unread": "A secret of this node, such as a password, is a file under secrets/node/ of the state root of the server. The server could not open or read the file or its directory, for example because of the permissions of the state root or a fault of the disk. Fix the cause, then restart the server.",
+          "directory_kind": "The secrets of the server, such as a password, are files in the directories secrets/ and {{directory}} of the state root of the server. The server follows no symbolic link, so no other directory can take their place. Put a real directory at the path, then restart the server. A removal of either directory clears every secret in it.",
+          "value": "A secret, such as a password, is a file under {{directory}} of the state root of the server. It holds 1 to 1024 bytes of UTF-8 text, with no NUL and no line break, also not at the end. Write the value again in that form, then restart the server. Or remove the file, and the secret is then not set.",
+          "value_shared": "A secret, such as a password, is a file under {{directory}} of the state root of the server. This one holds 1 to 1024 bytes of printable ASCII, which is the space, the letters without accents, the digits and the usual signs, with no line break, also not at the end. Write the value again in that form, then restart the server. Or remove the file, and the secret is then not set.",
+          "unread": "A secret, such as a password, is a file under {{directory}} of the state root of the server. The server could not open or read the file or its directory, for example because of the permissions of the state root or a fault of the disk. Fix the cause, then restart the server.",
           "unsettled": "The last write or removal of the secret ended in a state that the server does not know, so it cannot say which value is on the disk. You do not have to do anything: a restart of the server, or the next change of the secret, reads the disk again.",
           "other": "A newer server gives a reason that this console does not know. The log of the server names the file and the reason."
         },
