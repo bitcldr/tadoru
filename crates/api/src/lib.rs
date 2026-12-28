@@ -2727,9 +2727,11 @@ mod tests {
     /// A page of 1,000 long rows does not fit the buffers of the socket, so hyper and the socket
     /// hold its last bytes. The lease of the client that went away comes back at once. The two
     /// others hold theirs up to the leased deadline, and give it back by the shutdown bound from
-    /// it, with one second of slack. The two bounds are short here: 5 seconds and 2. Breaks:
+    /// it, with one second of slack. The two bounds are short here: 8 seconds and 2. Breaks:
     /// register a leased body with the 30 seconds of a whole body, and the leases come back late.
-    /// No wait on the watch in the task of a socket connection, and they never come back.
+    /// No wait on the watch in the task of a socket connection, and they never come back. A
+    /// connection that ends with an error waits for the watch before its task ends, and the lease of
+    /// the client that went away comes back with the deadline.
     #[cfg(all(unix, debug_assertions))]
     #[tokio::test(flavor = "multi_thread")]
     async fn a_leased_page_on_the_socket_gives_its_lease_back_by_its_bound() {
@@ -2737,7 +2739,7 @@ mod tests {
         const AT_MOST: std::time::Duration = std::time::Duration::from_secs(10);
         let slack = std::time::Duration::from_secs(1);
         let bounds = SocketBounds {
-            leased: std::time::Duration::from_secs(5),
+            leased: std::time::Duration::from_secs(8),
             shutdown: std::time::Duration::from_secs(2),
         };
         let (_log, running) = testing::filled_log().await;
@@ -2767,6 +2769,12 @@ mod tests {
         assert!(
             testing::within(AT_MOST, || leases() == 2).await,
             "the page of the client that went away kept its lease"
+        );
+        // Else its lease can have come back with the deadline of its page.
+        let back = sent.elapsed();
+        assert!(
+            back < bounds.leased - slack,
+            "the lease of the client that went away came back after {back:?}"
         );
         tokio::time::sleep_until(sent + bounds.leased - slack).await;
         assert_eq!(leases(), 2, "a lease went before the deadline");

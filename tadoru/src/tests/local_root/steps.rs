@@ -2,7 +2,7 @@
 //! refused copy, two restarts, and the copies that the try refuses. Each test has its own server
 //! and its own directories.
 //!
-//! A refresh ask meets a floor of a minute from the start of the last try, `full` too, so each test
+//! A refresh ask meets the floor [`FLOOR`] from the start of the last try, `full` too, so each test
 //! that asks again waits for it.
 
 use super::scratch::name;
