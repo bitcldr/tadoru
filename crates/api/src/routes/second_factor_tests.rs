@@ -7,7 +7,7 @@ use axum::http::Request;
 use tadoru_core::totp::{TotpSeed, TotpStep};
 
 use super::*;
-use crate::routes::login::hooks;
+use crate::routes::login::{factor_on, factor_on_again, hooks};
 
 const WRONG: &str = "not the passphrase";
 const REASON: &str = "a second factor is on, and this build cannot check it";
@@ -304,9 +304,11 @@ async fn a_factor_that_does_not_read_counts_as_on() {
         let log = kept.text();
         assert!(log.contains("counts as on"), "{uses:?}: {log}");
         assert!(log.contains(REASON), "{uses:?}: {log}");
-        // The write asks again and refuses too, so its line would show that the first asks let the password pass.
-        assert!(!log.contains("in the write of"), "{uses:?}: {log}");
         assert_eq!(written(&state), before, "{uses:?}");
+        // The write refuses with the same answer, so the two asks before it are held to the rule apart from it.
+        let tester = tester(&state);
+        assert!(factor_on(&state.auth, &tester), "{uses:?}");
+        assert!(factor_on_again(&state.auth, &tester), "{uses:?}");
     }
 }
 
