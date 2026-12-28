@@ -43,6 +43,8 @@ mod blocking_sources;
 mod blocking_state;
 #[path = "routes/code.rs"]
 mod code;
+#[path = "routes/enrollment.rs"]
+mod enrollment;
 #[path = "routes/files.rs"]
 mod files;
 #[path = "routes/first_admin.rs"]
@@ -101,6 +103,7 @@ use files::still_carried;
 pub use files::{ClientGroup, ClientPolicy, ClientRow, settings_payload};
 pub(crate) use files::{ServerPatch, names_one_thing_twice, replace_payload};
 // The tests of `settings_file` read these at the path that they had in this module.
+pub use enrollment::{Enrollment, FactorTurnedOn, FirstCode};
 #[cfg(test)]
 pub(crate) use files::{
     clients_file_at, clients_file_on, file_text, file_text_at, patch_file, replace_file,
@@ -280,7 +283,9 @@ pub fn router() -> Router<ApiState> {
         )
         .route(
             "/accounts/{account}/totp",
-            axum::routing::delete(second_factor::take_factor),
+            axum::routing::post(enrollment::begin_factor)
+                .put(enrollment::confirm_factor)
+                .delete(second_factor::take_factor),
         )
         .route(
             "/tokens",
@@ -1412,6 +1417,8 @@ pub(crate) fn now_seconds() -> i64 {
         sessions::end_account_sessions,
         account_tokens::create_account_token,
         second_factor::renew_recovery_codes,
+        enrollment::begin_factor,
+        enrollment::confirm_factor,
         second_factor::take_factor,
         accounts::set_password,
         files::clients,
@@ -1529,6 +1536,9 @@ pub(crate) fn now_seconds() -> i64 {
         ProofAlone,
         NewRecoveryCodes,
         FactorOff,
+        Enrollment,
+        FirstCode,
+        FactorTurnedOn,
         Proof,
         ChangedAccount,
         NewGroupMember,
@@ -1774,7 +1784,9 @@ impl utoipa::Modify for HealthIsEither {
 ///   object in place of `password`. `POST /api/accounts` takes a first password, `PATCH
 ///   /api/accounts/{account}` takes `disabled`, and an account that is off has `disabled_at`.
 ///   `POST /api/accounts/{account}/tokens` is new and takes the same object.
-pub const CONTRACT_VERSION: &str = "7";
+/// - 8: a person can turn a second factor on. From then on, `POST /api/session` with the right password and
+///   no code answers 401 `code-needed`, and each `proof` of that account needs a `code` too.
+pub const CONTRACT_VERSION: &str = "8";
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]

@@ -1458,10 +1458,11 @@ fn the_debug_report_and_the_key_import_alone_are_on_the_socket_alone() {
     );
 }
 
-/// The bodies of these rows alone go through the wiped path, because they hold a secret: the change
-/// of the PKCS #12 file and its password, the write of a shared secret and the two new API tokens with
-/// their password, at 16 KiB each, the removal of a second factor, at 17 KiB, the `POST` of a TSIG key, at 4 KiB, and the import of a signing key, at
-/// 8 KiB. Break: set `wiped` on another row, or take it from one of these.
+/// The bodies of these rows alone go through the wiped path, because they hold a secret: the change of the PKCS #12
+/// file and its password, the write of a shared secret, the two new API tokens with their password, new recovery
+/// codes and the two steps of a second factor, at 16 KiB each. The removal of a second factor has 17 KiB, the `POST`
+/// of a TSIG key 4 KiB, and the import of a signing key 8 KiB. Break: set `wiped` on another row, or take it from one
+/// of these.
 #[test]
 fn the_wiped_bodies_are_those_with_a_secret() {
     let wiped: Vec<_> = ROUTES
@@ -1487,6 +1488,8 @@ fn the_wiped_bodies_are_those_with_a_secret() {
                 "/api/accounts/{account}/recovery-codes",
                 SMALL_BODY
             ),
+            (Method::POST, "/api/accounts/{account}/totp", SMALL_BODY),
+            (Method::PUT, "/api/accounts/{account}/totp", SMALL_BODY),
             (Method::DELETE, "/api/accounts/{account}/totp", REMOVAL_BODY),
         ]
     );

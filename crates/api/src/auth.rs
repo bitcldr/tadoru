@@ -956,6 +956,21 @@ pub async fn current_session(
     }
 }
 
+/// Who is calling for a change of the own session, with its forgery token, and the row of the session as this
+/// request proved it. An API token is refused.
+pub(crate) async fn changing_session(
+    state: &ApiState,
+    headers: &HeaderMap,
+    client: crate::guard::Client,
+    now: impl Fn() -> i64,
+) -> Result<(Caller, state::Session), Problem> {
+    asked(client, Needs::Own)?;
+    let (caller, session) = prove(state, headers, client.0, now, Changes::Yes).await?;
+    caller.has(state, Needs::Own)?;
+    crate::routes::session_alone(&caller)?;
+    Ok((caller, session.ok_or_else(not_a_session)?))
+}
+
 /// The 400 of a route for a session cookie that a bearer token called.
 pub(crate) fn not_a_session() -> Problem {
     Problem::bad_request("this is for a session cookie, and you sent a token")

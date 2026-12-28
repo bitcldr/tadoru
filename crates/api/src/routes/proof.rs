@@ -31,7 +31,7 @@ pub struct Proof {
     password: String,
     /// The code of the second factor, where your account has one: the six digits that the app on your phone shows,
     /// or a recovery code. Each code works once, and a change that is refused does not use it up. An account with no
-    /// second factor ignores it, and this version of the server lets nobody turn one on yet.
+    /// second factor ignores it.
     #[serde(default)]
     #[schema(nullable = false, example = "123 456")]
     code: Option<String>,

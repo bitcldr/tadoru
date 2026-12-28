@@ -69,7 +69,7 @@ pub(super) enum Takes {
     /// A code of the phone or a recovery code.
     Either,
     /// A code of the phone alone. The route makes new recovery codes, and one that is used up for them leaves the
-    /// person with nothing where the answer gets lost.
+    /// person with nothing where the answer gets lost. The first code of a new seed is of this kind too.
     PhoneAlone,
 }
 
@@ -138,6 +138,11 @@ pub(super) enum Refused {
     WrongRecovery,
 }
 
+/// Whether the clock of the server is known to be wrong at `wall`, so no code of a phone can be judged.
+pub(super) fn is_clock_wrong(clock: Option<&ClockGate>, wall: SystemTime) -> bool {
+    clock.is_some_and(|gate| gate.clock(wall, Instant::now()) == Clock::Wrong)
+}
+
 impl Judge {
     pub(super) fn new(state: &ApiState, code: Option<LoginCode>) -> Self {
         Self {
@@ -186,11 +191,7 @@ impl Judge {
         let mut place = match code {
             LoginCode::Recovery(_) => None,
             LoginCode::Totp(_) => {
-                let wrong_clock = self
-                    .clock
-                    .as_ref()
-                    .is_some_and(|gate| gate.clock(wall, Instant::now()) == Clock::Wrong);
-                if wrong_clock {
+                if is_clock_wrong(self.clock.as_deref(), wall) {
                     return Ok(Judged::Refused(Refused::ClockWrong));
                 }
                 let codes = &self.attempts.codes;
@@ -285,21 +286,7 @@ impl Refused {
                     }
                 },
             ),
-            Self::ClockWrong => Problem::new(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "clock-wrong",
-                "The clock of the server is wrong",
-                match takes {
-                    Takes::Either => {
-                        "the server cannot judge a code of your phone, because its clock reads earlier than its build. A \
-                         recovery code works"
-                    }
-                    Takes::PhoneAlone => {
-                        "the server cannot judge a code of your phone, because its clock reads earlier than its build. \
-                         Set the clock first, because a recovery code does not work here"
-                    }
-                },
-            ),
+            Self::ClockWrong => clock_wrong(takes),
             Self::TooMany(wait) => too_many(wait, takes),
             Self::WrongPhone => {
                 wrong_code(name, "phone", whence);
@@ -336,7 +323,7 @@ fn wrong_code(name: &str, kind: &str, whence: Whence) {
 }
 
 /// The 401 of a wrong or a used code.
-fn not_the_code() -> Problem {
+pub(super) fn not_the_code() -> Problem {
     Problem::new(
         StatusCode::UNAUTHORIZED,
         "code-wrong",
@@ -345,8 +332,27 @@ fn not_the_code() -> Problem {
     )
 }
 
+/// The 503 of a server whose clock is wrong, so no code of a phone is judged.
+pub(super) fn clock_wrong(takes: Takes) -> Problem {
+    Problem::new(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "clock-wrong",
+        "The clock of the server is wrong",
+        match takes {
+            Takes::Either => {
+                "the server cannot judge a code of your phone, because its clock reads earlier than its build. A recovery \
+                 code works"
+            }
+            Takes::PhoneAlone => {
+                "the server cannot judge a code of your phone, because its clock reads earlier than its build. Set the \
+                 clock first, because a recovery code does not work here"
+            }
+        },
+    )
+}
+
 /// The 429 of an account with too many wrong codes.
-fn too_many(wait: Duration, takes: Takes) -> Problem {
+pub(super) fn too_many(wait: Duration, takes: Takes) -> Problem {
     let seconds = u32::try_from(wait.as_secs().saturating_add(1)).unwrap_or(u32::MAX);
     let hours = seconds.div_ceil(60 * 60);
     let way = match takes {

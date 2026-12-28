@@ -838,8 +838,8 @@ pub struct NewPassword {
     /// an administrator setting somebody else's.
     pub current: Option<String>,
     /// The code of the second factor, beside `current`, where your account has one: the six digits that the app on
-    /// your phone shows, or a recovery code. An account with no second factor ignores it, and this version of the
-    /// server lets nobody turn one on yet. For the password of another account, the code is in `proof`.
+    /// your phone shows, or a recovery code. An account with no second factor ignores it.
+    /// For the password of another account, the code is in `proof`.
     #[serde(default)]
     #[schema(nullable = false, example = "123 456")]
     pub code: Option<String>,

@@ -3113,6 +3113,28 @@ export type EmptySource = {
 };
 
 /**
+ * A seed that waits for its first code, shown once.
+ */
+export type Enrollment = {
+    /**
+     * The id of this seed. Send it back with the first code. It is no secret.
+     */
+    enrollment: string;
+    /**
+     * The last moment for its first code, in seconds since the Unix epoch. It is 10 minutes after the start.
+     */
+    expires_at: number;
+    /**
+     * The same seed as a link, for the QR code that an app reads.
+     */
+    link: string;
+    /**
+     * The seed in base32, for an app that takes a typed one. The server never shows it again.
+     */
+    secret: string;
+};
+
+/**
  * What a value of one type is.
  */
 export type EntryKind = 'records' | 'no-records' | 'failed' | 'no-name';
@@ -3210,6 +3232,36 @@ export type FactorOff = {
 };
 
 /**
+ * A second factor that is on now, with its recovery codes, shown once.
+ */
+export type FactorTurnedOn = {
+    /**
+     * The new forgery token of this session. The old one does not work any more.
+     */
+    csrf: string;
+    /**
+     * Ten codes for a lost phone. Each works once, in place of a code of the phone. The server keeps only a hash of
+     * each, so nobody can read them again.
+     */
+    recovery_codes: [
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string
+    ];
+    /**
+     * How many other sessions of the account ended.
+     */
+    sessions_ended: number;
+};
+
+/**
  * A change the server refused.
  */
 export type Failure = {
@@ -3277,6 +3329,20 @@ export type FileDifference = {
      * and this does not show it.
      */
     settings?: Array<SettingDifference>;
+};
+
+/**
+ * The first code of a seed that waits.
+ */
+export type FirstCode = {
+    /**
+     * The six digits that the app on your phone shows for this seed.
+     */
+    code: string;
+    /**
+     * The `enrollment` of the answer with the seed.
+     */
+    enrollment: string;
 };
 
 /**
@@ -5112,7 +5178,7 @@ export type Login = {
     /**
      * The code of the second factor, where the account has one: the six digits that the app on your phone shows, or
      * a recovery code. Spaces and `-` in it count for nothing. Each code works once. An account with no second
-     * factor ignores it, and this version of the server lets nobody turn one on yet.
+     * factor ignores it.
      */
     code?: string;
     /**
@@ -5391,8 +5457,8 @@ export type NewGroupMember = {
 export type NewPassword = {
     /**
      * The code of the second factor, beside `current`, where your account has one: the six digits that the app on
-     * your phone shows, or a recovery code. An account with no second factor ignores it, and this version of the
-     * server lets nobody turn one on yet. For the password of another account, the code is in `proof`.
+     * your phone shows, or a recovery code. An account with no second factor ignores it.
+     * For the password of another account, the code is in `proof`.
      */
     code?: string;
     /**
@@ -7049,7 +7115,7 @@ export type Proof = {
     /**
      * The code of the second factor, where your account has one: the six digits that the app on your phone shows,
      * or a recovery code. Each code works once, and a change that is refused does not use it up. An account with no
-     * second factor ignores it, and this version of the server lets nobody turn one on yet.
+     * second factor ignores it.
      */
     code?: string;
     /**
@@ -13723,6 +13789,161 @@ export type TakeFactorResponses = {
 };
 
 export type TakeFactorResponse = TakeFactorResponses[keyof TakeFactorResponses];
+
+export type BeginFactorData = {
+    /**
+     * The current password of your account. It has no second factor yet, so a `code` is ignored
+     */
+    body: ProofAlone;
+    headers: {
+        /**
+         * The forgery token from the session, which this route always needs, because it takes a session alone
+         */
+        'x-csrf-token': string;
+    };
+    path: {
+        /**
+         * The id of your own account
+         */
+        account: string;
+    };
+    query?: never;
+    url: '/api/accounts/{account}/totp';
+};
+
+export type BeginFactorErrors = {
+    /**
+     * A body that is not JSON (`unreadable-body`). Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.
+     */
+    400: Problem;
+    /**
+     * The password in `proof` is not the one of your account, which counts as a failed login. The answer has `setting` set to `proof`. Or: your account changed during the request, and nothing was written. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     */
+    401: Problem;
+    /**
+     * The account is not your own one, with the same words for an id that is not there. Or (`proof-needed`): no `proof`, with `setting` set to `proof`, or an API token asked. An API token, which is no person (`proof-needed`), or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     */
+    403: Problem;
+    /**
+     * The body was not whole 10 seconds after the head (`body-too-slow`).
+     */
+    408: Problem;
+    /**
+     * Your account has a second factor that is on (`factor-on`). Take it away first
+     */
+    409: Problem;
+    /**
+     * The body passes the limit of this route, 16 KiB (`body-too-large`).
+     */
+    413: Problem;
+    /**
+     * The content type is not `application/json`
+     */
+    415: Problem;
+    /**
+     * A `code` that is no code (`invalid-code`), a field of the wrong type or a field that the body does not have
+     */
+    422: Problem;
+    /**
+     * Too many wrong passwords from your address, for your account or for all accounts together. `Retry-After` has the wait. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     */
+    429: Problem;
+    /**
+     * Reading the account or writing the seed failed, and nothing changed. Or: the stored password of the account is damaged
+     */
+    500: Problem;
+    /**
+     * Too many passwords are being checked at once. Or: the server has no key to seal the seed with now (`no-seal-key`), and its log says why. Or: the request took too long (`out-of-time`, `still-writing`). Send it again. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
+     */
+    503: Problem;
+};
+
+export type BeginFactorError = BeginFactorErrors[keyof BeginFactorErrors];
+
+export type BeginFactorResponses = {
+    /**
+     * The seed, shown this once only
+     */
+    200: Enrollment;
+};
+
+export type BeginFactorResponse = BeginFactorResponses[keyof BeginFactorResponses];
+
+export type ConfirmFactorData = {
+    body: FirstCode;
+    headers: {
+        /**
+         * The forgery token from the session, which this route always needs, because it takes a session alone
+         */
+        'x-csrf-token': string;
+    };
+    path: {
+        /**
+         * The id of your own account
+         */
+        account: string;
+    };
+    query?: never;
+    url: '/api/accounts/{account}/totp';
+};
+
+export type ConfirmFactorErrors = {
+    /**
+     * A body that is not JSON (`unreadable-body`). Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.
+     */
+    400: Problem;
+    /**
+     * The code is wrong (`code-wrong`), with `setting` set to `code`. The seed still waits. Or: your session or your account changed during the request, and nothing was written. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     */
+    401: Problem;
+    /**
+     * The account is not your own one, with the same words for an id that is not there. Or: an API token asked (`proof-needed`). An API token, which is no person (`proof-needed`), or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     */
+    403: Problem;
+    /**
+     * The body was not whole 10 seconds after the head (`body-too-slow`).
+     */
+    408: Problem;
+    /**
+     * The seed that `enrollment` names does not wait any more: another one took its place, it is older than 10 minutes, or there is none (`enrollment-replaced`). The code was not judged. Or: a second factor is on already (`factor-on`)
+     */
+    409: Problem;
+    /**
+     * The body passes the limit of this route, 16 KiB (`body-too-large`).
+     */
+    413: Problem;
+    /**
+     * The content type is not `application/json`
+     */
+    415: Problem;
+    /**
+     * A `code` that has no six digits (`invalid-code`), a field that is not there or of the wrong type, or a field that the body does not have
+     */
+    422: Problem;
+    /**
+     * The account had 10 wrong codes in the last 24 hours, so no code of a phone is judged (`too-many-codes`). `Retry-After` has the wait, and a new password ends it. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     */
+    429: Problem;
+    /**
+     * Reading the account or the write failed, and no second factor is on
+     */
+    500: Problem;
+    /**
+     * The clock of the server is wrong, so no code of a phone is judged (`clock-wrong`). Or: the server cannot open the seed (`no-seal-key`), so begin again. Or: the request took too long before its write (`out-of-time`), or during it, and then the second factor can be on (`still-writing`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
+     */
+    503: Problem;
+};
+
+export type ConfirmFactorError = ConfirmFactorErrors[keyof ConfirmFactorErrors];
+
+export type ConfirmFactorResponses = {
+    /**
+     * The second factor is on. `Set-Cookie` has the new cookie of this session, which ends when the old one did. The answer carries `Cache-Control: no-store` and `Vary: Cookie`
+     */
+    200: FactorTurnedOn;
+};
+
+export type ConfirmFactorResponse = ConfirmFactorResponses[keyof ConfirmFactorResponses];
 
 export type AuditData = {
     body?: never;

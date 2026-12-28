@@ -451,8 +451,9 @@ on an address that only you can reach.
 
 ## The code of a second factor
 
-This version of the server lets nobody turn on a second factor yet. It has only the answers for an account
-that has one, new recovery codes and the removal, so a page or a script can learn them first.
+A second factor is an app on your phone that shows a new code of six digits every 30 seconds. An account that
+has one needs the code beside the password. Each person [turns it on](#turn-a-second-factor-on) for the own
+account.
 
 `GET /api/session` says in `second_factor_since` since when the second factor of your account is on, and in
 `recovery_codes_left` how many recovery codes are not used yet. The two are absent where no factor is on.
@@ -487,6 +488,36 @@ Each wrong code came with the right password, so somebody has that password. The
 says in `wrong_codes_before` how many wrong codes came since the last good one. If they are not yours,
 change your password. After 10 of them, the audit gets one row `codes-guessed`, and `GET /api/health`
 lists the account in `guessed_codes` to an admin.
+
+### Turn a second factor on
+
+Two requests turn a second factor on for your own account. Nobody does it for somebody else, also no administrator. Both
+need a session, so an API token gets 403 `proof-needed`.
+
+1. Send `POST /api/accounts/{account}/totp` with [your password again](#your-password-again). The answer has a new secret,
+   once: as `link` for a QR code, and as `secret` for an app that takes a typed one.
+2. Scan the link with the app on your phone.
+3. Send `PUT /api/accounts/{account}/totp` in the next 10 minutes, with `enrollment` of the first answer and the `code`
+   that the app shows.
+
+Until step 3 works, a login needs no code. If the first answer does not reach you, send step 1 again. The new secret takes
+the place of the one before. So `enrollment` names the secret that you scanned. If another one waits by then, or if the 10
+minutes are over, step 3 gets 409 `enrollment-replaced`, and the server does not look at the code.
+
+The answer of step 3 has ten recovery codes, once. Write them down, because they are the way in if the phone is lost. The
+answer also gives your session a new cookie, and a new forgery token in `csrf`. The old ones stop working, so a copy that
+somebody took before is worth nothing. Your other sessions end. The API tokens stay, so revoke each one that you do not
+know. The history gets a row `totp-on`.
+
+If the answer of step 3 does not reach you, log in with your password and the next code of your phone. Then make
+[new recovery codes](#new-recovery-codes).
+
+A wrong code at step 3 counts as one of the 10 wrong codes of the account, but it writes no row `codes-guessed`. After 10
+of them, wait or set a new password. A second factor that is on starts a new count.
+
+The server seals each secret with a key in the file `secrets/accounts/seal.key`, which it makes for the first one. If it
+cannot make or read that file, step 1 gets 503 `no-seal-key`, nothing changes, and the log says why. If a second factor is
+on already, the answer is 409 `factor-on`. For a new phone, take the old one away first.
 
 ### New recovery codes
 
@@ -716,8 +747,6 @@ tadoru accounts enable bob
 A new password does not turn the account on.
 
 ### Take a second factor away
-
-No page and no route of this build sets up a second factor yet. The ways back come first.
 
 `DELETE /api/accounts/{account}/totp` takes the second factor of an account away, with its recovery codes. It needs a
 session and [your password again](#your-password-again):

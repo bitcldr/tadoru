@@ -27,7 +27,7 @@ pub struct Login {
     pub password: String,
     /// The code of the second factor, where the account has one: the six digits that the app on your phone shows, or
     /// a recovery code. Spaces and `-` in it count for nothing. Each code works once. An account with no second
-    /// factor ignores it, and this version of the server lets nobody turn one on yet.
+    /// factor ignores it.
     #[serde(default)]
     #[schema(nullable = false, example = "123 456")]
     pub code: Option<String>,

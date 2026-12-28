@@ -1168,6 +1168,20 @@ pub const ROUTES: &[Route] = &[
         SMALL_BODY,
         Ledger::Accounts,
     ),
+    person_change(
+        Method::POST,
+        "/api/accounts/{account}/totp",
+        Needs::Own,
+        SMALL_BODY,
+        Ledger::None("a seed that waits for its first code changes nothing for the account"),
+    ),
+    person_change(
+        Method::PUT,
+        "/api/accounts/{account}/totp",
+        Needs::Own,
+        SMALL_BODY,
+        Ledger::Accounts,
+    ),
     // An administrator takes the one of another account away, which the handler asks for before it reads.
     person_change(
         Method::DELETE,

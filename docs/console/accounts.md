@@ -497,8 +497,8 @@ has three columns:
   - "Changed bob in a way that this server does not know", for a change that a newer server wrote
     before you went back to this version
 
-This version of the server lets nobody turn on a second factor or make new recovery codes yet. So no row
-says one of the two yet.
+The console has no page yet that turns on a second factor or makes new recovery codes. The
+[API of the server](../server/accounts.md#turn-a-second-factor-on) does both.
 
 If the server is newer than this console, a change that the console does not know shows the word of
 the server, then the name, such as "lock: bob". On a phone, the time and who are on the first line of each row, and the change is on

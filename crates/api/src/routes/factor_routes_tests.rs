@@ -856,3 +856,6 @@ fn the_answer_with_ten_codes_fits_its_room() {
     assert_eq!(codes_of(std::str::from_utf8(&text).unwrap()).len(), 10);
     assert!(rendered(&new, text.len() / 2).is_none());
 }
+
+#[path = "enrollment_tests.rs"]
+mod enrollment;

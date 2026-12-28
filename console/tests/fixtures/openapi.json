@@ -7,7 +7,7 @@
       "name": "Apache-2.0",
       "identifier": "Apache-2.0"
     },
-    "version": "7"
+    "version": "8"
   },
   "paths": {
     "/api/account-groups": {
@@ -2814,6 +2814,366 @@
       }
     },
     "/api/accounts/{account}/totp": {
+      "put": {
+        "tags": ["accounts"],
+        "summary": "Turn the second factor of your own account on with its first code.",
+        "description": "The answer has ten recovery codes, once, and a new cookie and a new forgery token for this session. The old ones\nstop working. Your other sessions end, and the API tokens stay. From now on a login asks for a code. If you do not\nget the answer, log in with your password and the next code of your phone, and make new recovery codes.\n\n`enrollment` names the seed of your last `POST`. A wrong code counts with the other wrong codes of the account.\n\nRole: any role, for your own account alone.",
+        "operationId": "confirm_factor",
+        "parameters": [
+          {
+            "name": "account",
+            "in": "path",
+            "description": "The id of your own account",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "b470dfe3a6d01b92"
+          },
+          {
+            "name": "x-csrf-token",
+            "in": "header",
+            "description": "The forgery token from the session, which this route always needs, because it takes a session alone",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FirstCode"
+              },
+              "example": {
+                "code": "123 456",
+                "enrollment": "5f0c6a1e9b7d42388c1f0a2b3c4d5e6f"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The second factor is on. `Set-Cookie` has the new cookie of this session, which ends when the old one did. The answer carries `Cache-Control: no-store` and `Vary: Cookie`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FactorTurnedOn"
+                },
+                "example": {
+                  "csrf": "3635e66ffa341ec61f379781d219408e302da11d0c9731cbd10b6ba83dd74309",
+                  "recovery_codes": [
+                    "k7qd-2m7x-aaaa-bbbb",
+                    "a2b3-c4d5-e6f7-g2h3",
+                    "m4n5-p6q7-r2s3-t4u5",
+                    "b7c6-d5e4-f3g2-h7i6",
+                    "q2w3-e4r5-t6y7-u2i3",
+                    "z7x6-c5v4-b3n2-m7a6",
+                    "s2d3-f4g5-h6j7-k2l3",
+                    "p7o6-i5u4-y3t2-r7e6",
+                    "w2q3-a4s5-d6f7-g3h4",
+                    "j5k6-l7m2-n3b4-v5c6"
+                  ],
+                  "sessions_ended": 1
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A body that is not JSON (`unreadable-body`). Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The code is wrong (`code-wrong`), with `setting` set to `code`. The seed still waits. Or: your session or your account changed during the request, and nothing was written. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The account is not your own one, with the same words for an id that is not there. Or: an API token asked (`proof-needed`). An API token, which is no person (`proof-needed`), or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "The body was not whole 10 seconds after the head (`body-too-slow`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The seed that `enrollment` names does not wait any more: another one took its place, it is older than 10 minutes, or there is none (`enrollment-replaced`). The code was not judged. Or: a second factor is on already (`factor-on`)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body passes the limit of this route, 16 KiB (`body-too-large`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "The content type is not `application/json`",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "A `code` that has no six digits (`invalid-code`), a field that is not there or of the wrong type, or a field that the body does not have",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "The account had 10 wrong codes in the last 24 hours, so no code of a phone is judged (`too-many-codes`). `Retry-After` has the wait, and a new password ends it. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Reading the account or the write failed, and no second factor is on",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The clock of the server is wrong, so no code of a phone is judged (`clock-wrong`). Or: the server cannot open the seed (`no-seal-key`), so begin again. Or: the request took too long before its write (`out-of-time`), or during it, and then the second factor can be on (`still-writing`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      },
+      "post": {
+        "tags": ["accounts"],
+        "summary": "Begin a second factor for your own account.",
+        "description": "The answer has a new seed, once. Scan its link with the app on your phone, and send the first code with `PUT` in\nthe next 10 minutes. Until then the login does not change. A second call puts a new seed in the place of the one\nthat waits, so call again if you do not get the answer.\n\nRole: any role, for your own account alone. An administrator cannot do it for somebody else.",
+        "operationId": "begin_factor",
+        "parameters": [
+          {
+            "name": "account",
+            "in": "path",
+            "description": "The id of your own account",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "b470dfe3a6d01b92"
+          },
+          {
+            "name": "x-csrf-token",
+            "in": "header",
+            "description": "The forgery token from the session, which this route always needs, because it takes a session alone",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "description": "The current password of your account. It has no second factor yet, so a `code` is ignored",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProofAlone"
+              },
+              "example": {
+                "proof": {
+                  "password": "a long enough passphrase"
+                }
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The seed, shown this once only",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Enrollment"
+                },
+                "example": {
+                  "enrollment": "5f0c6a1e9b7d42388c1f0a2b3c4d5e6f",
+                  "expires_at": 1789138016,
+                  "link": "otpauth://totp/Tadoru:alice?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=Tadoru",
+                  "secret": "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A body that is not JSON (`unreadable-body`). Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The password in `proof` is not the one of your account, which counts as a failed login. The answer has `setting` set to `proof`. Or: your account changed during the request, and nothing was written. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The account is not your own one, with the same words for an id that is not there. Or (`proof-needed`): no `proof`, with `setting` set to `proof`, or an API token asked. An API token, which is no person (`proof-needed`), or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "The body was not whole 10 seconds after the head (`body-too-slow`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Your account has a second factor that is on (`factor-on`). Take it away first",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body passes the limit of this route, 16 KiB (`body-too-large`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "The content type is not `application/json`",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "A `code` that is no code (`invalid-code`), a field of the wrong type or a field that the body does not have",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many wrong passwords from your address, for your account or for all accounts together. `Retry-After` has the wait. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Reading the account or writing the seed failed, and nothing changed. Or: the stored password of the account is damaged",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Too many passwords are being checked at once. Or: the server has no key to seal the seed with now (`no-seal-key`), and its log says why. Or: the request took too long (`out-of-time`, `still-writing`). Send it again. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      },
       "delete": {
         "tags": ["accounts"],
         "summary": "Take the second factor of an account away.",
@@ -7422,7 +7782,7 @@
                   "failed_first": {
                     "summary": "A failure, with no good check yet",
                     "value": {
-                      "contract": "7",
+                      "contract": "8",
                       "started_at": 1789137416,
                       "update": {
                         "checked_at": 1789137716,
@@ -7436,7 +7796,7 @@
                   "failed_newer": {
                     "summary": "A failure after a good check that found a newer release, which it keeps",
                     "value": {
-                      "contract": "7",
+                      "contract": "8",
                       "started_at": 1789137416,
                       "update": {
                         "checked_at": 1789224116,
@@ -7455,7 +7815,7 @@
                   "failed_none": {
                     "summary": "A failure after a good check that found no release",
                     "value": {
-                      "contract": "7",
+                      "contract": "8",
                       "started_at": 1789137416,
                       "update": {
                         "checked_at": 1789224116,
@@ -7472,7 +7832,7 @@
                     "summary": "The update check is off, so `update` is absent",
                     "value": {
                       "build": "c1847881",
-                      "contract": "7",
+                      "contract": "8",
                       "node": "dns1",
                       "started_at": 1789137416,
                       "uptime_seconds": 3600,
@@ -7483,7 +7843,7 @@
                   "ok_newer": {
                     "summary": "A good check that found a newer release",
                     "value": {
-                      "contract": "7",
+                      "contract": "8",
                       "started_at": 1789137416,
                       "update": {
                         "checked_at": 1789137716,
@@ -7500,7 +7860,7 @@
                   "ok_none": {
                     "summary": "A good check that found no release",
                     "value": {
-                      "contract": "7",
+                      "contract": "8",
                       "started_at": 1789137416,
                       "update": {
                         "checked_at": 1789137716,
@@ -7514,7 +7874,7 @@
                   "waiting": {
                     "summary": "The update check is on, and no check has ended yet",
                     "value": {
-                      "contract": "7",
+                      "contract": "8",
                       "started_at": 1789137416,
                       "update": {
                         "state": "waiting"
@@ -21540,6 +21900,34 @@
           }
         }
       },
+      "Enrollment": {
+        "type": "object",
+        "description": "A seed that waits for its first code, shown once.",
+        "required": ["enrollment", "secret", "link", "expires_at"],
+        "properties": {
+          "enrollment": {
+            "type": "string",
+            "description": "The id of this seed. Send it back with the first code. It is no secret.",
+            "example": "5f0c6a1e9b7d42388c1f0a2b3c4d5e6f"
+          },
+          "expires_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The last moment for its first code, in seconds since the Unix epoch. It is 10 minutes after the start.",
+            "example": 1789138016
+          },
+          "link": {
+            "type": "string",
+            "description": "The same seed as a link, for the QR code that an app reads.",
+            "example": "otpauth://totp/Tadoru:alice?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=Tadoru"
+          },
+          "secret": {
+            "type": "string",
+            "description": "The seed in base32, for an app that takes a typed one. The server never shows it again.",
+            "example": "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
+          }
+        }
+      },
       "EntryKind": {
         "type": "string",
         "description": "What a value of one type is.",
@@ -21641,6 +22029,31 @@
           }
         }
       },
+      "FactorTurnedOn": {
+        "type": "object",
+        "description": "A second factor that is on now, with its recovery codes, shown once.",
+        "required": ["recovery_codes", "sessions_ended", "csrf"],
+        "properties": {
+          "csrf": {
+            "type": "string",
+            "description": "The new forgery token of this session. The old one does not work any more."
+          },
+          "recovery_codes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Ten codes for a lost phone. Each works once, in place of a code of the phone. The server keeps only a hash of\neach, so nobody can read them again.",
+            "maxItems": 10,
+            "minItems": 10
+          },
+          "sessions_ended": {
+            "type": "integer",
+            "description": "How many other sessions of the account ended.",
+            "minimum": 0
+          }
+        }
+      },
       "Failure": {
         "type": "object",
         "description": "A change the server refused.",
@@ -21712,6 +22125,24 @@
             "description": "Each setting that differs, for a file of settings whose two texts read as TOML. An empty\nlist means that only comments or the layout differ. Absent for a master file, which holds\nrecords: a rollback can also move the serial of a zone whose `records.zone` is the same,\nand this does not show it."
           }
         }
+      },
+      "FirstCode": {
+        "type": "object",
+        "description": "The first code of a seed that waits.",
+        "required": ["enrollment", "code"],
+        "properties": {
+          "code": {
+            "type": "string",
+            "description": "The six digits that the app on your phone shows for this seed.",
+            "example": "123 456"
+          },
+          "enrollment": {
+            "type": "string",
+            "description": "The `enrollment` of the answer with the seed.",
+            "example": "5f0c6a1e9b7d42388c1f0a2b3c4d5e6f"
+          }
+        },
+        "additionalProperties": false
       },
       "FlushCache": {
         "type": "object",
@@ -23923,7 +24354,7 @@
         "properties": {
           "code": {
             "type": "string",
-            "description": "The code of the second factor, where the account has one: the six digits that the app on your phone shows, or\na recovery code. Spaces and `-` in it count for nothing. Each code works once. An account with no second\nfactor ignores it, and this version of the server lets nobody turn one on yet.",
+            "description": "The code of the second factor, where the account has one: the six digits that the app on your phone shows, or\na recovery code. Spaces and `-` in it count for nothing. Each code works once. An account with no second\nfactor ignores it.",
             "example": "123 456"
           },
           "password": {
@@ -24223,7 +24654,7 @@
         "properties": {
           "code": {
             "type": "string",
-            "description": "The code of the second factor, beside `current`, where your account has one: the six digits that the app on\nyour phone shows, or a recovery code. An account with no second factor ignores it, and this version of the\nserver lets nobody turn one on yet. For the password of another account, the code is in `proof`.",
+            "description": "The code of the second factor, beside `current`, where your account has one: the six digits that the app on\nyour phone shows, or a recovery code. An account with no second factor ignores it.\nFor the password of another account, the code is in `proof`.",
             "example": "123 456"
           },
           "current": {
@@ -26033,7 +26464,7 @@
         "properties": {
           "code": {
             "type": "string",
-            "description": "The code of the second factor, where your account has one: the six digits that the app on your phone shows,\nor a recovery code. Each code works once, and a change that is refused does not use it up. An account with no\nsecond factor ignores it, and this version of the server lets nobody turn one on yet.",
+            "description": "The code of the second factor, where your account has one: the six digits that the app on your phone shows,\nor a recovery code. Each code works once, and a change that is refused does not use it up. An account with no\nsecond factor ignores it.",
             "example": "123 456"
           },
           "password": {

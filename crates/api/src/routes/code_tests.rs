@@ -73,6 +73,11 @@ impl Coded {
 
     /// `opens` says whether the server holds the key that seals the seed.
     fn with_key(opens: bool) -> Self {
+        Self::made(opens, true)
+    }
+
+    /// `has_factor` says whether the tester has the factor and its recovery code.
+    fn made(opens: bool, has_factor: bool) -> Self {
         let (dir, mut state, _) = door();
         let key = Arc::new(state::SealKey::generate().unwrap());
         if opens {
@@ -82,8 +87,10 @@ impl Coded {
         let before = town(&state);
         let sessions = (0..20).map(|_| person(&state.auth)).collect();
         let tester = state.auth.account_named("tester").unwrap().unwrap().id;
-        super::second_factor::factor_under(&state.auth, key, true);
-        state::auth::testing::put_recovery_code(&state.auth, &tester, &recovery()).unwrap();
+        if has_factor {
+            super::second_factor::factor_under(&state.auth, key, true);
+            state::auth::testing::put_recovery_code(&state.auth, &tester, &recovery()).unwrap();
+        }
         let router = crate::testing::router(state.clone(), crate::Door::Socket);
         Self {
             _dir: dir,

@@ -16,6 +16,11 @@ use super::super::spawn;
 use super::super::tests::traced;
 use super::*;
 
+/// An end of the caller that comes after each wait of the control.
+fn later() -> tokio::time::Instant {
+    tokio::time::Instant::now() + std::time::Duration::from_secs(3_600)
+}
+
 /// The bound of every wait of these tests.
 const DEADLINE: Duration = Duration::from_secs(10);
 
@@ -61,7 +66,7 @@ fn the_key_comes_from_the_file_and_shows_nothing() {
         assert!(running.secrets.seal_key().is_none());
         let seed = TotpSeed::new([9; TotpSeed::LEN]);
         for turn in 0..2 {
-            let sealing = control.sealing_key().await.unwrap();
+            let sealing = control.sealing_key(later()).await.unwrap();
             tracing::info!("turn {turn}: {sealing:?} {control:?}");
             let id = state::FactorId::new([turn; 16]);
             let sealed = sealing.seal(&seed, "a", &id).unwrap();
@@ -74,7 +79,7 @@ fn the_key_comes_from_the_file_and_shows_nothing() {
         }
         forwarder.stop().await;
         running.stopper.stop().await;
-        let closed = control.sealing_key().await;
+        let closed = control.sealing_key(later()).await;
         assert_eq!(closed.unwrap_err(), NoSealingKey::Stopping);
     });
     assert!(text.contains("turn 1: "), "{text}");
@@ -103,7 +108,7 @@ fn a_refusal_says_its_reason_to_the_log_alone() {
         let (control, asks) = SecretControl::channel();
         let runtime = tokio::runtime::Handle::current();
         let forwarder = spawn(&runtime, running.secrets.clone(), asks);
-        let refused = control.sealing_key().await.unwrap_err();
+        let refused = control.sealing_key(later()).await.unwrap_err();
         assert_eq!(refused, NoSealingKey::Refused);
         assert_eq!(
             format!("{refused} {refused:?}"),
@@ -133,14 +138,14 @@ async fn no_key_comes_before_its_file_is_on_the_disk() {
     let forwarder = spawn(&runtime, running.secrets.clone(), asks);
     running.files.faults.fail(Step::SyncSeal, When::Before);
     for _ in 0..2 {
-        let refused = control.sealing_key().await;
+        let refused = control.sealing_key(later()).await;
         assert_eq!(refused.unwrap_err(), NoSealingKey::Refused);
     }
     let octets = std::fs::read(file(root.path())).unwrap();
     let opening = running.secrets.seal_key().expect("the key of a login");
 
     running.files.faults.clear();
-    let sealing = control.sealing_key().await.unwrap();
+    let sealing = control.sealing_key(later()).await.unwrap();
     let (seed, id) = (
         TotpSeed::new([9; TotpSeed::LEN]),
         state::FactorId::new([7; 16]),

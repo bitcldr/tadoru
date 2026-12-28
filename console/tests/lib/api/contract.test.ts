@@ -24,10 +24,11 @@ test("a different info.version gives a mismatch with the number of the server", 
   assert.deepEqual(readContract({ info: { version: "4" } }), { match: false, server: "4" })
   assert.deepEqual(readContract({ info: { version: "5" } }), { match: false, server: "5" })
   assert.deepEqual(readContract({ info: { version: "6" } }), { match: false, server: "6" })
+  assert.deepEqual(readContract({ info: { version: "7" } }), { match: false, server: "7" })
 })
 
-test("the console supports contract 7, where a new API token takes a session, its forgery token and the password as a proof", () => {
-  assert.equal(SUPPORTED_CONTRACT, "7")
+test("the console supports contract 8, where a new API token takes a session, its forgery token and the password as a proof", () => {
+  assert.equal(SUPPORTED_CONTRACT, "8")
   const document = fixture as unknown as {
     paths: Record<
       string,

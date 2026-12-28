@@ -283,10 +283,10 @@ pub(super) async fn take_factor(
     proof::ended(auth::to_its_end(work).await)?
 }
 
-const UNREAD: &str = "Whether a second factor is on could not be read";
+pub(super) const UNREAD: &str = "Whether a second factor is on could not be read";
 
 /// The proof in `body`, before any hash of a password.
-fn asked(headers: &HeaderMap, body: &[u8], takes: Takes) -> Result<Read, Problem> {
+pub(super) fn asked(headers: &HeaderMap, body: &[u8], takes: Takes) -> Result<Read, Problem> {
     // No body is a body with no proof.
     if body.is_empty() {
         return Err(proof::needed());
@@ -297,7 +297,7 @@ fn asked(headers: &HeaderMap, body: &[u8], takes: Takes) -> Result<Read, Problem
 
 /// The write begins now and outlasts the request, so the answer at the end of the bound is `late` and not a bare 503.
 /// The task of the write looks at the bound itself, because it can wait for its thread.
-fn begins(
+pub(super) fn begins(
     bound: Option<axum::Extension<RequestBound>>,
     late: fn() -> Response,
 ) -> Option<RequestBound> {
@@ -307,7 +307,7 @@ fn begins(
 }
 
 /// The answer where the write found that the proof does not hold any more.
-fn refused(state: &ApiState, attempt: Attempt, why: PasswordWrite) -> Problem {
+pub(super) fn refused(state: &ApiState, attempt: Attempt, why: PasswordWrite) -> Problem {
     match why {
         PasswordWrite::FactorOn => attempt.factor_on(state),
         PasswordWrite::CodeUsed => attempt.code_used(state),
@@ -317,7 +317,7 @@ fn refused(state: &ApiState, attempt: Attempt, why: PasswordWrite) -> Problem {
 }
 
 /// The answer of a request that ended before its write began.
-fn too_late() -> Problem {
+pub(super) fn too_late() -> Problem {
     Problem::new(
         StatusCode::SERVICE_UNAVAILABLE,
         "out-of-time",
@@ -340,7 +340,7 @@ fn no_account() -> Problem {
 }
 
 /// The answer of a request that ended while its write ran.
-fn uncertain(detail: &str) -> Response {
+pub(super) fn uncertain(detail: &str) -> Response {
     Problem::new(
         StatusCode::SERVICE_UNAVAILABLE,
         "still-writing",

@@ -651,7 +651,7 @@ async fn an_accept_says_why_it_failed_and_not_what_was_sent() {
 /// The routes that change something and that the walk below does not call, each with why. The tests of
 /// each route hold its row: no change of the configuration lands outside of a command, and a command
 /// takes who gives it.
-const NOT_WALKED: [(&str, &str, &str); 26] = [
+const NOT_WALKED: [(&str, &str, &str); 27] = [
     (
         "POST",
         crate::zone_signing::import::PATH,
@@ -751,6 +751,11 @@ const NOT_WALKED: [(&str, &str, &str); 26] = [
         "POST",
         "/api/accounts/{account}/recovery-codes",
         "it takes the password of the caller",
+    ),
+    (
+        "PUT",
+        "/api/accounts/{account}/totp",
+        "it takes the code of a seed that waits",
     ),
     (
         "DELETE",

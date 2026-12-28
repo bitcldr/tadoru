@@ -43,6 +43,8 @@ fn a_session_alone_calls_the_changes_with_a_proof() {
             (Method::POST, "/api/tokens"),
             (Method::POST, "/api/accounts/{account}/tokens"),
             (Method::POST, "/api/accounts/{account}/recovery-codes"),
+            (Method::POST, "/api/accounts/{account}/totp"),
+            (Method::PUT, "/api/accounts/{account}/totp"),
             (Method::DELETE, "/api/accounts/{account}/totp"),
         ]
     );
@@ -102,12 +104,12 @@ async fn a_session_alone_is_asked_for_before_the_body() {
             let (status, kind, read) = ask(forged()).await;
             assert_eq!((status, read), (StatusCode::FORBIDDEN, false), "{name}");
             assert_ne!(kind, proof, "{name}");
-            // No body is a body with no proof, which only the handler says.
-            assert_eq!(
-                ask(session()).await,
-                (StatusCode::FORBIDDEN, proof, true),
-                "{name}"
-            );
+            // No body is a body with no proof, which only the handler says. The first code of a seed comes with none.
+            let unread = match route.method == Method::PUT {
+                true => (StatusCode::BAD_REQUEST, "/problems/unreadable-body".into()),
+                false => (StatusCode::FORBIDDEN, proof),
+            };
+            assert_eq!(ask(session()).await, (unread.0, unread.1, true), "{name}");
         }
     }
     let said = kept.text();

@@ -181,3 +181,30 @@ fn an_entry_with_no_count_goes() {
     begin(&codes, &mark, now).unwrap().wrong();
     assert_eq!(codes.locked().len(), 1);
 }
+
+/// Wrong first codes of a new seed fill the limit and raise no alarm, also where nothing settles them. The wrong
+/// codes of a login before them stay as they are. Breaks, each alone: a wrong code counts as one of a login does,
+/// and a dropped one does.
+#[test]
+fn a_wrong_first_code_raises_no_alarm() {
+    for dropped in [false, true] {
+        let (codes, now) = (Arc::new(Codes::default()), Instant::now());
+        let [mark, _] = marks();
+        begin(&codes, &mark, now).unwrap().wrong();
+        for _ in 1..WRONG_CODES {
+            let place = begin(&codes, &mark, now).unwrap().of_a_new_seed();
+            if dropped {
+                drop(place);
+            } else {
+                place.wrong();
+            }
+        }
+        assert!(begin(&codes, &mark, now).is_err(), "{dropped}");
+        assert_eq!(codes.alarm(ALICE), None, "{dropped}");
+        assert_eq!(codes.recovered(ALICE, &mark), 1, "{dropped}");
+        let mut right = begin(&codes, &mark, now + WINDOW).unwrap().of_a_new_seed();
+        right.found_right();
+        drop(right);
+        assert_eq!(codes.locked().len(), 0, "{dropped}");
+    }
+}

@@ -11,6 +11,11 @@ use super::*;
 /// The bound of a wait that a test does not let pass.
 const DEADLINE: Duration = Duration::from_secs(10);
 
+/// An end of the caller that comes after each wait of the control.
+fn later() -> tokio::time::Instant {
+    tokio::time::Instant::now() + Duration::from_secs(3_600)
+}
+
 async fn taken(asks: &mut mpsc::Receiver<SecretAsk>) -> SealingAsk {
     let ask = tokio::time::timeout(DEADLINE, asks.recv()).await;
     match ask.expect("an ask").expect("an open channel") {
@@ -32,7 +37,7 @@ fn a_refusal_and_a_stop_give_no_key() {
     let text = traced(false, || async {
         let (control, mut asks) = SecretControl::channel();
         for refused in [NoSealingKey::Refused, NoSealingKey::Stopping] {
-            let (answer, ()) = tokio::join!(control.sealing_key(), async {
+            let (answer, ()) = tokio::join!(control.sealing_key(later()), async {
                 let SealingAsk { reply, permit } = taken(&mut asks).await;
                 drop(permit);
                 reply.send(Err(refused)).unwrap();
@@ -40,7 +45,7 @@ fn a_refusal_and_a_stop_give_no_key() {
             assert_eq!(answer.unwrap_err(), refused);
         }
         drop(asks);
-        let closed = control.sealing_key().await;
+        let closed = control.sealing_key(later()).await;
         assert_eq!(closed.unwrap_err(), NoSealingKey::Stopping);
     });
     let lines = lines(&text);
@@ -64,10 +69,11 @@ fn asks_do_not_pile_up_behind_one_that_hangs() {
         tokio::time::pause();
         let (control, mut asks) = SecretControl::channel();
         let control = control.with_wait(Duration::from_secs(2));
-        let first = control.sealing_key().await;
+        let first = control.sealing_key(later()).await;
         assert_eq!(first.unwrap_err(), NoSealingKey::NoAnswer);
         let hangs = taken(&mut asks).await;
-        let (second, third) = tokio::join!(control.sealing_key(), control.sealing_key());
+        let (second, third) =
+            tokio::join!(control.sealing_key(later()), control.sealing_key(later()));
         for answer in [second, third] {
             assert_eq!(answer.unwrap_err(), NoSealingKey::NoAnswer);
         }
@@ -75,7 +81,7 @@ fn asks_do_not_pile_up_behind_one_that_hangs() {
 
         drop(hangs);
         let began = tokio::time::Instant::now();
-        let (answer, ()) = tokio::join!(control.sealing_key(), async {
+        let (answer, ()) = tokio::join!(control.sealing_key(later()), async {
             drop(taken(&mut asks).await);
         });
         assert_eq!(answer.unwrap_err(), NoSealingKey::NoAnswer);
@@ -108,7 +114,7 @@ async fn one_wait_covers_the_place_the_channel_and_the_answer() {
     {}
     let began = tokio::time::Instant::now();
     let part = Duration::from_millis(1_500);
-    let (answer, sealing) = tokio::join!(control.sealing_key(), async {
+    let (answer, sealing) = tokio::join!(control.sealing_key(later()), async {
         tokio::time::sleep(part).await;
         drop(place);
         tokio::time::sleep(part).await;
@@ -133,9 +139,28 @@ async fn one_wait_covers_the_place_the_channel_and_the_answer() {
 async fn a_change_of_a_secret_holds_no_place_of_an_ask() {
     let (control, mut asks) = SecretControl::channel();
     let _change = Arc::clone(control.changing()).try_acquire_owned().unwrap();
-    let (answer, ()) = tokio::join!(control.sealing_key(), async {
+    let (answer, ()) = tokio::join!(control.sealing_key(later()), async {
         let ask = taken(&mut asks).await;
         ask.reply.send(Err(NoSealingKey::Refused)).unwrap();
     });
     assert_eq!(answer.unwrap_err(), NoSealingKey::Refused);
+}
+
+/// The end of the caller comes before the one of the control, also where it passed before the ask. A key that comes
+/// after it reaches nobody. Break: the ask has the whole wait of the control.
+#[tokio::test(start_paused = true)]
+async fn an_ask_ends_where_the_caller_says() {
+    let (control, mut asks) = SecretControl::channel();
+    let began = tokio::time::Instant::now();
+    let part = Duration::from_secs(3);
+    let (answer, ask) = tokio::join!(control.sealing_key(began + part), taken(&mut asks));
+    assert_eq!(answer.unwrap_err(), NoSealingKey::NoAnswer);
+    assert_eq!(began.elapsed(), part);
+    let SealingAsk { reply, permit } = ask;
+    drop(permit);
+    assert!(reply.send(Err(NoSealingKey::Refused)).is_err());
+
+    let answer = control.sealing_key(began).await;
+    assert_eq!(answer.unwrap_err(), NoSealingKey::NoAnswer);
+    assert_eq!(began.elapsed(), part);
 }

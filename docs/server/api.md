@@ -284,7 +284,7 @@ A failure, with no good check yet:
 
 ```json
 {
-  "contract": "7",
+  "contract": "8",
   "started_at": 1789137416,
   "update": {
     "checked_at": 1789137716,
@@ -300,7 +300,7 @@ A failure after a good check that found a newer release, which it keeps:
 
 ```json
 {
-  "contract": "7",
+  "contract": "8",
   "started_at": 1789137416,
   "update": {
     "checked_at": 1789224116,
@@ -321,7 +321,7 @@ A failure after a good check that found no release:
 
 ```json
 {
-  "contract": "7",
+  "contract": "8",
   "started_at": 1789137416,
   "update": {
     "checked_at": 1789224116,
@@ -340,7 +340,7 @@ The update check is off, so `update` is absent:
 ```json
 {
   "build": "c1847881",
-  "contract": "7",
+  "contract": "8",
   "node": "dns1",
   "started_at": 1789137416,
   "uptime_seconds": 3600,
@@ -355,7 +355,7 @@ A good check that found a newer release:
 
 ```json
 {
-  "contract": "7",
+  "contract": "8",
   "started_at": 1789137416,
   "update": {
     "checked_at": 1789137716,
@@ -374,7 +374,7 @@ A good check that found no release:
 
 ```json
 {
-  "contract": "7",
+  "contract": "8",
   "started_at": 1789137416,
   "update": {
     "checked_at": 1789137716,
@@ -390,7 +390,7 @@ The update check is on, and no check has ended yet:
 
 ```json
 {
-  "contract": "7",
+  "contract": "8",
   "started_at": 1789137416,
   "update": {
     "state": "waiting"
@@ -538,7 +538,7 @@ Open: no credentials, because this is where credentials are presented.
 
 | In | Name | Type | Required | Description |
 | --- | --- | --- | --- | --- |
-| body | `code` | string | no | The code of the second factor, where the account has one: the six digits that the app on your phone shows, or a recovery code. Spaces and `-` in it count for nothing. Each code works once. An account with no second factor ignores it, and this version of the server lets nobody turn one on yet. |
+| body | `code` | string | no | The code of the second factor, where the account has one: the six digits that the app on your phone shows, or a recovery code. Spaces and `-` in it count for nothing. Each code works once. An account with no second factor ignores it. |
 | body | `password` | string | yes | The password. A wrong one costs the same time as a name that does not exist. |
 | body | `user` | string | yes | The name the account logs in with. |
 
@@ -4700,7 +4700,7 @@ Role: your own, whatever your role, or anybody's with `admin`.
 | --- | --- | --- | --- | --- |
 | path | `account` | string | yes | Whose password, by the account's identifier |
 | header | `x-csrf-token` | string | no | The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token |
-| body | `code` | string | no | The code of the second factor, beside `current`, where your account has one: the six digits that the app on your phone shows, or a recovery code. An account with no second factor ignores it, and this version of the server lets nobody turn one on yet. For the password of another account, the code is in `proof`. |
+| body | `code` | string | no | The code of the second factor, beside `current`, where your account has one: the six digits that the app on your phone shows, or a recovery code. An account with no second factor ignores it. For the password of another account, the code is in `proof`. |
 | body | `current` | string | no | The password being replaced. Required for your own password, and ignored for an administrator setting somebody else's. |
 | body | `password` | string | yes | The new password, at least 12 characters. |
 | body | `proof` | [`Proof`](#schema-proof) | no | Needed for the password of another account. Refused with your own, because `current` is the proof there. |
@@ -4945,6 +4945,113 @@ curl -s -X DELETE --unix-socket $S -H "cookie: $JAR" -H "x-csrf-token: $CSRF" \
 ```json
 {
   "sessions_ended": 2
+}
+```
+
+### POST /api/accounts/{account}/totp
+
+Begin a second factor for your own account.
+
+The answer has a new seed, once. Scan its link with the app on your phone, and send the first code with `PUT` in
+the next 10 minutes. Until then the login does not change. A second call puts a new seed in the place of the one
+that waits, so call again if you do not get the answer.
+
+Role: any role, for your own account alone. An administrator cannot do it for somebody else.
+
+| In | Name | Type | Required | Description |
+| --- | --- | --- | --- | --- |
+| path | `account` | string | yes | The id of your own account |
+| header | `x-csrf-token` | string | yes | The forgery token from the session, which this route always needs, because it takes a session alone |
+| body | `proof` | [`Proof`](#schema-proof) | yes | Required, also where you change the second factor of another account: it is always the proof of your own one. |
+
+| Answer | Body | Means |
+| --- | --- | --- |
+| 200 | [`Enrollment`](#schema-enrollment) as `application/json` | The seed, shown this once only |
+| 400 | [`Problem`](#schema-problem) as `application/problem+json` | A body that is not JSON (`unreadable-body`). Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | The password in `proof` is not the one of your account, which counts as a failed login. The answer has `setting` set to `proof`. Or: your account changed during the request, and nothing was written. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
+| 403 | [`Problem`](#schema-problem) as `application/problem+json` | The account is not your own one, with the same words for an id that is not there. Or (`proof-needed`): no `proof`, with `setting` set to `proof`, or an API token asked. An API token, which is no person (`proof-needed`), or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
+| 408 | [`Problem`](#schema-problem) as `application/problem+json` | The body was not whole 10 seconds after the head (`body-too-slow`). |
+| 409 | [`Problem`](#schema-problem) as `application/problem+json` | Your account has a second factor that is on (`factor-on`). Take it away first |
+| 413 | [`Problem`](#schema-problem) as `application/problem+json` | The body passes the limit of this route, 16 KiB (`body-too-large`). |
+| 415 | [`Problem`](#schema-problem) as `application/problem+json` | The content type is not `application/json` |
+| 422 | [`Problem`](#schema-problem) as `application/problem+json` | A `code` that is no code (`invalid-code`), a field of the wrong type or a field that the body does not have |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many wrong passwords from your address, for your account or for all accounts together. `Retry-After` has the wait. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
+| 500 | [`Problem`](#schema-problem) as `application/problem+json` | Reading the account or writing the seed failed, and nothing changed. Or: the stored password of the account is damaged |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | Too many passwords are being checked at once. Or: the server has no key to seal the seed with now (`no-seal-key`), and its log says why. Or: the request took too long (`out-of-time`, `still-writing`). Send it again. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
+
+```bash
+curl -s -X POST --unix-socket $S -H "cookie: $JAR" -H "x-csrf-token: $CSRF" \
+  -H 'content-type: application/json' \
+  -d '{"proof":{"password":"a long enough passphrase"}}' \
+  http://localhost/api/accounts/b470dfe3a6d01b92/totp
+```
+
+```json
+{
+  "enrollment": "5f0c6a1e9b7d42388c1f0a2b3c4d5e6f",
+  "expires_at": 1789138016,
+  "link": "otpauth://totp/Tadoru:alice?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=Tadoru",
+  "secret": "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
+}
+```
+
+### PUT /api/accounts/{account}/totp
+
+Turn the second factor of your own account on with its first code.
+
+The answer has ten recovery codes, once, and a new cookie and a new forgery token for this session. The old ones
+stop working. Your other sessions end, and the API tokens stay. From now on a login asks for a code. If you do not
+get the answer, log in with your password and the next code of your phone, and make new recovery codes.
+
+`enrollment` names the seed of your last `POST`. A wrong code counts with the other wrong codes of the account.
+
+Role: any role, for your own account alone.
+
+| In | Name | Type | Required | Description |
+| --- | --- | --- | --- | --- |
+| path | `account` | string | yes | The id of your own account |
+| header | `x-csrf-token` | string | yes | The forgery token from the session, which this route always needs, because it takes a session alone |
+| body | `code` | string | yes | The six digits that the app on your phone shows for this seed. |
+| body | `enrollment` | string | yes | The `enrollment` of the answer with the seed. |
+
+| Answer | Body | Means |
+| --- | --- | --- |
+| 200 | [`FactorTurnedOn`](#schema-factorturnedon) as `application/json` | The second factor is on. `Set-Cookie` has the new cookie of this session, which ends when the old one did. The answer carries `Cache-Control: no-store` and `Vary: Cookie` |
+| 400 | [`Problem`](#schema-problem) as `application/problem+json` | A body that is not JSON (`unreadable-body`). Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | The code is wrong (`code-wrong`), with `setting` set to `code`. The seed still waits. Or: your session or your account changed during the request, and nothing was written. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
+| 403 | [`Problem`](#schema-problem) as `application/problem+json` | The account is not your own one, with the same words for an id that is not there. Or: an API token asked (`proof-needed`). An API token, which is no person (`proof-needed`), or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
+| 408 | [`Problem`](#schema-problem) as `application/problem+json` | The body was not whole 10 seconds after the head (`body-too-slow`). |
+| 409 | [`Problem`](#schema-problem) as `application/problem+json` | The seed that `enrollment` names does not wait any more: another one took its place, it is older than 10 minutes, or there is none (`enrollment-replaced`). The code was not judged. Or: a second factor is on already (`factor-on`) |
+| 413 | [`Problem`](#schema-problem) as `application/problem+json` | The body passes the limit of this route, 16 KiB (`body-too-large`). |
+| 415 | [`Problem`](#schema-problem) as `application/problem+json` | The content type is not `application/json` |
+| 422 | [`Problem`](#schema-problem) as `application/problem+json` | A `code` that has no six digits (`invalid-code`), a field that is not there or of the wrong type, or a field that the body does not have |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | The account had 10 wrong codes in the last 24 hours, so no code of a phone is judged (`too-many-codes`). `Retry-After` has the wait, and a new password ends it. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
+| 500 | [`Problem`](#schema-problem) as `application/problem+json` | Reading the account or the write failed, and no second factor is on |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The clock of the server is wrong, so no code of a phone is judged (`clock-wrong`). Or: the server cannot open the seed (`no-seal-key`), so begin again. Or: the request took too long before its write (`out-of-time`), or during it, and then the second factor can be on (`still-writing`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
+
+```bash
+curl -s -X PUT --unix-socket $S -H "cookie: $JAR" -H "x-csrf-token: $CSRF" \
+  -H 'content-type: application/json' \
+  -d '{"code":"123 456","enrollment":"5f0c6a1e9b7d42388c1f0a2b3c4d5e6f"}' \
+  http://localhost/api/accounts/b470dfe3a6d01b92/totp
+```
+
+```json
+{
+  "csrf": "3635e66ffa341ec61f379781d219408e302da11d0c9731cbd10b6ba83dd74309",
+  "recovery_codes": [
+    "k7qd-2m7x-aaaa-bbbb",
+    "a2b3-c4d5-e6f7-g2h3",
+    "m4n5-p6q7-r2s3-t4u5",
+    "b7c6-d5e4-f3g2-h7i6",
+    "q2w3-e4r5-t6y7-u2i3",
+    "z7x6-c5v4-b3n2-m7a6",
+    "s2d3-f4g5-h6j7-k2l3",
+    "p7o6-i5u4-y3t2-r7e6",
+    "w2q3-a4s5-d6f7-g3h4",
+    "j5k6-l7m2-n3b4-v5c6"
+  ],
+  "sessions_ended": 1
 }
 ```
 
@@ -8311,6 +8418,19 @@ One source that is serving nothing, and why.
 | `state` | [`AttemptState`](#schema-attemptstate) | no | What the last pass over it ended as: `read`, `unchanged`, `recompiled`, `refused`, `unreachable` or `failed`. Absent where no pass has run under the settings this source names now, which is a source somebody just added and one whose settings just changed. |
 | `unreached` | [`UnreachedKind`](#schema-unreachedkind) | no | Why the last pass reached no body, by kind, for a viewer too, as `LastAttempt.unreached` of `GET /api/blocking/sources` gives it: the same 11 words. Absent where the list has no failed attempt with a kind, which is a list the last pass read, one a gate refused, a list nobody has read yet, and a record of a build before the kinds. |
 
+<a id="schema-enrollment"></a>
+
+### Enrollment
+
+A seed that waits for its first code, shown once.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `enrollment` | string | yes | The id of this seed. Send it back with the first code. It is no secret. |
+| `expires_at` | integer | yes | The last moment for its first code, in seconds since the Unix epoch. It is 10 minutes after the start. |
+| `link` | string | yes | The same seed as a link, for the QR code that an app reads. |
+| `secret` | string | yes | The seed in base32, for an app that takes a typed one. The server never shows it again. |
+
 <a id="schema-entrykind"></a>
 
 ### EntryKind
@@ -8393,6 +8513,18 @@ What the removal of a second factor ended.
 | --- | --- | --- | --- |
 | `sessions_ended` | integer | yes | How many sessions of the account ended. The session of this request goes on. |
 
+<a id="schema-factorturnedon"></a>
+
+### FactorTurnedOn
+
+A second factor that is on now, with its recovery codes, shown once.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `csrf` | string | yes | The new forgery token of this session. The old one does not work any more. |
+| `recovery_codes` | array of string | yes | Ten codes for a lost phone. Each works once, in place of a code of the phone. The server keeps only a hash of each, so nobody can read them again. |
+| `sessions_ended` | integer | yes | How many other sessions of the account ended. |
+
 <a id="schema-failure"></a>
 
 ### Failure
@@ -8429,6 +8561,17 @@ What a rollback changes in one file.
 | `change` | [`Change`](#schema-change) | yes | `added` for a file that the rollback brings back, `removed` for one that it deletes, and `replaced` for one whose content it changes. |
 | `file` | string | yes | The path in the config root. |
 | `settings` | array of [`SettingDifference`](#schema-settingdifference) | no | Each setting that differs, for a file of settings whose two texts read as TOML. An empty list means that only comments or the layout differ. Absent for a master file, which holds records: a rollback can also move the serial of a zone whose `records.zone` is the same, and this does not show it. |
+
+<a id="schema-firstcode"></a>
+
+### FirstCode
+
+The first code of a seed that waits.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `code` | string | yes | The six digits that the app on your phone shows for this seed. |
+| `enrollment` | string | yes | The `enrollment` of the answer with the seed. |
 
 <a id="schema-flushcache"></a>
 
@@ -9400,7 +9543,7 @@ What a login is asked for.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `code` | string | no | The code of the second factor, where the account has one: the six digits that the app on your phone shows, or a recovery code. Spaces and `-` in it count for nothing. Each code works once. An account with no second factor ignores it, and this version of the server lets nobody turn one on yet. |
+| `code` | string | no | The code of the second factor, where the account has one: the six digits that the app on your phone shows, or a recovery code. Spaces and `-` in it count for nothing. Each code works once. An account with no second factor ignores it. |
 | `password` | string | yes | The password. A wrong one costs the same time as a name that does not exist. |
 | `user` | string | yes | The name the account logs in with. |
 
@@ -9556,7 +9699,7 @@ What a password change is asked for.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `code` | string | no | The code of the second factor, beside `current`, where your account has one: the six digits that the app on your phone shows, or a recovery code. An account with no second factor ignores it, and this version of the server lets nobody turn one on yet. For the password of another account, the code is in `proof`. |
+| `code` | string | no | The code of the second factor, beside `current`, where your account has one: the six digits that the app on your phone shows, or a recovery code. An account with no second factor ignores it. For the password of another account, the code is in `proof`. |
 | `current` | string | no | The password being replaced. Required for your own password, and ignored for an administrator setting somebody else's. |
 | `password` | string | yes | The new password, at least 12 characters. |
 | `proof` | [`Proof`](#schema-proof) | no | Needed for the password of another account. Refused with your own, because `current` is the proof there. |
@@ -10186,7 +10329,7 @@ proof that comes also where the change does not need it, and a proof that works 
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `code` | string | no | The code of the second factor, where your account has one: the six digits that the app on your phone shows, or a recovery code. Each code works once, and a change that is refused does not use it up. An account with no second factor ignores it, and this version of the server lets nobody turn one on yet. |
+| `code` | string | no | The code of the second factor, where your account has one: the six digits that the app on your phone shows, or a recovery code. Each code works once, and a change that is refused does not use it up. An account with no second factor ignores it. |
 | `password` | string | yes | The current password of the account that you are logged in with, not the one of the account that you change. |
 
 <a id="schema-proofalone"></a>

@@ -1,7 +1,6 @@
 //! One file of the product turns a second factor on. A statement that makes a row of a factor or of a recovery
-//! code, or that says that a factor is confirmed, stands there and in one hook of the tests. No other file of the
-//! product calls the write that turns a factor on yet, so nobody can have one. The route that lets a person do it
-//! adds its place here.
+//! code, or that says that a factor is confirmed, stands there and in one hook of the tests. One other file of the
+//! product calls these writes: the two routes with which a person turns on the own factor.
 //!
 //! The copy of a whole part, in a backup, a restore and a rewrite, names its tables by a variable, so it is no
 //! statement that this finds. It copies the rows that are there.
@@ -22,6 +21,9 @@ const PLACES: [&str; 5] = [
 
 /// The writes of the store that begin a second factor and turn it on.
 const STEPS: [&str; 2] = ["begin_factor", "confirm_factor"];
+
+/// The one file that calls them.
+const ROUTES: &str = "crates/api/src/routes/enrollment.rs";
 
 const TABLES: [&str; 2] = ["second_factors", "recovery_codes"];
 
@@ -117,11 +119,11 @@ fn callers(sources: &[(String, String)]) -> Vec<&str> {
         .collect()
 }
 
-/// Break: a call of one of the two in a route.
+/// Break: a call of one of the two in another file.
 #[test]
-fn no_route_turns_a_second_factor_on() {
+fn one_file_of_routes_turns_a_second_factor_on() {
     let mut sources = sources();
-    assert_eq!(callers(&sources), Vec::<&str>::new());
+    assert_eq!(callers(&sources), [ROUTES]);
     for step in STEPS {
         assert!(
             sources.iter().any(|(shown, source)| *shown == PLACES[2]
@@ -129,10 +131,11 @@ fn no_route_turns_a_second_factor_on() {
             "{step}"
         );
     }
+    assert_ne!(sources[0].0, ROUTES);
     let kept = sources[0].1.clone();
     for call in ["store.begin_factor(new)", "AuthStore::confirm_factor"] {
         sources[0].1 = format!("{kept}\nfn more() {{ {call}; }}");
-        assert_eq!(callers(&sources).len(), 1, "{call}");
+        assert_eq!(callers(&sources).len(), 2, "{call}");
     }
 }
 

@@ -172,6 +172,20 @@ const TABLE: &[Row] = &[
         false,
     ),
     (
+        "POST",
+        "/api/accounts/{account}/totp",
+        Old::Own,
+        None,
+        false,
+    ),
+    (
+        "PUT",
+        "/api/accounts/{account}/totp",
+        Old::Own,
+        None,
+        false,
+    ),
+    (
         "DELETE",
         "/api/accounts/{account}/totp",
         Old::Own,

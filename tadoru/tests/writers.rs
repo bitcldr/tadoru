@@ -2294,6 +2294,14 @@ const PART_WRITES: &[PartWrite] = &[
                 "through ApiState::auth: a test that gives an account a second factor and reads what the routes wrote",
             ),
             (
+                "crates/api/src/routes/enrollment.rs",
+                "through ApiState::auth: the seed that waits, the check of its first code and the write that turns it on",
+            ),
+            (
+                "crates/api/src/routes/enrollment_tests.rs",
+                "through ApiState::auth: a test that reads what the enrollment wrote",
+            ),
+            (
                 "crates/api/src/routes/second_factor_tests.rs",
                 "through ApiState::auth: a test that gives an account a second factor",
             ),

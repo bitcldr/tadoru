@@ -44,13 +44,17 @@ pub enum NoSealingKey {
 
 impl SecretControl {
     /// The key to seal a new second factor with, after its file reached the disk. The first ask of a server makes the
-    /// file. One ask runs at a time, and each one ends within the wait of the control.
+    /// file. One ask runs at a time, and each one ends within the wait of the control and at `until`, so the caller
+    /// keeps the time after that for its write.
     ///
     /// # Errors
     ///
     /// Where there is no such key, or no answer came. The log has a line for each.
-    pub async fn sealing_key(&self) -> Result<SealingKey, NoSealingKey> {
-        let deadline = tokio::time::Instant::now() + self.wait;
+    pub async fn sealing_key(
+        &self,
+        until: tokio::time::Instant,
+    ) -> Result<SealingKey, NoSealingKey> {
+        let deadline = until.min(tokio::time::Instant::now() + self.wait);
         let place = Arc::clone(&self.sealing).acquire_owned();
         let answered = match tokio::time::timeout_at(deadline, place).await {
             Ok(Ok(permit)) => {

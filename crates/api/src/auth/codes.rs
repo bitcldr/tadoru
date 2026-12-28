@@ -60,6 +60,8 @@ pub(crate) struct Place {
     number: u64,
     /// Whether the code was right. The place then goes back where nothing settles it, because the code is no guess.
     is_right: bool,
+    /// Whether a wrong code counts for the alarm too.
+    alarms: bool,
 }
 
 impl Codes {
@@ -99,6 +101,7 @@ impl Codes {
             mark: mark.clone(),
             number,
             is_right: false,
+            alarms: true,
         })
     }
 
@@ -184,7 +187,10 @@ impl Entry {
         std::mem::take(&mut self.since_good)
     }
 
-    fn count_wrong(&mut self) {
+    fn count_wrong(&mut self, alarms: bool) {
+        if !alarms {
+            return;
+        }
         self.since_good = self.since_good.saturating_add(1);
         if self.since_good >= ALARM && !self.reached {
             self.reached = true;
@@ -194,6 +200,13 @@ impl Entry {
 }
 
 impl Place {
+    /// The code is the first one of a seed that this person got a moment ago. A wrong one counts in the limit, and
+    /// not for the alarm: a typing error at the own phone is no guess at the account.
+    pub(crate) fn of_a_new_seed(mut self) -> Self {
+        self.alarms = false;
+        self
+    }
+
     /// The check found the code right. Its write settles the place.
     pub(crate) fn found_right(&mut self) {
         self.is_right = true;
@@ -201,7 +214,8 @@ impl Place {
 
     /// The code was wrong, or another request used it first.
     pub(crate) fn wrong(mut self) {
-        self.settle(|entry, _| entry.count_wrong());
+        let alarms = self.alarms;
+        self.settle(|entry, _| entry.count_wrong(alarms));
     }
 
     /// The code was right, and its write is done. How many wrong codes came since the last good one. The codes of
@@ -237,10 +251,10 @@ impl Place {
 
 impl Drop for Place {
     fn drop(&mut self) {
-        let is_right = self.is_right;
+        let (is_right, alarms) = (self.is_right, self.alarms);
         self.settle(|entry, number| match is_right {
             true => entry.give_back(number),
-            false => entry.count_wrong(),
+            false => entry.count_wrong(alarms),
         });
     }
 }

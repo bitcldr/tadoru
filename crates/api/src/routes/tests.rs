@@ -182,7 +182,7 @@ async fn the_schema_says_which_contract_it_is() {
     // The query log on a log of segments changes the answers of its routes and of the health,
     // which breaks a client of contract 4.
     // A change that can make somebody an administrator, and a new token, take a proof in the body.
-    assert_eq!(CONTRACT_VERSION, "7");
+    assert_eq!(CONTRACT_VERSION, "8");
 }
 
 /// A repeat that the ledger holds unsettled goes on to the applier, which decides it under its
