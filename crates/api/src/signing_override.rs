@@ -66,7 +66,7 @@ pub enum OverrideAction {
 
 impl OverrideAction {
     /// The action of `way`, or `None` for one that no preview offers.
-    const fn of(way: OverrideWay) -> Option<Self> {
+    pub(crate) const fn of(way: OverrideWay) -> Option<Self> {
         match way {
             OverrideWay::Serve => Some(Self::Serve),
             OverrideWay::Leave => Some(Self::Leave),

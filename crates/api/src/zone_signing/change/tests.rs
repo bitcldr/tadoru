@@ -256,8 +256,65 @@ async fn an_end_that_is_not_known_says_so() {
     assert!(told.kind.ends_with("/outcome-unknown"), "{told:?}");
     assert!(told.detail.contains("GET on this path"), "{told:?}");
     assert!(told.detail.contains("another Idempotency-Key"), "{told:?}");
+    assert_eq!(told.old_ds_ends, None);
     for wrong in ["nothing changed", "Nothing of this request"] {
         assert!(!told.detail.contains(wrong), "{told:?}");
+    }
+}
+
+/// The field with the earlier ends names the first ten and counts the rest, as the text does. It has the mark
+/// for a caller who can give the answer, and for no other one.
+/// Breaks: the field names every end. An account that is no admin gets the mark.
+#[tokio::test]
+async fn the_field_has_ten_ends_and_the_mark_for_an_admin() {
+    let (_dir, state, _manager) = four_zones_state(Role::Operator);
+    let id = ZoneId::new("static-zone").unwrap();
+    let caller = caller_of(&state, crate::testing::TOKEN).await;
+    let mark = state::EndsMark::from_text(&"5".repeat(32)).unwrap();
+    let row = |at: u8| state::OverrideRow {
+        audit: [at; 16],
+        command: config::CommandId::new(format!("end-{at}")).unwrap(),
+        apex: b"\x06static\x04test\0".to_vec(),
+        asked: match at % 2 {
+            0 => state::OverrideWay::Leave,
+            _ => state::OverrideWay::Delete,
+        },
+        actor: String::from("a person"),
+        shown: String::from("the state"),
+        said: String::from("the words"),
+        state: state::AuditState::Applied,
+        result: None,
+        received_at: UnixSeconds::new(1000 + i64::from(at)),
+        settled_at: None,
+    };
+    for (way, status, has_mark) in [
+        (OldDsWay::Answer, 409, true),
+        (OldDsWay::AnswerAgain, 409, true),
+        (OldDsWay::AskAnAdmin, 403, false),
+    ] {
+        let error = SignOnError::OldDs {
+            zone: id.clone(),
+            apex: dns_proto::Name::from_text("static.test").unwrap(),
+            ends: state::OpenEnds {
+                rows: (0..12).map(row).collect(),
+                mark,
+            },
+            way,
+        };
+        let told = refusal(&state, &caller, (&id, (&own(), SentAgain::ByKey)), error);
+        assert_eq!(told.status, status, "{told:?}");
+        assert_eq!(
+            told.detail.contains(&mark.to_string()),
+            has_mark,
+            "{told:?}"
+        );
+        assert!(told.detail.contains("and 2 more"), "{told:?}");
+        let field = serde_json::to_value(told.old_ds_ends).unwrap();
+        assert_eq!(field.get("mark").is_some(), has_mark, "{field}");
+        assert_eq!(field["ends"].as_array().unwrap().len(), 10, "{field}");
+        assert_eq!(field["more"], 2, "{field}");
+        let second = serde_json::json!({"action": "delete", "at": 1001, "command": "end-1"});
+        assert_eq!(field["ends"][1], second, "{field}");
     }
 }
 

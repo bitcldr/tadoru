@@ -257,11 +257,28 @@ fn mark_in(answer: &str) -> Option<String> {
         .then(|| mark.to_owned())
 }
 
+/// The field with the earlier ends in a refusal of the route: the commands, the count of the rest and the mark.
+fn ends_in(answer: &str) -> Option<(Vec<String>, u64, Option<String>)> {
+    let answer = parsed(answer);
+    let field = answer.get("old_ds_ends")?;
+    let ends = field["ends"].as_array().unwrap().iter().map(|end| {
+        assert_eq!(end["action"], "leave", "{end}");
+        assert!(end["at"].as_i64().unwrap() > 0, "{end}");
+        end["command"].as_str().unwrap().to_owned()
+    });
+    let mark = field
+        .get("mark")
+        .map(|mark| mark.as_str().unwrap().to_owned());
+    Some((ends.collect(), field["more"].as_u64().unwrap(), mark))
+}
+
 /// The signing of a name ended before by an override. Who has no credential, and who cannot change the zone,
 /// hears nothing of that. An operator hears each end and gets no mark, also with the right one in the request.
 /// An admin gets the mark, and the change with it signs the zone. The mark of fewer ends is refused with the
 /// new one. The kernel's word on the socket counts as an admin. No refusal makes a key.
-/// Breaks: the role is not judged for the answer. The text for an operator has the mark. An old mark counts.
+/// The refusals have the ends and the mark in a field too, as the text has them.
+/// Breaks: the role is not judged for the answer. The text or the field for an operator has the mark. An old
+/// mark counts. A refusal for another reason has the field.
 #[test]
 fn an_admin_alone_answers_for_the_old_ds_records() {
     let _open = settings::open_signing_for_tests();
@@ -320,6 +337,11 @@ fn an_admin_alone_answers_for_the_old_ds_records() {
             "{first}"
         );
         let old = mark_in(&first).unwrap();
+        let named = |names: &[&str]| names.iter().map(ToString::to_string).collect::<Vec<_>>();
+        assert_eq!(
+            ends_in(&first),
+            Some((named(&["one"]), 0, Some(old.clone())))
+        );
         for (token, body, status) in [
             (Some("wrong"), with(&old), 401),
             (Some(limited.as_str()), with(&old), 403),
@@ -334,6 +356,8 @@ fn an_admin_alone_answers_for_the_old_ds_records() {
             );
             let is_operator = token == Some(operator.as_str());
             assert_eq!(answer.contains("by command one"), is_operator, "{answer}");
+            let ends = is_operator.then(|| (named(&["one"]), 0, None));
+            assert_eq!(ends_in(&answer), ends, "{answer}");
             assert_eq!(
                 answer.contains("An admin has to say"),
                 is_operator,
@@ -348,6 +372,12 @@ fn an_admin_alone_answers_for_the_old_ds_records() {
         let new = mark_in(&again).unwrap();
         assert!(new != old && again.contains("by command three"), "{again}");
         assert!(has_no_key(), "{again}");
+        let (names, more, mark) = ends_in(&again).unwrap();
+        assert_eq!(
+            (names.len(), more, mark),
+            (2, 0, Some(new.clone())),
+            "{again}"
+        );
         let (status, made) = asks.put_as("signs", "home", with(&new), Some(&admin)).await;
         assert_eq!(status, 200, "{made}");
         assert_eq!(parsed(&made)["key"]["outcome"], "made", "{made}");
@@ -357,12 +387,14 @@ fn an_admin_alone_answers_for_the_old_ds_records() {
         let (status, answer) = asks.put("home", with(&new), Some(&admin)).await;
         assert_eq!(status, 409, "{answer}");
         assert!(answer.contains("no earlier end"), "{answer}");
+        assert_eq!(ends_in(&answer), None, "{answer}");
 
         let (status, refused) = asks.put("other", ON, None).await;
         assert_eq!(status, 409, "{refused}");
-        let (status, made) = asks
-            .put("other", with(&mark_in(&refused).unwrap()), None)
-            .await;
+        let mark = mark_in(&refused).unwrap();
+        let own = Some((named(&["elsewhere"]), 0, Some(mark.clone())));
+        assert_eq!(ends_in(&refused), own, "{refused}");
+        let (status, made) = asks.put("other", with(&mark), None).await;
         assert_eq!(status, 200, "{made}");
         assert!(ledger.open_ends(other).unwrap().is_none());
         serving.abort();

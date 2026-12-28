@@ -20,7 +20,7 @@ use crate::command::ConfigManager;
 use crate::command::witness::apex_key;
 
 /// How many ends of a signing a text names. It counts each other one.
-const NAMED_ENDS: usize = 10;
+pub const NAMED_ENDS: usize = 10;
 
 /// What a person has to know before they say that each old DS record is gone.
 pub(super) const OLD_DS_IS_GONE: &str = "Give this answer only when no server of the parent zone has \

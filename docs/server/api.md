@@ -3788,10 +3788,10 @@ Role: `operator` or `admin`, or the right `modify` on `zones`, or the server's o
 | 200 | [`SigningTurnedOn`](#schema-signingturnedon) as `application/json` | The change ran. A key that does not apply is absent, never null. With `not_in_place` and `not_known` the change is no success, and `problem` says what did not happen. The new settings can be in force then, so this is no refusal. Carries `cache-control`. |
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | The id is not the id of a zone, a body that is not JSON, `new_key` or `old_ds_is_gone` with `enabled` as `false`, the request sends `If-Match`, which this route does not take, or a key that does not read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
-| 403 | [`Problem`](#schema-problem) as `application/problem+json` | The account lacks the right that the route needs (`forbidden`, or `not-permitted` with what is missing), a key file would leave its place or a held name would get a key and the account is not an admin (`forbidden`), the signing of the name ended before and an admin has to answer for the old DS records (`forbidden`, with the first ten ends, the count of the rest and no mark), or a session cookie came without its forgery token. Nothing of this request changed. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
+| 403 | [`Problem`](#schema-problem) as `application/problem+json` | The account lacks the right that the route needs (`forbidden`, or `not-permitted` with what is missing), a key file would leave its place or a held name would get a key and the account is not an admin (`forbidden`), the signing of the name ended before and an admin has to answer for the old DS records (`forbidden`, with the first ten ends, the count of the rest and no mark, in the detail and in `old_ds_ends`), or a session cookie came without its forgery token. Nothing of this request changed. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
 | 404 | [`Problem`](#schema-problem) as `application/problem+json` | The running revision holds no zone of an operator with this id, or the id is that of a stub zone or of the local root, which this route does not serve. A zone that the account cannot view answers the same |
 | 408 | [`Problem`](#schema-problem) as `application/problem+json` | The body was not whole 10 seconds after the head (`body-too-slow`). |
-| 409 | [`Problem`](#schema-problem) as `application/problem+json` | The zone cannot be signed as it stands, or this version cannot sign it (`signing-refused`), and the detail says why and what to do. Nothing of this request changed then. That is also the answer where the signing of the name ended before: the detail lists the first ten ends and counts the rest, and it has the mark of all of them for `old_ds_is_gone`. Or an earlier change is not at its end (`not-settled`), so send the request again. Or this change is recorded and not at its end (`not-settled`, and the detail says so): read `GET` on this path, and a request with the same key gets its answer. Or other changes sign zones now (`signing-busy`). Or this change failed (`already-refused`). Its new key can be in its place all the same, so read `GET` on this path before you send another request. Or a restore took what became of this change (`outcome-unknown`), so read `GET` on this path, and then send the change with another `Idempotency-Key` |
+| 409 | [`Problem`](#schema-problem) as `application/problem+json` | The zone cannot be signed as it stands, or this version cannot sign it (`signing-refused`), and the detail says why and what to do. Nothing of this request changed then. That is also the answer where the signing of the name ended before: the detail lists the first ten ends and counts the rest, and it has the mark of all of them for `old_ds_is_gone`. `old_ds_ends` has the same ends, count and mark. Or an earlier change is not at its end (`not-settled`), so send the request again. Or this change is recorded and not at its end (`not-settled`, and the detail says so): read `GET` on this path, and a request with the same key gets its answer. Or other changes sign zones now (`signing-busy`). Or this change failed (`already-refused`). Its new key can be in its place all the same, so read `GET` on this path before you send another request. Or a restore took what became of this change (`outcome-unknown`), so read `GET` on this path, and then send the change with another `Idempotency-Key` |
 | 413 | [`Problem`](#schema-problem) as `application/problem+json` | The body passes the limit of this route, 16 KiB (`body-too-large`). |
 | 415 | [`Problem`](#schema-problem) as `application/problem+json` | The body is not `application/json` |
 | 422 | [`Problem`](#schema-problem) as `application/problem+json` | The body is JSON and not one that this route can use (`unreadable-body`), or a setting that `zone.toml` does not take, such as `signature_days` out of its range, and the problem names it |
@@ -7119,6 +7119,7 @@ another digest, or `null` where none waits.
 | `detail` | string | yes | What went wrong with this request, in the words a person needs. Where the JSON body of a route that changes or checks settings, `POST /api/zones` too, names `primary_pins`, `client_certificate` or `transfer`, these are fixed words that repeat no part of the body, and the status and the type stay. |
 | `file` | string | no | The file the failure is about. Absent for a failure about no file. |
 | `line` | integer | no | The line. Present for a failure that came from parsing a file. |
+| `old_ds_ends` | [`OldDsEnds`](#schema-olddsends) | no | The earlier ends of the signing of the name, of `PUT /api/zones/{id}/signing`. Present where an admin has to answer for the old DS records: on the `409 signing-refused` that asks for the answer, and on the `403 forbidden` of an account that is no admin. Absent on every other answer. |
 | `setting` | string | no | The setting, as it is spelled in the file. This is the field a web interface puts the message next to. Where `detail` is fixed words for a body that names a setting of transfers over TLS, the place keeps the keys of the files from its start, such as `transfer.allow[0]`, and the field is absent where no such key is left. |
 | `source` | string | no | The id of the other source that reads the same list file. Present on `409 list-shared` of `PUT` and `DELETE /api/blocking/sources/{id}/list` alone, and absent on the `409 already-refused` of a keyed retry, which keeps the words alone. |
 | `sources` | array of [`GrantedSource`](#schema-grantedsource) | no | Each source of a `403 needs-admin`, with what its change gives that an admin alone gives. Absent on every other answer, and where the body names a setting of transfers over TLS, as the id of a source can come from the body. |
@@ -9762,6 +9763,30 @@ A client that meets a word that it does not know, from a later build, shows it a
 
 One of `unknown`, `left`, `unread`.
 
+<a id="schema-olddsend"></a>
+
+### OldDsEnd
+
+One end of the signing of a name.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `action` | [`OverrideAction`](#schema-overrideaction) | yes | `leave` or `delete`: what ended the signing. |
+| `at` | integer | yes | When the server took the change that ended it, in seconds since 1970. |
+| `command` | string | yes | The id of that change. |
+
+<a id="schema-olddsends"></a>
+
+### OldDsEnds
+
+The earlier ends of the signing of a name for which nothing says that the old DS records are gone.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `ends` | array of [`OldDsEnd`](#schema-olddsend) | yes | The first ten ends. |
+| `mark` | string | no | The mark of all of these ends, for `old_ds_is_gone`. Absent for an account that is no admin. |
+| `more` | integer | yes | How many more ends there are. |
+
 <a id="schema-overrideaction"></a>
 
 ### OverrideAction
@@ -9928,6 +9953,7 @@ client matches on the first and shows the second.
 | `detail` | string | yes | What went wrong with this request, in the words a person needs. Where the JSON body of a route that changes or checks settings, `POST /api/zones` too, names `primary_pins`, `client_certificate` or `transfer`, these are fixed words that repeat no part of the body, and the status and the type stay. |
 | `file` | string | no | The file the failure is about. Absent for a failure about no file. |
 | `line` | integer | no | The line. Present for a failure that came from parsing a file. |
+| `old_ds_ends` | [`OldDsEnds`](#schema-olddsends) | no | The earlier ends of the signing of the name, of `PUT /api/zones/{id}/signing`. Present where an admin has to answer for the old DS records: on the `409 signing-refused` that asks for the answer, and on the `403 forbidden` of an account that is no admin. Absent on every other answer. |
 | `setting` | string | no | The setting, as it is spelled in the file. This is the field a web interface puts the message next to. Where `detail` is fixed words for a body that names a setting of transfers over TLS, the place keeps the keys of the files from its start, such as `transfer.allow[0]`, and the field is absent where no such key is left. |
 | `source` | string | no | The id of the other source that reads the same list file. Present on `409 list-shared` of `PUT` and `DELETE /api/blocking/sources/{id}/list` alone, and absent on the `409 already-refused` of a keyed retry, which keeps the words alone. |
 | `sources` | array of [`GrantedSource`](#schema-grantedsource) | no | Each source of a `403 needs-admin`, with what its change gives that an admin alone gives. Absent on every other answer, and where the body names a setting of transfers over TLS, as the id of a source can come from the body. |

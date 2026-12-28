@@ -49,8 +49,10 @@ pub struct Problem {
     /// Each source of a `403 needs-admin`, with what its change gives that an admin alone gives.
     /// Absent on every other answer, and where the body names a setting of transfers over TLS, as
     /// the id of a source can come from the body.
+    // A boxed slice, as `zones` below.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub sources: Option<Vec<GrantedSource>>,
+    #[schema(value_type = Option<Vec<GrantedSource>>)]
+    pub sources: Option<Box<[GrantedSource]>>,
     /// The ids of the zones that name a catalog zone in `catalog` or `catalog_leaving`, sorted.
     /// Present on `409 catalog-in-use` alone.
     // A boxed slice and not a `Vec`, so a `Problem` stays inside the bound of its size below.
@@ -73,12 +75,43 @@ pub struct Problem {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(value_type = Option<String>)]
     pub command: Option<Box<str>>,
+    /// The earlier ends of the signing of the name, of `PUT /api/zones/{id}/signing`. Present where an
+    /// admin has to answer for the old DS records: on the `409 signing-refused` that asks for the answer,
+    /// and on the `403 forbidden` of an account that is no admin. Absent on every other answer.
+    // Boxed, as `source` above.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<OldDsEnds>)]
+    pub old_ds_ends: Option<Box<OldDsEnds>>,
     /// How many seconds to wait, which the answer has in `Retry-After` and not in its body.
     #[serde(skip)]
     pub(crate) wait: Option<std::num::NonZeroU32>,
     /// What the door counts of this answer, which never reaches the wire.
     #[serde(skip)]
     pub(crate) counted: Option<crate::telemetry::Counted>,
+}
+
+/// The earlier ends of the signing of a name for which nothing says that the old DS records are gone.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct OldDsEnds {
+    /// The mark of all of these ends, for `old_ds_is_gone`. Absent for an account that is no admin.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub mark: Option<String>,
+    /// The first ten ends.
+    pub ends: Vec<OldDsEnd>,
+    /// How many more ends there are.
+    pub more: usize,
+}
+
+/// One end of the signing of a name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct OldDsEnd {
+    /// `leave` or `delete`: what ended the signing.
+    pub action: crate::signing_override::OverrideAction,
+    /// When the server took the change that ended it, in seconds since 1970.
+    pub at: i64,
+    /// The id of that change.
+    pub command: String,
 }
 
 // A `Problem` is the error of most handlers, and some enums carry one beside other variants.
@@ -145,6 +178,7 @@ impl Problem {
             zones: None,
             source: None,
             command: None,
+            old_ds_ends: None,
             wait: None,
             counted: None,
         }
