@@ -117,6 +117,7 @@ fn the_health_line_reads_the_states_the_route_writes() {
             zone(api::routes::ZoneHealthState::NotRenewed),
             zone(api::routes::ZoneHealthState::ExpireTooLong),
             zone(api::routes::ZoneHealthState::NoRoomForRollover),
+            zone(api::routes::ZoneHealthState::RolloverWaits),
             zone(api::routes::ZoneHealthState::Frozen),
         ],
         local_root: None,
@@ -144,8 +145,8 @@ fn the_health_line_reads_the_states_the_route_writes() {
          soon, 1 zone with a signed copy whose signatures ended, 1 zone whose own signatures \
          ended, 1 zone with signatures that begin later, 1 zone late with new signatures, 1 zone \
          whose signatures nothing renews, 1 zone with an EXPIRE too long for the \
-         signatures, 1 zone with no room for a change of the key, 1 zone frozen, 1 for more than \
-         a day, 1 name held back with no zone turned on there, the signing waits for a proof of the time"
+         signatures, 1 zone with no room for a change of the key, 1 zone whose ZSK waits for its \
+         change, 1 zone frozen, 1 for more than a day, 1 name held back with no zone turned on there, the signing waits for a proof of the time"
     );
 }
 

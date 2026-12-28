@@ -156,7 +156,8 @@ fn rollover_words(why: RolloverWait) -> &'static str {
         RolloverWait::Long => {
             "the change of the ZSK of the zone took no step for more than two weeks. The answers of \
              the zone stay valid. Make sure that each name server of the zone answers and has the \
-             newest version of the zone"
+             newest version of the zone. Also make sure that this server can ask the parent zone for \
+             the name servers of the zone"
         }
     }
 }

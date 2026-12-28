@@ -524,13 +524,18 @@ async fn run<N: Network, S: Store>(
                     Some(found) => {
                         memory.confirmed.insert(zone.clone(), found.confirmed);
                         memory.confirmed_waits.insert(zone.clone(), found.confirmed_waits);
+                        // With no step to try, what the last one said is no cause any more.
+                        let of_step = match found.next {
+                            Next::Nothing => None,
+                            Next::Start | Next::Step(_) => steps.why(&zone, file),
+                        };
                         match found.next {
                             Next::Nothing => {}
                             Next::Start => steps.add(Work::Start(zone.clone(), file)),
                             Next::Step(ready) => steps.add(Work::Step(ready)),
                         }
                         let mut report = found.report;
-                        report.rollover = with_step(report.rollover, steps.why(&zone, file));
+                        report.rollover = with_step(report.rollover, of_step);
                         watch.publish(zone, report);
                     }
                     // Nobody knows what it saw.

@@ -151,3 +151,70 @@ fn a_refused_step_leaves_a_rollover_long() {
     assert_eq!(with_step(failing, None), None);
     assert_eq!(with_step(None, None), None);
 }
+
+/// Where no step is tried any more, the reason of the failed ones goes: the name server that went silent
+/// is the cause now, and after 14 days the report says that the rollover is long.
+/// Break: each look publishes what the last step said.
+#[tokio::test(start_paused = true)]
+async fn a_failure_goes_from_the_report_where_no_step_is_tried() {
+    let lab = Lab::new(rolling(), &[(1, Shows::Keys)]);
+    lab.store.rollover.lock().unwrap().gives = (0..100).map(|_| Err(no_step())).collect();
+    let report = Arc::new(ArcSwap::<SigningLooks>::default());
+    let (network, store) = (Arc::clone(&lab.network), Arc::clone(&lab.store));
+    let looking = started(network, store, Arc::clone(&lab.clock), Arc::clone(&report));
+    let said = || report.load().zones["own"].rollover;
+    for _ in 0..7 * 24 {
+        pass(&lab.host, HOUR).await;
+        if lab.store.asked().len() == 2 {
+            break;
+        }
+    }
+    assert_eq!(said(), Some(RolloverWait::Failing));
+    // The next look has a step that waits for its next try, so the reason stands.
+    pass(&lab.host, HOUR).await;
+    assert_eq!(lab.store.asked().len(), 2);
+    assert_eq!(said(), Some(RolloverWait::Failing));
+
+    lab.show(0, Shows::Silent);
+    pass(&lab.host, 2 * HOUR).await;
+    assert_eq!(said(), None);
+    let now = UnixSeconds::of(lab.host.0.lock().unwrap().wall()).value();
+    let long_ago = now - 15 * i64::try_from(DAY.as_secs()).unwrap();
+    lab.store.rollover.lock().unwrap().brought_at = Some(UnixSeconds::new(long_ago));
+    pass(&lab.host, 2 * HOUR).await;
+    assert_eq!(said(), Some(RolloverWait::Long));
+    looking.stop().await;
+}
+
+/// From the second failure in a row, where the report sends a person to the log, the log has each cause
+/// once, at whatever number of tries.
+/// Breaks: the first failure warns. Each failure warns. No failure of one of the kinds warns.
+#[tokio::test(start_paused = true)]
+async fn the_log_has_the_cause_of_each_failure_that_the_report_names() {
+    let kept = crate::aname::testing::Kept::default();
+    let _guard = tracing::subscriber::set_default(kept.subscriber(tracing::Level::WARN));
+    let warnings = || kept.text().matches("failed again").count();
+    let again = |why: &str| NotRolled::LookAgain(String::from(why));
+    let unsettled = || {
+        NotRolled::Keys(config::CommandError::NotSettled {
+            command: CommandId::new("earlier").unwrap(),
+        })
+    };
+    let (mut steps, file) = (Steps::default(), split().identity());
+    for (gives, expected) in [
+        (again("cause A"), 0),
+        (again("cause A"), 1),
+        (again("cause A"), 1),
+        (again("cause B"), 2),
+        (again("cause A"), 2),
+        (unsettled(), 3),
+        (unsettled(), 3),
+        (NotRolled::NotDue, 3),
+        (again("cause A"), 3),
+        (again("cause A"), 4),
+    ] {
+        tried(&mut steps, file, Err(gives)).await;
+        assert_eq!(warnings(), expected, "{}", kept.text());
+    }
+    assert!(kept.text().contains("cause B") && kept.text().contains("did not end"));
+}

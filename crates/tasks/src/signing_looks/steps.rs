@@ -7,7 +7,7 @@
 //! A new look at a zone takes what waits here for it out of the queue, because its own result comes in
 //! that place. A step that is refused or fails leaves the zone with the keys that it has.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -58,11 +58,13 @@ impl Work {
 }
 
 /// The failures of one zone in a row, with one key file.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug)]
 struct Failed {
     file: KeyFileId,
     failures: u32,
     next: Instant,
+    /// The causes that [`Steps::fails_again`] warned of.
+    said: BTreeSet<String>,
 }
 
 /// What a try gave for the report.
@@ -214,7 +216,10 @@ impl Steps {
             }
             // It is decided, and the renewal task ends it. Where that fails too, the key file is still
             // the same one.
-            NotRolled::Keys(CommandError::NotSettled { .. }) => self.fails(of.zone, of.file),
+            NotRolled::Keys(CommandError::NotSettled { .. }) => {
+                let why = "an earlier change of signed zones did not end, so no other one starts";
+                self.fails_again(of.zone, of.file, String::from(why));
+            }
             NotRolled::Rsa => {
                 let needs = (of.file, RolloverWait::NoRsaKey);
                 if self.needs.insert(of.zone.clone(), needs) != Some(needs) {
@@ -230,10 +235,10 @@ impl Steps {
                 tracing::debug!(
                     target: TARGET,
                     zone,
-                    why,
+                    why = why.as_str(),
                     "a step of the rollover of a ZSK needs another look at the servers"
                 );
-                self.fails(of.zone, of.file);
+                self.fails_again(of.zone, of.file, why);
             }
             NotRolled::Keys(error) => {
                 tracing::warn!(
@@ -250,8 +255,11 @@ impl Steps {
 
     fn fails(&mut self, zone: ZoneId, file: KeyFileId) {
         self.needs.remove(&zone);
-        let before = self.failed.get(&zone).filter(|failed| failed.file == file);
-        let failures = before.map_or(0, |failed| failed.failures).saturating_add(1);
+        let before = self.failed.remove(&zone);
+        let before = before.filter(|failed| failed.file == file);
+        let (failures, said) =
+            before.map_or_else(Default::default, |failed| (failed.failures, failed.said));
+        let failures = failures.saturating_add(1);
         let next = Instant::now() + again_after(failures);
         self.failed.insert(
             zone,
@@ -259,7 +267,26 @@ impl Steps {
                 file,
                 failures,
                 next,
+                said,
             },
         );
+    }
+
+    /// A failure that can end with the next try, so the first one gives no warning. From the second one
+    /// in a row the report sends a person to the log, which then has each cause once.
+    fn fails_again(&mut self, zone: ZoneId, file: KeyFileId, why: String) {
+        self.fails(zone.clone(), file);
+        let Some(failed) = self.failed.get_mut(&zone) else {
+            return;
+        };
+        if failed.failures > 1 && failed.said.insert(why.clone()) {
+            tracing::warn!(
+                target: TARGET,
+                zone = zone.as_str(),
+                why,
+                "a step of the rollover of the ZSK of a signed zone failed again. The zone keeps its \
+                 keys, and a later look tries again"
+            );
+        }
     }
 }
