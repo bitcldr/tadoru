@@ -16,7 +16,8 @@ use crate::command::SeenVersions;
 use crate::command::hooks::{CRASH_BEFORE, CrashBefore};
 use crate::command::signing::first::{OLD_DS_IS_GONE, OldDsWay};
 use crate::command::signing::on::{KeyOutcome, SignOn, SignOnError};
-use crate::command::signing::walk::tests::UNREAD;
+use crate::command::signing::serial_room::Signs;
+use crate::command::signing::turn::OldDsGone;
 
 /// The mark of the ends that are open now.
 fn mark(server: &Server) -> Option<EndsMark> {
@@ -204,6 +205,46 @@ fn the_turn_that_writes_the_word_asks_for_the_role() {
         assert!(word(&server, "k").is_none(), "{case}");
         assert!(!is_signed(&server) && mark(&server) == open, "{case}");
     }
+
+    // The turn that writes the word alone.
+    let zone = Ended::waits();
+    let server = zone.start();
+    let open = mark(&server);
+    let admin = account(Rights::of_role(Role::Admin), 60);
+    let refused = server.on_by("k", &gone(on(), open), admin);
+    let is_late = matches!(refused, Err(SignOnError::Command(CommandError::TooLate)));
+    assert!(is_late, "{refused:?}");
+    assert!(word(&server, "k").is_none() && mark(&server) == open);
+}
+
+/// The look at the signature itself counts the word for its own name and for the ends that the person saw
+/// alone, because an end can come after the question was asked.
+/// Breaks: the mark is not compared there. The name is not compared.
+#[test]
+fn a_signature_takes_the_word_for_its_name_and_its_ends_alone() {
+    let zone = Ended::waits();
+    let server = zone.start();
+    let word = |apex: &str, mark: Option<EndsMark>| OldDsGone {
+        command: CommandId::new("k").unwrap(),
+        apex: dns_proto::Name::from_text(apex).unwrap(),
+        mark: mark.unwrap(),
+        acting: tadoru_core::Acting::socket("a person"),
+        audit: [7; 16],
+        shown: String::new(),
+    };
+    let signs = |word: &OldDsGone| {
+        let first = server
+            .manager
+            .may_sign_first(&server.zone(), Signs::Server, Some(word));
+        first.is_ok()
+    };
+    let own = server.zone().apex().to_string();
+    let old = mark(&server);
+    assert!(signs(&word(&own, old)));
+    assert!(!signs(&word("other.test", old)));
+    ended(&server, "another", OverrideEnd::Applied("yes"));
+    assert!(!signs(&word(&own, old)));
+    assert!(signs(&word(&own, mark(&server))));
 }
 
 /// While the word waits for the end of its command, the ends are open for each other command, for a
@@ -218,10 +259,10 @@ fn a_word_counts_from_the_end_of_its_command_on() {
             let case = format!("{}, {has_start}", zone.case);
             let server = zone.start();
             let open = mark(&server);
-            zone.disk.outside(
+            const NO_END: &str =
                 "CREATE TRIGGER no_end BEFORE UPDATE ON commands WHEN NEW.state = 'activated'
-                 BEGIN SELECT RAISE(ABORT, 'the ledger takes no write, for a test'); END",
-            );
+                 BEGIN SELECT RAISE(ABORT, 'the ledger takes no write, for a test'); END";
+            zone.disk.outside(NO_END);
             let done = server.on("k", &gone(on(), open));
             assert!(done.is_err(), "{case}: {done:?}");
             let waits = |server: &Server| {
@@ -234,17 +275,18 @@ fn a_word_counts_from_the_end_of_its_command_on() {
                 assert!(!renewed.contains("Made"), "{case}: {renewed}");
             };
             waits(&server);
-            zone.disk.outside("DROP TRIGGER no_end");
             let server = if has_start {
                 drop(server);
-                UNREAD.set(Some((0, usize::MAX)));
+                // A start takes no trigger that is not its own, so it comes back once the store is open.
+                zone.disk.outside("DROP TRIGGER no_end");
+                AT_START.set(Some(NO_END));
                 let server = zone.start();
                 waits(&server);
-                assert!(UNREAD.take().is_some(), "{case}");
                 server
             } else {
                 server
             };
+            zone.disk.outside("DROP TRIGGER no_end");
             assert!(server.settle().is_empty(), "{case}");
             server.manager.settle_signing(at(40));
             assert_eq!(server.state("k"), CommandState::Activated, "{case}");
@@ -326,10 +368,24 @@ fn a_zone_that_waits_for_the_word_alone_gets_signed_by_its_renewal() {
     assert!(is_signed(&server));
 }
 
+/// The id `k` with the mark of other ends, or with no mark, is another command than the one with `open`.
+fn is_another(server: &Server, open: Option<EndsMark>) {
+    let other = EndsMark::from_text(&"0".repeat(32));
+    assert!(other.is_some() && other != open);
+    for mark in [other, None] {
+        let refused = server.on("k", &gone(on(), mark)).unwrap_err().to_string();
+        assert!(
+            refused.contains("names another command"),
+            "{mark:?}: {refused}"
+        );
+    }
+}
+
 /// The two rows of that command have no decision. A cut can leave the word alone: a start then says that
 /// it failed, and a repeat gets that end and changes nothing. A later cut leaves the row of the command
 /// too, and a start gives the word its end.
-/// Breaks: a word alone is applied. The word has no end after the row of its command. The repeat runs again.
+/// Breaks: a word alone is applied. The word has no end after the row of its command. The repeat runs again. A
+/// repeat with another mark, or with none, gets the answer of the word.
 #[test]
 fn each_cut_of_the_word_alone_has_an_end() {
     for at in [CrashBefore::Rows, CrashBefore::Mark] {
@@ -352,6 +408,7 @@ fn each_cut_of_the_word_alone_has_an_end() {
             let waits = matches!(again, SignOnError::Command(CommandError::NotSettled { .. }));
             assert!(waits, "{at:?}: {again:?}");
         }
+        is_another(&server, open);
         drop(server);
         let server = zone.start();
         let row = word(&server, "k").unwrap();
@@ -374,9 +431,109 @@ fn each_cut_of_the_word_alone_has_an_end() {
             server.on("k2", &gone(on(), open)).unwrap();
         }
         assert_eq!(mark(&server), None, "{at:?}");
+        is_another(&server, open);
         server.renew(T0);
         assert!(is_signed(&server), "{at:?}");
     }
+}
+
+/// A cut left the word with no row of its command, and another change took the id. Its row says nothing of
+/// the word, so the word failed and the ends stay open.
+/// Breaks: each row of the id ends the word. The row of the signing of another name ends it.
+#[test]
+fn a_row_of_another_change_clears_nothing() {
+    type Takes = fn(&Server);
+    let takes: [(&str, Takes); 3] = [
+        ("an update of another zone", |server| {
+            server.update("k", 7).unwrap();
+        }),
+        ("a save", |server| {
+            let note = crate::command::journal::updates::tests::note();
+            server.manager.submit(command("k", note), at(30)).unwrap();
+        }),
+        ("the signing of another name", |server| {
+            let other = EndsMark::from_text(&"0".repeat(32)).unwrap();
+            let words = format!("signing on: new key false, old DS records gone {other}");
+            let zone = ZoneId::new("lab-test").unwrap();
+            let summary = crate::command::signing::import::says_in_place(&zone, &words);
+            let new = command("k", crate::command::journal::updates::tests::note());
+            let (id, origin, by) = (&new.id, &new.origin, &new.acting);
+            let ledger = &server.manager.control;
+            let made = ledger.record_unchanged(id, origin, by, &summary, zone.as_str(), at(30));
+            assert!(matches!(made, Ok(state::Outcome::Recorded(()))), "{made:?}");
+        }),
+    ];
+    let ways = [false, true].into_iter().cycle();
+    for ((case, takes), has_start) in takes.into_iter().zip(ways) {
+        let zone = Ended::waits();
+        let server = zone.start();
+        let open = mark(&server);
+        let ask = gone(on(), open);
+        let server = if has_start {
+            cut(CrashBefore::Rows, || drop(server.on("k", &ask)));
+            takes(&server);
+            assert_eq!(server.state("k"), CommandState::Activated, "{case}");
+            drop(server);
+            zone.start()
+        } else {
+            // Neither the row of the command nor the end of the word goes in.
+            zone.disk.outside(
+                "CREATE TRIGGER no_row BEFORE INSERT ON commands
+                 BEGIN SELECT RAISE(ABORT, 'the ledger takes no write, for a test'); END;
+                 CREATE TRIGGER no_end BEFORE UPDATE ON signing_overrides
+                 BEGIN SELECT RAISE(ABORT, 'the ledger takes no write, for a test'); END",
+            );
+            assert!(server.on("k", &ask).is_err(), "{case}");
+            zone.disk
+                .outside("DROP TRIGGER no_row; DROP TRIGGER no_end");
+            let state = word(&server, "k").unwrap().state;
+            assert_eq!(state, AuditState::Received, "{case}");
+            takes(&server);
+            assert_eq!(server.state("k"), CommandState::Activated, "{case}");
+            server.manager.settle_signing(at(40));
+            server
+        };
+        assert_eq!(
+            word(&server, "k").unwrap().state,
+            AuditState::Failed,
+            "{case}"
+        );
+        assert_eq!(mark(&server), open, "{case}");
+        assert!(
+            format!("{:?}", server.renew(T0)).contains("OldDs"),
+            "{case}"
+        );
+        server.on("k2", &gone(on(), open)).unwrap();
+        assert_eq!(mark(&server), None, "{case}");
+    }
+}
+
+/// A restore brings a word whose command has no end. Nothing says what became of it, so it clears nothing,
+/// and a repeat is told so. A new command with the word works.
+/// Break: a restore or the start after it applies the word.
+#[test]
+fn a_restore_clears_nothing_by_a_word_with_no_end() {
+    let zone = Ended::waits();
+    let server = zone.start();
+    let open = mark(&server);
+    cut(CrashBefore::Rows, || {
+        drop(server.on("k", &gone(on(), open)))
+    });
+    let ledger = &server.manager.control;
+    let ended = state::settle_restored_overrides(ledger, None, at(30)).unwrap();
+    assert_eq!(ended, 1);
+    drop(server);
+    let server = zone.start();
+    server.manager.settle_signing(at(40));
+    assert_eq!(word(&server, "k").unwrap().state, AuditState::Unknown);
+    assert_eq!(mark(&server), open);
+    assert!(format!("{:?}", server.renew(T0)).contains("OldDs"));
+    let again = server.on("k", &gone(on(), open));
+    assert!(matches!(again, Err(SignOnError::NotKnown(_))), "{again:?}");
+    server.on("k2", &gone(on(), open)).unwrap();
+    assert_eq!(mark(&server), None);
+    server.renew(T0);
+    assert!(is_signed(&server));
 }
 
 /// The ledger does not take the end of the word after the row of its command. The ends are open until a

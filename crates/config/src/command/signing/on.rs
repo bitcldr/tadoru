@@ -25,7 +25,7 @@ use super::first::{OldDsWay, says_ends, says_old_ds};
 use super::guard::meta_of;
 use super::import::FirstWrite;
 use super::import::{says_in_place, says_no_import};
-use super::keys::brought::{BroughtKeys, is_answer_of, says_of};
+use super::keys::brought::{BroughtKeys, SIGNING_OF, is_answer_of, says_of};
 use super::keys::{KeyBase, NewKeys};
 use super::release::bounded;
 use super::serial_room::{SerialsShort, Signs};
@@ -39,6 +39,23 @@ use crate::command::hooks;
 use crate::command::touched::in_time;
 use crate::command::witness::apex_key;
 use crate::command::{By, Command, CommandError, ConfigManager, KeyFileFault, Locked, Payload};
+
+/// How the words of a change name the mark of the ends whose old DS records a person said are gone.
+const GONE: &str = ", old DS records gone ";
+
+/// The mark that `words` has, the words of a change that turns signing on.
+fn mark_in(words: &str) -> Option<EndsMark> {
+    let (_, mark) = words.rsplit_once(GONE)?;
+    EndsMark::from_text(mark.get(..32)?)
+}
+
+/// The mark that the command of `row` came with, where it is one that turned signing on.
+pub(super) fn mark_of_row(row: &Recorded) -> Option<EndsMark> {
+    match KeysRow::of(row) {
+        Some(keys) => mark_in(&keys.what),
+        None => mark_in(row.summary.strip_prefix(SIGNING_OF)?),
+    }
+}
 
 /// What to do with one setting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -388,7 +405,7 @@ impl SignOn {
             self.new_key,
         );
         if let Some(mark) = self.old_ds_is_gone {
-            words.push_str(&format!(", old DS records gone {mark}"));
+            words.push_str(&format!("{GONE}{mark}"));
         }
         words
     }
@@ -765,6 +782,12 @@ impl ConfigManager {
         if row.asked != OverrideWay::Resume {
             let why = "is not changed: this command id names an override. Send the change with an id of \
                        its own";
+            return Err(self.not_on(asked.zone, String::from(why)).into());
+        }
+        // Its own words have the mark, which is of the ends of one name.
+        if mark_in(asked.question.1) != Some(self.control.mark_of_resume(&row)?) {
+            let why = "is not changed: this command id names another command. Send the change with an \
+                       id of its own";
             return Err(self.not_on(asked.zone, String::from(why)).into());
         }
         Err(match row.state {

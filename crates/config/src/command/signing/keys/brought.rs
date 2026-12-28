@@ -117,9 +117,12 @@ pub(in crate::command::signing) fn is_answer_of(error: &CommandError, command: &
     }
 }
 
+/// How the words of [`says_of`] start.
+pub(in crate::command::signing) const SIGNING_OF: &str = "for the signing of zone ";
+
 /// The words of the row of a save that asks for `what` at `zone`. No other save has a row in this form.
 pub(in crate::command::signing) fn says_of(zone: &ZoneId, what: &str) -> String {
-    format!("for the signing of zone {zone}: {what}")
+    format!("{SIGNING_OF}{zone}: {what}")
 }
 
 impl ConfigManager {

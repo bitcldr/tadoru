@@ -12,12 +12,14 @@ use std::sync::atomic::Ordering;
 
 use state::{
     AuditState, DecisionHead, DecisionKind, DecisionResult, NewOverride, OverrideEnd, OverrideRow,
-    OverrideWay, SerialWitness, SigningBasis, SigningDecision, StoreError, TargetRow, TargetState,
+    OverrideWay, Recorded, SerialWitness, SigningBasis, SigningDecision, StoreError, TargetRow,
+    TargetState,
 };
 use tadoru_core::{CommandId, CommandState, Revision, UnixSeconds};
 
 use super::debt::sentence_of;
 use super::first::OLD_DS_IS_GONE;
+use super::on::mark_of_row;
 use super::owed::was_made;
 use super::release::bounded;
 use super::turn::OldDsGone;
@@ -284,7 +286,11 @@ impl Locked<'_> {
         let Some(row) = row.filter(waits) else {
             return Ok(());
         };
-        let recorded = self.control.get(command)?;
+        let mark = self.control.mark_of_resume(&row)?;
+        // A cut can leave the answer with no row of its command. Another command can then take the id,
+        // and it says nothing of this answer.
+        let is_own = |recorded: &Recorded| mark_of_row(recorded) == Some(mark);
+        let recorded = self.control.get(command)?.filter(is_own);
         let problem = recorded
             .as_ref()
             .and_then(|recorded| recorded.problem.as_deref());
@@ -420,14 +426,6 @@ impl Locked<'_> {
         let Some(row) = row else {
             return Ok(receipt.is_some());
         };
-        if row.asked == OverrideWay::Resume {
-            tracing::error!(
-                %command,
-                asked = row.asked.word(),
-                "this build does not end an override of this kind"
-            );
-            return Ok(true);
-        }
         let end = match judge(&row, receipt.as_ref()) {
             Verdict::Open => return Ok(true),
             Verdict::Applied(answer) => (true, answer),

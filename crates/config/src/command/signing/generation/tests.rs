@@ -73,6 +73,8 @@ fn at(offset: i64) -> UnixSeconds {
 }
 
 thread_local! {
+    /// What a second connection runs on the store once the next start opened it and before it goes on.
+    static AT_START: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
     /// The manager of a start that runs on this thread, for a hook that acts in the middle of it.
     static STARTING: std::cell::RefCell<std::sync::Weak<ConfigManager>> =
         const { std::cell::RefCell::new(std::sync::Weak::new()) };
@@ -249,6 +251,9 @@ impl Disk {
         let manager = Arc::new(manager);
         STARTING.with(|starting| *starting.borrow_mut() = Arc::downgrade(&manager));
         manager.witness().open_witness(at(10)).unwrap();
+        if let Some(sql) = AT_START.take() {
+            self.outside(sql);
+        }
         manager.recover(at(10)).unwrap();
         manager.zones().signing().hold_at_start(at(10)).unwrap();
         match start_holds::FIRST_SAVE.take() {

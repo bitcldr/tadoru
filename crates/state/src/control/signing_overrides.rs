@@ -398,6 +398,20 @@ impl ControlStore {
         Ok((!found.is_empty()).then_some(OpenEnds { rows: found, mark }))
     }
 
+    /// The mark of the ends that `resume`, a row of [`OverrideWay::Resume`], names. A row that names none
+    /// gives the mark of no end, which no person ever saw.
+    pub fn mark_of_resume(&self, resume: &OverrideRow) -> Result<EndsMark, StoreError> {
+        let connection = self.lock();
+        let mut statement = connection
+            .prepare("SELECT cleared FROM signing_cleared WHERE resume = ?1 ORDER BY cleared")
+            .map_err(|error| failed(&error))?;
+        let ends = statement
+            .query_map([resume.audit], |row| row.get(0))
+            .and_then(Iterator::collect::<Result<Vec<[u8; 16]>, _>>)
+            .map_err(|error| failed(&error))?;
+        Ok(EndsMark::of(&resume.apex, ends.iter()))
+    }
+
     /// Record `new`, a [`OverrideWay::Resume`], at `received`, at `now`, with each end of its apex
     /// that is open. One transaction holds the look at them, the row and the names. The ends are
     /// cleared once the row is applied, and only then.
