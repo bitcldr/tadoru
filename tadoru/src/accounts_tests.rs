@@ -742,6 +742,7 @@ fn the_line_of_a_switch_says_what_moved() {
     }
 }
 
+#[cfg(debug_assertions)]
 fn factor_off_of(name: &str) -> AccountCommand {
     AccountCommand::TotpOff {
         name: Some(name.to_string()),
@@ -749,6 +750,7 @@ fn factor_off_of(name: &str) -> AccountCommand {
     }
 }
 
+#[cfg(debug_assertions)]
 fn every_factor() -> AccountCommand {
     AccountCommand::TotpOff {
         name: None,
@@ -757,6 +759,7 @@ fn every_factor() -> AccountCommand {
 }
 
 /// The file of the key that seals the second factors, with 32 octets that open none of them.
+#[cfg(debug_assertions)]
 fn sealed_key(roots: &Roots) -> std::path::PathBuf {
     use std::os::unix::fs::PermissionsExt as _;
 
@@ -772,6 +775,7 @@ fn sealed_key(roots: &Roots) -> std::path::PathBuf {
 }
 
 /// Alice and bob with a second factor each, the key file, and the lock file that a start makes.
+#[cfg(debug_assertions)]
 fn two_factors() -> (tempfile::TempDir, Roots, std::path::PathBuf) {
     let (dir, roots, _) = two_accounts();
     let store = AuthStore::open(&roots.state.path).unwrap();
@@ -785,6 +789,7 @@ fn two_factors() -> (tempfile::TempDir, Roots, std::path::PathBuf) {
     (dir, roots, key)
 }
 
+#[cfg(debug_assertions)]
 fn holders_in(roots: &Roots) -> usize {
     AuthStore::open(&roots.state.path)
         .unwrap()
@@ -795,6 +800,7 @@ fn holders_in(roots: &Roots) -> usize {
 /// `totp-off NAME` works beside a server that holds the state root and the store: the factor of that account goes
 /// and its session ends, and the other account and the key file stay. The last administrator is no exception. A
 /// second run is no error. Break: take the lock of the state root, or remove the key.
+#[cfg(debug_assertions)]
 #[test]
 fn the_factor_of_one_account_goes_beside_a_server() {
     let (_dir, roots, key) = two_factors();
@@ -836,6 +842,7 @@ fn the_factor_of_one_account_goes_beside_a_server() {
 
 /// `--all` beside a server is refused and changes nothing. With the server stopped, the factors go and then the
 /// key, and a second run is no error. Break: leave out the lock of the state root.
+#[cfg(debug_assertions)]
 #[test]
 fn every_factor_goes_with_the_server_stopped_alone() {
     let (_dir, roots, key) = two_factors();
@@ -853,6 +860,7 @@ fn every_factor_goes_with_the_server_stopped_alone() {
 
 /// A stop between the rows and the key leaves no row and the key, and a second run takes the key though no row is
 /// left. Breaks: the key before the rows, or the key kept where no row was.
+#[cfg(debug_assertions)]
 #[test]
 fn a_stop_between_the_rows_and_the_key_ends_at_the_next_run() {
     let (_dir, roots, key) = two_factors();
@@ -871,6 +879,7 @@ fn a_stop_between_the_rows_and_the_key_ends_at_the_next_run() {
 
 /// A factor that is there after the removal of all keeps the key, and the words say so. Break: remove the key with
 /// no second look.
+#[cfg(debug_assertions)]
 #[test]
 fn a_factor_that_is_left_keeps_the_key() {
     let (_dir, roots, key) = two_factors();
@@ -891,6 +900,7 @@ fn a_factor_that_is_left_keeps_the_key() {
 
 /// A key file that cannot go fails the command after the factors went, and the words say what is done. Break: end
 /// with success.
+#[cfg(debug_assertions)]
 #[test]
 fn a_key_that_stays_is_said() {
     let (_dir, roots, key) = two_factors();
@@ -905,13 +915,16 @@ fn a_key_that_stays_is_said() {
 }
 
 /// How long a test waits for a step that must come.
+#[cfg(debug_assertions)]
 const SOON: std::time::Duration = std::time::Duration::from_secs(60);
 
+#[cfg(debug_assertions)]
 fn hold_with(hook: impl FnMut() + 'static) {
     HELD.with(|held| *held.borrow_mut() = Some(Box::new(hook)));
 }
 
 /// A share of the lock that a backup holds while it copies.
+#[cfg(debug_assertions)]
 fn a_backup(roots: &Roots) -> state::prune_lock::PruneLock {
     state::prune_lock::PruneLock::make(&roots.state.path).unwrap();
     state::prune_lock::PruneLock::share(&roots.state.path)
@@ -921,6 +934,7 @@ fn a_backup(roots: &Roots) -> state::prune_lock::PruneLock {
 
 /// `--all` waits for a backup that copies the state root, and changes nothing until that ends. The command itself
 /// says when it waits. Break: leave out the lock that a backup holds.
+#[cfg(debug_assertions)]
 #[test]
 fn every_factor_waits_for_a_backup() {
     let (_dir, roots, key) = two_factors();
@@ -953,6 +967,7 @@ fn every_factor_waits_for_a_backup() {
 
 /// Where a directory above the key does not stand as the server makes it, `--all` refuses before it waits for a
 /// backup and before a row goes. Breaks: ask for the directories after the rows alone, or after the wait alone.
+#[cfg(debug_assertions)]
 #[test]
 fn a_key_that_could_not_go_keeps_every_factor() {
     use std::os::unix::fs::PermissionsExt as _;
@@ -979,6 +994,7 @@ fn a_key_that_could_not_go_keeps_every_factor() {
 
 /// A state root that moved away while the command waited, with another one at its path, keeps its factors and its
 /// key, and so does the other one. Break: do not ask again once the store is open.
+#[cfg(debug_assertions)]
 #[test]
 fn a_state_root_that_moved_loses_nothing() {
     let (dir, roots, key) = two_factors();
@@ -1010,6 +1026,7 @@ fn a_state_root_that_moved_loses_nothing() {
 /// While a reader keeps the log of the store from its cut, the factors go and the key stays, also in a run that
 /// finds no factor. Once the reader ends, the next run takes the key. Breaks: go on where the cut waits, or ask for
 /// the cut only where a row went.
+#[cfg(debug_assertions)]
 #[test]
 fn the_key_stays_until_the_log_is_cut() {
     let (_dir, roots, key) = two_factors();
