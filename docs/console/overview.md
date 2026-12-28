@@ -96,6 +96,7 @@ failing, and "Blocking is off until 21:40" needs your attention.
 | "Nothing makes new signatures for the zone home"            | The zone answers, but the part of the server that signs it stopped                                                             |
 | "The EXPIRE of the zone home is too long ..."               | A secondary with no contact to this server can answer with signatures that ended                                               |
 | "The server has no room to change the key of the zone home" | The zone answers, and there is no room for a change of its key                                                                 |
+| "The key of the zone home waits for its change"             | The zone answers with valid signatures, and the key that signs its records is due for a change that does not go on             |
 | "The zone home needs your attention: ..."                   | A newer server gives a state of the zone that the console does not know                                                        |
 | "The name example.org gives no answer"                      | The server gives no answer for this name because of its signing, and no zone that is on has the name                           |
 | "The signing of zones waits for somebody to confirm ..."    | The zones answer, but no DS record gets ready until the clock of the host is confirmed                                         |
@@ -143,11 +144,11 @@ signatures in the copy of the zone partner end soon", the line says that only th
 can make new signatures. It goes away when a copy with new signatures loads. Under the local root, the
 words of the server say why the resolver does not read the copy.
 
-Six of the lines are about a zone that this server signs itself. A signature proves to other resolvers
-that an answer is real, and it works only from its start to its end. In each of the six states, the zone
+Seven of the lines are about a zone that this server signs itself. A signature proves to other resolvers
+that an answer is real, and it works only from its start to its end. In each of the seven states, the zone
 still answers. The words of the server stand in gray under the line, and say why and what to do. "A
 signature of the zone home ended" and "A signature of the zone home begins later than now" are failing,
-because a resolver that checks signatures refuses the answers. The other four need your attention. The
+because a resolver that checks signatures refuses the answers. The other five need your attention. The
 server manual lists each state in [A zone that answers SERVFAIL, or takes no
 update](../server/troubleshooting.md#a-zone-that-answers-servfail-or-takes-no-update).
 

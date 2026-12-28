@@ -1760,6 +1760,7 @@ test("each state of the signing of a zone has its own line, with the words of th
     ["not_renewed", "degraded"],
     ["expire_too_long", "degraded"],
     ["no_room_for_rollover", "degraded"],
+    ["rollover_waits", "degraded"],
   ] as const) {
     const health: Health = { ...BASE, zones: [{ zone: "home", state, reason: "a reason" }] }
     assert.deepEqual(healthProblems(health, NOW, null), [

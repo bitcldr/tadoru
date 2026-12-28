@@ -2440,7 +2440,8 @@
         "renewal_failing": "The new signatures of the zone {{zone}} are late",
         "not_renewed": "Nothing makes new signatures for the zone {{zone}}",
         "expire_too_long": "The EXPIRE of the zone {{zone}} is too long for its signatures",
-        "no_room_for_rollover": "The server has no room to change the key of the zone {{zone}}"
+        "no_room_for_rollover": "The server has no room to change the key of the zone {{zone}}",
+        "rollover_waits": "The key of the zone {{zone}} waits for its change"
       },
       "zone": "The zone {{zone}} takes no update: {{reason}}",
       "zoneOther": "The zone {{zone}} needs your attention: {{reason}}",
@@ -2607,7 +2608,8 @@
           "renewal_failing": "A signature proves to other resolvers that an answer of the zone is real, and it works only until its end. The zone still answers, and its old signatures still hold. The gray words above say why, or send you to the log of the server. If nobody fixes the cause before the old ones end, resolvers that check signatures refuse the answers.",
           "not_renewed": "A signature proves to other resolvers that an answer of the zone is real, and it works only until its end. The zone still answers. The part of the server that makes new signatures stopped, or cannot look at the zones. Read the log of the server. If this line is still here after a few minutes, restart the server.",
           "expire_too_long": "EXPIRE is a number in the SOA record of the zone. It says how long a secondary, a server that holds a copy of the zone, answers with no contact to this server. The zone still answers here. A secondary with no contact can go on with signatures that ended, and resolvers that check signatures refuse its answers. Make EXPIRE shorter.",
-          "no_room_for_rollover": "The zone still answers. A change of its key needs each signature twice for a time, and the signed zones then pass the most records that this server holds. Take records out of a zone."
+          "no_room_for_rollover": "The zone still answers. A change of its key needs each signature twice for a time, and the signed zones then pass the most records that this server holds. Take records out of a zone.",
+          "rollover_waits": "The zone still answers, and its signatures are valid. The key that signs its records, the zone signing key (ZSK), is due for a change that does not go on. The gray words above name the cause. If this server makes no RSA key, set zsk_days to 0 in the signing of the zone, and the zone keeps its key. If the first DS record is not ready, run tadoru zone signing show on the server, with the ID of the zone. It says what the wait needs. If a step failed, read the log of the server. If no step came for two weeks, make sure that each name server of the zone answers with the newest version of the zone. Also make sure that this server can ask the parent zone for the name servers. If it cannot ask, the configuration page of the server manual says what to do under \"Signing\". This line can stay for a day after you fix the cause."
         },
         "witness": {
           "bound": "A stopped zone answers SERVFAIL, the code that says the server could not get an answer, for every name in it. Its serial, the number that tells other servers that the zone changed, has no room left to grow.",

@@ -40,6 +40,7 @@ export const OVERVIEW_WORDS: readonly (readonly [string, string])[] = [
   ["overview.health.zoneSigning.not_renewed", "Nothing makes new signatures for the zone {{zone}}"],
   ["overview.health.zoneSigning.expire_too_long", "The EXPIRE of the zone {{zone}} is too long for its signatures"],
   ["overview.health.zoneSigning.no_room_for_rollover", "The server has no room to change the key of the zone {{zone}}"],
+  ["overview.health.zoneSigning.rollover_waits", "The key of the zone {{zone}} waits for its change"],
   ["overview.health.held", "The name {{name}} gives no answer"],
   ["overview.health.signingClock.no-time-witness", "The signing of zones waits for somebody to confirm the clock"],
   ["overview.health.signingClock.other", "The clock for the signing of zones needs your attention"],
@@ -708,6 +709,10 @@ export const OVERVIEW_WORDS: readonly (readonly [string, string])[] = [
   [
     "overview.health.help.zoneSigning.no_room_for_rollover",
     "The zone still answers. A change of its key needs each signature twice for a time, and the signed zones then pass the most records that this server holds. Take records out of a zone.",
+  ],
+  [
+    "overview.health.help.zoneSigning.rollover_waits",
+    'The zone still answers, and its signatures are valid. The key that signs its records, the zone signing key (ZSK), is due for a change that does not go on. The gray words above name the cause. If this server makes no RSA key, set zsk_days to 0 in the signing of the zone, and the zone keeps its key. If the first DS record is not ready, run tadoru zone signing show on the server, with the ID of the zone. It says what the wait needs. If a step failed, read the log of the server. If no step came for two weeks, make sure that each name server of the zone answers with the newest version of the zone. Also make sure that this server can ask the parent zone for the name servers. If it cannot ask, the configuration page of the server manual says what to do under "Signing". This line can stay for a day after you fix the cause.',
   ],
   [
     "overview.health.help.tokens",

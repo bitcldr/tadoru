@@ -227,6 +227,7 @@ const SIGNING_STATES = {
   not_renewed: "degraded",
   expire_too_long: "degraded",
   no_room_for_rollover: "degraded",
+  rollover_waits: "degraded",
 } satisfies Partial<Record<ZoneState, HealthProblem["level"]>>
 const isSigning = (state: string): state is keyof typeof SIGNING_STATES => Object.hasOwn(SIGNING_STATES, state)
 

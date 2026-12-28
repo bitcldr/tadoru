@@ -208,6 +208,7 @@ test("each problem that the helpers give has its line of help", () => {
           "not_renewed",
           "expire_too_long",
           "no_room_for_rollover",
+          "rollover_waits",
           laterWord("paused"),
         ] as const
       ).map((state) => ({
@@ -281,6 +282,7 @@ test("each problem that the helpers give has its line of help", () => {
     "zoneSigning.not_renewed",
     "zoneSigning.expire_too_long",
     "zoneSigning.no_room_for_rollover",
+    "zoneSigning.rollover_waits",
     ...["off", "on", "stub", "localRoot", "decide", "retries", "log", "unread"].map((step) => `held.${step}`),
     "signingClock.no-time-witness",
     "signingClock.other",
