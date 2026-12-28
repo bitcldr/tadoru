@@ -59,6 +59,24 @@ fn rsa_key(name: &str, role: KeyRole) -> StoredKey {
     read.key(algorithm, role, RolloverState::Active).unwrap()
 }
 
+/// Whether `text` has the private part of the RSA key `name`: its whole text, or the end of its octets, which
+/// is a private number, in one of the forms in which a value is printed.
+fn has_rsa(text: &str, name: &str) -> bool {
+    let octets = rsa(name);
+    let last = &octets[octets.len() - 16..];
+    let digits: String = last.iter().map(|octet| format!("{octet:02x}")).collect();
+    let as_list = |list: String| list.trim_matches(['[', ']']).to_owned();
+    let forms = [
+        digits.to_uppercase(),
+        digits,
+        as_list(format!("{last:?}")),
+        as_list(format!("{last:02x?}")),
+        as_list(format!("{last:x?}")),
+    ];
+    let is_whole = pem_of(rsa_key(name, KeyRole::Csk)).is_in(text);
+    is_whole || forms.iter().any(|form| text.contains(form))
+}
+
 impl Server {
     /// The start `name` with the key of `octets`, where the write can begin until `first` ends.
     fn bring_until(
@@ -95,16 +113,24 @@ impl Server {
         self.bring_until(name, ask, (authority, None))
     }
 
-    /// The start `name` with the key `key`. No answer, row or line of the log has the private part.
-    fn bring(&self, name: &str, role: KeyRole, key: &Pem) -> Start {
+    /// The start `name` with the key of `octets`, and each text that it leaves: the lines of the log, the words
+    /// of the refusal, the answer and the row.
+    fn told(&self, name: &str, role: KeyRole, octets: &[u8]) -> (Start, [String; 4]) {
         let mut done = None;
         let log = logged_debug(|| {
-            done = Some(self.bring_by(name, role, key.text().as_bytes(), Authority::Socket));
+            done = Some(self.bring_by(name, role, octets, Authority::Socket));
         });
         let done = done.unwrap();
         let row = self.manager.control.get(&CommandId::new(name).unwrap());
         let words = (done.as_ref().err()).map_or_else(String::new, ToString::to_string);
-        for text in [log, words, format!("{done:?}"), format!("{row:?}")] {
+        let texts = [log, words, format!("{done:?}"), format!("{row:?}")];
+        (done, texts)
+    }
+
+    /// The start `name` with the key `key`. No answer, row or line of the log has the private part.
+    fn bring(&self, name: &str, role: KeyRole, key: &Pem) -> Start {
+        let (done, texts) = self.told(name, role, key.text().as_bytes());
+        for text in texts {
             assert!(!key.is_in(&text), "{name}: a text has the private key");
         }
         done
@@ -299,6 +325,45 @@ fn a_zone_with_rsa_keys_takes_an_rsa_key() {
     assert_eq!(started.tag, brought.key().dnskey().key_tag());
     assert_eq!(server.serves().ok(), started.serial);
     zone.is_clean("RSA");
+}
+
+/// The private part of an RSA key is in no answer, no refusal, no row and no line of the log. The key comes as
+/// octets and as text, and a zone of another algorithm refuses it.
+/// Break: one of these texts has the key.
+#[test]
+fn no_text_has_the_private_part_of_an_rsa_key() {
+    let (name, role) = ("rsa-2048-e33", KeyRole::Csk);
+    let (octets, text) = (rsa(name), pem_of(rsa_key(name, role)));
+    let last = &octets[octets.len() - 20..];
+    for shown in [
+        format!("{octets:?}"),
+        format!("{last:02x?}"),
+        text.text().to_owned(),
+    ] {
+        assert!(has_rsa(&shown, name), "the look finds no key");
+    }
+    let table = signed_for(14) + "algorithm = \"rsasha256\"\n";
+    for key in [octets.as_slice(), text.text().as_bytes()] {
+        let own = vec![rsa_key("rsa-2048", role)];
+        let zone = Zoned::signed_by(KeyMode::Csk, own, replace(META, &table));
+        let server = zone.start();
+        server.get_ready(&zone.file());
+        let (_other, of_ecdsa) = ready(role);
+        let (refused, of_refusal) = of_ecdsa.told("k", role, key);
+        assert!(
+            matches!(refused, Err(StartRefused::NoKey { .. })),
+            "{refused:?}"
+        );
+        let (started, of_start) = server.told("k", role, key);
+        let [log, _, _, row] = &of_start;
+        assert!(started.is_ok() && row.contains("SHA-256"), "{started:?}");
+        assert!(!log.is_empty(), "the log has no line of the start");
+        let (again, of_repeat) = server.told("k", role, key);
+        assert_eq!(again.unwrap(), started.unwrap());
+        for text in of_refusal.iter().chain(&of_start).chain(&of_repeat) {
+            assert!(!has_rsa(text, name), "a text has the private key");
+        }
+    }
 }
 
 /// A key of a person can have the tag of a key of the zone, because the person cannot make another one.
