@@ -617,74 +617,104 @@ fn a_version_before_counts_until_nobody_reads_it() {
 /// the threshold with what else stands. Breaks: a room that is taken for each zone; a drop that does
 /// not give back; the rule for the first one left out, which ends no caller above the threshold beside
 /// a reader.
-#[test]
-fn every_caller_ends_and_gives_all_back() {
-    for seed in 1..=8_u64 {
-        let of = small(1_000, Duration::from_millis(20));
-        let running = AtomicUsize::new(0);
-        let live = Mutex::new(Vec::new());
-        thread::scope(|scope| {
-            for thread in 0..12_u64 {
-                let (of, running, live) = (&of, &running, &live);
-                scope.spawn(move || {
-                    let mut draw = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (thread + 1);
-                    let mut below = |limit: usize| {
-                        draw ^= draw << 13;
-                        draw ^= draw >> 7;
-                        draw ^= draw << 17;
-                        usize::try_from(draw % limit as u64).unwrap()
+fn every_caller_of(seed: u64) {
+    let of = small(1_000, Duration::from_millis(20));
+    let running = AtomicUsize::new(0);
+    let live = Mutex::new(Vec::new());
+    thread::scope(|scope| {
+        for thread in 0..12_u64 {
+            let (of, running, live) = (&of, &running, &live);
+            scope.spawn(move || {
+                let mut draw = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (thread + 1);
+                let mut below = |limit: usize| {
+                    draw ^= draw << 13;
+                    draw ^= draw >> 7;
+                    draw ^= draw << 17;
+                    usize::try_from(draw % limit as u64).unwrap()
+                };
+                for _ in 0..12 {
+                    let asker = [Asker::Command, Asker::Update, Asker::Renewal][below(3)];
+                    let room = wants(below(900), below(400));
+                    let until = match below(4) {
+                        0 => Until {
+                            deadline: Some(Instant::now() + Duration::from_millis(3)),
+                        },
+                        _ => long(),
                     };
-                    for _ in 0..12 {
-                        let asker = [Asker::Command, Asker::Update, Asker::Renewal][below(3)];
-                        let room = wants(below(900), below(400));
-                        let until = match below(4) {
-                            0 => Until {
-                                deadline: Some(Instant::now() + Duration::from_millis(3)),
-                            },
-                            _ => long(),
-                        };
-                        let mut pass = match of.pass(asker, None, room, until) {
-                            Ok(pass) => pass,
-                            Err(NoPass::Busy) if asker == Asker::Command => continue,
-                            Err(NoPass::Late) if until.deadline.unwrap() < Instant::now() => {
-                                assert!(until.deadline.unwrap().elapsed() < LONG / 2);
-                                continue;
-                            }
-                            Err(refused) => panic!("{refused}"),
-                        };
-                        let size = room.keeps + room.works;
-                        {
-                            let mut live = live.lock().unwrap();
-                            live.push(size);
-                            let all: usize = live.iter().sum();
-                            assert!(live.len() == 1 || all <= 1_000, "{live:?}");
+                    let mut pass = match of.pass(asker, None, room, until) {
+                        Ok(pass) => pass,
+                        Err(NoPass::Busy) if asker == Asker::Command => continue,
+                        Err(NoPass::Late) if until.deadline.unwrap() < Instant::now() => {
+                            assert!(until.deadline.unwrap().elapsed() < LONG / 2);
+                            continue;
                         }
-                        let made = pass.keeps.split(room.keeps / 2);
-                        for _ in 0..below(3) {
-                            let place = pass.place(long()).unwrap();
-                            assert_eq!(running.fetch_add(1, Ordering::SeqCst), 0);
-                            running.fetch_sub(1, Ordering::SeqCst);
-                            drop(place);
-                        }
-                        {
-                            let mut live = live.lock().unwrap();
-                            let at = live.iter().position(|one| *one == size).unwrap();
-                            live.remove(at);
-                        }
-                        drop(pass);
-                        let read = version();
-                        let gone = of.retire(Arc::clone(&read), made.octets(), Instant::now());
-                        drop(made);
-                        drop(gone);
-                        thread::sleep(Duration::from_millis(below(3) as u64));
-                        drop(read);
+                        Err(refused) => panic!("{refused}"),
+                    };
+                    let size = room.keeps + room.works;
+                    {
+                        let mut live = live.lock().unwrap();
+                        live.push(size);
+                        let all: usize = live.iter().sum();
+                        assert!(live.len() == 1 || all <= 1_000, "{live:?}");
                     }
-                });
-            }
-        });
-        let end = Instant::now() + 2 * Duration::from_secs(60);
-        drop(of.retired(end));
-        drop(of.retired(end));
-        assert_empty(&of);
+                    let made = pass.keeps.split(room.keeps / 2);
+                    for _ in 0..below(3) {
+                        let place = pass.place(long()).unwrap();
+                        assert_eq!(running.fetch_add(1, Ordering::SeqCst), 0);
+                        running.fetch_sub(1, Ordering::SeqCst);
+                        drop(place);
+                    }
+                    {
+                        let mut live = live.lock().unwrap();
+                        let at = live.iter().position(|one| *one == size).unwrap();
+                        live.remove(at);
+                    }
+                    drop(pass);
+                    let read = version();
+                    let gone = of.retire(Arc::clone(&read), made.octets(), Instant::now());
+                    drop(made);
+                    drop(gone);
+                    thread::sleep(Duration::from_millis(below(3) as u64));
+                    drop(read);
+                }
+            });
+        }
+    });
+    let end = Instant::now() + 2 * Duration::from_secs(60);
+    drop(of.retired(end));
+    drop(of.retired(end));
+    assert_empty(&of);
+}
+
+/// One test for each seed, because a caller waits most of the time of a run.
+mod every_caller_ends_and_gives_all_back {
+    macro_rules! seeds {
+        ($($test:ident: $seed:literal,)*) => {
+            $(
+                #[test]
+                fn $test() {
+                    super::every_caller_of($seed);
+                }
+            )*
+
+            const SEEDS: &[u64] = &[$($seed),*];
+        };
+    }
+
+    seeds! {
+        with_seed_1: 1,
+        with_seed_2: 2,
+        with_seed_3: 3,
+        with_seed_4: 4,
+        with_seed_5: 5,
+        with_seed_6: 6,
+        with_seed_7: 7,
+        with_seed_8: 8,
+    }
+
+    /// Breaks: a seed left out, and a seed that two tests run.
+    #[test]
+    fn the_tests_run_each_seed_once() {
+        assert!(SEEDS.iter().copied().eq(1..=8));
     }
 }
