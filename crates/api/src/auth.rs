@@ -27,6 +27,11 @@ use crate::ApiState;
 use crate::guard::Needs;
 use crate::problem::Problem;
 
+#[allow(
+    dead_code,
+    reason = "the login and the proof take it with the next commits"
+)]
+pub(crate) mod codes;
 mod guessed;
 mod reads;
 
@@ -1623,6 +1628,12 @@ pub struct Attempts {
     /// each account lately. Past its count of an hour, an account takes a login from those
     /// prefixes alone.
     accounts: guessed::Accounts,
+    /// The wrong codes of the second factor of each account over every address.
+    #[allow(
+        dead_code,
+        reason = "the login and the proof take it with the next commits"
+    )]
+    pub(crate) codes: codes::Codes,
     /// The lines of the log about callers without a right.
     refusals: Refusals,
 }
