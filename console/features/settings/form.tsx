@@ -24,7 +24,7 @@ import { useAddressTab, useOpenTab } from "@/hooks/use-address-tab"
 import { useFind } from "@/features/settings/use-find"
 import { useSettingsForm } from "@/features/settings/use-settings-form"
 import { problemText } from "@/lib/feedback/problem-message"
-import { canWrite, type Role } from "@/lib/session/store"
+import { canWrite, isAdmin, type Role } from "@/lib/session/store"
 import type { Choice, Conflict } from "@/lib/drafts/conflicts"
 import type { Changes, Draft } from "@/lib/drafts/draft"
 import { type Field as SettingField, SECRETS, type SettingsFile } from "@/lib/drafts/fields"
@@ -109,6 +109,7 @@ export function SettingsForm({ file, scope }: { file: SettingsFile; scope?: read
           waiting={waiting}
           refusal={refusal}
           writer={writer}
+          admin={isAdmin(session)}
           role={session?.identity.role ?? "viewer"}
           onInput={edit}
           onPick={pick}
@@ -170,6 +171,8 @@ type FormTabsProps = {
   waiting: readonly string[]
   refusal: Refusal | null
   writer: boolean
+  // An admin alone changes a field with adminOnly.
+  admin: boolean
   // The role picks what the row of a secret shows: a viewer gets no read, an operator no button.
   role: Role
   onInput: (key: string, input: Input) => void
@@ -181,7 +184,7 @@ type FormTabsProps = {
 // is ?tab= in the address. A field that the server refused, or the first
 // setting in conflict after a merge, opens its tab and takes the focus.
 function FormTabs(props: FormTabsProps) {
-  const { file, draft, changes, conflicts, merged, waiting, refusal, writer, role, onInput, onPick } = props
+  const { file, draft, changes, conflicts, merged, waiting, refusal, writer, admin, role, onInput, onPick } = props
   // The fields that the draft shows, such as the addresses of blocking.toml
   // only with the mode address. A field in conflict or refused always shows.
   const shownAnyway = [...conflicts.map((conflict) => conflict.key), ...(refusal?.field ? [refusal.field] : [])]
@@ -263,6 +266,7 @@ function FormTabs(props: FormTabsProps) {
                           inherited={inheritedPhrase(field, draft, props.fields)}
                           resolution={field.key === "forwarders" ? resolutionInput(props.fields, draft) : undefined}
                           writer={writer}
+                          admin={admin}
                           onInput={onInput}
                           onPick={onPick}
                         />

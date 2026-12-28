@@ -47,6 +47,9 @@ type SettingProps = {
   // Only an operator and an admin get inputs. A viewer sees the value as
   // text.
   writer: boolean
+  // An admin alone gets the input of a field with adminOnly. An operator sees
+  // its value, and a line that an admin can change it.
+  admin?: boolean
   onInput: (key: string, input: Input) => void
   onPick?: (key: string, pick: Choice) => void
 }
@@ -73,7 +76,8 @@ export function Setting(props: SettingProps) {
   const short = t(`${names}.short`)
   const help = t(`${names}.help`)
   const limits = limitsText(field, t)
-  const editable = writer && !field.readOnly
+  const needsAdmin = field.adminOnly === true && props.admin !== true
+  const editable = writer && !field.readOnly && !needsAdmin
   // "Add a public forwarder" of Forwarders (offersPicker).
   const picker = offersPicker("forwarders", field, writer)
   const describedBy = `${id}-help`
@@ -154,6 +158,7 @@ export function Setting(props: SettingProps) {
             <ValueView value={value} field={field} />
           </p>
         )}
+        {writer && needsAdmin ? <p className="text-muted-foreground text-sm">{t("settings.adminOnly")}</p> : null}
       </div>
       <div className={TEXT}>
         <div id={describedBy} className="flex flex-col gap-0.5">

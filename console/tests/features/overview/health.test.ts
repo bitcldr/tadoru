@@ -788,6 +788,21 @@ test("each unreadable secret gives its name and reason as a degraded problem tha
   }
 })
 
+// No page of the console writes the client secret of a provider, so its text is no link.
+test("an unreadable oidc_client_secret gives its problem with no link", () => {
+  const secrets: Health["secrets"] = [{ name: "oidc_client_secret", reason: "wrong_mode" }]
+  const problems = healthProblems({ ...BASE, secrets }, NOW, null)
+  assert.deepEqual(problems, [
+    {
+      key: "overview.health.secret.wrong_mode",
+      level: "degraded",
+      values: { name: "oidc_client_secret" },
+      help: { key: "overview.health.help.secret.mode", values: {} },
+    },
+  ])
+  assert.equal(problems[0] && problemLink(problems[0], "admin"), undefined)
+})
+
 test("a secret with a reason the console does not know names the reason", () => {
   const secrets = [{ name: "tls_pkcs12_password" as const, reason: laterWord<SecretReason>("expired") }]
   assert.deepEqual(healthProblems({ ...BASE, secrets }, NOW, null), [

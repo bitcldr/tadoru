@@ -22,20 +22,23 @@ export type Parsed = { ok: true; value: SettingValue } | { ok: false; problem: P
 const WHOLE = /^-?\d+$/
 const DIGITS = /^\d+$/
 
-// Turns the zones object of the answer into the zones.* keys, the names of
-// a PATCH body. The object transfer goes one level deeper: its rules are
-// zones.transfer.allow, and a null transfer or a null list gives an empty
-// list, because no rule is the default. A null zones gives no key, and the
-// other keys stay as they are.
+// The tables of server.toml whose settings a PATCH body names one by one.
+const TABLES: readonly string[] = ["zones", "audit"]
+
+// Turns the objects zones and audit of the answer into the keys zones.* and
+// audit.*, the names of a PATCH body. The object transfer of zones goes one
+// level deeper: its rules are zones.transfer.allow, and a null transfer or a
+// null list gives an empty list, because no rule is the default. A null
+// table gives no key, and the other keys stay as they are.
 export function flatten(answer: Answer): Record<string, unknown> {
   const flat: Record<string, unknown> = {}
   for (const [key, value] of Object.entries(answer)) {
-    if (key !== "zones") {
+    if (!TABLES.includes(key)) {
       flat[key] = value
     } else if (isObject(value)) {
       for (const [name, inner] of Object.entries(value)) {
-        if (name === "transfer") Object.assign(flat, transferKeys(inner))
-        else flat[`zones.${name}`] = inner
+        if (key === "zones" && name === "transfer") Object.assign(flat, transferKeys(inner))
+        else flat[`${key}.${name}`] = inner
       }
     }
   }
@@ -110,6 +113,7 @@ export function canReset(field: Field, value: unknown): boolean {
   if (field.ruled !== true || field.readOnly || field.onIsDefault === true) return false
   if (field.kind === "table" || field.kind === "sharedKey") return false
   if (value === null || value === undefined) return false
+  if (field.initial === undefined && field.unsaidDefault === true) return false
   if (field.initial === undefined) return value !== "" && !(Array.isArray(value) && value.length === 0)
   return !sameSetting(field, value, field.initial)
 }

@@ -150,6 +150,7 @@ const SECTION_KEYS: Record<SettingsFile, Record<string, readonly string[]>> = {
       "stats_retention_days",
       "keep_one_row_in",
     ],
+    audit: ["audit.keep_days"],
     zones: [
       "zones.default_ttl",
       "zones.expire",
@@ -223,6 +224,7 @@ const SECTION_KEYS: Record<SettingsFile, Record<string, readonly string[]>> = {
       "cache_snapshot_minutes",
       "console_listen",
       "console_http3",
+      "console_url",
       "api_listen",
       "api_trust",
       "api_client_header",
@@ -253,8 +255,8 @@ const SECTION_KEYS: Record<SettingsFile, Record<string, readonly string[]>> = {
 // in the console. Until its entry lands, the page shows the setting read-only
 // in "Other settings". The change that adds the entry takes its key out.
 const WAITING: Record<SettingsFile, Record<string, string>> = {
-  server: { "audit.keep_days": "its form entry is not built yet" },
-  node: { console_url: "no account can change it through the API yet, so it has no form entry" },
+  server: {},
+  node: {},
   blocking: {},
 }
 
@@ -488,9 +490,27 @@ test("onIsDefault is only enabled, a switch whose default in the read schema is 
   }
 })
 
-test("readOnly is true only for api_listen and console_listen", () => {
+test("readOnly is true only for api_listen, console_listen and console_url", () => {
   const keys = FIELDS.filter((field) => field.readOnly).map((field) => field.key)
-  assert.deepEqual(keys.sort(), ["api_listen", "console_listen"])
+  assert.deepEqual(keys.sort(), ["api_listen", "console_listen", "console_url"])
+})
+
+// The schema gives keep_days a lower limit of 0 alone and no default, so no
+// line says "At least 0 days", and the help gives the range and the default.
+test("audit.keep_days is days for an admin alone, with no restart, and its help says the limits", () => {
+  const field = fieldOf("audit.keep_days")
+  assert.deepEqual([field.kind, field.unit, field.restart, field.adminOnly], ["whole", "days", false, true])
+  assert.deepEqual(limitsPhrase(field), [])
+  const help = String(english("settingsFields.server.audit.keep_days.help"))
+  assert.ok(help.includes("30 to 3650 days, and 365 by default"))
+  assert.deepEqual(limitsPhrase({ ...field, least: 30, most: 3650, fallback: 365 }), [
+    { key: "settings.limits.rangeUnit", values: { least: 30, most: 3650, unit: "days" } },
+    { key: "settings.limits.fallback", values: { value: 365 } },
+  ])
+  assert.deepEqual(
+    FIELDS.filter((other) => other.adminOnly).map((other) => other.key),
+    ["audit.keep_days"],
+  )
 })
 
 // PATCH /api/server takes the rules of who can transfer a zone, so the field
@@ -667,7 +687,7 @@ test("no setting of a read of GET /api/server is an other setting", () => {
     )
   const zones = all("ZoneDefaults")
   for (const key of SECONDARY) assert.ok(key.slice("zones.".length) in zones, key)
-  assert.deepEqual(others({ ...all("Server"), zones }), [])
+  assert.deepEqual(others({ ...all("Server"), zones, audit: all("Audit") }), [])
 })
 
 test("limitsPhrase gives each time of a secondary zone its range in seconds and its default from the schema", () => {
@@ -732,8 +752,10 @@ test("limitsPhrase leaves out a lower limit of 0 entries", () => {
 test("limitsPhrase gives each part without a unit where the field has none", () => {
   const field: Field = { ...fieldOf("max_retries"), least: undefined, most: 5 }
   assert.deepEqual(limitsPhrase(field)[0], { key: "settings.limits.most", values: { most: 5 } })
-  const other: Field = { ...fieldOf("max_retries"), most: undefined }
-  assert.deepEqual(limitsPhrase(other)[0], { key: "settings.limits.least", values: { least: 0 } })
+  const other: Field = { ...fieldOf("max_retries"), least: 1, most: undefined }
+  assert.deepEqual(limitsPhrase(other)[0], { key: "settings.limits.least", values: { least: 1 } })
+  // "At least 0" says nothing, so the default comes first.
+  assert.deepEqual(limitsPhrase({ ...other, least: 0 })[0], { key: "settings.limits.fallback", values: { value: 2 } })
 })
 
 test("limitsPhrase gives a field that inherits its range and no default", () => {

@@ -32,7 +32,7 @@ test("the DNS page has the five tabs that the maintainer asked for", () => {
       ["resolving", ["resolution", "upstreams", "payload", "forwarding"]],
       ["cacheAndDnssec", ["cache", "dnssec", "subnet"]],
       ["safety", ["rebinding", "rateLimits"]],
-      ["privacy", ["privacy"]],
+      ["privacy", ["privacy", "audit"]],
       ["zones", ["zones", "transfers"]],
     ],
   )

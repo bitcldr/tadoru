@@ -351,7 +351,7 @@ The page has five tabs. Each tab holds these sections:
 - "Resolving": "Resolution", "Upstreams", "Message size over UDP" and "Forwarding by name".
 - "Cache and DNSSEC": "Cache", "DNSSEC" and "Client subnet".
 - "Safety": "Rebinding protection" and "Rate limits".
-- "Query log and privacy": "Query log and privacy".
+- "Query log and privacy": "Query log and privacy" and "Audit".
 - "Zones": "Zone defaults" and "Transfers and NOTIFY".
 
 The sections hold these settings:
@@ -373,6 +373,7 @@ The sections hold these settings:
 - "Rate limits": how many queries and connections one client address and its network can use, and
   how many answers of your zones a stranger can get.
 - "Query log and privacy": what the query log stores, and how long it keeps each row.
+- "Audit": how long the audit keeps who did what.
 - "Zone defaults": the values of a zone that nobody wrote a value for, such as the lifetime of its
   NS records, and the limits of the checks of a secondary zone.
 - "Transfers and NOTIFY": the secondary servers of the zones. A secondary server keeps a copy of a
@@ -944,6 +945,26 @@ rows keep it until the query log removes them.
 If you make "Room for the query log" smaller, the server removes the oldest rows within a minute.
 The rows do not come back when you make it larger again.
 
+### How long the audit keeps an entry
+
+"Keep the audit for" is in the tab "Query log and privacy", in the section "Audit". It is a whole number
+of days from 30 to 3650, and 365 by default. The [audit](audit.md) says who did what, and when. After
+that time:
+
+- An old login and an old action, such as a flush of the cache, go.
+- An old change of the settings goes from the audit too, with its values and who made it. A change that a
+  rollback can still reach stays.
+- An old override of the signing of a zone stays, but it loses who asked for it.
+- A change of an account stays.
+
+A change of this setting needs no restart. The server cleans up about every ten minutes. If you enter a
+lower number, the next clean-up also deletes the entries that are older. Nobody can bring them back.
+
+Only an administrator can change this setting. An operator sees the number, and the line "An admin can
+change this setting." If you enter a number out of the range, the server refuses the change, and its words
+show under the field. The form does not show the range or the button "Use the default" here, because the
+server does not send them for this setting. To go back to the default, enter 365.
+
 ## The This node page
 
 To open the This node page, click "This node" under "Settings" in the sidebar. The header says
@@ -984,7 +1005,8 @@ The sections hold these settings:
 - "Log file": how many days of log files the server keeps on its disk, and how much room they take.
 - "Clock": how the server behaves after a start, while it does not trust the clock of the machine.
 - "Disk and API": how often the server writes its cache to disk, the addresses of the console and
-  of the API, whether the console also answers over HTTP/3, and the proxies in front of them.
+  of the API, whether the console also answers over HTTP/3, the address where people open the console,
+  and the proxies in front of them.
 - "Query log store": whether the query log and the statistics live on the disk or in memory, and
   how much memory they can take.
 - "Updates": whether the server asks GitHub for a newer release, and whether a pre-release counts.
@@ -994,6 +1016,13 @@ or a range, such as 8000-8100.
 
 You can only read "Console address" and "API address" here, because a wrong address can cut the
 console off. A build of the server without the console refuses an address in "Console address".
+
+You can also only read "Where people open the console". It is the address that a provider of logins, a
+service that checks who a person is, sends the browser back to, such as `https://dns1.lan:5343`. This
+version offers no login at a provider yet, so the setting changes nothing else. No account can change it
+through the API, also not an administrator. Write it in `node.toml` on the machine of the server, as
+[the server manual](../server/configuration.md#the-address-of-the-console) says. An older release refuses
+a file with this setting, so remove the line before you go back to one.
 
 ### Private addresses at a public address
 

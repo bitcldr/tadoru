@@ -392,6 +392,12 @@ export const NEW_SETTINGS_WORDS: readonly (readonly [string, string, string])[] 
     "Keep one query in",
     "The query log keeps one query in this many as a row, so 1 keeps all.",
   ],
+  ["server.audit.keep_days", "Keep the audit for", "How long the audit keeps who did what."],
+  [
+    "node.console_url",
+    "Where people open the console",
+    "The address that a provider of logins sends the browser back to.",
+  ],
   [
     "server.zones.min_refresh",
     "Shortest refresh of a secondary zone",

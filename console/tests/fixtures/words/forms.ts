@@ -10,6 +10,7 @@ export const FORMS_WORDS: readonly (readonly [string, string])[] = [
   ["settings.notSet", "Not set"],
   ["settings.useDefault", "Use the default"],
   ["settings.keepValue", "Keep the value"],
+  ["settings.adminOnly", "An admin can change this setting."],
   ["settings.goesToDefault", "The save puts this setting back to its default."],
   ["settings.goesToNotSet", "The save takes this setting out, so it is not set."],
   ["settings.defaultValue", "The default"],

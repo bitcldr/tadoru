@@ -27,30 +27,26 @@ const document_ = readFixture() as unknown as {
   paths: Record<string, { get: { responses: { 200: { content: { "application/json": { example: Json } } } } } }>
 }
 
-// The settings of the schema that have no form entry yet (WAITING of tests/lib/drafts/fields.test.ts).
-// A server that sends one shows it in "Other settings", so the answer below leaves it out.
-const WAITING: ReadonlySet<string> = new Set(["audit", "console_url"])
-
 // The answer of a server of the schema: each property of the read schema, with the value of its
 // example where the example holds it, and null elsewhere. The example of the server leaves out the
-// settings of [zones], so each of them is here too.
+// settings of [zones] and [audit], so each of them is here too.
 function answerOf(path: string, schema: string): Json {
   const { schemas } = document_.components
   const example = document_.paths[path]?.get.responses[200].content["application/json"].example ?? {}
   const nulls = (name: string): Json =>
-    Object.fromEntries(
-      Object.keys(schemas[name]?.properties ?? {})
-        .filter((key) => !WAITING.has(key))
-        .map((key) => [key, null]),
-    )
+    Object.fromEntries(Object.keys(schemas[name]?.properties ?? {}).map((key) => [key, null]))
   const answer = { ...nulls(schema), ...example }
-  for (const key of WAITING) assert.equal(key in answer, false, key)
   if (!("zones" in answer)) return answer
-  const zones = schemas[schema]?.properties.zones
-  const ref = zones?.$ref ?? zones?.oneOf?.map((part) => part.$ref).find((part) => part !== undefined)
-  const inner = nulls(String(ref).split("/").pop() ?? "")
-  assert.equal("notify_key" in inner, true, "the schema of [zones] has no notify_key")
-  return { ...answer, zones: inner }
+  const inner = (table: string) => {
+    const property = schemas[schema]?.properties[table]
+    const ref = property?.$ref ?? property?.oneOf?.map((part) => part.$ref).find((part) => part !== undefined)
+    return nulls(String(ref).split("/").pop() ?? "")
+  }
+  const zones = inner("zones")
+  assert.equal("notify_key" in zones, true, "the schema of [zones] has no notify_key")
+  const audit = inner("audit")
+  assert.equal("keep_days" in audit, true, "the schema of [audit] has no keep_days")
+  return { ...answer, zones, audit }
 }
 
 const PAGES: Record<SettingsFile, { path: string; schema: string; route: string; held: readonly string[] }> = {
@@ -291,6 +287,13 @@ const REFUSED: readonly { file: SettingsFile; tab: string; key: string; setting:
     read: { zones: { notify_key: null } },
   },
   {
+    file: "server",
+    tab: "privacy",
+    key: "audit.keep_days",
+    setting: "audit.keep_days",
+    read: { audit: { keep_days: 90 } },
+  },
+  {
     file: "node",
     tab: "listening",
     key: "recursion_private_on_global",
@@ -329,3 +332,39 @@ for (const { file, tab, key, setting, read } of REFUSED) {
     )
   })
 }
+
+const AUDIT = label("server", "audit.keep_days")
+const auditRow = () => screen.findByRole("group", { name: (name) => name.startsWith(AUDIT) })
+
+test("an admin changes how long the audit keeps an entry, with one key in the body", async () => {
+  const user = userEvent.setup()
+  const calls = await opened("server", { audit: { keep_days: 365 } }, { search: "?tab=privacy" })
+  const row = await auditRow()
+  assert.equal(row.textContent?.includes(words("settings.adminOnly")), false)
+  const input = within(row).getByRole("textbox")
+  await user.clear(input)
+  await user.type(input, "90")
+  await save(user)
+  await waitFor(() => assert.equal(callsTo(calls, "PATCH", "/api/server").length, 1))
+  assert.deepEqual(bodyOf(callsTo(calls, "PATCH", "/api/server")[0]), { "audit.keep_days": 90 })
+})
+
+for (const [role, said] of [
+  ["operator", true],
+  ["viewer", false],
+] as const) {
+  test(`an account with the role ${role} reads how long the audit keeps an entry as text`, async () => {
+    await opened("server", { audit: { keep_days: 90 } }, { role, search: "?tab=privacy" })
+    const row = await auditRow()
+    assert.equal(row.textContent?.includes("90"), true)
+    assert.equal(within(row).queryAllByRole("textbox").length, 0)
+    assert.equal(row.textContent?.includes(words("settings.adminOnly")), said)
+  })
+}
+
+test("the address of the console shows as text on This node, also for an admin", async () => {
+  await opened("node", { console_url: "https://dns1.lan:5343" }, { search: "?tab=diskAndApi" })
+  const row = await screen.findByRole("group", { name: label("node", "console_url") })
+  assert.equal(row.textContent?.includes("https://dns1.lan:5343"), true)
+  assert.equal(within(row).queryAllByRole("textbox").length, 0)
+})

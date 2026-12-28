@@ -12,6 +12,7 @@ export const DNS_PAGE_WORDS: readonly (readonly [string, string])[] = [
   ["settingsSections.server.rebinding", "Rebinding protection"],
   ["settingsSections.server.rateLimits", "Rate limits"],
   ["settingsSections.server.privacy", "Query log and privacy"],
+  ["settingsSections.server.audit", "Audit"],
   ["settingsSections.server.zones", "Zone defaults"],
   ["settingsTabs.server.resolving", "Resolving"],
   ["settingsTabs.server.cacheAndDnssec", "Cache and DNSSEC"],

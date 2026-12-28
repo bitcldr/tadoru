@@ -6,6 +6,7 @@ import { isSameDay } from "date-fns"
 
 import type { Health } from "../../lib/api/health.ts"
 import type { Info } from "../../lib/api/info.ts"
+import { SECRETS } from "../../lib/drafts/fields.ts"
 import { type Switch, switchAt, switchOf } from "../../lib/blocking/switch.ts"
 import { formatHour, formatHourOfDate } from "../../lib/format.ts"
 import { DAY_MS } from "../../lib/hours.ts"
@@ -441,8 +442,9 @@ function certificateProblem(certificate: Certificate, now: number): HealthProble
 
 // A secret of the node that does not read. The server still runs, so it is
 // degraded. The link opens its row on the This node page, where an admin
-// writes it again. The
-// server sends the name and the reason, never the value.
+// writes it again. A secret with no row there, such as oidc_client_secret,
+// gives no link, because no page of the console writes it. The server sends
+// the name and the reason, never the value.
 function secretProblem(secret: Secret): HealthProblem {
   const known = Object.hasOwn(SECRET_HELP, secret.reason)
   return {
@@ -450,8 +452,7 @@ function secretProblem(secret: Secret): HealthProblem {
     level: "degraded",
     values: known ? { name: secret.name } : { name: secret.name, reason: secret.reason },
     help: { key: `overview.health.help.secret.${known ? SECRET_HELP[secret.reason] : "other"}`, values: {} },
-    href: "/settings/node/",
-    setting: secret.name,
+    ...(SECRETS.some(({ name }) => name === secret.name) ? { href: "/settings/node/", setting: secret.name } : {}),
   }
 }
 

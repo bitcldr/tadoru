@@ -76,6 +76,14 @@ test("flatten keeps a member of transfer that the console does not know, one lev
   assert.deepEqual(flat["zones.transfer.allow"], [])
 })
 
+test("flatten turns the audit table into audit.keep_days, and drops a null one", () => {
+  assert.deepEqual(flatten({ audit: { keep_days: 90 }, log_level: "info" }), {
+    "audit.keep_days": 90,
+    log_level: "info",
+  })
+  assert.deepEqual(flatten({ audit: null }), {})
+})
+
 test("flatten drops a null zones and keeps the rest", () => {
   assert.deepEqual(flatten({ zones: null, log_level: "info" }), { log_level: "info" })
 })
@@ -240,6 +248,14 @@ function ruled(key: string): Field {
 test("valueOf of null is null, which puts the setting back to its default", () => {
   assert.deepEqual(valueOf(ruled("max_retries"), null), { ok: true, value: null })
   assert.deepEqual(valueOf(ruled("hedge"), null), { ok: true, value: null })
+})
+
+// The schema gives audit.keep_days no default, so the form cannot show the number of the server.
+test("canReset gives no button for a default that the schema does not say, until it says one", () => {
+  const field = ruled("audit.keep_days")
+  assert.equal(canReset(field, 90), false)
+  assert.equal(canReset({ ...field, initial: 365 }, 90), true)
+  assert.equal(canReset({ ...field, initial: 365 }, 365), false)
 })
 
 test("canReset offers the default only for a value that differs from it", () => {

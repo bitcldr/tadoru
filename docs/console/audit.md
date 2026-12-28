@@ -11,6 +11,9 @@ the sidebar, under "Settings". It has two tabs:
 The page does not read by itself again. To read the open tab again, click "Read again" at the top right.
 An old link to the page "History" opens the tab "Revisions".
 
+The server keeps an entry for a time, 365 days by default. An administrator changes this time with "Keep the
+audit for" on the DNS page. See [How long the audit keeps an entry](settings.md#how-long-the-audit-keeps-an-entry).
+
 ## The list of everything
 
 The newest row is first. Each row has:
