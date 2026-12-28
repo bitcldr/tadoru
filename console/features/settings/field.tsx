@@ -8,7 +8,7 @@ import { ForwarderButton } from "@/features/settings/forwarder-picker"
 import { SetField } from "@/features/settings/set-field"
 import { SharedKeyField } from "@/features/settings/shared-key-field"
 import { TableField, tableInput } from "@/features/settings/table-field"
-import { Unit, ValueView } from "@/features/settings/value"
+import { choiceWords, Unit, ValueView } from "@/features/settings/value"
 import { ChoiceBox } from "@/components/forms/choice-box"
 import { HelpTip } from "@/components/forms/help-tip"
 import { Button } from "@/components/ui/button"
@@ -324,11 +324,18 @@ function inheritedText({ key, values }: Phrase, t: Translate): string {
 }
 
 // "From 1 to 300 seconds. Default: 60." The unit of a part is its id, and
-// the words come from settings.unit.
+// the words come from settings.unit. A default that is a closed word reads as
+// the value does.
 function limitsText(field: SettingField, t: Translate): string {
   return limitsPhrase(field)
     .map(({ key, values }) =>
-      t(key, typeof values.unit === "string" ? { ...values, unit: t(`settings.unit.${values.unit}`) } : values),
+      t(key, {
+        ...values,
+        ...(typeof values.unit === "string" ? { unit: t(`settings.unit.${values.unit}`) } : {}),
+        ...(typeof values.value === "string"
+          ? { value: t(choiceWords(field, values.value), { defaultValue: values.value }) }
+          : {}),
+      }),
     )
     .join(" ")
 }

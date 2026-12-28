@@ -14,7 +14,10 @@ import type { Phrase } from "../phrase.ts"
 
 // The four lists of blocking.toml are no fields: the Blocklists page and the
 // Rules page change them.
-export type SettingsFile = "server" | "node" | "blocking"
+export type FormFile = "server" | "node" | "blocking"
+
+// The files that the settings pages show. sign-in.toml has a page of its own, which only reads it.
+export type SettingsFile = FormFile | "signIn"
 
 // `whole` is a whole number. `list` is a list of text, one entry on each
 // line. `ports` is exclude_ports: a number for one port, or text such as
@@ -104,6 +107,8 @@ export const TABS: Record<SettingsFile, readonly TabGroup[]> = {
     tab("blocking", "answers", ["enabled", "answer", "alsoBlocks", "never"]),
     tab("blocking", "lists", ["reading", "checks"]),
   ],
+  // One tab, so the page shows no list of tabs.
+  signIn: [tab("signIn", "provider", ["provider", "asks", "people"])],
 }
 
 // The ids of the sections, in the order of the page, from the tabs.
@@ -111,6 +116,7 @@ export const SECTIONS: Record<SettingsFile, readonly string[]> = {
   server: TABS.server.flatMap((group) => group.sections),
   node: TABS.node.flatMap((group) => group.sections),
   blocking: TABS.blocking.flatMap((group) => group.sections),
+  signIn: TABS.signIn.flatMap((group) => group.sections),
 }
 
 function section(file: SettingsFile, id: string, entries: readonly Entry[]): Field[] {
@@ -121,6 +127,10 @@ function section(file: SettingsFile, id: string, entries: readonly Entry[]): Fie
     restart: false,
     readOnly: entry.readOnly ?? false,
   }))
+}
+
+function readOnly(entries: readonly Entry[]): Entry[] {
+  return entries.map((entry) => ({ ...entry, readOnly: true }))
 }
 
 function list(key: string): Entry {
@@ -445,6 +455,22 @@ export const FIELDS: readonly Field[] = [
     { ...whole("max_compiled_bytes", "bytes"), inWords: true },
     whole("max_count_drift_percent", "percent"),
   ]),
+  // The login at a provider. A change needs the password of the person, and the
+  // form of the settings sends none.
+  ...section(
+    "signIn",
+    "provider",
+    readOnly([
+      flag("oidc.enabled"),
+      text("oidc.name"),
+      text("oidc.issuer"),
+      text("oidc.metadata_url"),
+      text("oidc.client_id"),
+      choice("oidc.client_auth"),
+    ]),
+  ),
+  ...section("signIn", "asks", readOnly([list("oidc.scopes"), text("oidc.groups_claim")])),
+  ...section("signIn", "people", readOnly([choice("oidc.sign_up"), whole("outside_login_days", "days")])),
 ]
 
 // A secret of the node: a password in a file of the node, not a setting of node.toml. No route

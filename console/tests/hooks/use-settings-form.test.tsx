@@ -15,7 +15,7 @@ import { BLOCKING_SCOPE } from "@/features/settings/blocking"
 import { useSettingsForm } from "@/features/settings/use-settings-form"
 import i18n from "@/i18n"
 import { makeQueryClient } from "@/lib/api/query-client"
-import type { SettingsFile } from "@/lib/drafts/fields"
+import type { FormFile } from "@/lib/drafts/fields"
 
 import { type Call, headersOf, json, problem, serverTag, stubFetch } from "../helpers.ts"
 
@@ -39,7 +39,7 @@ const refusing = (setting: string) => () =>
 // revision. POST /api/<file>/check gives `check` where a test sets one, and else accepts the body.
 // PATCH /api/<file> gives `patch` where a test sets one, and else saves the body. `hold` holds the
 // answers of the next calls of a method, and gives the function that lets them go.
-function playServer(file: SettingsFile, start: Record<string, unknown>) {
+function playServer(file: FormFile, start: Record<string, unknown>) {
   const gates: Record<string, Promise<void> | undefined> = {}
   const hold = (method: string) => {
     let open: () => void = () => undefined
@@ -88,7 +88,7 @@ type Form = ReturnType<typeof useSettingsForm>
 
 // The form after its first read. `rescope` renders the hook again with another scope, as a page
 // does when its fields change.
-async function opened(file: SettingsFile = "server", start: Record<string, unknown> = BASE, scope?: string[]) {
+async function opened(file: FormFile = "server", start: Record<string, unknown> = BASE, scope?: string[]) {
   seen.counts.length = 0
   seen.toasts.length = 0
   const { server, calls } = playServer(file, start)

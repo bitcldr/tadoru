@@ -27,6 +27,7 @@ test("a setting or a file that the console does not know has no words", () => {
 
 test("each setting of the settings pages has words in the history", () => {
   for (const field of FIELDS) {
-    assert.notEqual(label(`${field.file}.toml`, field.key), null, `${field.file}.toml ${field.key}`)
+    const file = field.file === "signIn" ? "sign-in.toml" : `${field.file}.toml`
+    assert.notEqual(label(file, field.key), null, `${file} ${field.key}`)
   }
 })

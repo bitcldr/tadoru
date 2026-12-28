@@ -5,6 +5,7 @@ import { test } from "node:test"
 
 import { sectionId, settingId, settingRowId, settingStep } from "../../../features/settings/find.ts"
 import { MARK_MILLISECONDS } from "../../../lib/found-mark.ts"
+import type { SettingsFile } from "../../../lib/drafts/fields.ts"
 import { placeEntries } from "../../../lib/places/table.ts"
 import { parseSearch } from "../../../lib/nav-target.ts"
 import { ROOT } from "../../helpers.ts"
@@ -35,7 +36,8 @@ test("the address of each setting of the search box leads to its own field", () 
   for (const entry of settings) {
     const [path = "", query = ""] = entry.href.split("?")
     const search = parseSearch(query)
-    const file = path === "/settings/dns/" ? "server" : path === "/settings/node/" ? "node" : "blocking"
+    const file = FILE_OF[path]
+    assert.ok(file, entry.id)
     assert.equal(search.setting, entry.key, entry.id)
     // The page opens the tab of the address, or its first tab, and the step then shows the setting.
     const step = settingStep(file, search.setting ?? "", search.tab ?? firstTab(file))
@@ -43,8 +45,15 @@ test("the address of each setting of the search box leads to its own field", () 
   }
 })
 
-function firstTab(file: "server" | "node" | "blocking"): string {
-  return { server: "resolving", node: "listening", blocking: "answers" }[file]
+const FILE_OF: Readonly<Record<string, SettingsFile>> = {
+  "/settings/dns/": "server",
+  "/settings/node/": "node",
+  "/settings/blocking/": "blocking",
+  "/settings/sign-in/": "signIn",
+}
+
+function firstTab(file: SettingsFile): string {
+  return { server: "resolving", node: "listening", blocking: "answers", signIn: "provider" }[file]
 }
 
 test("the ids of a setting and of its row and section", () => {

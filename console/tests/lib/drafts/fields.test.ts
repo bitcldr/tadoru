@@ -31,6 +31,7 @@ const fixture = JSON.parse(readFileSync(new URL("../../fixtures/openapi.json", i
       ServerPatch: { properties: Record<string, Property> }
       NodePatch: { properties: Record<string, Property> }
       BlockingPatch: { properties: Record<string, Property> }
+      SignInPatch: { properties: Record<string, Property> }
     }
   }
 }
@@ -51,6 +52,7 @@ const SCHEMAS: Record<SettingsFile, Record<string, Property>> = {
       ([key]) => !LISTS.includes(key) && key !== REPORTED,
     ),
   ),
+  signIn: fixture.components.schemas.SignInPatch.properties,
 }
 
 // The property of a field in the schema. A field with no property fails the
@@ -59,7 +61,7 @@ function propertyOf(field: Field): Property {
   return SCHEMAS[field.file][field.key] ?? {}
 }
 
-const FILES: readonly SettingsFile[] = ["server", "node", "blocking"]
+const FILES: readonly SettingsFile[] = ["server", "node", "blocking", "signIn"]
 
 function keysOf(file: SettingsFile): string[] {
   return fieldsOf(file).map((field) => field.key)
@@ -247,6 +249,11 @@ const SECTION_KEYS: Record<SettingsFile, Record<string, readonly string[]>> = {
       "max_count_drift_percent",
     ],
   },
+  signIn: {
+    provider: ["oidc.enabled", "oidc.name", "oidc.issuer", "oidc.metadata_url", "oidc.client_id", "oidc.client_auth"],
+    asks: ["oidc.scopes", "oidc.groups_claim"],
+    people: ["oidc.sign_up", "outside_login_days"],
+  },
 }
 
 // The settings of the fixture whose form entry is not built yet, each with a
@@ -258,6 +265,7 @@ const WAITING: Record<SettingsFile, Record<string, string>> = {
   server: {},
   node: {},
   blocking: {},
+  signIn: {},
 }
 
 for (const file of FILES) {
@@ -330,7 +338,10 @@ test("fieldsOf gives only the entries of its file", () => {
   assert.ok(fieldsOf("server").every((field) => field.file === "server"))
   assert.ok(fieldsOf("node").every((field) => field.file === "node"))
   assert.ok(fieldsOf("blocking").every((field) => field.file === "blocking"))
-  assert.equal(fieldsOf("server").length + fieldsOf("node").length + fieldsOf("blocking").length, FIELDS.length)
+  assert.equal(
+    FILES.reduce((count, file) => count + fieldsOf(file).length, 0),
+    FIELDS.length,
+  )
 })
 
 test("fieldsOf with a scope gives only the fields of its keys, in the order of the page", () => {
@@ -490,8 +501,12 @@ test("onIsDefault is only enabled, a switch whose default in the read schema is 
   }
 })
 
-test("readOnly is true only for api_listen, console_listen and console_url", () => {
-  const keys = FIELDS.filter((field) => field.readOnly).map((field) => field.key)
+test("readOnly is true only for api_listen, console_listen, console_url and each setting of sign-in.toml", () => {
+  assert.equal(
+    fieldsOf("signIn").every((field) => field.readOnly),
+    true,
+  )
+  const keys = FIELDS.filter((field) => field.readOnly && field.file !== "signIn").map((field) => field.key)
   assert.deepEqual(keys.sort(), ["api_listen", "console_listen", "console_url"])
 })
 

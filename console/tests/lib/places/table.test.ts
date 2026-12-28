@@ -5,7 +5,7 @@ import { test } from "node:test"
 
 import { ACCOUNT_TABS, ACCOUNTS_TABS } from "../../../features/accounts/tabs.ts"
 import { RULE_TABS } from "../../../features/rules/view.ts"
-import { FIELDS, SECRETS, TABS } from "../../../lib/drafts/fields.ts"
+import { FIELDS, SECRETS, type SettingsFile, TABS } from "../../../lib/drafts/fields.ts"
 import { tabOf } from "../../../lib/drafts/tabs.ts"
 import { ACCOUNTS_PATH, SERVER_LOG_PATH, SHARED_KEYS_PATH, visibleNavigation } from "../../../lib/navigation.ts"
 import { searchPlaces } from "../../../lib/places/match.ts"
@@ -42,7 +42,8 @@ test("each setting of the table has one place, on the page and the tab that show
     const tab = tabOf(field.file, field.key)
     assert.ok(tab !== null, field.key)
     const label = TABS[field.file].find((each) => each.id === tab)?.label
-    assert.equal(entry?.trail[1], label, field.key)
+    // The page of a file with one tab shows no list of tabs.
+    assert.equal(entry?.trail[1], TABS[field.file].length > 1 ? label : undefined, field.key)
     assert.equal(entry?.label, `settingsFields.${field.file}.${field.key}.label`)
     assert.deepEqual(entry?.help, [
       `settingsFields.${field.file}.${field.key}.short`,
@@ -110,9 +111,30 @@ test("the search box finds Shared keys by its name for an operator and an admin,
   assert.ok(!found("viewer").includes(SHARED_KEYS_PATH))
 })
 
-test("a viewer gets each setting, because a viewer reads them on the settings pages", () => {
-  const settings = placesFor(sessionOf("viewer"), t).filter((place) => place.kind === "setting")
-  assert.equal(settings.length, FIELDS.length + SECRETS.length)
+test("a viewer gets each setting but those of the sign-in, which an admin alone reads", () => {
+  const settings = (role: Role) =>
+    placesFor(sessionOf(role), t)
+      .filter((place) => place.kind === "setting")
+      .map((place) => place.id)
+  const ofSignIn = (id: string) => id.startsWith("setting:signIn:")
+  assert.equal(settings("admin").length, FIELDS.length + SECRETS.length)
+  assert.equal(settings("admin").filter(ofSignIn).length, 10)
+  for (const role of ["viewer", "operator"] as const) {
+    assert.deepEqual(
+      settings(role),
+      settings("admin").filter((id) => !ofSignIn(id)),
+      role,
+    )
+  }
+})
+
+test("the Sign-in page has one place of its own, no place for a tab, and its settings open with no tab", () => {
+  const entries = placeEntries().filter((entry) => entry.page === "/settings/sign-in/")
+  assert.deepEqual(
+    entries.filter((entry) => entry.kind !== "setting").map((entry) => [entry.kind, entry.href]),
+    [["page", "/settings/sign-in/"]],
+  )
+  assert.equal(settingAddress("signIn", "oidc.issuer"), "/settings/sign-in/?setting=oidc.issuer")
 })
 
 test("the copies of the tabs of Rules, Your account and Accounts are the tabs of those features", () => {
@@ -148,7 +170,7 @@ test("settingAddress gives the address of the search box for a field and for a s
   // Each setting place opens the same address, so a link and the search box go to one place.
   for (const entry of placeEntries().filter((each) => each.kind === "setting")) {
     const [, file = "", key = ""] = /^setting:([^:]+):(.+)$/.exec(entry.id) ?? []
-    assert.equal(settingAddress(file as "server" | "node" | "blocking", key), entry.href, entry.id)
+    assert.equal(settingAddress(file as SettingsFile, key), entry.href, entry.id)
   }
 })
 

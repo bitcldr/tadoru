@@ -220,6 +220,7 @@
     "node": "This node",
     "blocking": "Blocking",
     "accounts": "Accounts",
+    "signIn": "Sign-in",
     "secrets": "Secrets",
     "audit": "Audit"
   },
@@ -809,6 +810,11 @@
       "never": "Never blocked",
       "reading": "Reading lists",
       "checks": "Checks of a copy"
+    },
+    "signIn": {
+      "provider": "Provider",
+      "asks": "What a login asks for",
+      "people": "Who gets in"
     }
   },
   "settingsTabs": {
@@ -828,6 +834,9 @@
     "blocking": {
       "answers": "Answers",
       "lists": "Lists"
+    },
+    "signIn": {
+      "provider": "Provider"
     }
   },
   "settingsFields": {
@@ -1693,6 +1702,69 @@
         "label": "Most rules short of the count",
         "short": "How far a copy can fall short of the count of rules in its own header.",
         "help": "How far a copy can fall short of the count of rules that its own header gives. Default: 5. A cut download falls short."
+      }
+    },
+    "signIn": {
+      "oidc": {
+        "enabled": {
+          "label": "Login at the provider",
+          "short": "Whether people can log in at the provider.",
+          "help": "Whether people can log in at the provider in place of a password here. Off by default. On needs \"Name of the provider\", \"Issuer\" and \"Client ID\"."
+        },
+        "name": {
+          "label": "Name of the provider",
+          "short": "The name on the button of the login page.",
+          "help": "The name on the button of the login page, such as Authentik. Up to 64 characters."
+        },
+        "issuer": {
+          "label": "Issuer",
+          "short": "The address that the provider writes in its tokens.",
+          "help": "The issuer is the address that a provider writes in each token, a signed text that says who logged in. Such an address is https://id.example.net/. It must be the same text as at the provider, with a / at the end if the provider has one. A new issuer is a new provider: people get new accounts."
+        },
+        "metadata_url": {
+          "label": "Metadata address",
+          "short": "Where the provider describes itself, if that is not the usual place.",
+          "help": "The metadata are a list of the addresses and the abilities of the provider. Most providers have them at the usual place below the issuer, and then this setting stays empty."
+        },
+        "client_id": {
+          "label": "Client ID",
+          "short": "The name of this server at the provider.",
+          "help": "The provider gives this ID when you register this server there. The client secret belongs to it."
+        },
+        "client_auth": {
+          "label": "How this server proves itself",
+          "short": "Where a request to the provider holds the client secret.",
+          "help": "This server shows its client secret to the provider at each login. Most providers take it in the header of the request. Some take it only in the body.",
+          "choices": {
+            "basic": "In the header of the request",
+            "post": "In the body of the request"
+          }
+        },
+        "scopes": {
+          "label": "Scopes",
+          "short": "What a login asks the provider for.",
+          "help": "A scope is a word for a part of what the provider knows about a person. The scope openid is always there. Some providers give the groups of a person only with a scope of its own, such as groups."
+        },
+        "groups_claim": {
+          "label": "Claim of the groups",
+          "short": "The field of the answer that holds the groups of a person.",
+          "help": "A claim is one field of what the provider says about a person. This one names the groups of the person at the provider. The default is groups."
+        },
+        "sign_up": {
+          "label": "Who gets a new account",
+          "short": "Whether a first login makes an account here.",
+          "help": "What the first login of a person makes. With \"People of a mapped group\", only a person in a group that stands for a group of this server gets an account. With \"Nobody\", an account must have a link to the provider first. With \"Everybody\", each person at the provider gets an account, which has no rights at first.",
+          "choices": {
+            "off": "Nobody",
+            "mapped": "People of a mapped group",
+            "all": "Everybody"
+          }
+        }
+      },
+      "outside_login_days": {
+        "label": "Days that a login there counts",
+        "short": "After this time, the person logs in at the provider again.",
+        "help": "How many days a login at the provider counts. After that, the person must log in there again, because this server does not hear when the provider takes somebody away."
       }
     }
   },
@@ -6117,6 +6189,27 @@
     "openPage": "Open {{page}}",
     "command": "On the host of the server",
     "docs": "The page Secrets of the server docs says where the file is, and what to do after a leak."
+  },
+  "signIn": {
+    "intro": "See how people log in here with the account of another service, in place of a password on this server.",
+    "readOnly": "You can only read these settings here. To change them, edit sign-in.toml on the machine of the server. This version offers no login at a provider yet, so they change nothing else.",
+    "none": "No provider",
+    "noneHelp": "A provider is a service that checks who a person is, such as the login of your home or your company. With one, people need no password of their own on this server.",
+    "callback": {
+      "title": "For the provider",
+      "label": "Callback address",
+      "help": "The provider sends the browser back to this address after a login. Register it there, letter by letter.",
+      "notSet": "The server cannot say the callback address, because this setting has no value:"
+    },
+    "secret": {
+      "label": "Client secret",
+      "short": "The password that this server shows to the provider.",
+      "help": "The provider gives the client secret when you register this server there. No page and no answer of the server shows it. To write it, run this command on the machine of the server: tadoru secret set oidc_client_secret. The server sends it only to the issuer, the client ID and the metadata address that were set when you wrote it.",
+      "absent": "Not set",
+      "ready": "Set",
+      "otherProvider": "Set, but not for this provider, so the server does not send it. Write it again.",
+      "unreadable": "Set, but the server cannot read it. Write it again."
+    }
   },
   "settingsTableMembers": {
     "forward": {

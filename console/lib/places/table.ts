@@ -6,7 +6,7 @@
 
 import type { Translate } from "../feedback/problem-message.ts"
 import { FIELDS, SECRETS, type SettingsFile, TABS } from "../drafts/fields.ts"
-import { ACCOUNT_PATH, ACCOUNTS_PATH, canOpen, findPage, navigation } from "../navigation.ts"
+import { ACCOUNT_PATH, ACCOUNTS_PATH, canOpen, findPage, navigation, SIGN_IN_PATH } from "../navigation.ts"
 import { stringifySearch } from "../nav-target.ts"
 import { zoneName } from "../record-line.ts"
 import type { Session } from "../session/store.ts"
@@ -46,6 +46,7 @@ const SETTINGS_PAGES: Record<SettingsFile, string> = {
   server: "/settings/dns/",
   node: "/settings/node/",
   blocking: "/settings/blocking/",
+  signIn: SIGN_IN_PATH,
 }
 
 // The tabs of Rules, Your account and Accounts. They are data of their features, which
@@ -164,7 +165,8 @@ function settingPlaces(): PlaceEntry[] {
         id: `setting:${field.file}:${field.key}`,
         kind: "setting",
         label: `${names}.label`,
-        trail: [pageWords(page).label, tab.label],
+        // A page with one tab shows no list of tabs, so no trail names the tab.
+        trail: TABS[field.file].length > 1 ? [pageWords(page).label, tab.label] : [pageWords(page).label],
         help: [`${names}.short`, `${names}.help`],
         key: field.key,
         page,
@@ -182,7 +184,9 @@ export function placeEntries(): PlaceEntry[] {
     ACCOUNT_PATH,
   ].map((page): PlaceEntry => ({ id: `page:${page}`, kind: "page", ...pageWords(page), page, href: page }))
   const tabs = [
-    ...(Object.keys(SETTINGS_PAGES) as SettingsFile[]).flatMap((file) => tabPlaces(SETTINGS_PAGES[file], TABS[file])),
+    ...(Object.keys(SETTINGS_PAGES) as SettingsFile[])
+      .filter((file) => TABS[file].length > 1)
+      .flatMap((file) => tabPlaces(SETTINGS_PAGES[file], TABS[file])),
     ...COPIED_TABS.flatMap((copy) => tabPlaces(copy.page, copy.tabs)),
   ]
   return [...pages, ...tabs, ...settingPlaces()]

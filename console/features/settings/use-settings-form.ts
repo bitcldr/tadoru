@@ -10,7 +10,7 @@ import { notify, type ToastAction } from "@/lib/feedback/toast"
 import { type Panel, panelOf } from "@/lib/polling/panel"
 import { type Choice, type Conflict, waiting } from "@/lib/drafts/conflicts"
 import { changesOf, type Changes, type Draft, type Pending } from "@/lib/drafts/draft"
-import { type Field, fieldsOf, type SettingsFile } from "@/lib/drafts/fields"
+import { type Field, fieldsOf, type FormFile } from "@/lib/drafts/fields"
 import { type Check, checkSignal, checkStart } from "@/lib/drafts/check"
 import { checkChange, saveChange } from "@/features/settings/reads"
 import { type FormAction, type FormStep, formStep, nextForm, NO_FORM } from "@/features/settings/form-steps"
@@ -79,7 +79,7 @@ const NO_CHANGES: Changes = { changes: [], errors: {} }
 // page with changes. A scope keeps the fields of its keys alone, for a page
 // that shows a part of a file, such as the sources of blocking.toml.
 // With no scope, the form shows the whole file.
-export function useSettingsForm(file: SettingsFile, scope?: readonly string[]): SettingsForm {
+export function useSettingsForm(file: FormFile, scope?: readonly string[]): SettingsForm {
   const { t } = useTranslation()
   const [form, dispatch] = useReducer(nextForm, NO_FORM)
   const { draft, conflicts, merged, refusal, unknown, run } = form

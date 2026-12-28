@@ -10,7 +10,12 @@ import { readFixture } from "../../helpers.ts"
 const SPEC = readFixture()
 const SERVER = rulesOf(SPEC, "server")
 const NODE = rulesOf(SPEC, "node")
-const BOOKS = { server: SERVER, node: NODE, blocking: rulesOf(SPEC, "blocking") }
+const BOOKS = {
+  server: SERVER,
+  node: NODE,
+  blocking: rulesOf(SPEC, "blocking"),
+  signIn: rulesOf(SPEC, "signIn"),
+}
 
 function field(key: string): Field {
   const entry = FIELDS.find((item) => item.key === key)

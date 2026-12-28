@@ -10,6 +10,7 @@ import {
   RiKey2Line,
   RiListCheck2,
   RiLockLine,
+  RiLoginBoxLine,
   RiNodeTree,
   RiQuestionAnswerLine,
   RiServerLine,
@@ -41,6 +42,7 @@ export const PAGE_ICONS: Record<PagePath, RemixiconComponentType> = {
   "/settings/node/": RiServerLine,
   "/settings/blocking/": RiShieldLine,
   "/settings/accounts/": RiTeamLine,
+  "/settings/sign-in/": RiLoginBoxLine,
   "/settings/secrets/": RiLockLine,
   "/settings/audit/": RiHistoryLine,
 }

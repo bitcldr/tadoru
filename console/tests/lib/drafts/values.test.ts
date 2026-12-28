@@ -237,6 +237,7 @@ const RULES: Record<SettingsFile, RuleBook> = {
   server: rulesOf(readFixture(), "server"),
   node: rulesOf(readFixture(), "node"),
   blocking: rulesOf(readFixture(), "blocking"),
+  signIn: rulesOf(readFixture(), "signIn"),
 }
 
 function ruled(key: string): Field {

@@ -11,7 +11,7 @@ import { test } from "vitest"
 import { useSession } from "@/contexts/session"
 import { ConflictChoice } from "@/features/settings/conflict"
 import { SettingsForm } from "@/features/settings/form"
-import { fieldsOf, type SettingsFile } from "@/lib/drafts/fields"
+import { fieldsOf, type FormFile } from "@/lib/drafts/fields"
 import * as session from "@/lib/session/store"
 
 import { english, json, problem, readFixture, serverTag } from "../../helpers.ts"
@@ -49,7 +49,7 @@ function answerOf(path: string, schema: string): Json {
   return { ...answer, zones, audit }
 }
 
-const PAGES: Record<SettingsFile, { path: string; schema: string; route: string; held: readonly string[] }> = {
+const PAGES: Record<FormFile, { path: string; schema: string; route: string; held: readonly string[] }> = {
   server: {
     path: "/api/server",
     schema: "Server",
@@ -62,7 +62,7 @@ const PAGES: Record<SettingsFile, { path: string; schema: string; route: string;
 
 type Played = { keys?: () => Response; refusal?: Response; role?: session.Role; search?: string }
 
-async function opened(file: SettingsFile, answer: Json, { keys, refusal, role = "admin", search = "" }: Played = {}) {
+async function opened(file: FormFile, answer: Json, { keys, refusal, role = "admin", search = "" }: Played = {}) {
   const { path, route } = PAGES[file]
   const { calls } = serve((request, at) => {
     if (at === "/api/openapi.json") return documentAnswer("loaded")
@@ -85,7 +85,7 @@ async function opened(file: SettingsFile, answer: Json, { keys, refusal, role = 
 }
 
 const tabs = () => screen.getAllByRole("tab").map((tab) => tab.textContent ?? "")
-const label = (file: SettingsFile, key: string) => words(`settingsFields.${file}.${key}.label`)
+const label = (file: FormFile, key: string) => words(`settingsFields.${file}.${key}.label`)
 
 for (const file of ["server", "node", "blocking"] as const) {
   test(`the ${file} page has no tab "Other settings" for the answer of the schema, and one for a later setting`, async () => {
@@ -257,7 +257,7 @@ test("a viewer reads the name of the key as text, and the page never asks for th
 
 // The settings whose refusal must show under the field, each with the setting that the server names
 // and an edit of the field.
-const REFUSED: readonly { file: SettingsFile; tab: string; key: string; setting: string; read: Json }[] = [
+const REFUSED: readonly { file: FormFile; tab: string; key: string; setting: string; read: Json }[] = [
   {
     file: "server",
     tab: "safety",

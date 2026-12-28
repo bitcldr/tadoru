@@ -61,7 +61,7 @@ for (const [who, account] of [
       assert.equal(closed(), true, path)
       assert.equal(
         screen.queryByText(words("shell.askForRights")) !== null,
-        !["/settings/accounts/", "/settings/secrets/"].includes(path),
+        !["/settings/accounts/", "/settings/sign-in/", "/settings/secrets/"].includes(path),
         `${path}: who can give the right`,
       )
       assert.deepEqual(refused, [], path)

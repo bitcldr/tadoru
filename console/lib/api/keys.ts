@@ -43,6 +43,8 @@ export const keys = {
   cacheName: (name: string, order: string) => ["cache", "name", name, order],
   cacheSearch: (text: string, state: string | null) => ["cache", "search", text, state],
   settings: (file: SettingsFile) => ["settings", file],
+  // The settings of the login at a provider. An administrator alone reads them.
+  signInSettings: ["settings", "sign-in"],
   // A save of server.toml or of node.toml marks it: `in_use` follows
   // server.toml, and the mark on each profile, whether this node can reach it
   // now, follows the proxy of node.toml.

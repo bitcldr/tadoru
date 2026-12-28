@@ -6,11 +6,12 @@ import { Failure, Loading, ProblemLines, StaleProblem } from "@/components/feedb
 import { resolutionInput } from "@/features/settings/catalog"
 import { conflictId } from "@/features/settings/conflict"
 import { Setting } from "@/features/settings/field"
-import { sectionId, settingId } from "@/features/settings/find"
+import { settingId } from "@/features/settings/find"
 import { type FocusAsk, focusTarget } from "@/features/settings/focus"
 import { Review } from "@/features/settings/review"
 import { IdentityRow } from "@/features/settings/identity-row"
 import { SecretRow } from "@/features/settings/secret"
+import { Section } from "@/features/settings/section"
 import { IDENTITY_ROW } from "@/features/settings/transfer-identity"
 import { SaveBar } from "@/components/forms/save-bar"
 import { TabMarkIcon } from "@/components/forms/tab-mark"
@@ -28,7 +29,7 @@ import { can, type Section as RightSection } from "@/lib/session/rights"
 import { isAdmin, type Session } from "@/lib/session/store"
 import type { Choice, Conflict } from "@/lib/drafts/conflicts"
 import type { Changes, Draft } from "@/lib/drafts/draft"
-import { type Field as SettingField, SECRETS, type SettingsFile } from "@/lib/drafts/fields"
+import { type Field as SettingField, type FormFile, SECRETS } from "@/lib/drafts/fields"
 import { changedKeys, type OtherSetting, otherSettings } from "@/lib/drafts/form"
 import type { Refusal } from "@/lib/drafts/outcome"
 import { OTHER_TAB, parseTab, tabMarks, tabOf, tabsOf } from "@/lib/drafts/tabs"
@@ -36,10 +37,10 @@ import { inheritedPhrase, type Input, inputOf } from "@/lib/drafts/values"
 
 // The words of the header of each file: settings.dns, settings.node and
 // settings.blocking.
-const PAGE: Record<SettingsFile, string> = { server: "dns", node: "node", blocking: "blocking" }
+const PAGE: Record<FormFile, string> = { server: "dns", node: "node", blocking: "blocking" }
 
 // The part of the server that holds each file, whose right changes it.
-const SECTION: Record<SettingsFile, RightSection> = { server: "resolver", node: "node", blocking: "blocking" }
+const SECTION: Record<FormFile, RightSection> = { server: "resolver", node: "node", blocking: "blocking" }
 
 // The line above the tabs for a refusal with no field of this form, such as
 // the replay of a refused save (already-refused), or a setting of the other
@@ -54,7 +55,7 @@ const NO_ASK: FocusAsk = { refusal: null, merged: [] }
 // for all its tabs. The DNS page and the This node page are this form with
 // another file. A viewer sees each value as text, with no input and no
 // save bar.
-export function SettingsForm({ file, scope }: { file: SettingsFile; scope?: readonly string[] }) {
+export function SettingsForm({ file, scope }: { file: FormFile; scope?: readonly string[] }) {
   const { t } = useTranslation()
   const session = useSession()
   const inAudit = useAuditAction()
@@ -161,7 +162,7 @@ export function SettingsForm({ file, scope }: { file: SettingsFile; scope?: read
 }
 
 type FormTabsProps = {
-  file: SettingsFile
+  file: FormFile
   fields: readonly SettingField[]
   draft: Draft
   changes: Changes
@@ -305,19 +306,5 @@ function OtherSettings({ others }: { others: OtherSetting[] }) {
         ))}
       </dl>
     </Section>
-  )
-}
-
-// A section takes the focus where the search box opens a setting that the
-// draft hides, such as an address of blocking.toml while the mode is not
-// address.
-function Section({ id, title, children }: { id: string; title: string; children: React.ReactNode }) {
-  return (
-    <section id={sectionId(id)} aria-labelledby={`${sectionId(id)}-title`} className="flex scroll-mt-4 flex-col gap-6">
-      <h2 id={`${sectionId(id)}-title`} className="text-lg font-semibold">
-        {title}
-      </h2>
-      {children}
-    </section>
   )
 }

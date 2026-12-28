@@ -38,6 +38,7 @@ const SCHEMAS: Record<SettingsFile, { body: string; read: string }> = {
   server: { body: "ServerPatch", read: "Server" },
   node: { body: "NodePatch", read: "Node" },
   blocking: { body: "BlockingPatch", read: "Blocking" },
+  signIn: { body: "SignInPatch", read: "SignIn" },
 }
 
 type Property = Record<string, unknown>

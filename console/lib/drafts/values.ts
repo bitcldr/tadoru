@@ -22,11 +22,11 @@ export type Parsed = { ok: true; value: SettingValue } | { ok: false; problem: P
 const WHOLE = /^-?\d+$/
 const DIGITS = /^\d+$/
 
-// The tables of server.toml whose settings a PATCH body names one by one.
-const TABLES: readonly string[] = ["zones", "audit"]
+// The tables of server.toml and of sign-in.toml whose settings a PATCH body names one by one.
+const TABLES: readonly string[] = ["zones", "audit", "oidc"]
 
-// Turns the objects zones and audit of the answer into the keys zones.* and
-// audit.*, the names of a PATCH body. The object transfer of zones goes one
+// Turns the objects zones, audit and oidc of the answer into the keys zones.*,
+// audit.* and oidc.*, the names of a PATCH body. The object transfer of zones goes one
 // level deeper: its rules are zones.transfer.allow, and a null transfer or a
 // null list gives an empty list, because no rule is the default. A null
 // table gives no key, and the other keys stay as they are.

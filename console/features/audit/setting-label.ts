@@ -6,6 +6,7 @@ const PAGES: Readonly<Record<string, string>> = {
   "server.toml": "settingsFields.server",
   "node.toml": "settingsFields.node",
   "blocking.toml": "settingsFields.blocking",
+  "sign-in.toml": "settingsFields.signIn",
 }
 
 // The files with settings of their own pages, such as the lists of Rules and the devices.

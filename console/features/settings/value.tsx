@@ -95,8 +95,18 @@ export function ValueView(props: {
           </span>
         )
       }
-      return <span className="font-mono break-all">{shape.text}</span>
+      return field !== undefined && i18n.exists(choiceWords(field, shape.text)) ? (
+        <span>{t(choiceWords(field, shape.text))}</span>
+      ) : (
+        <span className="font-mono break-all">{shape.text}</span>
+      )
   }
+}
+
+// The key of the words of one closed word of a setting. Only a setting whose words do not explain themselves,
+// such as who gets an account, has them.
+export function choiceWords(field: Field, word: string): string {
+  return `settingsFields.${field.file}.${field.key}.choices.${word}`
 }
 
 // The unit after a whole number, and the size in words for a large size in

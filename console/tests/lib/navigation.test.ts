@@ -46,6 +46,7 @@ const SIDEBAR_ROWS: readonly Row[] = [
   { group: "Settings", page: "This node", path: "/settings/node/" },
   { group: "Settings", page: "Blocking", path: "/settings/blocking/" },
   { group: "Settings", page: "Accounts", path: "/settings/accounts/" },
+  { group: "Settings", page: "Sign-in", path: "/settings/sign-in/" },
   { group: "Settings", page: "Secrets", path: "/settings/secrets/" },
   { group: "Settings", page: "Audit", path: "/settings/audit/" },
 ]
@@ -72,7 +73,7 @@ function flatten(groups: readonly NavigationGroup[]): Row[] {
 
 test("navigation holds the groups, pages and paths of the table of the sidebar, in order", () => {
   const rows = SIDEBAR_ROWS
-  assert.equal(rows.length, 17)
+  assert.equal(rows.length, 18)
   assert.deepEqual(flatten(navigation), rows)
 })
 
@@ -90,7 +91,7 @@ test("every path of navigation starts and ends in a slash", () => {
   }
 })
 
-test("visibleNavigation shows Accounts and Secrets to an administrator only", () => {
+test("visibleNavigation shows Accounts, Sign-in and Secrets to an administrator only", () => {
   const paths = (role: Role) => flatten(visibleNavigation(sessionOf(role))).map((row) => row.path)
   assert.ok(paths("admin").includes("/settings/accounts/"))
   assert.deepEqual(
@@ -99,6 +100,7 @@ test("visibleNavigation shows Accounts and Secrets to an administrator only", ()
   )
   for (const role of ROLES.filter((r) => r !== "admin")) {
     assert.ok(!paths(role).includes("/settings/accounts/"), role)
+    assert.ok(!paths(role).includes("/settings/sign-in/"), role)
     assert.ok(!paths(role).includes("/settings/secrets/"), role)
   }
   assert.equal(paths("operator").length, 15)
@@ -124,8 +126,15 @@ const USUAL: Record<Role, Partial<Rights>> = {
 // The pages that each role opened when the sidebar went by the role: all but these.
 const CLOSED: Record<Role, readonly string[]> = {
   admin: [],
-  operator: ["/settings/accounts/", "/settings/secrets/"],
-  viewer: ["/logs/", "/settings/keys/", "/tools/dns-client/", "/settings/accounts/", "/settings/secrets/"],
+  operator: ["/settings/accounts/", "/settings/sign-in/", "/settings/secrets/"],
+  viewer: [
+    "/logs/",
+    "/settings/keys/",
+    "/tools/dns-client/",
+    "/settings/accounts/",
+    "/settings/sign-in/",
+    "/settings/secrets/",
+  ],
   limited: SIDEBAR_ROWS.map((row) => row.path),
 }
 
@@ -187,11 +196,13 @@ test("a right that the console does not know opens no page, and hides no page of
   assert.deepEqual(shown(sessionOf("limited", { sections, zones: [{ zone: "home.lan.", level: "own" }] })), ["/cache/"])
 })
 
-test("every right on every section opens every page but Accounts, and an admin of a group opens it", () => {
+test("every right on every section opens every page but Accounts and Sign-in, and an admin of a group opens them", () => {
   const all = sessionOf("limited", { sections: WRITER, zones: [{ zone: "home.lan.", level: "delete" }] })
   assert.equal(canOpen(all, "/settings/accounts/"), false)
+  assert.equal(canOpen(all, "/settings/sign-in/"), false)
   assert.equal(shown(all).length, 15)
   assert.equal(canOpen(sessionOf("viewer", { admin: true }), "/settings/accounts/"), true)
+  assert.equal(canOpen(sessionOf("viewer", { admin: true }), "/settings/sign-in/"), true)
   assert.deepEqual(shown(null), [])
 })
 

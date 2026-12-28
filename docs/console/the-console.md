@@ -11,15 +11,15 @@ Japanese for following a path to its end. Click it to open the overview.
 
 The pages are in five groups:
 
-| Group    | Pages                                              |
-| -------- | -------------------------------------------------- |
-| Monitor  | Overview, Query log, Cache, Server log             |
-| Filter   | Blocklists, Rules, Devices                         |
-| Serve    | Zones, Shared keys                                 |
-| Tools    | Search lists, DNS client                           |
-| Settings | DNS, This node, Blocking, Accounts, Secrets, Audit |
+| Group    | Pages                                                       |
+| -------- | ----------------------------------------------------------- |
+| Monitor  | Overview, Query log, Cache, Server log                      |
+| Filter   | Blocklists, Rules, Devices                                  |
+| Serve    | Zones, Shared keys                                          |
+| Tools    | Search lists, DNS client                                    |
+| Settings | DNS, This node, Blocking, Accounts, Sign-in, Secrets, Audit |
 
-The sidebar marks the page that is open. Only an administrator sees Accounts and Secrets. An operator
+The sidebar marks the page that is open. Only an administrator sees Accounts, Sign-in and Secrets. An operator
 sees every other page. A viewer does not see Server log, Shared keys and DNS client.
 
 ### What you see with other rights
@@ -41,7 +41,7 @@ shows the pages that the account can open, and no other:
 | DNS                                          | `view` on `resolver`                            |
 | This node                                    | `view` on `node`                                |
 | Audit                                        | `view` on `history`                             |
-| Accounts and Secrets                         | None. It needs the role administrator           |
+| Accounts, Sign-in and Secrets                | None. They need the role administrator          |
 
 [Rights](../server/accounts.md) says what each right gives on the server. With a right on one zone, the
 page Zones lists that zone alone.
@@ -280,7 +280,7 @@ So does the panel of the status icon on the Overview
 Some pages are not ready yet. Each one shows "This page is not ready yet" and says what it will
 show.
 
-If you are not an administrator and you open the address of Accounts or Secrets, the page says
+If you are not an administrator and you open the address of Accounts, Sign-in or Secrets, the page says
 "Only an administrator can see this page".
 
 ## The contract line

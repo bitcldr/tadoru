@@ -24,7 +24,7 @@ import {
 } from "../../lib/api/settings.ts"
 import { type Conflict, conflictsAfterRead } from "../../lib/drafts/conflicts.ts"
 import type { Draft, Pending } from "../../lib/drafts/draft.ts"
-import type { Field, SettingsFile } from "../../lib/drafts/fields.ts"
+import type { Field, FormFile, SettingsFile } from "../../lib/drafts/fields.ts"
 import { afterRead } from "../../lib/drafts/form.ts"
 import type { Notice } from "../../lib/feedback/toast.ts"
 import { type SaveOutcome, sendGuarded } from "../../lib/drafts/save.ts"
@@ -76,7 +76,7 @@ export type Save = {
 // first, so the read that a saved or a stale save starts lands on the draft of the save. Then a
 // saved save runs the actions of the file, and a save that met a newer revision marks the file
 // stale, so the merge runs on the new read. A page that closed gives aborted, and changes nothing.
-export function saveChange(file: SettingsFile, send?: typeof fetch) {
+export function saveChange(file: FormFile, send?: typeof fetch) {
   return {
     mutationFn: ({ sent, etag, signal }: Save) =>
       sendGuarded((guard) => CHANGES[file](sent.body, guard, send), etag, sent.key, { signal }),
@@ -98,7 +98,7 @@ export type DryRun = { body: SettingsBody; guard: Guard }
 
 // The dry run of the review. It changes nothing, so it has no action. The token of
 // lib/drafts/check.ts drops the answer of a check that an edit, a read or a save ended.
-export function checkChange(file: SettingsFile, send?: typeof fetch) {
+export function checkChange(file: FormFile, send?: typeof fetch) {
   return { mutationFn: ({ body, guard }: DryRun) => CHECKS[file](body, guard, send) }
 }
 
