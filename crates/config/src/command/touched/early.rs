@@ -10,7 +10,9 @@ use tadoru_core::{Again, UnixSeconds};
 
 use super::super::applying::Purpose;
 use super::super::handles::EarlyHandle;
-use super::super::{Command, CommandError, refuse_no_revision};
+use super::super::{
+    Command, CommandError, ConfigManager, is_rollback, refuse_no_revision, repeat_answer,
+};
 
 /// `command` on the word `word` of the same account. The socket and the server have every word.
 fn on_word(command: &Command, word: Word) -> Command {
@@ -19,6 +21,30 @@ fn on_word(command: &Command, word: Word) -> Command {
         *own = word;
     }
     command
+}
+
+impl ConfigManager {
+    /// The answer that a repeat of command `id` gets, where the ledger holds it, as
+    /// [`ConfigManager::submit`] gives it: [`CommandError::AlreadyApplied`] and the other repeats.
+    /// `None` where the ledger holds no command of that id.
+    ///
+    /// For a route that checks the state of the server before it submits. A repeat of a command
+    /// that landed must get its first answer, whatever the state is now, so the route reads this
+    /// first. Review found a retry of a creation refused because the defaults moved after it.
+    ///
+    /// The word of `command` is asked first, for what its names touch and for what the first try did
+    /// (`command/touched.rs`), so a caller who lost the right gets no answer of before.
+    pub(crate) fn repeat_of(
+        &self,
+        command: &Command,
+    ) -> Result<Option<CommandError>, CommandError> {
+        self.ask_names(command)?;
+        let Some(recorded) = self.control.newest_attempt(&command.id)? else {
+            return Ok(None);
+        };
+        self.ask_stored(&command.authority, &recorded, is_rollback(&command.payload))?;
+        Ok(Some(repeat_answer(recorded)))
+    }
 }
 
 impl EarlyHandle<'_> {
