@@ -69,3 +69,14 @@ pub fn fail_next_write_for_tests(state_root: &Path) {
 pub fn clock_failures_left_for_tests(state_root: &Path) -> usize {
     file::left(state_root)
 }
+
+/// A clock that starts now with its file in `state_root`, reads the clocks of the host and counts as
+/// synchronized, for a test of another crate whose server signs zones.
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+pub fn synchronized_for_tests(state_root: &Path) -> super::SharedClock {
+    let (clock, _) =
+        super::ZoneClock::start(state_root, super::Reading::now(), super::Reliance::Nothing);
+    super::SharedClock::new(clock, super::Reading::now, |_| {
+        tadoru_core::Clock::Synchronized
+    })
+}

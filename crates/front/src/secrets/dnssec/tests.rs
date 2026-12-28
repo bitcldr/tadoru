@@ -18,6 +18,8 @@ use crate::secrets::hold::tests::Task;
 mod import;
 mod put_back;
 mod route;
+#[cfg(debug_assertions)]
+mod turn_on;
 
 /// A look at a name, and the open of the file that is there.
 const FILE: [Step; 2] = [Step::LookKeys, Step::Read];

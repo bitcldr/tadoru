@@ -527,6 +527,14 @@ pub fn hold_applier_for_tests(manager: &ConfigManager) -> Option<impl Sized + '_
     manager.hold_for(Purpose::Read).ok()
 }
 
+/// Let the saves of `manager` sign zones by the clock of the host, which counts as synchronized, for a test
+/// of another crate. The file of the clock comes into `directory`.
+#[cfg(all(debug_assertions, any(test, feature = "test-support")))]
+pub fn sign_by_the_host_for_tests(manager: &ConfigManager, directory: &std::path::Path) {
+    let clock = zone_store::zone_clock::synchronized_for_tests(directory);
+    manager.zones().sign_by(std::sync::Arc::new(clock));
+}
+
 /// Hold the change of signed zones of `command` open in `manager`, where `open`, as one whose steps
 /// go on, so every other writer waits, or else let it go: for a test of what a caller does with
 /// the refusal.

@@ -717,6 +717,7 @@ fn nanos(duration: Duration) -> i128 {
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 pub use hooks::{
     clock_failures_left_for_tests, fail_next_directory_sync_for_tests, fail_next_write_for_tests,
+    synchronized_for_tests,
 };
 
 /// A build without the hooks of the tests has their fallbacks: a clock keeps no state of its last

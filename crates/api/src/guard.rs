@@ -810,6 +810,15 @@ pub const ROUTES: &[Route] = &[
         RECORDS_BODY,
         Ledger::Commands,
     ),
+    // An admin where a key file leaves its place, which the handler asks for.
+    change(
+        Method::PUT,
+        "/api/zones/{id}/signing",
+        Needs::OfZone(Level::Modify),
+        true,
+        SMALL_BODY,
+        Ledger::Commands,
+    ),
     change(
         Method::POST,
         "/api/zones/{id}/freeze",

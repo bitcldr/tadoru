@@ -110,6 +110,7 @@ const TABLE: &[Row] = &[
     ("PUT", "/api/zones/{id}/import", Old::Operator, Some((Section::Zones, Level::Modify)), true),
     ("POST", "/api/zones/{id}/records", Old::Operator, Some((Section::Zones, Level::Modify)), true),
     ("POST", "/api/zones/{id}/records/import", Old::Operator, Some((Section::Zones, Level::Modify)), true),
+    ("PUT", "/api/zones/{id}/signing", Old::Operator, Some((Section::Zones, Level::Modify)), true),
     ("POST", "/api/zones/{id}/freeze", Old::Operator, Some((Section::Zones, Level::Modify)), true),
     ("POST", "/api/zones/{id}/thaw", Old::Operator, Some((Section::Zones, Level::Modify)), true),
     ("POST", "/api/zones/{id}/checkpoint", Old::Operator, Some((Section::Zones, Level::Modify)), true),
@@ -160,12 +161,13 @@ const TABLE: &[Row] = &[
 
 /// The routes that name one zone and change its settings, or make another kind of zone of it. A right on
 /// that zone does not cover them.
-const SETTINGS_OF_A_ZONE: [(&str, &str); 5] = [
+const SETTINGS_OF_A_ZONE: [(&str, &str); 6] = [
     ("PATCH", "/api/zones/{id}"),
     ("POST", "/api/zones/{id}/check"),
     ("POST", "/api/zones/{id}/convert"),
     ("POST", "/api/zones/{id}/convert/check"),
     ("POST", "/api/zones/{id}/catalog/release"),
+    ("PUT", "/api/zones/{id}/signing"),
 ];
 
 /// The right on a section that opens a route for every object of it.

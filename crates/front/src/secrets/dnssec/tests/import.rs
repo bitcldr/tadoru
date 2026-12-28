@@ -4,7 +4,7 @@ use super::route::served;
 use super::*;
 
 /// The files below `dir` whose octets hold one of `needles`.
-fn holders(dir: &Path, needles: &[&[u8]], found: &mut Vec<PathBuf>) {
+pub(super) fn holders(dir: &Path, needles: &[&[u8]], found: &mut Vec<PathBuf>) {
     for entry in std::fs::read_dir(dir).unwrap() {
         let entry = entry.unwrap();
         let kind = entry.file_type().unwrap();

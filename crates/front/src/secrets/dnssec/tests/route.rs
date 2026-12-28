@@ -11,10 +11,20 @@ async fn read(runtime: &Path, path: &str, token: Option<&str>) -> (u16, String) 
     ask(runtime, ("GET", path), token, "").await
 }
 
-/// The answer to `body` as JSON, sent with the key of a command.
+/// The answer to `body` as JSON, with the path as the key of the command.
 async fn ask(
     runtime: &Path,
     (method, path): (&str, &str),
+    token: Option<&str>,
+    body: &'static str,
+) -> (u16, String) {
+    asked(runtime, (method, path, path), token, body).await
+}
+
+/// The answer to `body` as JSON, sent with `key` as the key of the command.
+pub(super) async fn asked(
+    runtime: &Path,
+    (method, path, key): (&str, &str, &str),
     token: Option<&str>,
     body: &'static str,
 ) -> (u16, String) {
@@ -35,7 +45,7 @@ async fn ask(
         .uri(path)
         .header("host", "localhost")
         .header("content-type", "application/json")
-        .header("idempotency-key", path);
+        .header("idempotency-key", key);
     if let Some(token) = token {
         request = request.header("authorization", format!("Bearer {token}"));
     }
@@ -86,7 +96,7 @@ pub(super) fn served(zones: &[(&str, &str)]) -> (tempfile::TempDir, api::ApiStat
 }
 
 /// A directory for the socket in `dir`.
-fn runtime_in(dir: &tempfile::TempDir) -> PathBuf {
+pub(super) fn runtime_in(dir: &tempfile::TempDir) -> PathBuf {
     let runtime = dir.path().join("api");
     std::fs::create_dir(&runtime).unwrap();
     std::fs::set_permissions(&runtime, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -151,18 +161,18 @@ async fn the_answer_has_nothing_of_the_private_key() {
     );
 }
 
-/// The token of a new account that can change `apex` and can view no other part.
+/// The token of a new account of `role` that can change the zones at `apexes`.
 #[cfg(debug_assertions)]
-fn owner_of_one(state: &api::ApiState, apex: &str) -> String {
+pub(super) fn account(state: &api::ApiState, role: tadoru_core::Role, apexes: &[&str]) -> String {
     use state::Grants;
     use tadoru_core::rights::Level;
     let by = tadoru_core::Acting::cli("test", "test");
     let now = tadoru_core::UnixSeconds::new(100);
-    let role = tadoru_core::Role::Limited;
-    let account = state.auth.create_account("one", role, None, None, &by, now);
+    let name = format!("{role:?}").to_lowercase();
+    let account = state.auth.create_account(&name, role, None, None, &by, now);
     let account = account.unwrap().id;
-    let apex = dns_proto::Name::from_text(apex).unwrap();
-    let grants = Grants::new([], [(apex, Level::Modify)]).unwrap();
+    let zone = |apex: &&str| (dns_proto::Name::from_text(apex).unwrap(), Level::Modify);
+    let grants = Grants::new([], apexes.iter().map(zone)).unwrap();
     let holder = state::Holder::Account(&account);
     let set = state
         .auth
@@ -195,7 +205,7 @@ fn with_keys(roots: &config::Roots, owner: &Arc<Owner>) -> config::ConfigManager
 
 /// A start of the server on `roots`, with the real key files.
 #[cfg(debug_assertions)]
-fn started(
+pub(super) fn started(
     roots: &config::Roots,
     owner: &Arc<Owner>,
     now: tadoru_core::UnixSeconds,
@@ -262,7 +272,7 @@ async fn a_damaged_key_file_of_a_hidden_zone_is_not_named() {
     let (manager, live) = started(&roots, &owner, now);
     // The accounts come from another state root.
     let (_accounts, mut state) = api_state();
-    let one = owner_of_one(&state, "home.arpa");
+    let one = account(&state, tadoru_core::Role::Limited, &["home.arpa"]);
     (state.config, state.live) = (Arc::new(manager), live);
 
     let runtime = runtime_in(&dir);

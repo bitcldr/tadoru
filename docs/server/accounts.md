@@ -106,6 +106,14 @@ they can write the keys and the state of the signing on the disk already. A toke
 the socket is judged by its role, so an operator's token there can do neither. The audit names the
 account, or `uid:N` for a caller on the socket, and keeps what the preview showed.
 
+`PUT /api/zones/{id}/signing` turns the signing of a zone on and makes its first key. It needs the right
+that each change of the settings of a zone needs. Two steps need an admin: a new key where a key file is in
+its place, and a new key for a held name. The parent zone can name the key that leaves, so a wrong step
+makes the zone unreachable for clients that validate. On the management socket, root and the user of the
+server do both with no account, because they can move the key file on the disk already. A token or a
+session on the socket is judged by its role. No answer, log line or row of the audit has a part of a private
+key. This version cannot sign zones yet, so it refuses each request.
+
 Three changes let the fetch of a list reach the network of the house, and only an admin makes
 them: `private = true` on a source, a `url` outside the catalog of known lists that the outbound
 proxy carries, and fetches of a `url` source through a proxy that no list fetch of the running
@@ -177,11 +185,12 @@ A right on one zone names the zone by its name:
 Where a block list reads a file of the zone, a change of its records and its delete need `modify` on `blocking` too.
 
 A right on `home.lan` says nothing about `sub.home.lan`, which is a zone of its own. The settings of a zone, such
-as its primaries, need `modify` on the section `zones`. The right stays where the zone goes, and holds again for a
+as its primaries or its signing, need `modify` on the section `zones`. The right stays where the zone goes, and holds again for a
 new zone of that name.
 
 No right gives what only an admin does: the accounts, the groups and the rights, the tokens of other
-accounts, a change of a secret, of a TSIG key or of the client identity of transfers, and the three grants of a list.
+accounts, a change of a secret, of a TSIG key or of the client identity of transfers, a new key in the place of a
+key file or for a held name, and the three grants of a list.
 
 ### What an account does not see
 

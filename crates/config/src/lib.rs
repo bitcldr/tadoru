@@ -68,7 +68,9 @@ pub use command::hooks::{
     set_checkpoint_limits_for_tests, set_room_for_tests, uncheck_hand_edits_for_tests,
 };
 #[cfg(all(debug_assertions, any(test, feature = "test-support")))]
-pub use command::hooks::{older_build_for_tests, refuse_dry_judge_for_tests};
+pub use command::hooks::{
+    older_build_for_tests, refuse_dry_judge_for_tests, sign_by_the_host_for_tests,
+};
 pub use command::{
     ActsHandle, Against, Applied, AskId, By, CheckedChange, Checkpointed, Command, CommandError,
     CommandOutcome, ConfigManager, Cut, CutDecision, DifferenceLists, DryRun, DsState, DsTimes,

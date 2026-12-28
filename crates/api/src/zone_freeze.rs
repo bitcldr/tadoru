@@ -763,33 +763,32 @@ fn not_frozen(id: &zone::ZoneId) -> Problem {
 /// The id of one freeze or thaw of zone `id` sent without a key, so each request is a command of
 /// its own, as each run of the command line is.
 fn command_id(verb: Verb, id: &zone::ZoneId) -> Result<config::CommandId, Problem> {
+    own_command(verb.word(), id)
+}
+
+/// The id of one change of zone `id` sent without a key, which `word` names.
+pub(crate) fn own_command(word: &str, id: &zone::ZoneId) -> Result<config::CommandId, Problem> {
     let since = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default();
-    command_id_at(verb, id, since)
+    command_id_at(word, id, since)
 }
 
-/// [`command_id`] at the time `since`, with a number that each id of this process takes once: a
+/// [`own_command`] at the time `since`, with a number that each id of this process takes once: a
 /// clock can give two requests the same nanosecond. Review found that.
 fn command_id_at(
-    verb: Verb,
+    word: &str,
     id: &zone::ZoneId,
     since: std::time::Duration,
 ) -> Result<config::CommandId, Problem> {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let number = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     config::CommandId::new(format!(
-        "api:{}:{id}:{}.{:09}.{number}",
-        verb.word(),
+        "api:{word}:{id}:{}.{:09}.{number}",
         since.as_secs(),
         since.subsec_nanos()
     ))
-    .ok_or_else(|| {
-        Problem::bad_request(format!(
-            "zone {id} has an id too long to name a {}",
-            verb.word()
-        ))
-    })
+    .ok_or_else(|| Problem::bad_request(format!("zone {id} has an id too long to name a {word}")))
 }
 
 /// Run `work` on the config manager on a blocking thread, with a place among the changes that wait
@@ -1872,8 +1871,8 @@ mod tests {
     fn two_ids_at_one_time_differ() {
         let zone = zone::ZoneId::new("static-zone").unwrap();
         let at = std::time::Duration::from_nanos(1_792_456_126_000_000_007);
-        let first = super::command_id_at(super::Verb::Thaw, &zone, at).unwrap();
-        let second = super::command_id_at(super::Verb::Thaw, &zone, at).unwrap();
+        let first = super::command_id_at("thaw", &zone, at).unwrap();
+        let second = super::command_id_at("thaw", &zone, at).unwrap();
         assert_ne!(first, second);
     }
 }

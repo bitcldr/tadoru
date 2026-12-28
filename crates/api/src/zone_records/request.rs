@@ -181,7 +181,7 @@ pub struct NoteItem {
 
 /// A field that is in the item, `null` or a value, as `Some`, so `#[serde(default)]` leaves an
 /// absent field `None`. A plain `Option` reads `null` and absent alike.
-fn present<'de, D, T>(reader: D) -> Result<Option<Option<T>>, D::Error>
+pub(crate) fn present<'de, D, T>(reader: D) -> Result<Option<Option<T>>, D::Error>
 where
     D: serde::Deserializer<'de>,
     T: Deserialize<'de>,

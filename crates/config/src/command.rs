@@ -598,7 +598,7 @@ pub use hooks::{
     set_room_for_tests, uncheck_hand_edits_for_tests,
 };
 #[cfg(all(debug_assertions, any(test, feature = "test-support")))]
-pub use hooks::{older_build_for_tests, refuse_dry_judge_for_tests};
+pub use hooks::{older_build_for_tests, refuse_dry_judge_for_tests, sign_by_the_host_for_tests};
 use ids::adopt_id;
 pub(crate) use ids::summarize;
 pub use ids::{command_id, command_id_against, command_id_for_key, command_id_salted};

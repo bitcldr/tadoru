@@ -659,6 +659,7 @@ async fn the_changes_of_a_stub_zone_are_a_404_that_names_it() {
     for (path, method) in [
         ("/api/zones/{id}/records", "get"),
         ("/api/zones/{id}/export", "get"),
+        ("/api/zones/{id}/signing", "put"),
         ("/api/zones/{id}/freeze", "post"),
         ("/api/zones/{id}/thaw", "post"),
         ("/api/zones/{id}/checkpoint", "post"),

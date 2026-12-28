@@ -1,4 +1,4 @@
-//! The signing of one zone through the API: `GET /api/zones/{id}/signing`.
+//! The signing of one zone through the API: `GET /api/zones/{id}/signing`. [`change`] turns it on.
 //!
 //! It shows what a person has to know before and after the DS record goes to the parent zone. It
 //! writes nothing and makes no key. The answer has the public part of each key alone. A stop and a
@@ -26,6 +26,7 @@ use crate::problem::Problem;
 use crate::routes::now_seconds;
 use crate::{ApiState, auth};
 
+pub mod change;
 mod last_look;
 
 pub use last_look::{LastLookRow, ServerDoubtCode, ServerOriginCode, UnconfirmedRow};

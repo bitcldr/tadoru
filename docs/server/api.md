@@ -3729,6 +3729,74 @@ curl -s --unix-socket $S -H "$A" \
 }
 ```
 
+### PUT /api/zones/{id}/signing
+
+Turn the signing of a zone on: write its settings, and make its key where it has none.
+
+The server signs the zone with that key, and the answer comes once the zone serves its signed version.
+Read `GET` on this path after it, for the keys and the DS records. Do not add a DS record to the parent
+zone while its state is `wait`.
+
+A key file that is in its place and fits the settings stays, and the zone uses it. With `new_key` the
+server makes another one, and the old file stays under another name, because the parent zone can name
+its key. That step needs an admin. A held name takes a new key too, with `new_key` and an admin, and
+its hold stays.
+
+Send an `Idempotency-Key`. Without one, a request sent again is a change of its own, and with `new_key`
+it can make one more key. After a refusal that is `signing-refused`, the same key can be sent again once
+its reason is gone. This route takes no `If-Match`, because the server judges what stands when it makes
+the change.
+
+This version cannot sign zones yet, so it refuses each request with `signing-refused`. It cannot turn
+the signing of a zone off either, so `enabled` as `false` is refused too.
+
+Role: `operator` or `admin`, or the right `modify` on `zones`, or the server's own uid or root on the socket.
+
+| In | Name | Type | Required | Description |
+| --- | --- | --- | --- | --- |
+| path | `id` | string | yes | The id of the zone, the name of its directory under `zones/` |
+| header | `idempotency-key` | string | no | Names this change, so sending it again answers what the first one did rather than changing the zone again |
+| header | `x-csrf-token` | string | no | The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token |
+| body | `algorithm` | [`AskedAlgorithm`](#schema-askedalgorithm) | no | The algorithm of the key. |
+| body | `denial` | [`AskedDenial`](#schema-askeddenial) | no | How the zone proves that a name is not there. |
+| body | `enabled` | boolean | yes | Whether the zone is signed. This version takes `true` alone. |
+| body | `new_key` | boolean | no | Make a new key also where a key file is in its place, and keep that file under another name. It needs an admin then. |
+| body | `signature_days` | integer | no | How many days a signature lasts. |
+
+| Answer | Body | Means |
+| --- | --- | --- |
+| 200 | [`SigningTurnedOn`](#schema-signingturnedon) as `application/json` | The change ran. A key that does not apply is absent, never null. With `not_in_place` and `not_known` the change is no success, and `problem` says what did not happen. The new settings can be in force then, so this is no refusal. Carries `cache-control`. |
+| 400 | [`Problem`](#schema-problem) as `application/problem+json` | The id is not the id of a zone, a body that is not JSON, `new_key` with `enabled` as `false`, the request sends `If-Match`, which this route does not take, or a key that does not read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 403 | [`Problem`](#schema-problem) as `application/problem+json` | The account lacks the right that the route needs (`forbidden`, or `not-permitted` with what is missing), a key file would leave its place or a held name would get a key and the account is not an admin (`forbidden`), or a session cookie came without its forgery token. Nothing changed. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
+| 404 | [`Problem`](#schema-problem) as `application/problem+json` | The running revision holds no zone of an operator with this id, or the id is that of a stub zone or of the local root, which this route does not serve. A zone that the account cannot view answers the same |
+| 408 | [`Problem`](#schema-problem) as `application/problem+json` | The body was not whole 10 seconds after the head (`body-too-slow`). |
+| 409 | [`Problem`](#schema-problem) as `application/problem+json` | The zone cannot be signed as it stands, or this version cannot sign it (`signing-refused`), and the detail says why and what to do. Nothing changed then. Or an earlier change of the zone, or this one, is not at its end (`not-settled`), so send the request again with the same key. Or other changes sign zones now (`signing-busy`). Or a key whose first try failed (`already-refused`), so send the request with another key |
+| 413 | [`Problem`](#schema-problem) as `application/problem+json` | The body passes the limit of this route, 16 KiB (`body-too-large`). |
+| 415 | [`Problem`](#schema-problem) as `application/problem+json` | The body is not `application/json` |
+| 422 | [`Problem`](#schema-problem) as `application/problem+json` | The body is JSON and not one that this route can use (`unreadable-body`), or a setting that `zone.toml` does not take, such as `signature_days` out of its range, and the problem names it |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 500 | [`Problem`](#schema-problem) as `application/problem+json` | The store of the state failed, or reading the credential failed. After a failed store it is not known if the change came, so read `GET` on this path |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The zones are not published yet, too many changes wait, the change did not settle inside the write timeout and goes on (`still-writing`), or the server is stopping. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
+
+```bash
+curl -s -X PUT --unix-socket $S -H "$A" \
+  -H 'content-type: application/json' \
+  -d '{"algorithm":"ecdsap256sha256","enabled":true}' \
+  http://localhost/api/zones/{id}/signing
+```
+
+```json
+{
+  "key": {
+    "algorithm": "ecdsap256sha256",
+    "outcome": "made",
+    "tag": 60485
+  },
+  "revision": 12
+}
+```
+
 ### POST /api/zones/{id}/thaw
 
 Thaw a zone: read its files from the configuration root, check them, and serve them as a new
@@ -6361,6 +6429,22 @@ What a start did with `set-aside/`. The set is closed.
 A client that meets a word that it does not know, from a later build, shows it as other.
 
 One of `unlisted`, `trimmed`.
+
+<a id="schema-askedalgorithm"></a>
+
+### AskedAlgorithm
+
+The algorithm of the key of a zone.
+
+One of `ecdsap256sha256`, `ed25519`, `rsasha256`.
+
+<a id="schema-askeddenial"></a>
+
+### AskedDenial
+
+How a zone proves that a name is not there.
+
+One of `nsec`, `nsec3`.
 
 <a id="schema-attemptstate"></a>
 
@@ -10839,6 +10923,21 @@ The body of a write of a secret that all nodes share: one JSON object with the o
 | --- | --- | --- | --- |
 | `value` | string | yes | The secret, as a string: 1 to 1024 bytes of printable ASCII, which are the letters, the digits, the punctuation and the space. |
 
+<a id="schema-signingasked"></a>
+
+### SigningAsked
+
+How the zone is to be signed. A setting that is absent keeps what `zone.toml` says, and `null` takes
+the setting out of it, which gives the default.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `algorithm` | [`AskedAlgorithm`](#schema-askedalgorithm) | no | The algorithm of the key. |
+| `denial` | [`AskedDenial`](#schema-askeddenial) | no | How the zone proves that a name is not there. |
+| `enabled` | boolean | yes | Whether the zone is signed. This version takes `true` alone. |
+| `new_key` | boolean | no | Make a new key also where a key file is in its place, and keep that file under another name. It needs an admin then. |
+| `signature_days` | integer | no | How many days a signature lasts. |
+
 <a id="schema-signingclockhealth"></a>
 
 ### SigningClockHealth
@@ -10871,6 +10970,28 @@ The hold of the name of a zone.
 | `key_file` | string | yes | The key file that the held zone has: `node`, the one of this server, `archive`, one of a backup, or `none`. A client accepts a value that it does not know. |
 | `since` | integer | yes | When it began, in seconds since 1970. |
 
+<a id="schema-signingkeydone"></a>
+
+### SigningKeyDone
+
+What the change did with the key of the zone.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `algorithm` | string | no | The algorithm of a new key, as in `keys` of `GET` on this path. Present with `made` alone. |
+| `outcome` | [`SigningKeyOutcome`](#schema-signingkeyoutcome) | yes |  |
+| `retired` | string | no | The name that the key file of before has now, in the directory of the keys of the zone. Absent where there was none. |
+| `tag` | integer | no | The key tag of a new key. Present with `made` alone. |
+
+<a id="schema-signingkeyoutcome"></a>
+
+### SigningKeyOutcome
+
+Whether the zone has a new key. A later server can add a value. A client treats one that it does not
+know as `not_known`.
+
+One of `made`, `in_place_before`, `not_in_place`, `not_known`.
+
 <a id="schema-signingstate"></a>
 
 ### SigningState
@@ -10888,6 +11009,18 @@ Why a zone gives no signed answer. A later server can add a value, so a client a
 does not know.
 
 One of `signing_held`, `signed_before`, `signing_lost`, `signing_owed`, `signing_files`, `waits_for_signature`, `not_served`, `other`.
+
+<a id="schema-signingturnedon"></a>
+
+### SigningTurnedOn
+
+What the change did. A repeat with the same `Idempotency-Key` gets the same.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `key` | [`SigningKeyDone`](#schema-signingkeydone) | yes |  |
+| `problem` | string | no | What of the change did not come, for a person. The new settings can be in force all the same. |
+| `revision` | integer | no | The revision with the new settings. Absent where they were there already. |
 
 <a id="schema-signingwarningcode"></a>
 
