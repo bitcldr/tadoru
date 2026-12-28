@@ -3313,6 +3313,13 @@ client_id = "tadoru"
 Each value is checked, also while `enabled` is `false`. An address has at most 2,048 characters, with no
 user, no `#`, and no character that a URL cannot hold.
 
+A request to the provider goes to no link-local, no unspecified and no multicast address, such as
+`169.254.169.254`. An IPv4 address inside an IPv6 address counts as the IPv4 address. Loopback and
+private addresses are allowed, because a provider often runs there. The server judges each address
+that it looks up, and it judges an address that stands in a setting. Where the requests of the
+sign-in go through a proxy (`outbound_proxy_for`), the proxy looks up the name, so the proxy has to
+refuse these addresses itself. This version sends no request to a provider yet.
+
 The secret of the client does not go in this file. A key such as `client_secret` is refused, and so is each
 other key that is not in the table. No refusal, no log line and no history entry repeats a text that you
 wrote there. The history gives an address of a provider only where it is a host and a port alone, and says

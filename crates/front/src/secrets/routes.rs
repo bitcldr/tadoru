@@ -228,7 +228,9 @@ async fn change(secrets: Secrets, ask: ChangeAsk) {
         && matches!(secret, ServerSecret::Shared(_))
         && let Ok(done) = &mut answer
     {
-        done.bound = Some(secrets.book().load().entry(secret).binding.is_some());
+        let provider = secrets.book().load().entry(secret).binding.clone();
+        done.bound = Some(provider.is_some());
+        done.provider = provider;
     }
     logged(secret, &actor, kind, &answer);
     // The permit goes before the answer, so a caller who asks again the moment it is answered is
@@ -339,11 +341,13 @@ fn answer_of(answered: Answer) -> ChangeAnswer {
             reload,
             durable: true,
             bound: None,
+            provider: None,
         }),
         Ok(Done::Uncertain { reload, .. }) => Ok(ChangeDone {
             reload,
             durable: false,
             bound: None,
+            provider: None,
         }),
         Err(Failure::BadValue(bad)) => Err(ChangeFailed::BadValue(bad)),
         Err(Failure::Refused(refusal)) => Err(ChangeFailed::Refused(refusal)),

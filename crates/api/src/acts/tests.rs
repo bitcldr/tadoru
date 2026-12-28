@@ -120,6 +120,7 @@ fn server(slow: Duration) -> Server {
                     reload: tadoru_core::Reload::None,
                     durable: true,
                     bound: None,
+                    provider: None,
                 }));
             }
         }

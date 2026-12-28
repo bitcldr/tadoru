@@ -1595,6 +1595,10 @@ fn a_write_that_the_server_set_for_no_provider_is_said() {
         (r#"{"reload":"none","bound":false,"note":"words"}"#, true),
         (r#"{"reload":"none","bound":true}"#, false),
         (r#"{"reload":"none"}"#, false),
+        (
+            r#"{"reload":"none","bound":true,"issuer":"https://id.example","client_id":"tadoru"}"#,
+            false,
+        ),
     ] {
         // Each fake binds a socket of its own.
         let dir = tempfile::tempdir().unwrap();
@@ -1608,6 +1612,13 @@ fn a_write_that_the_server_set_for_no_provider_is_said() {
         assert_eq!(
             line.contains("It is not set for a provider"),
             note,
+            "{body}: {line}"
+        );
+        assert_eq!(
+            line.contains(
+                "It is set for the provider https://id.example with the client id tadoru"
+            ),
+            body.contains("issuer"),
             "{body}: {line}"
         );
         let (_, more) = fake.finish();

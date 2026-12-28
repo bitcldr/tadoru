@@ -32,7 +32,7 @@ use std::sync::{Arc, PoisonError, RwLock};
 
 use arc_swap::ArcSwap;
 use tadoru_core::{
-    BadValue, NodeSecret, ProxyKind, Refusal, Reload, Secret, SecretBinding, SecretFault,
+    BadValue, NodeSecret, ProxyKind, Refusal, Reload, Revision, Secret, SecretBinding, SecretFault,
     SecretProblem, ServerSecret, SharedSecret,
 };
 use tokio::sync::{mpsc, oneshot};
@@ -496,22 +496,18 @@ struct Hold {
 }
 
 impl Inner {
-    /// The provider of the sign-in settings of the active configuration, or `None` where they name
-    /// none, and for a task with no configuration.
-    fn provider_of_now(&self) -> Result<Option<SecretBinding>, Failure> {
-        let Some(manager) = &self.config else {
+    /// The provider of the sign-in settings of `revision`, or `None` where they name none, and
+    /// where no revision is active.
+    fn provider_at(&self, revision: Option<Revision>) -> Result<Option<SecretBinding>, Failure> {
+        let (Some(manager), Some(revision)) = (&self.config, revision) else {
             return Ok(None);
         };
-        let unread = || {
+        provider_of(manager, revision).map_err(|_| {
             Failure::Unwritten(Failed {
                 step: Step::Provider,
                 cause: Cause::System(None),
             })
-        };
-        let Some(revision) = manager.generations().current().map_err(|_| unread())? else {
-            return Ok(None);
-        };
-        provider_of(manager, revision).map_err(|_| unread())
+        })
     }
 
     fn readers(&self, secret: ServerSecret) -> Readers {
@@ -652,22 +648,28 @@ impl Inner {
         }
     }
 
-    /// Run `change` under the lock of the applier where `hold` holds `prune.lock`, so no save
-    /// checks a PKCS #12 file with the password of before while the change tries the new one and
-    /// puts it in place. The pointer must read, be synced and be the revision that the server
-    /// serves, or a power cut could bring back a revision whose file the new password does not
-    /// open: else nothing is written. A closed applier answers that the task stops, and nothing
-    /// changed.
-    fn under_applier(&self, hold: Option<&Hold>, change: impl FnOnce() -> Answer) -> Answer {
-        match (hold, &self.config) {
-            (Some(_), Some(manager)) => config::command::Transactions::of(manager)
+    /// Run `change` under the lock of the applier where `locks` says so: a change of the password of
+    /// a PKCS #12 file, so no save checks a file with the password of before while the change tries
+    /// the new one and puts it in place, and a write of the client secret, so no other provider comes
+    /// into force between its read and the file. The pointer must read, be synced and be the revision
+    /// that the server serves, or a power cut could bring back a revision whose file the new password
+    /// does not open, or the value could be set for a provider that the server does not run: else
+    /// nothing is written. `change` gets that revision, where the lock was taken. A closed applier
+    /// answers that the task stops, and nothing changed.
+    fn under_applier(
+        &self,
+        locks: bool,
+        change: impl FnOnce(Option<Revision>) -> Answer,
+    ) -> Answer {
+        match (locks, &self.config) {
+            (true, Some(manager)) => config::command::Transactions::of(manager)
                 .settle(None, None, None, |facts| {
                     let durable = matches!(
                         facts.pointer,
                         config::command::Pointer::Synced(_) | config::command::Pointer::None
                     );
                     match durable && facts.serving_other.is_none() {
-                        true => change(),
+                        true => change(facts.pointer.revision()),
                         false => Err(Failure::Unwritten(Failed {
                             step: Step::Pointer,
                             cause: Cause::System(None),
@@ -675,7 +677,7 @@ impl Inner {
                     }
                 })
                 .unwrap_or_else(|error| Err(not_run(&error))),
-            _ => change(),
+            _ => change(None),
         }
     }
 
@@ -769,7 +771,8 @@ impl Inner {
     ) -> Answer {
         secret.check(&value).map_err(Failure::BadValue)?;
         let hold = self.hold_for(secret, deadline, true)?;
-        self.under_applier(hold.as_ref(), || {
+        let client = secret == ServerSecret::Shared(SharedSecret::OidcClientSecret);
+        self.under_applier(hold.is_some() || client, |revision| {
             self.settle(secret);
             let mut readers = self.readers(secret);
             readers
@@ -783,12 +786,14 @@ impl Inner {
                     cause: Cause::System(None),
                 }));
             }
-            // The client secret is set for the provider of the settings of now.
-            let binding = match secret {
-                ServerSecret::Shared(SharedSecret::OidcClientSecret) => self.provider_of_now()?,
-                ServerSecret::Node(_) => None,
+            // The client secret is set for the provider of the settings that serve.
+            let binding = match client {
+                true => self.provider_at(revision)?,
+                false => None,
             };
             in_time(deadline)?;
+            #[cfg(test)]
+            self.hooks.before_rename();
             let written = match secret {
                 ServerSecret::Shared(SharedSecret::OidcClientSecret) => self
                     .files
@@ -819,7 +824,7 @@ impl Inner {
 
     fn clear(&self, secret: ServerSecret, deadline: Option<std::time::Instant>) -> Answer {
         let hold = self.hold_for(secret, deadline, false)?;
-        self.under_applier(hold.as_ref(), || {
+        self.under_applier(hold.is_some(), |_| {
             self.settle(secret);
             let unset = matches!(self.book.load().entry(secret).held, Held::Unset);
             // Nothing to clear: no try, no generation and no reload, and the answer of the sync, so a
@@ -948,9 +953,9 @@ pub fn open(files: &Files) -> Book {
     }
 }
 
-/// The provider that `sign-in.toml` of the configuration `revision` names: the issuer and the client
-/// id as they stand there, or `None` where one of the two is not set. An error says why the file does
-/// not read.
+/// The provider that `sign-in.toml` of the configuration `revision` names: the issuer, the client id
+/// and the address of the metadata as they stand there, or `None` where the issuer or the client id is
+/// not set. An error says why the file does not read.
 pub fn provider_of(
     manager: &config::ConfigManager,
     revision: tadoru_core::Revision,
@@ -966,9 +971,16 @@ pub fn provider_of(
     let path = manager.generations().directory(revision).join(file);
     let read =
         settings::sign_in::SignInFile::from_text(text, &path).map_err(|error| error.to_string())?;
-    let oidc = read.settings().oidc();
+    Ok(binding_of(read.settings()))
+}
+
+/// The provider that the settings of a sign-in file name, or `None` where the issuer or the client id
+/// is not set.
+pub fn binding_of(sign_in: &settings::sign_in::SignIn) -> Option<SecretBinding> {
+    let oidc = sign_in.oidc();
     let issuer = oidc.issuer().map_or("", |issuer| issuer.as_str());
-    Ok(SecretBinding::new(issuer, oidc.client_id()))
+    let metadata_url = oidc.metadata_url().map_or("", |url| url.as_str());
+    SecretBinding::new(issuer, oidc.client_id(), metadata_url)
 }
 
 /// What a log line calls a secret, before its name.

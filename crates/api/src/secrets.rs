@@ -55,17 +55,19 @@ pub struct SharedSecretValue {
 /// Write a secret that all nodes share. The server stores the value and does not try it, so the
 /// answer says `reload: none`. No route returns the value.
 ///
-/// The client secret is stored for the provider that `issuer` and `client_id` of `sign-in.toml`
-/// name now, and goes to no other. The answer says so in `bound`. With `bound: false` the settings
-/// name no provider, and the value is sent nowhere until it is written again.
+/// The client secret is stored with its provider: `issuer`, `client_id` and `metadata_url` of
+/// `sign-in.toml` of the configuration in force at the write. The answer says in `bound` whether
+/// this write stored it with one, and names the issuer and the client id. With `bound: false` the
+/// settings named no provider. Write the value again after you set one, and after a change of one
+/// of the three.
 ///
 /// The checks come in this order: the caller, the size of the body, the name, the content type, the
 /// body, the value, and whether another change runs. The audit has a row for a change that passed
 /// them all. The answer can come a moment before that row has its end.
 ///
-/// A change is idempotent: the same value again ends in the same state. A retry after a change
-/// whose answer did not come writes the value of the retry, also over a change that another admin
-/// made in between.
+/// A change is idempotent: the same value again, with the same settings, ends in the same state. A
+/// retry after a change whose answer did not come writes the value of the retry, also over a change
+/// that another admin made in between.
 #[utoipa::path(
     put,
     path = "/api/secrets/{name}",
@@ -73,7 +75,7 @@ pub struct SharedSecretValue {
     params(("name" = SharedSecretName, Path, description = "The name of the secret")),
     request_body(content = SharedSecretValue, description = "One member, `value`, and no other: 1 to 1024 bytes of printable ASCII", example = json!({"value": "the secret of the client"})),
     responses(
-        (status = 200, body = SecretChanged, description = "The value is in place and durable. Nothing tried it", example = json!({"reload": "none", "bound": true})),
+        (status = 200, body = SecretChanged, description = "The value is in place and durable. Nothing tried it", example = json!({"reload": "none", "bound": true, "issuer": "https://id.example", "client_id": "tadoru"})),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "`unreadable-body`: the body is not one object with the one member `value`, a string. The problem holds nothing of the body"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows, and not the server's own uid or root on the socket"),
         (status = 403, body = Problem, content_type = "application/problem+json", description = "A caller who is not an admin, or a session with no forgery token"),

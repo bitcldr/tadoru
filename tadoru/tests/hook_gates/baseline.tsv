@@ -263,6 +263,7 @@ finding	b	crates/front/src/secrets.rs	spawn_with	a statement under cfg(test): pa
 finding	b	crates/front/src/secrets.rs	spawn_with	a statement under cfg(test): script: None
 finding	b	crates/front/src/secrets.rs	try_candidate	a statement under cfg(test): Self::Scripted
 finding	b	crates/front/src/secrets.rs	write	a statement under cfg(test): self.hooks.after_try
+finding	b	crates/front/src/secrets.rs	write	a statement under cfg(test): self.hooks.before_rename
 finding	b	crates/front/src/secrets/files.rs	-	a field under cfg(any(test, all(debug_assertions, feature = "test-support"))): pub faults: std::sync::Arc<hooks::Faults>
 finding	b	crates/front/src/secrets/files.rs	of	a statement under cfg(any(test, all(debug_assertions, feature = "test-support"))): faults: std::sync::Arc::default
 finding	b	crates/front/src/secrets/pair.rs	run	a statement under cfg(test): self.inner
@@ -964,6 +965,7 @@ finding	b	tadoru/src/cli/secret.rs	open	a statement under cfg(test): hook
 finding	b	tadoru/src/cli/secret.rs	open	a statement under cfg(test): hook
 finding	b	tadoru/src/cli/secret.rs	seen_owner	a statement under cfg(test): if let Some
 finding	b	tadoru/src/cli/secret.rs	set	a statement under cfg(test): FILES_HOOK.with
+finding	b	tadoru/src/cli/secret.rs	through	a statement under cfg(test): let descriptors
 finding	b	tadoru/src/cli/secret/holder.rs	by_descriptors	a statement under cfg(test): hook
 finding	b	tadoru/src/cli/secret/holder.rs	by_descriptors	a statement under cfg(test): hook
 finding	b	tadoru/src/cli/secret/holder.rs	by_descriptors	a statement under cfg(test): let text

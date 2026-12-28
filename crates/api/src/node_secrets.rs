@@ -270,15 +270,17 @@ pub enum SecretChange {
 pub type ChangeAnswer = Result<ChangeDone, ChangeFailed>;
 
 /// The change is in place.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChangeDone {
     /// What the reload after the commit did.
     pub reload: Reload,
     /// Whether the sync after the commit passed. Where it failed, a crash can still lose the change.
     pub durable: bool,
-    /// After a write of the client secret, whether it is set for the provider that the sign-in
-    /// settings name. `None` for every other change.
+    /// After a write of the client secret, whether this write set it for a provider. `None` for
+    /// every other change.
     pub bound: Option<bool>,
+    /// The provider that this write of the client secret set it for.
+    pub provider: Option<tadoru_core::SecretBinding>,
 }
 
 /// The change did not happen, or it is not known whether it did.
@@ -412,24 +414,44 @@ pub struct SecretChanged {
     /// Why the reload failed. Present with `reload: failed` alone.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<SecretReloadReason>,
-    /// Present after a write of the client secret alone: whether the value is set for the provider
-    /// that `sign-in.toml` names now. The server sends it to that provider and to no other.
+    /// Present after a write of the client secret alone: whether this write stored the value for a
+    /// provider, the one that `sign-in.toml` of the configuration in force named.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bound: Option<bool>,
+    /// Present with `bound: true`: the issuer that the value is set for.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub issuer: Option<String>,
+    /// Present with `bound: true`: the client id that the value is set for. Absent too where it
+    /// holds a `"` or a `\`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub client_id: Option<String>,
     /// Present with `bound: false` alone: what to do next.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub note: Option<&'static str>,
 }
 
 /// The note of a write of the client secret while the settings name no provider.
-pub const NOT_BOUND: &str = "the secret is stored and is not set for a provider, so it is sent \
-     nowhere: set issuer and client_id in [oidc] of sign-in.toml, then write the secret again";
+pub const NOT_BOUND: &str = "the secret is stored and is not set for a provider: set issuer and \
+     client_id in [oidc] of sign-in.toml, then write the secret again";
 
 impl SecretChanged {
     /// The answer of a change that is in place.
-    fn of(reload: Reload, bound: Option<bool>) -> Self {
+    fn of(
+        reload: Reload,
+        bound: Option<bool>,
+        provider: Option<tadoru_core::SecretBinding>,
+    ) -> Self {
+        // A client id can hold what a JSON string has to escape. The command takes no escape in an
+        // answer, so such an id is left out.
+        let plain = |text: &str| !text.contains(['"', '\\']);
         Self {
             bound,
+            issuer: provider.as_ref().map(|at| at.issuer().to_owned()),
+            client_id: provider
+                .as_ref()
+                .map(|at| at.client_id())
+                .filter(|id| plain(id))
+                .map(str::to_owned),
             note: (bound == Some(false)).then_some(NOT_BOUND),
             ..Self::from(reload)
         }
@@ -485,6 +507,8 @@ impl From<Reload> for SecretChanged {
             reload,
             reason,
             bound: None,
+            issuer: None,
+            client_id: None,
             note: None,
         }
     }
@@ -763,7 +787,8 @@ fn answer_of(answered: ChangeAnswer) -> axum::response::Response {
             reload,
             durable: true,
             bound,
-        }) => Json(SecretChanged::of(reload, bound)).into_response(),
+            provider,
+        }) => Json(SecretChanged::of(reload, bound, provider)).into_response(),
         Ok(ChangeDone {
             reload,
             durable: false,

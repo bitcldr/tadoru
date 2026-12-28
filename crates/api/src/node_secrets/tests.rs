@@ -104,6 +104,7 @@ pub(crate) fn scripted(state: ApiState, wait: Duration) -> (ApiState, Arc<Script
                 reload: Reload::None,
                 durable: true,
                 bound: None,
+                provider: None,
             }))) {
                 // The charge of the body goes with the permit, as the task of the binary drops
                 // the ask whole once it answered it.
@@ -837,6 +838,7 @@ pub(crate) fn answers() -> Vec<(ChangeAnswer, StatusCode, &'static str)> {
             reload,
             durable,
             bound: None,
+            provider: None,
         })
     };
     vec![
@@ -1013,6 +1015,7 @@ async fn the_password_of_the_proxy_has_its_own_name() {
         reload: Reload::NextRequest,
         durable: true,
         bound: None,
+        provider: None,
     })));
     let (status, _, body) =
         call(&router, request("PUT", path, proof, Some(&body_of("pass")))).await;
@@ -1238,6 +1241,7 @@ async fn one_change_at_a_time_until_the_task_answers() {
             reload: Reload::None,
             durable: true,
             bound: None,
+            provider: None,
         }))
         .unwrap();
     let changing = Arc::clone(&control.changing);
@@ -1308,6 +1312,7 @@ async fn a_held_write_keeps_its_charge_past_its_answer() {
             reload: Reload::None,
             durable: true,
             bound: None,
+            provider: None,
         }))
         .unwrap();
     assert!(crate::testing::within(DEADLINE, || charged() == 0).await);
@@ -1587,5 +1592,19 @@ fn no_line_of_a_real_connection_holds_a_value() {
         });
         assert!(!text.contains(MARKER), "{text}");
         assert!(text.contains("h2::"), "the capture holds no line of h2");
+    }
+}
+
+/// The command takes no escape in an answer, so a client id that a JSON string escapes is left out,
+/// and the rest stays. Break: put each client id in the answer.
+#[test]
+fn a_client_id_that_a_string_escapes_is_left_out_of_the_answer() {
+    for id in ["a\"b", "a\\b"] {
+        let at = tadoru_core::SecretBinding::new("https://id.example", id, "").unwrap();
+        let answer = SecretChanged::of(Reload::None, Some(true), Some(at));
+        assert_eq!(
+            serde_json::to_string(&answer).unwrap(),
+            r#"{"reload":"none","bound":true,"issuer":"https://id.example"}"#
+        );
     }
 }

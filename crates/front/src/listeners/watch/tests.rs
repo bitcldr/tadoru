@@ -1502,6 +1502,7 @@ mod pkcs12 {
 
     fn after_try(hook: impl Fn() + Send + Sync + 'static) -> crate::secrets::Hooks {
         crate::secrets::Hooks {
+            before_rename: None,
             after_try: Some(Arc::new(hook)),
             after_commit: None,
         }
@@ -1645,6 +1646,7 @@ mod pkcs12 {
             let landed = parts.clone();
             let read = parts.clone();
             crate::secrets::Hooks {
+                before_rename: None,
                 after_try: Some(Arc::new(move || landed.land(landed.named(2)))),
                 after_commit: Some(Arc::new(move || {
                     replace(&read.file, &fixture("p256-keybag.p12"), 0o600);
@@ -1923,6 +1925,7 @@ mod pkcs12 {
         let task = task12(|parts| {
             let parts = parts.clone();
             crate::secrets::Hooks {
+                before_rename: None,
                 after_try: None,
                 after_commit: Some(Arc::new(move || {
                     let second = parts.named(2);

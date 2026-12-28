@@ -1291,9 +1291,8 @@ with `--yes` says so again when it finishes. No line holds the value. If a run s
 same archive again, the second run says no line for a file that the first run removed.
 
 After a restore, make sure that the client secret is the one that your provider has now. An archive
-can hold an older one. The file holds the provider that the secret was written for, and the server
-sends it to no other. So if the restored configuration names another provider, write the secret
-again.
+can hold an older one. The file holds the provider that the secret was written for. So if the
+restored configuration names another provider, write the secret again.
 
 A rollback of the configuration changes no secret. It does not bring back an older client secret,
 because no revision holds one.

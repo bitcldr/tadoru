@@ -314,6 +314,7 @@ async fn one_change_of_either_set_at_a_time() {
             reload: Reload::None,
             durable: true,
             bound: None,
+            provider: None,
         };
         release.send(Ok(done)).unwrap();
         assert_eq!(running.await.unwrap().0, StatusCode::OK);

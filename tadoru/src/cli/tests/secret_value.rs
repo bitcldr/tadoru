@@ -7,6 +7,7 @@ use std::path::Path;
 use tadoru_core::UnixSeconds;
 
 use super::*;
+use crate::cli::secret::DESCRIPTORS;
 use crate::cli::secret::value::{Unread, read_value};
 use crate::secrets::Held;
 use tadoru_core::BadValue;
@@ -610,14 +611,14 @@ fn a_stopped_write_refuses_a_damaged_node_of_the_active_generation() {
 fn a_stopped_write_of_the_client_secret_is_set_for_the_active_provider() {
     const NAMED: &str = "[oidc]\nissuer = \"https://id.example\"\nclient_id = \"tadoru\"\n";
     for (sign_in, file_after) in [
-        (Some(NAMED), "s3cret\nhttps://id.example\ntadoru"),
+        (Some(NAMED), "s3cret\nhttps://id.example\ntadoru\n"),
         (Some(""), "s3cret"),
         (None, "s3cret"),
     ] {
         let dir = tempfile::tempdir().unwrap();
         let roots = roots_in(dir.path());
         match sign_in {
-            Some(text) => active_with(&roots.state.path, settings::sign_in::FILE, text),
+            Some(text) => active_sign_in(&roots, text),
             None => started(&roots.state.path),
         }
         let input = input(b"s3cret\n");
@@ -632,7 +633,130 @@ fn a_stopped_write_of_the_client_secret_is_set_for_the_active_provider() {
             bound,
             "{line}"
         );
+        assert_eq!(
+            line.contains(
+                "It is set for the provider https://id.example with the client id tadoru"
+            ),
+            bound,
+            "{line}"
+        );
         let file = roots.state.path.join("secrets/shared/oidc_client_secret");
         assert_eq!(std::fs::read_to_string(file).unwrap(), file_after);
     }
+}
+
+/// [`active_with`] of `sign-in.toml`, which stands in the config root of `roots` too, as after a
+/// start.
+fn active_sign_in(roots: &Roots, text: &str) {
+    active_with(&roots.state.path, settings::sign_in::FILE, text);
+    std::fs::create_dir_all(&roots.config.path).unwrap();
+    std::fs::write(roots.config.path.join(settings::sign_in::FILE), text).unwrap();
+}
+
+/// A stopped write of the client secret.
+fn set_client_secret(roots: &Roots, bytes: &[u8]) -> Said {
+    let input = input(bytes);
+    let prompt = nowhere();
+    let shared = tadoru_core::SharedSecret::OidcClientSecret;
+    set(roots, shared, input.as_fd(), prompt.as_fd())
+}
+
+/// A hand edit of `sign-in.toml` that no start took yet names a provider that the next start runs,
+/// and the value must not be set for the one before. The write is refused and says to start the
+/// server, also where the edit does not read. Break: set the value for the provider of the active
+/// revision alone.
+#[test]
+fn a_stopped_write_with_an_edit_that_no_start_took_is_refused() {
+    const BEFORE: &str = "[oidc]\nissuer = \"https://a.example\"\nclient_id = \"t\"\n";
+    const AFTER: &str = "[oidc]\nissuer = \"https://b.example\"\nclient_id = \"t\"\n";
+    for (active, edited) in [
+        (BEFORE, AFTER),
+        ("", AFTER),
+        (BEFORE, ""),
+        (BEFORE, "[oidc\n"),
+        (
+            BEFORE,
+            "[oidc]\nissuer = \"https://a.example\"\nclient_id = \"t\"\n\
+             metadata_url = \"https://m.example/x\"\n",
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let roots = roots_in(dir.path());
+        active_sign_in(&roots, active);
+        std::fs::write(roots.config.path.join(settings::sign_in::FILE), edited).unwrap();
+        let said = set_client_secret(&roots, b"s3cret\n");
+        let text = match &said.result {
+            Err(_) => refused(&said).to_string(),
+            Ok(line) => panic!("{active:?} {edited:?}: written: {line}"),
+        };
+        assert!(
+            text.contains("start the server once, so that it takes the edit"),
+            "{active:?} {edited:?}: {text}"
+        );
+        let file = roots.state.path.join("secrets/shared/oidc_client_secret");
+        assert!(!file.exists(), "{active:?} {edited:?}");
+    }
+}
+
+/// Where the system has no directory of the descriptors, the command reads the root by its path, so
+/// the active configuration still names its provider. A directory that gives another one for the
+/// descriptor is a refusal, and never a root with no active configuration.
+/// Break: take a root that cannot be read through its descriptor for one with no configuration.
+#[test]
+fn a_root_that_is_not_read_through_its_descriptor_is_never_one_with_no_configuration() {
+    const NAMED: &str = "[oidc]\nissuer = \"https://a.example\"\nclient_id = \"t\"\n";
+    let dir = tempfile::tempdir().unwrap();
+    let roots = roots_in(dir.path());
+    active_sign_in(&roots, NAMED);
+    let file = roots.state.path.join("secrets/shared/oidc_client_secret");
+
+    let none = dir.path().join("no-proc");
+    DESCRIPTORS.with(|at| *at.borrow_mut() = Some(none));
+    let line = set_client_secret(&roots, b"first\n").result.unwrap();
+    assert!(!line.contains("It is not set for a provider"), "{line}");
+    let written = std::fs::read_to_string(&file).unwrap();
+    assert!(
+        written.starts_with("first\nhttps://a.example\n"),
+        "{written:?}"
+    );
+
+    // A directory that stands, with another directory at each number.
+    let other = dir.path().join("other-proc");
+    for number in 0..256 {
+        std::fs::create_dir_all(other.join(number.to_string())).unwrap();
+    }
+    DESCRIPTORS.with(|at| *at.borrow_mut() = Some(other));
+    let said = set_client_secret(&roots, b"second\n");
+    DESCRIPTORS.with(|at| *at.borrow_mut() = None);
+    let text = refused(&said).to_string();
+    assert!(text.contains("nothing changed"), "{text}");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), written);
+}
+
+/// A `sign-in.toml` of the active generation that does not read refuses the stopped write, and the
+/// file of the secret does not change. Break: take such a file for settings that name no provider.
+#[test]
+fn a_damaged_sign_in_file_of_the_active_generation_refuses_the_stopped_write() {
+    const NAMED: &str = "[oidc]\nissuer = \"https://a.example\"\nclient_id = \"t\"\n";
+    let dir = tempfile::tempdir().unwrap();
+    let roots = roots_in(dir.path());
+    active_sign_in(&roots, NAMED);
+    set_client_secret(&roots, b"first\n").result.unwrap();
+    let file = roots.state.path.join("secrets/shared/oidc_client_secret");
+    let before = std::fs::read(&file).unwrap();
+
+    let held = roots
+        .state
+        .path
+        .join("generations/1")
+        .join(settings::sign_in::FILE);
+    let mut permissions = std::fs::metadata(&held).unwrap().permissions();
+    std::os::unix::fs::PermissionsExt::set_mode(&mut permissions, 0o600);
+    std::fs::set_permissions(&held, permissions).unwrap();
+    std::fs::write(&held, "[oidc\n").unwrap();
+
+    let said = set_client_secret(&roots, b"second\n");
+    let text = refused(&said).to_string();
+    assert!(text.contains("do not read"), "{text}");
+    assert_eq!(std::fs::read(&file).unwrap(), before);
 }

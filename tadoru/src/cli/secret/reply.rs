@@ -189,6 +189,10 @@ struct RawChanged<'a> {
     reason: Option<&'a RawValue>,
     #[serde(borrow, default)]
     bound: Option<&'a RawValue>,
+    #[serde(borrow, default)]
+    issuer: Option<&'a RawValue>,
+    #[serde(borrow, default)]
+    client_id: Option<&'a RawValue>,
 }
 
 /// The one parse of the answer of a change.
@@ -201,6 +205,18 @@ fn raw_changed(body: &[u8]) -> Option<RawChanged<'_>> {
 /// says nothing of it.
 pub(super) fn unbound(body: &[u8]) -> bool {
     raw_changed(body).and_then(|answer| answer.bound.and_then(flag)) == Some(false)
+}
+
+/// The provider that the answer of a change says the value is set for: the issuer, and the client id
+/// where the server names it. Each is printable ASCII, as the server takes no other.
+pub(super) fn provider(body: &[u8]) -> Option<(&str, Option<&str>)> {
+    let answer = raw_changed(body)?;
+    let text =
+        |raw| word(raw).filter(|text| text.bytes().all(tadoru_core::login_provider::is_printable));
+    Some((
+        answer.issuer.and_then(text)?,
+        answer.client_id.and_then(text),
+    ))
 }
 
 /// The answer of a change, or `None` where it does not read or holds a word that this command does

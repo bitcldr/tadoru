@@ -2190,21 +2190,31 @@ code 0.
 
 ### The provider of the client secret
 
-The server sends `oidc_client_secret` to the provider that you wrote it for, and to no other. A write
-stores the `issuer` and the `client_id` of `[oidc]` in
-[`sign-in.toml`](configuration.md#sign-intoml-how-people-sign-in) beside the value, as the active
-configuration has them. The server compares them byte for byte with those of the configuration that
-runs. So `https://id.example` and `https://id.example/` are two providers. After a change of one of
-the two, write the secret again.
+The server stores `oidc_client_secret` for one provider. A write stores three settings of `[oidc]`
+in [`sign-in.toml`](configuration.md#sign-intoml-how-people-sign-in) beside the value: `issuer`,
+`client_id` and `metadata_url`, as the configuration in force has them. The three are compared byte
+for byte, so `https://id.example` and `https://id.example/` are two providers. After a change of one
+of the three, write the secret again. This version offers no login at a provider yet, so it sends
+the secret nowhere.
 
-If `issuer` or `client_id` is empty at the time of the write, the value is stored with no provider
-and is sent nowhere. `tadoru secret set` says so, and `PUT /api/secrets/{name}` answers
-`"bound": false` with a `note`. Set the two, then write the secret again.
+If `issuer` or `client_id` is empty at the time of the write, the value is stored with no provider.
+`tadoru secret set` says so, and `PUT /api/secrets/{name}` answers `"bound": false` with a `note`.
+Set the two, then write the secret again. A secret that an older version wrote has no provider too,
+so write it again. Where the value is stored with a provider, the command and the answer name the
+issuer and the client id.
 
-The file of a secret with a provider has three lines: the value, the issuer and the client id. An
-older version of the server reads that file as unreadable, with the reason `bad_character`, and its
-backup with a passphrase is refused. Before you go back to an older version, clear the secret, and
-write it again with that version.
+A write reads the settings of the configuration in force. While the server runs, the write is
+refused where the configuration on the disk is not the one that serves. With the server stopped,
+the command compares the three settings of `sign-in.toml` in the config root with those of the
+active configuration. Where they differ, or where the file of the config root does not read, the
+command refuses. Start the server once, so that it takes your edit, then run the command again.
+
+The file of a secret with a provider has four lines: the value, the issuer, the client id and the
+address of the metadata, which can be empty. The server never shows the value. So before you go back
+to an older version, have a copy of the value, or make a new secret at the provider, and then clear
+the secret. Write it again with the older version. An older version reads a file with a provider as
+unreadable, with the reason `bad_character`, or `too_large` for a long file. Its backup with a
+passphrase is refused while such a file is there.
 
 ### While the server runs
 
@@ -2288,8 +2298,9 @@ sudo systemctl start tadoru
 No request tries the value, and the next start reads it. A write of `outbound_proxy_password` is
 held to the kind of the proxy of the active configuration, as the server holds it. A password that
 the proxy cannot carry is refused, and nothing is written. The configuration is read in the state
-root that the command locked. Every other value meets only the rule of a value above. Both commands
-need the state root to themselves:
+root that the command locked. A write of `oidc_client_secret` reads `sign-in.toml` there and in the
+config root ([The provider of the client secret](#the-provider-of-the-client-secret)). Every other
+value meets only the rule of a value above. Both commands need the state root to themselves:
 
 - They run as the account that owns the state root, usually `tadoru`. Run as root, or as another
   user, over a state root of `tadoru`, they refuse. A file of another owner stops the next start

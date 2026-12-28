@@ -637,8 +637,13 @@ fn a_shared_secret_with_a_second_name_refuses_the_backup() {
 
 /// The longest file of a client secret: the longest value, bound to the longest provider.
 fn longest_bound() -> String {
-    let issuer = format!("https://{}", "a".repeat(2040));
-    format!("{}\n{issuer}\n{}", "x".repeat(1024), "c".repeat(1024))
+    let start = "https://id.example/";
+    let issuer = format!("{start}{}", "a".repeat(2048 - start.len()));
+    format!(
+        "{}\n{issuer}\n{}\n{issuer}",
+        "x".repeat(1024),
+        "c".repeat(1024)
+    )
 }
 
 /// A shared secret that the server does not take refuses the backup, by its path and with no byte of

@@ -51,8 +51,14 @@ mod terminal;
 mod value;
 
 /// What a command says after the write of a client secret that is set for no provider.
-const NOT_BOUND: &str = "It is not set for a provider, so it is sent nowhere: set issuer and \
-     client_id in [oidc] of sign-in.toml, then run this again";
+const NOT_BOUND: &str = "It is not set for a provider: set issuer and client_id in [oidc] of \
+     sign-in.toml, then run this again";
+
+/// What a command says after the write of a client secret that is set for a provider.
+fn set_for(issuer: &str, client_id: Option<&str>) -> String {
+    let id = client_id.map_or_else(String::new, |id| format!(" with the client id {id}"));
+    format!("It is set for the provider {issuer}{id}")
+}
 
 /// What `tadoru secret` can do.
 #[derive(Debug, Clone, Subcommand)]
@@ -205,8 +211,9 @@ pub(crate) fn set(
             after,
         };
     }
-    // The client secret is set for the provider of the active configuration of the held root,
-    // which the next start runs.
+    // The client secret is set for the provider of the active configuration of the held root. A
+    // start makes a hand edit of `sign-in.toml` a new revision first, so `provider` refuses
+    // where that file names another provider.
     let client = secret == ServerSecret::Shared(SharedSecret::OidcClientSecret);
     let binding = match client {
         true => match bound.provider(roots) {
@@ -238,11 +245,12 @@ pub(crate) fn set(
             false => files.write(secret, &value),
         };
         let mut said = said_of_write(secret, &roots.state.path, written);
-        if client
-            && binding.is_none()
-            && let Ok(line) = &mut said
-        {
-            *line = format!("{line}. {NOT_BOUND}");
+        if client && let Ok(line) = &mut said {
+            let of = match &binding {
+                None => NOT_BOUND.to_owned(),
+                Some(at) => set_for(at.issuer(), Some(at.client_id())),
+            };
+            *line = format!("{line}. {of}");
         }
         if said.is_ok()
             && let Err(warning) = held.replaced(&files)
@@ -483,6 +491,11 @@ impl Active {
     pub(super) fn shown(&self, problem: &str) -> String {
         problem.replace(&self.through, &self.shown)
     }
+
+    /// After a read: the path that was read still names the held root.
+    pub(super) fn proven(&self, roots: &Roots) -> Result<(), Stop> {
+        names_held(&self._held, Path::new(&self.through), roots)
+    }
 }
 
 /// Why the active generation of a held root does not read: the root could not be held, with the
@@ -638,6 +651,7 @@ impl Bound {
                 .join(settings::node::FILE),
         )
         .map_err(|error| unread(error.to_string()))?;
+        active.proven(roots)?;
         let Some(proxy) = crate::secrets::RunningProxy::of(&routes) else {
             return Ok(());
         };
@@ -652,7 +666,9 @@ impl Bound {
     }
 
     /// The provider that the sign-in settings of the active configuration of the held root name,
-    /// or `None` where they name none or no configuration is active.
+    /// or `None` where they name none or no configuration is active. `sign-in.toml` of the config
+    /// root has to name the same one: else a hand edit that no start took yet names the provider
+    /// that the next start runs, and the command refuses, also where that file does not read.
     fn provider(&self, roots: &Roots) -> Result<Option<tadoru_core::SecretBinding>, Stop> {
         let shown = &roots.state.path;
         let unread = |problem: String| {
@@ -668,11 +684,28 @@ impl Bound {
                 Unread::Held(stop) => stop,
                 Unread::Read(problem) => unread(problem),
             })?;
-        let Some((manager, revision)) = &active.active else {
-            return Ok(None);
+        let provider = match &active.active {
+            None => None,
+            Some((manager, revision)) => crate::secrets::provider_of(manager, *revision)
+                .map_err(|problem| unread(active.shown(&problem)))?,
         };
-        crate::secrets::provider_of(manager, *revision)
-            .map_err(|problem| unread(active.shown(&problem)))
+        active.proven(roots)?;
+        let file = roots.config.path.join(settings::sign_in::FILE);
+        let edited = |why: &str| {
+            Stop::failed(format!(
+                "nothing changed: {why}: start the server once, so that it takes the edit, then run \
+                 this again"
+            ))
+        };
+        let root = settings::sign_in::read(&file)
+            .map_err(|error| edited(&format!("{} does not read: {error}", file.display())))?;
+        if crate::secrets::binding_of(root.settings()) != provider {
+            return Err(edited(&format!(
+                "{} names another provider than the active configuration",
+                file.display()
+            )));
+        }
+        Ok(provider)
     }
 
     /// A reader of the generations of this root and its active revision, through a descriptor of
@@ -683,7 +716,6 @@ impl Bound {
     /// is refused and never read as the defaults. Each problem names the state root of `roots`, and
     /// never the descriptor.
     pub(super) fn active_reader(&self, roots: &Roots) -> Result<Active, Unread> {
-        use std::os::fd::AsRawFd as _;
         let held = rustix::io::fcntl_dupfd_cloexec(&self.root, 0).map_err(|errno| {
             Unread::Held(Stop::failed(format!(
                 "nothing changed: the state root could not be held: {}",
@@ -699,7 +731,7 @@ impl Bound {
                 std::io::Error::from(errno)
             )))
         })?;
-        let through = std::path::PathBuf::from(format!("/proc/self/fd/{}", held.as_raw_fd()));
+        let through = through(&held, roots).map_err(Unread::Held)?;
         let mut held_roots = roots.clone();
         held_roots.state.path = through.clone();
         let replaced = |problem: String| {
@@ -739,7 +771,6 @@ impl Bound {
         secret: ServerSecret,
         value: Option<&tadoru_core::Secret>,
     ) -> Result<front::secrets::OfflineHold, Stop> {
-        use std::os::fd::AsRawFd as _;
         if secret != NodeSecret::TlsPkcs12Password.into() {
             return Ok(front::secrets::OfflineHold::nothing());
         }
@@ -749,7 +780,7 @@ impl Bound {
                 std::io::Error::from(errno)
             ))
         })?;
-        let through = std::path::PathBuf::from(format!("/proc/self/fd/{}", held.as_raw_fd()));
+        let through = through(&held, roots)?;
         let mut held_roots = roots.clone();
         held_roots.state.path = through.clone();
         let shown = |problem: String| {
@@ -761,6 +792,7 @@ impl Bound {
         let pointer = config::Generations::new(&held_roots.state.path)
             .current()
             .map_err(|error| shown(error.to_string()))?;
+        names_held(&held, &through, roots)?;
         if pointer.is_none() {
             // No revision ever ran here, so no change of the PKCS #12 file can have staged one.
             return Ok(front::secrets::OfflineHold::nothing());
@@ -785,6 +817,40 @@ impl Bound {
                     std::io::Error::from(errno)
                 ))
             })
+    }
+}
+
+/// The path to read the held root `held` by: through its descriptor, and where the system has no
+/// directory of the descriptors, by the path of `roots`. Either way the path names the held
+/// directory, or nothing is read: a root that does not read is never a root with no configuration.
+fn through(held: &OwnedFd, roots: &Roots) -> Result<std::path::PathBuf, Stop> {
+    use std::os::fd::AsRawFd as _;
+    let descriptors = std::path::PathBuf::from("/proc/self/fd");
+    #[cfg(test)]
+    let descriptors = DESCRIPTORS
+        .with(|at| at.borrow().clone())
+        .unwrap_or(descriptors);
+    let path = match descriptors.is_dir() {
+        true => descriptors.join(held.as_raw_fd().to_string()),
+        false => roots.state.path.clone(),
+    };
+    names_held(held, &path, roots)?;
+    Ok(path)
+}
+
+/// Refuse where `path` does not name the directory of `held`, by its device and inode.
+fn names_held(held: &OwnedFd, path: &Path, roots: &Roots) -> Result<(), Stop> {
+    let same = match (rustix::fs::fstat(held), rustix::fs::stat(path)) {
+        (Ok(held), Ok(named)) => (held.st_dev, held.st_ino) == (named.st_dev, named.st_ino),
+        _ => false,
+    };
+    match same {
+        true => Ok(()),
+        false => Err(Stop::failed(format!(
+            "nothing changed: the state root {} could not be read as the directory that the command \
+             locked, so its configuration is not known. Run this again",
+            roots.state.path.display()
+        ))),
     }
 }
 
@@ -893,6 +959,9 @@ pub(crate) type FilesHook = std::cell::RefCell<Option<Box<dyn FnOnce(&Result<Fil
 
 #[cfg(test)]
 thread_local! {
+    /// The directory of the descriptors of this process, where a test names another one.
+    pub(crate) static DESCRIPTORS: std::cell::RefCell<Option<std::path::PathBuf>> =
+        const { std::cell::RefCell::new(None) };
     /// Runs after the owner check, before the lock: a test swaps the state root there.
     pub(crate) static AFTER_THE_CHECK: Hook = const { std::cell::RefCell::new(None) };
     /// Runs after the proof of the lock, before the mark and the files.

@@ -79,8 +79,8 @@ pub enum Step {
     SyncUnlinked,
     /// The work of a change ended without its answer, such as by a panic.
     Ended,
-    /// The pointer of the configuration, which a change of `tls_pkcs12_password` alone needs read,
-    /// synced and served before it writes.
+    /// The pointer of the configuration, which a change of `tls_pkcs12_password` and a write of the
+    /// client secret need read, synced and served before they write.
     Pointer,
     /// The sign-in settings of the active configuration, which a write of the client secret reads.
     Provider,
@@ -153,8 +153,7 @@ impl Step {
             }
             Self::Pointer => {
                 "the pointer of the configuration did not read or sync, or is not the revision \
-                 that the server serves, so a power cut could bring back a revision that the new \
-                 password does not open"
+                 that the server serves"
             }
         }
     }

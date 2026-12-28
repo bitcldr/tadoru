@@ -3,37 +3,44 @@
 //!
 //! The server sends the value to that provider alone. A value with no provider is stored and is sent
 //! nowhere. The file of such a value holds the value alone, as the file of each other secret does.
-//! The file of a bound value has three lines: the value, the issuer and the client id. Neither of
-//! the three can hold a line break, so the two forms cannot be taken for each other.
+//! The file of a bound value has four lines: the value, the issuer, the client id and the address of
+//! the metadata, which is empty where the settings name none. None of them can hold a line break, so
+//! the two forms cannot be taken for each other.
+//!
+//! The address of the metadata is part of the provider, because the metadata name the endpoint that
+//! the value goes to.
 
 use zeroize::Zeroizing;
 
-use crate::login_provider::{CLIENT_ID_MAX, HttpsUrl, is_client_id};
+use crate::login_provider::{CLIENT_ID_MAX, HttpsUrl, Issuer, is_client_id};
 use crate::node_secret::NodeSecret;
 use crate::secret::Secret;
 
 /// The most bytes of the file of the client secret.
 pub const CLIENT_SECRET_FILE_MAX: usize =
-    NodeSecret::LARGEST + 1 + HttpsUrl::TEXT_MAX + 1 + CLIENT_ID_MAX;
+    NodeSecret::LARGEST + 1 + HttpsUrl::TEXT_MAX + 1 + CLIENT_ID_MAX + 1 + HttpsUrl::TEXT_MAX;
 
-/// The provider that a client secret was set for: the issuer and the client id of the settings at
-/// the time of the write, as they were written there. Neither is a secret.
+/// The provider that a client secret was set for: the issuer, the client id and the address of the
+/// metadata of the settings at the time of the write, as they were written there. None is a secret.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SecretBinding {
     issuer: String,
     client_id: String,
+    /// Empty where the settings name none.
+    metadata_url: String,
 }
 
 impl SecretBinding {
-    /// The binding to `issuer` and `client_id`, or `None` where one of the two is not set or cannot
-    /// be that of a provider.
-    pub fn new(issuer: &str, client_id: &str) -> Option<Self> {
-        let issuer_fits = !issuer.is_empty()
-            && issuer.len() <= HttpsUrl::TEXT_MAX
-            && issuer.bytes().all(|byte| byte.is_ascii_graphic());
-        (issuer_fits && is_client_id(client_id)).then(|| Self {
+    /// The binding to `issuer`, `client_id` and `metadata_url`, which is empty where the settings
+    /// name none. `None` where one of the first two is not set, or where one of the three cannot be
+    /// that of a provider.
+    pub fn new(issuer: &str, client_id: &str, metadata_url: &str) -> Option<Self> {
+        let named = Issuer::parse(issuer).is_ok()
+            && (metadata_url.is_empty() || HttpsUrl::parse(metadata_url).is_ok());
+        (named && is_client_id(client_id)).then(|| Self {
             issuer: issuer.to_owned(),
             client_id: client_id.to_owned(),
+            metadata_url: metadata_url.to_owned(),
         })
     }
 
@@ -45,10 +52,15 @@ impl SecretBinding {
         &self.client_id
     }
 
-    /// Whether the value may go to the provider of `issuer` and `client_id`: both are byte for byte
-    /// those that it was set for.
-    pub fn fits(&self, issuer: &str, client_id: &str) -> bool {
-        self.issuer == issuer && self.client_id == client_id
+    /// Empty where the settings named none.
+    pub fn metadata_url(&self) -> &str {
+        &self.metadata_url
+    }
+
+    /// Whether the value may go to the provider of `issuer`, `client_id` and `metadata_url`: all
+    /// three are byte for byte those that it was set for.
+    pub fn fits(&self, issuer: &str, client_id: &str, metadata_url: &str) -> bool {
+        self.issuer == issuer && self.client_id == client_id && self.metadata_url == metadata_url
     }
 }
 
@@ -56,12 +68,12 @@ impl SecretBinding {
 /// wiped at its drop.
 pub fn client_secret_file(value: &Secret, binding: Option<&SecretBinding>) -> Zeroizing<Vec<u8>> {
     let provider = binding.map_or(0, |binding| {
-        binding.issuer.len() + binding.client_id.len() + 2
+        binding.issuer.len() + binding.client_id.len() + binding.metadata_url.len() + 3
     });
     let mut bytes = Zeroizing::new(Vec::with_capacity(value.len() + provider));
     bytes.extend_from_slice(value.expose().as_bytes());
     if let Some(binding) = binding {
-        for line in [&binding.issuer, &binding.client_id] {
+        for line in [&binding.issuer, &binding.client_id, &binding.metadata_url] {
             bytes.push(b'\n');
             bytes.extend_from_slice(line.as_bytes());
         }
@@ -77,12 +89,12 @@ pub fn split_client_secret_file(bytes: &[u8]) -> Option<(&[u8], Option<SecretBin
     let Some(issuer) = lines.next() else {
         return Some((value, None));
     };
-    let (client_id, more) = (lines.next()?, lines.next());
-    if more.is_some() {
+    let (client_id, metadata_url) = (lines.next()?, lines.next()?);
+    if lines.next().is_some() {
         return None;
     }
     let text = |line| std::str::from_utf8(line).ok();
-    let binding = SecretBinding::new(text(issuer)?, text(client_id)?)?;
+    let binding = SecretBinding::new(text(issuer)?, text(client_id)?, text(metadata_url)?)?;
     Some((value, Some(binding)))
 }
 
@@ -92,7 +104,7 @@ mod tests {
     use super::*;
 
     fn bound() -> SecretBinding {
-        SecretBinding::new("https://id.example", "tadoru").unwrap()
+        SecretBinding::new("https://id.example", "tadoru", "").unwrap()
     }
 
     /// The two forms of the file, written here by hand, and each back again.
@@ -107,10 +119,24 @@ mod tests {
             Some((&b"s3cret value"[..], None))
         );
         let with = client_secret_file(&value, Some(&bound()));
-        assert_eq!(with.as_slice(), b"s3cret value\nhttps://id.example\ntadoru");
+        assert_eq!(
+            with.as_slice(),
+            b"s3cret value\nhttps://id.example\ntadoru\n"
+        );
         assert_eq!(
             split_client_secret_file(&with),
             Some((&b"s3cret value"[..], Some(bound())))
+        );
+        let elsewhere =
+            SecretBinding::new("https://id.example", "tadoru", "https://m.example/x").unwrap();
+        let with = client_secret_file(&value, Some(&elsewhere));
+        assert_eq!(
+            with.as_slice(),
+            b"s3cret value\nhttps://id.example\ntadoru\nhttps://m.example/x"
+        );
+        assert_eq!(
+            split_client_secret_file(&with),
+            Some((&b"s3cret value"[..], Some(elsewhere)))
         );
     }
 
@@ -122,12 +148,16 @@ mod tests {
             &b"v\n"[..],
             b"v\nhttps://id.example",
             b"v\nhttps://id.example\n",
-            b"v\n\ntadoru",
-            b"v\nhttps://id.example\ntadoru\n",
-            b"v\nhttps://id.example\ntadoru\nmore",
-            b"v\nhttps://id example\ntadoru",
-            b"v\nhttps://id.example\n\xff",
-            b"v\r\nhttps://id.example\r\ntadoru",
+            // Three lines: no release wrote such a file.
+            b"v\nhttps://id.example\ntadoru",
+            b"v\n\ntadoru\n",
+            b"v\ninvalid-issuer\ntadoru\n",
+            b"v\nhttps://id.example\ntadoru\n\n",
+            b"v\nhttps://id.example\ntadoru\n\nmore",
+            b"v\nhttps://id example\ntadoru\n",
+            b"v\nhttps://id.example\ntadoru\nhttps://m example",
+            b"v\nhttps://id.example\n\xff\n",
+            b"v\r\nhttps://id.example\r\ntadoru\r\n",
         ] {
             assert_eq!(split_client_secret_file(bytes), None, "{bytes:?}");
         }
@@ -137,24 +167,30 @@ mod tests {
     /// Break: compare the issuer with no end slash, or in another case.
     #[test]
     fn the_provider_is_compared_byte_for_byte() {
-        let issuer = format!("https://{}", "a".repeat(HttpsUrl::TEXT_MAX - 8));
+        let start = "https://id.example/";
+        let issuer = format!("{start}{}", "a".repeat(HttpsUrl::TEXT_MAX - start.len()));
         let client_id = "c".repeat(CLIENT_ID_MAX);
-        let largest = SecretBinding::new(&issuer, &client_id).unwrap();
+        let largest = SecretBinding::new(&issuer, &client_id, &issuer).unwrap();
         let value = Secret::new("v".repeat(NodeSecret::LARGEST));
         let file = client_secret_file(&value, Some(&largest));
         assert_eq!(file.len(), CLIENT_SECRET_FILE_MAX);
 
-        assert!(bound().fits("https://id.example", "tadoru"));
-        for (issuer, client_id) in [
-            ("https://id.example/", "tadoru"),
-            ("https://ID.example", "tadoru"),
-            ("https://id.example", "Tadoru"),
-            ("https://id.example", "tadoru "),
-            ("", "tadoru"),
+        assert!(bound().fits("https://id.example", "tadoru", ""));
+        for (issuer, client_id, metadata_url) in [
+            ("https://id.example/", "tadoru", ""),
+            ("https://ID.example", "tadoru", ""),
+            ("https://id.example", "Tadoru", ""),
+            ("https://id.example", "tadoru ", ""),
+            ("", "tadoru", ""),
+            // The same issuer and client id with the metadata at another host.
+            ("https://id.example", "tadoru", "https://evil.example/x"),
         ] {
-            assert!(!bound().fits(issuer, client_id), "{issuer:?} {client_id:?}");
+            assert!(
+                !bound().fits(issuer, client_id, metadata_url),
+                "{issuer:?} {client_id:?} {metadata_url:?}"
+            );
         }
-        assert_eq!(SecretBinding::new("", "tadoru"), None);
-        assert_eq!(SecretBinding::new("https://id.example", ""), None);
+        assert_eq!(SecretBinding::new("", "tadoru", ""), None);
+        assert_eq!(SecretBinding::new("https://id.example", "", ""), None);
     }
 }

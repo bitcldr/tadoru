@@ -303,6 +303,7 @@ async fn the_reload_answer_reads_the_revision_after_the_try() {
         ways.set_routes(&running(ProxyKind::Socks5, before));
         let moving = ways.clone();
         let hooks = super::Hooks {
+            before_rename: None,
             after_try: Some(Arc::new(move || {
                 moving.set_routes(&running(ProxyKind::Socks5, after));
             })),
@@ -397,6 +398,7 @@ fn a_revision_between_the_try_and_the_commit_warns_of_the_misfit() {
             ways.set_routes(&running(ProxyKind::Http, true));
             let moving = ways.clone();
             let hooks = super::Hooks {
+                before_rename: None,
                 after_try: Some(Arc::new(move || {
                     moving.set_routes(&running(ProxyKind::Socks5, true));
                 })),

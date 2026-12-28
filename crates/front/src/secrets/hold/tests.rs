@@ -374,6 +374,7 @@ fn a_save_waits_for_a_write_alone_under_the_lock_of_the_applier() {
         let manager = Arc::clone(manager);
         let saved = std::sync::Mutex::new(Some(saved));
         inner.hooks = crate::secrets::Hooks {
+            before_rename: None,
             after_try: Some(Arc::new(move || {
                 let Some(saved) = saved.lock().unwrap().take() else {
                     return;

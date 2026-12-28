@@ -245,12 +245,14 @@ fn uses_of(bound: &Bound, roots: &Roots) -> Result<config::tsig_uses::KeyUses, S
     let Some((manager, revision)) = &active.active else {
         return Ok(config::tsig_uses::KeyUses::default());
     };
-    config::tsig_uses::KeyUses::of_generation(manager, *revision).map_err(|error| {
+    let uses = config::tsig_uses::KeyUses::of_generation(manager, *revision).map_err(|error| {
         format!(
             "the active configuration does not read: {}",
             active.shown(&error.to_string())
         )
-    })
+    })?;
+    active.proven(roots).map_err(|stop| stop.text)?;
+    Ok(uses)
 }
 
 /// The line of one key of the list, with each setting of `uses` that names it.

@@ -345,3 +345,17 @@ async fn the_stop_answers_a_list_that_waits() {
     assert_eq!(listed[3..], list::unfinished());
     running.stopper.stop().await;
 }
+
+/// With settings that name a provider, the answer of a write says `bound: true`, names the issuer
+/// and the client id, and has no note. Break: leave the names out of the answer.
+#[tokio::test]
+async fn a_write_with_a_provider_answers_bound_and_names_it() {
+    let configured = crate::secrets::tests::client_secret::configured(
+        "[oidc]\nissuer = \"https://id.example\"\nclient_id = \"tadoru\"\n",
+    );
+    let rig = rig_over(configured.dir, configured.running, DEADLINE).await;
+    let sent = rig.send("PUT", CLIENT, body_of(MARKER)).await;
+    let answer =
+        r#"{"reload":"none","bound":true,"issuer":"https://id.example","client_id":"tadoru"}"#;
+    assert_eq!(sent, (200, answer.to_owned()));
+}

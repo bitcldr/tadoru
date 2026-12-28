@@ -394,7 +394,13 @@ fn changed(
                 "{done}. The server stored it and did not try it. {}",
                 super::NOT_BOUND
             ),
-            Change::Set => format!("{done}. The server stored it and did not try it"),
+            Change::Set => match reply::provider(&answered.body) {
+                Some((issuer, client_id)) => format!(
+                    "{done}. The server stored it and did not try it. {}",
+                    super::set_for(issuer, client_id)
+                ),
+                None => format!("{done}. The server stored it and did not try it"),
+            },
             Change::Clear => done,
         }),
         (Reload::None, _) => Ok(format!(

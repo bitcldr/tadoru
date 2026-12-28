@@ -11,12 +11,21 @@ const CLIENT: SharedSecret = SharedSecret::OidcClientSecret;
 const FILE: &str = "secrets/shared/oidc_client_secret";
 
 /// The sign-in settings of an active configuration, and the secret task over its state root.
-struct Configured {
-    dir: tempfile::TempDir,
-    running: Running,
+pub(in crate::secrets) struct Configured {
+    pub(in crate::secrets) dir: tempfile::TempDir,
+    pub(in crate::secrets) running: Running,
 }
 
-fn configured(sign_in: &str) -> Configured {
+pub(in crate::secrets) fn configured(sign_in: &str) -> Configured {
+    hooked(sign_in, |_| tests::Hooks::default())
+}
+
+/// [`configured`] of a server that serves the revision, with the hooks that `hooks` makes of its
+/// manager.
+fn hooked(
+    sign_in: &str,
+    hooks: impl FnOnce(&Arc<config::ConfigManager>) -> tests::Hooks,
+) -> Configured {
     let dir = tempfile::tempdir().unwrap();
     let decided = |name: &str| config::Decided {
         path: dir.path().join(name),
@@ -30,17 +39,24 @@ fn configured(sign_in: &str) -> Configured {
     config::prepare(&roots).unwrap();
     std::fs::write(roots.config.path.join(settings::sign_in::FILE), sign_in).unwrap();
     state::testing::state_file(&roots.state.path).unwrap();
-    let manager = Arc::new(config::ConfigManager::open(&roots).unwrap());
+    let live = Arc::new(settings::Live::starting());
+    let manager = config::ConfigManager::open(&roots)
+        .unwrap()
+        .with_live(Arc::clone(&live));
+    let manager = Arc::new(manager);
     manager.adopt(UnixSeconds::new(100)).unwrap();
+    let hooks = hooks(&manager);
     let files = Files::new(roots.state.path.clone());
     let book = open(&files);
     files.faults.clear();
-    let (secrets, stopper, health) = spawn_configured(
+    let (secrets, stopper, health) = spawn_with(
         &tokio::runtime::Handle::current(),
         files.clone(),
         Arc::new(SecretBook::new(book)),
-        (None, None),
-        (tsig::TsigServed::of(tsig::Held::Unset), None, Some(manager)),
+        |inner| {
+            inner.config = Some(manager);
+            inner.hooks = hooks;
+        },
     );
     Configured {
         running: Running {
@@ -77,9 +93,9 @@ async fn a_write_sets_the_value_for_the_provider_of_the_active_configuration() {
     let rig = configured(
         "[oidc]\nissuer = \"https://id.example/realms/home/\"\nclient_id = \"tadoru\"\n",
     );
-    let provider = SecretBinding::new("https://id.example/realms/home/", "tadoru");
+    let provider = SecretBinding::new("https://id.example/realms/home/", "tadoru", "");
     let (file, binding) = rig.written("s3cret").await;
-    assert_eq!(file, "s3cret\nhttps://id.example/realms/home/\ntadoru");
+    assert_eq!(file, "s3cret\nhttps://id.example/realms/home/\ntadoru\n");
     assert_eq!(binding, provider);
 
     let start = open(&rig.running.files);
@@ -133,4 +149,116 @@ async fn a_file_of_another_form_is_unreadable() {
         );
         assert_eq!(binding, None);
     }
+}
+
+/// The address of the metadata is part of the provider: the metadata name the endpoint that the
+/// value goes to. Break: leave the address out of the file.
+#[tokio::test]
+async fn the_address_of_the_metadata_is_part_of_the_provider() {
+    let rig = configured(
+        "[oidc]\nissuer = \"https://id.example\"\nclient_id = \"t\"\n\
+         metadata_url = \"https://meta.example/x\"\n",
+    );
+    let (file, _) = rig.written("s3cret").await;
+    assert_eq!(
+        file,
+        "s3cret\nhttps://id.example\nt\nhttps://meta.example/x"
+    );
+}
+
+/// No change of the configuration goes between the read of the provider and the rename of the
+/// file: a change waits for the lock of the applier. Break: write the file with no lock.
+#[tokio::test(flavor = "multi_thread")]
+async fn no_change_of_the_configuration_goes_between_the_provider_and_the_rename() {
+    let went = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let seen = Arc::clone(&went);
+    let rig = hooked(
+        "[oidc]\nissuer = \"https://id.example\"\nclient_id = \"t\"\n",
+        move |manager| {
+            let manager = Arc::clone(manager);
+            tests::Hooks {
+                before_rename: Some(Arc::new(move || {
+                    let (manager, (done, waits)) =
+                        (Arc::clone(&manager), std::sync::mpsc::channel());
+                    std::thread::spawn(move || {
+                        config::command::Transactions::of(&manager)
+                            .stage(|| ())
+                            .unwrap();
+                        let _ = done.send(());
+                    });
+                    if waits
+                        .recv_timeout(std::time::Duration::from_millis(500))
+                        .is_ok()
+                    {
+                        seen.store(true, std::sync::atomic::Ordering::SeqCst);
+                    }
+                })),
+                ..tests::Hooks::default()
+            }
+        },
+    );
+    let _ = rig.written("s3cret").await;
+    assert!(
+        !went.load(std::sync::atomic::Ordering::SeqCst),
+        "a change took the lock of the applier before the rename"
+    );
+}
+
+/// A server that serves a revision and whose pointer is gone, or names another, cannot say which
+/// provider a new value is for. The write is refused, and nothing changes. Break: take a missing
+/// pointer for a configuration with no provider.
+#[tokio::test]
+async fn a_write_with_a_pointer_that_is_not_the_served_revision_is_refused() {
+    let rig = configured("[oidc]\nissuer = \"https://id.example\"\nclient_id = \"t\"\n");
+    let (before, binding) = rig.written("first").await;
+    std::fs::remove_file(rig.dir.path().join("state/generations/current")).unwrap();
+    let done = rig
+        .running
+        .secrets
+        .write(CLIENT, Secret::new("second"))
+        .await;
+    assert!(
+        matches!(&done, Err(Failure::Unwritten(failed)) if failed.step == Step::Pointer),
+        "{done:?}"
+    );
+    let file = std::fs::read_to_string(rig.dir.path().join("state").join(FILE)).unwrap();
+    assert_eq!(file, before);
+    assert_eq!(
+        rig.running.secrets.book().load().entry(CLIENT).binding,
+        binding
+    );
+}
+
+/// A `sign-in.toml` of the generation in force that does not read refuses the write, and neither the
+/// file nor the book changes: the pointer does not verify. Break: write over such a pointer.
+#[tokio::test]
+async fn a_damaged_sign_in_file_of_the_active_generation_refuses_the_write() {
+    let rig = configured("[oidc]\nissuer = \"https://id.example\"\nclient_id = \"t\"\n");
+    let (before, binding) = rig.written("first").await;
+    let file = rig
+        .dir
+        .path()
+        .join("state/generations/1")
+        .join(settings::sign_in::FILE);
+    assert!(file.is_file(), "{file:?}");
+    let mut permissions = std::fs::metadata(&file).unwrap().permissions();
+    std::os::unix::fs::PermissionsExt::set_mode(&mut permissions, 0o600);
+    std::fs::set_permissions(&file, permissions).unwrap();
+    std::fs::write(&file, "[oidc\n").unwrap();
+
+    let done = rig
+        .running
+        .secrets
+        .write(CLIENT, Secret::new("second"))
+        .await;
+    assert!(
+        matches!(&done, Err(Failure::Unwritten(failed)) if failed.step == Step::Pointer),
+        "{done:?}"
+    );
+    let file = std::fs::read_to_string(rig.dir.path().join("state").join(FILE)).unwrap();
+    assert_eq!(file, before);
+    assert_eq!(
+        rig.running.secrets.book().load().entry(CLIENT).binding,
+        binding
+    );
 }

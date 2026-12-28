@@ -10,7 +10,7 @@ use super::files::hooks::When;
 use super::files::{Cause, Step};
 use super::*;
 
-mod client_secret;
+pub(in crate::secrets) mod client_secret;
 mod proxy;
 
 /// The hook of a test: what a try and a reload answer, and each call, in order.
@@ -85,11 +85,19 @@ pub(super) struct Running {
 pub(crate) struct Hooks {
     pub(crate) after_try: Option<Arc<dyn Fn() + Send + Sync>>,
     pub(crate) after_commit: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// Right before the rename of a write, after the read of the provider of a client secret.
+    pub(crate) before_rename: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 impl Hooks {
     pub(super) fn after_try(&self) {
         if let Some(hook) = &self.after_try {
+            hook();
+        }
+    }
+
+    pub(super) fn before_rename(&self) {
+        if let Some(hook) = &self.before_rename {
             hook();
         }
     }
