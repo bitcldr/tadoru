@@ -347,14 +347,35 @@ fn every_older_version_migrates_with_its_rows_and_no_fact_of_a_signing() {
 /// none of the new tables, or at a later version with all of the tables of that version, and its row
 /// is as it was. The next start brings it to this version. Break: write the version in a transaction of
 /// its own.
-#[test]
-fn a_cut_of_the_step_leaves_a_whole_version() {
-    cut_of_the_steps(7);
-    cut_of_the_steps(8);
-    cut_of_the_steps(9);
-    cut_of_the_steps(10);
-    cut_of_the_steps(11);
-    cut_of_the_steps(12);
+mod a_cut_of_the_step_leaves_a_whole_version {
+    macro_rules! versions {
+        ($($test:ident: $from:literal;)*) => {
+            $(
+                #[test]
+                fn $test() {
+                    super::cut_of_the_steps($from);
+                }
+            )*
+
+            const FROM: &[u32] = &[$($from),*];
+        };
+    }
+
+    versions! {
+        from_version_7: 7;
+        from_version_8: 8;
+        from_version_9: 9;
+        from_version_10: 10;
+        from_version_11: 11;
+        from_version_12: 12;
+    }
+
+    /// Break: no test from the version before the newest.
+    #[test]
+    fn each_version_from_7_has_a_test() {
+        let newest = u32::try_from(crate::witness::MIGRATIONS.len()).unwrap();
+        assert!(FROM.iter().copied().eq(7..newest));
+    }
 }
 
 fn cut_of_the_steps(from: u32) {
@@ -692,196 +713,231 @@ fn every_copy_of_the_part_keeps_the_full_rows_and_their_rules() {
     rules_hold(&salvaged, "the salvage of a start");
 }
 
+/// How many tests share [`DAMAGES`].
+const PARTS: usize = 4;
+
+/// Each value that does not hold, with the table that the start names. The first one is no damage.
+const DAMAGES: &[(&str, &str)] = &[
+    ("", ""),
+    ("served_signed", "UPDATE served_signed SET apex = x'0141'"),
+    (
+        "served_signed",
+        "UPDATE served_signed SET key = zeroblob(33)",
+    ),
+    ("signing_holds", "UPDATE signing_holds SET word = 'other'"),
+    (
+        "signing_holds",
+        "UPDATE signing_holds SET word = CAST(x'ff' AS TEXT)",
+    ),
+    ("signing_waits", "UPDATE signing_waits SET proved_ms = -1"),
+    ("signing_waits", "UPDATE signing_waits SET boot_id = x'01'"),
+    (
+        "signing_waits",
+        "UPDATE signing_waits SET serial = 4294967296 WHERE kind = 'ds'",
+    ),
+    ("store", "UPDATE store SET last_restore = x'01'"),
+    (
+        "signing_decisions",
+        "UPDATE signing_decisions SET kind = 'keys'",
+    ),
+    (
+        "signing_decisions",
+        "UPDATE signing_decisions SET command = 'a b' WHERE command = 'full-step'",
+    ),
+    (
+        "signing_decisions",
+        "UPDATE signing_decisions SET result = 'applied', ended_at = 1 WHERE result IS NULL",
+    ),
+    (
+        "signing_decisions",
+        "UPDATE signing_targets SET state = 'done', cleanup = 'none', key_note = NULL",
+    ),
+    (
+        "signing_decisions",
+        "UPDATE signing_decisions SET restore_id = zeroblob(16) WHERE result IS NULL",
+    ),
+    (
+        "signing_targets",
+        "UPDATE signing_targets SET source = NULL WHERE row = 'signed'",
+    ),
+    (
+        "signing_targets",
+        "UPDATE signing_targets SET evidence = NULL, evidence_at = NULL",
+    ),
+    (
+        "signing_targets",
+        "UPDATE signing_targets SET evidence = NULL, evidence_at = NULL, ends_hold = 0,
+                 hold_restore = NULL",
+    ),
+    (
+        "signing_targets",
+        "INSERT INTO signing_decisions (command, kind, restore_id, revision, decided_at)
+                 SELECT 'second', kind, restore_id, 10, 1 FROM signing_decisions
+                 WHERE command = 'full-open';
+             UPDATE signing_targets SET command = 'second' WHERE apex = x'046c65667400'",
+    ),
+    (
+        "signing_targets",
+        "UPDATE signing_decisions SET kind = 'keys', revision = NULL, revision_before = NULL
+                 WHERE command = 'full-open';
+             UPDATE signing_targets SET fact = 'keep', ends_hold = 0, hold_restore = NULL,
+                 retired_name = NULL, cleanup = 'none' WHERE cleanup = 'left'",
+    ),
+    (
+        "signing_targets",
+        "DELETE FROM signing_decisions WHERE command = 'full-ended'",
+    ),
+    (
+        "signing_targets",
+        "DELETE FROM signing_decisions WHERE command = 'full-open'",
+    ),
+    (
+        "signing_targets",
+        "UPDATE signing_targets SET digest = NULL",
+    ),
+    (
+        "signing_targets",
+        "UPDATE signing_targets SET row = 'stays'",
+    ),
+    (
+        "signing_targets",
+        "UPDATE signing_targets SET ends_hold = 2",
+    ),
+    (
+        "signing_targets",
+        "UPDATE signing_targets SET frames = zeroblob(16385)",
+    ),
+    (
+        "signing_targets",
+        "UPDATE signing_targets SET journal = NULL",
+    ),
+    (
+        "signing_targets",
+        "UPDATE signing_targets SET evidence_at = NULL",
+    ),
+    (
+        "signing_targets",
+        "UPDATE signing_targets SET base_version = NULL",
+    ),
+    (
+        "signing_targets",
+        "UPDATE signing_targets SET zone_id = printf('%256s', '')",
+    ),
+    (
+        "signing_targets",
+        "UPDATE signing_targets SET problem = printf('%5000s', '')",
+    ),
+    (
+        "signing_targets",
+        "UPDATE signing_targets SET key_note = NULL WHERE cleanup = 'stays'",
+    ),
+    (
+        "signing_targets",
+        "UPDATE signing_targets SET end_checksum = NULL",
+    ),
+    (
+        "signing_targets",
+        "UPDATE signing_targets SET zone_id = NULL",
+    ),
+    (
+        "signing_decisions",
+        "UPDATE signing_decisions SET made = 1 WHERE result = 'failed'",
+    ),
+    (
+        "signing_decisions",
+        "UPDATE signing_decisions SET made = 2 WHERE result = 'void'",
+    ),
+    ("signing_waits", "UPDATE signing_waits SET goal = -1"),
+    ("signing_waits", "UPDATE signing_waits SET revision = 0"),
+    (
+        "served_signed",
+        "UPDATE served_signed SET ds_ready = zeroblob(33) WHERE ds_ready IS NOT NULL",
+    ),
+    (
+        "signing_parent",
+        "UPDATE signing_parent SET largest_ds_ttl = 4294967296",
+    ),
+    (
+        "signing_servers",
+        "UPDATE signing_servers SET proved_ms = -1",
+    ),
+    ("store", "UPDATE store SET wait_revision = 0"),
+    (
+        "signing_parent",
+        "UPDATE signing_parent SET ttl_unknown = 2",
+    ),
+    (
+        "served_signed",
+        "UPDATE served_signed SET started = zeroblob(31)",
+    ),
+    (
+        "signing_rollovers",
+        "UPDATE signing_rollovers SET choice = 'other'",
+    ),
+    (
+        "signing_rollovers",
+        "UPDATE signing_rollovers SET goal = -1",
+    ),
+    ("signing_facts", "UPDATE signing_facts SET fact = 'other'"),
+    (
+        "signing_facts",
+        "UPDATE signing_facts SET address = x'01' WHERE fact = 'server'",
+    ),
+    ("signing_facts", "UPDATE signing_facts SET number = -1"),
+    ("signing_facts", "UPDATE signing_facts SET serial = -1"),
+    (
+        "signing_facts",
+        "UPDATE signing_facts SET names_servers = 2 WHERE fact = 'parent'",
+    ),
+    (
+        "signing_targets",
+        "UPDATE signing_targets SET rollover = 'start', ready_key = zeroblob(32)",
+    ),
+    (
+        "signing_targets",
+        "UPDATE signing_targets SET rollover = 'cancel-zsk', ready_key = zeroblob(32)",
+    ),
+    (
+        "signing_targets",
+        "UPDATE signing_targets SET rollover = 'other'",
+    ),
+];
+
 /// A value that does not hold, in each table, is damage of the part: a start salvages the part with
 /// both marks, and every zone stops until a `raise`, which leaves the mark of the lost facts. The
 /// control: the full rows with no damage start as they are. Break: map a value of another type to a
 /// failure of the disk, and the start refuses for ever.
-#[test]
-fn a_value_that_does_not_hold_loses_the_part_and_marks_the_facts_lost() {
-    let long = "UPDATE signing_targets SET problem = printf('%5000s', '')";
-    let damages = [
-        ("", ""),
-        ("served_signed", "UPDATE served_signed SET apex = x'0141'"),
-        (
-            "served_signed",
-            "UPDATE served_signed SET key = zeroblob(33)",
-        ),
-        ("signing_holds", "UPDATE signing_holds SET word = 'other'"),
-        (
-            "signing_holds",
-            "UPDATE signing_holds SET word = CAST(x'ff' AS TEXT)",
-        ),
-        ("signing_waits", "UPDATE signing_waits SET proved_ms = -1"),
-        ("signing_waits", "UPDATE signing_waits SET boot_id = x'01'"),
-        (
-            "signing_waits",
-            "UPDATE signing_waits SET serial = 4294967296 WHERE kind = 'ds'",
-        ),
-        ("store", "UPDATE store SET last_restore = x'01'"),
-        (
-            "signing_decisions",
-            "UPDATE signing_decisions SET kind = 'keys'",
-        ),
-        (
-            "signing_decisions",
-            "UPDATE signing_decisions SET command = 'a b' WHERE command = 'full-step'",
-        ),
-        (
-            "signing_decisions",
-            "UPDATE signing_decisions SET result = 'applied', ended_at = 1 WHERE result IS NULL",
-        ),
-        (
-            "signing_decisions",
-            "UPDATE signing_targets SET state = 'done', cleanup = 'none', key_note = NULL",
-        ),
-        (
-            "signing_decisions",
-            "UPDATE signing_decisions SET restore_id = zeroblob(16) WHERE result IS NULL",
-        ),
-        (
-            "signing_targets",
-            "UPDATE signing_targets SET source = NULL WHERE row = 'signed'",
-        ),
-        (
-            "signing_targets",
-            "UPDATE signing_targets SET evidence = NULL, evidence_at = NULL",
-        ),
-        (
-            "signing_targets",
-            "UPDATE signing_targets SET evidence = NULL, evidence_at = NULL, ends_hold = 0,
-                 hold_restore = NULL",
-        ),
-        (
-            "signing_targets",
-            "INSERT INTO signing_decisions (command, kind, restore_id, revision, decided_at)
-                 SELECT 'second', kind, restore_id, 10, 1 FROM signing_decisions
-                 WHERE command = 'full-open';
-             UPDATE signing_targets SET command = 'second' WHERE apex = x'046c65667400'",
-        ),
-        (
-            "signing_targets",
-            "UPDATE signing_decisions SET kind = 'keys', revision = NULL, revision_before = NULL
-                 WHERE command = 'full-open';
-             UPDATE signing_targets SET fact = 'keep', ends_hold = 0, hold_restore = NULL,
-                 retired_name = NULL, cleanup = 'none' WHERE cleanup = 'left'",
-        ),
-        (
-            "signing_targets",
-            "DELETE FROM signing_decisions WHERE command = 'full-ended'",
-        ),
-        (
-            "signing_targets",
-            "DELETE FROM signing_decisions WHERE command = 'full-open'",
-        ),
-        (
-            "signing_targets",
-            "UPDATE signing_targets SET digest = NULL",
-        ),
-        (
-            "signing_targets",
-            "UPDATE signing_targets SET row = 'stays'",
-        ),
-        (
-            "signing_targets",
-            "UPDATE signing_targets SET ends_hold = 2",
-        ),
-        (
-            "signing_targets",
-            "UPDATE signing_targets SET frames = zeroblob(16385)",
-        ),
-        (
-            "signing_targets",
-            "UPDATE signing_targets SET journal = NULL",
-        ),
-        (
-            "signing_targets",
-            "UPDATE signing_targets SET evidence_at = NULL",
-        ),
-        (
-            "signing_targets",
-            "UPDATE signing_targets SET base_version = NULL",
-        ),
-        (
-            "signing_targets",
-            "UPDATE signing_targets SET zone_id = printf('%256s', '')",
-        ),
-        ("signing_targets", long),
-        (
-            "signing_targets",
-            "UPDATE signing_targets SET key_note = NULL WHERE cleanup = 'stays'",
-        ),
-        (
-            "signing_targets",
-            "UPDATE signing_targets SET end_checksum = NULL",
-        ),
-        (
-            "signing_targets",
-            "UPDATE signing_targets SET zone_id = NULL",
-        ),
-        (
-            "signing_decisions",
-            "UPDATE signing_decisions SET made = 1 WHERE result = 'failed'",
-        ),
-        (
-            "signing_decisions",
-            "UPDATE signing_decisions SET made = 2 WHERE result = 'void'",
-        ),
-        ("signing_waits", "UPDATE signing_waits SET goal = -1"),
-        ("signing_waits", "UPDATE signing_waits SET revision = 0"),
-        (
-            "served_signed",
-            "UPDATE served_signed SET ds_ready = zeroblob(33) WHERE ds_ready IS NOT NULL",
-        ),
-        (
-            "signing_parent",
-            "UPDATE signing_parent SET largest_ds_ttl = 4294967296",
-        ),
-        (
-            "signing_servers",
-            "UPDATE signing_servers SET proved_ms = -1",
-        ),
-        ("store", "UPDATE store SET wait_revision = 0"),
-        (
-            "signing_parent",
-            "UPDATE signing_parent SET ttl_unknown = 2",
-        ),
-        (
-            "served_signed",
-            "UPDATE served_signed SET started = zeroblob(31)",
-        ),
-        (
-            "signing_rollovers",
-            "UPDATE signing_rollovers SET choice = 'other'",
-        ),
-        (
-            "signing_rollovers",
-            "UPDATE signing_rollovers SET goal = -1",
-        ),
-        ("signing_facts", "UPDATE signing_facts SET fact = 'other'"),
-        (
-            "signing_facts",
-            "UPDATE signing_facts SET address = x'01' WHERE fact = 'server'",
-        ),
-        ("signing_facts", "UPDATE signing_facts SET number = -1"),
-        ("signing_facts", "UPDATE signing_facts SET serial = -1"),
-        (
-            "signing_facts",
-            "UPDATE signing_facts SET names_servers = 2 WHERE fact = 'parent'",
-        ),
-        (
-            "signing_targets",
-            "UPDATE signing_targets SET rollover = 'start', ready_key = zeroblob(32)",
-        ),
-        (
-            "signing_targets",
-            "UPDATE signing_targets SET rollover = 'cancel-zsk', ready_key = zeroblob(32)",
-        ),
-        (
-            "signing_targets",
-            "UPDATE signing_targets SET rollover = 'other'",
-        ),
-    ];
-    for (table, damage) in damages {
+mod a_value_that_does_not_hold_loses_the_part_and_marks_the_facts_lost {
+    macro_rules! parts {
+        ($($test:ident: $part:literal;)*) => {
+            $(
+                #[test]
+                fn $test() {
+                    super::each_damage_of($part);
+                }
+            )*
+
+            const EACH: &[usize] = &[$($part),*];
+        };
+    }
+
+    parts! {
+        from_the_first: 0;
+        from_the_second: 1;
+        from_the_third: 2;
+        from_the_fourth: 3;
+    }
+
+    /// Break: a part that no test runs.
+    #[test]
+    fn each_part_has_a_test() {
+        assert!(EACH.iter().copied().eq(0..super::PARTS));
+    }
+}
+
+/// The damages of the list at `part`, and each fourth one after it.
+fn each_damage_of(part: usize) {
+    for (table, damage) in DAMAGES.iter().skip(part).step_by(PARTS) {
         let (dir, store) = store();
         serve(&store, "a.test", 1, 5);
         fill_signing(&store.lock());

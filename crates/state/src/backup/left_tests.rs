@@ -218,16 +218,22 @@ fn random_files(draws: &mut Draws, root: &Path, count: u64) -> BTreeSet<PathBuf>
     made
 }
 
-/// 24 seeded cases: a server with random files, an archive of it with and without the passphrase,
-/// then random files changed, added and removed on the node. For every path of either tree,
-/// `left_at` agrees with the tree after a real restore. The mode of a placed file is a literal of
-/// the test. Breaks: (a) as (b) of the fixed cases; (b) `placed_mode` gives 0640 under
-/// `secrets/`, in the writer and in the probe both, and the literal mode differs.
-#[test]
-fn left_at_agrees_with_a_real_restore_over_random_trees() {
-    let mut draws = Draws(0x5eed_21a0);
-    let mut kinds = std::collections::HashSet::new();
-    for case in 0..24 {
+/// The seed of the random trees.
+const SEED: u64 = 0x5eed_21a0;
+
+impl Draws {
+    /// The numbers of [`SEED`] after the first `count` of them.
+    fn after(count: u64) -> Self {
+        Self(SEED.wrapping_add(count.wrapping_mul(0x9e37_79b9_7f4a_7c15)))
+    }
+}
+
+/// The cases `cases` of the 24, which take the numbers of the seed from the number `from` up to the
+/// number `to`. They meet `kinds` of the four rules.
+fn agrees_over(cases: std::ops::Range<usize>, (from, to): (u64, u64), kinds: usize) {
+    let mut draws = Draws::after(from);
+    let mut met = std::collections::HashSet::new();
+    for case in cases {
         let (dir, mut what) = a_server();
         let root = what.state_root.clone();
         let count = 1 + draws.next() % 6;
@@ -278,9 +284,56 @@ fn left_at_agrees_with_a_real_restore_over_random_trees() {
                 &after,
                 literal_mode(relative),
             );
-            kinds.insert(std::mem::discriminant(left));
+            met.insert(std::mem::discriminant(left));
         }
     }
-    // Each of `Placed`, `Removed`, `Stays` and `Unknown` came up, so no rule went untried.
-    assert_eq!(kinds.len(), 4, "the trees met too few rules");
+    assert_eq!(
+        draws.0,
+        Draws::after(to).0,
+        "the next cases start at another number"
+    );
+    // The rules are `Placed`, `Removed`, `Stays` and `Unknown`.
+    assert_eq!(met.len(), kinds, "the trees met another number of rules");
+}
+
+/// 24 seeded cases: a server with random files, an archive of it with and without the passphrase,
+/// then random files changed, added and removed on the node. For every path of either tree,
+/// `left_at` agrees with the tree after a real restore. The mode of a placed file is a literal of
+/// the test. Breaks: (a) as (b) of the fixed cases; (b) `placed_mode` gives 0640 under
+/// `secrets/`, in the writer and in the probe both, and the literal mode differs.
+mod left_at_agrees_with_a_real_restore_over_random_trees {
+    macro_rules! groups {
+        ($($test:ident: $cases:expr, $numbers:expr, $kinds:literal;)*) => {
+            $(
+                #[test]
+                fn $test() {
+                    super::agrees_over($cases, $numbers, $kinds);
+                }
+            )*
+
+            const GROUPS: &[(std::ops::Range<usize>, (u64, u64), usize)] =
+                &[$(($cases, $numbers, $kinds)),*];
+        };
+    }
+
+    groups! {
+        from_case_0: 0..6, (0, 119), 4;
+        from_case_6: 6..12, (119, 247), 4;
+        from_case_12: 12..18, (247, 377), 4;
+        from_case_18: 18..24, (377, 469), 3;
+    }
+
+    /// The groups run each case once, on the numbers that one run of all of them takes. Breaks: a
+    /// case left out, and a group that starts at another number.
+    #[test]
+    fn the_groups_follow_each_other() {
+        let mut at = (0, 0);
+        for (cases, (from, to), _) in GROUPS {
+            assert_eq!((cases.start, *from), at);
+            at = (cases.end, *to);
+        }
+        assert_eq!(at.0, 24);
+        // So no rule goes untried.
+        assert!(GROUPS.iter().any(|(.., kinds)| *kinds == 4));
+    }
 }
