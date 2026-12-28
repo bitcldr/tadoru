@@ -4,11 +4,13 @@
 //! Each batch holds the lock of the applier, so no change of the configuration sets another number of
 //! days, and no generation goes or comes, between the read of them and the commit.
 
+use std::sync::{MutexGuard, PoisonError};
 use std::time::Instant;
 
 use state::{ActAction, AuditClock, AuthStore, Cleaned, NewAct, StoreError};
 use tadoru_core::{Acting, UnixSeconds};
 
+use crate::command::ConfigManager;
 use crate::command::applying::Purpose;
 use crate::command::handles::ActsHandle;
 
@@ -26,12 +28,20 @@ pub enum CleanFailure {
     Store(#[from] StoreError),
 }
 
+impl ConfigManager {
+    /// The clock of the clean-ups, with the lock of the applier held.
+    pub(super) fn audit_clock(&self) -> MutexGuard<'_, AuditClock> {
+        self.audit_clock
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
 impl ActsHandle<'_> {
-    /// One batch of the clean-up of the ledger. `steady` is one value for the whole process. `clock` and `timer` are read once the lock is held.
+    /// One batch of the clean-up of the ledger. `clock` and `timer` are read once the lock is held.
     /// `None` where the applier is closed, because the server stops.
     pub fn clean(
         self,
-        steady: &mut AuditClock,
         clock: &dyn Fn() -> UnixSeconds,
         timer: &dyn Fn() -> Instant,
     ) -> Result<Option<Cleaned>, CleanFailure> {
@@ -44,21 +54,22 @@ impl ActsHandle<'_> {
             .generations
             .try_revisions()
             .map_err(|error| CleanFailure::Kept(error.to_string()))?;
-        let done = self
-            .manager
-            .control
-            .clean_audit(steady, (clock(), timer()), days, &kept)?;
+        let done = self.manager.control.clean_audit(
+            &mut self.manager.audit_clock(),
+            (clock(), timer()),
+            days,
+            &kept,
+        )?;
         drop(applying);
         Ok(Some(done))
     }
 
     /// One batch of the clean-up of the acts of the sessions in `auth`, and whether it took a row. It takes
-    /// nothing before [`ActsHandle::clean`] looked at the clock with the same `steady`, or after a jump. The two
+    /// nothing before [`ActsHandle::clean`] looked at the clock, or after a jump. The two
     /// stores have no transaction in common, so the row that says what went begins first and ends after.
     pub fn clean_sessions(
         self,
         auth: &AuthStore,
-        steady: &mut AuditClock,
         clock: &dyn Fn() -> UnixSeconds,
         timer: &dyn Fn() -> Instant,
     ) -> Result<bool, CleanFailure> {
@@ -67,7 +78,12 @@ impl ActsHandle<'_> {
         };
         let days = self.audit_days()?;
         let now = clock();
-        if !self.manager.control.is_steady(steady, (now, timer()))? {
+        let at = (now, timer());
+        let is_steady = self
+            .manager
+            .control
+            .is_steady(&mut self.manager.audit_clock(), at)?;
+        if !is_steady {
             return Ok(false);
         }
         let age = i64::from(days).saturating_mul(86_400);

@@ -4,6 +4,10 @@
 //! of the lock of the applier as its delete, so no generation and no rollback comes between the
 //! bases and the commit: each needs that lock. Where the bases do not read, its batch deletes
 //! nothing, because bases that read too little would let a pinned command go.
+//!
+//! The age counts only once the server ran for a day with a steady clock, as in the clean-up of the
+//! other entries, because a wrong clock would make each command old at once. The bound of the rows asks
+//! no clock, so the audit stays bounded where the clock never gets steady.
 
 use super::hooks;
 use super::prune_rounds::{Batch, PruneFailure};
@@ -39,14 +43,14 @@ impl ConfigManager {
     pub(in crate::command) fn audit_batch(
         &self,
         clock: &dyn Fn() -> i64,
-        _timer: &dyn Fn() -> std::time::Instant,
+        timer: &dyn Fn() -> std::time::Instant,
         done: &mut Option<Batch>,
     ) {
         let Ok(applying) = self.hold_for(Purpose::Ledger) else {
             return;
         };
         let now = clock();
-        let outcome = self.audit_held(now);
+        let outcome = self.audit_held(now, timer());
         let more = matches!(outcome, Ok(rows) if rows >= AUDIT_BATCH);
         *done = Some(Batch {
             outcome,
@@ -59,7 +63,7 @@ impl ConfigManager {
     }
 
     /// The bases and the delete of [`ConfigManager::audit_batch`], with the lock held.
-    fn audit_held(&self, now: i64) -> Result<usize, PruneFailure> {
+    fn audit_held(&self, now: i64, at: std::time::Instant) -> Result<usize, PruneFailure> {
         let revision = self
             .live
             .as_ref()
@@ -69,10 +73,24 @@ impl ConfigManager {
         let bases = self
             .journal_bases(revision.value())
             .map_err(bases_failure)?;
+        let now = UnixSeconds::new(now);
+        let failed = |error: state::StoreError| PruneFailure::Store(error.to_string());
+        let is_steady = self
+            .control
+            .is_steady(&mut self.audit_clock(), (now, at))
+            .map_err(failed)?;
+        let limits = match is_steady {
+            true => RECORD_LIMITS,
+            // No command is that old.
+            false => state::RecordLimits {
+                audit_seconds: std::num::NonZeroU64::MAX,
+                ..RECORD_LIMITS
+            },
+        };
         hooks::around_delete(self);
         self.control
-            .prune_record_audit(UnixSeconds::new(now), &RECORD_LIMITS, &bases, AUDIT_BATCH)
-            .map_err(|error| PruneFailure::Store(error.to_string()))
+            .prune_record_audit(now, &limits, &bases, AUDIT_BATCH)
+            .map_err(failed)
     }
 }
 
@@ -82,7 +100,7 @@ use hooks::{AROUND_DELETE, BASES_BUILT};
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
-mod tests {
+pub(in crate::command) mod tests {
     use std::cell::RefCell;
     #[cfg(debug_assertions)]
     use std::time::Instant;
@@ -145,7 +163,106 @@ mod tests {
         manager.control.get(command).unwrap().is_some()
     }
 
-    /// The zone `example-test` served, with one update in its journal, and the id of that journal.
+    /// The server ran a day with a steady clock at the time `now` and the instant `at`.
+    #[cfg(debug_assertions)]
+    pub(in crate::command) fn steady(manager: &ConfigManager, now: i64, at: Instant) {
+        manager
+            .control
+            .lock_for_tests()
+            .execute(
+                "INSERT OR REPLACE INTO audit_clock (one, seen_at, waited) VALUES (1, ?1, 86400)",
+                [now],
+            )
+            .unwrap();
+        *manager.audit_clock() = state::AuditClock::default();
+        look(manager, now, at);
+    }
+
+    /// The first look of a run at the clock, as the clean-up of the other entries has it. With so many
+    /// days it takes none of them.
+    #[cfg(debug_assertions)]
+    fn look(manager: &ConfigManager, now: i64, at: Instant) {
+        let at = (UnixSeconds::new(now), at);
+        let mut clock = manager.audit_clock();
+        let looked = manager.control.clean_audit(&mut clock, at, u32::MAX, &[]);
+        looked.unwrap();
+    }
+
+    /// What the audit arm of a tick at `now` and `at` gave.
+    #[cfg(debug_assertions)]
+    fn tick(manager: &ConfigManager, now: i64, at: Instant) -> Result<usize, PruneFailure> {
+        let rounds = manager.prune_rounds(&|| UnixSeconds::new(now), &|| false, &|| at, 0);
+        of_kind(&rounds.events, PruneKind::Audit)[0].outcome.clone()
+    }
+
+    /// Years after [`OLD`].
+    #[cfg(debug_assertions)]
+    const AHEAD: i64 = OLD + 4_000 * DAY;
+
+    /// A clock that is years ahead takes no change of records, at a tick and at a start. Once the server
+    /// ran a day with that clock, a tick takes it. Breaks: the age with no question about the clock; a
+    /// clock of its own for the rounds.
+    #[cfg(debug_assertions)]
+    #[test]
+    fn a_clock_that_is_years_ahead_takes_no_change_by_its_age() {
+        use crate::command::journal::updates::tests::restarted_with;
+        let (dir, manager, _journal) = serving_a_journal();
+        let loose = kept(&manager, 2, ([7; 16], 2));
+        // The change is ten days old when the clock jumps.
+        steady(&manager, 50 + 10 * DAY, Instant::now());
+        assert_eq!(tick(&manager, 50 + 10 * DAY, Instant::now()), Ok(0));
+        assert_eq!(tick(&manager, AHEAD, Instant::now()), Ok(0));
+        assert!(held(&manager, &loose), "a tick after the jump");
+        drop(manager);
+
+        let (manager, _live, _replayed) = restarted_with(&dir, |_| {});
+        let rounds = manager.prune_at_start(&|| UnixSeconds::new(AHEAD));
+        assert_eq!(of_kind(&rounds.events, PruneKind::Audit)[0].outcome, Ok(0));
+        assert!(held(&manager, &loose), "the start");
+        // The restart does not forget the jump.
+        let start = Instant::now();
+        look(&manager, AHEAD, start);
+        let after = |seconds: i64| {
+            let ran = std::time::Duration::from_secs(seconds.unsigned_abs());
+            tick(&manager, AHEAD + seconds, start + ran)
+        };
+        assert_eq!(after(0), Ok(0));
+        assert_eq!(after(DAY - 1), Ok(0));
+        assert!(held(&manager, &loose), "a tick before the day ends");
+        assert_eq!(after(DAY), Ok(1));
+        assert!(!held(&manager, &loose));
+    }
+
+    /// The bound of the rows asks no clock: past it the oldest change goes at the start and at a tick,
+    /// also where nothing looked at the clock yet or the clock jumped. Break: no batch before the clock
+    /// is steady.
+    #[cfg(debug_assertions)]
+    #[test]
+    fn the_bound_of_the_rows_holds_with_any_clock() {
+        let (_dir, manager, _journal) = serving_a_journal();
+        let changes: Vec<_> = (0..3)
+            .map(|n| kept(&manager, n, ([7; 16], u64::from(n) + 2)))
+            .collect();
+        // The ledger counts its changes in one row, so the test needs no 200,000 of them.
+        let past_the_bound = |more: u64| {
+            let rows = RECORD_LIMITS.audit_rows.get() + more;
+            let connection = manager.control.lock_for_tests();
+            let set = format!("UPDATE record_audit SET commands = {rows}");
+            assert_eq!(connection.execute(&set, []).unwrap(), 1);
+        };
+        *manager.audit_clock() = state::AuditClock::default();
+        past_the_bound(1);
+        let rounds = manager.prune_at_start(&|| UnixSeconds::new(AHEAD));
+        assert_eq!(of_kind(&rounds.events, PruneKind::Audit)[0].outcome, Ok(1));
+        steady(&manager, 50 + 10 * DAY, Instant::now());
+        past_the_bound(1);
+        assert_eq!(tick(&manager, AHEAD, Instant::now()), Ok(1));
+        let held: Vec<_> = changes.iter().map(|one| held(&manager, one)).collect();
+        assert_eq!(held, [false, false, true]);
+    }
+
+    /// The zone `example-test` served, with one update in its journal, and the id of that journal, after
+    /// a day with a steady clock.
     #[cfg(debug_assertions)]
     fn serving_a_journal() -> (tempfile::TempDir, ConfigManager, [u8; 16]) {
         use crate::command::journal::updates::tests::{add, command as update, serving};
@@ -154,6 +271,7 @@ mod tests {
             .zones()
             .submit_update(update("u1", add("a", 1)), UnixSeconds::new(100))
             .unwrap();
+        steady(&manager, OLD, Instant::now());
         let id = zone::ZoneId::new("example-test").unwrap();
         let journal = match manager.head(&id) {
             Some(crate::command::journal::updates::Head::At { place, .. }) => place.journal,
@@ -399,9 +517,9 @@ mod tests {
     }
 
     /// The start runs one batch of each prune after the recovery and the replay: the window takes
-    /// a row past its window, and the audit, with the bases of the revision that the replay
-    /// published, takes an old command that no journal pins and keeps one that the replayed chain
-    /// pins. Before the replay, the audit has no revision to read and deletes nothing.
+    /// a row past its window, and the audit takes nothing by its age, because no clean-up of this run
+    /// looked at the clock. After that look, a tick takes an old command that no journal pins, with the
+    /// bases of the revision that the replay published, and keeps one that the replayed chain pins. Before the replay, the audit has no revision to read and deletes nothing.
     /// Break: the batch of the start before the replay.
     #[cfg(debug_assertions)]
     #[test]
@@ -434,6 +552,7 @@ mod tests {
             held(&manager, &loose),
             "nothing of the audit before the replay"
         );
+        // The clock of the last run was steady, so only the first look of this run is missing.
         let rounds = manager.prune_at_start(&|| UnixSeconds::new(OLD));
         let event = |kind, outcome| PruneEvent {
             kind,
@@ -452,10 +571,13 @@ mod tests {
             rounds.events,
             [
                 event(PruneKind::Window, Ok(1)),
-                event(PruneKind::Audit, Ok(1)),
+                event(PruneKind::Audit, Ok(0)),
                 ledger,
             ]
         );
+        assert!(held(&manager, &loose), "no look at the clock yet");
+        look(&manager, OLD, Instant::now());
+        assert_eq!(tick(&manager, OLD, Instant::now()), Ok(1));
         assert!(held(&manager, &pinned));
         assert!(!held(&manager, &loose));
     }

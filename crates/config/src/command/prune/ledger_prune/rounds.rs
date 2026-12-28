@@ -6,6 +6,7 @@
 
 use std::time::Instant;
 
+use super::super::audit_prune::tests::steady;
 use super::super::prune_rounds::RoundsEnd;
 use super::super::prune_rounds::{PruneEvent, PruneKind, Rounds};
 use super::super::record_prune::tests::settled_key;
@@ -118,6 +119,8 @@ fn the_ledger_takes_its_share_of_a_tick() {
     let (_dir, manager) = backlog(600, 200, 450, Some(100));
     let start = Instant::now();
     framed(&manager, start);
+    // The age of a change of records counts with a steady clock alone.
+    steady(&manager, NOW, past_hold(start));
     let rounds = tick(&manager, past_hold(start));
     assert_eq!(
         rounds.events,

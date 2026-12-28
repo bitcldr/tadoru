@@ -826,6 +826,9 @@ pub struct ConfigManager {
     /// The frame of the ledger arm of the prunes for this process (`command/prune/ledger_prune.rs`), set
     /// at its first batch, under the lock of the applier.
     ledger_frame: Mutex<Option<state::LedgerFrame>>,
+    /// The clock of the clean-ups of the audit, one for the whole process. Taken under the lock of the
+    /// applier.
+    audit_clock: Mutex<state::AuditClock>,
     /// The serial witness and its rows, from [`WitnessHandle::open_witness`] at the start of the
     /// server (`command/witness.rs`). `None` for the command line, which never opens it. It stays
     /// out of the book of the witness: [`WitnessHandle::run_serial_moves`] reads its waits before it
@@ -951,6 +954,7 @@ impl ConfigManager {
             renewal_marks: signing::Marks::default(),
             clock_waits: Mutex::default(),
             ledger_frame: Mutex::default(),
+            audit_clock: Mutex::default(),
             witness: Mutex::default(),
             witness_serials: std::sync::Arc::default(),
             freeze_doubts: Mutex::default(),

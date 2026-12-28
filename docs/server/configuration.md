@@ -2578,8 +2578,11 @@ After that time:
   `audit-pruned` says what a clean-up took.
 
 A change whose revision you can still go back to keeps everything, whatever its age. The entries of the
-accounts and of the serial witness stay too. A change of records has its own
-time of 90 days.
+accounts and of the serial witness stay too.
+
+A change of records has bounds of its own, which `keep_days` does not change. It goes after 90 days, once the
+server ran for a day with a steady clock. Past 200,000 changes of records, the oldest ones go at any time,
+whatever the clock says. A change that the journal of a zone still needs stays.
 
 After an upgrade from a build with no `keep_days`, the first clean-up comes once the server ran for a day with a steady clock. The
 clean-ups then clear the changes older than 365 days, except those that you can still go back to. To keep them longer, set
@@ -2589,8 +2592,9 @@ A clean-up also takes the oldest acts of one kind past 20,000, and the oldest en
 account past 1,000: logins, logouts, ended sessions and alarms about guessed passwords. So a flood of one kind takes no entry of another. Between two clean-ups there can be more.
 
 A wrong clock does not empty the audit. The server takes nothing until it ran for a day with a clock that
-did not jump. The day starts again after a jump of more than an hour, and after the server was off for more
-than two days. A restart alone keeps the time.
+did not jump. Only the oldest changes of records past 200,000 do not wait for that. The day starts again
+after a jump of more than an hour, and after the server was off for more than two days. A restart alone
+keeps the time.
 
 An old entry can still be in a backup, because the archive keeps what the audit had
 when you made it.

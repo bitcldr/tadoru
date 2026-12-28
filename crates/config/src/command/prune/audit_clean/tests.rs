@@ -14,12 +14,17 @@ const DAY: i64 = 86_400;
 /// Long after each time that a fixture uses.
 const LATE: i64 = 4_000 * DAY;
 
-/// `watched` waited its day, up to [`LATE`].
-fn steady(manager: &ConfigManager, watched: &mut AuditClock) -> Instant {
+/// What a restart does to the clock of the clean-ups.
+fn forget(manager: &ConfigManager) {
+    *manager.audit_clock() = AuditClock::default();
+}
+
+/// The clock of `manager` waited its day, up to [`LATE`].
+fn steady(manager: &ConfigManager) -> Instant {
     let start = Instant::now();
     let early = manager
         .acts()
-        .clean(watched, &|| UnixSeconds::new(LATE - DAY), &|| start);
+        .clean(&|| UnixSeconds::new(LATE - DAY), &|| start);
     assert!(!early.unwrap().unwrap().steady);
     start + Duration::from_secs(DAY.unsigned_abs())
 }
@@ -28,11 +33,9 @@ fn steady(manager: &ConfigManager, watched: &mut AuditClock) -> Instant {
 #[test]
 fn a_manager_with_no_configuration_takes_nothing() {
     let (_dir, manager) = crate::command::tests::manager();
-    let done = manager.acts().clean(
-        &mut AuditClock::default(),
-        &|| UnixSeconds::new(LATE),
-        &Instant::now,
-    );
+    let done = manager
+        .acts()
+        .clean(&|| UnixSeconds::new(LATE), &Instant::now);
     assert!(matches!(done, Err(CleanFailure::NoConfiguration)));
 }
 
@@ -43,12 +46,11 @@ fn a_kept_revision_keeps_who_made_it() {
     let (_dir, manager, _live) = serving();
     let kept = manager.kept().unwrap();
     assert!(!kept.is_empty());
-    let mut watched = AuditClock::default();
-    let at = steady(&manager, &mut watched);
-    let mut clean = || {
+    let at = steady(&manager);
+    let clean = || {
         manager
             .acts()
-            .clean(&mut watched, &|| UnixSeconds::new(LATE), &|| at)
+            .clean(&|| UnixSeconds::new(LATE), &|| at)
             .unwrap()
             .unwrap()
     };
@@ -107,35 +109,27 @@ fn the_old_acts_of_the_sessions_go_with_a_row() {
     }
     assert_eq!(auth.session_acts(10).unwrap().len(), 2);
     let now = || UnixSeconds::new(LATE);
-    let clean = |watched: &mut AuditClock, now: &dyn Fn() -> UnixSeconds, at: Instant| {
-        manager
-            .acts()
-            .clean_sessions(&auth, watched, now, &|| at)
-            .unwrap()
+    let clean = |now: &dyn Fn() -> UnixSeconds, at: Instant| {
+        manager.acts().clean_sessions(&auth, now, &|| at).unwrap()
     };
-    let mut watched = AuditClock::default();
     // No batch of the ledger looked at the clock yet.
-    assert!(!clean(&mut watched, &now, Instant::now()));
-    let at = steady(&manager, &mut watched);
+    assert!(!clean(&now, Instant::now()));
+    let at = steady(&manager);
     // The clock jumps after the last batch of the ledger, and each entry looks old.
-    assert!(!clean(
-        &mut watched,
-        &|| UnixSeconds::new(LATE + 400 * DAY),
-        at
-    ));
+    assert!(!clean(&|| UnixSeconds::new(LATE + 400 * DAY), at));
     assert_eq!(auth.session_acts(10).unwrap().len(), 2);
     // A restart right after does not forget the jump.
-    watched = AuditClock::default();
+    forget(&manager);
     let late = manager
         .acts()
-        .clean(&mut watched, &|| UnixSeconds::new(LATE + 400 * DAY), &|| at);
+        .clean(&|| UnixSeconds::new(LATE + 400 * DAY), &|| at);
     assert!(!late.unwrap().unwrap().steady);
-    let at = steady(&manager, &mut watched);
-    assert!(clean(&mut watched, &now, at));
+    let at = steady(&manager);
+    assert!(clean(&now, at));
     let left = auth.session_acts(10).unwrap();
     assert_eq!(left.len(), 1);
     assert_eq!(left[0].detail.as_deref(), Some("s-2"));
-    assert!(!clean(&mut watched, &now, at));
+    assert!(!clean(&now, at));
     let said = manager.acts().recent(10).unwrap();
     assert_eq!(said.len(), 1);
     assert_eq!(said[0].action, "audit-pruned");
