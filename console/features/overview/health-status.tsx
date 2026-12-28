@@ -124,14 +124,13 @@ function knownPopup(
         {problems.length > 0 ? (
           <ul className="flex flex-col gap-2">
             {problems.map((problem, index) => {
+              const help = problemHelp(problem, session)
               return (
                 <li key={`${problem.key}-${index}`} className="break-words">
                   <ProblemText problem={problem} session={session} />
                   {problem.detail ? <ServerWords text={problem.detail} /> : null}
                   {problem.lists ? <EmptyLists lists={problem.lists} session={session} /> : null}
-                  <span className="text-muted-foreground block">
-                    {t(problemHelp(problem).key, problemHelp(problem).values)}
-                  </span>
+                  <span className="text-muted-foreground block">{t(help.key, help.values)}</span>
                   {problem.steps ? (
                     <ol className="text-muted-foreground mt-1 flex list-decimal flex-col gap-1 pl-5">
                       {problem.steps.map((step) => (

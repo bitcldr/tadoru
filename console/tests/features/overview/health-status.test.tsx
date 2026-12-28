@@ -185,6 +185,24 @@ test("the problem of the key file links to Shared keys for an operator, and is p
   session.role = null
 })
 
+test("the problem of the API tokens opens the tokens that the account can see", async () => {
+  for (const [role, count, text, href, help] of [
+    ["admin", 1, "1 API token ends within 14 days", "/settings/accounts/?tab=tokens", "tokens"],
+    ["viewer", 2, "2 API tokens end within 14 days", "/account/?tab=tokens", "tokensOwn"],
+  ] as const) {
+    session.role = role
+    const user = userEvent.setup()
+    const { unmount } = status(read({ ...BASE, tokens_ending_soon: count }))
+    await user.click(button())
+    const item = within(await screen.findByRole("dialog")).getByRole("listitem")
+    const link = within(item).getByRole("link")
+    assert.deepEqual([link.textContent, link.getAttribute("href")], [text, href], role)
+    assert.equal(item.lastElementChild?.textContent, words(`overview.health.help.${help}`), role)
+    unmount()
+  }
+  session.role = null
+})
+
 // Each problem has a second line, in the muted color under it, that says what it means and what
 // to do. The words of the server, where they come, sit between the two, with a line at their left.
 test("each problem of the popup has its line of help under it, after the words of the server", async () => {

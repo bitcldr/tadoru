@@ -258,7 +258,7 @@ test("the Switch of the provider wins over blocking_disabled with enabled false"
 })
 
 test("the problem of the setting has its own line of help, and the clock does not tick for it", () => {
-  assert.deepEqual(problemHelp(SETTING_PROBLEM), { key: "overview.health.help.blockingSetting", values: {} })
+  assert.deepEqual(problemHelp(SETTING_PROBLEM, null), { key: "overview.health.help.blockingSetting", values: {} })
   const timed: Switch = { kind: "setting-off", inner: { kind: "off", until: NOW + 5000 } }
   assert.equal(needsClock({ health: BASE, readAt: NOW }, timed), false)
   // The end of the switch under the setting does not change the problem.
@@ -493,7 +493,10 @@ for (const state of ["expired", "expires_soon", "renewal_failing"] as const) {
     const [problem] = healthProblems({ ...BASE, certificates: [made] }, NOW, null)
     assert.equal(problem?.key, `overview.health.certificate.${state}`)
     assert.deepEqual(problem.values, { file: SELF_SIGNED, count: 5 })
-    assert.deepEqual(problemHelp(problem), { key: `overview.health.help.certificate.selfSigned.${state}`, values: {} })
+    assert.deepEqual(problemHelp(problem, null), {
+      key: `overview.health.help.certificate.selfSigned.${state}`,
+      values: {},
+    })
   })
 }
 
@@ -503,7 +506,7 @@ test("a certificate of ACME or of a file keeps the help of its state", () => {
     const [problem] = healthProblems({ ...BASE, certificates: [failing] }, NOW, null)
     assert.ok(problem, file)
     assert.equal(problem.help, undefined, file)
-    assert.equal(problemHelp(problem).key, "overview.health.help.certificate.renewal_failing", file)
+    assert.equal(problemHelp(problem, null).key, "overview.health.help.certificate.renewal_failing", file)
   }
 })
 
@@ -618,7 +621,10 @@ test("healthLevel gives the worst level, and normal for no problem", () => {
 // overview.health.help, with the same values.
 test("the line of help of a problem keeps its name and its values", () => {
   const problem = { key: "overview.health.certificate.expired", level: "failing", values: { file: "a.pem" } } as const
-  assert.deepEqual(problemHelp(problem), { key: "overview.health.help.certificate.expired", values: { file: "a.pem" } })
+  assert.deepEqual(problemHelp(problem, null), {
+    key: "overview.health.help.certificate.expired",
+    values: { file: "a.pem" },
+  })
 })
 
 // A zone that takes no update gets the line of help of its state, because a stopped zone answers
@@ -637,7 +643,7 @@ test("the line of help of a zone follows its state", () => {
     const health: Health = { ...BASE, zones: [{ zone: "home.arpa", state, reason: "a reason" }] }
     const [problem] = healthProblems(health, NOW, null)
     assert.ok(problem, state)
-    assert.deepEqual(problemHelp(problem), { key: `overview.health.help.zone.${name}`, values: {} }, state)
+    assert.deepEqual(problemHelp(problem, null), { key: `overview.health.help.zone.${name}`, values: {} }, state)
   }
 })
 
@@ -1016,7 +1022,7 @@ test("hourly counts that do not fit give the days, the days that fit and the roo
   const [problem] = healthProblems(telemetryOf({ off }), NOW, null)
   assert.ok(problem)
   assert.equal(problem.key, "overview.health.telemetry.off.unfit")
-  assert.deepEqual(problemHelp(problem), {
+  assert.deepEqual(problemHelp(problem, null), {
     key: "overview.health.help.telemetry.off.unfitDays",
     values: { days: 1826, fit: 204, mib: 571 },
   })
@@ -1103,7 +1109,7 @@ test("a room that could not be measured names the call, and its help takes the c
     detail: "EIO",
     ...TELEMETRY_LINK,
   })
-  assert.deepEqual(problemHelp(problem), {
+  assert.deepEqual(problemHelp(problem, null), {
     key: "overview.health.help.telemetry.unmeasured",
     values: { call: "statvfs" },
   })
@@ -1265,7 +1271,7 @@ test("damage past the list of the server gives the help that says so", () => {
   assert.ok(problem)
   assert.equal(problem.key, "overview.health.telemetry.damaged")
   assert.deepEqual(problem.values, { count: 1 })
-  assert.deepEqual(problemHelp(problem), { key: "overview.health.help.telemetry.damagedMore", values: {} })
+  assert.deepEqual(problemHelp(problem, null), { key: "overview.health.help.telemetry.damagedMore", values: {} })
 })
 
 test("an empty list of damage gives no problem", () => {
@@ -1412,7 +1418,7 @@ test("a listener that a restart binds to another entry has a help that names tha
   const states: DeviceState[] = [{ state: "gone", index: 7, sockets: { udp: 4, tcp: 1 } }]
   const [problem] = healthProblems(device(states, { restart: "192.0.2.1:53@eth1" }), NOW, null)
   assert.ok(problem)
-  assert.deepEqual(problemHelp(problem), {
+  assert.deepEqual(problemHelp(problem, null), {
     key: "overview.health.help.device.restart",
     values: { entry: "192.0.2.1:53@eth1" },
   })
@@ -1583,7 +1589,7 @@ test("a local root out of use for a fault gives one degraded problem with the wo
   assert.deepEqual(problems, [{ key: "overview.health.localRoot", level: "degraded", values: {}, detail: words }])
   const [problem] = problems
   assert.ok(problem)
-  assert.deepEqual(problemHelp(problem), { key: "overview.health.help.localRoot", values: {} })
+  assert.deepEqual(problemHelp(problem, null), { key: "overview.health.help.localRoot", values: {} })
   assert.equal(healthLevel(problems), "degraded")
 })
 
@@ -1599,7 +1605,7 @@ test("a secondary zone with no copy fails, because it answers no name", () => {
     assert.equal(problem.key, `overview.health.zoneCopy.${state}`)
     assert.equal(problem.level, "failing")
     assert.equal(problem.zone, "partner")
-    assert.equal(problemHelp(problem).key, "overview.health.help.zoneCopy")
+    assert.equal(problemHelp(problem, null).key, "overview.health.help.zoneCopy")
   }
 })
 
@@ -1693,7 +1699,7 @@ test("a viewer and an operator read the state of the transfer identity alone, wi
   const [problem] = healthProblems({ ...BASE, transfer_identity: { state: "unopened" } }, NOW, null)
   assert.ok(problem)
   assert.equal(problem.detail, undefined)
-  assert.deepEqual(problemHelp(problem), { key: "overview.health.help.transferIdentity.unopened", values: {} })
+  assert.deepEqual(problemHelp(problem, null), { key: "overview.health.help.transferIdentity.unopened", values: {} })
   assert.equal(problemLink(problem, sessionOf("viewer")), "/settings/node/")
 })
 
@@ -1703,7 +1709,7 @@ test("a state of the transfer identity that the console does not know names the 
   assert.ok(problem)
   assert.equal(problem.key, "overview.health.transferIdentity.other")
   assert.deepEqual(problem.values, { state: "expired" })
-  assert.equal(problemHelp(problem).key, "overview.health.help.transferIdentity.other")
+  assert.equal(problemHelp(problem, null).key, "overview.health.help.transferIdentity.other")
 })
 
 test("the problem of the transfer identity comes after the key file and before a listener", () => {
@@ -1724,4 +1730,20 @@ test("the problem of the transfer identity comes after the key file and before a
 
 test("a health with no transfer identity gives no problem of it", () => {
   assert.deepEqual(healthProblems(BASE, NOW, null), [])
+})
+
+test("API tokens that end soon are one degraded problem, whose link and help follow what the account can open", () => {
+  assert.deepEqual(healthProblems({ ...BASE, tokens_ending_soon: 0 }, NOW, null), [])
+  const [problem, ...others] = healthProblems({ ...BASE, tokens_ending_soon: 2 }, NOW, null)
+  assert.ok(problem)
+  assert.equal(others.length, 0)
+  assert.deepEqual([problem.key, problem.level, problem.values], ["overview.health.tokens", "degraded", { count: 2 }])
+  assert.equal(problem.tab, "tokens")
+  const help = (name: string) => ({ key: `overview.health.help.${name}`, values: problem.values })
+  assert.equal(problemLink(problem, sessionOf("admin")), "/settings/accounts/")
+  assert.deepEqual(problemHelp(problem, sessionOf("admin")), help("tokens"))
+  for (const session of [sessionOf("operator"), sessionOf("viewer"), sessionOf("limited")]) {
+    assert.equal(problemLink(problem, session), "/account/", session.identity.role)
+    assert.deepEqual(problemHelp(problem, session), { ...help("tokensOwn"), values: {} }, session.identity.role)
+  }
 })

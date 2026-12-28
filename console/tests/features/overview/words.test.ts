@@ -229,7 +229,7 @@ test("each problem that the helpers give has its line of help", () => {
     ),
   ]
   const helps = new Set(
-    problems.flatMap((problem) => [problemHelp(problem).key, ...(problem.steps ?? []).map((step) => step.key)]),
+    problems.flatMap((problem) => [problemHelp(problem, null).key, ...(problem.steps ?? []).map((step) => step.key)]),
   )
   for (const name of [
     "restart",
@@ -327,8 +327,8 @@ test("the help of a refused read holds with and without a certificate that serve
   assert.ok(serving && none)
   assert.notEqual(serving.values.count, undefined)
   assert.equal(none.values.count, undefined)
-  const key = problemHelp(serving).key
-  assert.equal(problemHelp(none).key, key)
+  const key = problemHelp(serving, null).key
+  assert.equal(problemHelp(none, null).key, key)
   const help = english(key)
   assert.equal(typeof help, "string")
   assert.match(help as string, /Where a certificate served before, it still serves\./)
@@ -363,7 +363,7 @@ test("the help of reload_failed holds for a password that waits for the next rea
   assert.equal(problem.key, "overview.health.certificate.reload_failed")
   assert.equal(problem.detail, moved)
   assert.notEqual(problem.values.count, undefined)
-  const help = english(problemHelp(problem).key)
+  const help = english(problemHelp(problem, null).key)
   assert.equal(typeof help, "string")
   assert.match(help as string, /a change of the password of a PKCS #12 file waits for the next read\./)
   assert.match(help as string, /If they name a refusal, fix what they name/)
@@ -478,7 +478,7 @@ test("each state of the query log and of a listener device has its words and its
   ]
   const problems = healths.flatMap((health) => healthProblems(health, 0, null))
   const keys = new Set(problems.map((problem) => problem.key))
-  const helps = new Set(problems.map((problem) => problemHelp(problem).key))
+  const helps = new Set(problems.map((problem) => problemHelp(problem, null).key))
   // 23 lines of off, 6 of full, 1 of unmeasured, 8 of the flow, 3 of emptied, 4 of an old copy, 4 of a restart,
   // 4 of a device.
   assert.equal(keys.size, 53)
@@ -588,7 +588,7 @@ test("each state of the transfer identity has the words of the table and a help"
     )
     assert.equal(problems.length, 1, state)
     for (const problem of problems) {
-      const help = problemHelp(problem)
+      const help = problemHelp(problem, null)
       for (const key of [problem.key, help.key]) {
         assert.ok(table.has(key), `the words table has no ${key}`)
         assert.equal(typeof english(key), "string", key)

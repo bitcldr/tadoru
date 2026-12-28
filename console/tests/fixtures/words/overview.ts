@@ -33,6 +33,8 @@ export const OVERVIEW_WORDS: readonly (readonly [string, string])[] = [
   ["overview.health.certificate.waiting_for_files", "The certificate {{file}} waits for its first read"],
   ["overview.health.certificate.other", "The certificate {{file}} is in the state {{state}}"],
   ["overview.health.zone", "The zone {{zone}} takes no update: {{reason}}"],
+  ["overview.health.tokens_one", "{{count, number}} API token ends within 14 days"],
+  ["overview.health.tokens", "{{count, number}} API tokens end within 14 days"],
   ["overview.health.localRoot", "The resolver does not use its local copy of the root zone"],
   ["overview.cards.queries", "Queries"],
   ["overview.cards.blocked", "Blocked"],

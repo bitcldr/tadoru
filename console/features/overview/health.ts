@@ -31,7 +31,9 @@ export type HealthProblem = Phrase & {
   href?: HealthPage
   setting?: string
   // The tab of the page that the link opens.
-  tab?: "revisions"
+  tab?: "revisions" | "tokens"
+  // For an account that cannot open `href`: the page that it opens in its place, and its line of help.
+  elsewhere?: { href: HealthPage; help: Phrase }
   // The id of the zone of the problem, whose page it links to.
   zone?: string
   help?: Phrase
@@ -41,7 +43,14 @@ export type HealthProblem = Phrase & {
 
 // The pages that a problem of the status icon links to.
 export type HealthPage =
-  "/blocklists/" | "/settings/blocking/" | "/settings/dns/" | "/settings/node/" | "/settings/audit/" | "/settings/keys/"
+  | "/blocklists/"
+  | "/settings/blocking/"
+  | "/settings/dns/"
+  | "/settings/node/"
+  | "/settings/audit/"
+  | "/settings/keys/"
+  | "/settings/accounts/"
+  | "/account/"
 
 type Certificate = NonNullable<Health["certificates"]>[number]
 
@@ -321,6 +330,17 @@ export function healthProblems(health: Health, now: number, current: Switch | nu
   if (health.transfer_identity) problems.push(transferIdentityProblem(health.transfer_identity))
   for (const device of health.listener_devices ?? []) problems.push(deviceProblem(device))
   problems.push(...exposureProblems(health.exposure ?? []))
+  // The count is over all accounts. An account that sees its own tokens alone can find none of them.
+  if (health.tokens_ending_soon) {
+    problems.push({
+      key: "overview.health.tokens",
+      level: "degraded",
+      values: { count: health.tokens_ending_soon },
+      href: "/settings/accounts/",
+      tab: "tokens",
+      elsewhere: { href: "/account/", help: { key: "overview.health.help.tokensOwn", values: {} } },
+    })
+  }
   if (health.telemetry) problems.push(...telemetryProblems(health.telemetry))
   // A later change that works clears a refusal, so only a refusal above the
   // running revision is a problem.
@@ -385,8 +405,10 @@ function knownSwitch(read: HealthRead, current: Switch | null): Switch | null {
 // The second line of a problem, in the muted color under it: what the problem
 // means for the devices of the network and what to do, with an example where
 // it helps. Each problem has one, by its key, with its values,
-// or the `help` of the problem where it has its own.
-export function problemHelp(problem: HealthProblem): Phrase {
+// or the `help` of the problem where it has its own. An account that opens
+// another page than the link names gets the help of that page.
+export function problemHelp(problem: HealthProblem, session: Session | null): Phrase {
+  if (problem.elsewhere && problemLink(problem, session) === problem.elsewhere.href) return problem.elsewhere.help
   return (
     problem.help ?? { key: problem.key.replace(/^overview\.health\./, "overview.health.help."), values: problem.values }
   )
@@ -510,7 +532,7 @@ function transferIdentityProblem(identity: TransferIdentity): HealthProblem {
 // Shared keys for a viewer, gets no link.
 export function problemLink(problem: HealthProblem, session: Session | null): HealthPage | undefined {
   if (problem.href === undefined || session === null) return problem.href
-  return canOpen(session, problem.href) ? problem.href : undefined
+  return canOpen(session, problem.href) ? problem.href : problem.elsewhere?.href
 }
 
 // The setting that each problem of the query log opens: the first of the section "Query log
