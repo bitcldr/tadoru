@@ -6,6 +6,7 @@ import { InfiniteQueryObserver, MutationObserver, QueryObserver } from "@tanstac
 
 import {
   accountHistoryQuery,
+  accountSwitch,
   accountsQuery,
   groupAdd,
   groupEdit,
@@ -137,6 +138,8 @@ const offline = (): Response => {
 const PROOF = { password: "the password of ada" }
 const NEW_ACCOUNT = { name: "bob", role: "viewer", password: "a long password", proof: PROOF }
 const TO_ADMIN = { id: "2", change: { role: "admin", proof: PROOF } }
+const TURN_OFF = { id: "2", off: true, password: "" }
+const TURN_ON = { id: "2", off: false, password: PROOF.password }
 const SET = { id: "2", password: { password: "a long password", proof: PROOF } }
 const NEW_TOKEN = { label: undefined, password: PROOF.password }
 const wrongPassword = () =>
@@ -151,6 +154,12 @@ const CHANGES: [string, (() => Response)[], (send: typeof fetch) => object, unkn
   ["a new account with a wrong password of the user", [wrongPassword], makeChange, NEW_ACCOUNT, []],
   ["an edit", [() => json(ROW)], editChange, { id: "2", change: { role: "operator" } }, ALL_FOUR],
   ["an edit that the server refused", [refused], editChange, { id: "2", change: { role: "operator" } }, []],
+  ["an account that goes off", [() => json({ ...ROW, sessions_ended: 1 })], accountSwitch, TURN_OFF, ALL_FOUR],
+  ["an account that comes on", [() => json({ ...ROW, tokens_again: 1 })], accountSwitch, TURN_ON, ALL_FOUR],
+  ["a switch of an account that is gone", [gone], accountSwitch, TURN_OFF, ALL_FOUR],
+  ["a switch with no answer", [offline], accountSwitch, TURN_OFF, ALL_FOUR],
+  ["a switch that the server refused", [refused], accountSwitch, TURN_OFF, []],
+  ["a switch with a wrong password of the user", [wrongPassword], accountSwitch, TURN_ON, []],
   ["a password", [passwordSet], passwordChange, SET, ALL_FOUR],
   ["a removal", [noContent], removeChange, "2", ALL_FOUR],
   ["a removal of an account that is gone", [gone], removeChange, "2", ALL_FOUR],
@@ -266,6 +275,8 @@ const PASSWORDS: [string, (() => Response)[], (send: typeof fetch) => object, un
   ["a refused new account", [refused], makeChange, NEW_ACCOUNT],
   ["an edit that makes an administrator", [() => json(ROW)], editChange, TO_ADMIN],
   ["a refused edit that makes an administrator", [wrongPassword], editChange, TO_ADMIN],
+  ["an administrator who comes on", [() => json(ROW)], accountSwitch, TURN_ON],
+  ["a refused switch", [wrongPassword], accountSwitch, TURN_ON],
   ["a password", [passwordSet], passwordChange, SET],
   ["a refused password", [refused], passwordChange, SET],
   ["a new token", [() => json({ id: "t2", token: "secret" }, 201)], tokenAdd, NEW_TOKEN],

@@ -12,7 +12,8 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
-import type { AccountViewRow } from "@/features/accounts/view"
+import { Badge } from "@/components/ui/badge"
+import { accountMenuId, type AccountViewRow } from "@/features/accounts/view"
 import { ACCOUNT_PATH } from "@/lib/navigation"
 import { type ColumnClass, DataTable } from "@/components/tables/data-table"
 import { OpenRow } from "@/components/tables/open-row"
@@ -47,6 +48,8 @@ export type RowActions = {
   onSessions: (id: string) => void
   sessionsTab: RefObject<HTMLElement | null>
   onEndSessions: (id: string) => void
+  // "Turn off" where `off` is true, and else "Turn on".
+  onSwitch: (id: string, off: boolean) => void
   onRemove: (id: string) => void
   // A read or a change runs, so the menus wait for it.
   waiting: boolean
@@ -59,7 +62,8 @@ const RowActionsOf = createContext<RowActions | null>(null)
 
 // The accounts by name. The row of the user says "(you)", has no menu, and
 // links to Your account. Every other row has the menu "Edit", "Set
-// password", "Show sessions", "End all sessions" and "Remove".
+// password", "Show sessions", "End all sessions", "Turn off" or "Turn on", and
+// "Remove". An account that is off has the badge "Off".
 export function AccountTable({ rows, actions }: { rows: AccountViewRow[]; actions: RowActions }) {
   const { t } = useTranslation()
   const columns = useMemo(() => {
@@ -71,7 +75,15 @@ export function AccountTable({ rows, actions }: { rows: AccountViewRow[]; action
           const account = row.original
           return (
             <div className="flex min-w-0 flex-col">
-              <AccountName account={account} />
+              {/* Under 1024 px, the badge goes under the name, so the name is not cut for it. */}
+              <span className="flex min-w-0 items-center gap-x-2 max-lg:flex-wrap">
+                <AccountName account={account} />
+                {account.off ? (
+                  <Badge variant="secondary" className="shrink-0">
+                    {t("accounts.off")}
+                  </Badge>
+                ) : null}
+              </span>
               {/* On a phone, the other columns follow on a second line. */}
               <span className="text-muted-foreground flex flex-wrap gap-x-3 text-sm md:hidden">
                 {account.display !== null ? (
@@ -129,7 +141,7 @@ export function AccountTable({ rows, actions }: { rows: AccountViewRow[]; action
               </NavLink>
             )
           }
-          return <RowMenu id={account.id} name={account.name} />
+          return <RowMenu id={account.id} name={account.name} off={account.off} />
         },
       }),
     ])
@@ -163,7 +175,7 @@ function AccountName({ account }: { account: AccountViewRow }) {
       label={t("accounts.open", { name: account.name })}
       disabled={actions.waiting}
       onClick={() => actions.onEdit(account.id)}
-      className="max-w-full self-start font-mono max-md:break-all md:truncate"
+      className="max-w-full font-mono max-md:break-all md:min-w-0 md:truncate"
     >
       {text}
     </OpenRow>
@@ -171,7 +183,7 @@ function AccountName({ account }: { account: AccountViewRow }) {
 }
 
 // The menu of one row. Its button names the account to a screen reader.
-function RowMenu({ id, name }: { id: string; name: string }) {
+function RowMenu({ id, name, off }: { id: string; name: string; off: boolean }) {
   const { t } = useTranslation()
   const actions = useContext(RowActionsOf)
   // The user picked "Show sessions". Only then does the menu say where the focus goes, because a menu that
@@ -185,6 +197,7 @@ function RowMenu({ id, name }: { id: string; name: string }) {
       }}
     >
       <DropdownMenuTrigger
+        id={accountMenuId(id)}
         render={<Button variant="ghost" size="icon-sm" aria-label={t("accounts.actions", { name })} />}
         disabled={actions.waiting}
       >
@@ -202,6 +215,9 @@ function RowMenu({ id, name }: { id: string; name: string }) {
           {t("accounts.showSessions")}
         </DropdownMenuItem>
         <DropdownMenuItem onClick={() => actions.onEndSessions(id)}>{t("accounts.endSessions")}</DropdownMenuItem>
+        <DropdownMenuItem onClick={() => actions.onSwitch(id, !off)}>
+          {t(off ? "accounts.turnOn" : "accounts.turnOff")}
+        </DropdownMenuItem>
         <DropdownMenuSeparator />
         <DropdownMenuItem variant="destructive" onClick={() => actions.onRemove(id)}>
           {t("accounts.remove")}

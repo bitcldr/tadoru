@@ -3,6 +3,7 @@
 // The component calls `t`, so this file gives keys of common.json and no
 // English. The server gives each time in seconds since the Unix epoch, and
 // each account by its id.
+import type { AccountGroup } from "../../lib/api/account-groups.ts"
 import type { AccountChangeRow, AccountRow, ChangeAccount, NewAccount } from "../../lib/api/accounts.ts"
 import type { Problem } from "../../lib/api/problem.ts"
 import { proofOf } from "../../lib/api/proof.ts"
@@ -10,6 +11,9 @@ import type { TokenRow } from "../../lib/api/tokens.ts"
 import { formatDayClock } from "../../lib/format.ts"
 import { SECOND_MS } from "../../lib/hours.ts"
 import type { Phrase } from "../../lib/phrase.ts"
+
+// The id of the menu button of an account, so a form can give the focus back to it.
+export const accountMenuId = (id: string) => `account-menu-${id}`
 
 // One row of the accounts table. `label` is the name, or "dana (you)" on the
 // row of the user. `name` and `display` are the words of the server.
@@ -21,6 +25,8 @@ export type AccountViewRow = {
   display: string | null
   role: Phrase
   password: Phrase
+  // The account is off, so nobody can use it.
+  off: boolean
   changed: string
 }
 
@@ -76,6 +82,15 @@ export function givesAdmin(before: string, role: string): boolean {
   return role === "admin" && before !== "admin"
 }
 
+// True where the account is an administrator, by its own role or by a group, so the server asks for the
+// password of the user before it turns the account on. The groups can be missing or old, and the server decides.
+export function hasAdminRights(account: AccountRow, groups: readonly AccountGroup[] = []): boolean {
+  return (
+    account.role === "admin" ||
+    groups.some((group) => group.role === "admin" && group.members.some((member) => member.id === account.id))
+  )
+}
+
 // The body of "Edit": only the fields that changed, or null when none did.
 // An emptied shown name sends "", which clears it on the server.
 export function accountChange(before: AccountRow, after: AccountFields): ChangeAccount | null {
@@ -100,6 +115,7 @@ export function accountRows(accounts: readonly AccountRow[], me: string): Accoun
         display: account.display ?? null,
         role: rolePhrase(account.role),
         password: { key: account.can_log_in ? "accounts.passwordSet" : "accounts.passwordNone", values: {} },
+        off: account.disabled_at !== undefined,
         changed: formatDayClock(account.updated_at * SECOND_MS),
       }
     })
@@ -140,6 +156,10 @@ function whatOf(change: AccountChangeRow): ChangeWhat {
       return { key: "accounts.action.display", values: { name } }
     case "password":
       return { key: "accounts.action.password", values: { name } }
+    case "disable":
+      return { key: "accounts.action.disable", values: { name } }
+    case "enable":
+      return { key: "accounts.action.enable", values: { name } }
     case "delete":
       return { key: "accounts.action.delete", values: { name } }
     case "token":
@@ -211,6 +231,19 @@ export function newTokenEdited(
 export function passwordSetPhrase(name: string, tokensEnded: number): Phrase {
   if (tokensEnded === 0) return { key: "accounts.passwordDone", values: { name } }
   return { key: "accounts.passwordDoneTokens", values: { name, count: tokensEnded } }
+}
+
+// The toast after an account went off, with the count of its sessions that ended. The answer has no count
+// where the account was off already.
+export function turnedOffPhrase(name: string, sessionsEnded = 0): Phrase {
+  if (sessionsEnded === 0) return { key: "accounts.turnedOff", values: { name } }
+  return { key: "accounts.turnedOffSessions", values: { name, count: sessionsEnded } }
+}
+
+// The toast after an account came on again, with the count of its API tokens that work again.
+export function turnedOnPhrase(name: string, tokensAgain = 0): Phrase {
+  if (tokensAgain === 0) return { key: "accounts.turnedOn", values: { name } }
+  return { key: "accounts.turnedOnTokens", values: { name, count: tokensAgain } }
 }
 
 // The toast after a change of the own password, with the count of the API

@@ -129,6 +129,8 @@ test("each key that the helpers give has a text", () => {
     change("display"),
     change("password"),
     change("delete"),
+    change("disable"),
+    change("enable"),
     change("token", "a dashboard"),
     change("token"),
     change("revoke-token"),

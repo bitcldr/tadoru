@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
+import type { AccountGroup } from "../../../lib/api/account-groups.ts"
 import type { AccountChangeRow, AccountRow } from "../../../lib/api/accounts.ts"
 import type { Problem } from "../../../lib/api/problem.ts"
 import type { TokenRow } from "../../../lib/api/tokens.ts"
@@ -8,6 +9,7 @@ import {
   accountChange,
   accountRows,
   givesAdmin,
+  hasAdminRights,
   historyRows,
   newAccountBody,
   newTokenEdited,
@@ -20,6 +22,8 @@ import {
   roleChoices,
   rolePhrase,
   tokenRows,
+  turnedOffPhrase,
+  turnedOnPhrase,
 } from "../../../features/accounts/view.ts"
 import { armedLine, cancelWord } from "../../../lib/form-close.ts"
 import { english, laterWord, withZone } from "../../helpers.ts"
@@ -97,6 +101,31 @@ test("accountRows says None for an account with no password and no shown name", 
   assert.ok(row)
   assert.deepEqual(row.password, { key: "accounts.passwordNone", values: {} })
   assert.equal(row.display, null)
+})
+
+test("accountRows says that an account is off by the time at which it went off", () => {
+  const rows = accountRows([account(), account({ id: "2", name: "carol", disabled_at: AT })], DANA)
+  assert.deepEqual(
+    rows.map((row) => row.off),
+    [false, true],
+  )
+})
+
+test("an account has administrator rights by its role or by a group of administrators that holds it", () => {
+  const group = (role: AccountGroup["role"], ...ids: string[]): AccountGroup => ({
+    id: "g1",
+    name: "team",
+    role,
+    members: ids.map((id) => ({ id, name: id })),
+    rights: { sections: [], zones: [] },
+    tag: "",
+    created_at: AT,
+    updated_at: AT,
+  })
+  assert.equal(hasAdminRights(account({ role: "admin" })), true)
+  assert.equal(hasAdminRights(account()), false)
+  assert.equal(hasAdminRights(account(), [group("operator", BOB), group("admin", DANA)]), false)
+  assert.equal(hasAdminRights(account(), [group("admin", DANA, BOB)]), true)
 })
 
 test("accountRows gives the word of the server for an unknown role", () => {
@@ -185,6 +214,9 @@ test("historyRows gives the words of each action", () => {
     key: "accounts.action.groupDelete",
     values: group,
   })
+  for (const action of ["disable", "enable"] as const) {
+    assert.deepEqual(what({ action }), { key: `accounts.action.${action}`, values: { name: "bob" } })
+  }
   assert.deepEqual(what({ action: "unknown" }), { key: "accounts.action.unknown", values: { name: "bob" } })
 })
 
@@ -395,6 +427,16 @@ test("the toast of a new password counts the tokens that it ended", () => {
   })
   assert.deepEqual(ownPasswordPhrase(0), { key: "yourAccount.changed", values: {} })
   assert.deepEqual(ownPasswordPhrase(1), { key: "yourAccount.changedTokens", values: { count: 1 } })
+})
+
+test("the toast of a switch counts the sessions that ended or the tokens that work again", () => {
+  const values = { name: "grace" }
+  for (const none of [undefined, 0]) {
+    assert.deepEqual(turnedOffPhrase("grace", none), { key: "accounts.turnedOff", values })
+    assert.deepEqual(turnedOnPhrase("grace", none), { key: "accounts.turnedOn", values })
+  }
+  assert.deepEqual(turnedOffPhrase("grace", 1), { key: "accounts.turnedOffSessions", values: { ...values, count: 1 } })
+  assert.deepEqual(turnedOnPhrase("grace", 2), { key: "accounts.turnedOnTokens", values: { ...values, count: 2 } })
 })
 
 test("the shown token arms Close with its own words, not with Discard changes", () => {

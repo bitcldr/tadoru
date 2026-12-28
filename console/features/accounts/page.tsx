@@ -12,6 +12,7 @@ import { NewAccountDialog } from "@/features/accounts/new-form"
 import { PasswordDialog } from "@/features/accounts/password-form"
 import { AccountTable, type RowActions } from "@/features/accounts/table"
 import { useEndAccountSessions } from "@/features/accounts/sessions"
+import { useAccountSwitch } from "@/features/accounts/switch"
 import { TokenTable, useRevoke } from "@/features/accounts/tokens"
 import { Ask } from "@/components/feedback/ask"
 import { OlderFooter } from "@/components/feedback/older-pages"
@@ -31,7 +32,7 @@ import {
 } from "@/features/accounts/reads"
 import { ACCOUNTS_TABS, accountsTab } from "@/features/accounts/tabs"
 import { useQuestion } from "@/features/accounts/use-question"
-import { accountRows, historyRows, tokenRows } from "@/features/accounts/view"
+import { accountRows, hasAdminRights, historyRows, tokenRows } from "@/features/accounts/view"
 import { useAddressTab, useOpenTab } from "@/hooks/use-address-tab"
 import type { AccountRow } from "@/lib/api/accounts"
 import { keys, restartPages } from "@/lib/api/keys"
@@ -52,7 +53,7 @@ export function Accounts() {
   const tokens = useQuery(tokensQuery())
   const history = useInfiniteQuery(accountHistoryQuery())
   const { data: sessions, isFetching: readingSessions, refetch: sessionsAgain } = useQuery(sessionsQuery("all"))
-  const { isFetching: readingGroups, refetch: groupsAgain } = useQuery(groupsQuery())
+  const { data: groups, isFetching: readingGroups, refetch: groupsAgain } = useQuery(groupsQuery())
   const readingHistory = history.isFetching && !history.isFetchingNextPage
   const reading = accountsRead.isFetching || tokens.isFetching || readingGroups || readingSessions || readingHistory
   const accounts = accountsRead.data
@@ -97,6 +98,7 @@ export function Accounts() {
   const groupsTab = useRef<HTMLButtonElement>(null)
   const sessionsTab = useRef<HTMLButtonElement>(null)
   const endAll = useEndAccountSessions(accountsTabRef)
+  const power = useAccountSwitch(accountsTabRef)
   // The tokens and the sessions of the account end with it. The server
   // refuses to remove the last administrator who can log in.
   const { mutateAsync: sendRemove } = useMutation(removeChange())
@@ -123,7 +125,7 @@ export function Accounts() {
   const openTab = useOpenTab()
   // An admin revokes the token of any account.
   const revoke = useRevoke(tokensTab)
-  const busy = remove.busy || endAll.busy || revoke.busy
+  const busy = remove.busy || endAll.busy || power.busy || revoke.busy
 
   const actions: RowActions = {
     onEdit: setEditing,
@@ -137,6 +139,12 @@ export function Accounts() {
     onEndSessions: (id) => {
       const count = sessions?.filter((each) => each.account === id).length ?? null
       endAll.ask({ id, name: byId(id)?.name ?? id, count })
+    },
+    onSwitch: (id, off) => {
+      const account = byId(id)
+      if (account === null) return
+      if (off) power.turnOff(account)
+      else power.turnOn(account, hasAdminRights(account, groups))
     },
     onRemove: (id) => {
       const account = byId(id)
@@ -256,6 +264,7 @@ export function Accounts() {
         />
       ) : null}
       {endAll.dialog}
+      {power.dialog}
       {revoke.dialog}
     </Page>
   )

@@ -32,6 +32,7 @@ const ACCOUNTS: AccountViewRow[] = [
     display: null,
     role: role("role.admin"),
     password: role("accounts.passwordSet"),
+    off: false,
     changed: "11-20 12:04",
   },
   {
@@ -42,6 +43,7 @@ const ACCOUNTS: AccountViewRow[] = [
     display: "Grace Hopper",
     role: role("role.operator"),
     password: role("accounts.passwordSet"),
+    off: false,
     changed: "11-20 11:02",
   },
 ]
@@ -58,6 +60,7 @@ function actions(log: string[], name: string, waiting = false): RowActions {
     onSessions: (id) => log.push(`${name} sessions ${id}`),
     sessionsTab: { current: null },
     onEndSessions: (id) => log.push(`${name} end sessions ${id}`),
+    onSwitch: (id, off) => log.push(`${name} switch ${id} ${off}`),
     onRemove: (id) => log.push(`${name} remove ${id}`),
     waiting,
   }

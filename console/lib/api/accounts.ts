@@ -17,6 +17,7 @@ export type AccountRow = Gen.AccountRow
 export type AccountChangeRow = Gen.AccountChangeRow
 export type NewAccount = Gen.NewAccount
 export type ChangeAccount = Gen.ChangeAccount
+export type ChangedAccount = Gen.ChangedAccount
 export type NewPassword = Gen.NewPassword
 export type PasswordSet = Gen.PasswordSet
 
@@ -35,9 +36,10 @@ export function createAccount(account: NewAccount, send?: typeof fetch): Promise
   return call(postAccount({ body: account, meta: PROOF_META, fetch: send }))
 }
 
-// Send only the changed fields. An empty display clears it. A role that becomes admin needs the proof
-// of the user.
-export function changeAccount(id: string, change: ChangeAccount, send?: typeof fetch): Promise<Result<AccountRow>> {
+// Send only the changed fields. An empty display clears it. `disabled` turns the account off or on, and
+// the answer counts the sessions that ended or the tokens that work again. A role that becomes admin needs
+// the proof of the user, and so does an account with administrator rights that turns on again.
+export function changeAccount(id: string, change: ChangeAccount, send?: typeof fetch): Promise<Result<ChangedAccount>> {
   return call(patchAccount({ path: { account: id }, body: change, meta: PROOF_META, fetch: send }))
 }
 

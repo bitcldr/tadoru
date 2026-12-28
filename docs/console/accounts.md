@@ -47,7 +47,8 @@ The tab "Accounts" has the button "New account" at the right, and one row for ea
 name:
 
 - "Name": the name that the account uses to log in. Your own row says "(you)" after the name, such
-  as "dana (you)".
+  as "dana (you)". An account that is off has the badge "Off", and nobody can use it
+  ([Turn an account off](#turn-an-account-off)).
 - "Shown as": the shown name of the account, such as "Bob Smith". An account with no shown name
   has an empty cell.
 - "Role": "Administrator", "Operator" or "Viewer". Another word comes from a newer server, with a
@@ -58,7 +59,8 @@ name:
   browser.
 
 At the end of each row is a menu button with three dots. It holds "Edit", "Set password",
-"Show sessions", "End all sessions" and "Remove". Your own row has no menu. It has the link "Your account" instead. There you change your
+"Show sessions", "End all sessions", "Turn off" and "Remove". For an account that is off, "Turn on" takes
+the place of "Turn off". Your own row has no menu. It has the link "Your account" instead. There you change your
 own password.
 
 On a phone, the name and the menu are on the first line of each row. The shown name, the role, the
@@ -121,6 +123,7 @@ These changes need your own password again, although you are logged in:
 - The role "Administrator" for an account that did not have it.
 - A new group with the role "Administrator", or a group that gets this role.
 - A new member of a group with the role "Administrator".
+- "Turn on" for an account that is an administrator, by its own role or by a group.
 
 They last after your session ends. So a person who finds your browser open cannot make them.
 
@@ -136,7 +139,7 @@ its message says how long to wait.
 
 ## Close a panel
 
-"Cancel" closes the panel of "New account", "Edit" or "Set password". Escape, a click outside the
+"Cancel" closes the panel of "New account", "Edit", "Set password" or "Turn on". Escape, a click outside the
 panel, the close button at the top and a swipe close it too. If you changed the form, the panel does
 not close at once. "Cancel" turns red and says "Discard changes", and a line beside it says "Click
 again to close without your changes." Click it again, or press Escape again, to close the panel
@@ -151,6 +154,43 @@ and drop what you typed. To keep the form, click a field: the button says "Cance
 
 When the removal works, a message says "Removed the account bob". A token is a key that a script
 uses in place of a password. The tokens of the account stop working.
+
+## Turn an account off
+
+An account that is off stays, with its password, its tokens, its groups and its history. But nobody can log in
+to it, and a request with one of its tokens fails. Turn an account off if a person is away for a long time, or
+if you think that another person knows its password.
+
+1. Open the menu of the row, and click "Turn off".
+2. Read the question, such as "Turn off the account bob?". The text under it says "Its sessions end now. Its
+   tokens stop working, and work again when you turn it on."
+3. Click "Turn off". To keep the account on, click "Cancel".
+
+A message says how many sessions ended, such as "Turned off the account bob, and ended its 2 sessions". The
+row shows the badge "Off".
+
+The server does not turn off the last administrator who can log in. The question then stays open and shows
+the words of the server. Give another account the role "Administrator" and a password first.
+
+Your own row has no "Turn off", because your session would end at once. Another administrator can turn your
+account off.
+
+### Turn an account on
+
+1. Open the menu of the row, and click "Turn on".
+2. If the account is not an administrator, read the question and click "Turn on".
+3. If the account is an administrator, by its own role or by a group, a panel opens. Type the password that
+   you log in with in "Your password", and click "Turn on". See [Your password](#your-password).
+
+The tokens of the account work again at once, and so does its password. A message says how many tokens work
+again, such as "Turned on the account bob, and its 2 tokens work again".
+
+Did you turn the account off because another person knew its password or a token? Then set a new password
+before you turn it on. A new password ends every token of the account, and the account stays off until you
+turn it on.
+
+If another administrator put the account into a group of administrators after this page read the groups, the
+question shows first. The server then asks for your password, and the panel opens in place of the question.
 
 ## The groups
 
@@ -314,6 +354,8 @@ has three columns:
   - "Changed the role of bob to Viewer"
   - "Changed the shown name of bob"
   - "Set the password of bob"
+  - "Turned off the account bob"
+  - "Turned on the account bob"
   - "Removed the account bob"
   - "Made a token for bob: a dashboard", or "Made a token for bob" for a token with no label
   - "Revoked a token of bob"
@@ -374,6 +416,8 @@ shows as usual. The server gives these refusals:
   [When a list does not load](#when-a-list-does-not-load).
 - "That is the last administrator who can log in": after the change, no
   administrator can log in. Give another account the role "Administrator" and a password first.
+- "That account is gone": another administrator removed the account before your "Turn off" or "Turn on". The
+  list reads again.
 - "That password is too short": the server needs at least 12 characters.
 
 A refusal of your own password shows under "Your password", not at the top. See

@@ -105,6 +105,15 @@ test("changeAccount sends PATCH to the path of the account, with the id encoded,
   assert.deepEqual(result, { ok: true, data: changed, etag: undefined })
 })
 
+test("changeAccount turns an account off with disabled alone, and gives the counts of the answer", async () => {
+  session.set({ identity: ADMIN, csrf: "token-1" })
+  const off = { ...ROW, disabled_at: 1_760_000_200, sessions_ended: 2 }
+  const { calls, send } = stubFetch(() => json(off))
+  const result = await changeAccount("a/b 7", { disabled: true }, send)
+  assert.deepEqual(bodyOf(calls[0]), { disabled: true })
+  assert.deepEqual(result, { ok: true, data: off, etag: undefined })
+})
+
 test("removeAccount sends DELETE to the path of the account with no body, and a 204 is a success", async () => {
   session.set({ identity: ADMIN, csrf: "token-1" })
   const { calls, send } = stubFetch(() => new Response(null, { status: 204 }))

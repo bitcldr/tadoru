@@ -20,9 +20,10 @@ export type OwnPasswordState = {
 
 // The state of the field "Your password", the password of the user that a change needs again. It
 // lives in the form alone, and goes to no storage, no address and no log.
-export function useOwnPassword(): OwnPasswordState {
+// `first` is a refusal that came before the form opened: the form opens with its words under the field.
+export function useOwnPassword(first: Problem | null = null): OwnPasswordState {
   const [value, setValue] = useState("")
-  const [error, setError] = useState<string | null>(null)
+  const [error, setError] = useState<string | null>(first?.title ?? null)
   // The field is enabled again only after the answer, and can come with the refusal itself, so an
   // effect moves the focus. The words of the refusal are a new line under the input, and a focus
   // alone does not scroll to them, so the whole field comes into view.
