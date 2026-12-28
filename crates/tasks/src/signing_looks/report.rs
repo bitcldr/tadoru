@@ -5,12 +5,23 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use arc_swap::ArcSwap;
-use signer::Missing;
+use signer::{KeyFileId, Missing};
 use tadoru_core::{
-    MOST_UNCONFIRMED, ServerDoubt, ServerOrigin, SigningLooks, SigningTask, UnconfirmedServer,
-    ZoneLook,
+    MOST_UNCONFIRMED, RolloverWait, ServerDoubt, ServerOrigin, SigningLooks, SigningTask,
+    UnconfirmedServer, ZoneLook,
 };
 use zone::ZoneId;
+
+use super::steps::Stepped;
+
+/// Why a rollover does not go on: what its last step gave, `of_step`, and else that it is long, as the
+/// look says.
+pub(super) fn with_step(
+    of_look: Option<RolloverWait>,
+    of_step: Option<RolloverWait>,
+) -> Option<RolloverWait> {
+    of_step.or(of_look.filter(|why| *why == RolloverWait::Long))
+}
 
 /// What the task publishes. Its drop publishes the end, an unwind and an abort included.
 pub(super) struct Watch {
@@ -32,6 +43,21 @@ impl Watch {
         let mut report = SigningLooks::clone(&self.report.load());
         report.task = SigningTask::Running;
         report.zones.insert(zone.as_str().to_string(), look);
+        self.report.store(Arc::new(report));
+    }
+
+    /// Say what the last step of the rollover of `zone` gave, with the key file that it began with. A step
+    /// that worked leaves another key file, and the next look comes soon.
+    pub(super) fn stepped(&mut self, zone: &ZoneId, file: KeyFileId, stepped: Stepped) {
+        let mut report = SigningLooks::clone(&self.report.load());
+        let look = report.zones.get_mut(zone.as_str());
+        let Some(look) = look.filter(|look| look.key_file == *file.octets()) else {
+            return;
+        };
+        look.rollover = match stepped {
+            Stepped::Done => None,
+            Stepped::Refused(why) => with_step(look.rollover, why),
+        };
         self.report.store(Arc::new(report));
     }
 

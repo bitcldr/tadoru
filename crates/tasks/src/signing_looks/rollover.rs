@@ -25,6 +25,10 @@ use crate::evidence::ParentShown;
 /// The target of the log events of this module: its path in the crate `tadoru`.
 const TARGET: &str = "tadoru::signing_looks::rollover";
 
+/// How long a step of a rollover can take before a person has to know. The longest wait of a zone whose
+/// servers all confirm is far shorter.
+const LONG: Duration = Duration::from_secs(14 * 24 * 60 * 60);
+
 /// The servers that confirmed each wait of a rollover at one look, by the kind and the serial of the
 /// wait. A server that is behind one of them can still confirm another one.
 pub(super) type ByWait = Vec<((WaitKind, u32), BTreeSet<SocketAddr>)>;
@@ -50,6 +54,8 @@ pub(super) struct Rolled {
     pub(super) confirmed: ByWait,
     /// Each server that a wait still lacks.
     pub(super) missing: Vec<Missing>,
+    /// The rollover took no step for [`LONG`].
+    pub(super) is_long: bool,
 }
 
 /// What comes after the look.
@@ -128,6 +134,13 @@ impl<S: Store> Writer<S> {
             return Default::default();
         }
         let look = shown.look.filter(|_| self.zone.version.frozen().is_none());
+        // Each step brings a key file. A clock in doubt says no time.
+        let brought = self.zone.brought_at.filter(|_| is_changing(KeyRole::Zsk));
+        let is_long = look.is_some_and(|look| look.end().is_ok())
+            && (shown.wall.zip(brought)).is_some_and(|(now, at)| {
+                let ran = now.value().saturating_sub(at.value());
+                u64::try_from(ran).is_ok_and(|ran| Duration::from_secs(ran) > LONG)
+            });
         let stated = self.zone.statements();
         let facts = RolloverFacts {
             file,
@@ -194,6 +207,7 @@ impl<S: Store> Writer<S> {
             next,
             confirmed,
             missing,
+            is_long,
         }
     }
 

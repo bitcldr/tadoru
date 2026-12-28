@@ -257,6 +257,8 @@ struct OfRollover {
     goal: Option<SigningRollover>,
     facts: Vec<SigningFact>,
     frozen: Option<zone::journal::Frozen>,
+    /// When the key file came into the zone.
+    brought_at: Option<UnixSeconds>,
     /// The ZSK whose age a look kept.
     ages: Vec<[u8; 32]>,
     asked: Vec<Asked>,
@@ -311,6 +313,7 @@ impl Disk {
             file: copy(&held.file),
             since: UnixSeconds::new(1),
             brought: Some(Serial::new(SERIAL)),
+            brought_at: None,
             ds_ttl: held.ds_ttl,
             targets: held.targets.clone(),
             restore: None,
@@ -340,6 +343,7 @@ impl Disk {
             version: Arc::new(version),
             goal: of.goal.clone(),
             facts: of.facts.clone(),
+            brought_at: of.brought_at,
             ..zone
         }
     }

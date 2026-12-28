@@ -996,7 +996,8 @@ fn the_values_of_a_secondary_are_named_by_literal() {
                 "renewal_failing",
                 "not_renewed",
                 "expire_too_long",
-                "no_room_for_rollover"
+                "no_room_for_rollover",
+                "rollover_waits"
             ]),
         ),
         (

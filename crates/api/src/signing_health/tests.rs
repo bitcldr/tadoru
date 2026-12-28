@@ -112,7 +112,7 @@ fn report(task: SigningTask, zones: &[(&str, ZoneSigningReport)]) -> SigningRepo
 
 /// The states of the entries of `zones` under `report`, each with its zone.
 fn listed(zones: Vec<zone::Zone>, report: &SigningReport) -> Vec<(String, ZoneHealthState)> {
-    let entries = zones_of(&set(zones), report, at(NOW), true);
+    let entries = zones_of(&set(zones), report, None, at(NOW), true);
     entries
         .into_iter()
         .map(|entry| (entry.zone, entry.state))
@@ -468,4 +468,172 @@ async fn no_report_gives_no_entry() {
     state.signing = None;
     let health = open_health(state).await;
     assert_eq!(entries_of(&health, "static-zone").len(), 0, "{health}");
+}
+
+/// What the task that asks the name servers published of each zone of `zones`, with its apex.
+fn looks(task: SigningTask, zones: &[(&str, &str, Option<RolloverWait>)]) -> SigningLooks {
+    let look = |apex: &str, rollover| tadoru_core::ZoneLook {
+        apex: apex.to_owned(),
+        key_file: [7; 32],
+        at: at(NOW),
+        whole: true,
+        unconfirmed: Vec::new(),
+        cut: false,
+        rollover,
+    };
+    let zones = zones
+        .iter()
+        .map(|(id, apex, why)| ((*id).to_owned(), look(apex, *why)));
+    SigningLooks {
+        task,
+        zones: zones.collect(),
+        writing: false,
+    }
+}
+
+const WAITS: [RolloverWait; 4] = [
+    RolloverWait::NoRsaKey,
+    RolloverWait::FirstDs,
+    RolloverWait::Failing,
+    RolloverWait::Long,
+];
+
+/// A zone whose ZSK does not change has one entry, beside what its signatures need. It has none where
+/// nobody looks any more, for an earlier zone with this id, for a zone that is frozen, stopped or off,
+/// and none where a resolver refuses the answers, which the words call valid.
+/// Breaks: each of these is left out of the rule.
+#[test]
+fn a_rollover_that_waits_is_named_for_the_zone_that_waits() {
+    use ZoneHealthState::{RenewalFailing, RolloverWaits, ZoneSignaturesEnded};
+    let frozen = zone::journal::Frozen {
+        sequence: 1,
+        serial: Serial::new(SERVED),
+        since: 1,
+    };
+    let zone = || signed(plain("a", "a.test"), SERVED);
+    let ended = ZoneSigningReport {
+        first_end: Some(at(NOW - 1)),
+        ..healthy()
+    };
+    let (running, why) = (SigningTask::Running, Some(RolloverWait::Failing));
+    for (case, zone, entry, looks, expected) in [
+        (
+            "waits",
+            zone(),
+            healthy(),
+            looks(running, &[("a", "a.test.", why)]),
+            vec![RolloverWaits],
+        ),
+        (
+            "rolls",
+            zone(),
+            healthy(),
+            looks(running, &[("a", "a.test.", None)]),
+            vec![],
+        ),
+        (
+            "late",
+            zone(),
+            late(None),
+            looks(running, &[("a", "a.test.", why)]),
+            vec![RenewalFailing, RolloverWaits],
+        ),
+        (
+            "ended",
+            zone(),
+            ended,
+            looks(running, &[("a", "a.test.", why)]),
+            vec![ZoneSignaturesEnded],
+        ),
+        (
+            "stopped task",
+            zone(),
+            healthy(),
+            looks(SigningTask::Stopped, &[("a", "a.test.", why)]),
+            vec![],
+        ),
+        (
+            "failed task",
+            zone(),
+            healthy(),
+            looks(SigningTask::Failed, &[("a", "a.test.", why)]),
+            vec![],
+        ),
+        (
+            "other apex",
+            zone(),
+            healthy(),
+            looks(running, &[("a", "b.test.", why)]),
+            vec![],
+        ),
+        (
+            "other zone",
+            zone(),
+            healthy(),
+            looks(running, &[("b", "a.test.", why)]),
+            vec![],
+        ),
+        (
+            "frozen",
+            zone().with_frozen(Some(frozen)),
+            healthy(),
+            looks(running, &[("a", "a.test.", why)]),
+            vec![],
+        ),
+        (
+            "off",
+            zone().with_enabled(false),
+            healthy(),
+            looks(running, &[("a", "a.test.", why)]),
+            vec![],
+        ),
+    ] {
+        let report = report(running, &[("a", entry)]);
+        let zones = set(vec![zone]);
+        let entries = zones_of(&zones, &report, Some(&looks), at(NOW), true);
+        let states: Vec<_> = entries.iter().map(|entry| entry.state).collect();
+        assert_eq!(states, expected, "{case}");
+    }
+}
+
+/// With no credential, each reason of a rollover has words of its own, with no path, no time, no server
+/// and no serial, and they say that the answers stay valid. An account of one zone reads them for that
+/// zone alone. Breaks: two reasons share words. The filter of the zones is not asked.
+#[tokio::test]
+async fn the_words_of_a_rollover_name_nothing_and_no_other_zone() {
+    let mut seen = std::collections::BTreeSet::new();
+    let apex = Name::from_text("static.test").unwrap();
+    for why in WAITS {
+        let (_dir, mut state) = served(from_now(healthy()));
+        let both = [
+            ("static-zone", "static.test.", Some(why)),
+            ("dynamic-zone", "dynamic.test.", Some(why)),
+        ];
+        let looks = arc_swap::ArcSwap::from_pointee(looks(SigningTask::Running, &both));
+        state.signing_looks = Some(crate::Published::new(Arc::new(looks)));
+        let rights = state::Grants::new(
+            [(Section::Node, Level::View)],
+            [(apex.clone(), Level::View)],
+        );
+        let (one, _) = limited_with(&state, &rights.unwrap());
+        let router = crate::testing::router(state.clone(), crate::Door::Api);
+        let (_, _, body) = send(&router, &one, (&Method::GET, "/api/health"), &[], "").await;
+        let part: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(entries_of(&part, "static-zone").len(), 1, "{part}");
+        assert_eq!(entries_of(&part, "dynamic-zone").len(), 0, "{part}");
+
+        let health = open_health(state).await;
+        assert_eq!(entries_of(&health, "dynamic-zone").len(), 1, "{health}");
+        let entries = entries_of(&health, "static-zone");
+        let [entry] = entries[..] else {
+            panic!("{entries:?}");
+        };
+        assert_eq!(entry["state"], "rollover_waits");
+        assert_eq!(entry, entries_of(&part, "static-zone")[0]);
+        let reason = entry["reason"].as_str().unwrap();
+        assert!(reason.contains("valid"), "{reason}");
+        let names = |octet: char| octet.is_ascii_digit() || "/\\@`".contains(octet);
+        assert!(!reason.contains(names), "{reason}");
+        assert!(seen.insert(reason.to_owned()), "{reason}");
+    }
 }

@@ -53,6 +53,7 @@ fn place() -> Place {
             one("192.0.2.3:53", ServerDoubt::Silent, ServerOrigin::History),
         ],
         cut: false,
+        rollover: None,
     };
     let looks = SigningLooks {
         zones: [(String::from("static-zone"), look)].into(),

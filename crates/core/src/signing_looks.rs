@@ -40,6 +40,23 @@ pub struct ZoneLook {
     pub unconfirmed: Vec<UnconfirmedServer>,
     /// Whether `unconfirmed` leaves a server out.
     pub cut: bool,
+    /// Why the change of the ZSK of the zone does not go on, where the task knows a reason that a
+    /// person can look at.
+    pub rollover: Option<RolloverWait>,
+}
+
+/// Why the server does not change the ZSK of a zone. The zone keeps its keys, and its answers stay
+/// valid.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RolloverWait {
+    /// The ZSK is due, and the server makes no RSA key.
+    NoRsaKey,
+    /// The ZSK is due, and the wait for the first DS of the zone is not over.
+    FirstDs,
+    /// The last tries failed, at least two in a row.
+    Failing,
+    /// A change runs, and no step of it came for a long time.
+    Long,
 }
 
 /// A server that did not confirm.

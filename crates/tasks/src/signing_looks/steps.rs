@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use config::{CommandError, NotRolled};
 use signer::KeyFileId;
+use tadoru_core::RolloverWait;
 use tokio::sync::mpsc;
 use tokio::task::{JoinError, JoinHandle};
 use tokio::time::Instant;
@@ -64,6 +65,15 @@ struct Failed {
     next: Instant,
 }
 
+/// What a try gave for the report.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Stepped {
+    /// The zone has its next key file.
+    Done,
+    /// It has the same one, for this reason where a person can look at it.
+    Refused(Option<RolloverWait>),
+}
+
 /// The one that runs.
 struct Running {
     zone: ZoneId,
@@ -78,8 +88,8 @@ pub(super) struct Steps {
     waiting: VecDeque<Work>,
     running: Option<Running>,
     failed: HashMap<ZoneId, Failed>,
-    /// The key file of each zone whose missing RSA key is in the log.
-    needs_rsa: HashMap<ZoneId, KeyFileId>,
+    /// What each zone whose ZSK is due waits for, as its last start said, with its key file.
+    needs: HashMap<ZoneId, (KeyFileId, RolloverWait)>,
 }
 
 impl Steps {
@@ -92,7 +102,18 @@ impl Steps {
     pub(super) fn keep(&mut self, is_there: impl Fn(&ZoneId) -> bool) {
         self.waiting.retain(|work| is_there(work.of().0));
         self.failed.retain(|zone, _| is_there(zone));
-        self.needs_rsa.retain(|zone, _| is_there(zone));
+        self.needs.retain(|zone, _| is_there(zone));
+    }
+
+    /// Why `zone` with the key file `file` does not roll, as its last tries said. The first failure says
+    /// nothing, because it can be one look that came in between.
+    pub(super) fn why(&self, zone: &ZoneId, file: KeyFileId) -> Option<RolloverWait> {
+        let needs = self.needs.get(zone).filter(|(of, _)| *of == file);
+        let failed = self.failed.get(zone).filter(|failed| failed.file == file);
+        let fails = failed.is_some_and(|failed| failed.failures > 1);
+        needs
+            .map(|(_, why)| *why)
+            .or(fails.then_some(RolloverWait::Failing))
     }
 
     /// Put `work` at the end of the queue, unless the last tries of the same step failed and its next
@@ -132,16 +153,25 @@ impl Steps {
         });
     }
 
-    /// Wait for the end of the one that runs, and keep what it says. It never ends where none runs. A
-    /// caller that drops the future loses nothing.
-    pub(super) async fn ended(&mut self) {
-        let Some(running) = self.running.as_mut() else {
+    /// Wait for the end of the one that runs, keep what it says, and give it for the report with its zone
+    /// and the key file that it began with. It never ends where none runs. A caller that drops the future
+    /// loses nothing.
+    pub(super) async fn ended(&mut self) -> (ZoneId, KeyFileId, Stepped) {
+        let ran = match self.running.as_mut() {
+            Some(running) => (&mut running.run).await,
+            None => std::future::pending().await,
+        };
+        let Some(running) = self.running.take() else {
             return std::future::pending().await;
         };
-        let ran = (&mut running.run).await;
-        if let Some(running) = self.running.take() {
-            self.took(running, ran);
-        }
+        let (zone, file) = (running.zone.clone(), running.file);
+        let is_done = matches!(ran, Ok(Ok(_)));
+        self.took(running, ran);
+        let stepped = match is_done {
+            true => Stepped::Done,
+            false => Stepped::Refused(self.why(&zone, file)),
+        };
+        (zone, file, stepped)
     }
 
     fn took(&mut self, of: Running, ran: Result<Result<KeyFileId, NotRolled>, JoinError>) {
@@ -149,7 +179,7 @@ impl Steps {
         let refused = match ran {
             Ok(Ok(_)) => {
                 self.failed.remove(&of.zone);
-                self.needs_rsa.remove(&of.zone);
+                self.needs.remove(&of.zone);
                 tracing::info!(
                     target: TARGET,
                     zone,
@@ -171,15 +201,23 @@ impl Steps {
         };
         match refused {
             // Nothing is wrong, and nothing was signed. The next look asks again.
-            NotRolled::NotFree | NotRolled::Runs | NotRolled::DsNotReady => {}
+            NotRolled::NotFree => {}
+            NotRolled::Runs => drop(self.needs.remove(&of.zone)),
+            NotRolled::DsNotReady => {
+                self.needs.insert(of.zone, (of.file, RolloverWait::FirstDs));
+            }
             // The failures of before were about a step that nobody needs now, so they are not in a row
             // with a later one.
-            NotRolled::NotDue => drop(self.failed.remove(&of.zone)),
+            NotRolled::NotDue => {
+                self.failed.remove(&of.zone);
+                self.needs.remove(&of.zone);
+            }
             // It is decided, and the renewal task ends it. Where that fails too, the key file is still
             // the same one.
             NotRolled::Keys(CommandError::NotSettled { .. }) => self.fails(of.zone, of.file),
             NotRolled::Rsa => {
-                if self.needs_rsa.insert(of.zone.clone(), of.file) != Some(of.file) {
+                let needs = (of.file, RolloverWait::NoRsaKey);
+                if self.needs.insert(of.zone.clone(), needs) != Some(needs) {
                     tracing::warn!(
                         target: TARGET,
                         zone,
@@ -211,6 +249,7 @@ impl Steps {
     }
 
     fn fails(&mut self, zone: ZoneId, file: KeyFileId) {
+        self.needs.remove(&zone);
         let before = self.failed.get(&zone).filter(|failed| failed.file == file);
         let failures = before.map_or(0, |failed| failed.failures).saturating_add(1);
         let next = Instant::now() + again_after(failures);

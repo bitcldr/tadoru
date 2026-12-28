@@ -14,7 +14,7 @@ use resolver::look::{
 };
 use signer::{FirstDs, first_ds_key};
 use state::WaitKind;
-use tadoru_core::{ServerOrigin, UnixSeconds, ZoneLook};
+use tadoru_core::{RolloverWait, ServerOrigin, UnixSeconds, ZoneLook};
 use tokio::sync::mpsc;
 use zone::signed_file::Denial;
 use zone_store::zone_clock::SharedClock;
@@ -278,6 +278,7 @@ pub(super) async fn look<N: Network, S: Store>(
         next,
         confirmed: confirmed_waits,
         missing: of_rollover,
+        is_long,
     } = rolled.unwrap_or_default();
     missing.extend(of_rollover);
     let (unconfirmed, cut) = unconfirmed(&missing, origin);
@@ -299,6 +300,7 @@ pub(super) async fn look<N: Network, S: Store>(
             whole,
             unconfirmed,
             cut,
+            rollover: is_long.then_some(RolloverWait::Long),
         },
     }
 }

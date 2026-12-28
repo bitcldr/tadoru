@@ -12,6 +12,8 @@ use super::super::rows::{Rows, Writer, wait_look};
 use super::super::steps::{Steps, Work};
 use super::*;
 
+mod why;
+
 impl Host {
     /// A zone clock whose waits also go by this host, so time passes for them with no change of a row.
     fn whole_clock(&self, dir: &std::path::Path, boot: u8) -> Arc<SharedClock> {

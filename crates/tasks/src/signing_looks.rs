@@ -46,7 +46,7 @@ use zone::ZoneId;
 use zone_store::zone_clock::{SharedClock, WaitLook};
 
 use debt::Debts;
-use report::Watch;
+use report::{Watch, with_step};
 use rollover::{ByWait, Next};
 use steps::{Steps, Work};
 
@@ -529,7 +529,9 @@ async fn run<N: Network, S: Store>(
                             Next::Start => steps.add(Work::Start(zone.clone(), file)),
                             Next::Step(ready) => steps.add(Work::Step(ready)),
                         }
-                        watch.publish(zone, found.report);
+                        let mut report = found.report;
+                        report.rollover = with_step(report.rollover, steps.why(&zone, file));
+                        watch.publish(zone, report);
                     }
                     // Nobody knows what it saw.
                     None => {
@@ -556,7 +558,7 @@ async fn run<N: Network, S: Store>(
                     memory.held.insert(zone, Instant::now() + wait);
                 }
             }
-            () = steps.ended() => {}
+            (zone, file, stepped) = steps.ended() => watch.stepped(&zone, file, stepped),
             Some((ended, known)) = read_ended(&mut reading) => match ended {
                 Ok(found) => {
                     let busy = looked.values().map(|(zone, _)| zone.clone()).collect();

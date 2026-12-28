@@ -6,7 +6,10 @@
 
 use serde::Serialize;
 use tadoru_core::signing_report::judge;
-use tadoru_core::{RenewalFault, SigningReport, SigningTrouble, UnixSeconds, ZoneSigningReport};
+use tadoru_core::{
+    RenewalFault, RolloverWait, SigningLooks, SigningReport, SigningTask, SigningTrouble,
+    UnixSeconds, ZoneSigningReport,
+};
 use zone_store::zone_clock::ClockSnapshot;
 
 use crate::routes::{ZoneHealth, ZoneHealthState};
@@ -47,13 +50,24 @@ fn entry_of<'a>(zone: &zone::Zone, report: &'a SigningReport) -> Option<&'a Zone
     (entry.serial == served && entry.apex == zone.apex().to_string()).then_some(entry)
 }
 
+/// Why the ZSK of `zone` does not change, as the last look of the task that runs said. A look at an
+/// earlier zone with this id at another apex says nothing. A frozen zone takes no step, and the report
+/// names the freeze.
+fn rollover_of(zone: &zone::Zone, looks: &SigningLooks) -> Option<RolloverWait> {
+    let is_judged = looks.task == SigningTask::Running && zone.frozen().is_none();
+    let look = looks.zones.get(zone.id().as_str()).filter(|_| is_judged)?;
+    look.rollover
+        .filter(|_| zone.signed().is_some() && look.apex == zone.apex().to_string())
+}
+
 /// The entries of each zone of `zones` that this server is to sign and that needs a look at `now`. A
 /// zone can have more than one. A stopped zone has none, because the report names its stop, and it
-/// keeps the serial of a version that it does not serve. `views_every_zone` says whether the reader
-/// can read a count over all zones.
+/// keeps the serial of a version that it does not serve. `looks` is what the task that asks the name
+/// servers published. `views_every_zone` says whether the reader can read a count over all zones.
 pub(crate) fn zones_of(
     zones: &zone::Zones,
     report: &SigningReport,
+    looks: Option<&SigningLooks>,
     now: UnixSeconds,
     views_every_zone: bool,
 ) -> Vec<ZoneHealth> {
@@ -75,10 +89,23 @@ pub(crate) fn zones_of(
                 note: None,
             });
         };
-        if let Some(trouble) = judge(entry, report, now) {
+        let trouble = judge(entry, report, now);
+        if let Some(trouble) = trouble {
             let fault = entry.and_then(|entry| entry.last_try);
             let (state, reason) = words_of(trouble, fault);
             push(state, reason.to_owned());
+        }
+        // The words of a rollover say that the answers stay valid, which is not so here.
+        let is_refused = matches!(
+            trouble,
+            Some(SigningTrouble::Ended | SigningTrouble::FromTheFuture)
+        );
+        let rollover = looks.and_then(|looks| rollover_of(zone, looks));
+        if let Some(why) = rollover.filter(|_| !is_refused) {
+            push(
+                ZoneHealthState::RolloverWaits,
+                rollover_words(why).to_owned(),
+            );
         }
         let Some(entry) = entry else {
             continue;
@@ -108,6 +135,30 @@ pub(crate) fn zones_of(
         }
     }
     listed
+}
+
+/// Why the ZSK of a zone does not change, and what a person can do.
+fn rollover_words(why: RolloverWait) -> &'static str {
+    match why {
+        RolloverWait::NoRsaKey => {
+            "the ZSK of the zone is due for a change, and this server makes no RSA key. The zone \
+             keeps its ZSK, and its answers stay valid"
+        }
+        RolloverWait::FirstDs => {
+            "the ZSK of the zone is due for a change, but the wait for its first DS record is not \
+             over. The answers of the zone stay valid. The server changes the ZSK after that wait. \
+             The signing of the zone says what the wait needs"
+        }
+        RolloverWait::Failing => {
+            "the server cannot change the ZSK of the zone, and the log of the server says why. The \
+             zone keeps its keys, its answers stay valid, and the server tries it again"
+        }
+        RolloverWait::Long => {
+            "the change of the ZSK of the zone took no step for more than two weeks. The answers of \
+             the zone stay valid. Make sure that each name server of the zone answers and has the \
+             newest version of the zone"
+        }
+    }
 }
 
 /// The state of `trouble` with its reason. `fault` is why the last try to renew gave nothing.

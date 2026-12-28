@@ -87,8 +87,8 @@ pub struct Health {
     /// that has a set whose last good signature ends soon or ended, as `signatures_end_soon` and
     /// `signatures_ended` say. A zone that this server signs answers as before, with an entry where its
     /// signatures need a look: `zone_signatures_ended`, `signatures_from_the_future`,
-    /// `renewal_failing`, `not_renewed`, `expire_too_long` or `no_room_for_rollover`. Absent where no
-    /// zone has a state to name.
+    /// `renewal_failing`, `not_renewed`, `expire_too_long`, `no_room_for_rollover` or
+    /// `rollover_waits`. Absent where no zone has a state to name.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub zones: Vec<ZoneHealth>,
     /// Each name that gives SERVFAIL for its signing, with no zone that is on there: the zone is gone or
@@ -713,6 +713,9 @@ pub enum ZoneHealthState {
     ExpireTooLong,
     /// As before: the server has no room for a change of the key of the zone.
     NoRoomForRollover,
+    /// As before: the ZSK of a zone that this server signs is due and does not change, or its change
+    /// took no step for two weeks. The answers stay valid.
+    RolloverWaits,
 }
 
 /// The `zones` list of the health answer, in the order given. A zone of `secondaries` stopped with
@@ -1368,10 +1371,12 @@ pub(super) async fn health(
     let zones = with_unchecked(&snapshot.zones, &snapshot.secondaries, zones);
     let zones = with_ends(&snapshot.zones, &snapshot.secondaries, zones, wall);
     let views_every_zone = part.as_ref().is_none_or(|caller| caller.views_every_zone());
+    let looks = state.signing_looks.as_ref().map(|looks| looks.load());
     let of_signing = state.signing.as_ref().map(|report| {
         crate::signing_health::zones_of(
             &snapshot.zones,
             &report.load(),
+            looks.as_deref().map(|looks| &**looks),
             UnixSeconds::of(wall),
             views_every_zone,
         )

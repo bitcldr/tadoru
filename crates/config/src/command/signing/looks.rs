@@ -42,6 +42,8 @@ pub struct SignedZone {
     pub since: UnixSeconds,
     /// The serial of the version that brought the key file, `None` where nothing says it.
     pub brought: Option<Serial>,
+    /// When that version came, by the clock of the host.
+    pub brought_at: Option<UnixSeconds>,
     /// The TTL of each DS set that a parent server showed: the largest one that is known, and
     /// whether one was seen whose TTL is not known.
     pub ds_ttl: DsTtlSeen,
@@ -300,6 +302,7 @@ impl SigningHandle<'_> {
                 file,
                 since: served.since,
                 brought: served.brought.map(|brought| brought.serial),
+                brought_at: served.brought.map(|brought| brought.at),
                 ds_ttl: parent.map(|row| row.ds_ttl).unwrap_or_default(),
                 targets: settings::notify::targets_of(&zone, defaults)
                     .targets()
