@@ -297,10 +297,11 @@ impl Ask<'_> {
     ///
     /// # Errors
     ///
-    /// [`StoreError::Failed`] where the deadline passes in the queue, in the busy handler, or before
-    /// the first statement: the body then never ran, and the write writes nothing later. The error
-    /// of `body`, and the error of SQLite where the begin or the commit fails: [`StoreError::Unwritten`]
-    /// where the disk did not take it.
+    /// [`StoreError::Failed`] where the deadline passes in the queue of this process, or before the first
+    /// statement. [`StoreError::Unwritten`] where it passes in the busy handler, because another
+    /// connection holds the file. In each of these the body never ran, and the write writes nothing
+    /// later. The error of `body`, and the error of SQLite where the begin or the commit fails:
+    /// [`StoreError::Unwritten`] where the disk did not take it.
     pub fn write<T>(
         self,
         connection: &mut Connection,

@@ -417,14 +417,17 @@ impl StoreError {
     }
 
     /// The error of a write in `operation`: [`StoreError::Unwritten`] where the code of SQLite says that
-    /// the disk did not take it, and [`StoreError::Failed`] for each other code. A wrong checksum and a
-    /// damaged file system are errors of the disk for SQLite, but they are damage.
+    /// the disk did not take it, and [`StoreError::Failed`] for each other code. A wrong checksum, a damaged
+    /// file system and a file that ends inside a page are errors of the disk for SQLite, but they are
+    /// damage: a retry gives the same answer.
     pub fn unwritten(operation: &'static str, error: &rusqlite::Error) -> Self {
         use rusqlite::ErrorCode::{DatabaseBusy, DiskFull, ReadOnly, SystemIoFailure};
         let is_damage = |code| {
             matches!(
                 code,
-                rusqlite::ffi::SQLITE_IOERR_DATA | rusqlite::ffi::SQLITE_IOERR_CORRUPTFS
+                rusqlite::ffi::SQLITE_IOERR_DATA
+                    | rusqlite::ffi::SQLITE_IOERR_CORRUPTFS
+                    | rusqlite::ffi::SQLITE_IOERR_SHORT_READ
             )
         };
         match error.sqlite_error() {
@@ -552,7 +555,7 @@ mod tests {
     /// Only an error of the disk, no room, a file for reading and a lock say that the disk did not take
     /// a write.
     /// Breaks: match on each `SqliteFailure`. Look at the first octet of the code alone, and a wrong
-    /// checksum counts.
+    /// checksum counts. Leave the file that ends inside a page out.
     #[test]
     fn the_code_of_sqlite_tells_a_disk_that_takes_no_write_from_damage() {
         use rusqlite::ffi;
@@ -581,6 +584,7 @@ mod tests {
             ffi::SQLITE_LOCKED,
             ffi::SQLITE_IOERR_DATA,
             ffi::SQLITE_IOERR_CORRUPTFS,
+            ffi::SQLITE_IOERR_SHORT_READ,
         ] {
             assert!(!is_unwritten(code), "{code}");
         }

@@ -800,17 +800,20 @@ fn a_zone_with_no_proof_waits_for_the_disk_alone() {
     }
 }
 
+/// An index that each write of a row of the witness writes too, and that no read of the rows needs.
+const WITH_INDEX: &str =
+    "DROP TABLE rekey_pending; CREATE TABLE rekey_pending (apex BLOB, other TEXT);
+     CREATE INDEX damaged ON rekey_pending (other);
+     CREATE TRIGGER no_write BEFORE UPDATE ON witness
+     BEGIN INSERT INTO rekey_pending VALUES (x'00', 'a'); END;";
+
 /// Before each write of a row of the witness, write to an index of zeros. The next start gets it once it
 /// has read the store, because the open of the store looks at each index.
 fn damage_at_the_read(fixture: &Fixture) {
     let file = fixture.root().join(state::STATE_FILE);
     AT_READ.set(Some(Box::new(move || {
         let connection = rusqlite::Connection::open(&file).unwrap();
-        let index = "DROP TABLE rekey_pending; CREATE TABLE rekey_pending (apex BLOB, other TEXT);
-             CREATE INDEX damaged ON rekey_pending (other);
-             CREATE TRIGGER no_write BEFORE UPDATE ON witness
-             BEGIN INSERT INTO rekey_pending VALUES (x'00', 'a'); END;";
-        connection.execute_batch(index).unwrap();
+        connection.execute_batch(WITH_INDEX).unwrap();
         let number = |sql: &str| connection.query_row(sql, [], |row| row.get::<_, usize>(0));
         let root = number("SELECT rootpage FROM sqlite_schema WHERE name = 'damaged'").unwrap();
         let size = number("PRAGMA page_size").unwrap();
@@ -823,17 +826,41 @@ fn damage_at_the_read(fixture: &Fixture) {
     })));
 }
 
+/// Cut the log of the store inside the page of an index right before the next start reads a version. Only
+/// a write of a row of the witness meets that page.
+fn cut_at_the_read(fixture: &Fixture) {
+    let file = fixture.root().join(state::STATE_FILE);
+    AT_READ.set(Some(Box::new(move || {
+        let connection = rusqlite::Connection::open(&file).unwrap();
+        connection.execute_batch(WITH_INDEX).unwrap();
+        connection.execute_batch("REINDEX damaged").unwrap();
+        let number = |sql: &str| connection.query_row(sql, [], |row| row.get::<_, usize>(0));
+        let root = number("SELECT rootpage FROM sqlite_schema WHERE name = 'damaged'").unwrap();
+        let size = number("PRAGMA page_size").unwrap();
+        let log = file.with_file_name(format!("{}-wal", state::STATE_FILE));
+        let octets = std::fs::read(&log).unwrap();
+        let frame = octets.len() - size - 24;
+        let page = u32::from_be_bytes(octets[frame..][..4].try_into().unwrap());
+        assert_eq!(usize::try_from(page).unwrap(), root);
+        let log = std::fs::OpenOptions::new().write(true).open(&log).unwrap();
+        log.set_len(u64::try_from(frame + 24 + size / 2).unwrap())
+            .unwrap();
+    })));
+}
+
 /// An error that is not one of a disk that takes no write ends the start, and no file changed: a rule of
-/// the store that the write breaks, and damage of the store that the reads do not meet.
-/// Break: each error of SQLite counts as a disk that takes no write.
+/// the store that the write breaks, and damage of the store that the reads do not meet. A file that ends
+/// inside a page is such damage, and SQLite calls it an error of the disk.
+/// Breaks: each error of SQLite counts as a disk that takes no write. A file that ends inside a page does.
 #[test]
 fn a_start_ends_where_the_store_is_damaged() {
     for change in ["frame", "named"] {
-        for says in ["a rule, for a test", "malformed"] {
+        for says in ["a rule, for a test", "malformed", "disk I/O error"] {
             let fixture = prepared(change);
             let (serial, before) = (fixture.serial(), fixture.octets());
             match says {
                 "malformed" => damage_at_the_read(&fixture),
+                "disk I/O error" => cut_at_the_read(&fixture),
                 _ => fail_writes(&fixture, "", "SELECT RAISE(ABORT, 'a rule, for a test')"),
             }
             let done = fixture.start().map(|(_, live)| answers(&live, APEX));
@@ -849,42 +876,82 @@ fn a_start_ends_where_the_store_is_damaged() {
     }
 }
 
-/// Give the row of `name` another serial from outside, once the next start has it.
-fn changes_at_the_read(fixture: &Fixture, name: &str) {
+/// The two changes of another program: another serial, and a fence alone.
+const CHANGES: [&str; 2] = ["serial = 900", "state = 'fenced'"];
+
+/// Make `change` in the row of `name` from outside, once the next start has it.
+fn changes_at_the_read(fixture: &Fixture, name: &str, change: &str) {
     let file = fixture.root().join(state::STATE_FILE);
-    let sql = format!("UPDATE witness SET serial = 900 WHERE name LIKE '{name}%'");
+    let sql = format!("UPDATE witness SET {change} WHERE name LIKE '{name}%'");
     AT_READ.set(Some(Box::new(move || {
         let connection = rusqlite::Connection::open(file).unwrap();
         assert_eq!(connection.execute(&sql, []).unwrap(), 1);
     })));
 }
 
-/// Another program changes the row after the server read it. The start ends then, whether the disk takes
-/// the write of the start or not, and no file changed. A row of another zone counts too, where the write
-/// moves a row.
-/// Breaks: the rows are not compared after a failed write. Only those of the write are.
+/// Another program changes the row after the server read it: its serial, or its state alone. The start
+/// ends then, whether the disk takes the write of the start or not, and no file changed. A row of another
+/// zone counts too, where the write moves a row.
+/// Breaks: the rows are not compared after a failed write. Only those of the write are. The state of a
+/// row does not count.
 #[test]
 fn a_start_ends_where_a_row_changed() {
-    for takes in [false, true] {
+    for (takes, change) in [false, true]
+        .into_iter()
+        .flat_map(|takes| CHANGES.map(|one| (takes, one)))
+    {
         let fixture = prepared("named");
         let before = fixture.octets();
         if !takes {
-            stop_writes(&fixture, "WHEN NEW.serial = OLD.serial");
+            stop_writes(&fixture, "WHEN NEW.served_at != OLD.served_at");
         }
-        changes_at_the_read(&fixture, "example.test");
+        changes_at_the_read(&fixture, "example.test", change);
         let refused = fixture.start().map(drop).unwrap_err().to_string();
-        assert!(refused.contains("a row changed"), "{takes}: {refused}");
-        assert!(fixture.octets() == before, "{takes}");
+        assert!(
+            refused.contains("a row changed"),
+            "{takes}, {change}: {refused}"
+        );
+        assert!(fixture.octets() == before, "{takes}, {change}");
     }
-    // The version of the other zone has its name, so no write of the start is for its row.
-    let (fixture, alpha, header) = with_alpha(0);
-    settle(&fixture.root(), alpha.id(), alpha.apex(), &header).unwrap();
-    fixture.prepare(3, fixture.frame.clone());
-    stop_writes(&fixture, "WHEN OLD.name LIKE 'example.test%'");
-    changes_at_the_read(&fixture, "alpha.test");
-    let refused = fixture.start().map(drop);
-    let refused = refused.unwrap_err().to_string();
+    for change in CHANGES {
+        // The version of the other zone has its name, so no write of the start is for its row.
+        let (fixture, alpha, header) = with_alpha(0);
+        settle(&fixture.root(), alpha.id(), alpha.apex(), &header).unwrap();
+        fixture.prepare(3, fixture.frame.clone());
+        stop_writes(&fixture, "WHEN OLD.name LIKE 'example.test%'");
+        changes_at_the_read(&fixture, "alpha.test", change);
+        let refused = fixture.start().map(drop).unwrap_err().to_string();
+        assert!(refused.contains("a row changed"), "{change}: {refused}");
+    }
+}
+
+/// Another program writes the row that the start would move to, and the disk then takes no write. The
+/// question before the writes moved nothing, so that row is no row of the start, and the start ends.
+/// The row has its value already, so the write that fails is the one beside it.
+/// Break: each write of the start can have moved the row.
+#[test]
+fn a_move_that_the_start_did_not_make_ends_it() {
+    let fixture = Fixture::new();
+    let version = fixture.prepare(3, fixture.frame.clone()).version();
+    let before = fixture.octets();
+    let digest: String = (version.digest.octets().iter())
+        .map(|octet| format!("{octet:02x}"))
+        .collect();
+    let file = fixture.root().join(state::STATE_FILE);
+    let sql = format!(
+        "UPDATE witness SET serial = {}, digest = x'{digest}' WHERE name LIKE 'example.test%';
+         {NO_ROOM_TABLE}
+         CREATE TRIGGER no_write BEFORE INSERT ON served_signed BEGIN {TAKES_NONE}; END;",
+        version.serial.value(),
+    );
+    AT_READ.set(Some(Box::new(move || {
+        let connection = rusqlite::Connection::open(file).unwrap();
+        connection.execute_batch(&sql).unwrap();
+    })));
+    let refused = fixture.start().map(drop).unwrap_err().to_string();
     assert!(refused.contains("a row changed"), "{refused}");
+    assert_eq!(fixture.serial(), version.serial.value());
+    assert!(fixture.octets() == before);
 }
 
 /// The write went in and its sync failed, so nothing says that it stands. The zone stops with its file,

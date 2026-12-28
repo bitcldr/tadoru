@@ -16,7 +16,7 @@ use std::sync::Arc;
 
 use dns_proto::Name;
 use settings::live::Snapshot;
-use state::{BaseRow, NewRow, SignedServe, StoreError, WitnessRow};
+use state::{BaseRow, NewRow, SignedServe, StoreError, WitnessRow, WitnessState};
 use tadoru_core::{Revision, UnixSeconds};
 use zone::signed_file::{
     Base, Change, FailureClass, Header, OtherSource, SignedFile, SignedFileError,
@@ -362,9 +362,36 @@ pub(super) fn is_refusal(error: &StoreError) -> bool {
     )
 }
 
-/// What a row says of the version that counts. A proof moves only the time of a row.
-fn value_of(row: Option<&WitnessRow>) -> Option<(dns_proto::Serial, Option<[u8; 32]>, u16)> {
-    row.map(|row| (row.serial, row.digest, row.digest_version))
+/// A write of the start, or the question whether the store takes it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Wrote {
+    /// The question before the writes. It writes nothing.
+    Nothing,
+    /// The proof, which moves only the time of a row.
+    Proof,
+    /// The move of the rows, after the proof.
+    Moves,
+}
+
+/// Whether `found` is `judged` whole. With `is_proven` only the time can differ.
+fn is_same_row(judged: Option<&WitnessRow>, found: Option<&WitnessRow>, is_proven: bool) -> bool {
+    let mut judged = judged.cloned();
+    if let (true, Some(judged), Some(found)) = (is_proven, &mut judged, found) {
+        judged.served_at = found.served_at;
+    }
+    judged.as_ref() == found
+}
+
+/// Whether `found` is the row that `to` made of `judged`.
+fn is_moved(judged: Option<&WitnessRow>, found: Option<&WitnessRow>, to: &SignedServe) -> bool {
+    found.is_some_and(|found| {
+        found.first == judged.map_or(to.row.serial, |judged| judged.first)
+            && found.serial == to.row.serial
+            && found.digest == Some(to.row.digest)
+            && found.digest_version == to.row.digest_version
+            && found.state == WitnessState::Served
+            && found.zone_id.as_deref() == Some(to.zone_id.as_str())
+    })
 }
 
 fn row_changed() -> StoreError {
@@ -803,15 +830,15 @@ impl Locked<'_> {
 
     /// What a write of the start gave, or the error of a disk that did not take it. Such a write can have
     /// no known end, and an earlier read says nothing of the store that stands. So the rows of `judged`
-    /// are read again, and each one is still the one that the start judged, or the one that the start
-    /// itself moves it to.
+    /// are read again, and each one is still the one that the start judged. Only the move of the rows can
+    /// have made the one that the start moves it to.
     ///
     /// # Errors
     ///
     /// Each other error of the write, a read that fails, and a row that changed.
     fn or_no_write<T>(
         &self,
-        done: Result<T, StoreError>,
+        (wrote, done): (Wrote, Result<T, StoreError>),
         judged: &[Judged],
     ) -> Result<Result<T, StoreError>, StoreError> {
         let error = match done {
@@ -824,10 +851,10 @@ impl Locked<'_> {
         };
         held.reload()?;
         let stands = |one: &Judged| {
-            let row = value_of(held.row_at(&one.key));
+            let (was, found) = (one.row.as_ref(), held.row_at(&one.key));
             let moves = (one.version.as_ref()).and_then(|version| version.moves.as_ref());
-            let moved = moves.map(|to| (to.row.serial, Some(to.row.digest), to.row.digest_version));
-            row == value_of(one.row.as_ref()) || (moved.is_some() && row == moved)
+            is_same_row(was, found, wrote != Wrote::Nothing && one.proves)
+                || (wrote == Wrote::Moves && moves.is_some_and(|to| is_moved(was, found, to)))
         };
         match judged.iter().all(stands) {
             true => Ok(Err(error)),
@@ -844,7 +871,9 @@ impl Locked<'_> {
         now: UnixSeconds,
     ) -> Result<Result<Option<StoreError>, StoreError>, CommandError> {
         match self.refusal_of(moves, active, now) {
-            Err(CommandError::Storage(error)) => Ok(self.or_no_write(Err(error), judged)?),
+            Err(CommandError::Storage(error)) => {
+                Ok(self.or_no_write((Wrote::Nothing, Err(error)), judged)?)
+            }
             refused => refused.map(Ok),
         }
     }
@@ -994,11 +1023,13 @@ impl Locked<'_> {
             .collect();
         if !keys.is_empty() {
             let proved = self.on_store(active, |store, basis| store.prove_rows(&keys, basis, now));
-            match self.or_no_write(proved, judged)? {
+            match self.or_no_write((Wrote::Proof, proved), judged)? {
                 Ok(rows) => {
                     let before = judged.iter().filter(|one| one.proves).map(|one| &one.row);
-                    let value = |row: &Option<WitnessRow>| value_of(row.as_ref());
-                    if rows.iter().map(value).ne(before.map(value)) {
+                    let is_same = |(was, found): (&Option<_>, &Option<_>)| {
+                        is_same_row(was.as_ref(), found.as_ref(), true)
+                    };
+                    if !before.zip(&rows).all(is_same) {
                         return Err(row_changed().into());
                     }
                 }
@@ -1012,7 +1043,7 @@ impl Locked<'_> {
             let moved = self.on_store(active, |store, basis| {
                 store.serve_signed(&writes, basis, now)
             });
-            if let Err(error) = self.or_no_write(moved, judged)? {
+            if let Err(error) = self.or_no_write((Wrote::Moves, moved), judged)? {
                 (judged.iter_mut().filter(|one| moves(one).is_some()))
                     .for_each(|one| one.has_no_proof(&error));
             }
