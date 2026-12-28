@@ -5,7 +5,7 @@ import assert from "node:assert/strict"
 
 import { screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
-import { beforeEach, test, vi } from "vitest"
+import { beforeEach, onTestFinished, test, vi } from "vitest"
 
 import { AccountsPage } from "@/features/accounts/admin-page"
 import i18n from "@/i18n"
@@ -495,4 +495,160 @@ test("an administrator who leaves the last group that made them one sees the pag
   assert.equal((await screen.findByText(words("accounts.adminOnly"))).textContent, words("accounts.adminOnly"))
   assert.equal(screen.queryByRole("dialog") === null, true)
   assert.deepEqual(toasts, [["saved", words("groups.takenOut", { account: "ada", name: "dns-team" })]])
+})
+
+async function openRights(user: User, name: string) {
+  await user.click(within(await openPanel(user, name)).getByRole("button", { name: words("rights.edit") }))
+  return screen.findByRole("dialog", { name: words("rights.editOf", { name }) })
+}
+async function pickLevel(user: User, form: HTMLElement, label: string, level: string) {
+  await user.click(within(form).getByRole("combobox", { name: label }))
+  await user.click(await screen.findByRole("option", { name: level }))
+}
+const levelIn = (form: HTMLElement, label: string) =>
+  within(form).getByRole("combobox", { name: label }).querySelector("[data-slot=combobox-value]")?.textContent ??
+  within(form).getByRole("combobox", { name: label }).textContent
+const isClosed = (title: string) =>
+  waitFor(() => assert.equal(screen.queryByRole("dialog", { name: title }) === null, true))
+
+// The server holds one group with its rights and a tag. `answer` can refuse a save.
+function playRights(start: AccountGroup, answer?: (attempt: number) => Response | undefined) {
+  const held = { group: start }
+  let attempt = 0
+  const played = serve((request, path) => {
+    if (path === "/api/accounts") return json(ACCOUNTS)
+    if (path === "/api/sessions") return json({ sessions: [] })
+    if (path === "/api/account-groups") return json([held.group])
+    if (path !== "/api/account-groups/g1/rights") return json([])
+    const refused = answer?.(attempt++)
+    if (refused) return refused
+    return (request.clone().json() as Promise<AccountGroup["rights"]>).then((rights) => {
+      held.group = { ...held.group, rights, tag: '"t9"' }
+      return json({ rights, tag: '"t9"' })
+    })
+  })
+  return { ...played, held }
+}
+const RIGHTS_PATH = "/api/account-groups/g1/rights"
+const STALE = () => problem(409, { type: "/problems/stale-rights", title: "The rights changed while you were looking" })
+
+test("Edit rights sends the whole set with the tag, and the panel comes back with the new rights", async () => {
+  const user = userEvent.setup()
+  const { calls } = playRights({ ...GROUP, role: "viewer" })
+  open()
+  const form = await openRights(user, "dns-team")
+  assert.ok(form.textContent?.includes(words("rights.roleGives", { role: "Viewer", level: "View" })))
+  await pickLevel(user, form, "Query log", "View and clear")
+  await pickLevel(user, form, words("rights.levelOf", { zone: "home.lan" }), "View")
+  await user.click(within(form).getByRole("button", { name: words("rights.addZone") }))
+  await waitFor(() => assert.equal(activeLabel(), words("rights.zoneName")))
+  await user.keyboard("lab.lan{Escape}")
+  await send(user, form, "rights.save")
+  await waitFor(() => assert.deepEqual(toasts, [["saved", words("groups.rightsSaved", { name: "dns-team" })]]))
+  assert.deepEqual(await bodiesOf(calls, "PUT", RIGHTS_PATH), [
+    {
+      sections: [
+        { section: "blocking", level: "modify" },
+        { section: "queries", level: "delete" },
+      ],
+      zones: [
+        { zone: "home.lan.", level: "view" },
+        { zone: "lab.lan", level: "view" },
+      ],
+    },
+  ])
+  assert.equal(new Headers(callsTo(calls, "PUT", RIGHTS_PATH)[0]?.init.headers).get("if-match"), '"t1"')
+  const panel = await screen.findByRole("dialog", { name: "dns-team" })
+  await waitFor(() => assert.equal(within(panel).getAllByText("View and clear").length, 1))
+  await waitFor(() => assert.equal(document.activeElement?.textContent, words("rights.edit")))
+})
+
+test("a save with no change sends nothing, and a zone with no name stays in the form", async () => {
+  const user = userEvent.setup()
+  const { calls } = playRights(GROUP)
+  open()
+  const form = await openRights(user, "dns-team")
+  await user.click(within(form).getByRole("button", { name: words("rights.addZone") }))
+  await send(user, form, "rights.save")
+  const line = await within(form).findByText(words("rights.zoneMissing"))
+  const input = within(form).getByRole("combobox", { name: words("rights.zoneName") })
+  assert.equal((input.getAttribute("aria-describedby") ?? "").split(" ").includes(line.id), true)
+  await waitFor(() => assert.equal(document.activeElement === input, true))
+  await user.click(
+    within(form).getByRole("button", { name: words("rights.remove", { zone: words("rights.newZone") }) }),
+  )
+  await waitFor(() => assert.equal(document.activeElement?.textContent, words("rights.addZone")))
+  await send(user, form, "rights.save")
+  await isClosed(words("rights.editOf", { name: "dns-team" }))
+  assert.equal(callsTo(calls, "PUT", RIGHTS_PATH).length, 0)
+})
+
+test("rights that somebody changed keep the edits, name the changes, and go with the new tag", async () => {
+  const user = userEvent.setup()
+  const { calls, held } = playRights(GROUP, (attempt) => (attempt === 0 ? STALE() : undefined))
+  open()
+  const form = await openRights(user, "dns-team")
+  await pickLevel(user, form, "Blocking", "View")
+  const theirs: AccountGroup["rights"] = { sections: [{ section: "cache", level: "view" }], zones: GROUP.rights.zones }
+  held.group = { ...GROUP, rights: theirs, tag: '"t2"' }
+  await send(user, form, "rights.save")
+  const kept = words("rights.movedKept", { what: "Blocking", level: "Nothing", mine: "View" })
+  const box = (await within(form).findByText(kept)).closest("[role=alert]")
+  assert.ok(box?.textContent?.includes(words("rights.movedTo", { what: "Cache", level: "View" })))
+  await waitFor(() => assert.equal(document.activeElement === box, true))
+  assert.equal(levelIn(form, "Blocking")?.startsWith("View"), true)
+  await send(user, form, "rights.save")
+  await waitFor(() => assert.equal(toasts.length, 1))
+  assert.deepEqual((await bodiesOf(calls, "PUT", RIGHTS_PATH))[1], {
+    sections: [
+      { section: "blocking", level: "view" },
+      { section: "cache", level: "view" },
+    ],
+    zones: GROUP.rights.zones,
+  })
+  assert.equal(new Headers(callsTo(calls, "PUT", RIGHTS_PATH)[1]?.init.headers).get("if-match"), '"t2"')
+})
+
+test("a save whose answer got lost counts as saved at the next try", async () => {
+  const user = userEvent.setup()
+  const { held } = playRights(GROUP, STALE)
+  open()
+  const form = await openRights(user, "dns-team")
+  await pickLevel(user, form, "Blocking", "Nothing")
+  held.group = { ...GROUP, rights: { ...GROUP.rights, sections: [] }, tag: '"t2"' }
+  await send(user, form, "rights.save")
+  await waitFor(() => assert.deepEqual(toasts, [["saved", words("groups.rightsSaved", { name: "dns-team" })]]))
+})
+
+test("each refusal of the rights shows at its place, and the form keeps its values", async () => {
+  const user = userEvent.setup()
+  const answers = [
+    problem(422, {
+      type: "/problems/invalid-rights",
+      title: "Those are not rights that this server can give",
+      detail: "is not the name of a zone, such as home.lan",
+      setting: "zones[1].zone",
+    }),
+    problem(409, { type: "/problems/too-many-rights", title: "The server holds too many rights on zones" }),
+    problem(404, { type: "/problems/not-found", title: "No group" }),
+  ]
+  playRights(GROUP, (attempt) => answers[attempt])
+  open()
+  const form = await openRights(user, "dns-team")
+  await user.click(within(form).getByRole("button", { name: words("rights.addZone") }))
+  await user.keyboard("a..b{Escape}")
+  const scrolls = vi.spyOn(Element.prototype, "scrollIntoView")
+  onTestFinished(() => scrolls.mockRestore())
+  await send(user, form, "rights.save")
+  await within(form).findByText("a..b: is not the name of a zone, such as home.lan")
+  const input = within(form).getByRole<HTMLInputElement>("combobox", { name: words("rights.zoneName") })
+  await waitFor(() => assert.equal(document.activeElement === input, true))
+  assert.equal((scrolls.mock.contexts.at(-1) as Element).textContent?.startsWith("a..b: "), true)
+  await send(user, form, "rights.save")
+  const line = await within(form).findByText("The server holds too many rights on zones")
+  await waitFor(() => assert.equal(document.activeElement === line.parentElement, true))
+  assert.equal(input.value, "a..b")
+  await send(user, form, "rights.save")
+  await waitFor(() => assert.deepEqual(toasts, [["info", words("groups.gone")]]))
+  await isClosed(words("rights.editOf", { name: "dns-team" }))
 })

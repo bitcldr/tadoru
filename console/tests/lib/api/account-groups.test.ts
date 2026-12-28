@@ -8,6 +8,7 @@ import {
   deleteGroup,
   readAccountGroups,
   removeMember,
+  setGroupRights,
 } from "../../../lib/api/account-groups.ts"
 import { setUnauthorizedHandler } from "../../../lib/api/client.ts"
 import * as session from "../../../lib/session/store.ts"
@@ -88,4 +89,21 @@ test("a 401 that names the proof keeps the session, and another 401 ends it", as
   await createGroup({ name: "a", role: "viewer" }, over.send)
   await deleteGroup("g1", over.send)
   assert.equal(ended, 2)
+})
+
+test("setGroupRights sends the whole set, with the tag of the read exactly as it came", async () => {
+  const rights = {
+    sections: [{ section: "blocking" as const, level: "modify" as const }],
+    zones: [{ zone: "home.lan.", level: "view" as const }],
+  }
+  const { calls, send } = stubFetch(() => json({ rights, tag: '"t2"' }))
+  const answer = await setGroupRights("a/b", rights, 'W/"t 1"', send)
+  assert.equal(answer.ok && answer.data.tag, '"t2"')
+  const [call] = calls
+  assert.equal(`${call?.init.method} ${call?.url}`, "PUT /api/account-groups/a%2Fb/rights")
+  assert.equal(call && headersOf(call).get("if-match"), 'W/"t 1"')
+  assert.deepEqual(JSON.parse(String(call?.init.body)), rights)
+  const stale = () => problem(409, { type: "/problems/stale-rights", title: "The rights changed" })
+  const refused = await setGroupRights("g1", rights, '"t1"', stubFetch(stale).send)
+  assert.equal(!refused.ok && refused.problem.type, "/problems/stale-rights")
 })

@@ -144,6 +144,9 @@ const explained = { generation: -1, refusals: new Set<string>() }
 // The second read that runs, with its generation, so the refusals of one poll share it.
 let rereading: { generation: number; done: Promise<void> } | null = null
 
+// The reads of the rights share one series, so an answer from before a change never replaces a newer one.
+const rightsReads = latest()
+
 // Reads the session again after the server refused a request for a right that the account does not have,
 // because an admin can have changed the rights. The store then holds the new rights, and the pages and
 // the parts that they do not give go away. The session goes on, with its generation. A read that fails
@@ -174,11 +177,18 @@ export function readRightsAgain(
   return rereading.done
 }
 
+// Reads the session again after a change of the user that can touch the own rights, such as one of a group
+// that the user is in. The store then holds the new rights. With no session, it reads nothing.
+export function readOwnRights(send?: typeof fetch, deadline = READ_DEADLINE_MS): Promise<void> {
+  return session.get() === null ? Promise.resolve() : rereadRights(session.generation(), send, deadline)
+}
+
 async function rereadRights(generation: number, send: typeof fetch | undefined, deadline: number): Promise<void> {
+  const isNewest = rightsReads.start()
   const signal = AbortSignal.timeout(deadline)
   const answer = await call(sdk.readSession({ headers: SET_ELSEWHERE, signal, fetch: send }))
   const held = session.get()
-  if (session.generation() !== generation || held === null) return
+  if (session.generation() !== generation || held === null || !isNewest()) return
   const identity = answer.ok ? toIdentity(answer.data) : answer
   if (!answer.ok || !identity.ok) {
     explained.refusals.clear()

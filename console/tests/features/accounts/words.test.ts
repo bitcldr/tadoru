@@ -59,6 +59,14 @@ test("each groups key of the table has the text of the table", () => {
   }
 })
 
+test("each rights key of the table has the text of the table", () => {
+  const rows = ACCOUNTS_WORDS.filter(([key]) => key.startsWith("rights."))
+  assert.ok(rows.length >= 30, `the table gave only ${rows.length} rows`)
+  for (const [key, text] of rows) {
+    assert.equal(english(key), text, key)
+  }
+})
+
 test("each sessions key of the table has the text of the table", () => {
   const rows = ACCOUNTS_WORDS.filter(([key]) => key.startsWith("sessions."))
   assert.ok(rows.length >= 25, `the table gave only ${rows.length} rows`)

@@ -4,6 +4,7 @@ import type { AccountGroup, ChangeAccountGroup, GroupRole, RightsList } from "..
 import type { AccountRow } from "../../lib/api/accounts.ts"
 import type { Problem } from "../../lib/api/problem.ts"
 import type { Phrase } from "../../lib/phrase.ts"
+import { SECTIONS } from "../../lib/session/rights.ts"
 import { rolePhrase } from "./view.ts"
 
 // One group. `rights` is the short sum of its rights, such as "Blocking" and "2 zones", or nothing.
@@ -17,18 +18,7 @@ export type GroupViewRow = {
 
 const say = (key: string, values: Phrase["values"] = {}): Phrase => ({ key, values })
 
-const SECTIONS: ReadonlySet<string> = new Set([
-  "zones",
-  "blocking",
-  "clients",
-  "resolver",
-  "node",
-  "cache",
-  "queries",
-  "logs",
-  "dns_client",
-  "history",
-])
+const KNOWN: ReadonlySet<string> = new Set(SECTIONS)
 const LEVELS: ReadonlySet<string> = new Set(["view", "modify", "delete"])
 // The levels whose words differ in one part of the server: a query log is cleared, and the DNS client only
 // asks.
@@ -36,7 +26,7 @@ const OWN_WORDS: ReadonlySet<string> = new Set(["queries.delete", "dns_client.mo
 
 // The words of a part of the server. One that a newer server adds shows as it comes.
 export function sectionPhrase(section: string): Phrase {
-  return SECTIONS.has(section) ? say(`groups.section.${section}`) : say("groups.other", { word: section })
+  return KNOWN.has(section) ? say(`groups.section.${section}`) : say("groups.other", { word: section })
 }
 
 export function levelPhrase(section: string | null, level: string): Phrase {

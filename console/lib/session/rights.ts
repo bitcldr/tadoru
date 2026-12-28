@@ -46,6 +46,12 @@ const OF_ROLE: Record<Role, Rights> = {
   limited: NOTHING,
 }
 
+// The level that a role gives on a section, or null. A role of a newer server gives none that is known.
+export function levelOfRole(role: string, section: string): string | null {
+  const rights = Object.hasOwn(OF_ROLE, role) ? OF_ROLE[role as Role] : NOTHING
+  return rights.sections.find((right) => right.section === section)?.level ?? null
+}
+
 // The rights of the session: those that the server sent, or else those of its role.
 export function rightsOf(session: Session | null): Rights {
   return session === null ? NOTHING : (session.rights ?? OF_ROLE[session.identity.role])
@@ -65,7 +71,7 @@ export function can(session: Session | null, section: Section, level: Level): bo
 }
 
 // One spelling for each name of a zone: lower case, with no final dot.
-const plain = (zone: string) => zone.toLowerCase().replace(/\.$/, "")
+export const plainZone = (zone: string) => zone.toLowerCase().replace(/\.$/, "")
 
 // Whether the account has the level on the zone with this name, by a right on the section "zones" or on
 // the zone. A right on a zone says nothing about a zone below it.
@@ -73,8 +79,8 @@ export function canZone(session: Session | null, zone: string, level: Level): bo
   if (can(session, "zones", level)) return true
   // No zone has an empty name. It would read as the root zone.
   if (zone === "") return false
-  const name = plain(zone)
-  return rightsOf(session).zones.some((right) => plain(right.zone) === name && holds(right.level, level))
+  const name = plainZone(zone)
+  return rightsOf(session).zones.some((right) => plainZone(right.zone) === name && holds(right.level, level))
 }
 
 // Whether the account has the level on one zone at least.

@@ -24,6 +24,8 @@ import {
   deleteGroup,
   type NewAccountGroup,
   type NewGroupMember,
+  type RightsList,
+  setGroupRights,
   readAccountGroups,
   removeMember,
 } from "../../lib/api/account-groups.ts"
@@ -31,11 +33,13 @@ import { type Result, unwrap } from "../../lib/api/client.ts"
 import { keys, startChange } from "../../lib/api/keys.ts"
 import { NETWORK_PROBLEM_TYPE } from "../../lib/api/problem.ts"
 import { proofOf } from "../../lib/api/proof.ts"
+import { readOwnRights } from "../../lib/api/session.ts"
 import { secretChange } from "../../lib/api/secret-change.ts"
 import { endSession, endSessions, readSessions } from "../../lib/api/sessions.ts"
 import { type Created, createToken, readTokens, revokeToken } from "../../lib/api/tokens.ts"
 import { changeOwnPassword, type OwnPasswordOutcome } from "./password-change.ts"
 import { pageBelow } from "../../lib/older-pages.ts"
+import { isStale } from "./rights-draft.ts"
 import { FIRST_HISTORY_PAGE, HISTORY_PAGE, pagesHistory } from "./paging.ts"
 
 // send is the fetch of a test. It does not change what a read means, so it stays out of each key.
@@ -96,12 +100,18 @@ function change<V, R>(
   kind: Kind | ((answer: R) => Kind),
   run: (variables: V) => Promise<R>,
   changed: (answer: R) => boolean,
+  // The fetch of a test, for the read of the own rights.
+  send: typeof fetch | undefined,
 ) {
   return {
     mutationFn: run,
     onMutate: (_variables: V, { client }: MutationFunctionContext): Apply => startChange(client),
     onSuccess: (answer: R, _variables: V, apply: Apply | undefined) => {
-      if (apply && changed(answer)) void apply({ kind: typeof kind === "function" ? kind(answer) : kind })
+      if (!apply || !changed(answer)) return
+      const what = typeof kind === "function" ? kind(answer) : kind
+      void apply({ kind: what })
+      // The user can be the account, or a member of the group.
+      if (what === "account" || what === "account-group") void readOwnRights(send)
     },
   }
 }
@@ -117,7 +127,7 @@ export const changedLists = (answer: Result<unknown>) =>
 // password and the one of the user.
 export function makeChange(send?: typeof fetch) {
   return secretChange(
-    change("account", (account: NewAccount): Promise<Result<AccountRow>> => createAccount(account, send), ok),
+    change("account", (account: NewAccount): Promise<Result<AccountRow>> => createAccount(account, send), ok, send),
   )
 }
 
@@ -128,6 +138,7 @@ export function editChange(send?: typeof fetch) {
       "account",
       ({ id, change: body }: { id: string; change: ChangeAccount }) => changeAccount(id, body, send),
       ok,
+      send,
     ),
   )
 }
@@ -141,6 +152,7 @@ export function accountSwitch(send?: typeof fetch) {
       "account",
       ({ id, off, password }: AccountSwitch) => changeAccount(id, { disabled: off, ...proofOf(password) }, send),
       changedLists,
+      send,
     ),
   )
 }
@@ -149,7 +161,12 @@ export function accountSwitch(send?: typeof fetch) {
 // current password.
 export function passwordChange(send?: typeof fetch) {
   return secretChange(
-    change("account", ({ id, password }: { id: string; password: NewPassword }) => setPassword(id, password, send), ok),
+    change(
+      "account",
+      ({ id, password }: { id: string; password: NewPassword }) => setPassword(id, password, send),
+      ok,
+      send,
+    ),
   )
 }
 
@@ -170,12 +187,12 @@ export function ownPasswordChange(send?: typeof fetch) {
 }
 
 export function removeChange(send?: typeof fetch) {
-  return change("account", (id: string) => removeAccount(id, send), changedLists)
+  return change("account", (id: string) => removeAccount(id, send), changedLists, send)
 }
 
 // The variables of the two hold the password of the user where the group gets the role admin.
 export function groupAdd(send?: typeof fetch) {
-  return secretChange(change("account-group", (group: NewAccountGroup) => createGroup(group, send), changedLists))
+  return secretChange(change("account-group", (group: NewAccountGroup) => createGroup(group, send), changedLists, send))
 }
 
 export function groupEdit(send?: typeof fetch) {
@@ -184,12 +201,25 @@ export function groupEdit(send?: typeof fetch) {
       "account-group",
       ({ id, change: body }: { id: string; change: ChangeAccountGroup }) => changeGroup(id, body, send),
       changedLists,
+      send,
     ),
   )
 }
 
 export function groupRemove(send?: typeof fetch) {
-  return change("account-group", (id: string) => deleteGroup(id, send), changedLists)
+  return change("account-group", (id: string) => deleteGroup(id, send), changedLists, send)
+}
+
+export type NewRights = { id: string; rights: RightsList; tag: string }
+
+// The whole set of the rights of a group. A set that somebody changed meanwhile makes the list old too.
+export function groupRights(send?: typeof fetch) {
+  return change(
+    "account-group",
+    ({ id, rights, tag }: NewRights) => setGroupRights(id, rights, tag, send),
+    (answer) => changedLists(answer) || (!answer.ok && isStale(answer.problem)),
+    send,
+  )
 }
 
 // One account of one group, by their ids.
@@ -203,12 +233,13 @@ export function memberAdd(send?: typeof fetch) {
       (answer: Result<void>) => (!answer.ok && answer.problem.status === 404 ? "account" : "account-group"),
       ({ group, account, body }: Member & { body: NewGroupMember }) => addMember(group, account, body, send),
       changedLists,
+      send,
     ),
   )
 }
 
 export function memberRemove(send?: typeof fetch) {
-  return change("account-group", ({ group, account }: Member) => removeMember(group, account, send), changedLists)
+  return change("account-group", ({ group, account }: Member) => removeMember(group, account, send), changedLists, send)
 }
 
 // The server shows the secret of a new token once. The variables hold the password of the user,
@@ -216,7 +247,9 @@ export function memberRemove(send?: typeof fetch) {
 export type NewTokenInput = { label: string | undefined; password: string }
 
 export function tokenAdd(send?: typeof fetch) {
-  return secretChange(change("token", ({ label, password }: NewTokenInput) => createToken(label, password, send), ok))
+  return secretChange(
+    change("token", ({ label, password }: NewTokenInput) => createToken(label, password, send), ok, send),
+  )
 }
 
 // The secret of a new token, out of the mutation: the form keeps it in its own state alone. The
@@ -227,11 +260,11 @@ export function takeSecret(answer: { data: Created }, reset: () => void): string
 }
 
 export function tokenRevoke(send?: typeof fetch) {
-  return change("token", (id: string) => revokeToken(id, send), changedLists)
+  return change("token", (id: string) => revokeToken(id, send), changedLists, send)
 }
 
 export function sessionEnd(send?: typeof fetch) {
-  return change("sessions", (id: string) => endSession(id, send), changedLists)
+  return change("sessions", (id: string) => endSession(id, send), changedLists, send)
 }
 
 // "keepThis" ends each session of the user but the one of this page.
@@ -243,5 +276,6 @@ export function sessionsEnd(send?: typeof fetch) {
     (answer: Result<void>) => (!answer.ok && answer.problem.status === 404 ? "account" : "sessions"),
     ({ account, keepThis }: SessionsEnd) => endSessions(account, keepThis, send),
     changedLists,
+    send,
   )
 }

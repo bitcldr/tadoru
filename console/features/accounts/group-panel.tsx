@@ -4,7 +4,7 @@ import { useTranslation } from "react-i18next"
 import { DetailDrawer, DrawerActions } from "@/components/forms/side-drawer"
 import { GroupMembers } from "@/features/accounts/group-members"
 import { GroupItems } from "@/features/accounts/group-table"
-import { rightLines } from "@/features/accounts/group-view"
+import { GroupRights } from "@/features/accounts/group-rights"
 import { rolePhrase } from "@/features/accounts/view"
 import { useKept } from "@/hooks/use-kept"
 import type { AccountGroup } from "@/lib/api/account-groups"
@@ -24,9 +24,9 @@ type GroupPanelProps = {
   gone: boolean
 }
 
-// One group in full: its role, its members with "Add member" and "Take out", and each of its rights. It
-// closes when the group leaves the list. The form of "Add member" shows alone: the panel hides while the
-// form is on screen, and comes back as it was.
+// One group in full: its role, its members with "Add member" and "Take out", and its rights with "Edit
+// rights". It closes when the group leaves the list. Each of its two forms shows alone: the panel hides
+// while a form is on screen, and comes back as it was.
 export function GroupPanel({ group, onEdit, onDelete, waiting, onClose, tab, gone }: GroupPanelProps) {
   const { t } = useTranslation()
   // The panel keeps its last group while it closes, so its text does not go away during the animation.
@@ -60,7 +60,6 @@ type GroupBodyProps = { group: AccountGroup; open: boolean; waiting: boolean; on
 
 function GroupBody({ group, open, waiting, onFormShown }: GroupBodyProps) {
   const { t } = useTranslation()
-  const rights = rightLines(group.rights)
   return (
     <>
       <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-6 gap-y-2 text-sm">
@@ -74,18 +73,7 @@ function GroupBody({ group, open, waiting, onFormShown }: GroupBodyProps) {
         <GroupMembers key={group.id} group={group} open={open} waiting={waiting} onFormShown={onFormShown} />
       </Part>
       <Part title={t("groups.rights")}>
-        {rights.length === 0 ? (
-          <p className="text-muted-foreground text-sm">{t("groups.noRights")}</p>
-        ) : (
-          <dl className="grid grid-cols-[minmax(0,1fr)_auto] gap-x-6 gap-y-1 text-sm">
-            {rights.map(({ what, level }) => (
-              <div key={typeof what === "string" ? what : `${what.key} ${what.values.word ?? ""}`} className="contents">
-                <dt className={typeof what === "string" ? "font-mono wrap-anywhere" : undefined}>{textOf(what, t)}</dt>
-                <dd className="text-muted-foreground">{textOf(level, t)}</dd>
-              </div>
-            ))}
-          </dl>
-        )}
+        <GroupRights key={group.id} group={group} open={open} onFormShown={onFormShown} />
       </Part>
     </>
   )

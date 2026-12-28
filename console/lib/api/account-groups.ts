@@ -8,6 +8,7 @@ import {
   patchAccountGroup,
   readAccountGroups as listAccountGroups,
   removeGroupMember,
+  setGroupRights as putGroupRights,
 } from "./gen/sdk.gen.ts"
 import type * as Gen from "./gen/types.gen.ts"
 import { PROOF_META } from "./proof.ts"
@@ -18,6 +19,7 @@ export type ChangeAccountGroup = Gen.ChangeAccountGroup
 export type GroupRole = Gen.AccountRole
 export type NewGroupMember = Gen.NewGroupMember
 export type RightsList = Gen.RightsList
+export type TaggedRights = Gen.TaggedRights
 
 // By name.
 export function readAccountGroups(signal?: AbortSignal, send?: typeof fetch): Promise<Result<AccountGroup[]>> {
@@ -57,4 +59,15 @@ export function addMember(
 // The server answers 204, and 404 for an account that is not in the group.
 export function removeMember(group: string, account: string, send?: typeof fetch): Promise<Result<void>> {
   return call(removeGroupMember({ path: { group, account }, fetch: send }))
+}
+
+// The body is the whole set of rights. `tag` is the one of the read that the change was made over, as it
+// came: the server refuses the change where the rights moved since (`stale-rights`).
+export function setGroupRights(
+  id: string,
+  rights: RightsList,
+  tag: string,
+  send?: typeof fetch,
+): Promise<Result<TaggedRights>> {
+  return call(putGroupRights({ path: { group: id }, headers: { "if-match": tag }, body: rights, fetch: send }))
 }

@@ -214,7 +214,7 @@ groups, the list has pages.
 Click a row to open the group in a panel. It shows the role, the members and each right with its level,
 such as "Blocking: Change". The levels are "View", "Change" and "Change and delete", and each level holds
 the ones before it. For the query log, the highest level is "View and clear", and for the DNS client it is
-"Use". This version of the console shows the rights, but it does not change them.
+"Use". To change them, see [Edit the rights of a group](#edit-the-rights-of-a-group).
 
 ### Add a group
 
@@ -264,6 +264,34 @@ With more than 25 members, the panel has the search "Find a member" and pages.
 
 A message says "Took grace out of the group dns-team". The account stays, but it loses what the group gave
 it.
+
+### Edit the rights of a group
+
+1. Click the row of the group. Its panel opens.
+2. Click "Edit rights". A form opens with the rights that the group has now.
+3. Under "Parts of the server", pick a level for each part. "Nothing" gives no right. A line under a part
+   says what the role of the group gives already, so a lower level there changes nothing.
+4. To give a right on one zone, click "Add zone". Pick a zone or type its name, and pick the level.
+5. To take a right on a zone away, click the cross at the end of its row.
+6. Click "Save".
+
+A message says "Changed the rights of the group dns-team". The rights count at once, for each member.
+
+The parts have the names of the pages. "Every zone" is a right on all zones, also on new ones. "Query log" and
+"Server log" show the names of every zone, so think of that before you give them.
+
+A right on one zone says nothing about the zones below it. "Change" lets a person change the records of the
+zone and freeze it. The settings of the zone need the part "Every zone". A zone does not have to exist: the form
+says "No zone has this name now", and the right counts when a zone gets that name. With more than 25 zones,
+the form has a search and pages.
+
+If the group has the role "Administrator", the role gives everything, and these rights change nothing.
+
+If somebody else changed the rights while your form was open, the server saves nothing. The form then lists what
+changed, and it keeps your edits. Look at the list, and click "Save" again.
+
+If you are a member of the group, the console reads your own rights again after each change of the group. A
+page or a button that you can no longer use then goes away.
 
 ## The tokens
 
@@ -414,6 +442,9 @@ shows as usual. The server gives these refusals:
   server wrote the group, or its data is damaged. Delete the group, or start the newer version. If you
   read the page again before that, the tab "Groups" shows no group. See
   [When a list does not load](#when-a-list-does-not-load).
+- "The server holds too many rights on zones": all accounts and groups together have 10,000 rights on zones at
+  most. Give a right on "Every zone" in place of many single zones.
+- A zone that has no valid name shows the words of the server under its row.
 - "That is the last administrator who can log in": after the change, no
   administrator can log in. Give another account the role "Administrator" and a password first.
 - "That account is gone": another administrator removed the account before your "Turn off" or "Turn on". The

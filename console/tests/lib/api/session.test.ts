@@ -13,6 +13,7 @@ import {
   logInChange,
   logOut,
   logOutChange,
+  readOwnRights,
   readRightsAgain,
   readSession,
   setUp,
@@ -737,4 +738,23 @@ test("the client names a refusal for a missing right, and no other 403", async (
     "true GET /api/health /problems/forbidden",
     "true GET /api/health /problems/not-permitted",
   ])
+})
+
+test("readOwnRights reads each time, and an answer from before a change never replaces a newer one", async () => {
+  const generation = bobWith(CACHE)
+  const held = heldFetch()
+  const refusal = readRightsAgain(generation, REFUSAL, held.send)
+  await held.nextCall()
+  const newer = stubFetch(() => json({ ...BOB, csrf: "t", rights: NO_RIGHTS }))
+  await readOwnRights(newer.send)
+  assert.deepEqual(session.get()?.rights, NO_RIGHTS)
+  held.answer(json({ ...BOB, csrf: "t", rights: CACHE }))
+  await refusal
+  assert.deepEqual(session.get()?.rights, NO_RIGHTS)
+  await readOwnRights(newer.send)
+  assert.equal(newer.calls.length, 2)
+  assert.equal(session.generation(), generation)
+  session.clear()
+  await readOwnRights(newer.send)
+  assert.equal(newer.calls.length, 2)
 })

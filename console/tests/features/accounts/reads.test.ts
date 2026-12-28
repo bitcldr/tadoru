@@ -11,6 +11,7 @@ import {
   groupAdd,
   groupEdit,
   groupRemove,
+  groupRights,
   groupsQuery,
   memberAdd,
   memberRemove,
@@ -124,7 +125,8 @@ async function accountsPage(...answers: (() => Response)[]) {
 
 const ALL_THREE = ["GET /api/accounts", "GET /api/accounts/history?limit=200", "GET /api/tokens"]
 const SESSIONS = "GET /api/sessions?account=all"
-const ALL_FOUR = [...ALL_THREE.slice(0, 2), SESSIONS, "GET /api/tokens"]
+// A change of an account can touch the rights of the user, so the session reads again too.
+const ALL_AGAIN = [...ALL_THREE.slice(0, 2), "GET /api/session", SESSIONS, "GET /api/tokens"]
 const ROW = { id: "2", name: "bob", role: "viewer" }
 const refused = () => problem(422, { type: "/problems/invalid-account", title: "Bad" })
 const gone = () => problem(404, { type: "about:blank", title: "Gone" })
@@ -149,20 +151,20 @@ const wrongPassword = () =>
 // sessions, and the history holds each change. A change of a token leaves the sessions, and the end
 // of a session changes only them. A change that the server refused changes nothing.
 const CHANGES: [string, (() => Response)[], (send: typeof fetch) => object, unknown, string[]][] = [
-  ["a new account", [() => json(ROW, 201)], makeChange, NEW_ACCOUNT, ALL_FOUR],
+  ["a new account", [() => json(ROW, 201)], makeChange, NEW_ACCOUNT, ALL_AGAIN],
   ["a new account that the server refused", [refused], makeChange, NEW_ACCOUNT, []],
   ["a new account with a wrong password of the user", [wrongPassword], makeChange, NEW_ACCOUNT, []],
-  ["an edit", [() => json(ROW)], editChange, { id: "2", change: { role: "operator" } }, ALL_FOUR],
+  ["an edit", [() => json(ROW)], editChange, { id: "2", change: { role: "operator" } }, ALL_AGAIN],
   ["an edit that the server refused", [refused], editChange, { id: "2", change: { role: "operator" } }, []],
-  ["an account that goes off", [() => json({ ...ROW, sessions_ended: 1 })], accountSwitch, TURN_OFF, ALL_FOUR],
-  ["an account that comes on", [() => json({ ...ROW, tokens_again: 1 })], accountSwitch, TURN_ON, ALL_FOUR],
-  ["a switch of an account that is gone", [gone], accountSwitch, TURN_OFF, ALL_FOUR],
-  ["a switch with no answer", [offline], accountSwitch, TURN_OFF, ALL_FOUR],
+  ["an account that goes off", [() => json({ ...ROW, sessions_ended: 1 })], accountSwitch, TURN_OFF, ALL_AGAIN],
+  ["an account that comes on", [() => json({ ...ROW, tokens_again: 1 })], accountSwitch, TURN_ON, ALL_AGAIN],
+  ["a switch of an account that is gone", [gone], accountSwitch, TURN_OFF, ALL_AGAIN],
+  ["a switch with no answer", [offline], accountSwitch, TURN_OFF, ALL_AGAIN],
   ["a switch that the server refused", [refused], accountSwitch, TURN_OFF, []],
   ["a switch with a wrong password of the user", [wrongPassword], accountSwitch, TURN_ON, []],
-  ["a password", [passwordSet], passwordChange, SET, ALL_FOUR],
-  ["a removal", [noContent], removeChange, "2", ALL_FOUR],
-  ["a removal of an account that is gone", [gone], removeChange, "2", ALL_FOUR],
+  ["a password", [passwordSet], passwordChange, SET, ALL_AGAIN],
+  ["a removal", [noContent], removeChange, "2", ALL_AGAIN],
+  ["a removal of an account that is gone", [gone], removeChange, "2", ALL_AGAIN],
   [
     "a removal that the server refused",
     [() => problem(409, { type: "/problems/last-admin", title: "No" })],
@@ -170,7 +172,7 @@ const CHANGES: [string, (() => Response)[], (send: typeof fetch) => object, unkn
     "2",
     [],
   ],
-  ["a removal with no answer", [offline], removeChange, "2", ALL_FOUR],
+  ["a removal with no answer", [offline], removeChange, "2", ALL_AGAIN],
   [
     "a new token",
     [() => json({ id: "t2", token: "secret" }, 201)],
@@ -197,13 +199,13 @@ const CHANGES: [string, (() => Response)[], (send: typeof fetch) => object, unkn
     [gone],
     sessionsEnd,
     { account: "2", keepThis: false },
-    ALL_FOUR,
+    ALL_AGAIN,
   ],
   ["the end of every session with no answer", [offline], sessionsEnd, { account: "2", keepThis: false }, [SESSIONS]],
 ]
 
 for (const [name, answers, options, variables, reads] of CHANGES) {
-  test(`${name} reads ${reads.length} lists again`, async () => {
+  test(`${name} makes ${reads.length} reads again`, async () => {
     const { client, send, after, stop } = await accountsPage(...answers)
     const change = new MutationObserver(client, options(send) as never)
     await change.mutate(variables as never)
@@ -214,8 +216,11 @@ for (const [name, answers, options, variables, reads] of CHANGES) {
 }
 
 // The groups and the history, watched and read once. A change of a group marks both, and a change of an
-// account marks the groups, because they name their members.
-const GROUPS_AGAIN = ["GET /api/account-groups", "GET /api/accounts/history?limit=200"]
+// account marks the groups, because they name their members. Each of them can touch the rights of the user,
+// so the session reads again too.
+const RIGHTS = { id: "g1", rights: { sections: [], zones: [] }, tag: '"t1"' }
+const stale = () => problem(409, { type: "/problems/stale-rights", title: "The rights changed" })
+const GROUPS_AGAIN = ["GET /api/session", "GET /api/account-groups", "GET /api/accounts/history?limit=200"]
 const GROUP_CHANGES: [string, () => Response, (send: typeof fetch) => object, unknown, string[]][] = [
   ["a new group", () => json({ id: "g1" }, 201), groupAdd, { name: "a", role: "admin", proof: PROOF }, GROUPS_AGAIN],
   ["a refused new group", refused, groupAdd, { name: "a", role: "admin", proof: PROOF }, []],
@@ -229,9 +234,12 @@ const GROUP_CHANGES: [string, () => Response, (send: typeof fetch) => object, un
   ["a member taken out", noContent, memberRemove, { group: "g1", account: "2" }, GROUPS_AGAIN],
   ["a member that is not in the group", gone, memberRemove, { group: "g1", account: "2" }, GROUPS_AGAIN],
   ["a removed account", noContent, removeChange, "2", GROUPS_AGAIN],
+  ["new rights of a group", () => json({ rights: RIGHTS.rights, tag: '"t2"' }), groupRights, RIGHTS, GROUPS_AGAIN],
+  ["new rights over rights that changed", stale, groupRights, RIGHTS, GROUPS_AGAIN],
+  ["refused new rights", refused, groupRights, RIGHTS, []],
 ]
 for (const [name, answer, options, variables, reads] of GROUP_CHANGES) {
-  test(`${name} reads ${reads.length} of the groups and the history again, and keeps no password`, async () => {
+  test(`${name} makes ${reads.length} reads again, and keeps no password`, async () => {
     session.set(ADMIN)
     const { lines, send } = server(
       () => json([]),
@@ -246,7 +254,7 @@ for (const [name, answer, options, variables, reads] of GROUP_CHANGES) {
     await pause()
     await new MutationObserver(client, options(send) as never).mutate(variables as never)
     await pause()
-    assert.deepEqual(lines().slice(3).sort(), reads)
+    assert.deepEqual(lines().slice(3).sort(), [...reads].sort())
     const kept = client.getMutationCache().getAll()
     assert.equal(JSON.stringify(kept.map((each) => each.state.variables)).includes(PROOF.password), false)
     stops.forEach((end) => end())
