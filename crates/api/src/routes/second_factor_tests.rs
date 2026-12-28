@@ -304,6 +304,8 @@ async fn a_factor_that_does_not_read_counts_as_on() {
         let log = kept.text();
         assert!(log.contains("counts as on"), "{uses:?}: {log}");
         assert!(log.contains(REASON), "{uses:?}: {log}");
+        // The write asks again and refuses too, so its line would show that the first asks let the password pass.
+        assert!(!log.contains("in the write of"), "{uses:?}: {log}");
         assert_eq!(written(&state), before, "{uses:?}");
     }
 }

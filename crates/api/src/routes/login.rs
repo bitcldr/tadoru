@@ -107,8 +107,9 @@ pub(super) fn busy_hashing() -> Problem {
     )
 }
 
-/// What a test does and sees between the hash of a password and the write that it is for.
-#[cfg(test)]
+/// What a test does and sees between the hash of a password and the write that it is for. A release build of the
+/// tests has none that uses it.
+#[cfg(all(test, debug_assertions))]
 pub(super) mod hooks {
     use std::sync::Mutex;
 
@@ -160,7 +161,7 @@ pub(super) mod hooks {
 }
 
 /// Outside the tests, nothing runs between the hash and the write.
-#[cfg(not(test))]
+#[cfg(not(all(test, debug_assertions)))]
 pub(super) mod hooks {
     #[inline(always)]
     pub(crate) fn asked_again(_: &state::AuthStore, _: &str) {}
