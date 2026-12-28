@@ -4663,11 +4663,18 @@ A step does not happen if the server stops in the middle of it, or cannot write 
 does not happen if a name server gives an old answer again before the key file is written. The zone keeps its keys,
 and the server asks the name servers again before it takes the step.
 
+While such a change runs, the server looks at the name servers each hour. The time from one look to the next
+counts only where each server has the new version at both looks. The time while the zone is frozen does not count.
+After a start, the time counts again from the first look. If a step fails twice in a row, the server waits 2 hours
+before its next try. That wait gets longer with each failure, up to a day. The log has the line `the server took a
+step of the rollover of the ZSK of a signed zone` for each step, and a warning with the cause for a step that failed.
+
 - Do not add a name server while such a change runs. If you must, let it take the zone from this server before
   you list it.
 - The server does not begin this change while the first DS record of the zone is not ready, while the zone is
   frozen or stopped, or where the zone has no room for one more key.
 - The server makes no RSA key. A zone with `rsasha256` keeps its ZSK until you import a new one.
+  The log says so once after each start, when the ZSK is due.
 - A private zone gets this change too, where its name is reserved for local use. Such names are `internal`,
   `home.arpa`, `test`, `local`, and the reverse zones of private and link-local addresses. The server then asks
   the name servers of the zone, the targets of `notify`, and the servers of the last 7 days. If the zone is

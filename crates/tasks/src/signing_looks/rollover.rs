@@ -60,19 +60,11 @@ pub(super) enum Next {
     Nothing,
     /// No rollover runs. The start asks itself whether the ZSK is due.
     Start,
-    #[cfg_attr(
-        not(all(test, debug_assertions)),
-        expect(dead_code, reason = "no part of the task takes a step yet")
-    )]
     Step(Box<Ready>),
 }
 
 /// A step whose waits are over, with all that the look has for it.
 #[derive(Debug)]
-#[cfg_attr(
-    not(all(test, debug_assertions)),
-    expect(dead_code, reason = "no part of the task takes a step yet")
-)]
 pub(super) struct Ready {
     pub(super) zone: Arc<SignedZone>,
     step: RolloverStep,
@@ -83,10 +75,6 @@ pub(super) struct Ready {
 }
 
 impl Ready {
-    #[cfg_attr(
-        not(all(test, debug_assertions)),
-        expect(dead_code, reason = "no part of the task takes a step yet")
-    )]
     pub(super) fn ask(&self) -> StepAsk<'_> {
         StepAsk {
             zone_seen: &self.zone,

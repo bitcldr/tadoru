@@ -1,7 +1,7 @@
 //! A look and the task of the looks, with a network and a store that the test makes, and a real zone
 //! clock on a host that the test moves.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, VecDeque};
 use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -245,9 +245,11 @@ struct Disk {
     fails_end: AtomicBool,
     confirmed_waits: Mutex<ByWait>,
     rollover: Mutex<OfRollover>,
+    /// Where set, the next start or step waits here.
+    step_barrier: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
 }
 
-/// What the store has for a rollover of the ZSK.
+/// What the store has for a rollover of the ZSK, and what the task asked of it.
 #[derive(Default)]
 struct OfRollover {
     goal: Option<SigningRollover>,
@@ -255,6 +257,15 @@ struct OfRollover {
     frozen: Option<zone::journal::Frozen>,
     /// The ZSK whose age a look kept.
     ages: Vec<[u8; 32]>,
+    asked: Vec<Asked>,
+    /// What each start and step gives, in order. A key file takes the place of the one before.
+    gives: VecDeque<Result<KeyFile, NotRolled>>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum Asked {
+    Start,
+    Step(Vec<SigningWait>),
 }
 
 impl Disk {
@@ -284,6 +295,7 @@ impl Disk {
             fails_end: AtomicBool::default(),
             confirmed_waits: Mutex::default(),
             rollover: Mutex::default(),
+            step_barrier: Mutex::default(),
         })
     }
 
@@ -328,6 +340,22 @@ impl Disk {
             facts: of.facts.clone(),
             ..zone
         }
+    }
+
+    fn step_of(&self, asked: Asked) -> Result<KeyFileId, NotRolled> {
+        self.rollover.lock().unwrap().asked.push(asked);
+        let barrier = self.step_barrier.lock().unwrap().take();
+        if let Some(barrier) = barrier {
+            let _ = barrier.recv();
+        }
+        let gives = self.rollover.lock().unwrap().gives.pop_front();
+        let file = gives.unwrap_or(Err(NotRolled::NotDue))?;
+        let identity = file.identity();
+        let mut held = self.held.lock().unwrap();
+        let held = held.as_mut().unwrap();
+        // The settle of a step takes its waits with it.
+        (held.file, held.waits) = (file, Vec::new());
+        Ok(identity)
     }
 
     /// Write `proved` into each wait, as looks of that long leave it.
@@ -491,6 +519,15 @@ impl Store for Disk {
             return Err(LookNotWritten::Changed);
         }
         self.store_write(seen, write)
+    }
+
+    fn start_zsk(&self, _: &ZoneId) -> Result<KeyFileId, NotRolled> {
+        self.step_of(Asked::Start)
+    }
+
+    fn take_step(&self, ask: &StepAsk<'_>) -> Result<KeyFileId, NotRolled> {
+        assert!(ask.zone_seen.named.get().is_some());
+        self.step_of(Asked::Step(ask.waits.to_vec()))
     }
 }
 

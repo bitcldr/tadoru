@@ -5,7 +5,8 @@
 //! apex. No look holds a lock of the store while it asks the network. The reads and the writes run
 //! on the blocking pool, and a node with no signed zone asks nothing and writes nothing.
 //!
-//! A look also runs the wait of a rollover of the ZSK.
+//! A look also runs the wait of a rollover of the ZSK. The task starts such a rollover when the ZSK is due,
+//! and takes each step of it once a look shows that its wait is over. No other key changes by itself.
 //!
 //! The task publishes what its last look at each zone found, in memory alone.
 
@@ -15,6 +16,7 @@ mod look;
 mod report;
 mod rollover;
 mod rows;
+mod steps;
 
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::future::Future;
@@ -24,8 +26,8 @@ use std::time::Duration;
 
 use arc_swap::ArcSwap;
 use config::{
-    ConfigManager, LookKeyFault, LookNotWritten, LookRead, LookUnread, LookWrite, OldMark,
-    OverrideError, SignedZone,
+    ConfigManager, LookKeyFault, LookNotWritten, LookRead, LookUnread, LookWrite, NotRolled,
+    OldMark, OverrideError, SignedZone, StepAsk,
 };
 use dns_proto::Name;
 use pipeline::{DnsService, NoLook, ParentAsked};
@@ -45,7 +47,8 @@ use zone_store::zone_clock::{SharedClock, WaitLook};
 
 use debt::Debts;
 use report::Watch;
-use rollover::ByWait;
+use rollover::{ByWait, Next};
+use steps::{Steps, Work};
 
 /// The target of the log events of this module: its path in the crate `tadoru`.
 const TARGET: &str = "tadoru::signing_looks";
@@ -187,6 +190,10 @@ trait Store: Send + Sync + 'static {
         write: LookWrite<'_>,
         owes: &dyn Fn() -> bool,
     ) -> Result<Option<u64>, LookNotWritten>;
+    /// Start a rollover of the ZSK of `zone`, where it is due. It can sign the whole zone.
+    fn start_zsk(&self, zone: &ZoneId) -> Result<KeyFileId, NotRolled>;
+    /// Take the step of `ask`. It can sign the whole zone.
+    fn take_step(&self, ask: &StepAsk<'_>) -> Result<KeyFileId, NotRolled>;
 }
 
 impl Store for ConfigManager {
@@ -252,6 +259,14 @@ impl Store for ConfigManager {
         owes: &dyn Fn() -> bool,
     ) -> Result<Option<u64>, LookNotWritten> {
         self.zones().signing().write_look_unless(seen, write, owes)
+    }
+
+    fn start_zsk(&self, zone: &ZoneId) -> Result<KeyFileId, NotRolled> {
+        self.zones().signing().start_zsk_rollover(zone)
+    }
+
+    fn take_step(&self, ask: &StepAsk<'_>) -> Result<KeyFileId, NotRolled> {
+        self.zones().signing().take_rollover_step(ask)
     }
 }
 
@@ -405,6 +420,7 @@ async fn run<N: Network, S: Store>(
     let mut held_waiting: VecDeque<Held> = VecDeque::new();
     let mut held_looks = JoinSet::new();
     let mut held_looked: HashMap<Id, ZoneId> = HashMap::new();
+    let mut steps = Steps::default();
     let mut looked: HashMap<Id, (ZoneId, KeyFileId)> = HashMap::new();
     // The apex of each look that runs, of a signed zone or of a held name: one look of a name at a
     // time, also where its hold ends during its look.
@@ -416,6 +432,7 @@ async fn run<N: Network, S: Store>(
     // Each look holds a sender while a write of it can run.
     let (writes, mut written) = mpsc::channel::<()>(1);
     loop {
+        steps.begin(&store, &writes);
         // A held name answers nothing, so its look comes first. One place stays for a signed zone
         // that waits, so held names do not stop the waits of the others.
         let most_held = MOST_AT_ONCE - usize::from(!waiting.is_empty());
@@ -451,6 +468,7 @@ async fn run<N: Network, S: Store>(
             if let Some((_, number)) = asked.into_iter().find(|(one, _)| *one == zone.zone) {
                 answers.insert(zone.zone.clone(), number);
             }
+            steps.drop_waiting(&zone.zone);
             let (network, store, clock) =
                 (Arc::clone(&network), Arc::clone(&store), Arc::clone(&clock));
             // A zone with no next look is new to this run, or it was out of the read. Its rows can
@@ -506,6 +524,11 @@ async fn run<N: Network, S: Store>(
                     Some(found) => {
                         memory.confirmed.insert(zone.clone(), found.confirmed);
                         memory.confirmed_waits.insert(zone.clone(), found.confirmed_waits);
+                        match found.next {
+                            Next::Nothing => {}
+                            Next::Start => steps.add(Work::Start(zone.clone(), file)),
+                            Next::Step(ready) => steps.add(Work::Step(ready)),
+                        }
                         watch.publish(zone, found.report);
                     }
                     // Nobody knows what it saw.
@@ -533,6 +556,7 @@ async fn run<N: Network, S: Store>(
                     memory.held.insert(zone, Instant::now() + wait);
                 }
             }
+            () = steps.ended() => {}
             Some((ended, known)) = read_ended(&mut reading) => match ended {
                 Ok(found) => {
                     let busy = looked.values().map(|(zone, _)| zone.clone()).collect();
@@ -543,6 +567,7 @@ async fn run<N: Network, S: Store>(
                         held_waiting = memory.held(&found.held, &busy);
                     }
                     waiting = memory.read(found, &busy, watch);
+                    steps.keep(|zone| memory.due.contains_key(zone));
                 }
                 Err(error) => {
                     for zone in &known {

@@ -46,10 +46,6 @@ pub(super) struct Looked {
     /// The same for each wait of a rollover of the ZSK.
     pub(super) confirmed_waits: ByWait,
     /// What comes next in such a rollover.
-    #[cfg_attr(
-        not(all(test, debug_assertions)),
-        expect(dead_code, reason = "no part of the task takes a step yet")
-    )]
     pub(super) next: Next,
 }
 

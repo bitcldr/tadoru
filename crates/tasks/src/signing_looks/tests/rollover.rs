@@ -1,14 +1,15 @@
 //! The rollover of the ZSK in the looks: the time that its waits get, the start and the steps that a
-//! look gives.
+//! look gives, and the queue of them.
 
 use signer::{
-    ParentSeen, RolloverChoice, RolloverFacts, RolloverGoal, SeenServers, ZoneAnswers, ZoneSeen,
-    active_zsk, judge_rollover,
+    KeyFileId, ParentSeen, RolloverChoice, RolloverFacts, RolloverGoal, SeenServers, ZoneAnswers,
+    ZoneSeen, active_zsk, judge_rollover,
 };
 use state::{GoalChoice, SaidFact};
 
 use super::super::rollover::{Next, row_kind};
 use super::super::rows::{Rows, Writer, wait_look};
+use super::super::steps::{Steps, Work};
 use super::*;
 
 impl Host {
@@ -18,6 +19,21 @@ impl Host {
         let raw = self.clone();
         let raw = move || raw.0.lock().unwrap().boot();
         Arc::new(clock.with_boot_for_tests([boot; 16], raw))
+    }
+}
+
+impl Disk {
+    fn asked(&self) -> Vec<Asked> {
+        self.rollover.lock().unwrap().asked.clone()
+    }
+}
+
+impl Net {
+    /// Have each server serve the version of `file` from now on.
+    fn serve(&self, file: &KeyFile) {
+        let keys = file.keys().iter().map(|key| key.key().dnskey().clone());
+        *self.keys.lock().unwrap() = keys.collect();
+        *self.signers.lock().unwrap() = signers_of(file);
     }
 }
 
@@ -88,6 +104,26 @@ impl Lab {
         let held = self.store.held.lock().unwrap();
         let mut rows = held.as_ref().unwrap().waits.iter();
         rows.find(|row| row.kind == kind).unwrap().clone()
+    }
+
+    /// Let the time pass until the task asks for a start or a step, a week at most.
+    async fn until_asked(&self) {
+        for _ in 0..7 * 24 * 60 {
+            if !self.store.asked().is_empty() {
+                return;
+            }
+            self.host.pass(MINUTE);
+            tokio::time::advance(MINUTE).await;
+            for _ in 0..4 {
+                tokio::task::spawn_blocking(|| {}).await.unwrap();
+            }
+        }
+        panic!("no start and no step in a week");
+    }
+
+    fn start(&self) -> SigningLooking {
+        let (network, store) = (Arc::clone(&self.network), Arc::clone(&self.store));
+        started(network, store, Arc::clone(&self.clock), Arc::default())
     }
 }
 
@@ -410,4 +446,179 @@ fn a_risen_ttl_makes_a_running_wait_longer() {
     assert_eq!(longer.needed_ms, ms(10 * day));
     assert!(before.proved_ms > 0 && longer.proved_ms > before.proved_ms);
     assert_eq!(run(1).needed_ms, ms(10 * day));
+}
+
+/// The task starts a rollover and takes both steps of it, each one after its wait, and then the zone is
+/// idle again.
+/// Break: a look that gives a step is dropped.
+#[tokio::test(start_paused = true)]
+async fn the_task_rolls_a_zsk_from_its_start_to_its_end() {
+    let lab = Lab::new(split(), &[(1, Shows::Keys)]);
+    let files = [rolling(), replaced(), split()];
+    // The servers follow each new version at once.
+    let nets: Vec<_> = files
+        .iter()
+        .map(|file| (file.identity(), copy(file)))
+        .collect();
+    lab.store.rollover.lock().unwrap().gives = files.into_iter().map(Ok).collect();
+    let looking = lab.start();
+    let mut files = vec![lab.store.look().file.identity()];
+    for _ in 0..12 * 24 {
+        pass(&lab.host, HOUR).await;
+        let now = lab.store.look().file.identity();
+        if files.last() != Some(&now) {
+            files.push(now);
+            let (_, file) = nets.iter().find(|(of, _)| *of == now).unwrap();
+            lab.network.serve(file);
+        }
+    }
+    looking.stop().await;
+    let expected: Vec<KeyFileId> = nets.iter().map(|(of, _)| *of).collect();
+    assert_eq!(files[1..], expected);
+    let asked = lab.store.asked();
+    let waits: Vec<Vec<WaitKind>> = (asked.iter())
+        .filter_map(|asked| match asked {
+            Asked::Step(waits) => Some(waits.iter().map(|wait| wait.kind).collect()),
+            Asked::Start => None,
+        })
+        .collect();
+    assert_eq!(waits, [[WaitKind::Dnskey], [WaitKind::Signature]]);
+    assert_eq!(asked[0], Asked::Start);
+}
+
+/// While a step signs the zone, a look at the same zone runs, and what it sees takes the time of a wait
+/// away before the step ends.
+/// Break: no look begins at a zone whose step runs.
+#[tokio::test(start_paused = true)]
+async fn a_step_delays_no_write_that_takes_time_away() {
+    let lab = Lab::new(rolling(), &[(1, Shows::Keys)]);
+    lab.store.held.lock().unwrap().as_mut().unwrap().waits = Vec::new();
+    let (release, barrier) = std::sync::mpsc::channel();
+    *lab.store.step_barrier.lock().unwrap() = Some(barrier);
+    let looking = lab.start();
+    lab.until_asked().await;
+    assert!(lab.row(WaitKind::Dnskey).proved_ms > 0);
+    lab.show(0, Shows::NoKeys);
+    let mut minutes = 0;
+    while lab.row(WaitKind::Dnskey).proved_ms > 0 && minutes < 3 * 60 {
+        lab.host.pass(MINUTE);
+        tokio::time::advance(MINUTE).await;
+        for _ in 0..4 {
+            tokio::task::spawn_blocking(|| {}).await.unwrap();
+        }
+        minutes += 1;
+    }
+    let row = lab.row(WaitKind::Dnskey);
+    release.send(()).unwrap();
+    assert_eq!(row.proved_ms, 0, "the look waited for the step");
+    looking.stop().await;
+}
+
+/// The stop of the task waits for the step that runs, up to its bound.
+/// Break: a step holds no sender of the writes.
+#[tokio::test(start_paused = true)]
+async fn the_stop_waits_for_a_step_that_runs() {
+    let lab = Lab::new(split(), &[(1, Shows::Keys)]);
+    let (release, barrier) = std::sync::mpsc::channel();
+    *lab.store.step_barrier.lock().unwrap() = Some(barrier);
+    let looking = lab.start();
+    lab.until_asked().await;
+    let stopping = tokio::spawn(looking.stop());
+    for _ in 0..20 {
+        tokio::task::spawn_blocking(|| {}).await.unwrap();
+    }
+    assert!(!stopping.is_finished());
+    release.send(()).unwrap();
+    stopping.await.unwrap();
+}
+
+fn no_step() -> NotRolled {
+    NotRolled::LookAgain(String::from("the test"))
+}
+
+/// A step that fails twice in a row waits before its next try, longer after each failure and a day at
+/// most. The wait goes with the step: another key file has none.
+/// Breaks: no wait. The wait does not grow. The wait stays for the next key file.
+#[tokio::test(start_paused = true)]
+async fn a_step_that_fails_again_waits_for_its_next_try() {
+    let (store, (writes, _written)) = (Disk::new(Some(held(split()))), mpsc::channel(1));
+    let (file, other) = (split().identity(), split().identity());
+    let mut steps = Steps::default();
+    let (begun, mut tries) = (Instant::now(), Vec::new());
+    // A look that comes each minute, which is more often than any look of the task.
+    while begun.elapsed() < Duration::from_secs(7 * 24 * 60 * 60) {
+        store.rollover.lock().unwrap().gives = [Err(no_step())].into();
+        let before = store.asked().len();
+        steps.add(Work::Start(own(), file));
+        steps.begin(&store, &writes);
+        if tokio::time::timeout(MINUTE, steps.ended()).await.is_ok() {
+            assert_eq!(store.asked().len(), before + 1);
+            tries.push(begun.elapsed());
+            tokio::time::advance(MINUTE).await;
+        }
+    }
+    let gaps: Vec<u64> = (tries.windows(2))
+        .map(|two| (two[1] - two[0]).as_secs().div_ceil(60 * 60))
+        .collect();
+    assert_eq!(gaps[..6], [1, 2, 4, 8, 16, 24], "{gaps:?}");
+    assert!(gaps[6..].iter().all(|hours| *hours == 24), "{gaps:?}");
+
+    steps.add(Work::Start(own(), other));
+    steps.begin(&store, &writes);
+    let ran = tokio::time::timeout(MINUTE, steps.ended()).await;
+    assert!(ran.is_ok(), "the other key file waits too");
+}
+
+/// One start or step runs at a time, in the order of the queue. A new look at a zone takes what waits
+/// for it out of the queue, and so does a read that does not give the zone.
+/// Breaks: two run at once. The place in the queue stays.
+#[tokio::test(start_paused = true)]
+async fn one_step_runs_at_a_time() {
+    let (store, (writes, _written)) = (Disk::new(Some(held(split()))), mpsc::channel(1));
+    let file = split().identity();
+    let zone = |id: &str| ZoneId::new(id).unwrap();
+    let mut steps = Steps::default();
+    let (release, barrier) = std::sync::mpsc::channel();
+    *store.step_barrier.lock().unwrap() = Some(barrier);
+    for id in ["a", "b", "c", "d"] {
+        steps.add(Work::Start(zone(id), file));
+    }
+    for _ in 0..3 {
+        steps.begin(&store, &writes);
+        while store.asked().is_empty() {
+            tokio::task::yield_now().await;
+        }
+    }
+    assert_eq!(store.asked().len(), 1);
+    steps.drop_waiting(&zone("b"));
+    steps.keep(|zone| zone.as_str() != "c");
+    release.send(()).unwrap();
+    steps.ended().await;
+    steps.begin(&store, &writes);
+    steps.ended().await;
+    steps.begin(&store, &writes);
+    assert!(tokio::time::timeout(MINUTE, steps.ended()).await.is_err());
+    assert_eq!(store.asked().len(), 2);
+}
+
+/// A zone whose ZSK is due and has an RSA key says so once in the log, at whatever number of looks. It
+/// says so again for another key file.
+/// Break: each look says it.
+#[tokio::test]
+async fn a_zone_that_needs_an_rsa_key_says_so_once() {
+    let (store, (writes, _written)) = (Disk::new(Some(held(split()))), mpsc::channel(1));
+    let kept = crate::aname::testing::Kept::default();
+    let _guard = tracing::subscriber::set_default(kept.subscriber(tracing::Level::WARN));
+    let mut steps = Steps::default();
+    let warnings = || kept.text().matches("imports the next one").count();
+    for (file, expected) in [(split().identity(), 1), (split().identity(), 2)] {
+        for _ in 0..10 {
+            store.rollover.lock().unwrap().gives = [Err(NotRolled::Rsa)].into();
+            steps.add(Work::Start(own(), file));
+            steps.begin(&store, &writes);
+            steps.ended().await;
+        }
+        assert_eq!(warnings(), expected, "{}", kept.text());
+    }
+    assert_eq!(store.asked().len(), 20);
 }
