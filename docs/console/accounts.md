@@ -114,9 +114,15 @@ row "Revoked a token of bob" for each token that ended.
 
 ## Your password
 
-Three changes need your own password again, although you are logged in: a new account, a role that
-becomes "Administrator", and a new password for another account. These changes last after your session
-ends. So a person who finds your browser open cannot make them.
+These changes need your own password again, although you are logged in:
+
+- A new account.
+- A new password for another account.
+- The role "Administrator" for an account that did not have it.
+- A new group with the role "Administrator", or a group that gets this role.
+- A new member of a group with the role "Administrator".
+
+They last after your session ends. So a person who finds your browser open cannot make them.
 
 The field "Your password" takes the password that you log in with, not the one of the account that you
 change. The console sends it with the change. After each answer, the console clears the field, so you
@@ -363,7 +369,9 @@ shows as usual. The server gives these refusals:
 - "The account is in too many groups": one account can be in 64 groups at most. Take the account out of
   another group first.
 - "This server cannot read the rights of the group, so it takes no new member.": a newer version of the
-  server wrote the group, or its data is damaged. Delete the group, or start the newer version.
+  server wrote the group, or its data is damaged. Delete the group, or start the newer version. If you
+  read the page again before that, the tab "Groups" shows no group. See
+  [When a list does not load](#when-a-list-does-not-load).
 - "That is the last administrator who can log in": after the change, no
   administrator can log in. Give another account the role "Administrator" and a password first.
 - "That password is too short": the server needs at least 12 characters.
@@ -389,4 +397,10 @@ cannot read one of them, its tab shows the words of the server and "Try again". 
 that list again. Did the list load before? Then the page keeps it and shows the error above it.
 
 If the server cannot read one group, the tab "Groups" shows no group at all. The words of the server name that
-group. A newer version of the server wrote it, for example before you went back to this version.
+group by its identifier. A newer version of the server wrote it, for example before you went back to this
+version, or its data is damaged. There are two ways out:
+
+- Start the newer version of the server again.
+- Delete the group with the API: `DELETE /api/account-groups/{group}`, with the identifier in the place of
+  `{group}` ([The API](../server/api.md)). Its accounts stay, but they lose what the group gave them. Then
+  click "Try again".

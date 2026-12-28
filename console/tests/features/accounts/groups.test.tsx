@@ -456,3 +456,43 @@ test("a member that is gone says so, for an add and for a Take out, and the grou
   await send(user, await screen.findByRole("alertdialog"), "groups.takeOut")
   await waitFor(() => assert.deepEqual(toasts[1], ["info", words("groups.notMember")]))
 })
+
+test("the search of a long list of members stays while the panel is open", async () => {
+  const user = userEvent.setup()
+  const members = Array.from({ length: 26 }, (_, at) => ({ id: `m${at}`, name: at < 3 ? `lab-${at}` : `user-${at}` }))
+  playGroups([{ ...GROUP, members }])
+  open()
+  const panel = await openPanel(user, "dns-team")
+  const search = () => within(panel).getByRole<HTMLInputElement>("searchbox", { name: words("groups.findMember") })
+  assert.equal(membersOf(panel).length, 25)
+  await user.type(search(), "lab")
+  assert.deepEqual(membersOf(panel), ["lab-0", "lab-1", "lab-2"])
+  await user.click(within(panel).getAllByRole("button", { name: words("groups.takeOut") })[0] as HTMLElement)
+  await send(user, await screen.findByRole("alertdialog"), "groups.takeOut")
+  await waitFor(() => assert.deepEqual(membersOf(panel), ["lab-1", "lab-2"]))
+  assert.equal(search().value, "lab")
+})
+
+test("an administrator who leaves the last group that made them one sees the page close", async () => {
+  const user = userEvent.setup()
+  let admin = true
+  serve((request, path) => {
+    const identity = { id: "1", user: "ada", role: "viewer" }
+    if (path === "/api/session") return json({ ...identity, csrf: "t", rights: { admin, sections: [], zones: [] } })
+    if (!admin) return problem(403, { type: "/problems/forbidden", title: "Not allowed" })
+    if (request.method === "DELETE") {
+      admin = false
+      return new Response(null, { status: 204 })
+    }
+    if (path === "/api/account-groups") return json([{ ...GROUP, role: "admin", members: [{ id: "1", name: "ada" }] }])
+    if (path === "/api/sessions") return json({ sessions: [] })
+    return json(path === "/api/accounts" ? ACCOUNTS : [])
+  })
+  open()
+  const panel = await openPanel(user, "dns-team")
+  await user.click(within(panel).getByRole("button", { name: words("groups.takeOut") }))
+  await send(user, await screen.findByRole("alertdialog"), "groups.takeOut")
+  assert.equal((await screen.findByText(words("accounts.adminOnly"))).textContent, words("accounts.adminOnly"))
+  assert.equal(screen.queryByRole("dialog") === null, true)
+  assert.deepEqual(toasts, [["saved", words("groups.takenOut", { account: "ada", name: "dns-team" })]])
+})

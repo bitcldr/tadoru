@@ -61,6 +61,10 @@ export function GroupMembers({ group, open, waiting, onFormShown }: GroupMembers
 
   const off = waiting || busy
   const { members } = group
+  // The search stays while the panel is open once it was there, so the last member that a person takes
+  // out of a long list does not take the text of the search away.
+  const [searched, setSearched] = useState(members.length > SHORT_LIST)
+  if (!searched && members.length > SHORT_LIST) setSearched(true)
   return (
     <>
       <div>
@@ -78,7 +82,7 @@ export function GroupMembers({ group, open, waiting, onFormShown }: GroupMembers
       </div>
       {members.length === 0 ? (
         <p className="text-muted-foreground text-sm">{t("groups.noMembers")}</p>
-      ) : members.length <= SHORT_LIST ? (
+      ) : !searched ? (
         <MemberTable rows={members} onTakeOut={ask} waiting={off} />
       ) : (
         <FoundRows
