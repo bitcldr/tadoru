@@ -24,15 +24,17 @@ pub(crate) const WINDOW: Duration = Duration::from_secs(24 * 60 * 60);
 /// The wrong codes since the last good one that raise the alarm of an account.
 pub(crate) const ALARM: u32 = 10;
 
-/// The wrong codes of each account, by its id.
+/// The wrong codes of each account, by its id. An account has one entry for each mark that it had when a code came,
+/// because a request can come late with the mark of before, and no mark says which one is newer. So a late request
+/// fills the count of its own mark, and takes nothing from the one of now.
 #[derive(Debug, Default)]
-pub(crate) struct Codes(Mutex<HashMap<String, Entry>>);
+pub(crate) struct Codes(Mutex<HashMap<String, Vec<Entry>>>);
 
 #[derive(Debug)]
 struct Entry {
     /// The name of the account, for the health.
     name: String,
-    /// The mark of the account when these codes came. A new password makes a new one, and the entry starts again
+    /// The mark of the account when these codes came. A new password makes a new one, so the count starts again
     /// with it, whichever way that password came.
     mark: AccountMark,
     /// When each check began that counts, the oldest first, with the number of its place. At most
@@ -42,8 +44,10 @@ struct Entry {
     next: u64,
     /// The wrong codes since the last good one, with no end in time.
     since_good: u32,
-    /// Whether the alarm of these was given.
-    told: bool,
+    /// Whether these reached the alarm.
+    reached: bool,
+    /// The wrong codes when they reached the alarm, until [`Codes::alarm`] takes it.
+    owed: Option<u32>,
 }
 
 /// The place of one code in the count, from before its check. Where nothing settles it, it stays a wrong code.
@@ -67,19 +71,19 @@ impl Codes {
         now: Instant,
     ) -> Result<Place<'_>, Duration> {
         let mut entries = self.locked();
-        let entry = entries
-            .entry(id.to_owned())
-            .or_insert_with(|| Entry::new(name, mark));
-        if entry.mark != *mark {
-            // The numbers go on, so a place of the old mark never takes one of the new.
-            *entry = Entry {
-                next: entry.next,
-                ..Entry::new(name, mark)
-            };
-        }
-        entry
-            .began
-            .retain(|(_, began)| now.saturating_duration_since(*began) < WINDOW);
+        let of_account = entries.entry(id.to_owned()).or_default();
+        // An entry of another mark goes when its last code no longer counts. A request that is late by a day does
+        // not exist, so this takes no count of the mark of now.
+        of_account.retain_mut(|entry| {
+            entry.end_old(now);
+            entry.mark == *mark || !entry.began.is_empty() || entry.owed.is_some()
+        });
+        let at = of_account.iter().position(|entry| entry.mark == *mark);
+        let at = at.unwrap_or_else(|| {
+            of_account.push(Entry::new(name, mark));
+            of_account.len() - 1
+        });
+        let entry = &mut of_account[at];
         if let Some((_, oldest)) = entry.began.front()
             && entry.began.len() >= WRONG_CODES
         {
@@ -101,6 +105,7 @@ impl Codes {
         let mut guessed: Vec<_> = self
             .locked()
             .values()
+            .flatten()
             .filter(|entry| entry.since_good >= ALARM)
             .map(|entry| (entry.name.clone(), entry.since_good))
             .collect();
@@ -108,7 +113,20 @@ impl Codes {
         guessed
     }
 
-    fn locked(&self) -> std::sync::MutexGuard<'_, HashMap<String, Entry>> {
+    /// Take the alarm that the account `id` owes: its wrong codes since the last good one, when they reached
+    /// [`ALARM`]. A check that nothing settled can be the one that reached it, so the caller looks before each code
+    /// of the account and after each wrong one. A good code in between takes no alarm away.
+    pub(crate) fn alarm(&self, id: &str) -> Option<u32> {
+        let mut entries = self.locked();
+        let of_account = entries.get_mut(id)?;
+        let owed = of_account.iter_mut().find_map(|entry| entry.owed.take());
+        if of_account.iter().all(Entry::is_empty) {
+            entries.remove(id);
+        }
+        owed
+    }
+
+    fn locked(&self) -> std::sync::MutexGuard<'_, HashMap<String, Vec<Entry>>> {
         self.0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -123,27 +141,38 @@ impl Entry {
             began: VecDeque::new(),
             next: 0,
             since_good: 0,
-            told: false,
+            reached: false,
+            owed: None,
         }
+    }
+
+    /// Whether nothing of it counts.
+    fn is_empty(&self) -> bool {
+        self.began.is_empty() && self.since_good == 0 && self.owed.is_none()
+    }
+
+    fn end_old(&mut self, now: Instant) {
+        self.began
+            .retain(|(_, began)| now.saturating_duration_since(*began) < WINDOW);
     }
 
     fn give_back(&mut self, number: u64) {
         self.began.retain(|(place, _)| *place != number);
     }
 
-    fn count_wrong(&mut self) -> Option<u32> {
+    fn count_wrong(&mut self) {
         self.since_good = self.since_good.saturating_add(1);
-        let is_new = self.since_good >= ALARM && !self.told;
-        self.told |= is_new;
-        is_new.then_some(self.since_good)
+        if self.since_good >= ALARM && !self.reached {
+            self.reached = true;
+            self.owed = Some(self.since_good);
+        }
     }
 }
 
 impl Place<'_> {
-    /// The code was wrong, or another request used it first. The wrong codes since the last good one, where this one
-    /// raises the alarm of the account.
-    pub(crate) fn wrong(mut self) -> Option<u32> {
-        self.settle(|entry, _| entry.count_wrong()).flatten()
+    /// The code was wrong, or another request used it first.
+    pub(crate) fn wrong(mut self) {
+        self.settle(|entry, _| entry.count_wrong());
     }
 
     /// The code was right, and its write is done. How many wrong codes came since the last good one. The codes of
@@ -151,7 +180,7 @@ impl Place<'_> {
     pub(crate) fn good(mut self) -> u32 {
         self.settle(|entry, number| {
             entry.give_back(number);
-            entry.told = false;
+            entry.reached = false;
             std::mem::take(&mut entry.since_good)
         })
         .unwrap_or_default()
@@ -163,15 +192,16 @@ impl Place<'_> {
         self.settle(Entry::give_back);
     }
 
-    /// Settle once, where the account still has the mark of this place.
+    /// Settle once, in the entry of the mark of this place.
     fn settle<T>(&mut self, end: impl FnOnce(&mut Entry, u64) -> T) -> Option<T> {
         let account = self.account.take()?;
         let mut entries = self.codes.locked();
-        let entry = entries
-            .get_mut(&account)
-            .filter(|entry| entry.mark == self.mark)?;
+        let of_account = entries.get_mut(&account)?;
+        let entry = of_account
+            .iter_mut()
+            .find(|entry| entry.mark == self.mark)?;
         let ended = end(entry, self.number);
-        if entry.began.is_empty() && entry.since_good == 0 {
+        if of_account.iter().all(Entry::is_empty) {
             entries.remove(&account);
         }
         Some(ended)
@@ -180,8 +210,7 @@ impl Place<'_> {
 
 impl Drop for Place<'_> {
     fn drop(&mut self) {
-        // The next wrong code gives the alarm that this one can owe.
-        self.settle(|entry, _| entry.since_good = entry.since_good.saturating_add(1));
+        self.settle(|entry, _| entry.count_wrong());
     }
 }
 

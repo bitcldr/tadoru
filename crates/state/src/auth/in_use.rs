@@ -166,13 +166,24 @@ impl PasswordWrite {
 /// account had. The write that follows asks for each of them again.
 ///
 /// Only a check of the password makes one, so a write that takes one cannot be reached without it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+// Its `Debug` does not say whether a code is in it, because that tells whether the account has a second factor.
+#[derive(Clone, PartialEq, Eq)]
 pub struct PasswordChecked {
     credential: AccountCredential,
     account: String,
     mark: AccountMark,
     /// The code of the second factor, where the account has one that is on. The write uses it up.
     code: Option<CodeChecked>,
+}
+
+impl std::fmt::Debug for PasswordChecked {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("PasswordChecked")
+            .field("credential", &self.credential)
+            .field("account", &self.account)
+            .finish_non_exhaustive()
+    }
 }
 
 impl PasswordChecked {

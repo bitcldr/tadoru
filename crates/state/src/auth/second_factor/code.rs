@@ -16,8 +16,8 @@ use crate::error::StoreError;
 mod tests;
 
 /// A code that was right for one factor of one account. Only [`AuthStore::check_code`] makes one. It is not used
-/// up yet: the write that takes it does that.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// up yet: the write that takes it does that. Its `Debug` says nothing of the account, the factor or the code.
+#[derive(Clone, PartialEq, Eq)]
 pub struct CodeChecked {
     account: String,
     factor: FactorId,
@@ -31,12 +31,9 @@ enum Matched {
     Recovery(String),
 }
 
-impl std::fmt::Debug for Matched {
+impl std::fmt::Debug for CodeChecked {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(match self {
-            Self::Step(_) => "Step(..)",
-            Self::Recovery(_) => "Recovery(..)",
-        })
+        formatter.write_str("CodeChecked(..)")
     }
 }
 

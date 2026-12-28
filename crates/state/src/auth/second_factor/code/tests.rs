@@ -1,6 +1,8 @@
 //! The check of a code and its one use, in each write that takes it.
 
-use std::sync::{Arc, Barrier};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 use rand::rngs::OsRng;
 use tadoru_core::totp::{TotpCode, TotpSeed};
@@ -213,7 +215,10 @@ fn a_code_is_right_in_three_steps_and_after_the_last_used_one() {
     let of = Fixture::new();
     for step in [39, 40, 41] {
         let checked = of.right(&LoginCode::Totp(code(step)));
-        assert_eq!(checked.matched, Matched::Step(TotpStep::new(step)));
+        assert!(
+            checked.matched == Matched::Step(TotpStep::new(step)),
+            "{step}"
+        );
     }
     for step in [38, 42] {
         let verdict = of.check(&LoginCode::Totp(code(step)));
@@ -277,13 +282,21 @@ fn one_code_is_good_for_one_write() {
                 true => LoginCode::Totp(code(40)),
                 false => recovery(RECOVERY),
             };
-            let start = Arc::new(Barrier::new(2));
-            let tries = ways.map(|is_login| {
-                let (of, start, code) = (Arc::clone(&of), Arc::clone(&start), code.clone());
+            // Both are judged before a thread starts, so none waits for one that failed.
+            let judged = ways.map(|is_login| {
+                let checked = of.right(&code);
+                (is_login, of.proved(checked.clone()), checked)
+            });
+            let start = Arc::new(AtomicUsize::new(0));
+            let tries = judged.map(|(is_login, proved, checked)| {
+                let (of, start) = (Arc::clone(&of), Arc::clone(&start));
                 std::thread::spawn(move || {
-                    let checked = of.right(&code);
-                    let proved = of.proved(checked.clone());
-                    start.wait();
+                    start.fetch_add(1, Ordering::SeqCst);
+                    let until = Instant::now() + Duration::from_secs(20);
+                    while start.load(Ordering::SeqCst) < 2 {
+                        assert!(Instant::now() < until, "the other thread did not start");
+                        std::thread::yield_now();
+                    }
                     match is_login {
                         true => of.login(&format!("s-{:?}", std::thread::current().id()), &checked),
                         false => of.mint(&format!("t-{:?}", std::thread::current().id()), &proved),
@@ -353,6 +366,14 @@ fn a_write_that_does_not_hold_leaves_the_code() {
         assert_eq!(of.check(&code), CodeVerdict::Right(checked));
     }
     assert!(of.store.tokens().unwrap().is_empty());
+
+    // A used code under another mark is a change and no wrong code, so the mark is asked first.
+    let checked = of.right(&LoginCode::Totp(code(40)));
+    assert_eq!(of.login("s-3", &checked), PasswordWrite::Done);
+    let marked = AccountMark::from_store([9; 16]);
+    let stands = LoginStands::new(&marked, Some(&checked));
+    let moved = of.store.start_session(&of.session("s-4"), stands, None);
+    assert_eq!(moved.unwrap(), PasswordWrite::Moved);
 }
 
 /// A write that is refused after its proof gives back all that the proof changed, a code and a mark on the session
@@ -696,21 +717,23 @@ fn a_new_own_password_uses_the_code() {
     assert_eq!(set("a third"), Replaced::Moved);
 }
 
-/// A code of one account opens no other one, and no text for a log shows a code.
-/// Break: the account of the code is not asked.
+/// A code of one account opens no other one. No text for a log shows a code, and the one of a proof does not say
+/// whether a code is in it.
+/// Breaks: the account of the code is not asked. The `Debug` of a proof shows its code.
 #[test]
 fn a_code_is_of_one_account_and_prints_nothing() {
     let of = Fixture::new();
     let checked = of.right(&recovery(RECOVERY));
-    let text = format!("{checked:?}");
-    let LoginCode::Recovery(typed) = recovery(RECOVERY) else {
-        unreachable!()
-    };
-    assert!(
-        !text.contains(&recovery_verifier(&typed)),
-        "a verifier in a text"
+    assert_eq!(format!("{checked:?}"), "CodeChecked(..)");
+    let credential = AccountCredential::Session(String::from("s-1"));
+    let password = PasswordChecked::by_password(credential, &of.alice, &Secret::new(PASSWORD));
+    let bare = PersonProved::of(password.unwrap().unwrap()).unwrap();
+    let coded = of.proved(checked.clone());
+    assert_eq!(
+        format!("{bare:?}"),
+        format!("{coded:?}"),
+        "the text says whether a code is there"
     );
-    assert!(text.contains("Recovery(..)"), "{text}");
     let other = CodeChecked {
         account: String::from("a-bob"),
         ..checked

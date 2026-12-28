@@ -58,12 +58,10 @@ fn a_hundred_codes_at_once_get_ten_checks() {
     let mut open: Vec<_> = open.into_iter().map(Result::unwrap).collect();
     // One of the ten was right, so nine wrong ones stay, and one place is free again.
     let right = open.pop().unwrap();
-    for place in open {
-        assert_eq!(place.wrong(), None);
-    }
+    open.into_iter().for_each(Place::wrong);
     assert_eq!(right.good(), 9);
     let later = now + hours(1);
-    assert_eq!(begin(&codes, &mark, later).unwrap().wrong(), None);
+    begin(&codes, &mark, later).unwrap().wrong();
     assert_eq!(begin(&codes, &mark, later).unwrap_err(), hours(23));
     let day = now + WINDOW;
     let after: Vec<_> = (0..10).map(|_| begin(&codes, &mark, day)).collect();
@@ -84,8 +82,31 @@ fn a_dropped_check_is_a_wrong_code() {
     let last = begin(&codes, &mark, now).unwrap();
     assert!(begin(&codes, &mark, now).is_err());
     // The nine that were dropped count for the alarm too.
-    assert_eq!(last.wrong(), Some(10));
+    assert_eq!(codes.alarm(ALICE.0), None);
+    last.wrong();
+    assert_eq!(codes.alarm(ALICE.0), Some(10));
+    assert_eq!(codes.alarm(ALICE.0), None);
     assert_eq!(codes.guessed(), [(String::from("alice"), 10)]);
+}
+
+/// The dropped check that reaches the alarm leaves it with the account until somebody looks, also after a good code
+/// that cleared the count, and after a new mark.
+/// Breaks: a dropped check raises no alarm. A good code takes the alarm away.
+#[test]
+fn a_dropped_check_owes_its_alarm() {
+    let ([old, new], codes, now) = (marks(), Codes::default(), Instant::now());
+    let right = begin(&codes, &old, now).unwrap();
+    for _ in 0..9 {
+        drop(begin(&codes, &old, now).unwrap());
+    }
+    begin(&codes, &old, now + WINDOW).unwrap().given_back();
+    drop(begin(&codes, &old, now + WINDOW).unwrap());
+    assert_eq!(right.good(), 10);
+    assert!(codes.guessed().is_empty());
+    begin(&codes, &new, now + WINDOW * 3).unwrap().given_back();
+    assert_eq!(codes.alarm(ALICE.0), Some(10));
+    assert_eq!(codes.alarm(ALICE.0), None);
+    assert_eq!(codes.locked().len(), 0);
 }
 
 /// The alarm comes once, at the tenth wrong code since the last good one, however many days that takes. After a
@@ -94,7 +115,10 @@ fn a_dropped_check_is_a_wrong_code() {
 #[test]
 fn the_alarm_has_no_end_in_time() {
     let ([mark, _], codes, start) = (marks(), Codes::default(), Instant::now());
-    let wrong = |day: u32| begin(&codes, &mark, start + WINDOW * day).unwrap().wrong();
+    let wrong = |day: u32| {
+        begin(&codes, &mark, start + WINDOW * day).unwrap().wrong();
+        codes.alarm(ALICE.0)
+    };
     let alarms: Vec<_> = (0..12).map(wrong).collect();
     assert_eq!(alarms.iter().flatten().collect::<Vec<_>>(), [&10]);
     assert_eq!(alarms[9], Some(10));
@@ -114,14 +138,30 @@ fn a_new_mark_clears_the_counts() {
     let ([old, new], codes, now) = (marks(), Codes::default(), Instant::now());
     let late = begin(&codes, &old, now).unwrap();
     for _ in 0..9 {
-        let _ = begin(&codes, &old, now).unwrap().wrong();
+        begin(&codes, &old, now).unwrap().wrong();
     }
     assert!(begin(&codes, &old, now).is_err());
     codes.begin(("a-2", "bob"), &old, now).unwrap().given_back();
     let first = begin(&codes, &new, now).unwrap();
-    assert_eq!(late.wrong(), None);
+    late.wrong();
     assert_eq!(first.good(), 0);
-    assert!(codes.guessed().is_empty());
+}
+
+/// A request that comes late with the mark of before takes nothing from the count of now: ten wrong codes under the
+/// new mark, one check under the old one, and the count of the new one is still full. The entry of the old mark ends
+/// with its day.
+/// Break: a mark that is not the one of the entry starts it again.
+#[test]
+fn a_late_request_with_the_old_mark_clears_nothing() {
+    let ([old, new], codes, now) = (marks(), Codes::default(), Instant::now());
+    for _ in 0..10 {
+        begin(&codes, &new, now).unwrap().wrong();
+    }
+    begin(&codes, &old, now).unwrap().wrong();
+    assert_eq!(begin(&codes, &new, now).unwrap_err(), WINDOW);
+    assert_eq!(codes.guessed(), [(String::from("alice"), 10)]);
+    begin(&codes, &new, now + WINDOW).unwrap().wrong();
+    assert_eq!(codes.locked()[ALICE.0].len(), 1);
 }
 
 /// An entry goes where nothing of it counts, and one that counts stays.
@@ -132,6 +172,6 @@ fn an_entry_with_no_count_goes() {
     let _ = begin(&codes, &mark, now).unwrap().good();
     begin(&codes, &mark, now).unwrap().given_back();
     assert_eq!(codes.locked().len(), 0);
-    let _ = begin(&codes, &mark, now).unwrap().wrong();
+    begin(&codes, &mark, now).unwrap().wrong();
     assert_eq!(codes.locked().len(), 1);
 }
