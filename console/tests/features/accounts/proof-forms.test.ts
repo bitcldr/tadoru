@@ -40,10 +40,12 @@ test("each form with a proof takes it from useOwnProof and shows OwnProof", () =
 test("only useOwnProof makes a proof, and only the shared fields ask for a current password", () => {
   assert.deepEqual(having(/\bproofOf\(/), ["features/accounts/use-own-proof.ts", "lib/api/proof.ts"])
   // No form writes the key by hand. lib/api/tokens.ts takes the proof apart and sends it. member-form.tsx
-  // sends the part of useOwnProof or an empty one, as a choice with a colon.
+  // sends the part of useOwnProof or an empty one, as a choice with a colon. lib/api/second-factor.ts takes the
+  // proof apart and sends it too.
   assert.deepEqual(counts(PROOF_KEY), {
     "features/accounts/member-form.tsx": 1,
     "lib/api/proof.ts": 1,
+    "lib/api/second-factor.ts": 2,
     "lib/api/tokens.ts": 2,
   })
   assert.deepEqual(having(/["']current-password["']/), [

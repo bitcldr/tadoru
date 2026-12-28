@@ -231,9 +231,9 @@ test("Your account names the user and the role, and its tab Password holds the f
     within(tabs)
       .getAllByRole("tab")
       .map((tab) => tab.textContent),
-    [words("yourAccount.password"), words("yourAccount.tokensTab"), words("sessions.title"), words("rights.title")],
+    [words("yourAccount.passwordTab"), words("yourAccount.tokensTab"), words("sessions.title"), words("rights.title")],
   )
-  const panel = screen.getByRole("tabpanel", { name: words("yourAccount.password") })
+  const panel = screen.getByRole("tabpanel", { name: words("yourAccount.passwordTab") })
   for (const key of ["yourAccount.current", "yourAccount.again"]) {
     assert.equal(within(panel).getByLabelText(words(key)).getAttribute("type"), "password", key)
   }
@@ -591,7 +591,7 @@ test("Change password of Your account changes the password, says how many tokens
   const user = userEvent.setup()
   playServer({ writes: { "PUT /api/accounts/1/password": passwordSet(1) } })
   openYourAccount()
-  const panel = await screen.findByRole("tabpanel", { name: words("yourAccount.password") })
+  const panel = await screen.findByRole("tabpanel", { name: words("yourAccount.passwordTab") })
   await user.type(within(panel).getByLabelText(words("yourAccount.current")), "the old password of ada")
   await user.type(within(panel).getByLabelText(words("yourAccount.new")), PASSWORD)
   await user.type(within(panel).getByLabelText(words("yourAccount.again")), PASSWORD)
@@ -604,7 +604,7 @@ test("Change password of Your account with no token to end says to log in with t
   const user = userEvent.setup()
   playServer({ writes: { "PUT /api/accounts/1/password": passwordSet(0) } })
   openYourAccount()
-  const panel = await screen.findByRole("tabpanel", { name: words("yourAccount.password") })
+  const panel = await screen.findByRole("tabpanel", { name: words("yourAccount.passwordTab") })
   await user.type(within(panel).getByLabelText(words("yourAccount.current")), "the old password of ada")
   await user.type(within(panel).getByLabelText(words("yourAccount.new")), PASSWORD)
   await user.type(within(panel).getByLabelText(words("yourAccount.again")), PASSWORD)

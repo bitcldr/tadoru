@@ -36,6 +36,7 @@ import { keys, startChange } from "../../lib/api/keys.ts"
 import { isUnknown, NETWORK_PROBLEM_TYPE } from "../../lib/api/problem.ts"
 import type { ProofPart } from "../../lib/api/proof.ts"
 import { readOwnRights } from "../../lib/api/session.ts"
+import { beginFactor, type FactorTurnedOn, type FirstCode, turnFactorOn } from "../../lib/api/second-factor.ts"
 import { secretChange } from "../../lib/api/secret-change.ts"
 import { endSession, endSessions, readSessions } from "../../lib/api/sessions.ts"
 import {
@@ -203,6 +204,32 @@ export function ownPasswordChange(send?: typeof fetch) {
   })
 }
 
+// The two steps that turn on the second factor of the user. The variables hold the password or the code, and
+// the answers hold the secret or the recovery codes, so both leave the cache as they settle.
+export function factorBegin(send?: typeof fetch) {
+  return secretChange({
+    mutationFn: ({ account, ...mine }: { account: string } & ProofPart) => beginFactor(account, mine, send),
+  })
+}
+
+export function factorTurnOn(send?: typeof fetch) {
+  return secretChange({
+    mutationFn: ({ account, ...first }: { account: string } & FirstCode) => turnFactorOn(account, first, send),
+    // The answer renewed the session, so the marks belong to the session of now and not to the one of the
+    // start. The other sessions ended, and the history has a new row.
+    onSuccess: (
+      answer: Result<FactorTurnedOn>,
+      _variables: unknown,
+      _apply: unknown,
+      context: MutationFunctionContext,
+    ) => {
+      if (!answer.ok) return
+      void startChange(context.client)({ kind: "account" })
+      void readOwnRights(send)
+    },
+  })
+}
+
 export function removeChange(send?: typeof fetch) {
   return change("account", (id: string) => removeAccount(id, send), changedLists, send)
 }
@@ -291,9 +318,9 @@ export function tokenAdd(send?: typeof fetch) {
   )
 }
 
-// The new token with its secret, out of the mutation: the form keeps it in its own state alone. The
-// cache dropped the mutation as it settled, and the reset drops the answer from the observer.
-export function takeSecret(answer: { data: Created }, reset: () => void): Created {
+// The answer with its secret, such as a new token, out of the mutation: the form keeps it in its own state
+// alone. The cache dropped the mutation as it settled, and the reset drops the answer from the observer.
+export function takeSecret<T>(answer: { data: T }, reset: () => void): T {
   reset()
   return answer.data
 }

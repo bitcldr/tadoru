@@ -36,11 +36,16 @@ afterEach(() => {
 
 // Opens the login page. answers holds the answer to each login, in order.
 async function openLogin(...answers: ((request: Request) => Response | Promise<Response>)[]) {
-  const net = serve((request, path) => {
+  // Who is logged in, for a read of the session. Only a login counts the wrong codes.
+  let known: Record<string, unknown> | null = null
+  const net = serve(async (request, path) => {
     if (path !== "/api/session") return path === "/api/setup" ? json({ needed: false }) : undefined
-    return request.method === "POST"
-      ? answers.shift()?.(request)
-      : problem(401, { type: "about:blank", title: "No session" })
+    if (request.method !== "POST") {
+      return known === null ? problem(401, { type: "about:blank", title: "No session" }) : json(known)
+    }
+    const answer = await answers.shift()?.(request)
+    if (answer?.ok) known = { ...((await answer.clone().json()) as object), wrong_codes_before: undefined }
+    return answer
   })
   session.clear(undefined, "start")
   const queryClient = makeQueryClient()

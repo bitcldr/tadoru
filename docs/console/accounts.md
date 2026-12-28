@@ -176,12 +176,8 @@ its message says how long to wait.
 ### The code beside your password
 
 If your account has a second factor, the server needs a code too. The field "Code" then stands under "Your
-password". It shows when the panel opens if you logged in with a code. If you loaded the page again after
-the login, it shows after the first click on the button: the cursor moves to it, and your password stays.
-Nothing changed up to then.
-
-Type the code that the app on your phone shows, or one of your recovery codes, and click the button again.
-Each code works once, also the one that you logged in with. So for a second change, wait for the next code.
+password". Type the code that the app on your phone shows, or one of your recovery codes. Each code works
+once, also the one that you logged in with. So for a second change, wait for the next code.
 When you leave the page, the console forgets your password, the code and a new password that you typed.
 When the server refuses the code, the words show under "Code" and nothing changed. The messages are the
 same as at the login ([Log in with a code](logging-in.md#log-in-with-a-code)).
@@ -497,8 +493,9 @@ has three columns:
   - "Changed bob in a way that this server does not know", for a change that a newer server wrote
     before you went back to this version
 
-The console has no page yet that turns on a second factor or makes new recovery codes. The
-[API of the server](../server/accounts.md#turn-a-second-factor-on) does both.
+Each person turns on the second factor on the own page
+([Turn on a second factor](your-account.md#turn-on-a-second-factor)). The console has no page yet that makes
+new recovery codes, but the [API of the server](../server/accounts.md#new-recovery-codes) does.
 
 If the server is newer than this console, a change that the console does not know shows the word of
 the server, then the name, such as "lock: bob". On a phone, the time and who are on the first line of each row, and the change is on

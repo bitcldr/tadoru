@@ -10,6 +10,7 @@ export const PROOF_ROUTES = [
   "PATCH /api/accounts/{account}",
   "PUT /api/accounts/{account}/password",
   "POST /api/accounts/{account}/tokens",
+  "POST /api/accounts/{account}/totp",
   "POST /api/tokens",
 ] as const
 
@@ -52,6 +53,11 @@ export const PROOF_FORMS = [
     name: "a new member of a group of administrators",
     file: "features/accounts/member-form.tsx",
     route: "PUT /api/account-groups/{group}/members/{account}",
+  },
+  {
+    name: "a second factor that is turned on",
+    file: "features/accounts/factor-steps.tsx",
+    route: "POST /api/accounts/{account}/totp",
   },
 ] as const satisfies readonly { name: string; file: string; route: ProofRoute }[]
 

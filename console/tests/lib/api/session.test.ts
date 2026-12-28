@@ -788,21 +788,33 @@ test("a login keeps the count of wrong codes, also over a second read of the ses
   assert.equal(session.get()?.csrf, "token-1")
 })
 
-test("a login of an account with a second factor keeps how many recovery codes are left, also none", async () => {
+const factor = () => [session.get()?.secondFactorSince, session.get()?.recoveryCodesLeft]
+
+test("a login and each read of the session say whether a second factor is on, and how many codes are left", async () => {
   for (const left of [10, 0]) {
-    const { send } = stubFetch(() => json({ ...ADMIN, csrf: "token-1", recovery_codes_left: left }))
-    await logIn({ user: "alice", password: "a long enough passphrase", code: "123456" }, send)
-    assert.equal(session.get()?.recoveryCodesLeft, left)
-    // The read of the session does not have it, and gives other rights.
-    const read = stubFetch(() => json({ ...ADMIN, csrf: "token-1", rights: { admin: true, sections: [], zones: [] } }))
-    await readOwnRights(read.send)
-    assert.equal(session.get()?.rights?.admin, true)
-    assert.equal(session.get()?.recoveryCodesLeft, left)
+    const on = { ...ADMIN, csrf: "token-1", second_factor_since: 1789137416, recovery_codes_left: left }
+    await logIn({ user: "alice", password: "a long enough passphrase", code: "123456" }, stubFetch(() => json(on)).send)
+    assert.deepEqual(factor(), [1789137416, left])
+    // Another browser took the factor away.
+    assert.equal(await readOwnRights(stubFetch(() => json({ ...ADMIN, csrf: "token-1" })).send), "read")
+    assert.deepEqual(factor(), [undefined, undefined])
+    // Another browser turned one on.
+    assert.equal(await readOwnRights(stubFetch(() => json(on)).send), "read")
+    assert.deepEqual(factor(), [1789137416, left])
   }
   // The next login, of an account with no factor, does not get it.
   const { send } = stubFetch(() => json(ADMIN))
   await logIn({ user: "alice", password: "a long enough passphrase" }, send)
   assert.equal("recoveryCodesLeft" in (session.get() ?? {}), false)
+})
+
+test("a second read of the session says whether it worked, failed or found no session", async () => {
+  session.set({ identity: BOB, csrf: "t" })
+  assert.equal(await readOwnRights(stubFetch(() => json({ ...BOB, csrf: "t" })).send), "read")
+  assert.equal(await readOwnRights(stubFetch(() => problem(503, "Busy", "the accounts are busy")).send), "failed")
+  assert.equal(await readOwnRights(stubFetch(() => problem(401, "Unauthorized", "no session")).send), "ended")
+  assert.equal(await readOwnRights(stubFetch(() => json({ ...ADMIN, csrf: "t" })).send), "ended")
+  assert.equal(await readOwnRights(stubFetch(() => json(BOB)).send), "ended")
 })
 
 test("a login with no count of wrong codes, or with 0 or a text, has none", async () => {

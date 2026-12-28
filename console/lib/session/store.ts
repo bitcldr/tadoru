@@ -36,6 +36,8 @@ export type Session = {
   rights?: Rights
   csrf?: string
   expiresAt?: number
+  // Since when the second factor is on, in seconds since the Unix epoch. Absent where none is on.
+  secondFactorSince?: number
   // How many recovery codes are left. It is there only for an account with a second factor.
   recoveryCodesLeft?: number
   // How many wrong codes came with the right password before this login, where one did. Only the
@@ -111,6 +113,16 @@ export function set(session: Session): void {
 export function refresh(sentUnder: number, session: Session): void {
   if (sentUnder !== currentGeneration) return
   if (current.kind === "active" || current.kind === "leaving") change({ kind: current.kind, session })
+}
+
+// The server gave the session a new cookie and a new forgery token. The user stays logged in, but each
+// request that went out with the old ones is one of an older session: its 401 says nothing about this one.
+// So the generation changes.
+export function renew(sentUnder: number, session: Session): void {
+  if (sentUnder !== currentGeneration) return
+  if (current.kind !== "active" && current.kind !== "leaving") return
+  currentGeneration += 1
+  change({ kind: current.kind, session })
 }
 
 // The user read the notice of the wrong codes before the login, and closed it.

@@ -30,7 +30,7 @@ import * as session from "@/lib/session/store"
 import { type Call, json, problem, readFixture, stubFetch } from "./helpers.ts"
 
 // The answer of the server to one Request, or undefined for a route that the test does not play.
-export type Answer = (request: Request, path: string) => Response | Promise<Response> | undefined
+export type Answer = (request: Request, path: string) => Response | Promise<Response | undefined> | undefined
 
 // Puts a stub of fetch in place of the global fetch. Each Request goes to answer with its path,
 // and a Request that answer does not take gets a 404 problem. calls keeps each Request in the

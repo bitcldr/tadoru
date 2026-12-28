@@ -43,6 +43,29 @@ export function setUnauthorizedHandler(handler: UnauthorizedHandler | null): voi
   onUnauthorized = handler
 }
 
+// The request that gives this session a new cookie, while it runs.
+let renewal: Promise<unknown> | null = null
+
+// Runs a request whose answer gives this session a new cookie and a new forgery token. Another request
+// can still carry the old ones, and the server refuses it before the console has the new ones. So the
+// handler of an ended session waits for this answer. If the answer renewed the session, the refusal is one
+// of an older generation and ends nothing. If it did not, the session ends then.
+export async function whileRenewing<T>(run: () => Promise<T>): Promise<T> {
+  const mine = run()
+  renewal = mine
+  try {
+    return await mine
+  } finally {
+    if (renewal === mine) renewal = null
+  }
+}
+
+function refuseSession(generation: number): void {
+  const end = () => onUnauthorized?.(generation)
+  if (renewal === null) end()
+  else void renewal.then(end, end)
+}
+
 // Gets the generation as UnauthorizedHandler does, and the request that the server refused because the
 // account has no right to it: its method, its path and the type of the problem.
 type ForbiddenHandler = (generation: number, refusal: string) => void
@@ -95,10 +118,10 @@ client.interceptors.response.use(async (response, request, options) => {
   if (response.status === 401 && meta?.refusedSetting !== undefined) {
     if ((await toProblem(response.clone())).setting === meta.refusedSetting) return response
   }
-  if (response.status === 401) onUnauthorized?.(generation)
+  if (response.status === 401) refuseSession(generation)
   if (response.status === 403) {
     const refused = await toProblem(response.clone())
-    if (endsSession(refused)) onUnauthorized?.(generation)
+    if (endsSession(refused)) refuseSession(generation)
     if (lacksRight(refused)) {
       onForbidden?.(generation, `${request.method} ${new URL(request.url).pathname} ${refused.type}`)
     }

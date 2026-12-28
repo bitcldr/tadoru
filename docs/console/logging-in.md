@@ -36,9 +36,9 @@ make the first administrator as [Setting Up the First Administrator](setup.md) t
 
 ## Log in with a code
 
-A second factor is a code of six digits that an app on your phone shows. The console has no page yet that
-turns one on, but the [API of the server](../server/accounts.md#turn-a-second-factor-on) does. For an account
-that has one, the page asks for the code after the password.
+A second factor is a code of six digits that an app on your phone shows. You turn it on in
+[Your Account](your-account.md#turn-on-a-second-factor). For an account that has one, the page asks for the
+code after the password.
 
 1. Log in with your name and password. The page then says "Enter your code".
 2. Open the app on your phone, and type its code in "Code". Or type one of your recovery codes. Spaces

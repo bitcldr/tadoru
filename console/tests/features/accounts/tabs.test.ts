@@ -8,7 +8,7 @@ test("Your account has its four tabs, password first", () => {
   assert.deepEqual(
     ACCOUNT_TABS.map((tab) => [tab.id, tab.label]),
     [
-      ["password", "yourAccount.password"],
+      ["password", "yourAccount.passwordTab"],
       ["tokens", "yourAccount.tokensTab"],
       ["sessions", "sessions.title"],
       ["rights", "rights.title"],

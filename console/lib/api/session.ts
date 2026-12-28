@@ -150,7 +150,7 @@ async function readBack(send: typeof fetch | undefined, cancel: AbortSignal, dea
 const explained = { generation: -1, refusals: new Set<string>() }
 
 // The second read that runs, with its generation, so the refusals of one poll share it.
-let rereading: { generation: number; done: Promise<void> } | null = null
+let rereading: { generation: number; done: Promise<unknown> } | null = null
 
 // The reads of the rights share one series, so an answer from before a change never replaces a newer one.
 const rightsReads = latest()
@@ -160,7 +160,7 @@ const rightsReads = latest()
 // the parts that they do not give go away. The session goes on, with its generation. A read that fails
 // changes nothing, and the next refusal reads again. A 401 ends the session, as for any call. refusal
 // names the request that was refused (setForbiddenHandler).
-export function readRightsAgain(
+export async function readRightsAgain(
   sentUnder: number,
   refusal: string,
   send?: typeof fetch,
@@ -168,12 +168,12 @@ export function readRightsAgain(
 ): Promise<void> {
   const generation = session.generation()
   // A late answer to a call of an older session says nothing about this one.
-  if (sentUnder !== generation || session.get() === null) return Promise.resolve()
+  if (sentUnder !== generation || session.get() === null) return
   if (explained.generation !== generation) {
     explained.generation = generation
     explained.refusals.clear()
   }
-  if (explained.refusals.has(refusal)) return Promise.resolve()
+  if (explained.refusals.has(refusal)) return
   explained.refusals.add(refusal)
   if (rereading?.generation !== generation) {
     const mine = { generation, done: rereadRights(generation, send, deadline) }
@@ -182,40 +182,55 @@ export function readRightsAgain(
       if (rereading === mine) rereading = null
     })
   }
-  return rereading.done
+  await rereading.done
 }
+
+// What a second read of the session found.
+// - read: the store holds what the server says now.
+// - failed: no answer, a refusal, or an answer that a newer read replaced. The store did not change.
+// - ended: the session is over.
+export type SessionRead = "read" | "failed" | "ended"
 
 // Reads the session again after a change of the user that can touch the own rights, such as one of a group
-// that the user is in. The store then holds the new rights. With no session, it reads nothing.
-export function readOwnRights(send?: typeof fetch, deadline = READ_DEADLINE_MS): Promise<void> {
-  return session.get() === null ? Promise.resolve() : rereadRights(session.generation(), send, deadline)
+// that the user is in, or the second factor. The store then holds the new facts. With no session, it reads
+// nothing.
+export function readOwnRights(send?: typeof fetch, deadline = READ_DEADLINE_MS): Promise<SessionRead> {
+  return session.get() === null ? Promise.resolve("ended") : rereadRights(session.generation(), send, deadline)
 }
 
-async function rereadRights(generation: number, send: typeof fetch | undefined, deadline: number): Promise<void> {
+async function rereadRights(
+  generation: number,
+  send: typeof fetch | undefined,
+  deadline: number,
+): Promise<SessionRead> {
   const isNewest = rightsReads.start()
   const signal = AbortSignal.timeout(deadline)
   const answer = await call(sdk.readSession({ headers: SET_ELSEWHERE, signal, fetch: send }))
   const held = session.get()
-  if (session.generation() !== generation || held === null || !isNewest()) return
+  if (held === null) return "ended"
+  if (session.generation() !== generation || !isNewest()) return "failed"
   const identity = answer.ok ? toIdentity(answer.data) : answer
   if (!answer.ok || !identity.ok) {
     explained.refusals.clear()
-    return
+    return !answer.ok && endsSession(answer.problem) ? "ended" : "failed"
   }
   // A login in another tab replaced the cookie, so this session is over.
-  if (identity.data.id !== held.identity.id) return session.clear(generation)
-  // Only the answer of a login has the facts of the second factor, so the ones of before stay.
-  const { recoveryCodesLeft, wrongCodesBefore } = held
+  if (identity.data.id !== held.identity.id) {
+    session.clear(generation)
+    return "ended"
+  }
+  // Only the answer of a login counts the wrong codes, so the count of before stays.
+  const { wrongCodesBefore } = held
   const next = {
     ...toSession(identity.data, answer.data),
-    ...(recoveryCodesLeft === undefined ? {} : { recoveryCodesLeft }),
     ...(wrongCodesBefore === undefined ? {} : { wrongCodesBefore }),
   }
-  if (JSON.stringify(next) === JSON.stringify(held)) return
+  if (JSON.stringify(next) === JSON.stringify(held)) return "read"
   if (JSON.stringify([next.identity, next.rights]) !== JSON.stringify([held.identity, held.rights])) {
     explained.refusals.clear()
   }
   session.refresh(generation, next)
+  return "read"
 }
 
 function notReached(problem: Problem): boolean {
@@ -241,32 +256,35 @@ export async function logIn(
   if (!answer.ok) return answer
   const identity = toIdentity(answer.data)
   if (!identity.ok) return identity
-  const facts = factorOf(answer.data)
-  if (facts.wrongCodesBefore === undefined) forgetWrongCodes()
-  else keepWrongCodes(identity.data.id, facts.wrongCodesBefore)
-  session.set({ ...toSession(identity.data, answer.data), ...facts })
+  // How many wrong codes came with the right password before this login.
+  const { wrong_codes_before: wrong } = answer.data as Record<string, unknown>
+  const wrongCodesBefore = typeof wrong === "number" && wrong > 0 ? wrong : undefined
+  if (wrongCodesBefore === undefined) forgetWrongCodes()
+  else keepWrongCodes(identity.data.id, wrongCodesBefore)
+  session.set({
+    ...toSession(identity.data, answer.data),
+    ...(wrongCodesBefore === undefined ? {} : { wrongCodesBefore }),
+  })
   return identity
 }
 
-// The facts of the second factor in the answer of a login: how many recovery codes are left, where the
-// account has a factor, and how many wrong codes came with the right password before this login.
-function factorOf(answer: unknown): Pick<session.Session, "recoveryCodesLeft" | "wrongCodesBefore"> {
-  const { recovery_codes_left: left, wrong_codes_before: wrong } = answer as Record<string, unknown>
-  return {
-    ...(typeof left === "number" ? { recoveryCodesLeft: left } : {}),
-    ...(typeof wrong === "number" && wrong > 0 ? { wrongCodesBefore: wrong } : {}),
-  }
-}
-
-// The session of an identity that the server answered. The rights, the forgery token
-// and the end are optional, and a value of another type counts as absent.
+// The session of an identity that the server answered. The rights, the forgery token, the
+// end and the facts of the second factor are optional, and a value of another type counts as absent.
 function toSession(identity: Identity, answer: unknown): session.Session {
-  const { csrf, expires_at: expiresAt, rights } = answer as { csrf?: unknown; expires_at?: unknown; rights?: unknown }
+  const {
+    csrf,
+    expires_at: expiresAt,
+    rights,
+    second_factor_since: secondFactorSince,
+    recovery_codes_left: recoveryCodesLeft,
+  } = answer as Record<string, unknown>
   return {
     identity,
     ...(isRights(rights) ? { rights: toRights(rights) } : {}),
     csrf: typeof csrf === "string" ? csrf : undefined,
     ...(typeof expiresAt === "number" ? { expiresAt } : {}),
+    ...(typeof secondFactorSince === "number" ? { secondFactorSince } : {}),
+    ...(typeof recoveryCodesLeft === "number" ? { recoveryCodesLeft } : {}),
   }
 }
 

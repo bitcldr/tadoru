@@ -29,12 +29,21 @@ export function codeRefusal(problem: Problem): CodeRefusal | null {
 // The words of a refusal of a code, under its field. With too many wrong codes, they say how long the
 // server judges no code of a phone, where the answer has the wait.
 export function codePhrase(refusal: CodeRefusal, problem: Problem): Phrase {
+  return refusedPhrase("code.refused", refusal, problem)
+}
+
+// The same for the first code of a new second factor. No recovery code exists yet, so the words name none.
+export function firstCodePhrase(refusal: CodeRefusal, problem: Problem): Phrase {
+  return refusedPhrase("factor.refused", refusal, problem)
+}
+
+function refusedPhrase(words: string, refusal: CodeRefusal, problem: Problem): Phrase {
   const wait = problem.retry_after
-  if (refusal !== "tooMany" || wait === undefined) return { key: `code.refused.${refusal}`, values: {} }
+  if (refusal !== "tooMany" || wait === undefined) return { key: `${words}.${refusal}`, values: {} }
   const minutes = Math.ceil(wait / 60)
   return minutes < 60
-    ? { key: "code.refused.tooManyMinutes", values: { count: minutes } }
-    : { key: "code.refused.tooManyHours", values: { count: Math.ceil(minutes / 60) } }
+    ? { key: `${words}.tooManyMinutes`, values: { count: minutes } }
+    : { key: `${words}.tooManyHours`, values: { count: Math.ceil(minutes / 60) } }
 }
 
 // The code as the request has it. An app shows its digits in two groups, so the spaces go.

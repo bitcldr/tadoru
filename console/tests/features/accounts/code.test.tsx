@@ -188,6 +188,14 @@ const STEPS: Record<
     },
     done: () => new Response(null, { status: 204 }),
   },
+  "a second factor that is turned on": {
+    render: () => openOwn(),
+    open: async (user) => {
+      await user.click(await screen.findByRole("button", { name: words("factor.turnOn") }))
+      return { form: await dialog("factor.turnOnTitle"), button: "factor.next" }
+    },
+    done: () => json({ enrollment: "e1", expires_at: AT, link: "otpauth://totp/x", secret: "GEZDGNBV" }),
+  },
 }
 
 const password = (form: HTMLElement) => input(form, "accounts.ownPassword")
@@ -317,7 +325,7 @@ test("a session with a second factor shows the code at once, and a wrong passwor
 
 const OWN = "/api/accounts/1/password"
 async function changeOwn(user: User) {
-  const panel = await screen.findByRole("tabpanel", { name: words("yourAccount.password") })
+  const panel = await screen.findByRole("tabpanel", { name: words("yourAccount.passwordTab") })
   await user.type(input(panel, "yourAccount.current"), PASSWORD)
   await user.type(input(panel, "yourAccount.new"), NEW_PASSWORD)
   await user.type(input(panel, "yourAccount.again"), NEW_PASSWORD)

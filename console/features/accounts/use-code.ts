@@ -34,7 +34,7 @@ export function useCode(): CodeState {
   const [error, setError] = useState<Phrase | null>(null)
   const [needed, setNeeded] = useState(false)
   const { inputRef, focus } = useFieldFocus()
-  const asks = needed || session?.recoveryCodesLeft !== undefined
+  const asks = needed || session?.secondFactorSince !== undefined || session?.recoveryCodesLeft !== undefined
   return {
     asks,
     value,

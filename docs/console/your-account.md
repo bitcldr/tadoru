@@ -1,9 +1,9 @@
 # Your Account
 
 Your account is the page of the account that you logged in with. On this page, you change your own
-password, you make and revoke your own tokens, and you see where you are logged in. Every account can
-open it, also one with no right. To open the page, click your user name at the bottom of the sidebar, or
-its first letter when the sidebar is folded, then click "Your account".
+password, you turn on a second factor, you make and revoke your own tokens, and you see where you are
+logged in. Every account can open it, also one with no right. To open the page, click your user name at
+the bottom of the sidebar, or its first letter when the sidebar is folded, then click "Your account".
 
 ## The header
 
@@ -15,12 +15,12 @@ page.
 
 Under the header are four tabs:
 
-- "Password": the form that changes your password.
+- "Password and code": the form that changes your password, and your second factor.
 - "Tokens": your tokens, with "New token" and "Revoke".
 - "Sessions": where you are logged in, with "End session" and "End all other sessions".
 - "Rights": what you can do on this server, and what gives it to you.
 
-The page opens on "Password". When you click a tab, the address of the page changes, such as
+The page opens on "Password and code". When you click a tab, the address of the page changes, such as
 `/account/?tab=tokens`. So a reload, or a link with that address, opens the same tab. "Back" in
 the browser leaves the page, and does not go back to an earlier tab.
 
@@ -29,7 +29,7 @@ your tokens or your sessions again.
 
 ## Change your password
 
-The tab "Password" has three fields, one under the other:
+The tab "Password and code" starts with "Password". The form has three fields, one under the other:
 
 - "Current password": the password that you logged in with.
 - "New password": the password that you want. It must have at least 12 characters.
@@ -52,8 +52,7 @@ your new password." Then the console opens the "Log in to Tadoru" page. Log in w
 password, as [Logging In and Out](logging-in.md) tells. Then make a new token for each script that
 needs one.
 
-If your account has a second factor, the form also has the field "Code", under "Current password". It
-shows at once if you logged in with a code, or else after the first click on "Change password". Type the
+If your account has a second factor, the form also has the field "Code", under "Current password". Type the
 code that the app on your phone shows, or one of your recovery codes. Each code works once.
 
 The passwords and the code stay in the form only. When you leave the page, the console forgets them.
@@ -85,6 +84,62 @@ so you type them again. Only a refused code leaves them there:
 
 The password of another account is not on this page. An administrator sets it on the Accounts page
 ([The Accounts](accounts.md)).
+
+## Turn on a second factor
+
+A second factor is a code of six digits that an app on your phone shows, a new one every 30 seconds. With it
+on, somebody who knows your password still cannot log in. The part "Second factor" of the tab "Password and
+code" says whether it is on. Nobody can turn it on for you, also no administrator.
+
+You need an app for codes on your phone, such as a password manager that shows codes.
+
+1. Click "Turn on". A panel opens.
+2. In "Your password", type the password that you log in with. Click "Next".
+3. Scan the QR code with the app. If you cannot scan it, for example because the console is open on the same
+   phone, click "Copy" next to "Secret" and paste the secret into the app.
+4. In "Code", type the six digits that the app shows now. Click "Turn on".
+5. The panel shows ten recovery codes. Click "Copy" or "Download", and keep the codes in a safe place that is
+   not your phone. The file has the name `tadoru-recovery-codes.txt`. Then click "I kept the codes".
+
+From now on, the login asks for a code after your password. Each form that asks for your password asks for a
+code too. If you lose your phone, type one of the recovery codes in place of the code. Each one works once.
+
+The server ends your other sessions, and the panel says how many. Your tokens stay, because a script cannot
+type a code. If another tab of this browser has the console open, load that tab again. If you do not, its next
+change opens the login page.
+
+The part then says "On", since when, and how many recovery codes are left. The page reads this from the
+server each time you open it.
+
+The console shows the secret only until you turn the second factor on, and at most for 10 minutes. It shows
+the recovery codes only once. It makes the QR code in your browser. It keeps the secret and the recovery codes
+in no message, in no address and not in the storage of the browser. When you leave the page, it forgets the secret.
+
+To close the panel before the end:
+
+- At the secret, "Cancel" asks first. The second factor stays off. Delete the new entry in your app, because
+  its codes do not work.
+- At the recovery codes, "Close" asks first. The second factor is on, and nobody can show you these codes again.
+
+### When the second factor does not turn on
+
+- A line under "Your password": the password is wrong. Type it again.
+- "That code is wrong.": type the code that the app shows now. If the next one is wrong too, the clock of your
+  phone is wrong. Set it to the time of the network.
+- "Too many wrong codes.": the server looks at no code for some time. The line says how long. A new password
+  ends the wait.
+- "The clock of the server is wrong, so it cannot read a code.": an administrator must set the clock of the
+  server first.
+- "This secret does not work any more.": the 10 minutes are over, you left the page, or you started again in
+  another tab. Delete the entry in your app, and click "Start again".
+- "The second factor is on, but the recovery codes did not arrive": the server turned it on, but the
+  connection broke before the answer. Keep the entry in your app, because your login needs it. Then make new
+  recovery codes with the [API of the server](../server/accounts.md#new-recovery-codes).
+- "The console does not know if the second factor is on": the server does not answer. Keep the entry in your
+  app, and click "Ask the server".
+- The login page opens, and a message says that your session ended before the answer came: log in with your
+  password. If the page asks for a code, the second factor is on.
+- "The second factor of your account is on already.": you turned it on in another browser.
 
 ## Your tokens
 

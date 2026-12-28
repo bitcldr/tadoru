@@ -8,7 +8,7 @@ export type AccountTab = { id: AccountTabId; label: string }
 
 // The tabs in the order of the page. "Password" is the first tab.
 export const ACCOUNT_TABS: readonly AccountTab[] = [
-  { id: "password", label: "yourAccount.password" },
+  { id: "password", label: "yourAccount.passwordTab" },
   { id: "tokens", label: "yourAccount.tokensTab" },
   { id: "sessions", label: "sessions.title" },
   { id: "rights", label: "rights.title" },

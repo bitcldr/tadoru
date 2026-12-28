@@ -6,6 +6,7 @@ import { OwnPassword } from "@/features/accounts/own-password"
 import { OwnRights } from "@/features/accounts/rights-sum"
 import { OwnSessions } from "@/features/accounts/own-sessions"
 import { OwnTokens } from "@/features/accounts/own-tokens"
+import { SecondFactor } from "@/features/accounts/second-factor"
 import { PageTab } from "@/components/shell/page-tab"
 import { Tabs, TabsContent, TabsList } from "@/components/ui/tabs"
 import { useSession } from "@/contexts/session"
@@ -14,8 +15,8 @@ import { useAddressTab, useOpenTab } from "@/hooks/use-address-tab"
 import { ACCOUNT_TABS, accountTab } from "@/features/accounts/tabs"
 import { rolePhrase } from "@/features/accounts/view"
 
-// Your account: the name and the role of the user, then four tabs. "Password"
-// holds the form that changes the own password, "Tokens" holds the tokens of
+// Your account: the name and the role of the user, then four tabs. "Password and
+// code" holds the form that changes the own password and the second factor, "Tokens" holds the tokens of
 // the user, "Sessions" holds the places where the user is logged in,
 // and "Rights" says what the user can do and what gives it. Every account opens it. An account with no right sees no other page, so a line says
 // who can give it one.
@@ -56,15 +57,26 @@ function AccountTabs({ id, user }: { id: string; user: string }) {
   const tabRefs = { password: undefined, tokens: tokensTab, sessions: sessionsTab, rights: undefined }
   return (
     <Tabs value={active} onValueChange={(value) => openTab(String(value))} className="gap-6">
-      <TabsList aria-label={t("yourAccount.tabs")}>
-        {ACCOUNT_TABS.map((tab) => (
-          <PageTab key={tab.id} value={tab.id} ref={tabRefs[tab.id]}>
-            {t(tab.label)}
-          </PageTab>
-        ))}
-      </TabsList>
+      {/* On a phone the list scrolls sideways in its own box. */}
+      <div className="-m-1 overflow-x-auto p-1">
+        <TabsList aria-label={t("yourAccount.tabs")}>
+          {ACCOUNT_TABS.map((tab) => (
+            <PageTab key={tab.id} value={tab.id} ref={tabRefs[tab.id]}>
+              {t(tab.label)}
+            </PageTab>
+          ))}
+        </TabsList>
+      </div>
       <TabsContent value="password" keepMounted>
-        <OwnPassword id={id} user={user} />
+        <div className="flex flex-col gap-8">
+          <section aria-labelledby="own-password" className="flex flex-col gap-4">
+            <h2 id="own-password" className="text-base font-semibold">
+              {t("yourAccount.password")}
+            </h2>
+            <OwnPassword id={id} user={user} />
+          </section>
+          <SecondFactor id={id} user={user} />
+        </div>
       </TabsContent>
       <TabsContent value="tokens" keepMounted>
         <OwnTokens id={id} tab={tokensTab} />
