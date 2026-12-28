@@ -149,3 +149,16 @@ export function formatAgo(ms: number, now: number, lang: string): string {
   const numeric = unit === "day" ? "always" : "auto"
   return new Intl.RelativeTimeFormat(lang, { numeric }).format(-Math.floor(seconds / size), unit)
 }
+
+const DAY_MS = 24 * 60 * 60 * 1000
+
+// How long ago epoch milliseconds `ms` were, for a time that can be years old: "12 days ago", then "8 months
+// ago" from two months on, then "3 years ago" from two years on. The count rounds down, so an age never says
+// more than it is. A month is the 12th part of a year here.
+export function formatAge(ms: number, now: number, lang: string): string {
+  const days = Math.floor((now - ms) / DAY_MS)
+  const months = Math.floor(days / (365.25 / 12))
+  if (months < 2) return formatAgo(ms, now, lang)
+  const age = new Intl.RelativeTimeFormat(lang, { numeric: "always" })
+  return months < 24 ? age.format(-months, "month") : age.format(-Math.floor(months / 12), "year")
+}

@@ -49,6 +49,8 @@ export const keys = {
   forwarderCatalog: ["forwarders", "catalog"],
   // Which secrets of the node are set. No answer holds a value.
   nodeSecrets: ["secrets", "node"],
+  // Every kind of secret of the server, set or not. No answer holds a value.
+  secretList: ["secrets", "all"],
   revisions: ["revisions", "list"],
   difference: (revision: string) => ["revisions", "difference", revision],
   madeChange: (revision: string) => ["revisions", "changes", revision],

@@ -46,6 +46,7 @@ const SIDEBAR_ROWS: readonly Row[] = [
   { group: "Settings", page: "This node", path: "/settings/node/" },
   { group: "Settings", page: "Blocking", path: "/settings/blocking/" },
   { group: "Settings", page: "Accounts", path: "/settings/accounts/" },
+  { group: "Settings", page: "Secrets", path: "/settings/secrets/" },
   { group: "Settings", page: "Audit", path: "/settings/audit/" },
 ]
 
@@ -71,7 +72,7 @@ function flatten(groups: readonly NavigationGroup[]): Row[] {
 
 test("navigation holds the groups, pages and paths of the table of the sidebar, in order", () => {
   const rows = SIDEBAR_ROWS
-  assert.equal(rows.length, 16)
+  assert.equal(rows.length, 17)
   assert.deepEqual(flatten(navigation), rows)
 })
 
@@ -89,7 +90,7 @@ test("every path of navigation starts and ends in a slash", () => {
   }
 })
 
-test("visibleNavigation shows Accounts to an administrator only", () => {
+test("visibleNavigation shows Accounts and Secrets to an administrator only", () => {
   const paths = (role: Role) => flatten(visibleNavigation(sessionOf(role))).map((row) => row.path)
   assert.ok(paths("admin").includes("/settings/accounts/"))
   assert.deepEqual(
@@ -98,6 +99,7 @@ test("visibleNavigation shows Accounts to an administrator only", () => {
   )
   for (const role of ROLES.filter((r) => r !== "admin")) {
     assert.ok(!paths(role).includes("/settings/accounts/"), role)
+    assert.ok(!paths(role).includes("/settings/secrets/"), role)
   }
   assert.equal(paths("operator").length, 15)
   assert.equal(paths("viewer").length, 12)
@@ -122,8 +124,8 @@ const USUAL: Record<Role, Partial<Rights>> = {
 // The pages that each role opened when the sidebar went by the role: all but these.
 const CLOSED: Record<Role, readonly string[]> = {
   admin: [],
-  operator: ["/settings/accounts/"],
-  viewer: ["/logs/", "/settings/keys/", "/tools/dns-client/", "/settings/accounts/"],
+  operator: ["/settings/accounts/", "/settings/secrets/"],
+  viewer: ["/logs/", "/settings/keys/", "/tools/dns-client/", "/settings/accounts/", "/settings/secrets/"],
   limited: SIDEBAR_ROWS.map((row) => row.path),
 }
 

@@ -1,0 +1,38 @@
+// The words of the page Secrets. Each row is a key of common.json and its English text. A change of a word
+// changes this table and common.json together.
+export const SECRETS_WORDS: readonly (readonly [string, string])[] = [
+  ["nav.secrets", "Secrets"],
+  ["secrets.title", "Secrets"],
+  ["secrets.about", "The keys and passwords that the server keeps, and never their values."],
+  ["secrets.readAgain", "Read again"],
+  ["secrets.secret", "Secret"],
+  ["secrets.state", "State"],
+  ["secrets.changed", "Changed"],
+  ["secrets.usedBy", "Used by"],
+  ["secrets.stateWord.set", "Set"],
+  ["secrets.stateWord.notSet", "Not set"],
+  ["secrets.stateWord.unreadable", "Not readable"],
+  ["secrets.stateWord.unknown", "Not known"],
+  ["secrets.noTime", "Time not known"],
+  ["secrets.scope.node", "This node"],
+  ["secrets.scope.cluster", "Every node"],
+  ["secrets.name.tls_pkcs12_password", "Password of the PKCS #12 file"],
+  ["secrets.name.outbound_proxy_password", "Proxy password"],
+  ["secrets.name.oidc_client_secret", "Client secret of the login provider"],
+  ["secrets.name.tsig_keys", "Shared keys"],
+  ["secrets.name.acme_account_key", "Key of the ACME account"],
+  ["secrets.name.acme_certificate_key", "Key of the ACME certificate"],
+  ["secrets.name.self_signed_key", "Key of the self-signed certificate"],
+  ["secrets.name.transfer_identity_key", "Key of the transfer identity"],
+  ["secrets.name.zone_signing_keys", "Zone signing keys"],
+  ["secrets.name.setup_token", "Setup token"],
+  [
+    "secrets.unfinished",
+    "The server did not look at every secret, so it does not know if some of them are set. Read again in a moment. If this stays, look at the disk of the server.",
+  ],
+  [
+    "secrets.times",
+    "A row with more than one key has the time of the newest one. A restore of a backup gives a secret a new time.",
+  ],
+  ["secrets.ofAccounts", "Passwords, API tokens and second factors are with their account:"],
+]

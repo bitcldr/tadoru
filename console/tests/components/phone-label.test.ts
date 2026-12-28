@@ -115,6 +115,7 @@ const LABELS: Readonly<Record<string, readonly string[]>> = {
     "audit.column.on",
   ],
   "features/audit/revision-table.tsx": ["revisions.revision", "revisions.when", "revisions.who"],
+  "features/secrets/table.tsx": ["secrets.state", "secrets.changed"],
   "features/server-log/table.tsx": [
     "serverLog.column.time",
     "serverLog.column.level",

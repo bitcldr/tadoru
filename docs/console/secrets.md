@@ -1,0 +1,56 @@
+# The Secrets
+
+The Secrets page lists each secret of the server that no account holds, such as the shared keys and
+the key of a certificate. It says whether a secret is set, whether the server can read it, and how
+old it is. It never shows a value, because the server sends none. To open the page, click "Secrets"
+in the sidebar, under "Settings". Its address is `/settings/secrets/`.
+
+Only an administrator sees the page, by the role of the account or of a group. No right gives it.
+Another person who opens the address reads "Only an administrator can see this page".
+
+The page reads the list at its open. To read it once more, click "Read again". It does not read by
+itself, and it changes nothing.
+
+## Read the list
+
+The table has one row for each kind of secret, in the order of the server:
+
+- "Secret": what the secret is, such as "Shared keys". A secret that this console does not know shows
+  with its name.
+- "State": one of the four states below.
+- "Changed": the age of the secret, such as "8 months ago". Only a secret that is set and reads has
+  one. "Time not known" says that the server could not read the time of the file.
+- "Used by": "This node", or "Every node" for a secret that all nodes of a cluster share.
+
+A row with more than one key, such as "Zone signing keys", has the time of the newest one. A restore
+of a backup gives a secret a new time. An old secret has no warning, because the server does not
+know how old your secrets can be.
+
+On a narrow screen, such as a phone, the state and the age are on a second line under the name.
+
+| State          | Means                                                                             |
+| -------------- | --------------------------------------------------------------------------------- |
+| "Set"          | The secret is there, and the server can read it                                   |
+| "Not set"      | The server has none of this kind                                                  |
+| "Not readable" | The secret is there, or an entry names it, but the server cannot use its file     |
+| "Not known"    | The server did not end its look at the files, so it does not know if one is there |
+
+"Set" does not say that a key works. The server reads the value of three secrets only: the password
+of the PKCS #12 file, the proxy password and the client secret of the login provider. For each other
+one, it looks at the files and does not open them.
+
+If a row says "Not known", a line over the table says so too. The server looks at its files once at a
+time, so a second administrator who reads the list at the same moment can get this state. Click "Read
+again" after a moment. If the state stays, look at the disk of the server.
+
+The passwords, the API tokens and the second factors of people are not in the list. They are with
+their account, on [The Accounts](accounts.md).
+
+## If the list does not load
+
+If the first read fails, the page shows the words of the server and "Try again". If a later read
+fails, the older list stays, with the problem over it. If you are no administrator any more, the list
+goes away.
+
+If one entry of the answer is not in the form that the console expects, the page shows no list at
+all. A list with a wrong "Not set" can lead you to set a secret that is there.

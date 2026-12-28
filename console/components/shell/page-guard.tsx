@@ -1,7 +1,7 @@
 import { Navigate, useMatches } from "@tanstack/react-router"
 
 import { EmptyPage } from "@/components/shell/empty-page"
-import { ACCOUNTS_PATH, canOpen, findPage, isCurrentPage, startPath } from "@/lib/navigation"
+import { ACCOUNTS_PATH, canOpen, findPage, isCurrentPage, SECRETS_PATH, startPath } from "@/lib/navigation"
 import type { Session } from "@/lib/session/store"
 
 // The guard of every page of the frame. The sidebar hides a page that the account cannot open, and a
@@ -15,6 +15,9 @@ export function PageGuard({ session, children }: { session: Session; children: R
   if (canOpen(session, path)) return children
   if (isCurrentPage("/", path)) return <Navigate to={startPath(session)} replace />
   const title = findPage(path)?.item.label ?? ""
-  if (isCurrentPage(ACCOUNTS_PATH, path)) return <EmptyPage title={title} emptyTitle="accounts.adminOnly" />
+  // No right opens these two pages, so nobody can ask for one.
+  if (isCurrentPage(ACCOUNTS_PATH, path) || isCurrentPage(SECRETS_PATH, path)) {
+    return <EmptyPage title={title} emptyTitle="accounts.adminOnly" />
+  }
   return <EmptyPage title={title} emptyTitle="shell.closed" description="shell.askForRights" />
 }

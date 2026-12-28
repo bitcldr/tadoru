@@ -3,6 +3,7 @@ import { test } from "node:test"
 
 import {
   durationParts,
+  formatAge,
   formatAgo,
   formatBytes,
   formatClock,
@@ -154,6 +155,22 @@ test("formatAgo gives the largest unit that the time fills once", () => {
 
 test("formatAgo of a time after now gives now", () => {
   assert.equal(formatAgo(AT + 5_000, AT, "en"), "now")
+})
+
+// A key can be years old, and "1,095 days ago" is hard to read.
+test("formatAge gives days, then months from two months on, then years from two years on", () => {
+  const day = 24 * 3_600_000
+  const age = (days: number) => formatAge(AT - days * day, AT, "en")
+  assert.equal(formatAge(AT + 5_000, AT, "en"), "now")
+  assert.equal(formatAge(AT - 3 * 3_600_000, AT, "en"), "3 hours ago")
+  assert.equal(age(1), "1 day ago")
+  assert.equal(age(60), "60 days ago")
+  assert.equal(age(61), "2 months ago")
+  assert.equal(age(250), "8 months ago")
+  assert.equal(age(730), "23 months ago")
+  assert.equal(age(731), "2 years ago")
+  assert.equal(age(1_095), "2 years ago")
+  assert.equal(age(1_096), "3 years ago")
 })
 
 // A time left in seconds, in its two largest units. The page

@@ -17,6 +17,7 @@ import { SetupPage } from "@/features/session/setup-page"
 import { DnsClientPage } from "@/features/dns-client/page"
 import { SearchLists } from "@/features/search-lists/page"
 import { ServerLogPage } from "@/features/server-log/page"
+import { SecretsPage } from "@/features/secrets/page"
 import { SharedKeysPage } from "@/features/shared-keys/page"
 import { searchParams } from "@/features/search-lists/ask"
 import { SettingsForm } from "@/features/settings/form"
@@ -147,6 +148,7 @@ const blocking = createRoute({
 })
 const sharedKeys = createRoute({ ...inFrame, path: "settings/keys", component: SharedKeysPage })
 const accounts = createRoute({ ...inFrame, path: "settings/accounts", component: Accounts })
+const secrets = createRoute({ ...inFrame, path: "settings/secrets", component: SecretsPage })
 const audit = createRoute({ ...inFrame, path: "settings/audit", validateSearch: auditSearch, component: AuditPage })
 // The old address of the list of revisions, with its marked revision. It opens the tab "Revisions".
 const history = createRoute({
@@ -178,6 +180,7 @@ const routeTree = rootRoute.addChildren({
     node,
     blocking,
     accounts,
+    secrets,
     audit,
     history,
     account,

@@ -11,6 +11,7 @@ export const LOGIN_PATH = "/login/"
 export const SETUP_PATH = "/setup/"
 export const ACCOUNT_PATH = "/account/"
 export const ACCOUNTS_PATH = "/settings/accounts/"
+export const SECRETS_PATH = "/settings/secrets/"
 export const SERVER_LOG_PATH = "/logs/"
 export const DNS_CLIENT_PATH = "/tools/dns-client/"
 export const SHARED_KEYS_PATH = "/settings/keys/"
@@ -85,6 +86,7 @@ export const navigation = [
       { label: "nav.node", path: "/settings/node/", needs: [["node", "view"]] },
       { label: "nav.blocking", path: "/settings/blocking/", needs: [["blocking", "view"]] },
       { label: "nav.accounts", path: ACCOUNTS_PATH, needs: ["admin"] },
+      { label: "nav.secrets", path: SECRETS_PATH, needs: ["admin"] },
       { label: "nav.audit", path: "/settings/audit/", needs: [["history", "view"]] },
     ],
   },

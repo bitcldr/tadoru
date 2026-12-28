@@ -61,7 +61,7 @@ for (const [who, account] of [
       assert.equal(closed(), true, path)
       assert.equal(
         screen.queryByText(words("shell.askForRights")) !== null,
-        path !== "/settings/accounts/",
+        !["/settings/accounts/", "/settings/secrets/"].includes(path),
         `${path}: who can give the right`,
       )
       assert.deepEqual(refused, [], path)
@@ -69,6 +69,20 @@ for (const [who, account] of [
     }
   })
 }
+
+// The list of the secrets takes an administrator, and no right stands in for that.
+test("every right without the administrator does not open Secrets, and an administrator by a group does", async () => {
+  const all = Object.entries(LEVELS).map(([section, levels]) => ({ section, level: String(levels.at(-1)) }))
+  for (const admin of [false, true]) {
+    const { calls, refused, settled } = open("/settings/secrets/", sessionOf("limited", { admin, sections: all }))
+    await screen.findByRole("heading", { level: 1, name: words("secrets.title") })
+    await settled()
+    assert.equal(closed(), !admin)
+    assert.equal(callsTo(calls, "GET", "/api/secrets").length > 0, admin)
+    assert.deepEqual(refused, [])
+    cleanup()
+  }
+})
 
 test("the usual roles open every other page, with no refused read", async () => {
   for (const role of ["viewer", "operator", "admin"] as const) {

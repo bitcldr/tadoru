@@ -227,6 +227,7 @@ test("each key of the table belongs to one family", () => {
     keys.settings("clients"),
     keys.forwarderCatalog,
     keys.nodeSecrets,
+    keys.secretList,
     keys.difference("7"),
     keys.auditPage({ who: "ada" }),
     keys.auditEntry("acts", "7"),

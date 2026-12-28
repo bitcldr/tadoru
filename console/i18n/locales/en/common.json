@@ -220,6 +220,7 @@
     "node": "This node",
     "blocking": "Blocking",
     "accounts": "Accounts",
+    "secrets": "Secrets",
     "audit": "Audit"
   },
   "shell": {
@@ -6004,6 +6005,41 @@
       "hmac-sha512": "HMAC with SHA-512.",
       "hmac-sha512-256": "HMAC with SHA-512, its signature cut to 256 bits."
     }
+  },
+  "secrets": {
+    "title": "Secrets",
+    "about": "The keys and passwords that the server keeps, and never their values.",
+    "readAgain": "Read again",
+    "secret": "Secret",
+    "state": "State",
+    "changed": "Changed",
+    "usedBy": "Used by",
+    "stateWord": {
+      "set": "Set",
+      "notSet": "Not set",
+      "unreadable": "Not readable",
+      "unknown": "Not known"
+    },
+    "noTime": "Time not known",
+    "scope": {
+      "node": "This node",
+      "cluster": "Every node"
+    },
+    "name": {
+      "tls_pkcs12_password": "Password of the PKCS #12 file",
+      "outbound_proxy_password": "Proxy password",
+      "oidc_client_secret": "Client secret of the login provider",
+      "tsig_keys": "Shared keys",
+      "acme_account_key": "Key of the ACME account",
+      "acme_certificate_key": "Key of the ACME certificate",
+      "self_signed_key": "Key of the self-signed certificate",
+      "transfer_identity_key": "Key of the transfer identity",
+      "zone_signing_keys": "Zone signing keys",
+      "setup_token": "Setup token"
+    },
+    "unfinished": "The server did not look at every secret, so it does not know if some of them are set. Read again in a moment. If this stays, look at the disk of the server.",
+    "times": "A row with more than one key has the time of the newest one. A restore of a backup gives a secret a new time.",
+    "ofAccounts": "Passwords, API tokens and second factors are with their account:"
   },
   "settingsTableMembers": {
     "forward": {
