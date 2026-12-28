@@ -200,7 +200,7 @@ impl ConfigManager {
             first_write: None,
             asks: &|| {
                 in_time(&by.1)?;
-                self.ask_admin_of(by, &ask.zone)
+                self.ask_person(by, &ask.zone, true)
             },
             is_alone: false,
             judge: &mut |base| {
@@ -241,7 +241,7 @@ impl ConfigManager {
     ) -> Result<Option<Result<RolloverStarted, StartRefused>>, StartRefused> {
         let zone = &ask.zone;
         let applying = (self.hold_for(Purpose::Command)).map_err(CommandError::from)?;
-        self.ask_admin_of(by, zone)?;
+        self.ask_person(by, zone, true)?;
         if let Some(answer) = self.started_by(id, by, ask)? {
             return Ok(Some(answer));
         }
@@ -264,12 +264,17 @@ impl ConfigManager {
         self.can_double(ask, None).map(|()| None)
     }
 
-    /// Whether the caller is a person, an admin who can change the zone `id` now. Root and the user of the
-    /// server come on the word of the socket. The caller holds the lock.
-    fn ask_admin_of(&self, by: &By, id: &ZoneId) -> Result<(), CommandError> {
+    /// Whether the caller is a person who can change the zone `id` now, and an admin where `is_admin` asks
+    /// for one. Root and the user of the server come on the word of the socket. The caller holds the lock.
+    pub(super) fn ask_person(
+        &self,
+        by: &By,
+        id: &ZoneId,
+        is_admin: bool,
+    ) -> Result<(), CommandError> {
         self.ask_zone_held(by, id)?;
         let missing = Touched::AdminOnly { proof: false };
-        match by.1 != Authority::Server && by.1.allows(&missing) {
+        match by.1 != Authority::Server && (!is_admin || by.1.allows(&missing)) {
             true => Ok(()),
             false => Err(CommandError::NotAllowed { missing }),
         }

@@ -40,7 +40,7 @@ const ROLES: [KeyRole; 2] = [KeyRole::Ksk, KeyRole::Csk];
 
 impl Zoned {
     /// A zone whose key of the role `role` the parent can name.
-    fn with(role: KeyRole) -> Self {
+    pub(super) fn with(role: KeyRole) -> Self {
         let key = |role| {
             let algorithm = NewKeyAlgorithm::EcdsaP256Sha256;
             StoredKey::generate(algorithm, role, RolloverState::Active).unwrap()
@@ -73,7 +73,7 @@ impl Zoned {
 }
 
 impl Server {
-    fn start_of(&self, name: &str, role: KeyRole) -> Start {
+    pub(super) fn start_of(&self, name: &str, role: KeyRole) -> Start {
         self.start_by_whom(name, role, Authority::Socket)
     }
 

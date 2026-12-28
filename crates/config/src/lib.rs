@@ -92,8 +92,8 @@ pub use command::{
 };
 pub use command::{
     Client, DoubtShare, DsWaitsFor, FirstWrite, ImportError, KeyError, KeyImport, KeyImported,
-    KeyOutcome, LaterDs, NAMED_ENDS, OldDsWay, RolloverStarted, SignChoice, SignOn, SignOnError,
-    StartRefused, StartRollover, TurnedOn,
+    KeyOutcome, LaterDs, NAMED_ENDS, OldDsWay, RolloverStarted, RolloverWord, SayRefused,
+    SayRollover, SignChoice, SignOn, SignOnError, StartRefused, StartRollover, TurnedOn,
 };
 pub use command::{
     ClockBlock, ExpiryOutcome, PassedOver, SweepCheck, SweepFinished, SweepRecorded,

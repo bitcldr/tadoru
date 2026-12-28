@@ -25,6 +25,8 @@ use tadoru_core::{Acting, ChangeOrigin, CommandId, UnixSeconds};
 use zone::{Zone, ZoneId};
 use zone_store::zone_clock::{Ask, SharedClock, WaitLook};
 
+pub use self::said::{RolloverWord, SayRefused, SayRollover};
+pub use self::seen::OldMark;
 use self::seen::{HeldMarks, OldSeen};
 use super::guard::meta_of;
 use super::keys::NewKeys;
@@ -35,6 +37,7 @@ use crate::command::handles::SigningHandle;
 use crate::command::witness::apex_key;
 use crate::command::{CommandError, ConfigManager};
 
+pub(in crate::command) mod said;
 pub(in crate::command) mod seen;
 pub(in crate::command) mod start;
 

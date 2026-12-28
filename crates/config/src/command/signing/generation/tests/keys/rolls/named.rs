@@ -9,13 +9,13 @@ use crate::command::LookNotWritten;
 
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 const HOUR: Duration = Duration::from_secs(60 * 60);
-const AT_ZONE: [u8; 4] = [192, 0, 2, 53];
+pub(super) const AT_ZONE: [u8; 4] = [192, 0, 2, 53];
 
 /// The modes with their role of the key that the parent names.
-const MODES: [KeyMode; 2] = [KeyMode::KskZsk, KeyMode::Csk];
+pub(super) const MODES: [KeyMode; 2] = [KeyMode::KskZsk, KeyMode::Csk];
 const CHOICES: [GoalChoice; 2] = [GoalChoice::Finish, GoalChoice::Cancel];
 
-fn address(last: u8) -> SocketAddr {
+pub(super) fn address(last: u8) -> SocketAddr {
     SocketAddr::from(([192, 0, 2, last], 53))
 }
 

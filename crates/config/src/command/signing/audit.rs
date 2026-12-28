@@ -59,9 +59,37 @@ enum Verdict {
     Failed(String),
 }
 
+/// The answer of an override that says something about a rollover, or `None` for each other one. The
+/// words are kept with their receipt, so they hold also where the rollover moved on since.
+fn said_answer(way: OverrideWay) -> Option<&'static str> {
+    Some(match way {
+        OverrideWay::Finish => {
+            "the rollover goes on to its end with the new key. Each wait starts again, and what was stated \
+             before does not count any more"
+        }
+        OverrideWay::CancelRollover => {
+            "the old key stays, and both keys are there until the new one can go. Each wait starts again, \
+             and what was stated before does not count any more. Where the new key is a ZSK, the count of \
+             zsk_days starts again once it goes"
+        }
+        OverrideWay::StateServer => {
+            "the server counts as current in this step, from the next look on. It ends no wait"
+        }
+        OverrideWay::StateParent => {
+            "a silent server of the parent does not stop this step, from the next look on. It ends no wait"
+        }
+        OverrideWay::Serve | OverrideWay::Leave | OverrideWay::Delete | OverrideWay::Resume => {
+            return None;
+        }
+    })
+}
+
 /// Whether a decision of `kind` is the receipt of an override, and not a step of a generation.
 fn is_receipt(kind: DecisionKind) -> bool {
-    matches!(kind, DecisionKind::Release | DecisionKind::Leave)
+    matches!(
+        kind,
+        DecisionKind::Release | DecisionKind::Leave | DecisionKind::Said
+    )
 }
 
 /// Whether a restore ended the decision of `head`.
@@ -81,6 +109,9 @@ fn judge(row: &OverrideRow, receipt: Option<&SigningDecision>) -> Verdict {
     // The signing ended also while its old files are still there. A restore can end a decision as void
     // after its work was done, and `made` then says so.
     if stored.state == TargetState::Done || end.is_some_and(|end| end.made == Some(true)) {
+        if let Some(answer) = said_answer(row.asked) {
+            return Verdict::Applied(String::from(answer));
+        }
         return Verdict::Applied(match stored.target.row {
             TargetRow::Signed(new) => {
                 format!(
@@ -396,6 +427,14 @@ impl Locked<'_> {
             self.end_answer_of(command, now)?;
             // A decision of the command has an end of its own.
             return Ok(self.decision_of(command)?.is_none());
+        }
+        if let Some(row) = &row
+            && row.state == AuditState::Received
+            && said_answer(row.asked).is_some()
+        {
+            // The write of the words can have no known end, and no other proof of it comes.
+            let (active, apexes) = (self.generations.current()?, [row.apex.clone()]);
+            self.on_store(active, |store, basis| store.prove_rows(&apexes, basis, now))?;
         }
         let receipt = self.decision_of(command)?;
         let own = row.as_ref().zip(receipt.as_ref());
