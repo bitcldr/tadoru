@@ -325,7 +325,11 @@ impl Files {
     pub fn pinned(owner: &state::owner::Owner) -> Result<Self, Failed> {
         let configured = owner.path().parent().unwrap_or(owner.path());
         let failed = |error: std::io::Error| Failed::io(Step::OpenRoot, &error);
-        let root = File::open(configured).map_err(failed)?;
+        // As a directory alone, so a pipe at the path does not hold the start.
+        let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
+        let root = rustix::fs::open(configured, flags, Mode::empty())
+            .map_err(|errno| Failed::system(Step::OpenRoot, errno))?;
+        let root = File::from(root);
         let found = root.metadata().map_err(failed)?;
         if (found.dev(), found.ino()) != owner.root() {
             return Err(Failed {

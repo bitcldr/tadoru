@@ -1728,6 +1728,28 @@ fn a_prefixed_raw_string_is_blanked_whole() {
     assert!(faults("crates/state/src/x.rs", c, &mut BTreeSet::new()).is_empty());
 }
 
+/// The files that say that the key of the second factors is durable, so that it can seal: the function with its own
+/// tests, the one caller of the product, and a test. The compiler cannot hold that duty of the caller.
+const DURABLE_KEYS: [&str; 4] = [
+    "crates/state/src/auth/second_factor.rs",
+    "crates/state/src/auth/second_factor/tests.rs",
+    "crates/front/src/secrets/seal_key.rs",
+    "crates/api/src/routes/second_factor_tests.rs",
+];
+
+/// No other file names `SealingKey::of_durable`, and each of these does. Break: a call of it in a route.
+#[test]
+fn only_the_owner_of_its_file_calls_a_seal_key_durable() {
+    let named: BTreeSet<String> = files(&root())
+        .into_iter()
+        .filter(|(_, source)| {
+            tokens(&code(source)).contains(&Token::Word(String::from("of_durable")))
+        })
+        .map(|(shown, _)| shown)
+        .collect();
+    assert_eq!(named, DURABLE_KEYS.map(String::from).into());
+}
+
 /// The crates whose files name no owner type of a part. `state` holds the owner types, and
 /// `sqlite-base` names the parts as values, not the types of `state`.
 const PART_OWNERS: [&str; 2] = ["crates/state/", "crates/sqlite-base/"];
@@ -2201,6 +2223,10 @@ const PART_WRITES: &[PartWrite] = &[
             (
                 "crates/api/src/routes/login.rs",
                 "one read: whether the second factor of an account is on",
+            ),
+            (
+                "crates/api/src/routes/proof.rs",
+                "through ApiState::auth: whether the second factor of an account is on, on the thread of the hash",
             ),
             (
                 "crates/api/src/routes/second_factor_tests.rs",

@@ -12,7 +12,9 @@ use serde::Serialize;
 use tadoru_core::{Role, UnixSeconds};
 
 use super::first_admin::Refusal;
-use super::login::{Changed, busy_hashing, factor_on, factor_refused, waiting_to_hash};
+use super::login::{
+    Changed, busy_hashing, factor_on, factor_on_again, factor_refused, hooks, waiting_to_hash,
+};
 use super::{AccountChangeAction, AccountRole, Held, PASSWORD_LENGTH, RevisionPage, now_seconds};
 use crate::guard::Charge;
 use crate::problem::Problem;
@@ -834,8 +836,10 @@ pub(super) async fn set_password(
             // same as it is at login. Answering "that is not the password being replaced"
             // for it sends somebody to check a password that was never the problem.
             // Found by review.
-            match state::PasswordChecked::by_password(credential, &target, &current) {
-                Ok(Some(_)) if factor => return Ok((Changed::FactorOn, None)),
+            let checked = state::PasswordChecked::by_password(credential, &target, &current);
+            let late = factor_on_again(&auth, &target.id);
+            match checked {
+                Ok(Some(_)) if factor || late => return Ok((Changed::FactorOn, None)),
                 Ok(Some(checked)) => Some(checked),
                 Ok(None) => return Ok((Changed::WrongCurrent, None)),
                 Err(problem) => return Err(Refusal::Damaged(problem.to_string())),
@@ -844,6 +848,7 @@ pub(super) async fn set_password(
             None
         };
 
+        hooks::hashes_a_new_password(&target.id);
         let verifier = match tadoru_core::hash_password(&secret) {
             Ok(verifier) => verifier,
             Err(error) => return Err(Refusal::Hashing(error.to_string())),

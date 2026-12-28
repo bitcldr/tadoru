@@ -353,6 +353,7 @@ crates/settings/src/zones/catalog_member.rs	%name	1
 crates/state/src/auth.rs	%error	1
 crates/state/src/auth.rs	%path	3
 crates/state/src/auth.rs	%problem	1
+crates/state/src/auth/second_factor.rs	%error	1
 crates/state/src/backup.rs	%path	4
 crates/state/src/backup.rs	%problem	1
 crates/state/src/backup/acme.rs	%path	2

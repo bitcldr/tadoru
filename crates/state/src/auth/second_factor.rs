@@ -217,6 +217,11 @@ pub struct SealingKey(Arc<SealKey>);
 
 impl SealingKey {
     /// `key` can seal, because its file reached the disk.
+    ///
+    /// Nothing here can look at the file, so the caller has the duty: it calls this only after the file of `key` and
+    /// each directory above it are synced, and after a new look found that file at its name with these octets. A
+    /// caller that does not leaves rows that no key opens after a power cut. The one caller in the product is the
+    /// owner of the file in `front`, and a test of the server holds that.
     pub fn of_durable(key: Arc<SealKey>) -> Self {
         Self(key)
     }
@@ -330,8 +335,16 @@ impl AuthStore {
     }
 }
 
-/// [`AuthStore::factor_is_on`], in the transaction of a write that a password alone must not reach.
-pub(super) fn is_on(connection: &Connection, account: &str) -> Result<bool, StoreError> {
+/// Whether a write that a password proved must not run, because the second factor of `account` is on. Asked in the
+/// transaction of that write. Where the store does not say, the factor counts as on, and the log has the error.
+pub(super) fn refuses_password(connection: &Connection, account: &str) -> bool {
+    is_on(connection, account).unwrap_or_else(|error| {
+        tracing::error!(account, %error, "whether a second factor is on could not be read in the write of a login, a token or a password, so it counts as on");
+        true
+    })
+}
+
+fn is_on(connection: &Connection, account: &str) -> Result<bool, StoreError> {
     connection
         .query_row(
             "SELECT EXISTS (SELECT 1 FROM second_factors

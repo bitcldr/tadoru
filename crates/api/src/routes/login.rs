@@ -34,6 +34,15 @@ pub(super) fn factor_on(store: &state::AuthStore, id: &str) -> bool {
     })
 }
 
+/// [`factor_on`] once more, on the thread of the hash right after it, for a factor that came on while the password
+/// waited or hashed. Every caller asks for each password, right or wrong, and before any work that only a right one
+/// gets, so the time of the answer says nothing.
+pub(super) fn factor_on_again(store: &state::AuthStore, id: &str) -> bool {
+    let on = factor_on(store, id);
+    hooks::asked_again(store, id);
+    on
+}
+
 /// Why a right password was refused, for the log.
 pub(super) const FACTOR_ON: &str = "a second factor is on, and this build cannot check it";
 
@@ -96,4 +105,66 @@ pub(super) fn busy_hashing() -> Problem {
         "this server checks a few passwords at a time on purpose, because the check is \
          deliberately slow. Try again in a moment",
     )
+}
+
+/// What a test does and sees between the hash of a password and the write that it is for.
+#[cfg(test)]
+pub(super) mod hooks {
+    use std::sync::Mutex;
+
+    /// What runs once after the second ask for the factor of `account`, an id, which is random.
+    struct Late {
+        account: String,
+        run: Box<dyn FnOnce(&state::AuthStore) + Send>,
+    }
+
+    static LATE: Mutex<Vec<Late>> = Mutex::new(Vec::new());
+    /// The id of the account of each new password that was hashed.
+    static HASHED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+    fn kept<T>(what: &'static Mutex<T>) -> std::sync::MutexGuard<'static, T> {
+        what.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub(crate) fn after_the_second_ask(
+        id: &str,
+        late: impl FnOnce(&state::AuthStore) + Send + 'static,
+    ) {
+        kept(&LATE).push(Late {
+            account: id.to_owned(),
+            run: Box::new(late),
+        });
+    }
+
+    pub(crate) fn asked_again(store: &state::AuthStore, id: &str) {
+        let late = {
+            let mut waiting = kept(&LATE);
+            let at = waiting.iter().position(|late| late.account == id);
+            at.map(|at| waiting.swap_remove(at))
+        };
+        if let Some(late) = late {
+            (late.run)(store);
+        }
+    }
+
+    pub(crate) fn hashes_a_new_password(id: &str) {
+        kept(&HASHED).push(id.to_owned());
+    }
+
+    /// How many new passwords of the account were hashed.
+    pub(crate) fn new_passwords_hashed(id: &str) -> usize {
+        let hashed = kept(&HASHED);
+        hashed.iter().filter(|account| *account == id).count()
+    }
+}
+
+/// Outside the tests, nothing runs between the hash and the write.
+#[cfg(not(test))]
+pub(super) mod hooks {
+    #[inline(always)]
+    pub(crate) fn asked_again(_: &state::AuthStore, _: &str) {}
+
+    #[inline(always)]
+    pub(crate) fn hashes_a_new_password(_: &str) {}
 }

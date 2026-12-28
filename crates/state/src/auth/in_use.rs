@@ -203,7 +203,7 @@ impl PasswordChecked {
         transaction: &Transaction<'_>,
         now: UnixSeconds,
     ) -> Result<PasswordWrite, StoreError> {
-        if second_factor::is_on(transaction, &self.account)? {
+        if second_factor::refuses_password(transaction, &self.account) {
             return Ok(PasswordWrite::FactorOn);
         }
         let (from, id) = match &self.credential {

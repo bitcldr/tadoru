@@ -500,6 +500,44 @@ fn a_factor_that_is_on_stops_each_write_of_a_password() {
     }
 }
 
+/// Where the write of a password cannot read whether a factor is on, it counts as on: no session, no API token and
+/// no new own password, and the log has the error. The host still sets a password. Break: let the error of the
+/// question be the error of the write.
+#[test]
+fn a_question_that_fails_in_a_write_counts_as_on() {
+    let (_guard, log) = captured();
+    let (dir, store) = store();
+    let alice = account(&store, "alice");
+    assert!(
+        store
+            .start_session(&session("s-1", &alice), &alice.mark, None)
+            .unwrap()
+            .is_done()
+    );
+    let checked = || {
+        let credential = AccountCredential::Session(String::from("s-1"));
+        PasswordChecked::by_password(credential, &alice, &tadoru_core::Secret::new(PASSWORD))
+            .unwrap()
+            .unwrap()
+    };
+    let (for_token, for_password) = (PersonProved::of(checked()).unwrap(), checked());
+    crate::state_file::testing::break_table(dir.path(), "second_factors").unwrap();
+    let before = all_of(&store, &alice);
+
+    let started = store.start_session(&session("s-2", &alice), &alice.mark, None);
+    assert_eq!(started.unwrap(), PasswordWrite::FactorOn);
+    let minted = store.put_api_token(&token("t-2", &alice), &for_token, &by(), || NOW);
+    assert_eq!(minted.unwrap(), PasswordWrite::FactorOn);
+    let stood = Stood::Checked(&for_password, &|| NOW);
+    let replaced = store.set_password(&alice.id, "another", Some(stood), &by(), NOW);
+    assert_eq!(replaced.unwrap(), Replaced::FactorOn);
+    assert!(all_of(&store, &alice) == before, "something changed");
+    let log = String::from_utf8(log.lock().unwrap().clone()).unwrap();
+    assert_eq!(log.matches("so it counts as on").count(), 3, "{log}");
+    let by_host = store.set_password(&alice.id, "another", None, &by(), NOW);
+    assert_eq!(by_host.unwrap(), Replaced::Applied { tokens_ended: 0 });
+}
+
 /// The host sets a new password also where a factor is on: that command proves no person by the old one. The
 /// factor stays. Break: refuse every new password of such an account.
 #[test]

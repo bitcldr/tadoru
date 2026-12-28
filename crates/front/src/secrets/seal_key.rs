@@ -7,8 +7,7 @@
 //! key. A file that does not read is never taken for one that is not there.
 
 use std::fs::File;
-use std::io::Read as _;
-use std::os::unix::fs::MetadataExt as _;
+use std::os::unix::fs::{FileExt as _, MetadataExt as _};
 use std::sync::Arc;
 
 use arc_swap::ArcSwap;
@@ -230,9 +229,15 @@ impl Seal {
         self.sync_all(&walk, &file)
             .map_err(NoSealingKey::NotDurable)?;
         match (self.files).still_names(&walk, Leaf::Accounts, NAME, &file) {
-            Ok(true) => Ok(SealingKey::of_durable(key)),
-            Ok(false) => Err(NoSealingKey::Moved),
-            Err(failed) => Err(NoSealingKey::NotDurable(failed)),
+            Ok(true) => {}
+            Ok(false) => return Err(NoSealingKey::Moved),
+            Err(failed) => return Err(NoSealingKey::NotDurable(failed)),
+        }
+        // A write into the file since the read keeps its inode, and the syncs can have put those octets on the disk.
+        match key_of(&file) {
+            Ok(found) if found.is(&key) => Ok(SealingKey::of_durable(key)),
+            Ok(_) => Err(NoSealingKey::NotTheHeld(Instead::Another)),
+            Err(fault) => Err(NoSealingKey::NotTheHeld(Instead::Unread(fault))),
         }
     }
 
@@ -330,7 +335,7 @@ impl Seal {
         let unread = SealFault::File(SecretFault::Unread);
         self.files.before(Step::Read).map_err(|_| unread)?;
         let opened = rustix::fs::openat(&walk.leaf, NAME, READ_FLAGS, Mode::empty());
-        let mut file = match opened {
+        let file = match opened {
             Ok(descriptor) => File::from(descriptor),
             Err(Errno::NOENT) => return Ok(None),
             Err(Errno::LOOP) if is_link(&walk.leaf, NAME) => {
@@ -350,23 +355,28 @@ impl Seal {
         if metadata.nlink() > 1 {
             return Err(SealFault::File(SecretFault::HardLink));
         }
-        // One octet more than a key, so a longer file shows itself.
-        let mut octets = Zeroizing::new([0; SealKey::LEN + 1]);
-        let mut length = 0;
-        while length < octets.len() {
-            match file.read(&mut octets[length..]) {
-                Ok(0) => break,
-                Ok(read) => length += read,
-                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
-                Err(_) => return Err(unread),
-            }
-        }
-        if length != SealKey::LEN {
-            return Err(SealFault::WrongLength);
-        }
-        let key = SealKey::of_octets(&octets[..length]).ok_or(SealFault::Zero)?;
+        let key = key_of(&file)?;
         Ok(Some(Placed { walk, file, key }))
     }
+}
+
+/// The key that the open file holds now, from its first octet.
+fn key_of(file: &File) -> Result<SealKey, SealFault> {
+    // One octet more than a key, so a longer file shows itself.
+    let mut octets = Zeroizing::new([0; SealKey::LEN + 1]);
+    let mut length = 0;
+    while length < octets.len() {
+        match file.read_at(&mut octets[length..], length as u64) {
+            Ok(0) => break,
+            Ok(read) => length += read,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => return Err(SealFault::File(SecretFault::Unread)),
+        }
+    }
+    if length != SealKey::LEN {
+        return Err(SealFault::WrongLength);
+    }
+    SealKey::of_octets(&octets[..length]).ok_or(SealFault::Zero)
 }
 
 #[cfg(test)]

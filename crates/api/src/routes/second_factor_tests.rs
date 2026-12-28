@@ -7,6 +7,7 @@ use axum::http::Request;
 use tadoru_core::totp::{TotpSeed, TotpStep};
 
 use super::*;
+use crate::routes::login::hooks;
 
 const WRONG: &str = "not the passphrase";
 const REASON: &str = "a second factor is on, and this build cannot check it";
@@ -36,8 +37,8 @@ impl Use {
 }
 
 /// Give the tester a second factor, whose seal no key of the server opens.
-fn factor(state: &crate::ApiState, confirmed: bool) {
-    let tester = state.auth.account_named("tester").unwrap().unwrap().id;
+fn factor(store: &state::AuthStore, confirmed: bool) {
+    let tester = store.account_named("tester").unwrap().unwrap().id;
     let id = state::FactorId::new([7; 16]);
     let sealing = state::SealingKey::of_durable(Arc::new(state::SealKey::generate().unwrap()));
     let factor = state::SecondFactor {
@@ -49,7 +50,7 @@ fn factor(state: &crate::ApiState, confirmed: bool) {
         last_step: TotpStep::new(0),
         created_at: UnixSeconds::new(100),
     };
-    state::auth::testing::put_second_factor(&state.auth, &tester, &factor).unwrap();
+    state::auth::testing::put_second_factor(store, &tester, &factor).unwrap();
 }
 
 /// All that a use of the password can write.
@@ -124,7 +125,7 @@ async fn a_right_password_where_a_factor_is_on_answers_as_a_wrong_one() {
         failed_before(&state, 91);
         let request = uses.asks(&state, PASSWORD);
         let next = [(); 2].map(|()| uses.asks(&state, WRONG));
-        factor(&state, true);
+        factor(&state.auth, true);
         let before = written(&state);
 
         let (kept, _logging) = crate::testing::capture();
@@ -142,15 +143,42 @@ async fn a_right_password_where_a_factor_is_on_answers_as_a_wrong_one() {
     }
 }
 
-/// The factor comes on while the right password waits for its hash. The write finds it, so there is no session,
-/// no token and no new password, and the answer, the count and the reason in the log are those of a factor that
-/// was on before. Breaks, each alone: the condition out of the write of a session; out of the check that the
-/// other two share; the answer of an account that changed for one of the three routes; a login that settles its
-/// try before its session is there.
+/// What happens to the factor of an account that had none at the first ask.
+#[derive(Debug, Clone, Copy)]
+enum Late {
+    /// It comes on.
+    On,
+    /// The store does not say any more whether one is on.
+    Unread,
+}
+
+impl Late {
+    fn happens(self, store: &state::AuthStore, root: &std::path::Path) {
+        match self {
+            Self::On => factor(store, true),
+            Self::Unread => state::auth::testing::break_table(root, "second_factors").unwrap(),
+        }
+    }
+}
+
+/// The id of the tester, which is random for each state root.
+fn tester(state: &crate::ApiState) -> String {
+    state.auth.account_named("tester").unwrap().unwrap().id
+}
+
+/// The factor comes on while the right password waits for its hash, or the store fails by then. The second ask
+/// finds it, so there is no second hash and no write: another connection holds the lock of the state file, so a
+/// write would wait and fail. The answer, the count and the reason in the log are those of a factor that was on
+/// before. Breaks, each alone: the second ask out of one of the three routes; that ask after the hash of a new
+/// password; an error of it that counts as no factor.
 #[tokio::test]
 async fn a_factor_that_comes_on_during_the_hash_answers_as_a_wrong_password() {
-    for uses in USES {
-        let (_dir, state, router) = door();
+    for (uses, late) in USES
+        .into_iter()
+        .flat_map(|uses| [(uses, Late::On), (uses, Late::Unread)])
+    {
+        let (dir, state, router) = door();
+        let root = dir.path().join("state");
         let mut wrong = None;
         // The probe of the wait is one more.
         for _ in 0..7 {
@@ -163,6 +191,7 @@ async fn a_factor_that_comes_on_during_the_hash_answers_as_a_wrong_password() {
         let next = [(); 2].map(|()| uses.asks(&state, WRONG));
         let before = written(&state);
         let (kept, _logging) = crate::testing::capture();
+        let held = std::cell::RefCell::new(None);
         let answer = during(
             &state,
             &router,
@@ -170,10 +199,55 @@ async fn a_factor_that_comes_on_during_the_hash_answers_as_a_wrong_password() {
             || request,
             || async {
                 assert!(!kept.text().contains(REASON), "{uses:?}: not in the race");
-                factor(&state, true);
+                late.happens(&state.auth, &root);
+                *held.borrow_mut() = Some(state::auth::testing::hold_writes(&root).unwrap());
             },
         )
         .await;
+        drop(held);
+        let hashed = hooks::new_passwords_hashed(&tester(&state));
+        assert_eq!(hashed, 0, "{uses:?}, {late:?}: a second hash");
+        assert_wrong_password(
+            (&state, &router),
+            &kept,
+            (uses, next),
+            (&wrong, answer),
+            &before,
+        )
+        .await;
+    }
+}
+
+/// The factor comes on after the second ask, or the store fails then. The write finds it, so there is no session,
+/// no token and no new password, and the answer, the count and the reason in the log are again those of a wrong
+/// password. Breaks, each alone: the condition out of the write of a session; out of the check that the other two
+/// share; an error of it that is an error of the write; the answer of an account that changed for one of the
+/// routes; a login that settles its try before its session is there.
+#[tokio::test]
+async fn a_factor_that_comes_on_after_the_second_ask_answers_as_a_wrong_password() {
+    for (uses, late) in USES
+        .into_iter()
+        .flat_map(|uses| [(uses, Late::On), (uses, Late::Unread)])
+    {
+        let (dir, state, router) = door();
+        let root = dir.path().join("state");
+        let mut wrong = None;
+        for _ in 0..8 {
+            wrong = Some(call(&router, uses.asks(&state, WRONG)).await);
+        }
+        let wrong = wrong.unwrap();
+        failed_before(&state, 91);
+        let request = uses.asks(&state, PASSWORD);
+        let next = [(); 2].map(|()| uses.asks(&state, WRONG));
+        let before = written(&state);
+        let (kept, _logging) = crate::testing::capture();
+        let (happened, happens) = std::sync::mpsc::channel();
+        hooks::after_the_second_ask(&tester(&state), move |store| {
+            late.happens(store, &root);
+            happened.send(()).unwrap();
+        });
+        let answer = call(&router, request).await;
+        happens.try_recv().expect("the second ask did not come");
         assert_wrong_password(
             (&state, &router),
             &kept,
@@ -191,7 +265,7 @@ async fn a_factor_that_comes_on_during_the_hash_answers_as_a_wrong_password() {
 async fn a_seed_that_waits_refuses_no_password() {
     for uses in USES {
         let (_dir, state, router) = door();
-        factor(&state, false);
+        factor(&state.auth, false);
         let (status, answer) = call(&router, uses.asks(&state, PASSWORD)).await;
         assert_eq!(status, StatusCode::OK, "{uses:?}: {answer}");
     }
@@ -222,7 +296,7 @@ async fn a_factor_that_does_not_read_counts_as_on() {
 async fn a_session_and_a_token_of_before_the_factor_still_work() {
     let (_dir, state, router) = door();
     let session = person(&state.auth);
-    factor(&state, true);
+    factor(&state.auth, true);
     for builder in [session, signed()] {
         let request = builder.uri("/api/accounts").body(Body::empty()).unwrap();
         let (status, answer) = call(&router, request).await;
@@ -241,7 +315,7 @@ async fn a_login_past_the_count_over_the_network_tells_nothing_of_a_factor() {
         let (_dir, state, _) = door();
         let router = crate::testing::router(state.clone(), crate::Door::Api);
         if on {
-            factor(&state, true);
+            factor(&state.auth, true);
         }
         failed_before(&state, 99);
         assert!(state.attempts.accounts_past().is_empty());

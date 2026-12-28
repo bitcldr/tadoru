@@ -9,8 +9,8 @@ use tadoru_core::UnixSeconds;
 
 use super::accounts::forgetting;
 use super::login::{
-    ABSENT_VERIFIER, FACTOR_ON, busy_hashing, factor_on, factor_refused, failed_login,
-    waiting_to_hash,
+    ABSENT_VERIFIER, FACTOR_ON, busy_hashing, factor_on, factor_on_again, factor_refused,
+    failed_login, waiting_to_hash,
 };
 use super::{AccountRole, Identity, now_seconds};
 use crate::problem::Problem;
@@ -162,14 +162,18 @@ pub(super) async fn log_in(
     // The permit comes back with the verdict, and the login holds it until the count of the
     // account has the failure. So the logins at one account that pass the count are no more than
     // the hashes that run at once. A request that ends while it hashes still holds it in the task.
+    let store = std::sync::Arc::clone(&state.auth);
     let checked = tokio::task::spawn_blocking(move || {
+        let id = account
+            .as_ref()
+            .map_or_else(String::new, |account| account.id.clone());
         let verdict = check_password(&password, account);
-        (verdict, permit)
+        (verdict, factor_on_again(&store, &id), permit)
     })
     .await;
-    let (checked, permit) = match checked {
-        Ok((verdict, permit)) => (Ok(verdict), Some(permit)),
-        Err(error) => (Err(error), None),
+    let (checked, late, permit) = match checked {
+        Ok((verdict, late, permit)) => (Ok(verdict), late, Some(permit)),
+        Err(error) => (Err(error), true, None),
     };
 
     let account = match checked {
@@ -222,7 +226,7 @@ pub(super) async fn log_in(
         drop(permit);
         return answer;
     };
-    if factor {
+    if factor || late {
         factor_refused(&account.name);
         let answer = refuse(attempt, Some(FACTOR_ON));
         drop(permit);

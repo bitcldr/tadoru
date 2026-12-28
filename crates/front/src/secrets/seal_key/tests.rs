@@ -482,6 +482,52 @@ fn a_name_that_moves_during_the_syncs_gives_no_key() {
     }
 }
 
+/// A write into the file while the syncs run keeps its inode and its name, and the syncs can put its octets on the
+/// disk. So no key to seal with comes where the file holds other octets by then, or none that are a key. Break:
+/// look at the name of the file alone.
+#[test]
+fn a_file_that_is_written_during_the_syncs_gives_no_key() {
+    for there in [false, true] {
+        for (octets, instead) in [
+            (vec![6; 32], Instead::Another),
+            (vec![6; 31], Instead::Unread(SealFault::WrongLength)),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            if there {
+                put(root.path(), &[5; 32]);
+            }
+            let seal = started(root.path());
+            let path = file(root.path());
+            (seal.files.faults).before_step(Step::SyncSeal, move || {
+                let inode = std::fs::metadata(&path).unwrap().ino();
+                std::fs::write(&path, octets).unwrap();
+                assert_eq!(std::fs::metadata(&path).unwrap().ino(), inode);
+            });
+            let answer = refused(&seal);
+            assert_eq!(answer, NoSealingKey::NotTheHeld(instead), "there: {there}");
+        }
+    }
+}
+
+/// A start over a path that names a pipe by then refuses and does not wait for a writer. Break: open the root with
+/// no word that it must be a directory.
+#[test]
+fn a_pipe_in_place_of_the_root_does_not_hold_a_start() {
+    let above = tempfile::tempdir().unwrap();
+    let root = above.path().join("state");
+    std::fs::create_dir(&root).unwrap();
+    let owner = Owner::take(&root).unwrap();
+    std::fs::rename(&root, above.path().join("moved")).unwrap();
+    let made = std::process::Command::new("mkfifo").arg(&root).status();
+    assert!(made.unwrap().success());
+    let (done, ended) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = done.send(Seal::open(&owner).map(drop).unwrap_err().step);
+    });
+    let step = ended.recv_timeout(HANG).expect("the start waits");
+    assert_eq!(step, Step::OpenRoot);
+}
+
 /// The key goes to the state root that the server locked, also where its path names another directory by then, and
 /// nothing comes to the other one. A start whose path names another one already refuses. Break: open the root by
 /// its path at each ask.
@@ -617,7 +663,14 @@ async fn two_asks_at_once_make_one_key() {
     let first = ask();
     tokio::time::timeout(HANG, reached).await.unwrap().unwrap();
     let second = ask();
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    // The task took the first one, so the second one alone is in the queue.
+    let waits = async {
+        while running.secrets.asks.capacity() == crate::secrets::WAITING {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    };
+    let queued = tokio::time::timeout(HANG, waits).await;
+    queued.expect("the second ask did not come");
     release.send(()).unwrap();
     let seal = running.secrets.seal.clone();
     for asked in [first, second] {

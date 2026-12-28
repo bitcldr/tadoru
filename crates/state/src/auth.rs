@@ -1214,7 +1214,7 @@ impl AuthStore {
 
         self.write(
             |transaction| {
-                if second_factor::is_on(transaction, &session.account)? {
+                if second_factor::refuses_password(transaction, &session.account) {
                     return Ok(PasswordWrite::FactorOn);
                 }
                 let started = transaction

@@ -10,7 +10,7 @@ use axum::http::StatusCode;
 
 use super::Held;
 use super::first_admin::Refusal;
-use super::login::{busy_hashing, factor_on, factor_refused, waiting_to_hash};
+use super::login::{busy_hashing, factor_on, factor_on_again, factor_refused, waiting_to_hash};
 use crate::ApiState;
 use crate::auth::{self, Caller, How, Reservation};
 use crate::guard::{Charge, Client};
@@ -110,14 +110,20 @@ pub(super) async fn proved<'a>(
     let attempt = state.attempts.allow(&keys)?;
     let (id, name) = (account.id.clone(), account.name.clone());
     let held = Held::of(charge);
+    let store = std::sync::Arc::clone(&state.auth);
     let checked = tokio::task::spawn_blocking(move || {
         let _permit = permit;
         let _held = held.begin();
-        state::PasswordChecked::by_password(credential, &account, &password)
+        let checked = state::PasswordChecked::by_password(credential, &account, &password);
+        (checked, factor_on_again(&store, &account.id))
     })
     .await;
+    let (checked, late) = match checked {
+        Ok((checked, late)) => (Ok(checked), late),
+        Err(error) => (Err(error), true),
+    };
     match checked {
-        Ok(Ok(Some(_))) if factor => {
+        Ok(Ok(Some(_))) if factor || late => {
             factor_refused(&name);
             Err(wrong(state, attempt, (&id, &name)))
         }
