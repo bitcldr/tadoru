@@ -135,15 +135,22 @@ export function turnFactorOn(
 // Takes the second factor of an account away, with its recovery codes: the own one, or with the role admin the
 // one of another account. The proof is always the one of the user. The own session goes on. This changes no
 // store, so a caller that took the own factor away changes the session itself.
-export function takeFactor(account: string, { proof }: ProofPart, send?: typeof fetch): Promise<Result<FactorOff>> {
-  return call(
+export async function takeFactor(
+  account: string,
+  { proof }: ProofPart,
+  send?: typeof fetch,
+  deadline = LOGIN_DEADLINE_MS,
+): Promise<Result<FactorOff>> {
+  const answer = await call(
     deleteFactor({
       path: { account },
       headers: SET_ELSEWHERE,
       // The route needs a proof, so an empty password goes too, and the server refuses it.
       body: { proof: proof ?? { password: "" } },
       meta: PROOF_META,
+      signal: AbortSignal.timeout(deadline),
       fetch: send,
     }),
   )
+  return bodyOf(answer, ({ sessions_ended: ended }) => typeof ended === "number")
 }

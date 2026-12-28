@@ -3,13 +3,14 @@
 // code is in code.test.tsx. Each assert compares a text, a number or a boolean, never an element.
 import assert from "node:assert/strict"
 
-import { screen, waitFor, within } from "@testing-library/react"
+import { act, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { beforeEach, test, vi } from "vitest"
 
 import { Accounts } from "@/features/accounts/page"
 import i18n from "@/i18n"
 import type { AccountRow } from "@/lib/api/accounts"
+import { LOGIN_DEADLINE_MS } from "@/lib/api/session"
 import * as session from "@/lib/session/store"
 
 import { json, problem } from "../../helpers.ts"
@@ -23,6 +24,7 @@ vi.mock("@/lib/feedback/toast", async (original) => ({
   saved: (message: string) => toasts.push(["saved", message]),
   info: (message: string) => toasts.push(["info", message]),
   failed: (refusal: { title: string }) => toasts.push(["failed", refusal.title]),
+  warned: (message: string, more?: string) => toasts.push(["warned", `${message}|${more}`]),
 }))
 beforeEach(() => {
   toasts.length = 0
@@ -144,7 +146,10 @@ test("the form says what the removal does before the button, sends the proof onc
   const page = open()
   const form = await openForm(user)
   const text = form.textContent ?? ""
-  const says = words("accounts.removeFactorDescription", { name: "grace" })
+  const says =
+    "A login as grace then asks for the password alone. If somebody else can have that password, set a new one first. " +
+    "All sessions of this account end, and its recovery codes stop working. Its API tokens stay."
+  assert.equal(text.includes("This account stays off."), false)
   assert.equal(text.includes(says) && text.indexOf(says) < text.indexOf(words("accounts.ownPassword")), true)
   // Nothing goes without the password.
   await user.click(within(form).getByRole("button", { name: words("accounts.removeFactor") }))
@@ -177,7 +182,10 @@ test("an administrator with a second factor sends the own code, which stays nowh
 const offline = (): Response => {
   throw new TypeError("Failed to fetch")
 }
-const ENDS: [string, Answer, "info" | "failed", string | null][] = [
+const UNKNOWN = "It is not known if the second factor of grace is off"
+const NEXT =
+  'The server can still remove it. Before you try again, close every panel, click "Read again", and look at "Second factor" in "Edit".'
+const ENDS: [string, Answer, "info" | "warned", string][] = [
   [
     "an account that is gone",
     () => problem(404, { type: "/problems/not-found", title: "No account" }),
@@ -190,7 +198,13 @@ const ENDS: [string, Answer, "info" | "failed", string | null][] = [
     "info",
     words("accounts.factorGone", { name: "grace" }),
   ],
-  ["a lost answer", offline, "failed", null],
+  ["a lost answer", offline, "warned", `${UNKNOWN}|${NEXT}`],
+  [
+    "a good answer with no body",
+    () => new Response(null, { status: 200, headers: { "content-length": "0" } }),
+    "warned",
+    `${UNKNOWN}|${NEXT}`,
+  ],
 ]
 for (const [name, answer, kind, text] of ENDS) {
   test(`${name} closes the form with a toast, and the lists read again`, async () => {
@@ -203,7 +217,7 @@ for (const [name, answer, kind, text] of ENDS) {
     await closed()
     assert.equal(toasts.length, 1)
     assert.equal(toasts[0]?.[0], kind)
-    if (text !== null) assert.equal(toasts[0]?.[1], text)
+    assert.equal(toasts[0]?.[1], text)
     await waitFor(() => assert.equal(lists(calls), reads + 1))
     // The console sends nothing again by itself.
     assert.equal(bodies(calls).length, 1)
@@ -212,10 +226,12 @@ for (const [name, answer, kind, text] of ENDS) {
   })
 }
 
-for (const [name, status, type, reads] of [
-  ["no right", 403, "/problems/forbidden", 0],
-  ["too many attempts", 429, "/problems/too-many-attempts", 0],
-  ["a request that took too long", 503, "/problems/still-writing", 1],
+for (const [name, status, type, reads, more] of [
+  ["no right", 403, "/problems/forbidden", 0, ""],
+  ["too many attempts", 429, "/problems/too-many-attempts", 0, ""],
+  ["a write that failed", 500, "/problems/storage", 1, ""],
+  ["a request that took too long", 503, "/problems/still-writing", 1, `${UNKNOWN}. ${NEXT}`],
+  ["a proxy with no server behind it", 502, "about:blank", 1, `${UNKNOWN}. ${NEXT}`],
 ] as const) {
   test(`${name} (${status}) shows at the top of the form, which keeps no password`, async () => {
     const user = userEvent.setup()
@@ -225,7 +241,10 @@ for (const [name, status, type, reads] of [
     const before = lists(calls)
     await user.type(own(form), `${PASSWORD}{Enter}`)
     const alert = await within(form).findByRole("alert")
-    assert.equal(alert.textContent, "The words of the server")
+    assert.equal(
+      alert.textContent,
+      `${status === 502 ? "The server answered with status 502." : "The words of the server"}${more}`,
+    )
     await waitFor(() => assert.equal(document.activeElement === alert, true))
     assert.equal(own(form).value, "")
     assert.deepEqual(toasts, [])
@@ -276,4 +295,83 @@ test("a refusal gets a toast where the page went before it came", async () => {
   page.unmount()
   answer()
   await waitFor(() => assert.deepEqual(toasts, [["failed", "Wait"]]))
+})
+
+// The own signals of the page stay real. Only the deadline of the request is in the hands of the test.
+test("a request that never gets an answer frees the form after its deadline", async () => {
+  const user = userEvent.setup()
+  const real = AbortSignal.timeout.bind(AbortSignal)
+  const deadline = new AbortController()
+  vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => (ms === LOGIN_DEADLINE_MS ? deadline.signal : real(ms)))
+  const { calls } = playServer(
+    () =>
+      new Promise((_, reject) =>
+        deadline.signal.addEventListener("abort", () => reject(deadline.signal.reason as Error)),
+      ),
+  )
+  open()
+  const form = await openForm(user)
+  await user.type(own(form), `${PASSWORD}{Enter}`)
+  await waitFor(() => assert.equal(bodies(calls).length, 1))
+  assert.equal(within(form).getByRole<HTMLButtonElement>("button", { name: words("feedback.cancel") }).disabled, true)
+  act(() => deadline.abort(new DOMException("signal timed out", "TimeoutError")))
+  await closed()
+  assert.deepEqual(toasts, [["warned", `${UNKNOWN}|${NEXT}`]])
+  assert.equal(bodies(calls).length, 1)
+  vi.restoreAllMocks()
+})
+
+test("after a lost answer the list can still say On, and a later read says what happened", async () => {
+  const user = userEvent.setup()
+  playServer(offline)
+  const page = open()
+  await user.type(own(await openForm(user)), `${PASSWORD}{Enter}`)
+  await closed()
+  await focusOnTab()
+  assert.deepEqual(toasts, [["warned", `${UNKNOWN}|${NEXT}`]])
+  await openMenu(user, "grace")
+  assert.equal(screen.queryAllByRole("menuitem", { name: words("accounts.removeFactor") }).length, 1)
+  await user.keyboard("{Escape}")
+  await waitFor(() => assert.equal(screen.queryAllByRole("menuitem").length, 0))
+  // The server ends the removal now, after its answer got lost.
+  await fetch(new Request(new URL(PATH, location.origin), { method: "DELETE" }))
+  await user.click(screen.getByRole("button", { name: words("accounts.readAgain") }))
+  await waitFor(() => assert.equal(page.queryClient.isFetching(), 0))
+  await openMenu(user, "grace")
+  assert.equal(screen.queryAllByRole("menuitem", { name: words("accounts.removeFactor") }).length, 0)
+})
+
+for (const [name, late] of [
+  ["a good answer", () => json({ sessions_ended: 2 })],
+  ["a refusal", () => problem(429, { type: "/problems/too-many-attempts", title: "Wait" })],
+  ["a lost answer", offline],
+] as const) {
+  test(`${name} that comes after a logout shows no toast`, async () => {
+    const user = userEvent.setup()
+    let answer = () => {}
+    const held = new Promise<void>((resolve) => (answer = resolve)).then(late)
+    const { calls } = playServer(() => held)
+    const page = open()
+    await user.type(own(await openForm(user)), `${PASSWORD}{Enter}`)
+    await waitFor(() => assert.equal(bodies(calls).length, 1))
+    page.unmount()
+    session.clear()
+    answer()
+    await held.catch(() => undefined)
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    assert.deepEqual(toasts, [])
+  })
+}
+
+test("the form of an account that is turned off says that it stays off", async () => {
+  const user = userEvent.setup()
+  serve((_, path) => {
+    if (path === "/api/accounts") return json([ADA, { ...GRACE, disabled_at: AT }])
+    if (path === "/api/sessions") return json({ sessions: [] })
+    return path === "/api/account-groups" || path === "/api/tokens" ? json([]) : undefined
+  })
+  open()
+  const text = (await openForm(user)).textContent ?? ""
+  assert.equal(text.includes("A login as grace then asks for the password alone."), true)
+  assert.equal(text.includes("Its API tokens stay. This account stays off."), true)
 })

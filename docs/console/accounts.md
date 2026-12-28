@@ -194,27 +194,28 @@ To see whether an account has one, click its row: the panel "Edit" says "Second 
 time, or "Off".
 
 First make sure that the person who asks is the person of the account. Somebody who has only the password gets
-into the account after this change.
+into the account after this change. If somebody else can have the password, set a new one before you start
+([Set the password of an account](#set-the-password-of-an-account)). A new password also ends the API tokens of
+the account, and it ends the wait after too many wrong codes.
 
 1. Open the menu of the row, and click "Remove the second factor". An account with no second factor does not
    have this item.
-2. Read the text under the title, such as "bob then logs in with the password alone. All sessions of this
-   account end, and its recovery codes stop working. Its API tokens stay."
+2. Read the text under the title, such as "A login as bob then asks for the password alone." For an
+   account that is off, the text also says "This account stays off."
 3. Type the password that you log in with in "Your password", and your own code if the panel asks for it. See
    [Your password](#your-password).
 4. Click "Remove the second factor", or "Cancel" to stop.
 
 A message says how many sessions ended, such as "Removed the second factor of bob, and ended its 2 sessions".
 If somebody else took the second factor away before you, the message says "bob has no second factor now".
-The password and the role of the account stay. An account that is off stays off.
+All sessions of the account end, and its recovery codes stop working. Its password, its role and its API tokens
+stay.
 
-If you think that another person has the password too, set a new one. That also ends the API tokens
-([Set the password of an account](#set-the-password-of-an-account)).
-
-If the connection breaks before the answer comes, the panel closes and the page reads the accounts again. Look at
-"Second factor" in the panel "Edit" to see what happened. If the panel stays open and says that the request took
-too long, click "Remove the second factor" again. If the first try worked, the message then says that the account
-has no second factor.
+If no answer comes in 40 seconds, or the connection breaks, the panel closes and a message says "It is not
+known if the second factor of bob is off". If the server took too long, the panel stays open and says the same.
+The server can still remove the second factor then, so "On since" right after such a message can be old. Close
+the panel, click "Read again", and look at "Second factor" in the panel "Edit". If it still says "On since" after a
+minute, try again.
 
 If no administrator can log in, use the command on the host of the server
 ([Take a second factor away](../server/accounts.md#take-a-second-factor-away)).
