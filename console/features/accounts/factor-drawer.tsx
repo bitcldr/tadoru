@@ -197,7 +197,17 @@ function FactorSteps({ account, user, open, busy, setBusy, onClose }: Busy & Omi
     case "expired":
       return <ExpiredStep key="expired" unsure={unsure} onAgain={() => setStep({ kind: "password", again: true })} />
     case "codes":
-      return <CodesStep key="codes" codes={step.codes} ended={step.ended} user={user} onKept={onClose} />
+      return (
+        <CodesStep
+          key="codes"
+          title={t("factor.codesStep")}
+          about={t("factor.codesOnce")}
+          codes={step.codes}
+          ended={step.ended}
+          user={user}
+          onKept={onClose}
+        />
+      )
     case "lost":
       return <LostStep key="lost" />
     case "unknown":

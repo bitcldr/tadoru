@@ -383,6 +383,13 @@ panel shows the words of a pre-release for each release that the server counts s
 older build does not say it. The panel then reads the version, and a version with a `-` shows as a
 pre-release. The server never downloads or installs a release.
 
+## Few recovery codes
+
+If your account has a second factor and three recovery codes or fewer, the box "Your recovery codes run out" stands
+above the cards. Each recovery code works once. The box is about your account alone, and no other person sees it. Click
+"Open your account", and then [make new recovery codes](your-account.md#make-new-recovery-codes). The box goes
+away with the new codes.
+
 ## The cards
 
 Three cards group the information by meaning. Each card has its title at the top, then small

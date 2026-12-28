@@ -1,7 +1,14 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
-import { codePhrase, codeRefusal, plainCode } from "../../../lib/api/code.ts"
+import {
+  codePhrase,
+  codeRefusal,
+  firstCodePhrase,
+  isRecoveryCode,
+  phoneCodePhrase,
+  plainCode,
+} from "../../../lib/api/code.ts"
 import { type Problem, problemOf } from "../../../lib/api/problem.ts"
 import { english } from "../../helpers.ts"
 
@@ -38,8 +45,9 @@ test("the words of too many codes say how long the wait is, rounded up", () => {
 })
 
 test("each phrase of a refusal has its text", () => {
-  for (const kind of ["needed", "wrong", "invalid", "tooMany", "clock"]) {
+  for (const kind of ["needed", "wrong", "invalid", "tooMany", "clock", "phoneOnly"]) {
     assert.equal(typeof english(`code.refused.${kind}`), "string", kind)
+    assert.equal(typeof english(`factor.refused.${kind}`), "string", kind)
   }
   for (const kind of ["tooManyMinutes", "tooManyHours"]) {
     for (const count of ["", "_one"]) assert.equal(typeof english(`code.refused.${kind}${count}`), "string", kind)
@@ -49,4 +57,19 @@ test("each phrase of a refusal has its text", () => {
 test("a code loses its spaces and nothing else", () => {
   assert.equal(plainCode(" 123 456\t"), "123456")
   assert.equal(plainCode("k7qd-2m9x-aaaa-bbbb"), "k7qd-2m9x-aaaa-bbbb")
+})
+
+test("a change that takes a code of the phone alone names no recovery code as a way out", () => {
+  const taken = refusal("/problems/recovery-code-not-taken", 422)
+  assert.equal(codeRefusal(taken), "phoneOnly")
+  assert.equal(phoneCodePhrase("phoneOnly", taken).key, "factor.refused.phoneOnly")
+  assert.equal(phoneCodePhrase("wrong", taken).key, "code.refused.wrong")
+  for (const kind of ["needed", "invalid", "tooMany", "clock"] as const) {
+    assert.deepEqual(phoneCodePhrase(kind, taken), firstCodePhrase(kind, taken))
+    assert.equal(/recovery/i.test(String(english(phoneCodePhrase(kind, taken).key))), false, kind)
+  }
+})
+
+test("only a text with more than digits is a recovery code", () => {
+  assert.deepEqual(["123456", "", "k7qd2m9xaaaabbbb", "1234-5678"].map(isRecoveryCode), [false, false, true, true])
 })

@@ -88,7 +88,7 @@ export function CodeField({ code }: { code: CodeState }) {
   return (
     <TextField
       label="code.label"
-      help="code.help"
+      help={code.help}
       value={code.value}
       onChange={code.setValue}
       autoComplete="one-time-code"

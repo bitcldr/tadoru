@@ -3,7 +3,7 @@ import { afterEach, test } from "node:test"
 
 import { setUnauthorizedHandler } from "../../../lib/api/client.ts"
 import { readHealth } from "../../../lib/api/health.ts"
-import { askFactor, beginFactor, turnFactorOn } from "../../../lib/api/second-factor.ts"
+import { askFactor, beginFactor, renewCodes, takeOwnFactor, turnFactorOn } from "../../../lib/api/second-factor.ts"
 import { logOut, readOwnRights } from "../../../lib/api/session.ts"
 import * as session from "../../../lib/session/store.ts"
 import { type Call, headersOf, heldFetch, json, problem, stalledFetch, stubFetch } from "../../helpers.ts"
@@ -130,7 +130,7 @@ const settled = () => new Promise(setImmediate)
 function server(routes: Record<string, (call: Call) => Response | Promise<Response>>) {
   const calls: { route: string; csrf: string | null }[] = []
   const send = (async (input: Request) => {
-    const route = `${input.method} ${new URL(input.url).pathname.replace(/.*(session|totp)$/, "$1")}`
+    const route = `${input.method} ${new URL(input.url).pathname.replace(/.*(session|totp|recovery-codes)$/, "$1")}`
     calls.push({ route, csrf: input.headers.get("x-csrf-token") })
     const answer = routes[route]
     if (answer === undefined) throw new Error(`no answer to ${route}`)
@@ -367,4 +367,91 @@ test("a logout leaves the cookie of another account that logged in with another 
   assert.equal((await logOut(send)).ok, true)
   assert.equal(calls.length, 2)
   assert.deepEqual(session.state(), { kind: "none", reason: "logout" })
+})
+
+const PROOF = { proof: { password: "a password", code: "123456" } }
+// The session of an account whose factor is on.
+function startOn(): number {
+  const generation = start()
+  const held = session.get()
+  assert.ok(held)
+  session.refresh(generation, { ...held, secondFactorSince: 1789137416, recoveryCodesLeft: 2 })
+  return generation
+}
+const factorOf = () => [session.get()?.secondFactorSince, session.get()?.recoveryCodesLeft]
+
+test("new recovery codes change the count alone, and the session goes on under its generation", async () => {
+  const before = startOn()
+  const { calls, send } = server({ "POST recovery-codes": () => json({ recovery_codes: CODES }) })
+  const answer = await renewCodes("1", PROOF, send)
+  assert.deepEqual(answer.ok && answer.data.recovery_codes, CODES)
+  assert.deepEqual(calls, [{ route: "POST recovery-codes", csrf: "token-1" }])
+  assert.deepEqual(factorOf(), [1789137416, 10])
+  assert.deepEqual([session.generation(), session.get()?.csrf, session.get()?.expiresAt], [before, "token-1", 99])
+  assert.equal(JSON.stringify(session.get()).includes(CODES[0] ?? ""), false)
+})
+
+test("new recovery codes with no answer end after the deadline, and a bad body holds no part of itself", async () => {
+  startOn()
+  const late = await renewCodes("1", PROOF, stalledFetch().send, 20)
+  assert.equal(!late.ok && late.problem.type, "console/network")
+  for (const body of [{}, null, { recovery_codes: [] }, { recovery_codes: [1, CODES[0]] }]) {
+    const answer = await renewCodes("1", PROOF, stubFetch(() => json(body)).send)
+    assert.equal(!answer.ok && answer.problem.type, "console/bad-body")
+    assert.equal(JSON.stringify(answer).includes("k7qd"), false)
+  }
+  assert.deepEqual(factorOf(), [1789137416, 2])
+})
+
+test("Turn off takes both facts of the factor out of the session, and nothing else", async () => {
+  const before = startOn()
+  const { calls, send } = server({ "DELETE totp": () => json({ sessions_ended: 1 }) })
+  assert.equal((await takeOwnFactor("1", PROOF, send)).ok, true)
+  assert.deepEqual(calls, [{ route: "DELETE totp", csrf: "token-1" }])
+  assert.deepEqual(factorOf(), [undefined, undefined])
+  assert.deepEqual([session.generation(), session.get()?.csrf, session.get()?.wrongCodesBefore], [before, "token-1", 4])
+})
+
+test("Turn off reads the session only where the answer leaves the end open", async () => {
+  for (const [status, type, found] of [
+    [503, "still-writing", "off"],
+    [500, "store-failed", "off"],
+    [401, "code-wrong", null],
+    [503, "clock-wrong", null],
+    [503, "no-seal-key", null],
+    [409, "factor-off", null],
+  ] as const) {
+    startOn()
+    const { calls, send } = server({
+      "DELETE totp": () => problem(status, { type: `/problems/${type}`, title: "No", setting: "proof" }),
+      "GET session": () => json({ ...ADA, csrf: "token-1" }),
+    })
+    const answer = await takeOwnFactor("1", PROOF, send)
+    assert.equal("found" in answer ? answer.found : null, found, type)
+    assert.equal(calls.length, found === null ? 1 : 2, type)
+    assert.equal(session.state().kind, "active")
+    assert.equal(session.get()?.secondFactorSince, found === null ? 1789137416 : undefined, type)
+  }
+})
+
+test("a late answer to new codes or to Turn off of an older session does not touch a newer one", async () => {
+  for (const [route, body, run] of [
+    ["POST recovery-codes", { recovery_codes: CODES }, renewCodes],
+    ["DELETE totp", { sessions_ended: 0 }, takeOwnFactor],
+  ] as const) {
+    startOn()
+    const late = waiting()
+    const running = run("1", PROOF, server({ [route]: late.answer }).send)
+    await settled()
+    const bob: session.Session = {
+      identity: { id: "2", user: "bob", role: "viewer" },
+      csrf: "bob",
+      secondFactorSince: 5,
+      recoveryCodesLeft: 1,
+    }
+    session.set(bob)
+    late.give(json(body))
+    await running
+    assert.deepEqual(session.get(), bob)
+  }
 })

@@ -11,7 +11,9 @@ import type { Problem } from "./problem.ts"
 // - invalid: the text is no code.
 // - tooMany: too many wrong codes, so the server judges no code of a phone for some time.
 // - clock: the server judges no code of a phone, because its clock is wrong.
-export type CodeRefusal = "needed" | "wrong" | "invalid" | "tooMany" | "clock"
+// - phoneOnly: the text is a recovery code, and this change takes a code of the phone alone. The code is not
+//   used up.
+export type CodeRefusal = "needed" | "wrong" | "invalid" | "tooMany" | "clock" | "phoneOnly"
 
 const REFUSALS = new Map<string, CodeRefusal>([
   ["/problems/code-needed", "needed"],
@@ -19,6 +21,7 @@ const REFUSALS = new Map<string, CodeRefusal>([
   ["/problems/invalid-code", "invalid"],
   ["/problems/too-many-codes", "tooMany"],
   ["/problems/clock-wrong", "clock"],
+  ["/problems/recovery-code-not-taken", "phoneOnly"],
 ])
 
 // The refusal of a code, or null for every other problem, such as a wrong password.
@@ -37,6 +40,11 @@ export function firstCodePhrase(refusal: CodeRefusal, problem: Problem): Phrase 
   return refusedPhrase("factor.refused", refusal, problem)
 }
 
+// The same where the server takes a code of the phone alone, so the words send nobody to a recovery code.
+export function phoneCodePhrase(refusal: CodeRefusal, problem: Problem): Phrase {
+  return refusal === "wrong" ? codePhrase(refusal, problem) : firstCodePhrase(refusal, problem)
+}
+
 function refusedPhrase(words: string, refusal: CodeRefusal, problem: Problem): Phrase {
   const wait = problem.retry_after
   if (refusal !== "tooMany" || wait === undefined) return { key: `${words}.${refusal}`, values: {} }
@@ -49,4 +57,9 @@ function refusedPhrase(words: string, refusal: CodeRefusal, problem: Problem): P
 // The code as the request has it. An app shows its digits in two groups, so the spaces go.
 export function plainCode(typed: string): string {
   return typed.replace(/\s/g, "")
+}
+
+// True for a code that is not one of a phone, which has digits alone.
+export function isRecoveryCode(plain: string): boolean {
+  return /\D/.test(plain)
 }

@@ -435,7 +435,7 @@ test("the page reads the session as it opens, so it shows a factor that another 
   play({}, { answer: () => json({ ...ADA_ON, recovery_codes_left: 1 }) })
   openPage()
   await waitFor(() => assert.equal(screen.queryAllByText(words("factor.on")).length, 1))
-  assert.equal(screen.queryAllByText(words("factor.codesLeft", { count: 1 })).length, 1)
+  assert.equal(screen.queryAllByText(words("factor.fewCodes", { count: 1 })).length, 1)
   assert.equal(screen.queryAllByRole("button", { name: words("factor.turnOn") }).length, 0)
 })
 

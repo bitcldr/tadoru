@@ -4,9 +4,10 @@ import { type CodeState, useCode } from "@/features/accounts/use-code"
 import { useFieldFocus } from "@/features/accounts/use-field-focus"
 import { usePageHide } from "@/hooks/use-page-hide"
 import type { Result } from "@/lib/api/client"
-import { codeRefusal } from "@/lib/api/code"
+import { codeRefusal, isRecoveryCode } from "@/lib/api/code"
 import type { Problem } from "@/lib/api/problem"
 import { type ProofPart, proofOf, refusesProof } from "@/lib/api/proof"
+import { readOwnRights } from "@/lib/api/session"
 
 export type OwnProofState = {
   password: string
@@ -32,11 +33,12 @@ export type OwnProofState = {
 // when the user leaves the page. No
 // form builds a proof of its own, so none leaves out the code.
 // `first` is a refusal that came before the form opened: the form opens with its words under the field.
-export function useOwnProof(first: Problem | null = null): OwnProofState {
+// `phoneOnly` is true for a change that takes no recovery code.
+export function useOwnProof(first: Problem | null = null, phoneOnly = false): OwnProofState {
   const [password, setPassword] = useState("")
   const [error, setError] = useState<string | null>(first?.title ?? null)
   const { inputRef, focus } = useFieldFocus()
-  const code = useCode()
+  const code = useCode(phoneOnly)
 
   function clear() {
     setPassword("")
@@ -63,6 +65,8 @@ export function useOwnProof(first: Problem | null = null): OwnProofState {
         return answer
       } finally {
         if (!keeps) clear()
+        // The server can have used up a recovery code, so the count of the session is old.
+        if (!keeps && isRecoveryCode(code.plain)) void readOwnRights()
       }
     },
     takes: (problem) => {

@@ -8,6 +8,7 @@ import { type Retry } from "@/components/feedback/states"
 import { Cards } from "@/features/overview/cards"
 import { DevicesChart } from "@/features/overview/devices-chart"
 import { Donut } from "@/features/overview/donut"
+import { FewCodes } from "@/features/overview/few-codes"
 import { HealthProblems, HealthStatus } from "@/features/overview/health-status"
 import { NextSteps } from "@/features/overview/next-steps"
 import { QueriesChart } from "@/features/overview/queries-chart"
@@ -54,6 +55,7 @@ import { OVERVIEW_RANGES, overviewHref, type OverviewRange, parseRange } from "@
 import { chartBehind, hasQueries, hourlySeries } from "@/features/overview/series"
 import { upstreamsPanel } from "@/features/overview/upstream-rows"
 import { can } from "@/lib/session/rights"
+import { fewCodes } from "@/lib/session/store"
 import { blockedRows, topRows } from "@/lib/top-rows"
 import { type Panel, panelOf, pollFailure } from "@/lib/polling/panel"
 
@@ -220,6 +222,7 @@ function OverviewPanels({ range, control }: { range: OverviewRange; control: Rea
         about={t("overview.intro")}
       />
       {node ? <HealthProblems panel={health} retry={retry} onDetails={() => setDetailsOpen(true)} /> : null}
+      <FewCodes left={fewCodes(session)} />
       {queries && points && !hasQueries(points) ? <NextSteps noLists={sources.data?.length === 0} /> : null}
       {/* One row on a wide screen: the range at the left, the poll bar at
           the right. On a narrow screen, the poll bar goes under the range. */}

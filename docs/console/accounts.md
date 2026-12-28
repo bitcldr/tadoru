@@ -531,9 +531,8 @@ has three columns:
   - "Changed bob in a way that this server does not know", for a change that a newer server wrote
     before you went back to this version
 
-Each person turns on the second factor on the own page
-([Turn on a second factor](your-account.md#turn-on-a-second-factor)). The console has no page yet that makes
-new recovery codes, but the [API of the server](../server/accounts.md#new-recovery-codes) does.
+Each person turns the second factor on and off on the own page, and makes new recovery codes there
+([Turn on a second factor](your-account.md#turn-on-a-second-factor)).
 
 If the server is newer than this console, a change that the console does not know shows the word of
 the server, then the name, such as "lock: bob". On a phone, the time and who are on the first line of each row, and the change is on

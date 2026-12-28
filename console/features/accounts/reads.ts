@@ -39,9 +39,13 @@ import { readOwnRights } from "../../lib/api/session.ts"
 import {
   beginFactor,
   FACTOR_OFF_PROBLEM_TYPE,
+  type FactorFound,
+  type FactorOffAnswer,
   type FirstCode,
   type FirstCodeAnswer,
+  renewCodes,
   takeFactor,
+  takeOwnFactor,
   turnFactorOn,
 } from "../../lib/api/second-factor.ts"
 import { secretChange } from "../../lib/api/secret-change.ts"
@@ -222,13 +226,7 @@ export function factorBegin(send?: typeof fetch) {
 export function factorTurnOn(send?: typeof fetch) {
   return secretChange({
     mutationFn: ({ account, ...first }: { account: string } & FirstCode) => turnFactorOn(account, first, send),
-    // The answer renewed the session, so the marks belong to the session of now and not to the one of the
-    // start. The other sessions ended, and the history has a new row.
-    onSuccess: (answer: FirstCodeAnswer, _variables: unknown, _apply: unknown, context: MutationFunctionContext) => {
-      if (!answer.ok && !("found" in answer && answer.found === "on")) return
-      void startChange(context.client)({ kind: "account" })
-      if (answer.ok) void readOwnRights(send)
-    },
+    onSuccess: factorChanged(send, "on"),
   })
 }
 
@@ -245,6 +243,38 @@ export function factorRemove(send?: typeof fetch) {
       send,
     ),
   )
+}
+
+// Ten new recovery codes. The variables hold the password, and the answer holds the codes.
+export function codesRenew(send?: typeof fetch) {
+  return secretChange({
+    mutationFn: ({ account, ...mine }: { account: string } & ProofPart) => renewCodes(account, mine, send),
+    onSuccess: factorChanged(send, "on"),
+  })
+}
+
+export function ownFactorOff(send?: typeof fetch) {
+  return secretChange({
+    mutationFn: ({ account, ...mine }: { account: string } & ProofPart) => takeOwnFactor(account, mine, send),
+    onSuccess: factorChanged(send, "off"),
+  })
+}
+
+// After a change of the own factor: the other sessions can have ended, and the history has a new row. The
+// answer can renew the session, so the marks belong to the session of now and not to the one of the start.
+// The new read of the session takes the place of one that began before the change. `done` is what a read of
+// the session finds where the change worked and its answer got lost.
+function factorChanged(send: typeof fetch | undefined, done: FactorFound) {
+  return (
+    answer: Result<unknown> | FirstCodeAnswer | FactorOffAnswer,
+    _variables: unknown,
+    _apply: unknown,
+    context: MutationFunctionContext,
+  ) => {
+    if (!answer.ok && !("found" in answer && answer.found === done)) return
+    void startChange(context.client)({ kind: "account" })
+    if (answer.ok) void readOwnRights(send)
+  }
 }
 
 export function removeChange(send?: typeof fetch) {

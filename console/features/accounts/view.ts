@@ -299,6 +299,14 @@ export function ownTokens(tokens: readonly TokenRow[], me: string): TokenRow[] {
   return tokens.filter((token) => token.account === me)
 }
 
+// How many of the tokens of the user work now and are older than the second factor. `since` is in seconds
+// since the Unix epoch, and `now` in milliseconds.
+export function olderTokens(tokens: readonly TokenRow[], me: string, since: number, now: number): number {
+  return ownTokens(tokens, me).filter(
+    ({ created_at: made, expires_at: end }) => made < since && (end == null || end * SECOND_MS > now),
+  ).length
+}
+
 // What the form "New token" holds. `days` is the number that the user typed.
 export type NewTokenFields = { label: string; ends: TokenEnds; days: string; password: string }
 

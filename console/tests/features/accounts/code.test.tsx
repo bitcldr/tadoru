@@ -99,7 +99,13 @@ async function typeNewPassword(user: User, form: HTMLElement) {
 // How each form opens, ready for the password of the user, and the answer of a success.
 const STEPS: Record<
   ProofForm,
-  { render: () => ReturnType<typeof renderPage>; open: (user: User) => Promise<Opened>; done: () => Response }
+  {
+    render: () => ReturnType<typeof renderPage>
+    open: (user: User) => Promise<Opened>
+    done: () => Response
+    // True for a form that only an account with a second factor has, so it shows the code at once.
+    on?: true
+  }
 > = {
   "a new token": {
     render: () => openOwn("?tab=tokens"),
@@ -204,6 +210,24 @@ const STEPS: Record<
     },
     done: () => json({ enrollment: "e1", expires_at: AT, link: "otpauth://totp/x", secret: "GEZDGNBV" }),
   },
+  "new recovery codes": {
+    render: () => openOwn(),
+    open: async (user) => {
+      await user.click(await screen.findByRole("button", { name: words("factor.renew") }))
+      return { form: await dialog("factor.renew"), button: "factor.renewSend" }
+    },
+    done: () => json({ recovery_codes: ["k7qd-2m7x-aaaa-bbbb"] }),
+    on: true,
+  },
+  "the own second factor that is turned off": {
+    render: () => openOwn(),
+    open: async (user) => {
+      await user.click(await screen.findByRole("button", { name: words("factor.turnOff") }))
+      return { form: await dialog("factor.turnOffTitle"), button: "factor.turnOff" }
+    },
+    done: () => json({ sessions_ended: 1 }),
+    on: true,
+  },
 }
 
 const password = (form: HTMLElement) => input(form, "accounts.ownPassword")
@@ -246,23 +270,24 @@ function assertKeptNowhere(page: ReturnType<typeof renderPage>) {
 for (const { name, route } of PROOF_FORMS) {
   test(`${name}: the server asks for the code, the password stays, and the next request has both`, async () => {
     const user = userEvent.setup()
-    const { render, open, done } = STEPS[name]
-    const { calls } = playServer(
-      () => refusal(NEEDED, 401),
-      () => refusal("code-wrong", 401),
-      done,
-    )
+    const { render, open, done, on } = STEPS[name]
+    const { calls } = playServer(...(on ? [] : [() => refusal(NEEDED, 401)]), () => refusal("code-wrong", 401), done)
     const page = render()
+    if (on) {
+      act(() => session.set({ ...(session.get() as session.Session), secondFactorSince: AT, recoveryCodesLeft: 10 }))
+    }
     const { form, button } = await open(user)
     const send = () => press(user, form, words(button))
-    assert.equal(hasCode(form), false)
+    assert.equal(hasCode(form), on === true)
     await user.type(password(form), PASSWORD)
-    await send()
-    await waitFor(() => assert.equal(hasCode(form), true))
-    await isFocused(code(form))
-    // The first question for the code is no error.
-    assert.equal(within(form).queryAllByRole("alert").length, 0)
-    assert.equal(password(form).value, PASSWORD)
+    if (!on) {
+      await send()
+      await waitFor(() => assert.equal(hasCode(form), true))
+      await isFocused(code(form))
+      // The first question for the code is no error.
+      assert.equal(within(form).queryAllByRole("alert").length, 0)
+      assert.equal(password(form).value, PASSWORD)
+    }
     await user.type(code(form), "123 456")
     await send()
     await says(form, words("code.refused.wrong"))
@@ -273,7 +298,7 @@ for (const { name, route } of PROOF_FORMS) {
     await send()
     await waitFor(() => assert.equal(within(form).queryAllByLabelText(words("accounts.ownPassword")).length, 0))
     assert.deepEqual(proofs(calls, route), [
-      { password: PASSWORD },
+      ...(on ? [] : [{ password: PASSWORD }]),
       { password: PASSWORD, code: "123456" },
       { password: PASSWORD, code: "654321" },
     ])

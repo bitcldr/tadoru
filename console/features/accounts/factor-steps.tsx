@@ -32,7 +32,7 @@ const LOSES_CODES = { word: "factor.closeUnkept", line: "factor.closeUnkeptAgain
 
 // The title of a step. It takes the focus as the step comes, so a keyboard user and a screen reader start
 // there. The first step gives the focus to its field, as each drawer does.
-function StepTitle({ children, focused = true }: { children: ReactNode; focused?: boolean }) {
+export function StepTitle({ children, focused = true }: { children: ReactNode; focused?: boolean }) {
   const title = useRef<HTMLHeadingElement>(null)
   useEffect(() => {
     if (focused) title.current?.focus()
@@ -189,10 +189,18 @@ export function ScanStep({ secret, code: picture, unsure, open, busy, onCode }: 
   )
 }
 
-type CodesStepProps = { codes: readonly string[]; ended: number; user: string; onKept: () => void }
+type CodesStepProps = {
+  title: string
+  about: string
+  codes: readonly string[]
+  // How many other sessions ended.
+  ended: number
+  user: string
+  onKept: () => void
+}
 
-// Step 3: the ten recovery codes, once. Every close but "I kept the codes" asks first.
-export function CodesStep({ codes, ended, user, onKept }: CodesStepProps) {
+// The last step: the ten recovery codes, once. Every close but "I kept the codes" asks first.
+export function CodesStep({ title, about, codes, ended, user, onKept }: CodesStepProps) {
   const { t } = useTranslation()
   const id = useId()
   const list = codes.join("\n")
@@ -200,9 +208,9 @@ export function CodesStep({ codes, ended, user, onKept }: CodesStepProps) {
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <FormDrawerBody>
-        <StepTitle>{t("factor.codesStep")}</StepTitle>
+        <StepTitle>{title}</StepTitle>
         <p id={`${id}-once`} className="text-sm">
-          {t("factor.codesOnce")}
+          {about}
         </p>
         <CopyArea id={`${id}-codes`} label={t("factor.recoveryCodes")} text={list} describedBy={`${id}-once`} />
         <Button type="button" variant="outline" className="self-start" onClick={save}>
@@ -223,7 +231,7 @@ export function CodesStep({ codes, ended, user, onKept }: CodesStepProps) {
 type PlainStepProps = { title: string; busy?: boolean; children: ReactNode; action?: ReactNode }
 
 // A step with words alone, "Close" and at most one action.
-function PlainStep({ title, busy = false, children, action }: PlainStepProps) {
+export function PlainStep({ title, busy = false, children, action }: PlainStepProps) {
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <FormDrawerBody>

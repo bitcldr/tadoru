@@ -6,13 +6,14 @@
 // queries, and the notes of the reads.
 import assert from "node:assert/strict"
 
-import { screen, waitFor, within } from "@testing-library/react"
+import { act, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { test } from "vitest"
 
 import { Overview } from "@/features/overview/page"
 import i18n from "@/i18n"
 import { formatHour } from "@/lib/format"
+import * as session from "@/lib/session/store"
 
 import { english, json, problem } from "../../helpers.ts"
 import {
@@ -314,4 +315,30 @@ test("a report with no such name does not read the list of the zones", async () 
   const summary = words("overview.health.normal")
   await screen.findByRole("button", { name: i18n.t("overview.health.label", { summary }) })
   assert.equal(calls.filter((call) => call.url.split("?")[0] === "/api/zones").length, 0)
+})
+
+test("few recovery codes of the user show on the overview, with a link to the account", async () => {
+  playServer("loaded")
+  renderPage(Overview, { route: "/", at: "/" })
+  const title = () => screen.queryAllByRole("heading", { name: words("factor.fewCodesTitle") }).length
+  const left = (count: number | undefined) =>
+    act(() => {
+      const held = session.get()
+      if (held !== null) session.set({ ...held, recoveryCodesLeft: count })
+    })
+  await screen.findByRole("heading", { name: words("nav.overview") })
+  for (const [count, shows] of [
+    [undefined, 0],
+    [4, 0],
+    [3, 1],
+    [0, 1],
+  ] as const) {
+    left(count)
+    assert.equal(title(), shows, String(count))
+  }
+  assert.equal(screen.queryAllByText(words("factor.noCodes")).length, 1)
+  assert.equal(
+    screen.getByRole("link", { name: words("factor.toAccount") }).getAttribute("href"),
+    "/account/?tab=password#second-factor",
+  )
 })

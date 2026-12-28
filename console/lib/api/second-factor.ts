@@ -4,7 +4,12 @@
 // Tests give their own fetch as the last parameter.
 import * as session from "../session/store.ts"
 import { call, type Result, whileRenewing } from "./client.ts"
-import { beginFactor as postFactor, confirmFactor, takeFactor as deleteFactor } from "./gen/sdk.gen.ts"
+import {
+  beginFactor as postFactor,
+  confirmFactor,
+  renewRecoveryCodes,
+  takeFactor as deleteFactor,
+} from "./gen/sdk.gen.ts"
 import type * as Gen from "./gen/types.gen.ts"
 import { BAD_BODY_PROBLEM_TYPE, consoleProblem, isUnknown, type Problem } from "./problem.ts"
 import { codeRefusal } from "./code.ts"
@@ -15,6 +20,7 @@ export type Enrollment = Gen.Enrollment
 export type FirstCode = Gen.FirstCode
 export type FactorTurnedOn = Gen.FactorTurnedOn
 export type FactorOff = Gen.FactorOff
+export type NewRecoveryCodes = Gen.NewRecoveryCodes
 
 // The seed that `enrollment` names does not wait any more: a newer one took its place, or its 10 minutes
 // are over.
@@ -32,9 +38,12 @@ export const NO_SEAL_KEY_PROBLEM_TYPE = "/problems/no-seal-key"
 // - ended: the cookie of the browser opens no session.
 export type FactorFound = "on" | "off" | "failed" | "ended"
 // `found` is there only where the answer left it open.
-export type FirstCodeAnswer = Result<FactorTurnedOn> | { ok: false; problem: Problem; found: FactorFound }
+type OpenEnd = { ok: false; problem: Problem; found: FactorFound }
+export type FirstCodeAnswer = Result<FactorTurnedOn> | OpenEnd
+export type FactorOffAnswer = Result<FactorOff> | OpenEnd
 
-function leavesOpen(problem: Problem): boolean {
+// True where a change of the factor or of its codes can be in place all the same.
+export function leavesOpen(problem: Problem): boolean {
   if (codeRefusal(problem) !== null || problem.type === NO_SEAL_KEY_PROBLEM_TYPE) return false
   return problem.type === FACTOR_ON_PROBLEM_TYPE || isUnknown(problem)
 }
@@ -67,6 +76,7 @@ const BAD_BODY: Result<never> = {
   problem: consoleProblem(BAD_BODY_PROBLEM_TYPE, "the answer does not have each part"),
 }
 const isText = (value: unknown) => typeof value === "string" && value !== ""
+const areCodes = (value: unknown) => Array.isArray(value) && value.length > 0 && value.every(isText)
 
 // A new secret, which waits 10 minutes for its first code. The login does not change until then. A second
 // call puts a new secret in the place of the one that waits.
@@ -115,7 +125,7 @@ export function turnFactorOn(
     const answer = bodyOf(
       raw,
       ({ csrf, recovery_codes: codes, sessions_ended: ended }) =>
-        isText(csrf) && Array.isArray(codes) && codes.length > 0 && codes.every(isText) && typeof ended === "number",
+        isText(csrf) && areCodes(codes) && typeof ended === "number",
     )
     if (!answer.ok) return leavesOpen(answer.problem) ? { ...answer, found: await findFactor(send) } : answer
     const held = session.get()
@@ -153,4 +163,49 @@ export async function takeFactor(
     }),
   )
   return bodyOf(answer, ({ sessions_ended: ended }) => typeof ended === "number")
+}
+
+// Ten new recovery codes for the own account. The old ones stop working. The proof needs a code of the phone,
+// because the server takes no recovery code here. The session goes on, with the new count. An answer that got
+// lost can have made the codes.
+export async function renewCodes(
+  account: string,
+  { proof }: ProofPart,
+  send?: typeof fetch,
+  deadline = LOGIN_DEADLINE_MS,
+): Promise<Result<NewRecoveryCodes>> {
+  const sentUnder = session.generation()
+  const raw = await call(
+    renewRecoveryCodes({
+      path: { account },
+      headers: SET_ELSEWHERE,
+      // The route needs a proof, so an empty password goes too, and the server refuses it.
+      body: { proof: proof ?? { password: "" } },
+      meta: PROOF_META,
+      signal: AbortSignal.timeout(deadline),
+      fetch: send,
+    }),
+  )
+  const answer = bodyOf(raw, ({ recovery_codes: codes }) => areCodes(codes))
+  const held = session.get()
+  if (answer.ok && held !== null) {
+    session.refresh(sentUnder, { ...held, recoveryCodesLeft: answer.data.recovery_codes.length })
+  }
+  return answer
+}
+
+// Takes the own second factor away. The session goes on and forgets the factor, so no form asks for a code.
+// If the answer leaves open whether the factor is off, the session is read once.
+export async function takeOwnFactor(account: string, mine: ProofPart, send?: typeof fetch): Promise<FactorOffAnswer> {
+  const sentUnder = session.generation()
+  const answer = await takeFactor(account, mine, send)
+  if (!answer.ok) return leavesOpen(answer.problem) ? { ...answer, found: await askFactor(send) } : answer
+  const held = session.get()
+  if (held !== null) {
+    const next = { ...held }
+    delete next.secondFactorSince
+    delete next.recoveryCodesLeft
+    session.refresh(sentUnder, next)
+  }
+  return answer
 }

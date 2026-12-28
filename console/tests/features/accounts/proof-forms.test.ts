@@ -45,7 +45,7 @@ test("only useOwnProof makes a proof, and only the shared fields ask for a curre
   assert.deepEqual(counts(PROOF_KEY), {
     "features/accounts/member-form.tsx": 1,
     "lib/api/proof.ts": 1,
-    "lib/api/second-factor.ts": 4,
+    "lib/api/second-factor.ts": 6,
     "lib/api/tokens.ts": 2,
   })
   assert.deepEqual(having(/["']current-password["']/), [
@@ -77,9 +77,6 @@ test("the search for the key of a proof finds each spelling of it", () => {
   }
 })
 
-// The routes that take a proof and that no form sends to yet. The test below holds the list exact.
-const ROUTES_WITH_NO_FORM = ["POST /api/accounts/{account}/recovery-codes"]
-
 test("each route that takes a proof has a form in the walk", () => {
   const document = readFixture() as unknown as {
     paths: Record<string, Record<string, { requestBody?: object }>>
@@ -93,6 +90,6 @@ test("each route that takes a proof has a form in the walk", () => {
       return takes ? [`${method.toUpperCase()} ${path}`] : []
     }),
   )
-  assert.deepEqual(routes.sort(), [...PROOF_ROUTES, ...ROUTES_WITH_NO_FORM].sort())
+  assert.deepEqual(routes.sort(), [...PROOF_ROUTES].sort())
   assert.deepEqual([...new Set(PROOF_FORMS.map((form) => form.route))].sort(), [...PROOF_ROUTES].sort())
 })

@@ -52,6 +52,15 @@ export function isAdmin(session: Session | null): boolean {
   return rightsOf(session).admin
 }
 
+// At this many recovery codes or fewer, the console asks for new ones.
+const FEW_CODES = 3
+
+// How many recovery codes are left where they are few, or null.
+export function fewCodes(session: Session | null): number | null {
+  const left = session?.recoveryCodesLeft
+  return left === undefined || left > FEW_CODES ? null : left
+}
+
 // Whether the account can send a rollback. The server also asks for the right on each part that the
 // rollback changes, and refuses without it.
 export function canRollBackSettings(session: Session | null): boolean {

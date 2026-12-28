@@ -9,9 +9,10 @@ export const PROOF_ROUTES = [
   "POST /api/accounts",
   "PATCH /api/accounts/{account}",
   "PUT /api/accounts/{account}/password",
-  "DELETE /api/accounts/{account}/totp",
+  "POST /api/accounts/{account}/recovery-codes",
   "POST /api/accounts/{account}/tokens",
   "POST /api/accounts/{account}/totp",
+  "DELETE /api/accounts/{account}/totp",
   "POST /api/tokens",
 ] as const
 
@@ -64,6 +65,16 @@ export const PROOF_FORMS = [
     name: "a second factor that is turned on",
     file: "features/accounts/factor-steps.tsx",
     route: "POST /api/accounts/{account}/totp",
+  },
+  {
+    name: "new recovery codes",
+    file: "features/accounts/renew-codes.tsx",
+    route: "POST /api/accounts/{account}/recovery-codes",
+  },
+  {
+    name: "the own second factor that is turned off",
+    file: "features/accounts/turn-factor-off.tsx",
+    route: "DELETE /api/accounts/{account}/totp",
   },
 ] as const satisfies readonly { name: string; file: string; route: ProofRoute }[]
 

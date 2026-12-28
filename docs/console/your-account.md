@@ -1,7 +1,7 @@
 # Your Account
 
 Your account is the page of the account that you logged in with. On this page, you change your own
-password, you turn on a second factor, you make and revoke your own tokens, and you see where you are
+password, you turn a second factor on or off, you make and revoke your own tokens, and you see where you are
 logged in. Every account can open it, also one with no right. To open the page, click your user name at
 the bottom of the sidebar, or its first letter when the sidebar is folded, then click "Your account".
 
@@ -144,8 +144,8 @@ To close the panel before the end:
   another tab. Delete the entry in your app, and click "Start again". If the panel says that the second factor
   can be on all the same, keep the entry until your next login.
 - "The second factor is on, but the recovery codes did not arrive": the server turned it on, but the
-  connection broke before the answer. Keep the entry in your app, because your login needs it. Then make new
-  recovery codes with the [API of the server](../server/accounts.md#new-recovery-codes).
+  connection broke before the answer. Keep the entry in your app, because your login needs it. Then
+  [make new recovery codes](#make-new-recovery-codes).
 - "The console does not know if the second factor is on": the server did not answer in 40 seconds, or you left
   the page while the code was on its way. Keep the entry in your app, and click "Ask the server".
 - The login page opens, and a message says that the second factor can be on now: your session ended before the
@@ -154,6 +154,55 @@ To close the panel before the end:
 - The login page opens, and a message says that your session ended before the answer came: log in with your
   password. If the page asks for a code, the second factor is on.
 - "The second factor of your account is on already.": you turned it on in another browser.
+
+### Look at the tokens from before
+
+A token needs no code. Somebody who had your password before you turned on the second factor can have made one. If
+your account has tokens that are older than the second factor and still work, the part says how many. Click "Show
+the tokens", and revoke each one that you do not know.
+
+## Make new recovery codes
+
+Each recovery code works once, so they run out. At three or fewer, the part "Second factor" says so in yellow-brown, and
+the [Overview](overview.md#few-recovery-codes) shows the box "Your recovery codes run out" with a link to your account.
+Make new codes also when somebody else can have seen the old ones.
+
+1. In the part "Second factor", click "New recovery codes". A panel opens.
+2. In "Your password", type the password that you log in with.
+3. In "Code", type the six digits that the app on your phone shows now. A recovery code does not work here. If you
+   try one, the server does not use it up.
+4. Click "Make new codes".
+5. The panel shows ten new codes. Click "Copy" or "Download", and keep them in the place of the old ones. Then click
+   "I kept the codes".
+
+The old codes do not work any more, also the ones that you did not use. Your sessions and your tokens stay. The
+server shows the new codes only once, so "Close" asks first.
+
+If you lost your phone, you cannot make new codes. [Turn off the second factor](#turn-off-the-second-factor) with a
+recovery code, and turn it on again with your new phone.
+
+If the panel says "The new recovery codes did not arrive", the connection broke before the answer, or the server did
+not finish in time. The old codes can be gone. Wait for the next code of your app, click "Try again", and make new
+ones.
+
+## Turn off the second factor
+
+1. In the part "Second factor", click "Turn off". A panel opens.
+2. In "Your password", type the password that you log in with.
+3. In "Code", type the code that the app on your phone shows, or one of your recovery codes.
+4. Click "Turn off" in the panel.
+5. Delete the entry in your app. Its codes do not work any more.
+
+From now on, your login needs the password alone, and no form asks for a code. The recovery codes stop working. The
+server ends your other sessions, and a message says how many. This session goes on, and your tokens stay.
+
+If the connection breaks before the answer, the console asks the server. The panel then closes with "The second
+factor is off.", or it stays open and says "It is not known if the second factor is off". In the second case, the
+server can still turn it off. Load the page again after a minute, and look at the part "Second factor" before you
+try again.
+
+"The second factor of your account is off already." says that you turned it off in another browser, or that
+somebody else took it away.
 
 ## Your tokens
 
