@@ -1,5 +1,5 @@
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { useMemo, useRef, useState } from "react"
+import { type RefObject, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import { Page, PageHeader } from "@/components/shell/page-header"
@@ -89,12 +89,20 @@ export function Accounts() {
   const { mutateAsync: sendRemove, isPending: removeBusy } = useMutation(removeChange())
   const byId = (id: string | null) => (id === null ? null : (accounts?.find((account) => account.id === id) ?? null))
   const toRemove = byId(removing)
-  const endAll = useEndAccountSessions()
+  // The tabs that take the focus.
+  const accountsTabRef = useRef<HTMLButtonElement>(null)
+  const sessionsTab = useRef<HTMLButtonElement>(null)
+  const endAll = useEndAccountSessions(accountsTabRef)
   // The account whose sessions the tab "Sessions" shows, or null for every account.
   const [only, setOnly] = useState<string | null>(null)
+  // How many times "Show sessions" opened the tab.
+  const [starts, setStarts] = useState(0)
+  const tabRefs: Partial<Record<string, RefObject<HTMLButtonElement | null>>> = {
+    accounts: accountsTabRef,
+    sessions: sessionsTab,
+  }
   const active = useAddressTab(accountsTab)
   const openTab = useOpenTab()
-  const sessionsTab = useRef<HTMLButtonElement>(null)
   // An admin revokes the token of any account.
   const revoke = useRevoke()
   const busy = removeBusy || endAll.busy || revoke.busy
@@ -104,12 +112,13 @@ export function Accounts() {
     onPassword: setSettingPassword,
     onSessions: (id) => {
       setOnly(id)
+      setStarts((count) => count + 1)
       openTab("sessions")
     },
     sessionsTab,
     onEndSessions: (id) => {
-      const count = sessions?.filter((each) => each.account === id).length ?? 0
-      endAll.ask(id, byId(id)?.name ?? id, count)
+      const count = sessions?.filter((each) => each.account === id).length ?? null
+      endAll.ask({ id, name: byId(id)?.name ?? id, count })
     },
     onRemove: (id) => {
       setRemoving(id)
@@ -159,7 +168,7 @@ export function Accounts() {
       <Tabs value={active} onValueChange={(value) => openTab(String(value))} className="gap-6">
         <TabsList aria-label={t("accounts.tabs")}>
           {ACCOUNTS_TABS.map((tab) => (
-            <PageTab key={tab.id} value={tab.id} ref={tab.id === "sessions" ? sessionsTab : undefined}>
+            <PageTab key={tab.id} value={tab.id} ref={tabRefs[tab.id]}>
               {t(tab.label)}
             </PageTab>
           ))}
@@ -189,6 +198,8 @@ export function Accounts() {
             accounts={accounts ?? []}
             only={byId(only)?.id ?? null}
             onShowAll={() => setOnly(null)}
+            start={starts}
+            tab={sessionsTab}
             waiting={reading || busy}
           />
         </TabsContent>

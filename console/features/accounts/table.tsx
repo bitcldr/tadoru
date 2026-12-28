@@ -1,6 +1,6 @@
 import { RiMoreLine } from "@remixicon/react"
 import { createColumnHelper, tableFeatures, useTable } from "@tanstack/react-table"
-import { createContext, type RefObject, useContext, useMemo, useRef } from "react"
+import { createContext, type RefObject, useContext, useMemo, useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import { NavLink } from "@/components/nav/link"
@@ -21,17 +21,19 @@ import { textOf } from "@/lib/phrase"
 
 type ColumnId = "name" | "display" | "role" | "password" | "changed" | "actions"
 
-// The class of the cells of each column. On a phone, the header goes, and
-// each row holds two cells: the name, with the other parts on a second line
-// under it, and the menu at the end of the first line.
+// The class of each column. From 768 px, the widths are fixed, so the table is never wider than the page:
+// the name and the shown name share what the rest leaves, and a long one is cut. The columns that do not
+// fit in a narrow window go: "Edit" has the shown name, and the history has the changes. On a phone, the
+// header goes, and each row holds two cells: the name, with the other parts on a second line under it, and
+// the menu at the end of the first line.
 const COLUMN_CLASS: Readonly<Record<ColumnId, ColumnClass>> = {
-  name: { cell: "min-w-0 max-md:flex-1 md:whitespace-nowrap" },
-  // A shown name can hold 128 characters. The row stays one line, and "Edit" has the rest.
-  display: { cell: "w-full max-w-0 min-w-32 truncate max-md:hidden" },
-  role: { cell: "whitespace-nowrap max-md:hidden" },
-  password: { cell: "whitespace-nowrap max-md:hidden" },
-  changed: { cell: "whitespace-nowrap tabular-nums max-md:hidden" },
-  actions: { cell: "text-right whitespace-nowrap" },
+  name: { cell: "min-w-0 max-md:flex-1" },
+  display: { head: "max-lg:hidden", cell: "truncate max-md:hidden md:max-lg:hidden" },
+  role: { head: "w-28", cell: "truncate max-md:hidden" },
+  password: { head: "w-24", cell: "whitespace-nowrap max-md:hidden" },
+  changed: { head: "w-33 max-lg:hidden", cell: "whitespace-nowrap tabular-nums max-md:hidden md:max-lg:hidden" },
+  // The row of the user has the link "Your account" here.
+  actions: { head: "w-30", cell: "text-right whitespace-nowrap" },
 }
 
 const features = tableFeatures({})
@@ -141,6 +143,7 @@ export function AccountTable({ rows, actions }: { rows: AccountViewRow[]; action
         label={t("accounts.title")}
         phone="stack"
         size="line"
+        tableClass="md:table-fixed"
         columns={COLUMN_CLASS}
         opens={(row) => !row.original.mine && !actions.waiting}
         rowClass="align-middle md:h-10 max-md:items-start max-md:gap-x-3"
@@ -154,13 +157,13 @@ function AccountName({ account }: { account: AccountViewRow }) {
   const { t } = useTranslation()
   const actions = useContext(RowActionsOf)
   const text = textOf(account.label, t)
-  if (account.mine || actions === null) return <span className="font-mono max-md:break-all">{text}</span>
+  if (account.mine || actions === null) return <span className="font-mono max-md:break-all md:truncate">{text}</span>
   return (
     <OpenRow
       label={t("accounts.open", { name: account.name })}
       disabled={actions.waiting}
       onClick={() => actions.onEdit(account.id)}
-      className="self-start font-mono max-md:break-all"
+      className="max-w-full self-start font-mono max-md:break-all md:truncate"
     >
       {text}
     </OpenRow>
@@ -171,28 +174,28 @@ function AccountName({ account }: { account: AccountViewRow }) {
 function RowMenu({ id, name }: { id: string; name: string }) {
   const { t } = useTranslation()
   const actions = useContext(RowActionsOf)
-  // The user picked "Show sessions".
-  const left = useRef(false)
+  // The user picked "Show sessions". Only then does the menu say where the focus goes, because a menu that
+  // says it takes the focus back from the question or the form that an item opened.
+  const [left, setLeft] = useState(false)
   if (actions === null) throw new Error("A row menu of the accounts table needs its AccountTable.")
-  const focusAfter = () => {
-    if (!left.current) return true
-    left.current = false
-    return actions.sessionsTab.current
-  }
   return (
-    <DropdownMenu>
+    <DropdownMenu
+      onOpenChange={(open) => {
+        if (open) setLeft(false)
+      }}
+    >
       <DropdownMenuTrigger
         render={<Button variant="ghost" size="icon-sm" aria-label={t("accounts.actions", { name })} />}
         disabled={actions.waiting}
       >
         <RiMoreLine aria-hidden="true" />
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="w-44" finalFocus={focusAfter}>
+      <DropdownMenuContent align="end" className="w-44" finalFocus={left ? actions.sessionsTab : undefined}>
         <DropdownMenuItem onClick={() => actions.onEdit(id)}>{t("accounts.edit")}</DropdownMenuItem>
         <DropdownMenuItem onClick={() => actions.onPassword(id)}>{t("accounts.setPassword")}</DropdownMenuItem>
         <DropdownMenuItem
           onClick={() => {
-            left.current = true
+            setLeft(true)
             actions.onSessions(id)
           }}
         >

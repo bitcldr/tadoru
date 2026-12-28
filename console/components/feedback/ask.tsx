@@ -93,7 +93,7 @@ export function Ask({
     >
       <AlertDialogContent initialFocus={cancelRef} finalFocus={finalFocus}>
         <AlertDialogHeader>
-          <AlertDialogTitle className="font-semibold">{question}</AlertDialogTitle>
+          <AlertDialogTitle className="font-semibold wrap-anywhere">{question}</AlertDialogTitle>
           {live ? (
             <AlertDialogDescription>
               <span role="status">{description}</span>

@@ -177,6 +177,14 @@ const CHANGES: [string, (() => Response)[], (send: typeof fetch) => object, unkn
   ["the end of a session with no answer", [offline], sessionEnd, "s2", [SESSIONS]],
   ["the end of a session that the server refused", [refused], sessionEnd, "s2", []],
   ["the end of every session of an account", [noContent], sessionsEnd, { account: "2", keepThis: false }, [SESSIONS]],
+  [
+    "the end of every session of an account that is gone",
+    [gone],
+    sessionsEnd,
+    { account: "2", keepThis: false },
+    ALL_FOUR,
+  ],
+  ["the end of every session with no answer", [offline], sessionsEnd, { account: "2", keepThis: false }, [SESSIONS]],
 ]
 
 for (const [name, answers, options, variables, reads] of CHANGES) {

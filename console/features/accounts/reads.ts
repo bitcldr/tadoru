@@ -68,12 +68,13 @@ export function accountHistoryQuery(send?: typeof fetch) {
 }
 
 type Apply = ReturnType<typeof startChange>
+type Kind = "account" | "token" | "sessions"
 
 // One change of an account, a token or the sessions. It keeps the session of its start (startChange), and the
 // answer of a later session changes nothing. Where `changed` holds, it marks the lists of its
 // kind stale (keys.ts).
 function change<V, R>(
-  kind: "account" | "token" | "sessions",
+  kind: Kind | ((answer: R) => Kind),
   run: (variables: V) => Promise<R>,
   changed: (answer: R) => boolean,
 ) {
@@ -81,7 +82,7 @@ function change<V, R>(
     mutationFn: run,
     onMutate: (_variables: V, { client }: MutationFunctionContext): Apply => startChange(client),
     onSuccess: (answer: R, _variables: V, apply: Apply | undefined) => {
-      if (apply && changed(answer)) void apply({ kind })
+      if (apply && changed(answer)) void apply({ kind: typeof kind === "function" ? kind(answer) : kind })
     },
   }
 }
@@ -90,7 +91,7 @@ const ok = (answer: Result<unknown>) => answer.ok
 // A removal changed the lists where it worked, where the row was gone already (404), and where no
 // answer came, because the removal may have applied, as the rule of a rollback says. A refusal
 // changed nothing.
-const gone = (answer: Result<unknown>) =>
+export const changedLists = (answer: Result<unknown>) =>
   answer.ok || answer.problem.status === 404 || answer.problem.type === NETWORK_PROBLEM_TYPE
 
 // "New account": the account with its first password, in one request. The variables hold that
@@ -137,7 +138,7 @@ export function ownPasswordChange(send?: typeof fetch) {
 }
 
 export function removeChange(send?: typeof fetch) {
-  return change("account", (id: string) => removeAccount(id, send), gone)
+  return change("account", (id: string) => removeAccount(id, send), changedLists)
 }
 
 // The server shows the secret of a new token once. The variables hold the password of the user,
@@ -156,16 +157,21 @@ export function takeSecret(answer: { data: Created }, reset: () => void): string
 }
 
 export function tokenRevoke(send?: typeof fetch) {
-  return change("token", (id: string) => revokeToken(id, send), gone)
+  return change("token", (id: string) => revokeToken(id, send), changedLists)
 }
 
 export function sessionEnd(send?: typeof fetch) {
-  return change("sessions", (id: string) => endSession(id, send), gone)
+  return change("sessions", (id: string) => endSession(id, send), changedLists)
 }
 
 // "keepThis" ends each session of the user but the one of this page.
 export type SessionsEnd = { account: string; keepThis: boolean }
 
+// A 404 says that the account is gone, so the list of the accounts is old too.
 export function sessionsEnd(send?: typeof fetch) {
-  return change("sessions", ({ account, keepThis }: SessionsEnd) => endSessions(account, keepThis, send), gone)
+  return change(
+    (answer: Result<void>) => (!answer.ok && answer.problem.status === 404 ? "account" : "sessions"),
+    ({ account, keepThis }: SessionsEnd) => endSessions(account, keepThis, send),
+    changedLists,
+  )
 }

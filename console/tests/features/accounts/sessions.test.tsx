@@ -118,7 +118,9 @@ async function endPhone(user: ReturnType<typeof userEvent.setup>) {
   await user.click(menu)
   await user.click(await screen.findByRole("menuitem", { name: words("sessions.end") }))
   const question = await screen.findByRole("alertdialog", { name: words("sessions.endTitle") })
-  assert.ok(question.textContent?.includes("192.168.1.31, curl/8.5.0"))
+  // The words of the browser stand in their own line, and not in a sentence of the console.
+  assert.equal(within(question).getByText("curl/8.5.0").tagName, "DD")
+  assert.equal(within(question).getByText(words("sessions.endDescription")).textContent?.includes("curl"), false)
   await user.click(within(question).getByRole("button", { name: words("sessions.end") }))
 }
 
@@ -131,6 +133,34 @@ test("End session asks, sends one DELETE and reads the list again", async () => 
   assert.equal(callsTo(calls, "DELETE", "/api/sessions/phone").length, 1)
   await waitFor(async () => assert.equal((await table()).textContent?.includes("192.168.1.31"), false))
   assert.equal(callsTo(calls, "GET", "/api/sessions").length, 2)
+  assert.equal(document.activeElement?.textContent, words("sessions.title"), "the focus went away with the row")
+})
+
+test("Cancel in a question that the panel opened gives the focus to the menu of the row", async () => {
+  const user = userEvent.setup()
+  playSessions([HERE, PHONE])
+  open()
+  const name = buttonNamed(await rowOf("192.168.1.31"), words("sessions.open", { what: "" }).trim())
+  assert.ok(name)
+  await user.click(name)
+  await user.click(await screen.findByRole("button", { name: words("sessions.panel.actions") }))
+  await user.click(await screen.findByRole("menuitem", { name: words("sessions.end") }))
+  const question = await screen.findByRole("alertdialog", { name: words("sessions.endTitle") })
+  await user.click(within(question).getByRole("button", { name: words("feedback.cancel") }))
+  await waitFor(() => assert.equal(document.activeElement?.id, "session-menu-phone"))
+})
+
+test("a browser with 200 letters and no space can break in the question and in the panel", async () => {
+  const user = userEvent.setup()
+  const agent = "x".repeat(200)
+  playSessions([HERE, { ...PHONE, agent }])
+  open()
+  const menu = await menuOf("192.168.1.31")
+  assert.ok(menu)
+  await user.click(menu)
+  await user.click(await screen.findByRole("menuitem", { name: words("sessions.end") }))
+  const question = await screen.findByRole("alertdialog", { name: words("sessions.endTitle") })
+  assert.equal(within(question).getByText(agent).classList.contains("wrap-anywhere"), true)
 })
 
 test("a session that ended already says so and reads the list again, and the own session goes on", async () => {
@@ -152,6 +182,7 @@ test("a refused end shows the words of the server and reads nothing again", asyn
   await endPhone(user)
   await waitFor(() => assert.deepEqual(toasts, [["failed", "Busy"]]))
   assert.equal(callsTo(calls, "GET", "/api/sessions").length, 1)
+  await waitFor(() => assert.equal(document.activeElement?.id, "session-menu-phone"))
 })
 
 test("End all other sessions names how many, keeps this one, and is off without another", async () => {

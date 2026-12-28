@@ -88,7 +88,13 @@ const IMPORT = 'import { PhoneLabel } from "@/components/tables/phone-label"'
 // leads the row, has none.
 const LABELS: Readonly<Record<string, readonly string[]>> = {
   "features/accounts/history.tsx": ["accounts.historyWhen", "accounts.historyWho"],
-  "features/accounts/sessions.tsx": ["sessions.account", "sessions.loggedIn", "sessions.lastUsed", "sessions.ends"],
+  "features/accounts/sessions.tsx": [
+    "sessions.account",
+    "sessions.browser",
+    "sessions.loggedIn",
+    "sessions.lastUsed",
+    "sessions.ends",
+  ],
   "features/accounts/table.tsx": ["accounts.display", "accounts.role", "accounts.password", "accounts.changed"],
   "features/accounts/tokens.tsx": ["tokens.label", "tokens.account", "tokens.made"],
   "features/blocklists/table.tsx": ["blocklists.lastRead", "blocklists.nextRead"],

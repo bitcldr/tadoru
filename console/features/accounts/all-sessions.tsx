@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query"
-import { useMemo } from "react"
+import { type RefObject, useMemo } from "react"
 import { useTranslation } from "react-i18next"
 
 import { PanelState, StaleProblem } from "@/components/feedback/states"
@@ -16,6 +16,10 @@ type AllSessionsProps = {
   // The account whose sessions show, or null for those of every account.
   only: string | null
   onShowAll: () => void
+  // It changes at each "Show sessions", so the list starts with no search and at its first page.
+  start: number
+  // The tab of the list, which takes the focus after an end.
+  tab: RefObject<HTMLElement | null>
   // A read or a change of the page runs, so "End session" waits for it.
   waiting: boolean
 }
@@ -23,11 +27,11 @@ type AllSessionsProps = {
 // The tab "Sessions" of the Accounts page: where every account is logged in, with a search, the filter
 // of one account and "End session". The title row has "Read again". The list always holds the session
 // of the admin who reads it, so it is never empty.
-export function AllSessions({ accounts, only, onShowAll, waiting }: AllSessionsProps) {
+export function AllSessions({ accounts, only, onShowAll, start, tab, waiting }: AllSessionsProps) {
   const { t } = useTranslation()
   const { data: list, error, isFetching: reading, refetch } = useQuery(sessionsQuery("all"))
   const rows = useMemo(() => (list ? sessionRows(list, accounts) : null), [list, accounts])
-  const end = useEndSession(true)
+  const end = useEndSession(tab, true)
   const name = accounts.find((account) => account.id === only)?.name ?? only
   return (
     <div className="flex flex-col gap-3">
@@ -42,6 +46,7 @@ export function AllSessions({ accounts, only, onShowAll, waiting }: AllSessionsP
       >
         {(every) => (
           <FoundRows
+            key={start}
             rows={only === null ? every : every.filter((row) => row.accountId === only)}
             texts={(row) => [row.account, textOf(row.address, t), textOf(row.browser, t), row.agent ?? ""]}
             words={{

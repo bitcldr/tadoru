@@ -178,8 +178,9 @@ Each row shows:
 - "Browser": a short name of the browser and its system, such as "Firefox on Linux". When the console
   does not know the browser, the row shows the text that the browser sent.
 - "Logged in": the date and the time of the login.
-- "Last used": the date and the time of the last request. The server writes it at most once an hour, so
-  it can be up to an hour old. "Not used yet" means that no request came after the login.
+- "Last used": the date and the time of the last request. "Not used yet" means that no request came after
+  the login. The server writes this time to its disk once an hour. So after a crash of the server, the time
+  can be up to an hour too old, and "Not used yet" can be wrong.
 - "Ends": the date and the time at which the session ends by itself.
 
 All times are in the time zone of your browser. The badge "This session" marks the session of the
@@ -191,7 +192,9 @@ proxy.
 Click a row to open the session in a panel. The panel also shows "What the browser says": the whole
 text that the browser sent at the login. A person can change that text, so it proves nothing.
 
-On a phone, the browser and the three times show under the address.
+On a phone, the browser and the three times show under the address. In a narrow window, the table leaves
+out the columns that do not fit, first "Ends" and then "Last used", and cuts a long text. The panel shows
+everything.
 
 The page reads the sessions on open and after each change. To see a login that came later, click
 "Read again".
@@ -200,7 +203,7 @@ The page reads the sessions on open and after each change. To see a login that c
 
 1. In the row of the session, open the menu with the three dots, and click "End session". The panel of
    the session has the same menu.
-2. The console asks "End this session?", with the address, the browser and the time of the login.
+2. The console asks "End this session?", and shows the address, the browser and the time of the login.
 3. Click "End session". To keep the session, click "Cancel".
 
 A message says "Ended the session". The next request of that browser gets the login page. Your API

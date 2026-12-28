@@ -1,7 +1,7 @@
 import { RiMoreLine } from "@remixicon/react"
 import { useMutation } from "@tanstack/react-query"
 import { createColumnHelper, tableFeatures, useTable } from "@tanstack/react-table"
-import { createContext, type ReactNode, useContext, useMemo, useState } from "react"
+import { createContext, type ReactNode, type RefObject, useContext, useMemo, useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import { Ask } from "@/components/feedback/ask"
@@ -14,31 +14,45 @@ import { Button } from "@/components/ui/button"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import { sessionEnd, sessionsEnd } from "@/features/accounts/reads"
 import type { SessionViewRow } from "@/features/accounts/session-view"
+import { useQuestion } from "@/features/accounts/use-question"
 import { useKept } from "@/hooks/use-kept"
 import type { Translate } from "@/lib/feedback/problem-message"
 import { failed, info, saved } from "@/lib/feedback/toast"
 import { textOf } from "@/lib/phrase"
+import { cn } from "@/lib/utils"
 
 type ColumnId = "address" | "account" | "browser" | "loggedIn" | "lastUsed" | "ends" | "actions"
 
-// The class of the cells of each column. On a phone, the header goes, and each row holds two cells:
-// the address, with the other parts on more lines under it, and the menu at the end of the first line.
+const TIME = "whitespace-nowrap tabular-nums"
+
+// The class of each column. From 768 px, the widths are fixed, so the table is never wider than the
+// page: the account and the browser share what the address and the times leave, and a long text is cut
+// at the end of its cell. The columns that do not fit go, the end first, and the panel has them. On a
+// phone, the header goes, and each row holds two cells: the address, with the other parts on more lines
+// under it, and the menu at the end of the first line.
 const COLUMN_CLASS: Readonly<Record<ColumnId, ColumnClass>> = {
-  address: { cell: "min-w-0 max-md:flex-1 md:whitespace-nowrap" },
-  account: { cell: "whitespace-nowrap max-md:hidden" },
-  // A script can name itself in 200 characters. The row stays one line, and the panel has the rest.
-  browser: { cell: "w-full max-w-0 min-w-32 truncate max-md:hidden" },
-  loggedIn: { cell: "whitespace-nowrap tabular-nums max-md:hidden" },
-  lastUsed: { cell: "whitespace-nowrap tabular-nums max-md:hidden" },
-  ends: { cell: "whitespace-nowrap tabular-nums max-md:hidden" },
-  actions: { cell: "text-right whitespace-nowrap" },
+  address: { head: "w-40 lg:w-60 2xl:w-96", cell: "min-w-0 max-md:flex-1" },
+  account: { cell: "truncate max-md:hidden" },
+  // A script can name itself in 200 characters.
+  browser: { cell: "truncate max-md:hidden" },
+  loggedIn: { head: "w-33", cell: `${TIME} max-md:hidden` },
+  lastUsed: { head: "w-33 max-lg:hidden", cell: `${TIME} max-md:hidden md:max-lg:hidden` },
+  ends: { head: "w-33 max-xl:hidden", cell: `${TIME} max-md:hidden md:max-xl:hidden` },
+  actions: { head: "w-14", cell: "text-right whitespace-nowrap" },
+}
+
+// The account takes the place of the browser, and then the one of the last use.
+const WITH_ACCOUNT: typeof COLUMN_CLASS = {
+  ...COLUMN_CLASS,
+  browser: { head: "max-lg:hidden", cell: "truncate max-md:hidden md:max-lg:hidden" },
+  lastUsed: { head: "w-33 max-xl:hidden", cell: `${TIME} max-md:hidden md:max-xl:hidden` },
 }
 
 const features = tableFeatures({})
 const helper = createColumnHelper<typeof features, SessionViewRow>()
 
-// The words that tell one session from the others: its address, its browser and its login, after its
-// account in the list of every account.
+// The words that tell one session from the others, for the names of its buttons: its address, its browser
+// and its login, after its account in the list of every account.
 function whatOf(row: SessionViewRow, withAccount: boolean, t: Translate): string {
   const values = { address: textOf(row.address, t), browser: textOf(row.browser, t), time: row.loggedIn }
   return withAccount ? t("sessions.whatOf", { account: row.account, ...values }) : t("sessions.what", values)
@@ -129,7 +143,8 @@ export function SessionTable({ rows, onEnd, waiting, withAccount = false }: Sess
         label={t("sessions.title")}
         phone="stack"
         size="line"
-        columns={COLUMN_CLASS}
+        tableClass="md:table-fixed"
+        columns={withAccount ? WITH_ACCOUNT : COLUMN_CLASS}
         opens={() => true}
         rowClass="align-middle md:h-10 max-md:items-start max-md:gap-x-3"
       />
@@ -152,25 +167,33 @@ function AddressCell({ session }: { session: SessionViewRow }) {
   const { onOpen, withAccount } = useRowParts()
   return (
     <div className="flex min-w-0 flex-col">
-      <span className="flex items-center gap-x-2 max-md:flex-wrap">
+      {/* Under 1024 px, the badge goes under the address, so the address is not cut for it. */}
+      <span className="flex items-center gap-x-2 max-lg:flex-wrap">
         <OpenRow
           label={t("sessions.open", { what: whatOf(session, withAccount, t) })}
           onClick={() => onOpen(session)}
-          className={typeof session.address === "string" ? "font-mono max-md:break-all" : undefined}
+          className={cn("md:min-w-0 md:truncate", typeof session.address === "string" && "font-mono max-md:break-all")}
         >
           {textOf(session.address, t)}
         </OpenRow>
-        {session.current ? <Badge variant="secondary">{t("sessions.current")}</Badge> : null}
+        {session.current ? (
+          <Badge variant="secondary" className="shrink-0">
+            {t("sessions.current")}
+          </Badge>
+        ) : null}
       </span>
       {/* On a phone, the other columns follow under the address. */}
       <span className="text-muted-foreground flex min-w-0 flex-wrap gap-x-3 text-sm md:hidden">
         {withAccount ? (
-          <span className="font-mono">
+          <span className="font-mono wrap-anywhere">
             <PhoneLabel text={t("sessions.account")} />
             {session.account}
           </span>
         ) : null}
-        <span className="line-clamp-1 break-all">{textOf(session.browser, t)}</span>
+        <span className="line-clamp-1 break-all">
+          <PhoneLabel text={t("sessions.browser")} />
+          {textOf(session.browser, t)}
+        </span>
         <span className="tabular-nums">
           <PhoneLabel text={t("sessions.loggedIn")} />
           {session.loggedIn}
@@ -188,12 +211,16 @@ function AddressCell({ session }: { session: SessionViewRow }) {
   )
 }
 
+// The menu button of a session, which takes the focus when its question closes.
+const menuId = (id: string) => `session-menu-${id}`
+
 function RowMenu({ session }: { session: SessionViewRow }) {
   const { t } = useTranslation()
   const { onEnd, waiting, withAccount } = useRowParts()
   return (
     <DropdownMenu>
       <DropdownMenuTrigger
+        id={menuId(session.id)}
         render={
           <Button
             variant="ghost"
@@ -287,6 +314,30 @@ function SessionPanel({ session, waiting, withAccount, onEnd, onClose }: Session
   )
 }
 
+// The values of the session in the question. The address and the browser come from whoever logged in, so
+// each stands under its label, apart from the words of the console.
+function SessionValues({ session, withAccount }: { session: SessionViewRow; withAccount: boolean }) {
+  const { t } = useTranslation()
+  return (
+    <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1 text-sm">
+      {withAccount ? (
+        <>
+          <dt className="text-muted-foreground">{t("sessions.account")}</dt>
+          <dd className="font-mono wrap-anywhere">{session.account}</dd>
+        </>
+      ) : null}
+      <dt className="text-muted-foreground">{t("sessions.address")}</dt>
+      <dd className={cn("wrap-anywhere", typeof session.address === "string" && "font-mono")}>
+        {textOf(session.address, t)}
+      </dd>
+      <dt className="text-muted-foreground">{t("sessions.browser")}</dt>
+      <dd className="wrap-anywhere">{textOf(session.browser, t)}</dd>
+      <dt className="text-muted-foreground">{t("sessions.loggedIn")}</dt>
+      <dd className="tabular-nums">{session.loggedIn}</dd>
+    </dl>
+  )
+}
+
 export type EndSession = {
   // Opens the question for the session of the row.
   ask: (row: SessionViewRow) => void
@@ -298,80 +349,71 @@ export type EndSession = {
 
 // "End session" of Your account and of the Accounts page: the question first, then
 // DELETE /api/sessions/{id} and a toast. The change marks the lists stale, also where the session
-// ended already (404) or no answer came. Its words stay after the question closes, so they do not
-// go blank during the close animation.
-export function useEndSession(withAccount = false): EndSession {
+// ended already (404) or no answer came. `tab` is the tab of the list.
+export function useEndSession(tab: RefObject<HTMLElement | null>, withAccount = false): EndSession {
   const { t } = useTranslation()
-  const [ending, setEnding] = useState<{ id: string; what: string } | null>(null)
-  const [asking, setAsking] = useState(false)
-  const { mutateAsync: send, isPending: busy } = useMutation(sessionEnd())
-
-  const end = async (id: string) => {
-    const answer = await send(id)
-    if (answer.ok) saved(t("sessions.ended"))
-    else if (answer.problem.status === 404) info(t("sessions.already"))
-    else failed(answer.problem, t)
-  }
-
-  const ask = (row: SessionViewRow) => {
-    setEnding({ id: row.id, what: whatOf(row, withAccount, t) })
-    setAsking(true)
-  }
-
-  const dialog = ending ? (
+  const { mutateAsync } = useMutation(sessionEnd())
+  const { asked, ask, busy, question } = useQuestion<SessionViewRow>({
+    tab,
+    // The question can come from the panel, which is closed then.
+    opener: (row) => document.getElementById(menuId(row.id)) ?? true,
+    send: async ({ id }) => {
+      const answer = await mutateAsync(id)
+      if (answer.ok) saved(t("sessions.ended"))
+      else if (answer.problem.status === 404) info(t("sessions.already"))
+      else failed(answer.problem, t)
+      return answer
+    },
+  })
+  const dialog = asked ? (
     <Ask
-      open={asking}
-      onOpenChange={setAsking}
+      {...question}
       question={t("sessions.endTitle")}
-      description={t("sessions.endDescription", { what: ending.what })}
+      description={t("sessions.endDescription")}
       action={t("sessions.end")}
-      onConfirm={() => void end(ending.id)}
-    />
+    >
+      <SessionValues session={asked} withAccount={withAccount} />
+    </Ask>
   ) : null
-
   return { ask, busy, dialog }
 }
 
+// `count` is how many sessions the account has in the list of the page, or null before the list came.
+export type AccountToEnd = { id: string; name: string; count: number | null }
+
 export type EndAccountSessions = {
-  // Opens the question for the account. `count` is how many sessions the page knows, or 0.
-  ask: (id: string, name: string, count: number) => void
+  // Opens the question for the account.
+  ask: (account: AccountToEnd) => void
   busy: boolean
   dialog: ReactNode
 }
 
+function endAllWords(count: number | null, t: Translate): string {
+  if (count === null) return t("accounts.endSessionsNoCount")
+  return count === 0 ? t("accounts.endSessionsNone") : t("accounts.endSessionsDescription", { count })
+}
+
 // "End all sessions" of one account on the Accounts page: the question first, then
-// DELETE /api/accounts/{account}/sessions and a toast.
-export function useEndAccountSessions(): EndAccountSessions {
+// DELETE /api/accounts/{account}/sessions and a toast. `tab` is the tab of the accounts.
+export function useEndAccountSessions(tab: RefObject<HTMLElement | null>): EndAccountSessions {
   const { t } = useTranslation()
-  const [ending, setEnding] = useState<{ id: string; name: string; count: number } | null>(null)
-  const [asking, setAsking] = useState(false)
-  const { mutateAsync: send, isPending: busy } = useMutation(sessionsEnd())
-
-  const end = async (id: string, name: string) => {
-    const answer = await send({ account: id, keepThis: false })
-    if (answer.ok) saved(t("accounts.endedSessions", { name }))
-    else failed(answer.problem, t)
-  }
-
-  const ask = (id: string, name: string, count: number) => {
-    setEnding({ id, name, count })
-    setAsking(true)
-  }
-
-  const dialog = ending ? (
+  const { mutateAsync } = useMutation(sessionsEnd())
+  const { asked, ask, busy, question } = useQuestion<AccountToEnd>({
+    tab,
+    send: async ({ id, name }) => {
+      const answer = await mutateAsync({ account: id, keepThis: false })
+      if (answer.ok) saved(t("accounts.endedSessions", { name }))
+      else failed(answer.problem, t)
+      return answer
+    },
+  })
+  const dialog = asked ? (
     <Ask
-      open={asking}
-      onOpenChange={setAsking}
-      question={t("accounts.endSessionsTitle", { name: ending.name })}
-      description={
-        ending.count === 0
-          ? t("accounts.endSessionsNoCount")
-          : t("accounts.endSessionsDescription", { count: ending.count })
-      }
+      {...question}
+      question={t("accounts.endSessionsTitle", { name: asked.name })}
+      description={endAllWords(asked.count, t)}
       action={t("accounts.endSessionsAction")}
-      onConfirm={() => void end(ending.id, ending.name)}
     />
   ) : null
-
   return { ask, busy, dialog }
 }

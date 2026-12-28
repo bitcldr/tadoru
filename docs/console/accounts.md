@@ -184,6 +184,9 @@ use, and the time at which the session ends. [Your sessions](your-account.md#you
 each column means. The badge "This session" marks the session of the browser that you use now. It has no
 menu, because "Log out" ends it.
 
+In a narrow window, the tables of the accounts and of the sessions leave out the columns that do not fit, and
+cut a long name or address. The panel of a session, and "Edit" of an account, show the whole text.
+
 Click a row to open the session in a panel, with the whole text that the browser sent.
 
 - To find a session, type in "Find a session". The list follows while you type. It finds a part of the
@@ -207,7 +210,8 @@ the account stay. "That session ended already" means that the session was over b
 ### End all sessions of an account
 
 1. On the tab "Accounts", open the menu of the account, and click "End all sessions".
-2. Read the question, such as "End all sessions of bob?". The text under it says how many sessions end.
+2. Read the question, such as "End all sessions of bob?". The text under it says how many sessions end, or that no
+   session is known now.
 3. Click "End sessions". To keep them, click "Cancel".
 
 A message says "Ended the sessions of bob". The person can log in again with the same password. If

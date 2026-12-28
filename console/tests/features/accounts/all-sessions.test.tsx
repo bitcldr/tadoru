@@ -145,6 +145,24 @@ test("Show sessions of an account opens the tab with its filter, and one click s
   )
 })
 
+test("Show sessions starts with no search and at the first page", async () => {
+  const user = userEvent.setup()
+  playServer([
+    ...SESSIONS,
+    ...Array.from({ length: 30 }, (_, index) => login(`s${index}`, "3", `192.168.1.${100 + index}`)),
+  ])
+  open()
+  await waitFor(async () => assert.equal((await rowsShown()).length, 25))
+  await user.click(screen.getByRole("button", { name: words("pages.next") }))
+  await user.click(screen.getByRole("tab", { name: words("accounts.title") }))
+  await pick(user, "linus", "accounts.showSessions")
+  await waitFor(async () => assert.equal((await rowsShown()).length, 25))
+  await user.type(screen.getByRole("searchbox", { name: words("sessions.find") }), "ada")
+  await user.click(screen.getByRole("tab", { name: words("accounts.title") }))
+  await pick(user, "grace", "accounts.showSessions")
+  await waitFor(async () => assert.deepEqual(await rowsShown(), OF_GRACE))
+})
+
 test("an account with no session says that no session matches", async () => {
   const user = userEvent.setup()
   playServer()
@@ -165,9 +183,19 @@ test("End session of another account names the account in its question", async (
   await user.click(menu)
   await user.click(await screen.findByRole("menuitem", { name: words("sessions.end") }))
   const question = await screen.findByRole("alertdialog", { name: words("sessions.endTitle") })
-  assert.ok(question.textContent?.includes("grace, 192.168.1.21, curl/8.5.0"))
+  assert.deepEqual(
+    [...question.querySelectorAll("dt")]
+      .map((term) => [term.textContent, term.nextElementSibling?.textContent])
+      .slice(0, 3),
+    [
+      [words("sessions.account"), "grace"],
+      [words("sessions.address"), "192.168.1.21"],
+      [words("sessions.browser"), "curl/8.5.0"],
+    ],
+  )
   await user.click(within(question).getByRole("button", { name: words("sessions.end") }))
   await waitFor(async () => assert.deepEqual(await rowsShown(), [ALL[0], ALL[2]]))
+  assert.equal(document.activeElement?.textContent, words("sessions.title"), "the focus went away with the row")
   assert.equal(callsTo(calls, "DELETE", "/api/sessions/g1").length, 1)
 })
 
@@ -182,25 +210,46 @@ test("End all sessions of an account asks with their count, sends one DELETE and
     name: words("accounts.endSessionsTitle", { name: "grace" }),
   })
   assert.ok(question.textContent?.includes(words("accounts.endSessionsDescription", { count: 2 })))
+  await waitFor(() => assert.equal(document.activeElement?.textContent, words("feedback.cancel")))
   await user.click(within(question).getByRole("button", { name: words("accounts.endSessionsAction") }))
   await waitFor(() => assert.deepEqual(toasts, [["saved", words("accounts.endedSessions", { name: "grace" })]]))
   assert.deepEqual(
     callsTo(calls, "DELETE", "/api/accounts/2/sessions").map((call) => new URL(call.url, "http://tadoru").search),
     [""],
   )
+  await waitFor(() => assert.equal(document.activeElement?.textContent, words("accounts.title")))
   await user.click(screen.getByRole("tab", { name: words("sessions.title") }))
   await waitFor(async () => assert.deepEqual(await rowsShown(), ALL.slice(0, 1)))
 })
 
-test("End all sessions with no known session gives no count, and a refusal shows the words of the server", async () => {
+test("End all sessions of an account with none says so, and a refusal gives the focus back to the menu", async () => {
   const user = userEvent.setup()
-  playServer(SESSIONS, () => problem(503, { type: "/problems/busy", title: "Busy" }))
+  const { calls } = playServer(SESSIONS, () => problem(503, { type: "/problems/busy", title: "Busy" }))
+  open("")
+  await waitFor(() => assert.equal(callsTo(calls, "GET", "/api/sessions").length, 1))
+  await pick(user, "linus", "accounts.endSessions")
+  const question = await screen.findByRole("alertdialog", {
+    name: words("accounts.endSessionsTitle", { name: "linus" }),
+  })
+  assert.ok(question.textContent?.includes(words("accounts.endSessionsNone")))
+  await user.click(within(question).getByRole("button", { name: words("accounts.endSessionsAction") }))
+  await waitFor(() => assert.deepEqual(toasts, [["failed", "Busy"]]))
+  await waitFor(() =>
+    assert.equal(document.activeElement?.getAttribute("aria-label"), words("accounts.actions", { name: "linus" })),
+  )
+})
+
+test("End all sessions before the list came gives no count", async () => {
+  const user = userEvent.setup()
+  serve((_request, path) => {
+    if (path === "/api/accounts") return json(ACCOUNTS)
+    if (path === "/api/sessions") return problem(503, { type: "/problems/accounts-busy", title: "Busy" })
+    return json([])
+  })
   open("")
   await pick(user, "linus", "accounts.endSessions")
   const question = await screen.findByRole("alertdialog", {
     name: words("accounts.endSessionsTitle", { name: "linus" }),
   })
   assert.ok(question.textContent?.includes(words("accounts.endSessionsNoCount")))
-  await user.click(within(question).getByRole("button", { name: words("accounts.endSessionsAction") }))
-  await waitFor(() => assert.deepEqual(toasts, [["failed", "Busy"]]))
 })

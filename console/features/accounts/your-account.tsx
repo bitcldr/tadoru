@@ -1,3 +1,4 @@
+import { useRef } from "react"
 import { useTranslation } from "react-i18next"
 
 import { Page, PageHeader } from "@/components/shell/page-header"
@@ -40,11 +41,12 @@ function AccountTabs({ id, user }: { id: string; user: string }) {
   const { t } = useTranslation()
   const active = useAddressTab(accountTab)
   const openTab = useOpenTab()
+  const sessionsTab = useRef<HTMLButtonElement>(null)
   return (
     <Tabs value={active} onValueChange={(value) => openTab(String(value))} className="gap-6">
       <TabsList aria-label={t("yourAccount.tabs")}>
         {ACCOUNT_TABS.map((tab) => (
-          <PageTab key={tab.id} value={tab.id}>
+          <PageTab key={tab.id} value={tab.id} ref={tab.id === "sessions" ? sessionsTab : undefined}>
             {t(tab.label)}
           </PageTab>
         ))}
@@ -56,7 +58,7 @@ function AccountTabs({ id, user }: { id: string; user: string }) {
         <OwnTokens id={id} />
       </TabsContent>
       <TabsContent value="sessions" keepMounted>
-        <OwnSessions id={id} />
+        <OwnSessions id={id} tab={sessionsTab} />
       </TabsContent>
     </Tabs>
   )
