@@ -103,6 +103,7 @@ fn operator_state(dir: &Path, control: DnsClientControl) -> api::ApiState {
         discovery: None,
         secrets: None,
         tsig_keys: None,
+        sign_in: None,
         listener_devices: None,
         node_secrets: None,
         transfer_identity: None,

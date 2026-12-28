@@ -222,6 +222,7 @@ pub fn api_state() -> (tempfile::TempDir, api::ApiState) {
         discovery: None,
         secrets: None,
         tsig_keys: None,
+        sign_in: None,
         listener_devices: None,
         node_secrets: None,
         transfer_identity: None,

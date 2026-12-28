@@ -16,10 +16,11 @@
 //! (`Ways::set_password`), before the change answers. So no handle is written at a spawn alone.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use arc_swap::{ArcSwap, ArcSwapOption};
 use outbound::Credential;
-use tadoru_core::{ProxyKind, Routes};
+use tadoru_core::{ProxyKind, RequestKind, Routes};
 
 use crate::secrets::{Held, RunningProxy};
 
@@ -33,6 +34,9 @@ pub struct Ways {
     routes: Arc<ArcSwap<Routes>>,
     /// The password as the store holds it now, for the warning of a commit and for the sign-in.
     password: Arc<ArcSwapOption<Credential>>,
+    /// Whether a commit of a revision wrote the routes. Before the first one they are not those of
+    /// the settings, and the sign-in asks nothing.
+    committed: Arc<AtomicBool>,
     forwarders: resolver::ProxyPassword,
     lists: blocklist_sources::Password,
     acme: acme::client::Way,
@@ -47,6 +51,7 @@ impl Ways {
         Self {
             routes: Arc::new(ArcSwap::from_pointee(Routes::direct())),
             password: Arc::new(ArcSwapOption::new(password.clone().map(Arc::new))),
+            committed: Arc::new(AtomicBool::new(false)),
             forwarders: resolver::ProxyPassword::new(password.clone()),
             lists: blocklist_sources::Password::new(password.clone()),
             acme: acme::client::Way::new(Routes::direct(), password.clone()),
@@ -62,6 +67,7 @@ impl Ways {
     pub fn set_routes(&self, routes: &Routes) {
         warn_misfit(routes, self.password.load().as_deref());
         self.routes.store(Arc::new(routes.clone()));
+        self.committed.store(true, Ordering::Release);
         self.acme.set_routes(routes.clone());
         self.updates.set_routes(routes.clone());
     }
@@ -105,6 +111,7 @@ impl Ways {
         SignInWay {
             routes: Arc::clone(&self.routes),
             password: Arc::clone(&self.password),
+            committed: Arc::clone(&self.committed),
         }
     }
 
@@ -119,12 +126,34 @@ impl Ways {
 pub struct SignInWay {
     routes: Arc<ArcSwap<Routes>>,
     password: Arc<ArcSwapOption<Credential>>,
+    committed: Arc<AtomicBool>,
+}
+
+/// The routes and the password of the proxy of one moment, for one request of the sign-in.
+pub struct SignInRoute {
+    routes: Arc<Routes>,
+    password: Option<Arc<Credential>>,
+}
+
+impl SignInRoute {
+    /// The way of the request. Its kind is the sign-in, and no caller can name another one.
+    pub fn way(&self) -> identity::AskWay<'_> {
+        identity::AskWay {
+            routes: &self.routes,
+            kind: RequestKind::SignIn,
+            password: self.password.as_deref(),
+        }
+    }
 }
 
 impl SignInWay {
-    /// The routes and the password of the proxy of now, for one request.
-    pub fn now(&self) -> (Arc<Routes>, Option<Arc<Credential>>) {
-        (self.routes.load_full(), self.password.load_full())
+    /// The routes and the password of the proxy of now, or `None` before the first revision goes
+    /// in force, because a request then could go direct where the settings want the proxy.
+    pub fn now(&self) -> Option<SignInRoute> {
+        self.committed.load(Ordering::Acquire).then(|| SignInRoute {
+            routes: self.routes.load_full(),
+            password: self.password.load_full(),
+        })
     }
 }
 

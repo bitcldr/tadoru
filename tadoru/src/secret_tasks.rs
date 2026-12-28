@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use front::{outbound_ways, secrets};
+use front::{outbound_ways, secrets, sign_in};
 
 use super::Reloading;
 
@@ -47,6 +47,8 @@ pub(super) fn spawn_secrets(
     });
     // The list of the routes of the keys reads what the file holds now, from the same handle.
     let tsig_listed = tsig.clone();
+    let sign_in_way = proxy_ways.sign_in();
+    let sign_in_book = Arc::clone(&secret_book);
     // The one writer of `secrets/node/` while the server runs. Spawned after the last way out of
     // the start, so each stop below passes its own. The handle lives to the end of the start.
     let (secrets, secret_task, secret_health) = secrets::spawn_configured(
@@ -68,6 +70,8 @@ pub(super) fn spawn_secrets(
     // change with its actor and is stopped before the secret task.
     let (secret_control, secret_asks) = api::node_secrets::SecretControl::channel();
     let (tsig_control, tsig_asks) = api::tsig_keys::TsigControl::channel();
+    let (sign_in_control, sign_in) =
+        spawn_sign_in(runtime, &reloading.live, sign_in_way, &sign_in_book);
     let secret_routes = RouteTasks {
         tsig: secrets::tsig::routes::spawn(
             runtime.handle(),
@@ -77,9 +81,16 @@ pub(super) fn spawn_secrets(
             tsig_asks,
         ),
         node: secrets::routes::spawn(runtime.handle(), secrets, secret_asks),
+        sign_in,
+        _sign_in_control: sign_in_control,
     };
+    let sign_in_now = api::SignInNow::new({
+        let live = Arc::clone(&reloading.live);
+        move || sign_in::withheld(sign_in_settings(&live), &sign_in_book)
+    });
     SecretTasks {
         secret_routes,
+        sign_in_now,
         secret_control,
         tsig_control,
         seal_key,
@@ -100,6 +111,8 @@ pub(super) fn spawn_secrets(
 pub(super) struct SecretTasks {
     /// The tasks of the routes of the secrets and of the TSIG keys, stopped before the secret task.
     pub(super) secret_routes: RouteTasks,
+    /// Why no login over the sign-in provider can start, for the health report.
+    pub(super) sign_in_now: api::SignInNow,
     /// The end of the routes of the secrets, which the API takes.
     pub(super) secret_control: api::node_secrets::SecretControl,
     /// The end of the routes of the TSIG keys, which the API takes.
@@ -120,17 +133,49 @@ pub(super) struct SecretHealth {
     pub(super) tsig: Arc<arc_swap::ArcSwap<Option<tadoru_core::TsigFileFault>>>,
 }
 
-/// The two tasks that hand the changes of the routes to the secret task: of the secrets of the
-/// node, and of the TSIG keys.
+/// The task of the sign-in, which asks the provider and alone uses the client secret, and the
+/// API's end of its channel. No route sends it an ask yet.
+fn spawn_sign_in(
+    runtime: &tokio::runtime::Runtime,
+    live: &Arc<settings::Live>,
+    way: outbound_ways::SignInWay,
+    book: &Arc<secrets::SecretBook>,
+) -> (api::sign_in::SignInControl, sign_in::Stopper) {
+    let (control, asks) = api::sign_in::SignInControl::channel();
+    let live = Arc::clone(live);
+    let sources = sign_in::Sources {
+        settings: Box::new(move || sign_in_settings(&live)),
+        book: Arc::clone(book),
+        way,
+        roots: Arc::new(sign_in::machine_roots),
+        version: super::RELEASE_VERSION,
+    };
+    (control, sign_in::spawn(runtime.handle(), sources, asks))
+}
+
+/// The settings of the sign-in of the revision in force.
+fn sign_in_settings(live: &settings::Live) -> sign_in::Current {
+    let snapshot = live.load();
+    sign_in::Current {
+        oidc: snapshot.sign_in.settings().oidc().clone(),
+        console_url: snapshot.node.console_url().cloned(),
+    }
+}
+
+/// The tasks that hand the changes of the routes to the secret task, of the secrets of the node
+/// and of the TSIG keys, and the task of the sign-in.
 pub(super) struct RouteTasks {
     pub(super) node: secrets::routes::Forwarder,
     pub(super) tsig: secrets::tsig::routes::Forwarder,
+    pub(super) sign_in: sign_in::Stopper,
+    /// Held so that the task of the sign-in runs.
+    pub(super) _sign_in_control: api::sign_in::SignInControl,
 }
 
 impl RouteTasks {
     /// Stop both, each of which answers what waits and joins each change that it took, so each
     /// change is logged before the secret task stops.
     pub(super) async fn stop(self) {
-        tokio::join!(self.node.stop(), self.tsig.stop());
+        tokio::join!(self.node.stop(), self.tsig.stop(), self.sign_in.stop());
     }
 }

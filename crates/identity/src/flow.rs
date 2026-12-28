@@ -265,6 +265,26 @@ impl EndpointsDigest {
     }
 }
 
+/// Whether a login can use these metadata, which were asked for this issuer.
+pub(crate) fn usable(metadata: &Metadata, issuer: &Issuer) -> Result<(), FlowProblem> {
+    if metadata.issuer() != issuer {
+        return Err(FlowProblem::AnotherIssuer);
+    }
+    if metadata.pkce() == Listed::No {
+        return Err(FlowProblem::NoS256);
+    }
+    if let Some((_, query)) = metadata.authorization_endpoint().as_str().split_once('?') {
+        let names = form::members(query).ok_or(FlowProblem::EndpointQuery)?;
+        if names
+            .iter()
+            .any(|(name, _)| OWN_PARAMETERS.contains(&name.as_str()))
+        {
+            return Err(FlowProblem::EndpointQuery);
+        }
+    }
+    Ok(())
+}
+
 /// The metadata of a provider with the settings that they were read for.
 pub struct Provider {
     registration: Arc<Registration>,
@@ -277,21 +297,7 @@ impl Provider {
         registration: Arc<Registration>,
         metadata: Metadata,
     ) -> Result<Self, FlowProblem> {
-        if metadata.issuer() != &registration.parts().issuer {
-            return Err(FlowProblem::AnotherIssuer);
-        }
-        if metadata.pkce() == Listed::No {
-            return Err(FlowProblem::NoS256);
-        }
-        if let Some((_, query)) = metadata.authorization_endpoint().as_str().split_once('?') {
-            let names = form::members(query).ok_or(FlowProblem::EndpointQuery)?;
-            if names
-                .iter()
-                .any(|(name, _)| OWN_PARAMETERS.contains(&name.as_str()))
-            {
-                return Err(FlowProblem::EndpointQuery);
-            }
-        }
+        usable(&metadata, &registration.parts().issuer)?;
         Ok(Self {
             registration,
             metadata,

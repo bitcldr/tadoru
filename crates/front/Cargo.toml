@@ -42,6 +42,9 @@ acme.workspace = true
 api.workspace = true
 # The connector of the requests of the update check: direct, or through a proxy.
 outbound.workspace = true
+# The requests to the sign-in provider and the checks of what it answers, which the sign-in task
+# runs.
+identity.workspace = true
 # The password of the proxy of the fetch of a list, which the outbound routes keep.
 blocklist-sources.workspace = true
 # The reader of the PKCS #12 file of `tls_pkcs12_file`, opened with a borrowed

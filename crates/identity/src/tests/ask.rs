@@ -21,9 +21,9 @@ use super::fixtures::{
 };
 use crate::ask::exchange::{Ask, Net, talk};
 use crate::{
-    ANSWER_MAX, AskDeadline, AskProblem, AskReason, AskStep, AskWay, Field, HandshakeProblem,
-    HttpsUrl, MetadataProblem, OauthError, PersonGroups, Provider, ProviderClient, ProviderKeys,
-    Purpose, Registration, UrlProblem, UserinfoProblem,
+    ANSWER_MAX, AskDeadline, AskProblem, AskReason, AskStep, AskWay, Field, FlowProblem,
+    HandshakeProblem, HttpsUrl, MetadataProblem, OauthError, PersonGroups, Provider,
+    ProviderClient, ProviderKeys, Purpose, Registration, UrlProblem, UserinfoProblem,
 };
 
 /// Far more than a request on loopback takes.
@@ -213,6 +213,51 @@ async fn a_login_sends_these_four_requests() {
     );
     assert_eq!(script.lookups(), ["id.example"; 4]);
     assert_eq!(script.sockets(), 4);
+}
+
+/// The check of settings asks for the metadata and the keys, and nothing that it sends holds a
+/// secret: it takes none. Break: ask the token endpoint too, or send a header of `authorization`.
+#[tokio::test]
+async fn the_check_of_settings_asks_two_requests_with_no_secret() {
+    let identity = id();
+    let jwks = json!({"keys": [Signer::Ed.jwk()]}).to_string();
+    let host = Host::start(
+        &identity,
+        [METADATA, &jwks].map(|body| Act::Say(ok(body))).to_vec(),
+    );
+    let script = Script::to(&host);
+    let client = script.client(&identity);
+    let routes = direct();
+    let parts = registration_parts();
+    let metadata = client
+        .check(&parts.issuer, None, way(&routes), long())
+        .await
+        .unwrap();
+    assert_eq!(metadata.issuer(), &parts.issuer);
+    let requests = host.requests(2);
+    assert!(requests[0].starts_with("GET /o/tadoru/.well-known/openid-configuration "));
+    assert!(requests[1].starts_with("GET /keys "));
+    for request in requests {
+        assert!(!request.contains("authorization"), "{request}");
+    }
+    assert_eq!(script.sockets(), 2);
+}
+
+/// Break: take the metadata without the rules that a login holds them to.
+#[tokio::test]
+async fn the_check_holds_the_metadata_to_the_rules_of_a_login() {
+    let identity = id();
+    let plain = json!({"code_challenge_methods_supported": ["plain"]});
+    let document = with(serde_json::from_str(METADATA).unwrap(), plain).to_string();
+    let host = Host::start(&identity, vec![Act::Say(ok(&document))]);
+    let client = Script::to(&host).client(&identity);
+    let routes = direct();
+    let problem = client
+        .check(&registration_parts().issuer, None, way(&routes), long())
+        .await
+        .unwrap_err();
+    assert_eq!(problem.step, AskStep::Metadata);
+    assert_eq!(problem.reason, AskReason::Provider(FlowProblem::NoS256));
 }
 
 /// Break: ask the standard address all the same.

@@ -70,7 +70,7 @@ impl Authority {
     }
 
     /// The configuration of a server whose leaf names `name`.
-    fn server(&self, name: &str) -> rustls::ServerConfig {
+    pub(crate) fn server(&self, name: &str) -> rustls::ServerConfig {
         let key = rcgen::KeyPair::generate().unwrap();
         let params = rcgen::CertificateParams::new(vec![String::from(name)]).unwrap();
         let leaf = params.signed_by(&key, &self.issuer).unwrap();

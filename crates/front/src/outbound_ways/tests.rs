@@ -88,19 +88,23 @@ fn the_routes_of_a_commit_reach_acme_the_update_check_and_the_secret_task() {
 }
 
 /// The sign-in reads the routes and the password of now, also through a handle that was taken before a
-/// commit and a change. Break: give the handle a copy of the start.
+/// commit and a change. It asks nothing before the first commit, and its requests are of the kind of
+/// the sign-in. Break: give the handle a copy of the start, or routes before the first commit.
 #[test]
 fn the_way_of_the_sign_in_follows_a_commit_and_a_change_of_the_password() {
     let ways = Ways::new(&Held::Unset);
     let sign_in = ways.sign_in();
-    let (routes, password) = sign_in.now();
-    assert!(routes.proxy().is_none() && password.is_none());
+    assert!(sign_in.now().is_none());
+    ways.set_routes(&Routes::direct());
+    let now = sign_in.now().unwrap();
+    assert!(now.way().routes.proxy().is_none() && now.way().password.is_none());
+    assert_eq!(now.way().kind, RequestKind::SignIn);
 
     ways.set_routes(&proxy_routes(ProxyKind::Socks5, true));
     ways.set_password(&Held::Unreadable(SecretFault::WrongMode));
-    let (routes, password) = sign_in.now();
-    assert!(routes.proxy().is_some());
-    assert!(matches!(password.as_deref(), Some(Credential::Unreadable)));
+    let now = sign_in.now().unwrap();
+    assert!(now.way().routes.proxy().is_some());
+    assert!(matches!(now.way().password, Some(Credential::Unreadable)));
 }
 
 /// A change of the password reaches the four handles at once: a value as set, none as none, and a

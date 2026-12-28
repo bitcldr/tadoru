@@ -56,6 +56,7 @@ pub mod secrets;
 pub mod setting_rules;
 mod settings_file;
 pub mod setup;
+pub mod sign_in;
 pub mod signing_health;
 pub mod signing_override;
 pub mod tcp;
@@ -253,6 +254,9 @@ pub struct ApiState {
     /// the start and after each change, and `None` inside where it reads or is absent. `None`
     /// where the state is built by hand, and then the `tsig_keys` object is absent.
     pub tsig_keys: Option<Published<Option<tadoru_core::TsigFileFault>>>,
+    /// Why no login over the sign-in provider can start now, for the health. `None` where the
+    /// state is built by hand, and then the `sign_in` object is absent.
+    pub sign_in: Option<SignInNow>,
     /// Each served listener whose sockets do not all hold the device of the name of their entry,
     /// which the binary publishes after each pass of its watch of the devices and each commit.
     /// `None` where the state is built
@@ -316,6 +320,23 @@ impl SealKeyNow {
     }
 
     fn get(&self) -> Option<Arc<state::SealKey>> {
+        (self.0)()
+    }
+}
+
+/// The ask for why no login over the sign-in provider can start now, with the settings and the
+/// secret of now.
+#[derive(Clone)]
+pub struct SignInNow(Arc<dyn Fn() -> Option<tadoru_core::SignInWithheld> + Send + Sync>);
+
+impl SignInNow {
+    pub fn new(
+        ask: impl Fn() -> Option<tadoru_core::SignInWithheld> + Send + Sync + 'static,
+    ) -> Self {
+        Self(Arc::new(ask))
+    }
+
+    fn get(&self) -> Option<tadoru_core::SignInWithheld> {
         (self.0)()
     }
 }
@@ -1582,6 +1603,7 @@ pub(crate) mod testing {
             discovery: None,
             secrets: None,
             tsig_keys: None,
+            sign_in: None,
             listener_devices: None,
             node_secrets: None,
             transfer_identity: None,
@@ -1946,6 +1968,7 @@ pub(crate) mod testing {
             discovery: None,
             secrets: None,
             tsig_keys: None,
+            sign_in: None,
             listener_devices: None,
             node_secrets: None,
             transfer_identity: None,

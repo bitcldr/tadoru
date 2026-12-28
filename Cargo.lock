@@ -1125,6 +1125,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "identity",
  "metrics",
  "metrics-exporter-prometheus",
  "outbound",

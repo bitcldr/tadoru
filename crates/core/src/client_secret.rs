@@ -16,6 +16,21 @@ use crate::login_provider::{CLIENT_ID_MAX, HttpsUrl, Issuer, is_client_id};
 use crate::node_secret::NodeSecret;
 use crate::secret::Secret;
 
+/// Why no login over the provider can start on this node.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SignInWithheld {
+    /// The sign-in over a provider is off, or no issuer is set.
+    Off,
+    /// `console_url` of this node is not set, or has a path or a query.
+    NoConsoleUrl,
+    SecretNotSet,
+    SecretUnreadable,
+    /// The stored secret is set for no provider.
+    SecretNotBound,
+    /// The stored secret is set for another provider than the settings name.
+    SecretOtherProvider,
+}
+
 /// The most bytes of the file of the client secret.
 pub const CLIENT_SECRET_FILE_MAX: usize =
     NodeSecret::LARGEST + 1 + HttpsUrl::TEXT_MAX + 1 + CLIENT_ID_MAX + 1 + HttpsUrl::TEXT_MAX;

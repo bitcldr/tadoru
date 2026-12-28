@@ -150,6 +150,10 @@ pub(super) const HEALTH: &[Row] = &[
             row("reason", Rule::Word("SecretHealthReason")),
         ]),
     ),
+    row(
+        "sign_in",
+        Rule::Table(&[row("reason", Rule::Word("SignInReason"))]),
+    ),
     row("telemetry", Rule::Table(TELEMETRY)),
     row("tokens_ending_soon", Rule::Number),
     row(

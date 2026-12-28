@@ -9010,6 +9010,7 @@ Whether the server is answering, and what it is answering with.
 | `query_log` | [`QueryLogHealth`](#schema-queryloghealth) | yes | The state of the query log: `opening` while the log opens, `ready` once its flow runs, and `off` when it did not open or this build has no query log. The server answers DNS in all three. A log that is `ready` can still drop questions or refuse reads: `telemetry` says why, as in `writes_stopped`, `full`, `rollups_waits` and `redaction_stopped`. |
 | `revision` | integer | yes | The generation the query path is using. |
 | `secrets` | array of [`SecretHealth`](#schema-secrethealth) | no | Each secret of the node that is unreadable, not absent, with the word of why. No setting reads a secret of the node yet. Fix the owner or the mode of the file, or remove it. Absent where every secret is set or not set, and on the answer that needs no credential. |
+| `sign_in` | [`SignInHealth`](#schema-signinhealth) | no | Why no login over the sign-in provider can start on this node, while `sign-in.toml` turns it on. Absent where one can start, while it is off, and on the answer that needs no credential. |
 | `signing_clock` | [`SigningClockHealth`](#schema-signingclockhealth) | no | The clock of the signing, where a zone is to be signed and only a person can prove the time of the host. Absent in each other case, and for an account that cannot view every zone. |
 | `telemetry` | [`TelemetryHealth`](#schema-telemetryhealth) | no | Where the query log is asked to run and where it runs, why it is off, full or beside an old copy, and the health of its flow: retention, damage, set asides, uncounted hours, how far its writes are behind, and each wait or stop of its writes, its counts and its redactions. Absent on the answer that needs no credential, and where this build has no query log. |
 | `tokens_ending_soon` | integer | no | How many API tokens stop working within 14 days, over all accounts that are on. A script with such a token fails then, so make a new token before. It names no token and no account: `GET /api/tokens` gives the end of each one. Absent where no token ends so soon, on the answer that needs no credential, and where the accounts did not answer. |
@@ -11695,6 +11696,17 @@ The body of a write of a secret that all nodes share: one JSON object with the o
 | `oidc` | [`Oidc`](#schema-oidc) | no | The one provider of OpenID Connect, such as Authentik or Keycloak. |
 | `outside_login_days` | integer | no | After how many days an account from outside of this server has to sign in there again. 1 to 365, and 30 by default. |
 
+<a id="schema-signinhealth"></a>
+
+### SignInHealth
+
+Why no login over the sign-in provider can start. It holds a word of a closed set, and no value
+of a setting or of the secret.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `reason` | [`SignInReason`](#schema-signinreason) | yes | What to set. |
+
 <a id="schema-signinpatch"></a>
 
 ### SignInPatch
@@ -11713,6 +11725,14 @@ The body of `PATCH /api/sign-in-settings`: the settings of `sign-in.toml` to cha
 | `oidc.scopes` | array of string | no | What a login asks for. 1 to 32 scopes with `openid` among them, each once and of 1 to 256 characters. The default is `["openid", "profile"]`. |
 | `oidc.sign_up` | string | no | Who gets an account at the first login: `"mapped"`, a person in a group that a group of this server is mapped to, `"off"`, nobody, or `"all"`. The default is `"mapped"`. |
 | `outside_login_days` | integer | no | After how many days an account from outside of this server has to sign in there again. 1 to 365, and 30 by default. |
+
+<a id="schema-signinreason"></a>
+
+### SignInReason
+
+The words of [`SignInHealth::reason`].
+
+One of `no_console_url`, `secret_not_set`, `secret_unreadable`, `secret_not_bound`, `secret_other_provider`.
 
 <a id="schema-signinsettings"></a>
 

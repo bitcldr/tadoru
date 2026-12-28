@@ -115,6 +115,7 @@ fn admin_state(dir: &Path, control: TsigControl) -> (api::ApiState, String) {
         discovery: None,
         secrets: None,
         tsig_keys: None,
+        sign_in: None,
         listener_devices: None,
         node_secrets: None,
         transfer_identity: None,

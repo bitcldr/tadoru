@@ -156,3 +156,42 @@ fn each_fault_gives_its_word_in_the_schema() {
         );
     }
 }
+
+/// Why no login over the sign-in provider can start is one word of a closed set, and it is absent
+/// while the sign-in is off.
+/// Break: name the reason while the sign-in is off, or give it to the answer with no credential.
+#[tokio::test]
+async fn why_no_login_over_a_provider_can_start_is_one_word() {
+    let (_dir, state, _manager, _viewer) = crate::testing::served_as(tadoru_core::Role::Viewer);
+    let with = |word| crate::ApiState {
+        sign_in: Some(crate::SignInNow::new(move || word)),
+        ..state.clone()
+    };
+    use tadoru_core::SignInWithheld as Withheld;
+    for (word, shown) in [
+        (None, None),
+        (Some(Withheld::Off), None),
+        (Some(Withheld::NoConsoleUrl), Some("no_console_url")),
+        (Some(Withheld::SecretNotSet), Some("secret_not_set")),
+        (Some(Withheld::SecretUnreadable), Some("secret_unreadable")),
+        (Some(Withheld::SecretNotBound), Some("secret_not_bound")),
+        (
+            Some(Withheld::SecretOtherProvider),
+            Some("secret_other_provider"),
+        ),
+    ] {
+        let socket = crate::testing::router(with(word), crate::Door::Socket);
+        let (status, body) = health_of(&socket, &[]).await;
+        assert_eq!(status, axum::http::StatusCode::OK, "{body}");
+        let health: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(
+            health.get("sign_in"),
+            shown
+                .map(|reason| serde_json::json!({ "reason": reason }))
+                .as_ref(),
+            "{word:?} {health}"
+        );
+        let tcp = crate::testing::router(with(word), crate::Door::Api);
+        assert_eq!(health_of(&tcp, &[]).await.1, r#"{"live":true}"#);
+    }
+}

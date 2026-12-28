@@ -232,6 +232,7 @@ tadoru-core = { path = "crates/core" }
 blocklist = { path = "crates/blocklist" }
 blocklist-sources = { path = "crates/blocklist-sources" }
 outbound = { path = "crates/outbound" }
+identity = { path = "crates/identity" }
 cache = { path = "crates/cache" }
 config = { path = "crates/config" }
 pipeline = { path = "crates/pipeline" }

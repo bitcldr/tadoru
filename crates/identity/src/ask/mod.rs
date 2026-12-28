@@ -19,6 +19,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use outbound::Credential;
+use tadoru_core::login_provider::{HttpsUrl, Issuer};
 use tadoru_core::{RequestKind, Routes};
 use tokio::time::Instant;
 use tokio_rustls::TlsConnector;
@@ -26,7 +27,7 @@ use tokio_rustls::rustls::client::Resumption;
 use tokio_rustls::rustls::crypto::ring::default_provider;
 use tokio_rustls::rustls::{ClientConfig, RootCertStore};
 
-use crate::flow::{Grant, Provider, Registration};
+use crate::flow::{Grant, Provider, Registration, usable};
 use crate::keys::KeySet;
 use crate::metadata::Metadata;
 use crate::redemption::{CheckedPerson, OauthError, ProviderKeys, Redemption, Who, token_request};
@@ -126,6 +127,37 @@ impl ProviderClient {
             Provider::new(Arc::clone(registration), metadata).map_err(AskReason::Provider)
         });
         read.map_err(|reason| AskProblem { step, reason })
+    }
+
+    /// The metadata and the keys of a provider that somebody wants to set up, to say whether
+    /// this server can use them.
+    ///
+    /// It takes no registration, and so no secret: nothing that it sends can carry one. Nothing of
+    /// the answer is kept.
+    pub async fn check(
+        &self,
+        issuer: &Issuer,
+        metadata_url: Option<&HttpsUrl>,
+        way: AskWay<'_>,
+        end: AskDeadline,
+    ) -> Result<Metadata, AskProblem> {
+        let step = AskStep::Metadata;
+        let url = metadata_url
+            .cloned()
+            .unwrap_or_else(|| issuer.metadata_url());
+        let body = self.exchange(Ask::get(&url), way, end).await;
+        let read = body.and_then(|answer| {
+            let metadata = Metadata::read(&answer.good()?, issuer).map_err(AskReason::Metadata)?;
+            usable(&metadata, issuer).map_err(AskReason::Provider)?;
+            Ok(metadata)
+        });
+        let metadata = read.map_err(|reason| AskProblem { step, reason })?;
+        let step = AskStep::Keys;
+        let answer = self.exchange(Ask::get(metadata.jwks_uri()), way, end).await;
+        let read = answer
+            .and_then(|answer| KeySet::read(&metadata, &answer.good()?).map_err(AskReason::Keys));
+        read.map_err(|reason| AskProblem { step, reason })?;
+        Ok(metadata)
     }
 
     /// The keys of `provider`, for its settings alone.

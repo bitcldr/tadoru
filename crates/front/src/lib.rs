@@ -13,6 +13,7 @@ pub mod release_check;
 pub mod renewal;
 pub mod secrets;
 mod self_signed;
+pub mod sign_in;
 pub mod transfer_identity;
 
 // The two helpers that the tasks share with the binary: the words of a task that ended, and the

@@ -87,7 +87,8 @@ pub use client::{
 };
 pub use client_query::{AttemptTime, ClientQuestion, PayloadSize, QuestionRefusal};
 pub use client_secret::{
-    CLIENT_SECRET_FILE_MAX, SecretBinding, client_secret_file, split_client_secret_file,
+    CLIENT_SECRET_FILE_MAX, SecretBinding, SignInWithheld, client_secret_file,
+    split_client_secret_file,
 };
 pub use client_target::{
     ClientTarget, ClientTargetError, ClientTransport, NamedTarget, PlainTarget, PlainTransport,

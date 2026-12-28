@@ -1931,6 +1931,7 @@ fn serve_and_stop(
                 discovery: reloading.listeners.discovery_report(),
                 secrets: secret_tasks.secret_health,
                 seal_key: secret_tasks.seal_key,
+                sign_in: secret_tasks.sign_in_now,
                 node_secrets: secret_tasks.secret_control,
                 transfer_identity: api::transfer_identity::IdentityControl::new(
                     reloading.reload.client_identity.door(),
@@ -3695,6 +3696,7 @@ struct Parts<'a> {
     secrets: secret_tasks::SecretHealth,
     /// The key that opens the seeds of the second factors.
     seal_key: api::SealKeyNow,
+    sign_in: api::SignInNow,
     /// The channel to the task that hands the changes of a secret of the node to the secret task.
     node_secrets: api::node_secrets::SecretControl,
     /// The door of the client identity of transfers, over the one handle of the process.
@@ -3749,6 +3751,7 @@ async fn run(
         discovery,
         secrets,
         seal_key,
+        sign_in,
         node_secrets,
         transfer_identity,
         tsig_control,
@@ -3860,6 +3863,7 @@ async fn run(
         discovery: Some(discovery),
         secrets: Some(api::Published::new(secrets.node)),
         tsig_keys: Some(api::Published::new(secrets.tsig)),
+        sign_in: Some(sign_in),
         listener_devices: Some(api::Published::new(listeners.device_report())),
         node_secrets: Some(node_secrets),
         transfer_identity: Some(transfer_identity),

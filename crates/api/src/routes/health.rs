@@ -135,6 +135,11 @@ pub struct Health {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub tsig_keys: Option<TsigKeysHealth>,
+    /// Why no login over the sign-in provider can start on this node, while `sign-in.toml` turns it
+    /// on. Absent where one can start, while it is off, and on the answer that needs no credential.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub sign_in: Option<SignInHealth>,
     /// The client identity of zone transfers, while the identity in force does not read: its key
     /// does not match its certificate, its chain holds more than one certificate, or `current` of
     /// `pki/transfer-client/` under the state root does not name a generation that reads. While
@@ -443,6 +448,46 @@ impl From<tadoru_core::SecretFault> for SecretHealthReason {
             SecretFault::Unsettled => Self::Unsettled,
         }
     }
+}
+
+/// Why no login over the sign-in provider can start. It holds a word of a closed set, and no value
+/// of a setting or of the secret.
+#[derive(Debug, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct SignInHealth {
+    /// What to set.
+    pub reason: SignInReason,
+}
+
+impl SignInHealth {
+    /// The health line, or none while the sign-in over a provider is off.
+    fn of(withheld: tadoru_core::SignInWithheld) -> Option<Self> {
+        use tadoru_core::SignInWithheld as Withheld;
+        let reason = match withheld {
+            Withheld::Off => return None,
+            Withheld::NoConsoleUrl => SignInReason::NoConsoleUrl,
+            Withheld::SecretNotSet => SignInReason::SecretNotSet,
+            Withheld::SecretUnreadable => SignInReason::SecretUnreadable,
+            Withheld::SecretNotBound => SignInReason::SecretNotBound,
+            Withheld::SecretOtherProvider => SignInReason::SecretOtherProvider,
+        };
+        Some(Self { reason })
+    }
+}
+
+/// The words of [`SignInHealth::reason`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SignInReason {
+    /// `console_url` of this node is not set, or has a path or a query.
+    NoConsoleUrl,
+    /// No client secret is set.
+    SecretNotSet,
+    /// The file of the client secret does not read.
+    SecretUnreadable,
+    /// The secret is set for no provider. Write it again.
+    SecretNotBound,
+    /// The secret is set for another issuer, client id or metadata address. Write it again.
+    SecretOtherProvider,
 }
 
 /// Why the key file of TSIG does not read. It holds a word of a closed set, and nothing of the
@@ -1554,6 +1599,9 @@ pub(super) async fn health(
                 reason: fault.into(),
             })
         }),
+        sign_in: (state.sign_in.as_ref())
+            .and_then(crate::SignInNow::get)
+            .and_then(SignInHealth::of),
         // What the door knows now, with no file, no wait and no open, so the health never waits
         // on the store of the identity.
         transfer_identity: state
