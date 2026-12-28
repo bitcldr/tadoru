@@ -31,6 +31,10 @@ const TABLES: [(Part, &[&str]); 5] = [
             "session_acts",
             "second_factors",
             "recovery_codes",
+            "sign_in_state",
+            "outside_identities",
+            "group_map",
+            "outside_members",
         ],
     ),
     (

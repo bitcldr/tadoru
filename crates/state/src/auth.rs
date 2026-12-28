@@ -334,6 +334,10 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         version: second_factor::SINCE,
         statements: second_factor::MIGRATION,
     },
+    Migration {
+        version: outside::SINCE,
+        statements: outside::MIGRATION,
+    },
 ];
 
 /// The version of the part that this build writes.
@@ -1924,7 +1928,7 @@ fn busy_or_failed(operation: &'static str, wait: Duration, error: &rusqlite::Err
 
 /// The tables of the part, each of which its open checks. The first [`TABLES_AT_1`] are those of
 /// version 1.
-pub(crate) const TABLES: [&str; 11] = [
+pub(crate) const TABLES: [&str; 15] = [
     "accounts",
     "tokens",
     "sessions",
@@ -1936,6 +1940,10 @@ pub(crate) const TABLES: [&str; 11] = [
     "session_acts",
     "second_factors",
     "recovery_codes",
+    "sign_in_state",
+    "outside_identities",
+    "group_map",
+    "outside_members",
 ];
 
 /// How many of [`TABLES`] the part has at version 1, which an archive of an older build holds.
@@ -1946,6 +1954,9 @@ const TABLES_AT_2: usize = 8;
 
 /// How many of [`TABLES`] the part has from version 4 until the second factors.
 const TABLES_AT_4: usize = 9;
+
+/// How many of [`TABLES`] the part has from the second factors until the logins from outside.
+const TABLES_AT_9: usize = 11;
 
 /// Refuse a part of the state file at `path` that lacks one of [`TABLES`], read on `connection`.
 pub(crate) fn tables_stand(connection: &Connection, path: &Path) -> Result<(), StoreError> {
@@ -1975,6 +1986,7 @@ pub(crate) fn missing_table(
         0 | 1 => TABLES_AT_1,
         2 | 3 => TABLES_AT_2,
         4..second_factor::SINCE => TABLES_AT_4,
+        second_factor::SINCE..outside::SINCE => TABLES_AT_9,
         _ => TABLES.len(),
     };
     for table in TABLES.into_iter().take(tables) {
@@ -2519,6 +2531,7 @@ pub use in_use::{
     AccountCredential, AccountMark, PasswordChecked, PasswordWrite, PersonProved, Stood,
 };
 pub use vouch::{Unproved, Vouch};
+pub(crate) mod outside;
 pub(crate) mod second_factor;
 pub use second_factor::code::{CodeChecked, CodeVerdict, LoginStands, NoSeed, recovery_verifier};
 pub use second_factor::enroll::{

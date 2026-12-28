@@ -224,6 +224,8 @@ pub enum ClientAuth {
     Post,
 }
 
+/// The most octets of the unchanging id of a person at a provider, the `sub` (OpenID Connect Core section 2).
+pub const SUBJECT_MAX: usize = 255;
 /// The most octets of the id of a client.
 pub const CLIENT_ID_MAX: usize = 1024;
 /// The most scopes, and the most octets of one.

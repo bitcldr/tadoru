@@ -19,7 +19,7 @@ use super::restore_check::{copied, leftovers_removed};
 use super::serials::{self, Serials};
 use super::{
     AccountsRestored, PARTS, RestoreWitness, StateFileError, WitnessRestored, copied_accounts,
-    side_names, stands, witness_restored,
+    end_mark, side_names, stands, witness_restored,
 };
 use crate::auth::second_factor::{SealedFactor, all_on};
 use crate::error::StoreError;
@@ -316,8 +316,9 @@ fn parts(
 }
 
 /// The accounts of the node, copied whole with their sessions from `read`, the copy of its state
-/// file `node`. A header or a schema that does not read refuses as damage of the accounts, and a
-/// part past the build refuses as a part that a later build wrote.
+/// file `node`. The mark of a provider goes, because the restore brings other settings. A header or
+/// a schema that does not read refuses as damage of the accounts, and a part past the build refuses
+/// as a part that a later build wrote.
 fn node_accounts(
     connection: &Connection,
     new: &Path,
@@ -332,7 +333,7 @@ fn node_accounts(
                 problem,
             })
         }
-        copied => copied,
+        copied => copied.and_then(|()| end_mark(connection)),
     }
 }
 

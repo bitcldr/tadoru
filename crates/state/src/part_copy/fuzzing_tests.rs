@@ -190,6 +190,8 @@ fn rows_for(connection: &Connection, table: &str) {
         .map(|(name, kind)| match kind.to_ascii_uppercase().as_str() {
             "BLOB" => format!("zeroblob({})", blob_length(&text, name)),
             kind if kind.contains("INT") => String::from("1"),
+            // The check of this column refuses another word.
+            _ if name == "source" && text.contains("('oidc', 'ldap')") => String::from("'oidc'"),
             _ => String::from("'x'"),
         })
         .collect();

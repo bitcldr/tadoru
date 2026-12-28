@@ -40,7 +40,7 @@ fn marked(store: Store) -> (&'static str, &'static str) {
 /// kind, two acts of a session, two commands and two acts of the ledger and two rows of the serial
 /// witness. Each is written by its own statement here, so the test of the rewrite counts them
 /// by what it wrote, and not by what a dump finds.
-const MOVED_PARTS: [(&str, &str, i64); 14] = [
+const MOVED_PARTS: [(&str, &str, i64); 18] = [
     (
         "account_changes",
         "INSERT INTO account_changes (at, actor, actor_name, action, account, name, detail,
@@ -111,6 +111,28 @@ const MOVED_PARTS: [(&str, &str, i64); 14] = [
     (
         "recovery_codes",
         "INSERT INTO recovery_codes (account, verifier) VALUES ('kept-1', printf('%064d', ?1))",
+        2,
+    ),
+    // The settings of the provider are one row.
+    (
+        "sign_in_state",
+        "INSERT INTO sign_in_state VALUES (?1, zeroblob(16), zeroblob(32), 1, 2, 'kept-1', 30)",
+        1,
+    ),
+    (
+        "outside_identities",
+        "INSERT INTO outside_identities
+         VALUES ('kept-' || ?1, 'oidc', 'kept-1', 'kept-' || ?1, 'kept-' || ?1, 1, 2)",
+        2,
+    ),
+    (
+        "group_map",
+        "INSERT INTO group_map VALUES (?1, 'oidc', 'kept-1', 'kept-' || ?1, 'kept-' || ?1)",
+        2,
+    ),
+    (
+        "outside_members",
+        "INSERT INTO outside_members VALUES ('kept-1', ?1)",
         2,
     ),
     (
@@ -252,9 +274,9 @@ fn left_of(result: &Result<Rewritten, StoreError>) -> Option<Left> {
     }
 }
 
-/// A file whose groups, rights or second factors no write of the store made is not rewritten, and stays as it
-/// is: a row whose group or account is not there, one group too many, and one recovery code too many. Break: hold the copy to its source
-/// alone.
+/// A file whose groups, rights, second factors or people of a provider no write of the store made is not
+/// rewritten, and stays as it is: a row that names something that is not there, and one group, one
+/// recovery code or one line of the map too many. Break: hold the copy to its source alone.
 #[test]
 fn a_file_with_broken_groups_is_not_rewritten() {
     for (fault, wanted) in [
@@ -283,6 +305,26 @@ fn a_file_with_broken_groups_is_not_rewritten() {
             "WITH RECURSIVE n (i) AS (SELECT 11 UNION ALL SELECT i + 1 FROM n WHERE i < 21)
              INSERT INTO recovery_codes SELECT 'kept-2', printf('%064d', i), NULL FROM n",
             "11 recovery codes",
+        ),
+        (
+            "PRAGMA foreign_keys = OFF;
+             INSERT INTO outside_identities VALUES ('x', 'oidc', 'x', 'x', 'gone', 1, 2)",
+            "a row of outside_identities names",
+        ),
+        (
+            "PRAGMA foreign_keys = OFF;
+             INSERT INTO group_map VALUES (3, 'oidc', 'x', 'x', 'gone')",
+            "a row of group_map names",
+        ),
+        (
+            "PRAGMA foreign_keys = OFF;
+             INSERT INTO outside_members VALUES ('gone', 1)",
+            "a row of outside_members names",
+        ),
+        (
+            "WITH RECURSIVE n (i) AS (SELECT 3 UNION ALL SELECT i + 1 FROM n WHERE i < 257)
+             INSERT INTO group_map SELECT i, 'oidc', 'kept-1', 'x' || i, 'kept-1' FROM n",
+            "257 lines of the map",
         ),
     ] {
         let dir = tempfile::tempdir().unwrap();
@@ -344,6 +386,10 @@ fn each_store_keeps_its_rows_and_loses_what_it_dropped() {
                     ("session_acts", 2),
                     ("second_factors", 2),
                     ("recovery_codes", 2),
+                    ("sign_in_state", 1),
+                    ("outside_identities", 2),
+                    ("group_map", 2),
+                    ("outside_members", 2),
                     ("acts", 2),
                     ("witness", 2)
                 ]

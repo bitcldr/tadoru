@@ -145,6 +145,10 @@ pub(super) fn copied_into(
             problem = crate::auth::second_factor::not_of_this_store(connection, into)
                 .map_err(CheckError::Sqlite)?;
         }
+        if problem.is_none() && version >= crate::auth::outside::SINCE {
+            problem = crate::auth::outside::not_of_this_store(connection, into)
+                .map_err(CheckError::Sqlite)?;
+        }
         match problem {
             None => Ok(()),
             Some(problem) => Err(CheckError::Damage { problem }),

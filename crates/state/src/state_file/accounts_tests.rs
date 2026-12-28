@@ -226,8 +226,21 @@ fn an_account_that_is_off_stays_off_in_a_copy() {
     same(root.path(), "a salvage");
 }
 
+/// Take the tables of the logins from outside out of the state file of `root`, which leaves the one of version 9.
+pub(super) fn as_version_9(root: &Path) {
+    Connection::open(root.join(FILE))
+        .unwrap()
+        .execute_batch(
+            "DROP TABLE outside_members; DROP TABLE group_map; DROP TABLE outside_identities;
+             DROP TABLE sign_in_state;
+             UPDATE schema_parts SET version = 9 WHERE part = 'auth';",
+        )
+        .unwrap();
+}
+
 /// Take the tables of the second factors out of the state file of `root`, which leaves the one of version 8.
 pub(super) fn as_version_8(root: &Path) {
+    as_version_9(root);
     Connection::open(root.join(FILE))
         .unwrap()
         .execute_batch(
@@ -580,7 +593,8 @@ fn a_snapshot_of_a_file_with_no_part_auth_carries_none() {
     Connection::open(root.path().join(FILE))
         .unwrap()
         .execute_batch(
-            "DROP TABLE recovery_codes; DROP TABLE second_factors; \
+            "DROP TABLE outside_members; DROP TABLE group_map; DROP TABLE outside_identities; \
+             DROP TABLE sign_in_state; DROP TABLE recovery_codes; DROP TABLE second_factors; \
              DROP TABLE session_acts; DROP TABLE zone_rights; DROP TABLE section_rights; \
              DROP TABLE group_members; \
              DROP TABLE account_groups; DROP TABLE account_changes; DROP TABLE sessions; \

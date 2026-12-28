@@ -168,8 +168,16 @@ An account can be off. Nobody logs in to it, its sessions are gone, and its API 
 account on and deletes these rows of it. If a restore puts the accounts of an archive in place, each account is on or off as the archive has it. So one that was on in the archive is on again, also if somebody
 turned it off after the backup.
 
-This build moves the part `auth` to version 9 at its first start, or at a restore before that. An older build refuses the file after that, so make a
-backup with the older build before you change to this one, if you want to go back.
+Four tables hold what a login at a provider outside of this server leaves: `sign_in_state`, `outside_identities`,
+`group_map` and `outside_members`. Nothing in this build writes a row in them, and a row gives nobody a right. A backup
+carries them. A restore keeps the rows and empties the column `mark` of `sign_in_state`, also where it keeps the
+accounts of this server. A salvage and `tadoru rewrite` change nothing in them. A restore refuses an archive that breaks
+a bound of these tables. Examples are more than 256 lines of `group_map` for one issuer, and an account in more than 64
+groups by hand and from outside together.
+
+This build moves the part `auth` to version 10 at its first start, or at a restore before that. An older build refuses the
+file after that. If you want to go back, make a backup with the older build before you change to this one. To go back,
+restore that backup with the older build into an empty state root.
 
 The part `serials` is the serial witness. For each zone apex it records the first and the last serial that this node
 served. A zone that goes back to a lower serial makes a secondary refuse its updates. The witness stops that. Only a
@@ -230,6 +238,10 @@ runs.
 | `zone_rights`     | One right on one zone: the account or the group that has it, the name of the zone and the level        | Lets an account read, change or delete one zone, as the level says, and no other                                          | Until the right is taken away, also after the zone goes. Goes with the account or with the group. At most 1,000 for an account or a group |
 | `second_factors`  | The second factor of one account: the account, 16 random bytes that name the seed, the seed that the phone of the person shares, sealed with a key that is in a file of its own, when the first code confirmed it, the newest time step whose code was used, and when it was made | Keeps what a code of the phone is checked against. A copy of this file alone does not give the seed. No command makes a row yet | Goes with the account, at most one for each |
 | `recovery_codes`  | One recovery code of one account: the account, the SHA-256 of the code and when it was used | Lets a person whose phone is lost log in once with each code. The code itself is never stored. No command makes a row yet | Goes with the account, at most 10 for each |
+| `sign_in_state` | One row: a mark of 16 random bytes, the SHA-256 of the settings of the provider, the times of the file of the client secret, the issuer, and the days that a login counts. Nothing writes it yet | Ties a login at a provider to the settings that it began with | One row, forever. A restore empties the mark |
+| `outside_identities` | One person of one provider: a random id, whether the provider speaks OpenID Connect or LDAP, its issuer, the id of the person there, the account here, the time of the last login, and the number of the newest answer of the provider. Nothing writes it yet | Says which account a person of a provider is here | Goes with the account |
+| `group_map` | One line of the map: the issuer, a group there, and the group of accounts here that it gives. Nothing writes it yet | Lets a group of a provider give a group of this server | Goes with the group of accounts. At most 256 for one issuer |
+| `outside_members` | One line of the map that gave one person a group at the last login. Nothing writes it yet | Keeps a group from a provider apart from one that somebody gave by hand | Goes with the person or with the line. An account is in at most 64 groups, by hand and from outside together |
 | `witness`        | One apex: the first and the last serial served, a digest of its records, the largest EXPIRE served, when it was served, and whether it is fenced | Stops a zone from serving a serial that goes backwards                                             | Stays after its zone goes, up to 100,000 rows. A `reset` of an apex with no zone deletes the row. A `reset` of an apex with a zone rewrites it in place                                          |
 | `store` | One row: when the part was made, a random id of it, whether a loss of history was found, the id of the last restore, when the facts about signing were lost, the number of the last write of a wait, and the last number that a goal or a statement about a change of keys took | Tells this part from one made again after a loss, and tells a decision of before a restore from one of after it | One row, forever |
 | `applied`        | One audited command: its id, the id of the store, a fingerprint, and how it settled                        | Lets a start settle a command that a crash cut between this part and the part `control`           | A settled row stays 30 days. An open row stays until it settles. At most 100,000 rows                       |

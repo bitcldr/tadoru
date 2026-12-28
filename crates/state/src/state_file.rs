@@ -64,6 +64,9 @@ mod ledger;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod ledger_tests;
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod outside_tests;
 pub(crate) mod query_log;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
@@ -1197,7 +1200,7 @@ fn fresh(
 
 /// Copy the part `auth` of `source` into the new file `new`, open on `connection`, and bring it to
 /// the steps of this build. A source of the part alone, as an archive carries it, loses its
-/// sessions: a session is one node's.
+/// sessions and its mark of a provider: both are one node's.
 fn copied_accounts(
     connection: &Connection,
     new: &Path,
@@ -1210,8 +1213,15 @@ fn copied_accounts(
         connection
             .execute("DELETE FROM main.sessions", [])
             .map_err(|error| StoreError::failed("ending the sessions of an archive", &error))?;
+        end_mark(connection)?;
     }
     Ok(())
+}
+
+/// Empty the mark of the settings of a provider in the build of a restore on `connection`.
+fn end_mark(connection: &Connection) -> Result<(), StateFileError> {
+    crate::auth::outside::end_mark(connection)
+        .map_err(|error| StoreError::failed("ending the mark of a provider", &error).into())
 }
 
 /// The hold of the lock of the prune that `backups` holds, taken now where it holds none: a step

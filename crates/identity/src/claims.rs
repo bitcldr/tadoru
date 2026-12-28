@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use tadoru_core::login_provider::Issuer;
+use tadoru_core::login_provider::{Issuer, SUBJECT_MAX};
 use tadoru_core::{Clock, UnixSeconds};
 
 use crate::json::{Json, Members};
@@ -16,9 +16,6 @@ const AGE_MAX: i128 = 600;
 
 /// The largest time that is read. Each whole number up to it has an `f64` of its own.
 const TIME_MAX: i128 = 1 << 53;
-
-/// The most octets of a `sub` (OpenID Connect Core section 2).
-const SUBJECT_MAX: usize = 255;
 
 /// The most groups of a person that are read.
 const GROUPS_MAX: usize = 1000;

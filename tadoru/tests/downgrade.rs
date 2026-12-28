@@ -36,6 +36,9 @@ const NEW: &str = env!("CARGO_BIN_EXE_tadoru");
 /// The version of the part `serials` of the state file in this build.
 const SERIALS: i64 = 13;
 
+/// The version of the part `auth` of the state file in this build.
+const AUTH: i64 = 10;
+
 /// The records of the zone `home` of `home.arpa`.
 const RECORDS: &str = "$TTL 300\n@ IN SOA ns admin ( 1 3600 600 604800 300 )\n@ IN NS ns\n\
                        ns IN A 192.0.2.1\n";
@@ -349,6 +352,17 @@ fn serials(dir: &Path, like: Option<&SerialTables>) -> (i64, SerialTables) {
     (version, tables.collect())
 }
 
+/// The version of the part `auth` of the state file under `dir`.
+fn auth(dir: &Path) -> i64 {
+    let file = rusqlite::Connection::open_with_flags(
+        dir.join("state").join(state::STATE_FILE),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    let version = "SELECT version FROM schema_parts WHERE part = 'auth'";
+    file.query_row(version, [], |row| row.get(0)).unwrap()
+}
+
 /// The number of the rows of the witness in `tables`.
 fn witness_rows(tables: &SerialTables) -> usize {
     tables
@@ -387,14 +401,14 @@ fn refused(binary: &Path, dir: &Path) -> String {
     said
 }
 
-/// The part `serials` of a build from before the tables of the signing, up and back. This build
-/// starts on a copy of the node of that build: the part gets the new version, and each column of
-/// each row of its older tables stays. The older build then refuses that root with both versions,
-/// and changes no octet of the state file. This build also restores the archive of the older build
-/// into a fresh root, and the part there has the new version. The way back is the same archive in
-/// the older build, as for each other step of a schema. The older build refuses an archive of this
-/// build before it puts a file in place. Breaks: a migration that changes a row, and a step of the
-/// signing with no version of its own, which the older build starts on.
+/// The parts `serials` and `auth` of a build from before the tables of the signing, up and back. This
+/// build starts on a copy of the node of that build: each of the two parts gets the new version, and
+/// each column of each row of the older tables of `serials` stays. The older build then refuses that
+/// root with both versions, and changes no octet of the state file. This build also restores the
+/// archive of the older build into a fresh root, and the parts there have the new versions. The way
+/// back is the same archive in the older build, as for each other step of a schema. The older build
+/// refuses an archive of this build before it puts a file in place. Breaks: a migration that changes a
+/// row, and a step of the signing with no version of its own, which the older build starts on.
 #[test]
 #[ignore = "needs an older build, named by TADORU_OLD_BINARY_BEFORE_SIGNING"]
 fn a_build_before_the_signing_refuses_the_part_that_this_build_moved() {
@@ -410,6 +424,8 @@ fn a_build_before_the_signing_refuses_the_part_that_this_build_moved() {
         "TADORU_OLD_BINARY_BEFORE_SIGNING is no such build"
     );
     assert_eq!(witness_rows(&rows), 2, "{rows:?}");
+    let accounts = auth(&older);
+    assert!(accounts < AUTH, "{accounts}");
     let archive = dir.path().join("older.tar.gz");
     let archive = archive.to_str().unwrap();
     let made = run(&old, &older, &["backup", "--output", archive]);
@@ -424,6 +440,7 @@ fn a_build_before_the_signing_refuses_the_part_that_this_build_moved() {
     let server = Server::start(Path::new(NEW), &upgraded);
     server.stop();
     assert_eq!(serials(&upgraded, Some(&rows)), (SERIALS, rows));
+    assert_eq!(auth(&upgraded), AUTH);
     let newer = dir.path().join("newer.tar.gz");
     let newer = newer.to_str().unwrap();
     let made = run(Path::new(NEW), &upgraded, &["backup", "--output", newer]);
@@ -489,6 +506,10 @@ fn a_build_before_the_signing_refuses_the_part_that_this_build_moved() {
         );
         let (version, rows) = serials(fresh.path(), None);
         assert_eq!(version, if binary == old { 7 } else { SERIALS });
+        assert_eq!(
+            auth(fresh.path()),
+            if binary == old { accounts } else { AUTH }
+        );
         assert_eq!(witness_rows(&rows), 2, "{rows:?}");
         Server::start(binary, fresh.path()).stop();
     }
