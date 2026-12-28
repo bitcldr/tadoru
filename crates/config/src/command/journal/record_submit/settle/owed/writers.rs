@@ -262,10 +262,10 @@ fn each_writer_settles_what_its_zone_owes_and_goes_on() {
 /// nothing of the refused command is there. Break: try before the names, or record before the files.
 #[test]
 fn a_refused_command_leaves_nothing_of_its_own_beside_an_owed_result() {
-    use tadoru_core::rights::{Authority, Level, Rights, Section};
+    use tadoru_core::rights::{Authority, Level, Rights, Section, Word};
     let few = Authority::Account {
         rights: Rights::on_section(Section::Zones, Level::Modify).unwrap(),
-        proved: false,
+        word: Word::Role,
         read: std::time::Instant::now(),
     };
     let rename = crate::Payload::ReplaceFile {
@@ -302,10 +302,10 @@ fn a_refused_change_of_records_settles_nothing() {
     use crate::command::journal::record_submit::{
         QuotaScope, RecordChangeAnswer, RecordChangeOutcome, RecordSubmission,
     };
-    use tadoru_core::rights::{Authority, Level, Rights};
+    use tadoru_core::rights::{Authority, Level, Rights, Word};
     let word = |zone: &str| Authority::Account {
         rights: Rights::on_zone(dns_proto::Name::from_text(zone).unwrap(), Level::Modify),
-        proved: false,
+        word: Word::Role,
         read: std::time::Instant::now(),
     };
     let sent = |zone: &str, word| {

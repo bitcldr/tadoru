@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use rand::rngs::OsRng;
+use tadoru_core::rights::{Authority, Word};
 use tadoru_core::totp::{TotpCode, TotpSeed};
 use tadoru_core::{Acting, Role, Secret};
 
@@ -730,4 +731,55 @@ fn a_code_is_of_one_account_and_prints_nothing() {
     let credential = AccountCredential::Session(String::from("s-1"));
     let password = PasswordChecked::by_password(credential, &of.alice, &Secret::new(PASSWORD));
     assert_eq!(password.unwrap().unwrap().with_code(other), None);
+}
+
+/// The word that a change of the configuration comes on, by the kind of the code that it uses up. A refusal
+/// uses nothing up. Breaks: the factor that is on makes the strongest word, whatever code came; a recovery code
+/// counts as one of the phone; the code stays after an administrator lost the role, or goes with the refusal.
+#[test]
+fn a_code_of_the_phone_alone_gives_the_strongest_word() {
+    let of = Fixture::new();
+    let word = |proved: &PersonProved, began_as_admin| {
+        let word = of.store.spend_for_change(proved, began_as_admin, &|| NOW);
+        word.unwrap().map(|word| match word {
+            Authority::Account { word, .. } => word,
+            other => panic!("{other:?}"),
+        })
+    };
+    let phone = of.proved(of.right(&LoginCode::Totp(code(39))));
+    assert_eq!(word(&phone, true), Ok(Word::ProofByPhone));
+    assert_eq!(of.last_step(), 39);
+    // Another request with the same code.
+    assert_eq!(word(&phone, true), Err(Unproved::CodeUsed));
+
+    let recovery = of.proved(of.right(&recovery(RECOVERY)));
+    assert_eq!(word(&recovery, true), Ok(Word::Proof));
+    assert_eq!(of.store.recovery_codes_left(&of.alice.id).unwrap(), 0);
+    assert_eq!(word(&recovery, true), Err(Unproved::CodeUsed));
+
+    // The password alone, checked before the factor came on.
+    let alone = crate::auth::in_use::tests::proved_by("s-1", &of.alice);
+    assert_eq!(word(&alone, true), Err(Unproved::FactorOn));
+
+    // A seed that waits is no factor, so the password is a whole proof and none by the phone.
+    of.factor([7; 16], 0, false);
+    assert_eq!(word(&alone, true), Ok(Word::Proof));
+}
+
+/// An administrator who lost the role between the check and the use keeps the code. Break: the transaction
+/// commits with the refusal.
+#[test]
+fn a_role_that_went_uses_no_code_for_a_change() {
+    let of = Fixture::new();
+    let proved = of.proved(of.right(&LoginCode::Totp(code(40))));
+    // As a group that takes the role: the mark of the account stays.
+    rusqlite::Connection::open(of.dir.path().join(sqlite_base::part::FILE))
+        .unwrap()
+        .execute_batch("UPDATE accounts SET role = 'operator' WHERE name = 'alice';")
+        .unwrap();
+    let spend = |began| of.store.spend_for_change(&proved, began, &|| NOW).unwrap();
+    assert!(matches!(spend(true), Err(Unproved::Moved)));
+    assert_eq!(of.last_step(), 38);
+    assert!(spend(false).is_ok());
+    assert_eq!(of.last_step(), 40);
 }

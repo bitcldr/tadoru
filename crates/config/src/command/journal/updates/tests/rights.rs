@@ -1,7 +1,7 @@
 //! The word of a freeze, a thaw, a checkpoint, a convert and a rollback, for a zone that takes
 //! updates. Each refused case has a twin that passes.
 
-use tadoru_core::rights::{Authority, Level, Rights, Section, Touched};
+use tadoru_core::rights::{Authority, Level, Rights, Section, Touched, Word};
 
 use super::convert::{convert_of, learned};
 use super::*;
@@ -19,7 +19,7 @@ fn account(sections: &[(Section, Level)], zones: &[(&str, Level)]) -> Authority 
     }
     Authority::Account {
         rights,
-        proved: false,
+        word: Word::Role,
         read: std::time::Instant::now(),
     }
 }
@@ -169,16 +169,12 @@ fn a_change_of_the_state_of_a_zone_can_come_too_late() {
     update_n(&manager, 0, 200);
     let (zone, zones) = (example_test(), manager.zones());
     let old = || {
-        let Authority::Account { rights, proved, .. } = own(Level::Modify) else {
+        let Authority::Account { rights, word, .. } = own(Level::Modify) else {
             panic!("the word of an account");
         };
         let age = std::time::Duration::from_secs(20);
         let read = std::time::Instant::now().checked_sub(age).unwrap();
-        by(Authority::Account {
-            rights,
-            proved,
-            read,
-        })
+        by(Authority::Account { rights, word, read })
     };
     let as_written = ThawSerial::AsWritten;
     let before = state_of(&dir, &manager);
@@ -242,13 +238,13 @@ fn a_late_freeze_leaves_the_queue_open() {
         }
     });
     let aged = |seconds| {
-        let Authority::Account { rights, proved, .. } = own(Level::Modify) else {
+        let Authority::Account { rights, word, .. } = own(Level::Modify) else {
             panic!("the word of an account");
         };
         let age = std::time::Duration::from_secs(seconds);
         by(Authority::Account {
             rights,
-            proved,
+            word,
             read: std::time::Instant::now().checked_sub(age).unwrap(),
         })
     };

@@ -1010,7 +1010,7 @@ fn a_look_that_is_too_old_ends_nothing_and_asks_for_another() {
     let rights = tadoru_core::rights::Rights::default();
     beside.authority = crate::Authority::Account {
         rights,
-        proved: false,
+        word: tadoru_core::rights::Word::Role,
         read: std::time::Instant::now(),
     };
     let refused = server.manager.submit(beside, at(20)).unwrap_err();

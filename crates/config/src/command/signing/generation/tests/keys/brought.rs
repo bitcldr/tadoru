@@ -5,7 +5,7 @@ use std::cell::Cell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 
-use tadoru_core::rights::{Authority, Level, Rights};
+use tadoru_core::rights::{Authority, Level, Rights, Word};
 
 use super::super::rounds::{create, new_zone_of};
 use super::super::thaws::{thaw, try_freeze};
@@ -892,7 +892,7 @@ fn a_repeat_of_a_refused_rollback_with_keys_asks_for_each_section() {
     };
     let of_one_zone = Authority::Account {
         rights: Rights::on_zone(apex, Level::Modify),
-        proved: false,
+        word: Word::Role,
         read: std::time::Instant::now(),
     };
     let refused = repeat(of_one_zone);

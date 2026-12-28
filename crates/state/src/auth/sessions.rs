@@ -8,7 +8,7 @@
 use std::net::IpAddr;
 
 use rusqlite::{OptionalExtension, Transaction, params};
-use tadoru_core::rights::Touched;
+use tadoru_core::rights::{Touched, Word};
 use tadoru_core::{Acting, UnixSeconds};
 
 use super::session_acts::{SessionAction, write_act};
@@ -199,7 +199,11 @@ fn administers(
         return Ok(None);
     }
     let whole = groups::rights_in(transaction, &asker.account, || {})?;
-    Ok(whole.map(|whole| whole.rights().allows(&Touched::AdminOnly { proof: false })))
+    Ok(whole.map(|whole| {
+        whole
+            .rights()
+            .allows(&Touched::AdminOnly { needs: Word::Role })
+    }))
 }
 
 impl AuthStore {

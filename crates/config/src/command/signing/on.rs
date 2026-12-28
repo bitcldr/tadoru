@@ -16,7 +16,7 @@ use signer::{
     SigningAlgorithm, StoredKey,
 };
 use state::{AuditState, EndsMark, KeysKind, KeysRow, OpenEnds, OverrideWay, Recorded};
-use tadoru_core::rights::{Authority, Touched};
+use tadoru_core::rights::{Authority, Touched, Word};
 use tadoru_core::{Again, CommandId, CommandState, Revision, UnixSeconds};
 use zone::signed_file::Denial;
 use zone::{PolicyAlgorithm, SigningPolicy, ZoneId};
@@ -822,7 +822,9 @@ impl ConfigManager {
             return on.has_no_word().map(|()| None);
         };
         let way = match on.old_ds_is_gone {
-            _ if !authority.allows(&Touched::AdminOnly { proof: false }) => OldDsWay::AskAnAdmin,
+            _ if !authority.allows(&Touched::AdminOnly { needs: Word::Role }) => {
+                OldDsWay::AskAnAdmin
+            }
             Some(mark) if mark == ends.mark => return Ok(Some((apex.clone(), ends))),
             Some(_) => OldDsWay::AnswerAgain,
             None => OldDsWay::Answer,

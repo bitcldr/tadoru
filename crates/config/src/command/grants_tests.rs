@@ -5,7 +5,7 @@
 use super::tests::{command, manager, replace};
 use super::*;
 use tadoru_core::Role;
-use tadoru_core::rights::Rights;
+use tadoru_core::rights::{Rights, Word};
 
 const PLAIN: &str = "[[source]]\nid = \"house\"\nurl = \"https://nas.example/l.txt\"\n";
 const HOUSE: &str =
@@ -236,7 +236,7 @@ fn a_rollback_is_judged_by_the_revision_it_puts_back() {
 pub(in crate::command) fn by(role: Role, mut command: Command) -> Command {
     command.authority = Authority::Account {
         rights: Rights::of_role(role),
-        proved: false,
+        word: Word::Role,
         read: std::time::Instant::now(),
     };
     command

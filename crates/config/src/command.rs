@@ -21,7 +21,7 @@ use tadoru_core::{Revision, UnixSeconds};
 use dns_proto::Serial;
 use sha2::Digest;
 use state::{ControlStore, Recorded, StoreError};
-use tadoru_core::rights::{Authority, Touched};
+use tadoru_core::rights::{Authority, Touched, Word};
 use tadoru_core::{Acting, Again, ChangeOrigin, CommandId, CommandState};
 
 use crate::command::applying::Purpose;
@@ -2611,7 +2611,7 @@ impl crate::command::Locked<'_> {
         current: Option<Revision>,
         judged: &Judged<'_>,
     ) -> Result<(), CommandError> {
-        let admin = Touched::AdminOnly { proof: false };
+        let admin = Touched::AdminOnly { needs: Word::Role };
         if command.authority.allows(&admin) || !may_grant(&command.payload) {
             return Ok(());
         }
@@ -5135,13 +5135,7 @@ fn not_allowed(missing: &Touched) -> String {
             "this change needs the right `{}` on a zone that it touches",
             level.label()
         ),
-        Touched::AdminOnly { proof: false } => String::from(
-            "this change needs an admin: it changes a setting that an admin alone changes",
-        ),
-        Touched::AdminOnly { proof: true } => String::from(
-            "this change needs an admin and a fresh proof of who they are: it changes a setting that \
-             decides who gets in",
-        ),
+        Touched::AdminOnly { needs } => String::from(touched::needs_said(*needs)),
     }
 }
 
@@ -6854,6 +6848,11 @@ mod hooks {
     #[inline(always)]
     pub(super) fn dry_judge_refuses(_: &Held, _: super::Run) -> Result<(), CommandError> {
         Ok(())
+    }
+
+    #[inline(always)]
+    pub(super) fn wider(_: &Held) -> &'static [super::touched::wider::Wider] {
+        super::touched::wider::WIDER
     }
 
     #[inline(always)]

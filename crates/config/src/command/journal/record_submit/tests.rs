@@ -4287,13 +4287,13 @@ fn a_quota_answer_names_its_subject() {
 /// itself is told. Break: give the reason of the barrier to each account.
 #[test]
 fn what_holds_every_zone_names_no_command_to_the_owner_of_one() {
-    use tadoru_core::rights::{Authority, Level, Rights};
+    use tadoru_core::rights::{Authority, Level, Rights, Word};
     let (_dir, manager, _live) = serving();
     let id = zone::ZoneId::new("example-test").unwrap();
     let hidden = || CommandId::new("api:freeze:secret-zone:1").unwrap();
     let owner = || Authority::Account {
         rights: Rights::on_zone(Name::from_text("example.test").unwrap(), Level::Modify),
-        proved: false,
+        word: Word::Role,
         read: std::time::Instant::now(),
     };
     let sent = |authority: Authority| {

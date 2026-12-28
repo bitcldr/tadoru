@@ -38,7 +38,7 @@ fn a_sync_waits_and_a_known_try_keeps_its_answer() {
         // A release by an account with no right hears that alone, and nothing of the change.
         let none = crate::Authority::Account {
             rights: tadoru_core::rights::Rights::default(),
-            proved: false,
+            word: tadoru_core::rights::Word::Role,
             read: std::time::Instant::now(),
         };
         let digest = zone::catalog::PlanDigest::of(&catalog_id(), [], [], []);

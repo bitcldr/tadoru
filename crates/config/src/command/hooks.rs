@@ -22,6 +22,7 @@ use tadoru_core::query_log_settings::{Room, Storage};
 #[cfg(test)]
 use super::applying::TurnHook;
 use super::applying::{Locked, Purpose};
+use super::touched::wider::{WIDER, Wider};
 #[cfg(test)]
 use super::{Command, CommandOutcome};
 use super::{CommandError, ConfigManager};
@@ -44,6 +45,22 @@ pub(crate) struct Held {
     /// path, where a test sets how it is read ([`ConfigManager::places_for_tests`]).
     #[cfg(test)]
     places: std::sync::OnceLock<PlaceOfText>,
+    /// The settings that a test takes for those with a wider word ([`ConfigManager::wider_for_tests`]).
+    #[cfg(test)]
+    wider: std::sync::OnceLock<&'static [Wider]>,
+}
+
+/// The settings with a wider word: those that a test gave, or those of this build.
+#[cfg(test)]
+pub(super) fn wider(held: &Held) -> &'static [Wider] {
+    held.wider.get().copied().unwrap_or(WIDER)
+}
+
+/// A build that is no test of this crate has its own settings.
+#[cfg(not(test))]
+#[inline(always)]
+pub(super) fn wider(_: &Held) -> &'static [Wider] {
+    WIDER
 }
 
 /// What a new manager holds for its hooks: no older build, and no reader of the place.
@@ -55,6 +72,8 @@ pub(super) fn held() -> Held {
         dry_refuses: std::sync::atomic::AtomicBool::new(false),
         #[cfg(test)]
         places: std::sync::OnceLock::new(),
+        #[cfg(test)]
+        wider: std::sync::OnceLock::new(),
     }
 }
 
@@ -133,6 +152,14 @@ impl ConfigManager {
         assert!(
             self.hooks.places.set(place).is_ok(),
             "one reader of the place for each manager"
+        );
+    }
+
+    /// Take the settings of `table` for those with a wider word. Only in the tests of this crate.
+    pub(super) fn wider_for_tests(&self, table: &'static [Wider]) {
+        assert!(
+            self.hooks.wider.set(table).is_ok(),
+            "one table for each manager"
         );
     }
 

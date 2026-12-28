@@ -4,13 +4,17 @@
 use std::sync::Arc;
 
 use settings::live::Live;
+use tadoru_core::Again;
 
 use super::*;
+use crate::command::touched::wider::Wider;
 
 const FILE: &str = "sign-in.toml";
 const DAYS: &str = "outside_login_days = 7\n";
 const URL: &str = "console_url = \"https://dns.example.com\"\n";
-const PROVEN: Touched = Touched::AdminOnly { proof: true };
+const PROVEN: Touched = Touched::AdminOnly {
+    needs: tadoru_core::rights::Word::Proof,
+};
 
 /// The command with rights read now, so a slow machine refuses none of them for their age.
 fn on(authority: &Authority, name: &str, payload: Payload) -> Command {
@@ -24,7 +28,7 @@ fn on(authority: &Authority, name: &str, payload: Payload) -> Command {
 fn proved(role: Role) -> Authority {
     Authority::Account {
         rights: Rights::of_role(role),
-        proved: true,
+        word: tadoru_core::rights::Word::Proof,
         read: std::time::Instant::now(),
     }
 }
@@ -962,4 +966,360 @@ fn a_revision_with_a_file_that_does_not_read_never_runs() {
         let error = manager.snapshot_of(old).unwrap_err();
         assert!(error.to_string().contains(FILE), "{error}");
     }
+}
+
+/// The days stand for the three words of a setting that asks for a second factor, because no setting of this
+/// build has such words yet: 30, the default, is `off`, 60 is `admins` and 90 is `all`.
+const THREE: &[Wider] = &[Wider {
+    file: FILE,
+    key: "outside_login_days",
+    words: &["30", "60", "90"],
+    published: |live| match live.sign_in.settings().outside_login_days() {
+        30 => 0,
+        60 => 1,
+        90 => 2,
+        _ => 3,
+    },
+}];
+const WORDS: [u32; 3] = [30, 60, 90];
+const PHONE: Touched = Touched::AdminOnly {
+    needs: Word::ProofByPhone,
+};
+
+fn admin(word: Word) -> Authority {
+    Authority::Account {
+        rights: Rights::of_role(Role::Admin),
+        word,
+        read: std::time::Instant::now(),
+    }
+}
+
+fn days(days: u32) -> String {
+    format!("outside_login_days = {days}\n")
+}
+
+/// A server that ran `new` once, and runs `old` now with another `server.toml`. The revision is the one with
+/// `new`.
+fn from_old_to_new(old: u32, new: u32) -> (tempfile::TempDir, ConfigManager, Revision) {
+    let (dir, manager) = manager();
+    let manager = manager.with_live(Arc::new(Live::starting()));
+    manager.wider_for_tests(THREE);
+    let to = submit(&manager, "new", replace(FILE, &days(new)));
+    let retries = replace("server.toml", "max_retries = 3\n");
+    let text = format!("{}# the old one\n", days(old));
+    submit(
+        &manager,
+        "old",
+        Payload::Batch(vec![retries, replace(FILE, &text)]),
+    );
+    (dir, manager, to)
+}
+
+fn days_now(manager: &ConfigManager) -> u32 {
+    live(manager).sign_in.settings().outside_login_days()
+}
+
+/// The nine pairs of an old and a new word, each by a set and by a rollback, with each word of a person. A wider
+/// one lands with a code of the phone alone, and the word in force does not move without it. Every other pair
+/// lands with each proof. The socket needs none. Breaks: only the narrowest word is asked as the old one; each
+/// change of the setting is asked; a rollback is not asked; each proof counts as one by the phone.
+#[test]
+fn a_wider_word_takes_a_code_of_the_phone() {
+    for old in WORDS {
+        for new in WORDS {
+            for rollback in [false, true] {
+                let (_dir, manager, to) = from_old_to_new(old, new);
+                let change = || match rollback {
+                    true => Payload::Rollback { to },
+                    false => set_key(FILE, "outside_login_days", &new.to_string()),
+                };
+                let name = format!("{old} to {new}, rollback: {rollback}");
+                let (needs, refused, enough) = match new > old {
+                    true => (
+                        PHONE,
+                        &[Word::Role, Word::Proof][..],
+                        &[Word::ProofByPhone][..],
+                    ),
+                    false => (
+                        PROVEN,
+                        &[Word::Role][..],
+                        &[Word::Proof, Word::ProofByPhone][..],
+                    ),
+                };
+                // A set of the word that runs writes the same file, so nothing of it needs a proof but its name.
+                for word in refused {
+                    let said = missing(&manager, on(&admin(*word), "change", change()));
+                    // The names of a set are asked first, and they do not say what the file held.
+                    let by_name = !rollback && *word == Word::Role;
+                    assert_eq!(said, if by_name { PROVEN } else { needs.clone() }, "{name}");
+                    assert_eq!(days_now(&manager), old, "{name}");
+                }
+                let phone = Authority::Account {
+                    rights: Rights::of_role(Role::Operator),
+                    word: Word::ProofByPhone,
+                    read: std::time::Instant::now(),
+                };
+                assert!(matches!(
+                    missing(&manager, on(&phone, "change", change())),
+                    Touched::AdminOnly { .. }
+                ));
+                for word in enough
+                    .iter()
+                    .map(|word| admin(*word))
+                    .chain([Authority::Socket])
+                {
+                    let (_dir, manager, to) = from_old_to_new(old, new);
+                    let payload = match rollback {
+                        true => Payload::Rollback { to },
+                        false => change(),
+                    };
+                    passes(&manager, on(&word, "change", payload));
+                    assert_eq!(days_now(&manager), new, "{name} on {word:?}");
+                }
+            }
+        }
+    }
+}
+
+/// A file that goes, and a key that goes, put the default back, which is the narrowest word. A batch that hides
+/// the wider word behind another change is asked for it. Breaks: a file that is not there has no word; the
+/// members of a batch are not asked.
+#[test]
+fn the_default_is_the_narrowest_word_and_a_batch_hides_nothing() {
+    let unset = Payload::Unset {
+        path: PathBuf::from(FILE),
+        setting: "outside_login_days".into(),
+    };
+    for narrower in [delete(FILE), unset] {
+        let (_dir, manager, _) = from_old_to_new(90, 90);
+        passes(&manager, on(&admin(Word::Proof), "narrower", narrower));
+        assert_eq!(days_now(&manager), 30);
+        // From no file to a wider word.
+        let text = days(60);
+        let batch = || {
+            let file = match live(&manager).sign_in.digest() {
+                None => create(FILE, &text),
+                Some(_) => replace(FILE, &text),
+            };
+            Payload::Batch(vec![replace("server.toml", "max_retries = 5\n"), file])
+        };
+        let word = admin(Word::Proof);
+        assert_eq!(missing(&manager, on(&word, "wider", batch())), PHONE);
+        passes(&manager, on(&admin(Word::ProofByPhone), "wider", batch()));
+        assert_eq!(days_now(&manager), 60);
+    }
+}
+
+/// Where a fault hides what runs, the process says the old word, and a wider one is still asked for the phone.
+/// Where nothing was published either, the old word counts as the narrowest. The socket keeps its way. Breaks: an
+/// unknown word counts as the same; the published one is not asked, so a change that keeps the widest word is
+/// refused.
+#[test]
+fn what_hides_the_word_in_force_hides_no_wider_one() {
+    for fault in FAULTS {
+        for (old, new, needs) in [
+            (30, 90, Word::ProofByPhone),
+            (60, 90, Word::ProofByPhone),
+            (90, 90, Word::Proof),
+            (90, 30, Word::Proof),
+        ] {
+            let (_dir, manager, to) = from_old_to_new(old, new);
+            damage(&manager, fault);
+            let back = |word: &Authority| on(word, "back", Payload::Rollback { to });
+            let name = format!("{fault:?}, {old} to {new}");
+            let touched = |manager: &ConfigManager| {
+                let files = manager.files_of(to).unwrap();
+                manager.touched_by(&files, true)
+            };
+            assert_eq!(
+                touched(&manager).contains(&PHONE),
+                needs == Word::ProofByPhone,
+                "{name}"
+            );
+            if needs == Word::ProofByPhone {
+                let word = admin(Word::Proof);
+                assert_eq!(missing(&manager, back(&word)), PHONE, "{name}");
+                assert_eq!(days_now(&manager), old, "{name}");
+            }
+            // The same revision, where this process published nothing.
+            let silent = Live::starting();
+            let mut manager = manager;
+            manager.live = Some(Arc::new(silent));
+            assert_eq!(
+                touched(&manager).contains(&PHONE),
+                new > 30,
+                "{name}, silent"
+            );
+            passes(&manager, back(&Authority::Socket));
+        }
+    }
+}
+
+/// A new file whose word is none of the table, or that does not read, counts as the widest one. Break: it counts
+/// as the default.
+#[test]
+fn a_word_that_nobody_knows_is_the_widest() {
+    let (_dir, manager, _) = from_old_to_new(90, 90);
+    submit(&manager, "off", replace(FILE, &days(30)));
+    for text in ["outside_login_days = 45\n", "outside_login_days = \n"] {
+        let word = admin(Word::Proof);
+        let asked = on(&word, "odd", replace(FILE, text));
+        let touched = manager.touched_by(&set(&[(FILE, text)]), false);
+        assert!(touched.contains(&PHONE), "{text}");
+        assert!(manager.submit(asked, NOW).is_err(), "{text}");
+        assert_eq!(days_now(&manager), 30);
+    }
+}
+
+/// The early look says the word that the save then asks for, for each kind of change, and writes nothing. It
+/// refuses an operator as the save does. Breaks: it answers after the names of the payload; it takes the word of
+/// the command; it says a word to a person who is no admin.
+#[test]
+fn the_early_look_says_what_the_save_asks() {
+    let (_dir, manager, to) = from_old_to_new(30, 90);
+    let set_to = |days: &str| set_key(FILE, "outside_login_days", days);
+    let retries = || replace("server.toml", "max_retries = 6\n");
+    for (name, payload, needs) in [
+        ("ordinary", retries(), Word::Role),
+        (
+            "name",
+            set_key("node.toml", "console_url", "\"https://ns.example.com\""),
+            Word::Proof,
+        ),
+        (
+            "comment",
+            replace(FILE, "outside_login_days = 30\n# a note\n"),
+            Word::Proof,
+        ),
+        ("set", set_to("60"), Word::ProofByPhone),
+        (
+            "batch",
+            Payload::Batch(vec![retries(), set_to("60")]),
+            Word::ProofByPhone,
+        ),
+        ("rollback", Payload::Rollback { to }, Word::ProofByPhone),
+    ] {
+        let before = state_of(&manager);
+        for word in [Word::Role, Word::Proof, Word::ProofByPhone] {
+            let asked = on(&admin(word), name, payload.clone());
+            assert_eq!(
+                manager.word_for(&asked, Again::Never, NOW).unwrap(),
+                needs,
+                "{name}"
+            );
+        }
+        let operator = on(&proved(Role::Operator), name, payload.clone());
+        match manager.word_for(&operator, Again::Never, NOW) {
+            Ok(word) => assert_eq!((word, needs), (Word::Role, Word::Role), "{name}"),
+            Err(CommandError::NotAllowed {
+                missing: Touched::AdminOnly { .. },
+            }) => {
+                assert!(needs > Word::Role, "{name}");
+            }
+            other => panic!("{name}: {other:?}"),
+        }
+        assert_eq!(state_of(&manager), before, "{name}");
+        assert!(manager.command_of(&id(name)).unwrap().is_none(), "{name}");
+    }
+}
+
+/// The rule gets narrower between the early look and the save, so the change is a wider one by then. The save
+/// refuses the proof that was enough before. Break: the save takes the word of the early look.
+#[test]
+fn a_word_that_got_narrower_after_the_early_look_is_asked_again() {
+    let (_dir, manager, _) = from_old_to_new(90, 90);
+    let text = format!("{}# another note\n", days(90));
+    let change = on(&admin(Word::Proof), "note", replace(FILE, &text));
+    let early = manager.word_for(&change, Again::Never, NOW).unwrap();
+    assert_eq!(early, Word::Proof);
+    submit(&manager, "narrower", replace(FILE, &days(30)));
+    assert_eq!(missing(&manager, change), PHONE);
+    assert_eq!(days_now(&manager), 30);
+}
+
+/// A repeat with no proof gets the answer of the first try, whatever the setting is now. A person who lost the
+/// role gets a refusal, and so does an operator who asks for such an answer. An id that the ledger does not hold
+/// gives nothing. Nothing is applied. Breaks: the proof is asked; the role is not asked with it.
+#[test]
+fn a_repeat_with_no_proof_gets_the_first_answer() {
+    let (_dir, manager, to) = from_old_to_new(30, 90);
+    let set_60 = || set_key(FILE, "outside_login_days", "60");
+    let wide = admin(Word::ProofByPhone);
+    let first = passes(&manager, on(&wide, "set", set_60()));
+    let second = passes(&manager, on(&wide, "back", Payload::Rollback { to }));
+    submit(&manager, "narrower", replace(FILE, &days(30)));
+    let before = state_of(&manager);
+    for (name, payload, revision) in [
+        ("set", set_60(), first),
+        ("back", Payload::Rollback { to }, second),
+    ] {
+        let bare = on(&admin(Word::Role), name, payload.clone());
+        assert!(manager.repeat_of(&bare).is_err(), "{name}");
+        match manager.stored_for(&bare).unwrap() {
+            Some(CommandError::AlreadyApplied(applied)) => {
+                assert_eq!(applied.revision, revision, "{name}");
+            }
+            other => panic!("{name}: {other:?}"),
+        }
+        for lost in [
+            role(Role::Operator),
+            proved(Role::Operator),
+            role(Role::Viewer),
+        ] {
+            let asked = manager.stored_for(&on(&lost, name, payload.clone()));
+            assert!(
+                matches!(asked, Err(CommandError::NotAllowed { .. })),
+                "{name}: {asked:?}"
+            );
+        }
+        let fresh = on(&admin(Word::Role), "fresh", payload);
+        assert!(manager.stored_for(&fresh).unwrap().is_none(), "{name}");
+    }
+    assert_eq!(state_of(&manager), before);
+}
+
+/// An operator who repeats an ordinary change gets its answer, as from every other way. Break: each caller of a
+/// stored answer has to be an admin.
+#[test]
+fn an_operator_repeats_an_ordinary_change() {
+    let (_dir, manager, _) = from_old_to_new(30, 90);
+    let change = || {
+        on(
+            &role(Role::Operator),
+            "edit",
+            replace("server.toml", "max_retries = 8\n"),
+        )
+    };
+    let landed = passes(&manager, change());
+    match manager.stored_for(&change()).unwrap() {
+        Some(CommandError::AlreadyApplied(applied)) => assert_eq!(applied.revision, landed),
+        other => panic!("{other:?}"),
+    }
+    let viewer = on(&role(Role::Viewer), "edit", change().payload);
+    assert!(manager.stored_for(&viewer).is_err());
+}
+
+/// An edit by hand and a restore of the files widen the setting with no word of a person. Break: the need is
+/// asked of each word.
+#[test]
+fn a_hand_edit_widens_the_setting_with_no_proof() {
+    let (_dir, manager, _) = from_old_to_new(30, 90);
+    let by_hand = |days_text: String| Command {
+        origin: ChangeOrigin::Filesystem,
+        ..on(&Authority::Server, "hand", replace(FILE, &days_text))
+    };
+    passes(&manager, by_hand(days(90)));
+    assert_eq!(days_now(&manager), 90);
+}
+
+/// No setting of this build has such words, so no change of this build asks for a code of the phone. Break: a
+/// row in the table with no plan for its page.
+#[test]
+fn no_setting_of_this_build_asks_for_the_phone_yet() {
+    assert!(crate::command::touched::wider::WIDER.is_empty());
+    let (_dir, manager, _) = served();
+    passes(
+        &manager,
+        on(&admin(Word::Proof), "more", replace(FILE, &days(90))),
+    );
 }

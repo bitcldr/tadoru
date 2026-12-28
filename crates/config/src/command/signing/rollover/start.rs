@@ -14,7 +14,7 @@ use std::time::Duration;
 use dns_proto::{Algorithm, Ds};
 use signer::{KeyFile, KeyRole, Lengths, RolloverError, RolloverState, SigningAlgorithm};
 use state::{KeysKind, KeysRow, Recorded};
-use tadoru_core::rights::{Authority, Touched};
+use tadoru_core::rights::{Authority, Touched, Word};
 use tadoru_core::{Again, ChangeOrigin, CommandId, CommandState};
 use zone::ZoneId;
 
@@ -312,7 +312,7 @@ impl ConfigManager {
         is_admin: bool,
     ) -> Result<(), CommandError> {
         self.ask_zone_held(by, id)?;
-        let missing = Touched::AdminOnly { proof: false };
+        let missing = Touched::AdminOnly { needs: Word::Role };
         match by.1 != Authority::Server && (!is_admin || by.1.allows(&missing)) {
             true => Ok(()),
             false => Err(CommandError::NotAllowed { missing }),

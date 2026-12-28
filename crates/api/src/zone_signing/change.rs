@@ -18,7 +18,7 @@ use axum::response::IntoResponse as _;
 use config::{CommandError, KeyOutcome, OldDsWay, SignChoice, SignOn, SignOnError, TurnedOn};
 use serde::{Deserialize, Serialize};
 use state::EndsMark;
-use tadoru_core::rights::Level;
+use tadoru_core::rights::{Level, Word};
 use tadoru_core::{Revision, UnixSeconds};
 use zone::signed_file::Denial;
 use zone::{PolicyAlgorithm, ZoneId};
@@ -559,7 +559,7 @@ pub(super) fn refusal(
         } => {
             caller.lacked(
                 state,
-                &tadoru_core::rights::Touched::AdminOnly { proof: false },
+                &tadoru_core::rights::Touched::AdminOnly { needs: Word::Role },
             );
             // An earlier change that was decided can come to its end before this look.
             let told = Problem::forbidden(format!("{error}. Nothing of this request changed"));

@@ -28,19 +28,22 @@ use super::By;
 use dns_proto::Name;
 use settings::zones::{META, Part, Placement, placement_of};
 use state::Recorded;
-use tadoru_core::rights::{Authority, Level, Section, Touched};
+use tadoru_core::rights::{Authority, Level, Section, Touched, Word};
 use tadoru_core::{Again, ChangeOrigin, CommandId, Revision};
 use zone::ZoneId;
+
+mod early;
+pub(in crate::command) mod wider;
 
 use super::downgrade::Built;
 use super::{Command, CommandError, ConfigManager, Locked, Payload, ZonesHandle};
 use crate::generation::{ConfigGeneration, FileSet, digest_of};
 
 /// The settings of a file that an admin alone changes, whatever right on the section a caller has,
-/// and whether each asks for a fresh proof of the person too.
-const ADMIN_KEYS: [(&str, &str, bool); 2] = [
-    (settings::server::FILE, AUDIT, false),
-    (settings::node::FILE, CONSOLE_URL, true),
+/// and what each asks for beside the role.
+const ADMIN_KEYS: [(&str, &str, Word); 2] = [
+    (settings::server::FILE, AUDIT, Word::Role),
+    (settings::node::FILE, CONSOLE_URL, Word::Proof),
 ];
 
 /// The table that says how long the audit keeps who did what.
@@ -140,7 +143,8 @@ pub(in crate::command) fn in_time(authority: &Authority) -> Result<(), CommandEr
 }
 
 /// The first thing of `touched` that `authority` does not allow, or `Ok`. A section goes before a
-/// zone, so a refusal names the part that everybody knows where it can.
+/// zone, so a refusal names the part that everybody knows where it can. A refusal for a word names the
+/// strongest one that the change needs, so a person gives one proof and not two.
 fn ask(authority: &Authority, touched: &[Touched]) -> Result<(), CommandError> {
     let is_zone = |touched: &&Touched| matches!(touched, Touched::Zone(..));
     let parts = touched.iter().filter(|touched| !is_zone(touched));
@@ -149,10 +153,36 @@ fn ask(authority: &Authority, touched: &[Touched]) -> Result<(), CommandError> {
         .chain(zones)
         .find(|touched| !authority.allows(touched))
     {
-        Some(missing) => Err(CommandError::NotAllowed {
-            missing: missing.clone(),
-        }),
+        Some(missing) => {
+            let words = touched.iter().filter_map(|touched| match touched {
+                Touched::AdminOnly { needs } => Some(*needs),
+                Touched::Section(..) | Touched::Zone(..) => None,
+            });
+            Err(CommandError::NotAllowed {
+                missing: match (missing, words.max()) {
+                    (Touched::AdminOnly { .. }, Some(needs)) => Touched::AdminOnly { needs },
+                    _ => missing.clone(),
+                },
+            })
+        }
         None => Ok(()),
+    }
+}
+
+/// What an admin lacks for a setting that needs `needs`, in the words of a refusal.
+pub(in crate::command) const fn needs_said(needs: Word) -> &'static str {
+    match needs {
+        Word::Role => {
+            "this change needs an admin: it changes a setting that an admin alone changes"
+        }
+        Word::Proof => {
+            "this change needs an admin and a fresh proof of who they are: it changes a setting that decides who \
+             gets in"
+        }
+        Word::ProofByPhone => {
+            "this change needs an admin and a fresh proof with a code of their phone: it asks more accounts for a \
+             second factor. A recovery code is not enough"
+        }
     }
 }
 
@@ -427,7 +457,9 @@ fn touch_file(out: &mut Vec<Touched>, lists: &Lists, path: &Path) {
     let own = match path.to_str() {
         // The whole name, because a volume can take another spelling for the file, and a directory there
         // keeps the file away.
-        _ if settings::sign_in::is_its_name(path) => Some(Touched::AdminOnly { proof: true }),
+        _ if settings::sign_in::is_its_name(path) => {
+            Some(Touched::AdminOnly { needs: Word::Proof })
+        }
         Some(settings::server::FILE) => Some(part(Section::Resolver)),
         Some(settings::node::FILE) => Some(part(Section::Node)),
         Some(settings::blocking::FILE) => Some(part(Section::Blocking)),
@@ -610,7 +642,7 @@ fn differing_from(before: &Side<'_>, after: &Side<'_>, in_force: Option<&InForce
             touch_source(&mut out, path);
         }
     }
-    for (file, key, proof) in ADMIN_KEYS {
+    for (file, key, needs) in ADMIN_KEYS {
         let file = Path::new(file);
         if before.digests.get(file) == after.digests.get(file) {
             continue;
@@ -630,7 +662,7 @@ fn differing_from(before: &Side<'_>, after: &Side<'_>, in_force: Option<&InForce
             (Err(Unread), Err(Unread)) => true,
         };
         if !same {
-            out.push(Touched::AdminOnly { proof });
+            out.push(Touched::AdminOnly { needs });
         }
     }
     out
@@ -824,6 +856,7 @@ impl ConfigManager {
         };
         let before = self.recorded_side(record.parent_revision?)?;
         let mut out = differing(&before, &after);
+        self.touch_wider(&mut out, Some(&before), &after, None);
         if rollback {
             let lists = Lists::of(&[&before]);
             let marked = record.journals.iter().map(|marks| &marks.zone);
@@ -849,6 +882,7 @@ impl ConfigManager {
         };
         let in_force = current.and_then(|revision| self.in_force(revision));
         let mut out = differing_from(&before, &after, in_force.as_ref());
+        self.touch_wider(&mut out, Some(&before), &after, current);
         if rollback {
             self.touched_journals(&mut out, &before, &after);
         }
@@ -882,9 +916,9 @@ impl ConfigManager {
             .as_ref()
             .is_some_and(|in_force| in_force.keeps_sign_in(after))
         {
-            out.push(Touched::AdminOnly { proof: true });
+            out.push(Touched::AdminOnly { needs: Word::Proof });
         }
-        for (file, key, proof) in ADMIN_KEYS {
+        for (file, key, needs) in ADMIN_KEYS {
             // The check of the set refuses a file that does not parse.
             let Ok(is) = after.setting(Path::new(file), key) else {
                 continue;
@@ -901,9 +935,10 @@ impl ConfigManager {
                 None => false,
             };
             if !same {
-                out.push(Touched::AdminOnly { proof });
+                out.push(Touched::AdminOnly { needs });
             }
         }
+        self.touch_wider(&mut out, None, after, current);
         out
     }
 

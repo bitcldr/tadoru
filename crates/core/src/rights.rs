@@ -163,11 +163,24 @@ pub enum Touched {
     Section(Section, Level),
     /// The zone with this apex, and no zone below it.
     Zone(Name<'static>, Level),
-    /// A setting that only an admin changes. `proof` asks for a fresh proof of the person beside
-    /// the role.
+    /// A setting that only an admin changes. `needs` is what the admin shows beside the role.
     AdminOnly {
-        proof: bool,
+        needs: Word,
     },
+}
+
+/// How strong the word of a person is for a setting that only an admin changes. Each step holds the ones
+/// before it, so the order is the comparison.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Word {
+    /// The role alone.
+    Role,
+    /// A fresh proof of the person: the password again, and a code where a second factor is on. A recovery
+    /// code is one.
+    Proof,
+    /// A fresh proof with a code of the phone. It shows that the phone, the key of the second factors and the
+    /// clock of the server work at this moment, which a recovery code does not.
+    ProofByPhone,
 }
 
 /// The apex of a zone as the key of a map. Its order ignores the case of ASCII letters, as the
@@ -269,7 +282,7 @@ impl Rights {
                         .get(&Apex(apex.clone()))
                         .is_some_and(|held| held >= level)
             }
-            Touched::AdminOnly { proof } => self.admin && !*proof,
+            Touched::AdminOnly { needs } => self.admin && *needs == Word::Role,
         }
     }
 
@@ -324,11 +337,11 @@ impl Rights {
 /// On whose word a command changes the server. It has no default, so each command says it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Authority {
-    /// An account. `proved` says that a fresh proof of the person was used up for this request.
+    /// An account. `word` says which proof of the person was used up for this request.
     /// `read` is a moment before the store was asked for the rights.
     Account {
         rights: Rights,
-        proved: bool,
+        word: Word,
         read: std::time::Instant,
     },
     /// The word of the kernel on the socket, for the two users who can write the files already.
@@ -351,8 +364,8 @@ impl Authority {
     /// Whether a change on this word can touch `touched`.
     pub fn allows(&self, touched: &Touched) -> bool {
         match (self, touched) {
-            (Self::Account { rights, proved, .. }, Touched::AdminOnly { proof }) => {
-                rights.admin && (*proved || !*proof)
+            (Self::Account { rights, word, .. }, Touched::AdminOnly { needs }) => {
+                rights.admin && word >= needs
             }
             (Self::Account { rights, .. }, Touched::Section(..) | Touched::Zone(..)) => {
                 rights.allows(touched)

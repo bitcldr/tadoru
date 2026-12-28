@@ -561,7 +561,7 @@ fn a_restore_with_yes_puts_the_local_root_back() {
 #[test]
 fn an_archive_with_two_spellings_of_the_sign_in_file_restores() {
     use tadoru_core::Role;
-    use tadoru_core::rights::{Authority, Rights};
+    use tadoru_core::rights::{Authority, Rights, Word};
     let other = Path::new("\u{17f}ign-in.toml");
     let (dir, roots) = adopted();
     std::fs::write(dir.path().join("fold"), "").unwrap();
@@ -600,7 +600,7 @@ fn an_archive_with_two_spellings_of_the_sign_in_file_restores() {
 
     let operator = || Authority::Account {
         rights: Rights::of_role(Role::Operator),
-        proved: true,
+        word: Word::Proof,
         read: std::time::Instant::now(),
     };
     let save = config::Payload::ReplaceFile {

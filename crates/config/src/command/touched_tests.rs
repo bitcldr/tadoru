@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use dns_proto::Name;
-use tadoru_core::rights::{Authority, Level, Rights, Section, Touched};
+use tadoru_core::rights::{Authority, Level, Rights, Section, Touched, Word};
 use tadoru_core::{ChangeOrigin, Revision, Role, UnixSeconds};
 
 use super::super::tests::{command, id, manager, roots_of};
@@ -34,7 +34,7 @@ fn account(sections: &[(Section, Level)], zones: &[(&str, Level)]) -> Authority 
     }
     Authority::Account {
         rights,
-        proved: false,
+        word: Word::Role,
         read: std::time::Instant::now(),
     }
 }
@@ -42,20 +42,20 @@ fn account(sections: &[(Section, Level)], zones: &[(&str, Level)]) -> Authority 
 fn role(role: Role) -> Authority {
     Authority::Account {
         rights: Rights::of_role(role),
-        proved: false,
+        word: Word::Role,
         read: std::time::Instant::now(),
     }
 }
 
 /// `authority` as it is `seconds` after the read of its rights.
 fn aged(authority: &Authority, seconds: u64) -> Authority {
-    let Authority::Account { rights, proved, .. } = authority.clone() else {
+    let Authority::Account { rights, word, .. } = authority.clone() else {
         panic!("the word of an account");
     };
     let age = std::time::Duration::from_secs(seconds);
     Authority::Account {
         rights,
-        proved,
+        word,
         read: std::time::Instant::now().checked_sub(age).unwrap(),
     }
 }
@@ -406,7 +406,7 @@ fn a_zone_that_moves_to_another_id_is_not_deleted() {
 /// the section or without. Break: ask for the section, or compare the text.
 #[test]
 fn an_admin_alone_changes_three_settings() {
-    let admin = |proof| Touched::AdminOnly { proof };
+    let admin = |needs| Touched::AdminOnly { needs };
     let toml = |file, before, after| between(&set(&[(file, before)]), &set(&[(file, after)]));
     let resolver = part(Section::Resolver, Level::Modify);
     let node = part(Section::Node, Level::Modify);
@@ -415,9 +415,12 @@ fn an_admin_alone_changes_three_settings() {
         ("audit.keep_days = 30 # the same\n", vec![resolver.clone()]),
         (
             "[audit]\nkeep_days = 31\n",
-            vec![resolver.clone(), admin(false)],
+            vec![resolver.clone(), admin(Word::Role)],
         ),
-        ("max_retries = 3\n", vec![resolver.clone(), admin(false)]),
+        (
+            "max_retries = 3\n",
+            vec![resolver.clone(), admin(Word::Role)],
+        ),
         // It does not parse, so the check of the set refuses it and says why.
         ("[audit\n", vec![resolver.clone()]),
     ] {
@@ -433,41 +436,45 @@ fn an_admin_alone_changes_three_settings() {
     // Nobody can say what it was, so the default can be a change too.
     assert_eq!(
         toml("server.toml", "[audit\n", "max_retries = 3\n"),
-        [resolver.clone(), admin(false)]
+        [resolver.clone(), admin(Word::Role)]
     );
     assert_eq!(
         toml("server.toml", "[audit\n", days),
-        [resolver, admin(false)]
+        [resolver, admin(Word::Role)]
     );
     assert_eq!(
         toml("node.toml", "", "console_url = \"https://a.test\"\n"),
-        [node, admin(true)]
+        [node, admin(Word::Proof)]
     );
-    assert_eq!(toml("sign-in.toml", "", "x = 1\n"), [admin(true)]);
+    assert_eq!(toml("sign-in.toml", "", "x = 1\n"), [admin(Word::Proof)]);
     assert_eq!(
         between(&set(&[("sign-in.toml", "")]), &set(&[])),
-        [admin(true)]
+        [admin(Word::Proof)]
     );
 
     // Through the applier.
     let (_dir, manager) = two_zones();
     let first = manager.generations.current().unwrap().unwrap();
-    for (file, text, proof) in [
-        ("server.toml", days, false),
-        ("node.toml", "console_url = \"https://a.test\"\n", true),
+    for (file, text, needs) in [
+        ("server.toml", days, Word::Role),
+        (
+            "node.toml",
+            "console_url = \"https://a.test\"\n",
+            Word::Proof,
+        ),
     ] {
         let operator = role(Role::Operator);
         assert_eq!(
             missing(&manager, on(&operator, "setting-1", replace(file, text))),
-            admin(proof)
+            admin(needs)
         );
         // The admin first, because the change is in place after the socket.
         for (name, word) in [("admin", role(Role::Admin)), ("socket", Authority::Socket)] {
             let name = format!("{name}-{file}");
             let sent = manager.submit(on(&word, &name, replace(file, text)), NOW);
-            match (name.starts_with("admin") && proof, sent) {
+            match (name.starts_with("admin") && needs == Word::Proof, sent) {
                 (true, Err(CommandError::NotAllowed { missing })) => {
-                    assert_eq!(missing, admin(true));
+                    assert_eq!(missing, admin(Word::Proof));
                 }
                 (false, Ok(_)) => {}
                 (_, other) => panic!("{name}: {other:?}"),
@@ -478,7 +485,7 @@ fn an_admin_alone_changes_three_settings() {
             let days = |word| on(&word, "days-back", Payload::Rollback { to: first });
             let other = format!("max_retries = 3\n{text}");
             passes(&manager, on(&operator, "other", replace(file, &other)));
-            assert_eq!(missing(&manager, days(operator)), admin(false));
+            assert_eq!(missing(&manager, days(operator)), admin(Word::Role));
             passes(&manager, days(role(Role::Admin)));
         }
     }
@@ -521,7 +528,7 @@ fn each_file_belongs_to_a_part() {
         ("server.toml", part(Section::Resolver, Level::Modify)),
         ("node.toml", part(Section::Node, Level::Modify)),
         ("clients.toml", part(Section::Clients, Level::Modify)),
-        ("sign-in.toml", Touched::AdminOnly { proof: true }),
+        ("sign-in.toml", Touched::AdminOnly { needs: Word::Proof }),
     ] {
         let named = format!("[[source]]\nid = \"own\"\npath = \"{file}\"\n");
         let holds = |text| set(&[("blocking.toml", &named), (file, text)]);
@@ -703,7 +710,7 @@ fn an_operator_goes_back_from_a_damaged_revision() {
                         Payload::Rollback { to: other }
                     )
                 ),
-                Touched::AdminOnly { proof: false }
+                Touched::AdminOnly { needs: Word::Role }
             );
             passes(&manager, on(&role(Role::Operator), "back", back()));
         }
@@ -1115,7 +1122,7 @@ fn a_change_from_an_unknown_state_takes_every_right() {
         let files = set(&[("server.toml", text)]);
         let asked = manager.touched_from_unknown(current, &Side::of_set(&files));
         assert!(
-            asked.contains(&Touched::AdminOnly { proof: false }),
+            asked.contains(&Touched::AdminOnly { needs: Word::Role }),
             "{text}"
         );
         assert!(ask(&role(Role::Operator), &asked).is_err());
@@ -1131,19 +1138,19 @@ fn the_directory_says_the_days_where_nothing_is_published() {
     let (_dir, manager) = two_zones();
     let current = manager.generations.current().unwrap();
     let files = set(&[("server.toml", "")]);
-    let asks = |proof| {
+    let asks = |needs| {
         let touched = manager.touched_from_unknown(current, &Side::of_set(&files));
-        touched.contains(&Touched::AdminOnly { proof })
+        touched.contains(&Touched::AdminOnly { needs })
     };
-    assert!(!asks(false) && asks(true));
+    assert!(!asks(Word::Role) && asks(Word::Proof));
     let running = manager.generations.directory(current.unwrap());
     let own = std::fs::read(running.join("server.toml")).unwrap();
     for text in ["[audit]\nkeep_days = 3650\n", "[audit\n"] {
         std::fs::write(running.join("server.toml"), text).unwrap();
-        assert!(asks(false), "{text}");
+        assert!(asks(Word::Role), "{text}");
     }
     std::fs::write(running.join("server.toml"), own).unwrap();
-    assert!(!asks(false) && asks(true));
+    assert!(!asks(Word::Role) && asks(Word::Proof));
 }
 
 /// A generator of numbers with a seed, so a failure comes again.

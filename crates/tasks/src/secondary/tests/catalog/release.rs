@@ -86,10 +86,10 @@ async fn a_release_skips_the_gap() {
 /// applies after it. Break: release on the word of the server, or count the refused try.
 #[tokio::test(start_paused = true)]
 async fn a_release_takes_the_rights_of_its_person() {
-    use tadoru_core::rights::{Level, Rights, Section, Touched};
+    use tadoru_core::rights::{Level, Rights, Section, Touched, Word};
     let word = |level| config::Authority::Account {
         rights: Rights::on_section(Section::Zones, level).unwrap(),
-        proved: false,
+        word: Word::Role,
         read: std::time::Instant::now(),
     };
     let (server, members) = four().await;
@@ -110,7 +110,7 @@ async fn a_release_takes_the_rights_of_its_person() {
     // A release that waited too long for its turn changes nothing and spends no try either.
     let config::Authority::Account {
         rights,
-        proved,
+        word: shown,
         read,
     } = word(Level::Delete)
     else {
@@ -119,7 +119,7 @@ async fn a_release_takes_the_rights_of_its_person() {
     let read = read.checked_sub(config::RIGHTS_LAST).unwrap();
     let old = config::Authority::Account {
         rights,
-        proved,
+        word: shown,
         read,
     };
     for _ in 0..2 {

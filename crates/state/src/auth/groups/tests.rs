@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use tadoru_core::rights::Touched;
+use tadoru_core::rights::{Touched, Word};
 
 use super::*;
 use crate::auth::tests::{by, made, verifier};
@@ -230,7 +230,7 @@ fn a_group_never_makes_the_last_administrator() {
     let admins = group(&store, "admins", Role::Admin);
     join(&store, &admins.id, &bob.id);
     let rights = store.account_rights(&bob.id).unwrap().unwrap().rights();
-    assert!(rights.allows(&Touched::AdminOnly { proof: false }));
+    assert!(rights.allows(&Touched::AdminOnly { needs: Word::Role }));
 
     let demoted = Change {
         role: Some(Role::Viewer),

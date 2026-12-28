@@ -20,7 +20,7 @@ use tadoru_core::UnixSeconds;
 
 use axum::http::{HeaderMap, StatusCode, header};
 use state::TokenKind;
-use tadoru_core::rights::{Level, Rights, Section, Touched};
+use tadoru_core::rights::{Level, Rights, Section, Touched, Word};
 use tadoru_core::{Presented, Role, Secret, token_matches};
 
 use crate::ApiState;
@@ -452,7 +452,8 @@ impl Caller {
     /// Whether this caller has the role `admin`, of its own or from a group. The word of the kernel
     /// does not.
     pub(crate) fn administers(&self) -> bool {
-        self.rights.allows(&Touched::AdminOnly { proof: false })
+        self.rights
+            .allows(&Touched::AdminOnly { needs: Word::Role })
     }
 
     /// On whose word a command of this caller changes the server: the word of the kernel, or the
@@ -463,7 +464,7 @@ impl Caller {
             How::Local => config::Authority::Socket,
             How::Token | How::Session => config::Authority::Account {
                 rights: self.rights.clone(),
-                proved: false,
+                word: Word::Role,
                 read: self.read,
             },
         }
@@ -565,10 +566,13 @@ impl Caller {
             Touched::Zone(apex, level) => {
                 format!("the right `{}` on the zone {apex}", level.label())
             }
-            Touched::AdminOnly { proof: false } => String::from("the role `admin`, for a setting"),
-            Touched::AdminOnly { proof: true } => {
-                String::from("the role `admin` and a fresh proof, for a setting")
-            }
+            Touched::AdminOnly { needs } => String::from(match needs {
+                Word::Role => "the role `admin`, for a setting",
+                Word::Proof => "the role `admin` and a fresh proof, for a setting",
+                Word::ProofByPhone => {
+                    "the role `admin` and a fresh proof with a code of the phone, for a setting"
+                }
+            }),
         };
         self.refused(state, &words);
     }

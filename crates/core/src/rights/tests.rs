@@ -2,6 +2,8 @@
 
 use super::*;
 
+const WORDS: [Word; 3] = [Word::Role, Word::Proof, Word::ProofByPhone];
+
 fn apex(text: &str) -> Name<'static> {
     Name::from_text(text).unwrap()
 }
@@ -67,9 +69,10 @@ fn the_roles_have_the_rights_of_the_table() {
 fn only_the_role_admin_gives_what_no_right_gives() {
     let mut every = Rights::of_role(Role::Operator);
     every.add(&Rights::on_zone(apex("home.lan"), Level::Delete));
-    for proof in [true, false] {
-        let touched = Touched::AdminOnly { proof };
-        assert_eq!(Rights::of_role(Role::Admin).allows(&touched), !proof);
+    for needs in WORDS {
+        let touched = Touched::AdminOnly { needs };
+        let alone = needs == Word::Role;
+        assert_eq!(Rights::of_role(Role::Admin).allows(&touched), alone);
         for rights in [
             Rights::of_role(Role::Limited),
             Rights::of_role(Role::Viewer),
@@ -169,7 +172,7 @@ fn rights_add_up_and_their_order_has_no_meaning() {
                 .iter()
                 .map(|level| Touched::Zone(apex(name), *level))
         }))
-        .chain([true, false].map(|proof| Touched::AdminOnly { proof }));
+        .chain(WORDS.map(|needs| Touched::AdminOnly { needs }));
     for touched in asked {
         assert_eq!(
             sum.allows(&touched),
@@ -198,32 +201,35 @@ fn two_spellings_of_a_name_are_one_key() {
     }
 }
 
-/// An account needs the right, and the fresh proof too where a setting asks for it. The proof alone
-/// opens nothing. Break: let the proof stand for the role, or forget it.
+/// An admin needs a word that is as strong as the setting asks. A stronger word opens what a weaker one
+/// opens, and no word stands for the role. The table is written out by hand. Break: let the proof stand for
+/// the role, take each proof for one by the phone, or ask for the same word.
 #[test]
-fn an_account_needs_the_right_and_the_proof() {
-    for (role, proved, proof, wanted) in [
-        (Role::Admin, true, true, true),
-        (Role::Admin, false, true, false),
-        (Role::Admin, false, false, true),
-        (Role::Operator, true, true, false),
-        (Role::Operator, true, false, false),
-        (Role::Viewer, true, false, false),
-    ] {
-        let account = Authority::Account {
-            rights: Rights::of_role(role),
-            proved,
-            read: std::time::Instant::now(),
-        };
-        assert_eq!(
-            account.allows(&Touched::AdminOnly { proof }),
-            wanted,
-            "{role:?}, proved: {proved}, proof: {proof}"
-        );
+fn an_account_needs_the_right_and_a_word_that_is_strong_enough() {
+    let opens = [
+        (Word::Role, [true, false, false]),
+        (Word::Proof, [true, true, false]),
+        (Word::ProofByPhone, [true, true, true]),
+    ];
+    for role in [Role::Admin, Role::Operator, Role::Viewer, Role::Limited] {
+        for (word, wanted) in opens {
+            let account = Authority::Account {
+                rights: Rights::of_role(role),
+                word,
+                read: std::time::Instant::now(),
+            };
+            for (needs, opened) in WORDS.into_iter().zip(wanted) {
+                assert_eq!(
+                    account.allows(&Touched::AdminOnly { needs }),
+                    opened && role == Role::Admin,
+                    "{role:?} with {word:?} for {needs:?}"
+                );
+            }
+        }
     }
     let viewer = Authority::Account {
         rights: Rights::of_role(Role::Viewer),
-        proved: true,
+        word: Word::Proof,
         read: std::time::Instant::now(),
     };
     assert!(viewer.allows(&section(Section::Zones, Level::View)));
@@ -237,7 +243,7 @@ fn an_account_needs_the_right_and_the_proof() {
 fn an_account_with_one_zone_changes_that_zone_alone() {
     let account = Authority::Account {
         rights: Rights::on_zone(apex("home.lan"), Level::Modify),
-        proved: false,
+        word: Word::Role,
         read: std::time::Instant::now(),
     };
     for level in [Level::View, Level::Modify] {
@@ -249,7 +255,7 @@ fn an_account_with_one_zone_changes_that_zone_alone() {
         Touched::Zone(apex("lab.lan"), Level::Modify),
         section(Section::Zones, Level::View),
         section(Section::Zones, Level::Modify),
-        Touched::AdminOnly { proof: false },
+        Touched::AdminOnly { needs: Word::Role },
     ] {
         assert!(!account.allows(&touched), "{touched:?}");
     }
@@ -262,7 +268,7 @@ fn an_account_with_one_zone_changes_that_zone_alone() {
 fn the_socket_and_the_server_have_their_own_rules() {
     let operator = Authority::Account {
         rights: Rights::of_role(Role::Operator),
-        proved: true,
+        word: Word::Proof,
         read: std::time::Instant::now(),
     };
     for on in Section::ALL.iter().copied() {
@@ -274,8 +280,8 @@ fn the_socket_and_the_server_have_their_own_rules() {
             }
         }
     }
-    for proof in [true, false] {
-        let touched = Touched::AdminOnly { proof };
+    for needs in WORDS {
+        let touched = Touched::AdminOnly { needs };
         assert!(Authority::Socket.allows(&touched));
         assert!(Authority::Server.allows(&touched));
         assert!(!operator.allows(&touched));
@@ -334,7 +340,7 @@ fn the_rights_of_an_account_get_too_old() {
     let (read, limit) = (Instant::now(), Duration::from_secs(20));
     let account = Authority::Account {
         rights: Rights::of_role(Role::Admin),
-        proved: true,
+        word: Word::Proof,
         read,
     };
     let step = Duration::from_nanos(1);

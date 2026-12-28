@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use dns_proto::Name;
 use tadoru_core::UnixSeconds;
-use tadoru_core::rights::{Authority, Level, Rights, Section, Touched};
+use tadoru_core::rights::{Authority, Level, Rights, Section, Touched, Word};
 
 use super::tests::{adds, pending, start};
 use super::*;
@@ -23,7 +23,7 @@ fn on(zones: &[(&str, Level)]) -> Authority {
     }
     Authority::Account {
         rights,
-        proved: false,
+        word: Word::Role,
         read: std::time::Instant::now(),
     }
 }
@@ -31,7 +31,7 @@ fn on(zones: &[(&str, Level)]) -> Authority {
 fn section() -> Authority {
     Authority::Account {
         rights: Rights::on_section(Section::Zones, Level::Modify).unwrap(),
-        proved: false,
+        word: Word::Role,
         read: std::time::Instant::now(),
     }
 }
@@ -479,7 +479,7 @@ fn a_change_of_records_can_come_too_late() {
         let age = std::time::Duration::from_secs(seconds);
         Authority::Account {
             rights: Rights::on_zone(apex, Level::Modify),
-            proved: false,
+            word: Word::Role,
             read: std::time::Instant::now().checked_sub(age).unwrap(),
         }
     };

@@ -3,7 +3,7 @@
 
 use signer::SigningAlgorithm;
 use state::{NewOverride, OverrideEnd, OverrideWay};
-use tadoru_core::rights::{Authority, Level, Rights, Section};
+use tadoru_core::rights::{Authority, Level, Rights, Section, Word};
 use zone::PolicyAlgorithm;
 use zone::signed_file::Denial;
 
@@ -1067,7 +1067,7 @@ pub(super) fn account(rights: Rights, age: u64) -> Authority {
     let now = std::time::Instant::now();
     Authority::Account {
         rights,
-        proved: false,
+        word: Word::Role,
         read: now
             .checked_sub(std::time::Duration::from_secs(age))
             .unwrap(),

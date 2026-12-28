@@ -7,7 +7,7 @@ use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
 use http_body_util::BodyExt as _;
 use state::{Grants, GroupMade, Holder, MemberAdded, RightsSet};
-use tadoru_core::rights::{Level, Rights, Section, Touched};
+use tadoru_core::rights::{Level, Rights, Section, Touched, Word};
 use tadoru_core::{Role, UnixSeconds};
 use tower::ServiceExt as _;
 
@@ -259,7 +259,9 @@ fn no_old_role_gained_or_lost_a_route() {
             let need = need_of(row);
             let now = match on_the_section(need) {
                 Some((section, level)) => rights.allows(&Touched::Section(section, level)),
-                None => need != Needs::Admin || rights.allows(&Touched::AdminOnly { proof: false }),
+                None => {
+                    need != Needs::Admin || rights.allows(&Touched::AdminOnly { needs: Word::Role })
+                }
             };
             assert_eq!(now, before, "{} {} for {role:?}", row.0, row.1);
         }

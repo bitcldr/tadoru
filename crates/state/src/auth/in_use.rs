@@ -295,6 +295,11 @@ impl PersonProved {
         }
     }
 
+    /// Whether the proof has a code of the second factor.
+    pub(super) fn has_code(&self) -> bool {
+        self.0.code.is_some()
+    }
+
     /// Whether the code of the proof is a recovery code.
     pub(super) fn has_recovery_code(&self) -> bool {
         (self.0.code.as_ref()).is_some_and(CodeChecked::is_recovery)

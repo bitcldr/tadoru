@@ -6,7 +6,7 @@
 use std::time::Instant;
 
 use tadoru_core::acme::AcmeOutcome;
-use tadoru_core::rights::{Authority, Level, Rights, Section};
+use tadoru_core::rights::{Authority, Level, Rights, Section, Word};
 use zone_store::secondary_copies::Checked;
 
 use super::copies::*;
@@ -348,13 +348,9 @@ fn the_staged_row_of_the_open_change_refuses_nothing() {
         // answer that the gate gives.
         let none = || {
             let rights = Rights::default();
-            let proved = false;
+            let word = tadoru_core::rights::Word::Role;
             let read = Instant::now();
-            let word = Authority::Account {
-                rights,
-                proved,
-                read,
-            };
+            let word = Authority::Account { rights, word, read };
             (by_hand(), word, tadoru_core::Acting::server())
         };
         let hidden = |refused: Option<CommandError>| {
@@ -404,7 +400,7 @@ fn the_answer_of_a_rollback_takes_the_rights_of_its_first_try() {
         hold(manager, Some(state));
         let history = Authority::Account {
             rights: Rights::on_section(Section::History, Level::Modify).unwrap(),
-            proved: false,
+            word: Word::Role,
             read: Instant::now(),
         };
         let hidden = manager.submit(back(history), now);
