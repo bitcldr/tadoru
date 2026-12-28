@@ -300,11 +300,18 @@ async fn every_release_gets_an_answer() {
         let _ = held.recv_timeout(Duration::from_secs(120));
     }));
     server.load(X, 3, &members[..1]);
-    server
-        .until("a held round", Duration::from_secs(30), |_| {
-            entered.load(Ordering::SeqCst)
-        })
-        .await;
+    // The held round is on a blocking thread, and no sleep on the paused clock ends beside it. So this
+    // moves the clock by hand, and only until a round started.
+    let end = std::time::Instant::now() + Duration::from_secs(60);
+    while !entered.load(Ordering::SeqCst) {
+        assert!(std::time::Instant::now() < end, "no round is held");
+        let hooks = server.hooks();
+        if hooks.rounds_started.load(Ordering::SeqCst) == hooks.rounds_joined.load(Ordering::SeqCst)
+        {
+            tokio::time::advance(Duration::from_millis(250)).await;
+        }
+        tokio::task::yield_now().await;
+    }
     let mut answers: Vec<_> = (0..17).map(|_| server.send_release(X, digest)).collect();
     // The held round runs on a blocking thread, which holds the paused clock still, so the wait
     // for the answer of the last release yields in real time.
@@ -321,8 +328,8 @@ async fn every_release_gets_an_answer() {
         tokio::task::yield_now().await;
     };
     assert_eq!(answer, CatalogReleased::Busy);
-    // The hook takes it, unless its bound of real time ended first under a loaded machine.
-    let _ = hold.send(());
+    // The hook takes it, so the round was held while the releases came.
+    hold.send(()).unwrap();
 
     // The first release syncs, and the round panics after its submit returns.
     server
