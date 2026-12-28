@@ -11,7 +11,7 @@ use crate::command::signing::ds_gone::{LookRoute, NoParentSaid, NotYet};
 use crate::command::signing::guard::hooks::after_judged;
 use crate::command::signing::rollover::hooks::{IN_WRITE, OLD_AT};
 use crate::command::witness::apex_key;
-use crate::command::{DsTimes, ParentKind, SigningShown, StopReason, StopWait};
+use crate::command::{DsTimes, ParentKind, SignWarning, SigningShown, StopReason, StopWait};
 use crate::command::{
     KeyFileFault, LookKeyFault, LookNotWritten, LookRead, LookUnread, LookWrite, SignedZone,
 };
@@ -1249,7 +1249,7 @@ fn the_read_says_what_the_end_of_signing_meets() {
     store(&SigningWait {
         boot_id: [0; 16],
         boot_ms: 0,
-        ..short
+        ..short.clone()
     });
     assert_eq!(stands(&server), said(StopReason::Standing, days(3, 10)));
     store(&SigningWait {
@@ -1265,6 +1265,19 @@ fn the_read_says_what_the_end_of_signing_meets() {
     assert_eq!(stands(&server), said(StopReason::OldLook, days(10, 10)));
     store(&whole);
     assert_eq!(stands(&server), said(StopReason::Over, days(10, 10)));
+
+    // A write that takes the last look away did not end, so the row can lack it.
+    let signing = server.manager.zones().signing();
+    store(&short);
+    let row = rows(&disk).waits.into_iter().next().unwrap();
+    signing.write_failed(&row);
+    assert_eq!(stands(&server), said(StopReason::Standing, days(3, 10)));
+    signing.write_ended(&row);
+    store(&whole);
+    let row = rows(&disk).waits.into_iter().next().unwrap();
+    signing.write_failed(&row);
+    assert_eq!(stands(&server), said(StopReason::NotLast, days(10, 10)));
+    signing.write_ended(&row);
 
     let row = rows(&disk).waits.into_iter().next().unwrap();
     server.manager.zones().signing().old_coming(&row);
@@ -1308,4 +1321,28 @@ fn the_read_names_the_parent_of_a_name() {
     super::thaws::freeze(&server);
     let frozen = shown(&server, &id()).stop_wait.unwrap();
     assert_eq!(frozen.reason, StopReason::Frozen);
+}
+
+/// The read warns of no proof of time until a person resumes the clock, and not where a time client
+/// set it.
+/// Breaks: the resume is not read. The gate is not read.
+#[test]
+fn the_time_warning_ends_with_a_resume() {
+    let disk = public();
+    let server = disk.start(T0);
+    let warns = |gate| {
+        let signing = server.manager.zones().signing();
+        let shown = signing.shown(&public_id(), gate, None).unwrap();
+        shown.warnings.contains(&SignWarning::NoProofOfTime)
+    };
+    assert!(warns(tadoru_core::Clock::Assumed));
+    assert!(!warns(tadoru_core::Clock::Synchronized));
+    server
+        .manager
+        .signing_clock
+        .get()
+        .unwrap()
+        .resume()
+        .unwrap();
+    assert!(!warns(tadoru_core::Clock::Assumed));
 }

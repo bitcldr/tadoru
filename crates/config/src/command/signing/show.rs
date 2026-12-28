@@ -279,7 +279,8 @@ impl SigningStop {
 pub enum SignWarning {
     /// Nothing says which names were served signed or are held, so this one can be.
     FactsUnknown,
-    /// The host has no proof of its time, so no wait ends after a start before a person says so.
+    /// The host has no proof of its time and no person resumed the clock since the start, so no wait
+    /// ends before one does.
     NoProofOfTime,
     /// With no contact, a secondary can serve signatures that ended. Both are in seconds.
     ExpireTooLong { expire: u32, at_most: u32 },
@@ -440,7 +441,7 @@ impl SigningHandle<'_> {
                     state: key.state(),
                 })
                 .collect(),
-            warnings: warnings(&facts, is_known, &retired, gate)
+            warnings: warnings(&facts, is_known, &retired, self.manager.lacks_time(gate))
                 .into_iter()
                 .chain(is_other.then_some(SignWarning::OtherKeyFile))
                 .chain(differs.then_some(SignWarning::OtherPolicy))
@@ -525,6 +526,16 @@ impl Locked<'_> {
 }
 
 impl ConfigManager {
+    /// Whether no time client set the clock, by `gate`, and no person resumed it in this run. It reads
+    /// what the clock said last and takes no lock.
+    fn lacks_time(&self, gate: Clock) -> bool {
+        let is_resumed = || {
+            let clock = self.signing_clock.get();
+            clock.is_some_and(|clock| clock.snapshot().resumed)
+        };
+        gate == Clock::Assumed && !is_resumed()
+    }
+
     /// What the running `zone.toml` of `id` would sign with, or `None` where it does not read.
     fn declared_values(&self, id: &ZoneId) -> Option<zone::SigningPolicy> {
         let revision = self.generations.current().ok().flatten()?;
@@ -571,13 +582,13 @@ fn warnings(
     facts: &Facts,
     is_known: bool,
     retired: &Result<RetiredFiles, KeyFileFault>,
-    gate: Clock,
+    lacks_time: bool,
 ) -> Vec<SignWarning> {
     let mut warnings = Vec::new();
     if !is_known {
         warnings.push(SignWarning::FactsUnknown);
     }
-    if gate == Clock::Assumed {
+    if lacks_time {
         warnings.push(SignWarning::NoProofOfTime);
     }
     if let (Some(policy), Some(served)) = (&facts.policy, &facts.served)

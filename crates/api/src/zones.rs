@@ -99,8 +99,9 @@ pub struct ZoneRow {
     pub enabled: bool,
     /// How the records of the zone change.
     pub state: ZoneEdits,
-    /// Whether the zone serves a signed version now. It is false for a zone that asks for a
-    /// signature and serves none, for a held name, and for a zone turned off or stopped.
+    /// Whether the zone serves a signed version now. It is also true for a secondary zone whose
+    /// primary signs it. It is false for a zone that asks for a signature and serves none, for a held
+    /// name, and for a zone turned off or stopped.
     pub signed: bool,
     /// `true` where this server can sign the zone: a primary zone, on `GET /api/zones/{id}` alone.
     /// Absent where the server does not sign zones, and for each other kind. It says nothing of

@@ -90,12 +90,14 @@ pub struct ZoneSigning {
     #[schema(nullable = false, example = "public")]
     pub parent_kind: Option<&'static str>,
     /// What the parent showed at the last look at this zone and this key file. Absent until a look
-    /// ran since the start of the server.
+    /// ran since the start of the server. Also absent for a held name and where the key file does not
+    /// read, and an absent one then says nothing of the parent.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub parent: Option<ParentRow>,
     /// The algorithm that `[signing]` of `zone.toml` asks for, with the default filled in, also
     /// where it asks for no signature. Present for a primary zone, as `denial` and `signature_days`.
+    /// The three are absent where `zone.toml` does not read.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false, example = "ecdsap256sha256")]
     pub algorithm: Option<&'static str>,
@@ -109,7 +111,9 @@ pub struct ZoneSigning {
     pub signature_days: Option<u16>,
     /// Where a change that ends the signing stands, judged as that change is. The read asks for no
     /// look at the parent. Present while the server runs, for a zone that asks for a signature and
-    /// whose name was served signed or is held.
+    /// whose name was served signed or is held. Also absent while a change of the signing is open and
+    /// where the facts of the signing are not known. A client reads an absent one as a wait that is
+    /// not over.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub stop_wait: Option<StopWaitRow>,
@@ -407,7 +411,8 @@ pub struct SigningWarningRow {
 pub enum SigningWarningCode {
     /// Nothing says which names were served signed or are held, so this one can be.
     FactsUnknown,
-    /// The host has no proof of its time, so after a start no wait ends before a person says so.
+    /// The host has no proof of its time and no person resumed the clock since the start, so no wait
+    /// ends before one does.
     NoProofOfTime,
     /// A secondary with no contact can serve signatures that ended.
     ExpireTooLong,

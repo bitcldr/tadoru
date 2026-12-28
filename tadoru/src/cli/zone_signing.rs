@@ -469,8 +469,8 @@ fn warning_words(code: &str, warning: &Value, answer: &Value) -> String {
             "nothing says which names were served signed or are held, so this one can be",
         ),
         "no_proof_of_time" => String::from(
-            "this host has no proof of its time. After each start, no wait ends before you run \
-             `tadoru zone clock resume`",
+            "this host has no proof of its time, so no wait ends before you run `tadoru zone clock \
+             resume`. Each start of the server needs it again",
         ),
         "expire_too_long" => format!(
             "the EXPIRE of the SOA record is {} days. A secondary with no contact can then serve \

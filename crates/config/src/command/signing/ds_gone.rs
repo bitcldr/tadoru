@@ -330,9 +330,8 @@ impl Locked<'_> {
         if self.renewal_marks.old_seen.stops(wait) {
             return Err(NotYet::SeenAgain);
         }
-        if self.renewal_marks.old_seen.is_unsure(wait) {
-            return Err(NotYet::NotLast);
-        }
+        // The row can lack what the last look found, so a whole wait in it ends nothing.
+        let is_unsure = self.renewal_marks.old_seen.is_unsure(wait);
         let parent = rows.parents.iter().find(|row| row.apex == apex);
         let ttl = parent.map(|row| row.ds_ttl).unwrap_or_default();
         // A larger TTL can have come since the row got its length.
@@ -345,13 +344,13 @@ impl Locked<'_> {
         });
         if proved < needed {
             let left = needed - proved;
-            return Err(match wait.boot_id == [0; 16] {
+            return Err(match is_unsure || wait.boot_id == [0; 16] {
                 true => NotYet::Stands(left),
                 false => NotYet::Runs(left),
             });
         }
         // A look that says nothing keeps the time and takes away its boot.
-        if wait.boot_id == [0; 16] {
+        if is_unsure || wait.boot_id == [0; 16] {
             return Err(NotYet::NotLast);
         }
         let clock = self.signing_clock.get().ok_or(NotYet::Clock)?;

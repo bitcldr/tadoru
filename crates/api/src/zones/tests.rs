@@ -1880,3 +1880,18 @@ fn a_zone_with_no_copy_shows_no_serial() {
     assert_eq!(primary.serving, Some(crate::routes::ZoneState::Stopped));
     assert_eq!(primary.reason.as_deref(), Some(zone::Zone::UNLOADED));
 }
+
+/// A secondary zone serves the signed version that its primary made, so its row says `signed`. Breaks:
+/// only a zone that this server signs reads as signed. A zone with no signature reads as signed.
+#[test]
+fn a_secondary_with_a_signed_copy_is_signed() {
+    let id = zone::ZoneId::new("copy").unwrap();
+    let name = dns_proto::Name::from_text("copy.test.").unwrap();
+    let text = "$TTL 300\n@ IN SOA ns admin 1 3600 600 604800 60\n@ IN NS ns\nns IN A 192.0.2.1\n";
+    let plain = zone::Zone::read(id.clone(), name.clone(), text).unwrap();
+    let signed = |zone: &zone::Zone| super::row_of(zone, super::ZoneKind::Secondary, None).signed;
+    assert!(!signed(&plain));
+    let records = zone::fixtures::signed_copy(&plain, &[zone::fixtures::CopyChain::Nsec], 1);
+    let copy = zone::copy::Copy::whole_signed(id, name, records).unwrap();
+    assert!(signed(&copy.into_zone()));
+}
