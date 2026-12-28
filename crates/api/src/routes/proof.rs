@@ -219,13 +219,18 @@ pub(crate) fn session_alone(caller: &Caller) -> Result<(), Problem> {
     if caller.how == How::Session {
         return Ok(());
     }
-    Err(Problem::new(
+    Err(needs_a_person())
+}
+
+/// The 403 of an API token where the request needs a person.
+pub(super) fn needs_a_person() -> Problem {
+    Problem::new(
         StatusCode::FORBIDDEN,
         "proof-needed",
         "This needs a person who is logged in",
         "an API token cannot do this, even with the right password. Log in, and send the session cookie \
          with its forgery token",
-    ))
+    )
 }
 
 /// Check `proof` for the person behind `caller`, where a code of the phone and a recovery code are both good.

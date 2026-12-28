@@ -259,10 +259,10 @@ The value is the scheme, the host and the port alone. The server takes the spell
 lower case, no `/` at the end, and no `:443`. An IPv6 address is in its short form with no part in dots, such
 as `https://[::ffff:c000:201]`. A refusal says so, and repeats no part of the value.
 
-It has no default. No account can change it through the API in this version, and also not an administrator: the
-answer is 403 `not-permitted`. The same is true for a rollback that changes it. Edit the file by hand, or use the
-socket, because these belong to the owner of the machine. An older
-release does not know the setting and refuses the file, so delete the line before you go back to one.
+It has no default. Through the API, an administrator alone changes it, with the
+[password again](accounts.md#your-password-again), and the same is true for a rollback that changes it. For each other
+account the answer is 403 `not-permitted`. A hand edit and the socket need no password, because these belong to the
+owner of the machine. An older release does not know the setting and refuses the file, so delete the line before you go back to one.
 
 ### The waits of a TCP connection
 
@@ -3325,8 +3325,10 @@ other key that is not in the table. No refusal, no log line and no history entry
 wrote there. The history gives an address of a provider only where it is a host and a port alone, and says
 of the other texts that they changed. The preview of a rollback shows the same, also to an administrator.
 
-No account can change this file through the API in this version, also not through a rollback: the answer is 403
-`not-permitted`. To change it, edit it by hand: the watcher takes your save, as it does for each file.
+To change this file, edit it by hand: the watcher takes your save, as it does for each file. The API has no route
+that sets it in this version. An administrator can go back to a revision with another `sign-in.toml` through the
+API, with the [password again](accounts.md#your-password-again). For each other account the answer is 403
+`not-permitted`.
 
 The whole name is reserved. A directory called `sign-in.toml` and another spelling, such as `Sign-In.toml`, have
 the same protection, and a change cannot add one of them beside the file. An older build can have left one there.

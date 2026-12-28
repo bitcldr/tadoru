@@ -25,6 +25,7 @@ pub mod auth;
 pub mod blocking_refresh;
 pub mod cache;
 pub mod catalog;
+mod changes_running;
 #[cfg(any(feature = "console", test))]
 pub mod console;
 pub mod debug_report;
@@ -45,6 +46,7 @@ pub mod node_pkcs12;
 pub mod node_secrets;
 mod pin_shape;
 pub mod problem;
+pub mod proof_header;
 pub mod quic;
 pub mod reference;
 pub mod routes;

@@ -336,6 +336,10 @@ pub struct Route {
     /// Whether a session alone calls the route: a person who then shows a proof. The guard refuses an API
     /// token before it reads the body, so nothing that a token sends is looked at.
     pub session_alone: bool,
+    /// Whether the route takes the proof of a person in the header `Tadoru-Proof`
+    /// ([`crate::proof_header`]). The guard takes the header out of each request, and refuses it here where
+    /// this is `false`.
+    pub header_proof: bool,
     /// Where the audit has a row of what the route does.
     pub ledger: Ledger,
 }
@@ -400,6 +404,7 @@ const fn read(path: &'static str, needs: Needs, socket: bool) -> Route {
         body: 0,
         wiped: false,
         session_alone: false,
+        header_proof: false,
         ledger: Ledger::None("a read"),
     }
 }
@@ -415,6 +420,7 @@ const fn socket_read(path: &'static str, needs: Needs) -> Route {
         body: 0,
         wiped: false,
         session_alone: false,
+        header_proof: false,
         ledger: Ledger::None("a read"),
     }
 }
@@ -436,6 +442,7 @@ const fn change(
         body,
         wiped: false,
         session_alone: false,
+        header_proof: false,
         ledger,
     }
 }
@@ -452,6 +459,7 @@ const fn signing_override(path: &'static str, ledger: Ledger) -> Route {
         body: SMALL_BODY,
         wiped: false,
         session_alone: false,
+        header_proof: false,
         ledger,
     }
 }
@@ -474,6 +482,7 @@ const fn secret_change(
         body,
         wiped: true,
         session_alone: false,
+        header_proof: false,
         ledger,
     }
 }
@@ -496,7 +505,16 @@ const fn person_change(
         body,
         wiped: true,
         session_alone: true,
+        header_proof: false,
         ledger,
+    }
+}
+
+impl Route {
+    /// The route, with a proof in the header `Tadoru-Proof` where its change needs one.
+    const fn with_header_proof(mut self) -> Self {
+        self.header_proof = true;
+        self
     }
 }
 
@@ -637,7 +655,8 @@ pub const ROUTES: &[Route] = &[
         true,
         SETTINGS_BODY,
         Ledger::Commands,
-    ),
+    )
+    .with_header_proof(),
     change(
         Method::PUT,
         "/api/node",
@@ -645,7 +664,8 @@ pub const ROUTES: &[Route] = &[
         true,
         SETTINGS_BODY,
         Ledger::Commands,
-    ),
+    )
+    .with_header_proof(),
     change(
         Method::PATCH,
         "/api/blocking",
@@ -717,7 +737,8 @@ pub const ROUTES: &[Route] = &[
         true,
         SMALL_BODY,
         Ledger::Commands,
-    ),
+    )
+    .with_header_proof(),
     change(
         Method::POST,
         "/api/blocking/sources/{id}/refresh",
@@ -864,6 +885,7 @@ pub const ROUTES: &[Route] = &[
         body: config::KeyImport::MAX_OCTETS,
         wiped: true,
         session_alone: false,
+        header_proof: false,
         ledger: Ledger::Commands,
     },
     change(
@@ -1219,6 +1241,7 @@ pub fn row(method: &Method, template: &str) -> Option<&'static Route> {
             body: 0,
             wiped: false,
             session_alone: false,
+            header_proof: false,
             ledger: Ledger::None("a route of a test"),
         });
     }
@@ -1247,6 +1270,8 @@ pub async fn role(
     next: axum::middleware::Next,
 ) -> axum::response::Response {
     use axum::response::IntoResponse;
+    // Before anything else, so nothing past this line can log the header, hash it or store it.
+    let shown = crate::proof_header::take_out(request.headers_mut());
     // The head of the request, before the proof of the caller, for a route whose one deadline
     // counts from it.
     request
@@ -1261,6 +1286,11 @@ pub async fn role(
     if let Some(needs) = needs {
         request.extensions_mut().insert(needs);
     }
+    let takes = request
+        .extensions()
+        .get::<axum::extract::MatchedPath>()
+        .and_then(|matched| row(request.method(), matched.as_str()))
+        .is_some_and(|route| route.header_proof);
     #[cfg(test)]
     crate::list_upload::route::hooks::proving(request.uri().path()).await;
     #[cfg(test)]
@@ -1279,6 +1309,14 @@ pub async fn role(
             Ok(judged) => judged,
             Err(problem) => return problem.into_response(),
         };
+        // After the proof of the caller, so who proved nothing hears the 401 of each route.
+        match shown.read(takes) {
+            Ok(Some(proof)) => {
+                request.extensions_mut().insert(proof);
+            }
+            Ok(None) => {}
+            Err(problem) => return problem.into_response(),
+        }
         let answer = next.run(request).await;
         // The zone can have got another name while the request ran. Then a refusal for a missing right
         // comes from a zone that this caller cannot view, and has to say what an absent one says.
@@ -1466,6 +1504,8 @@ pub struct Budgets {
     large: std::sync::Arc<tokio::sync::Semaphore>,
     /// The place of the import of a signing key, of which one runs at a time.
     imports: std::sync::Arc<tokio::sync::Semaphore>,
+    /// The keyed changes that run with a proof.
+    running: std::sync::Arc<crate::changes_running::Running>,
 }
 
 impl Default for Budgets {
@@ -1475,11 +1515,17 @@ impl Default for Budgets {
             protected: std::sync::Arc::new(tokio::sync::Semaphore::new(PROTECTED_BUDGET)),
             large: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
             imports: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
+            running: std::sync::Arc::default(),
         }
     }
 }
 
 impl Budgets {
+    /// The keyed changes that run with a proof.
+    pub(crate) fn running(&self) -> &std::sync::Arc<crate::changes_running::Running> {
+        &self.running
+    }
+
     /// The place of an import of a signing key, or `None` where one runs. It bounds the load of RSA
     /// keys, which makes a signature each.
     pub(crate) fn import_place(&self) -> Option<tokio::sync::OwnedSemaphorePermit> {

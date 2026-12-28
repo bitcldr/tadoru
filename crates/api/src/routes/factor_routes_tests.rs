@@ -50,7 +50,7 @@ impl Coded {
     }
 
     /// A session of `account`, which ends at `ends`.
-    fn session_of(&self, account: &str, ends: i64) -> Builder {
+    pub(super) fn session_of(&self, account: &str, ends: i64) -> Builder {
         let (presented, whole) = tadoru_core::Presented::generate();
         let mark = self.state.auth.account(account).unwrap().unwrap().mark;
         let session = state::Session {
@@ -88,7 +88,7 @@ impl Coded {
     }
 
     /// Whether `text` is a code of the tester that is not used yet.
-    fn is_good(&self, text: &str) -> bool {
+    pub(super) fn is_good(&self, text: &str) -> bool {
         let key = self
             .state
             .seal_key
@@ -104,7 +104,7 @@ impl Coded {
     }
 
     /// All that a refusal must leave: the accounts with their marks, the histories, the factor and the codes.
-    fn kept(&self) -> String {
+    pub(super) fn kept(&self) -> String {
         format!(
             "{} {:?} {:?}",
             self.all(),

@@ -930,9 +930,9 @@ async fn a_change_is_judged_on_the_word_of_its_caller() {
     assert_eq!(status, StatusCode::OK, "{body}");
 }
 
-/// No route gives a proof, so an admin changes neither `sign-in.toml` nor `console_url` through the API: each
-/// way is a 403 that leaves the revision and the ledger alone. The socket does both. Break: the word of a
-/// caller of the API is a proof.
+/// A caller of the API has no word of a proof by its role alone, so an admin with a token changes neither
+/// `sign-in.toml` nor `console_url`: each way is a 403 that leaves the revision and the ledger alone. The socket
+/// does both. Break: the word of a caller of the API is a proof.
 #[tokio::test]
 async fn an_admin_alone_changes_nothing_of_who_signs_in() {
     let (_dir, state, token, id) = limited();
@@ -983,7 +983,10 @@ async fn an_admin_alone_changes_nothing_of_who_signs_in() {
         request.headers_mut().insert("authorization", bearer);
         let (status, body) = answer(&api, request).await;
         assert_eq!(status, StatusCode::FORBIDDEN, "{change:?}: {body}");
-        assert!(body.contains("a fresh proof"), "{change:?}: {body}");
+        assert!(
+            body.contains("/problems/proof-needed"),
+            "{change:?}: {body}"
+        );
         assert_eq!(rows(), before, "{change:?}");
         assert_eq!(state.live.revision(), new, "{change:?}");
     }
@@ -1112,4 +1115,16 @@ fn one_place_makes_the_word_of_a_command() {
         makers.iter().all(|(file, _)| file == "auth.rs"),
         "{makers:?}"
     );
+    // The word of a proof comes from the act that uses the proof up, and one place puts it into a command.
+    for (part, place) in [
+        (".spend_for_change(", "proved_change.rs"),
+        (".authority = ", "routes.rs"),
+    ] {
+        let places: Vec<_> = production()
+            .into_iter()
+            .flat_map(|(path, text)| vec![path; text.matches(part).count()])
+            .collect();
+        assert_eq!(places.len(), 1, "{part}: {places:?}");
+        assert!(places[0].ends_with(place), "{part}: {places:?}");
+    }
 }

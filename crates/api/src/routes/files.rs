@@ -15,9 +15,10 @@ use axum::response::IntoResponse;
 use config::Payload;
 use serde::Serialize;
 
+use super::proved_change::Showing;
 use super::{
     Applied, BlockedMode, GroupSources, PrivateRelay, QueryColumn, StillStored, apply,
-    apply_and_say, now_seconds, tagged,
+    apply_and_say, now_seconds, proved_change, tagged,
 };
 use crate::guard::Charge;
 use crate::problem::Problem;
@@ -740,6 +741,7 @@ pub(super) async fn still_carried(
     params(
         ("if-match" = Option<String>, Header, description = "The ETag of a read of the configuration, as the read gave it, or a list of such tags. It names the revision and its record. A change written against a tag that does not run is refused with 409"),
         ("idempotency-key" = Option<String>, Header, description = "Names this change, so sending it again answers with the first outcome rather than applying it twice"),
+        ("tadoru-proof" = Option<String>, Header, description = "Needed where the change sets another `console_url`, and a session alone can send it. The JSON object with `password`, the current password of your own account, and with a second factor `code`, in base64url with no padding, 8 KiB at most. A proof that comes is always checked and used, also where the change does not need it. It is used once, also where the change then fails. A repeat with the same `Idempotency-Key` needs none"),
         ("x-csrf-token" = Option<String>, Header, description = "The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token"),
     ),
     request_body(
@@ -749,15 +751,15 @@ pub(super) async fn still_carried(
     ),
     responses(
         (status = 200, body = Applied, description = "Applied, with the revision it became", example = json!({"revision": 2, "command": "api:9f31c0a7de54b18e2b7ac641", "warnings": []})),
-        (status = 400, body = Problem, content_type = "application/problem+json", description = "A body or a header this cannot read"),
+        (status = 400, body = Problem, content_type = "application/problem+json", description = "A body or a header this cannot read. Or: `Tadoru-Proof` came twice or is no proof (`bad-request`)"),
         (status = 415, body = Problem, content_type = "application/problem+json", description = "The content type is not one this route takes. A JSON body needs `application/json`, and a configuration file is sent as text"),
-        (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
-        (status = 403, body = Problem, content_type = "application/problem+json", description = "An account that is no admin, whose change gives what an admin alone gives (`needs-admin`): `private = true` on a source, a url outside the catalog of known lists through the outbound proxy, or url fetches through a proxy that no list fetch of the revision that runs went through, that the revision that runs does not hold already. Its `sources` lists each source as `id` and `grant`, which is `private`, `proxied` or `proxy`"),
+        (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows. Or: the password in `Tadoru-Proof` is not the one of your account, which counts as a failed login. Or: your account has a second factor, and the proof has no code (`code-needed`), or a wrong or a used one (`code-wrong`). Each of these has `setting` set to `proof`. Or: your account, your role or your session changed during the request, and neither the change nor the code was used"),
+        (status = 403, body = Problem, content_type = "application/problem+json", description = "An account that is no admin, whose change gives what an admin alone gives (`needs-admin`): `private = true` on a source, a url outside the catalog of known lists through the outbound proxy, or url fetches through a proxy that no list fetch of the revision that runs went through, that the revision that runs does not hold already. Its `sources` lists each source as `id` and `grant`, which is `private`, `proxied` or `proxy`. Or: an administrator changed who can log in and sent no `Tadoru-Proof` (`proof-needed`, with `setting` set to `proof`). An API token gets the same type with no `setting`, also with a proof. Who is no administrator gets `not-permitted` for such a change"),
         (status = 409, body = Problem, content_type = "application/problem+json", description = "A revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, a weak tag, or an empty list), a change already refused, or a key that names a change of the records of a zone"),
-        (status = 422, body = Problem, content_type = "application/problem+json", description = "A setting the server cannot use"),
-        (status = 503, body = Problem, content_type = "application/problem+json", description = "Not settled inside the write timeout, and the outcome is unknown. Or the change waited 20 seconds for its turn (`out-of-time`): it was refused and changed nothing, so send it again. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back"),
+        (status = 422, body = Problem, content_type = "application/problem+json", description = "A setting the server cannot use. Or: the proof has a `code` that is no code (`invalid-code`)"),
+        (status = 503, body = Problem, content_type = "application/problem+json", description = "Not settled inside the write timeout, and the outcome is unknown. Or the change waited 20 seconds for its turn (`out-of-time`): it was refused and changed nothing, so send it again. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back. Or: a change with the same `Idempotency-Key` runs with a proof (`still-writing`), or the server runs 256 changes with a proof (`changes-busy`). Then the proof of this request was not used. Or: too many passwords are being checked at once. Or: the clock of the server is wrong, so no code of a phone is judged (`clock-wrong`)"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "Recording the change failed, or reading the credential failed"),
-        (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
+        (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait. Or: too many wrong passwords in proofs. Or: your account had 10 wrong codes in the last 24 hours, so no code of a phone is judged (`too-many-codes`). `Retry-After` has the wait"),
     ),
 )]
 pub(super) async fn patch_node(
@@ -765,7 +767,7 @@ pub(super) async fn patch_node(
     headers: HeaderMap,
     local: auth::FromSocket,
     client: crate::guard::Client,
-    charge: Option<axum::Extension<Arc<Charge>>>,
+    showing: Showing,
     body: axum::body::Bytes,
 ) -> axum::response::Response {
     let caller = match auth::writer_or_socket(
@@ -789,17 +791,10 @@ pub(super) async fn patch_node(
         Ok(body) => body,
         Err(problem) => return problem.into_response(),
     };
-    let keep = charge.map(|axum::Extension(charge)| charge);
-    patch_file(
-        &state,
-        &headers,
-        SettingsFile::Node,
-        &body,
-        &caller,
-        Vec::new(),
-        keep,
-    )
-    .await
+    match settings_payload(&headers, SettingsFile::Node.path(), &body) {
+        Ok(payload) => proved_change::apply(&state, &headers, payload, &caller, showing).await,
+        Err(problem) => problem.into_response(),
+    }
 }
 
 /// Replace the whole file with the text in the body.
@@ -867,6 +862,7 @@ pub(super) async fn replace_server(
     params(
         ("if-match" = Option<String>, Header, description = "The ETag of a read of the configuration, as the read gave it, or a list of such tags. It names the revision and its record. A change written against a tag that does not run is refused with 409"),
         ("idempotency-key" = Option<String>, Header, description = "Names this change, so sending it again answers with the first outcome rather than applying it twice"),
+        ("tadoru-proof" = Option<String>, Header, description = "Needed where the change sets another `console_url`, and a session alone can send it. The JSON object with `password`, the current password of your own account, and with a second factor `code`, in base64url with no padding, 8 KiB at most. A proof that comes is always checked and used, also where the change does not need it. It is used once, also where the change then fails. A repeat with the same `Idempotency-Key` needs none"),
         ("x-csrf-token" = Option<String>, Header, description = "The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token"),
     ),
     request_body(
@@ -877,14 +873,14 @@ pub(super) async fn replace_server(
     ),
     responses(
         (status = 200, body = Applied, description = "Applied, with the revision it became", example = json!({"revision": 2, "command": "api:c8a4f61b0d97e532ab146d80", "warnings": []})),
-        (status = 400, body = Problem, content_type = "application/problem+json", description = "A body or a header this cannot read"),
-        (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
-        (status = 403, body = Problem, content_type = "application/problem+json", description = "An account that is no admin, whose change gives what an admin alone gives (`needs-admin`): `private = true` on a source, a url outside the catalog of known lists through the outbound proxy, or url fetches through a proxy that no list fetch of the revision that runs went through, that the revision that runs does not hold already. Its `sources` lists each source as `id` and `grant`, which is `private`, `proxied` or `proxy`"),
+        (status = 400, body = Problem, content_type = "application/problem+json", description = "A body or a header this cannot read. Or: `Tadoru-Proof` came twice or is no proof (`bad-request`)"),
+        (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows. Or: the password in `Tadoru-Proof` is not the one of your account, which counts as a failed login. Or: your account has a second factor, and the proof has no code (`code-needed`), or a wrong or a used one (`code-wrong`). Each of these has `setting` set to `proof`. Or: your account, your role or your session changed during the request, and neither the change nor the code was used"),
+        (status = 403, body = Problem, content_type = "application/problem+json", description = "An account that is no admin, whose change gives what an admin alone gives (`needs-admin`): `private = true` on a source, a url outside the catalog of known lists through the outbound proxy, or url fetches through a proxy that no list fetch of the revision that runs went through, that the revision that runs does not hold already. Its `sources` lists each source as `id` and `grant`, which is `private`, `proxied` or `proxy`. Or: an administrator changed who can log in and sent no `Tadoru-Proof` (`proof-needed`, with `setting` set to `proof`). An API token gets the same type with no `setting`, also with a proof. Who is no administrator gets `not-permitted` for such a change"),
         (status = 409, body = Problem, content_type = "application/problem+json", description = "A revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, a weak tag, or an empty list), a change already refused, or a key that names a change of the records of a zone"),
-        (status = 422, body = Problem, content_type = "application/problem+json", description = "A file the server cannot use"),
-        (status = 503, body = Problem, content_type = "application/problem+json", description = "Not settled inside the write timeout, and the outcome is unknown. Or the change waited 20 seconds for its turn (`out-of-time`): it was refused and changed nothing, so send it again. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back"),
+        (status = 422, body = Problem, content_type = "application/problem+json", description = "A file the server cannot use. Or: the proof has a `code` that is no code (`invalid-code`)"),
+        (status = 503, body = Problem, content_type = "application/problem+json", description = "Not settled inside the write timeout, and the outcome is unknown. Or the change waited 20 seconds for its turn (`out-of-time`): it was refused and changed nothing, so send it again. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back. Or: a change with the same `Idempotency-Key` runs with a proof (`still-writing`), or the server runs 256 changes with a proof (`changes-busy`). Then the proof of this request was not used. Or: too many passwords are being checked at once. Or: the clock of the server is wrong, so no code of a phone is judged (`clock-wrong`)"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "Recording the change failed, or reading the credential failed"),
-        (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
+        (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait. Or: too many wrong passwords in proofs. Or: your account had 10 wrong codes in the last 24 hours, so no code of a phone is judged (`too-many-codes`). `Retry-After` has the wait"),
     ),
 )]
 pub(super) async fn replace_node(
@@ -892,7 +888,7 @@ pub(super) async fn replace_node(
     headers: HeaderMap,
     local: auth::FromSocket,
     client: crate::guard::Client,
-    charge: Option<axum::Extension<Arc<Charge>>>,
+    showing: Showing,
     body: axum::body::Bytes,
 ) -> axum::response::Response {
     let caller = match auth::writer_or_socket(
@@ -908,8 +904,10 @@ pub(super) async fn replace_node(
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
     };
-    let keep = charge.map(|axum::Extension(charge)| charge);
-    replace_file(&state, &headers, SettingsFile::Node, &body, &caller, keep).await
+    match replace_payload(SettingsFile::Node, &body) {
+        Ok(payload) => proved_change::apply(&state, &headers, payload, &caller, showing).await,
+        Err(problem) => problem.into_response(),
+    }
 }
 
 /// Replace `file` with the text of `body`: one `ReplaceFile`.

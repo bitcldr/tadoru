@@ -705,6 +705,10 @@ mod pkcs12_body;
 #[path = "regressions/client_header.rs"]
 mod client_header;
 
+/// The seeds, the replay and the oracle of the fuzz target `proof_header`, in a file of their own.
+#[path = "regressions/proof_header.rs"]
+mod proof_header;
+
 /// A body that names one member twice in one object, at any depth, or two names of one setting,
 /// is refused with 400, and the model says each repeats. Bodies that only look alike repeat
 /// nothing: a name inside a string, the same name in two objects, two settings with one start.

@@ -433,7 +433,7 @@ jobs:
           - crate: api
             targets: >-
               settings_body dns_client_reply secret_body client_header
-              pkcs12_body
+              pkcs12_body proof_header
           - crate: http3-quic
             targets: >-
               frame_read head_read
@@ -644,7 +644,7 @@ jobs:
         crates/settings:list_import crates/settings:debug_bundle_config
         crates/cert-files:pkcs12_read crates/cert-files:pkcs12_inside
         crates/api:settings_body crates/api:dns_client_reply crates/api:secret_body
-        crates/api:client_header
+        crates/api:client_header crates/api:proof_header
         crates/http3-quic:frame_read crates/http3-quic:head_read
         crates/core:presented_parse crates/blocklist-sources:redirect_beside
         crates/front:feed_page crates/core:tsig_stream crates/api:pkcs12_body

@@ -2279,6 +2279,14 @@ const PART_WRITES: &[PartWrite] = &[
                 "through ApiState::auth: whether the second factor of an account is on, on the thread of the hash",
             ),
             (
+                "crates/api/src/routes/proved_change.rs",
+                "through ApiState::auth: the use of the proof of a person for one change of the configuration",
+            ),
+            (
+                "crates/api/src/routes/proved_change_tests.rs",
+                "a test that takes a role or a session away between the check of a proof and its use",
+            ),
+            (
                 "crates/api/src/routes/code.rs",
                 "through ApiState::auth: the check of a code, and the audit row of an account with too many wrong ones",
             ),

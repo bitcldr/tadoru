@@ -92,7 +92,7 @@ fn server_config(der: CertificateDer<'static>, key: PrivateKeyDer<'static>) -> q
 
 /// A door of HTTP/3 on IPv4 loopback that serves `app` with `waits`, and the root that a client
 /// trusts.
-pub(super) fn door(app: axum::Router, waits: Waits) -> (SocketAddr, CertificateDer<'static>) {
+pub(crate) fn door(app: axum::Router, waits: Waits) -> (SocketAddr, CertificateDer<'static>) {
     door_on(
         std::net::UdpSocket::bind("127.0.0.1:0").unwrap(),
         app,
@@ -195,10 +195,10 @@ async fn raw_with(
 }
 
 /// The requests of a client of `h3`.
-pub(super) type Asking = h3::client::SendRequest<h3_quinn::OpenStreams, Bytes>;
+pub(crate) type Asking = h3::client::SendRequest<h3_quinn::OpenStreams, Bytes>;
 
 /// A client of `h3` at `address`, and its connection.
-pub(super) async fn client(
+pub(crate) async fn client(
     address: SocketAddr,
     root: CertificateDer<'static>,
 ) -> (Asking, quinn::Connection) {
@@ -213,20 +213,20 @@ pub(super) async fn client(
 }
 
 /// An answer, with its body.
-pub(super) struct Answer {
-    pub(super) status: StatusCode,
-    pub(super) headers: axum::http::HeaderMap,
+pub(crate) struct Answer {
+    pub(crate) status: StatusCode,
+    pub(crate) headers: axum::http::HeaderMap,
     pub(super) body: Vec<u8>,
 }
 
 impl Answer {
-    pub(super) fn text(&self) -> String {
+    pub(crate) fn text(&self) -> String {
         String::from_utf8_lossy(&self.body).into_owned()
     }
 }
 
 /// Send `request` with `body`, end it, and read the answer whole, within [`AT_MOST`].
-pub(super) async fn ask(asking: &mut Asking, request: Request<()>, body: &[u8]) -> Answer {
+pub(crate) async fn ask(asking: &mut Asking, request: Request<()>, body: &[u8]) -> Answer {
     tokio::time::timeout(AT_MOST, async {
         let mut stream = asking.send_request(request).await.unwrap();
         if !body.is_empty() {

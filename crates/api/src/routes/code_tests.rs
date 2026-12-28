@@ -78,7 +78,21 @@ impl Coded {
 
     /// `has_factor` says whether the tester has the factor and its recovery code.
     fn made(opens: bool, has_factor: bool) -> Self {
-        let (dir, mut state, _) = door();
+        let (dir, state, _) = door();
+        Self::over(dir, state, opens, has_factor)
+    }
+
+    /// The tester with the factor over `state`, where the tester is an administrator.
+    fn on(dir: tempfile::TempDir, state: crate::ApiState, opens: bool) -> Self {
+        Self::over(dir, state, opens, true)
+    }
+
+    fn over(
+        dir: tempfile::TempDir,
+        mut state: crate::ApiState,
+        opens: bool,
+        has_factor: bool,
+    ) -> Self {
         let key = Arc::new(state::SealKey::generate().unwrap());
         if opens {
             let key = Arc::clone(&key);
@@ -999,3 +1013,6 @@ mod factor_routes;
 
 #[path = "rehash_tests.rs"]
 mod rehash;
+
+#[path = "proved_change_tests.rs"]
+mod proved_change;

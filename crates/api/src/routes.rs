@@ -57,6 +57,8 @@ mod log_answers;
 mod login;
 #[path = "routes/proof.rs"]
 mod proof;
+#[path = "routes/proved_change.rs"]
+mod proved_change;
 #[path = "routes/queries.rs"]
 mod queries;
 #[path = "routes/query_cursor.rs"]
@@ -1154,8 +1156,51 @@ pub(crate) fn needs_admin(
     }
 }
 
+/// The identifier of the command that this request makes of `identity`. `base` is the revision that the route
+/// checked the change against, where the request names none.
+fn id_of(
+    state: &ApiState,
+    headers: &HeaderMap,
+    identity: &Payload,
+    caller: &auth::Caller,
+    against: Option<&config::Against>,
+    base: Option<u64>,
+) -> Result<config::CommandId, Problem> {
+    // The client's key, or one derived from what is being applied. A client that
+    // retries after a timeout gets the first attempt's answer, and the header is
+    // how it asks for that.
+    //
+    // A key is hashed **with** the change rather than used as the identifier, so
+    // one key cannot answer for two different changes. Without a key, the
+    // identifier carries the revision that is running: A, then B, then A again is
+    // three changes, and a bare retry of A is one. Deriving it from revision zero
+    // instead made the third one look like a repeat of the first, and it silently
+    // did not happen. Both found by review.
+    Ok(match keyed_id(headers, identity, caller)? {
+        Some(id) => id,
+        None => match against {
+            Some(against) => config::command_id_against("api", identity, against),
+            None => config::command_id(
+                "api",
+                identity,
+                Revision::new(base.unwrap_or(state.live.revision().value())),
+            ),
+        },
+    })
+}
+
 /// Submit `change` as a command, and say what the route does next.
 pub(crate) async fn change_on(state: &ApiState, headers: &HeaderMap, change: Change<'_>) -> Step {
+    change_with(state, headers, change, None).await
+}
+
+/// [`change_on`], on the word of a proof that was used up for this change where `proved` has one.
+async fn change_with(
+    state: &ApiState,
+    headers: &HeaderMap,
+    change: Change<'_>,
+    proved: Option<proved_change::Proved>,
+) -> Step {
     let Change {
         payload,
         identity,
@@ -1173,41 +1218,25 @@ pub(crate) async fn change_on(state: &ApiState, headers: &HeaderMap, change: Cha
     if tokio::time::Instant::now() >= until {
         return Step::Answer(out_of_time().into_response());
     }
-    let identity = identity.unwrap_or(&payload);
     let against = match crate::entity_tag::against(headers) {
         Ok(revision) => revision,
         Err(problem) => return Step::Answer(problem.into_response()),
     };
-
-    // The client's key, or one derived from what is being applied. A client that
-    // retries after a timeout gets the first attempt's answer, and the header is
-    // how it asks for that.
-    //
-    // A key is hashed **with** the change rather than used as the identifier, so
-    // one key cannot answer for two different changes. Without a key, the
-    // identifier carries the revision that is running: A, then B, then A again is
-    // three changes, and a bare retry of A is one. Deriving it from revision zero
-    // instead made the third one look like a repeat of the first, and it silently
-    // did not happen. Both found by review.
     // A caller that chose a key promises itself exact replay, and that promise needs
     // every attempt in the ledger. A caller that chose none gets the other rule: writing
     // what is already there is not a change and spends no revision number.
     // Found by review.
     let keyed = headers.contains_key("idempotency-key");
-    let id = match keyed_id(headers, identity, caller) {
-        Ok(Some(id)) => id,
-        Ok(None) => match &against {
-            Some(against) => config::command_id_against("api", identity, against),
-            None => config::command_id(
-                "api",
-                identity,
-                Revision::new(base.unwrap_or(state.live.revision().value())),
-            ),
-        },
+    let identity = identity.unwrap_or(&payload);
+    let id = match id_of(state, headers, identity, caller, against.as_ref(), base) {
+        Ok(id) => id,
         Err(problem) => return Step::Answer(problem.into_response()),
     };
-
-    let command = caller.command(id, against, payload);
+    let mut command = caller.command(id, against, payload);
+    let running = proved.and_then(|proved| {
+        command.authority = proved.authority;
+        proved.place
+    });
 
     // A place in the queue, taken before the task is started. A client that gives up
     // leaves its task waiting for the write lock, and without this a caller can fill
@@ -1231,6 +1260,8 @@ pub(crate) async fn change_on(state: &ApiState, headers: &HeaderMap, change: Cha
     let withheld = crate::pin_shape::withheld_now();
     let writing = tokio::task::spawn_blocking(move || {
         let _place = place;
+        // Until the applier is done, also past the answer of this request.
+        let _running = running;
         let _keep = keep;
         let _withheld = withheld.then(config::WithheldRows::enter);
         // Without a key, a repeat of a refused change is judged again as a new attempt, and a

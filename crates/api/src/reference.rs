@@ -840,6 +840,10 @@ session and no `proof` the answer is 403 `proof-needed`, with `setting` set to `
 type with no `setting`, and other words, because no password helps it: log in and use the session. A wrong password is
 401 with `setting` set to `proof`, and the session goes on. A proof that comes is always checked and used, also where
 the change does not need it. The first password of a new account always needs the proof, whatever the role is.
+
+A change of `console_url`, and a rollback that changes `sign-in.toml` or `console_url`, take the same object in the
+header `Tadoru-Proof`, as base64url with no padding. Only `PATCH /api/node`, `PUT /api/node` and the rollback take
+the header. Each other route answers 422 `proof-not-taken`.
 [Accounts](accounts.md#your-password-again) has the list of these changes.
 
 Every failure is a problem document (RFC 9457), as `application/problem+json`. That

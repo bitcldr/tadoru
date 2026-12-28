@@ -664,6 +664,8 @@ These changes need it:
 - a group that gets the role `admin`, also one with no member, and a new group with that role
 - a new member of a group with the role `admin`
 - the password of another account, whatever its role is
+- another `console_url` in `node.toml`, and a rollback that changes `sign-in.toml` or `console_url`, which an
+  administrator alone can make
 
 A first password and the password of another account need it for each role, because whoever sets the password can
 log in as that account. The server decides by the accounts and groups at the moment of the write. So if a group gets
@@ -683,6 +685,21 @@ Where the proof does not stand, the server changes nothing and answers in one of
   [The code of a second factor](#the-code-of-a-second-factor) says. The password is right, but for `invalid-code`,
   which comes before the server checks it. Your session goes on.
 - `401` with no `setting`: your account, your role or your session changed during the request. Log in again.
+
+The changes of the configuration in the last point take the proof in a header, because the body can be a whole file.
+The header `Tadoru-Proof` has the same JSON object in base64url, with no padding:
+
+```sh
+PROOF=$(printf '%s' '{"password":"a long enough passphrase"}' | base64 -w0 | tr '+/' '-_' | tr -d '=')
+curl -s -X PATCH --unix-socket $S -H "cookie: $JAR" -H "x-csrf-token: $CSRF" \
+  -H 'content-type: application/json' -H 'idempotency-key: console-url-1' -H "tadoru-proof: $PROOF" \
+  -d '{"console_url":"https://dns1.lan:5343"}' http://localhost/api/node
+```
+
+Such a change uses its proof once, also where the change then fails. If you do not get the answer, send the change
+again with the same `Idempotency-Key`: a change that landed gives its answer with no proof. While the first try runs,
+the answer is `503 still-writing`, and no proof is used. If a proxy in front of the server writes headers to its log,
+leave out `Tadoru-Proof` there, beside `Cookie` and `Authorization`.
 
 A proof that comes is always checked and used, also where the change does not need it. So a wrong password in `proof`
 refuses a new display name too. Only a change of your own password takes no `proof`, because `current` is the proof

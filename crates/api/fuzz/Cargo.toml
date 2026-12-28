@@ -72,3 +72,10 @@ path = "fuzz_targets/pkcs12_body.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "proof_header"
+path = "fuzz_targets/proof_header.rs"
+test = false
+doc = false
+bench = false

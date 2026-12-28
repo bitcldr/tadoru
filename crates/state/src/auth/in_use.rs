@@ -350,7 +350,7 @@ impl PersonProved {
     }
 
     /// Whether the proof has a code of the second factor.
-    pub(super) fn has_code(&self) -> bool {
+    pub fn has_code(&self) -> bool {
         self.0.code.is_some()
     }
 
