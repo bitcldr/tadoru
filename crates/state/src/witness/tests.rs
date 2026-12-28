@@ -1191,32 +1191,51 @@ fn everything(dir: &tempfile::TempDir) -> Vec<String> {
     rows
 }
 
+/// A test of each write of the witness other than a batch of rows, or of the short ones together:
+/// a long one waits for its deadline alone, as two of them take the long slot one after the other.
+///
 /// Each write of the witness other than a batch of rows, behind another writer that holds its
 /// place in the write queue of the process, fails "in the write queue" at its deadline and changes
 /// nothing: the settle, the two prunes, the merge, its preview and the hook of a row as it is. Once
 /// the place is free, each lands, and each but the preview changes the file. Break: run any of
 /// them outside the queue, and it passes at once.
-#[test]
-fn every_write_of_the_witness_behind_a_writer_in_the_queue_fails_at_its_deadline() {
+mod every_write_of_the_witness_behind_a_writer_in_the_queue_fails_at_its_deadline {
+    use super::Way;
+
+    macro_rules! ways {
+        ($($test:ident: $ways:expr;)*) => {
+            $(
+                #[test]
+                fn $test() {
+                    super::behind_a_held_queue(
+                        concat!(module_path!(), "::", stringify!($test)),
+                        &$ways,
+                    );
+                }
+            )*
+        };
+    }
+
+    ways! {
+        the_short_ones: [Way::Settle, Way::AsIs];
+        the_prune_of_the_applied: [Way::PruneApplied];
+        the_prune_of_the_quarantine: [Way::PruneQuarantine];
+        the_merge: [Way::Merge];
+        the_preview_of_a_merge: [Way::Preview];
+    }
+}
+
+/// The work of the test `name`, a path with the name of the crate, for `ways`.
+fn behind_a_held_queue(name: &str, ways: &[Way]) {
     use crate::record_times::tests::HANG;
     use sqlite_base::write::{WRITE_WAIT, WriteQueue};
 
-    if !alone(
-        "witness::tests::every_write_of_the_witness_behind_a_writer_in_the_queue_fails_at_its_deadline",
-    ) {
+    if !alone(name.split_once("::").unwrap().1) {
         return;
     }
-    let ways = [
-        Way::Settle,
-        Way::PruneApplied,
-        Way::PruneQuarantine,
-        Way::Merge,
-        Way::Preview,
-        Way::AsIs,
-    ];
     let cases: Vec<(Case, Vec<String>)> = ways
-        .into_iter()
-        .map(|way| {
+        .iter()
+        .map(|&way| {
             let case = Case::new(way);
             let before = everything(&case.dir);
             (case, before)
@@ -1236,8 +1255,7 @@ fn every_write_of_the_witness_behind_a_writer_in_the_queue_fails_at_its_deadline
             .unwrap();
     });
     has_entered.recv_timeout(HANG).unwrap();
-    // Each way on a thread of its own, so the short ones wait together. The long ones take the
-    // long slot one after another.
+    // Each way on a thread of its own, so the short ones wait together.
     let waiting: Vec<_> = cases
         .into_iter()
         .map(|(case, before)| {

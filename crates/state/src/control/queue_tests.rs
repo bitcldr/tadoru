@@ -553,23 +553,71 @@ pub(super) fn held_for(hold: Duration, long: bool) -> Instant {
     has_entered.recv_timeout(HANG).unwrap()
 }
 
+/// The writes of the ledger that take the long slot. Each waits for its deadline in a test of its
+/// own, as two of them take the slot one after the other.
+const LONG: [&str; 3] = ["ledger_batch", "prune_record_audit", "prune_record_changes"];
+
 /// Each write of the ledger, behind another writer that holds its place in the write queue of the
 /// process, fails "in the write queue" at its deadline and writes nothing: each of a table of every
 /// write of [`ControlStore`], on a ledger of its own. Once the place is free, each write passes the
 /// queue, and the writes that need no row land. Breaks: a write in a transaction of its own outside the queue, as `record_attempt` did
 /// with its `BEGIN IMMEDIATE`, or a write of one statement on the connection, as `record_highest`
 /// did, and that write passes at once.
-#[test]
-fn every_write_of_the_ledger_behind_a_writer_in_the_queue_fails_at_its_deadline() {
-    if !alone(
-        "control::queue_tests::every_write_of_the_ledger_behind_a_writer_in_the_queue_fails_at_its_deadline",
-    ) {
+mod every_write_of_the_ledger_behind_a_writer_in_the_queue_fails_at_its_deadline {
+    use super::LONG;
+
+    #[test]
+    fn the_short_ones() {
+        let lands = [
+            "begin_act",
+            "record_attempt",
+            "record_highest",
+            "record_journal",
+        ];
+        super::behind_a_held_queue(
+            concat!(module_path!(), "::the_short_ones"),
+            |name| !LONG.contains(&name),
+            34 - LONG.len(),
+            &lands,
+        );
+    }
+
+    macro_rules! long {
+        ($($test:ident: $at:literal;)*) => {
+            $(
+                #[test]
+                fn $test() {
+                    super::behind_a_held_queue(
+                        concat!(module_path!(), "::", stringify!($test)),
+                        |name| name == LONG[$at],
+                        1,
+                        &[],
+                    );
+                }
+            )*
+        };
+    }
+
+    long! {
+        the_batch_of_the_ledger: 0;
+        the_prune_of_the_record_audit: 1;
+        the_prune_of_the_record_changes: 2;
+    }
+}
+
+/// The work of the test `test`, a path with the name of the crate, for the `count` writes that
+/// `picks` names. With the queue free, each write of `lands` writes.
+fn behind_a_held_queue(test: &str, picks: impl Fn(&str) -> bool, count: usize, lands: &[&str]) {
+    if !alone(test.split_once("::").unwrap().1) {
         return;
     }
     let witness_dir = tempfile::tempdir().unwrap();
     let witness = crate::state_file::testing::witness(witness_dir.path()).unwrap();
-    let cases: Vec<_> = writes(&witness)
+    let table = writes(&witness);
+    assert_eq!(table.len(), 34, "the table holds every write of the ledger");
+    let cases: Vec<_> = table
         .into_iter()
+        .filter(|(name, _)| picks(name))
         .map(|(name, write)| {
             let dir = tempfile::tempdir().unwrap();
             let store = crate::state_file::testing::control(dir.path()).unwrap();
@@ -577,10 +625,9 @@ fn every_write_of_the_ledger_behind_a_writer_in_the_queue_fails_at_its_deadline(
             (name, write, dir, store, before)
         })
         .collect();
-    assert_eq!(cases.len(), 34, "the table holds every write of the ledger");
+    assert_eq!(cases.len(), count, "the writes of this test");
     let (release, holder) = held_queue();
-    // Each write on a thread of its own, so the short ones wait together. The long ones take the
-    // long slot one after another.
+    // Each write on a thread of its own, so the short ones wait together.
     let waiting: Vec<_> = cases
         .into_iter()
         .map(|(name, write, dir, store, before)| {
@@ -618,12 +665,7 @@ fn every_write_of_the_ledger_behind_a_writer_in_the_queue_fails_at_its_deadline(
         let (_, _, dir, _, before) = cases.iter().find(|case| case.0 == name).unwrap();
         everything(dir.path()) != *before
     };
-    for name in [
-        "begin_act",
-        "record_attempt",
-        "record_highest",
-        "record_journal",
-    ] {
+    for name in lands {
         assert!(landed(name), "{name} landed");
     }
 }
