@@ -602,14 +602,19 @@ impl Stands {
         match keys_fit(keys, policy) {
             Ok(()) => {}
             Err(NotMade::OtherMode) => {
-                let (has, asks, way) = match policy.split_keys() {
-                    // An import brings one key.
-                    true => ("one key", "two", "Make new keys first"),
-                    false => (
-                        "two keys",
-                        "one",
-                        "Import a key file that fits or make a new one first",
-                    ),
+                let (has, asks) = match policy.split_keys() {
+                    true => ("one key", "two"),
+                    false => ("two keys", "one"),
+                };
+                // The server makes no RSA key, and an import brings one key.
+                let is_rsa = policy.algorithm() == zone::PolicyAlgorithm::RsaSha256;
+                let way = match (is_rsa, policy.split_keys()) {
+                    (true, true) => {
+                        "Put split_keys back, and take zsk_days out too where the table has it"
+                    }
+                    (true, false) => "Put split_keys back, or import a key",
+                    (false, true) => "Make new keys first",
+                    (false, false) => "Import a key file that fits or make a new one first",
                 };
                 return Err(format!(
                     "the key file {} has {has}, and the zone asks for {asks}, by split_keys of \

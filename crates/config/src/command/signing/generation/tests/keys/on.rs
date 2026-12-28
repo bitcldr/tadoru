@@ -12,7 +12,9 @@ use super::brought::Bare;
 use super::doubts::new_pair;
 use super::firsts::First;
 use super::*;
-use crate::command::signing::on::{KeyOutcome, SignChoice, SignOn, SignOnError, TurnedOn};
+use crate::command::signing::on::{
+    KeyOutcome, SignChoice, SignOn, SignOnError, TurnedOn, made_keys,
+};
 
 type On = Result<TurnedOn, SignOnError>;
 
@@ -33,6 +35,13 @@ pub(super) fn on() -> SignOn {
 pub(super) fn with_new_key() -> SignOn {
     SignOn {
         new_key: true,
+        ..on()
+    }
+}
+
+fn rsa() -> SignOn {
+    SignOn {
+        algorithm: SignChoice::Is(PolicyAlgorithm::RsaSha256),
         ..on()
     }
 }
@@ -148,7 +157,13 @@ fn the_zone_gets_as_many_keys_as_it_asks_for() {
         };
         zone.keys.put(CURRENT, other.clone());
         let refused = server.refuses(&zone.keys, &on(), says).to_string();
-        let way = "Another split_keys in its zone.toml uses this file. --new-key";
+        let way = match two {
+            false => "With split_keys = true in its zone.toml the zone uses this file. --new-key",
+            true => {
+                "Take split_keys out of its zone.toml, and zsk_days too where the table has it, and the \
+                 zone uses this file. --new-key"
+            }
+        };
         assert!(
             refused.contains(says) && refused.contains(way),
             "{two}: {refused}"
@@ -156,6 +171,22 @@ fn the_zone_gets_as_many_keys_as_it_asks_for() {
         // No single setting makes a file fit that has another algorithm too.
         let refused = server.refuses(&zone.keys, &ed25519(), says).to_string();
         assert!(!refused.contains("uses this file"), "{two}: {refused}");
+        // The server makes no RSA key, so no text offers one.
+        let rsa = server.refuses(&zone.keys, &rsa(), says).to_string();
+        let no_key = "This server makes no RSA key";
+        assert!(
+            rsa.contains(no_key) && !rsa.contains("--new-key"),
+            "{two}: {rsa}"
+        );
+        assert_eq!(rsa.contains("so import one"), !two, "{two}: {rsa}");
+        zone.keys.put(CURRENT, Vec::new());
+        let damaged = server.refuses(&zone.keys, &self::rsa(), says);
+        let is_rsa = match two {
+            false => matches!(damaged, SignOnError::NoRsaKey(_)),
+            true => matches!(damaged, SignOnError::NoRsaPair(_)),
+        };
+        assert!(is_rsa, "{two}: {damaged}");
+        zone.keys.put(CURRENT, other.clone());
         let done = server.on("k", &with_new_key()).unwrap();
         let KeyOutcome::Made {
             retired: Some(name),
@@ -175,6 +206,75 @@ fn the_zone_gets_as_many_keys_as_it_asks_for() {
         let done = server.on("k", &on()).unwrap();
         assert_eq!(done.key, KeyOutcome::InPlaceBefore, "{two}");
         assert!(server.zone().signed().is_some(), "{two}");
+    }
+}
+
+/// The way from two keys to one that the refusal names works for a table with `zsk_days` too.
+/// Break: the text names `split_keys` alone.
+#[test]
+fn the_way_to_one_key_takes_the_days_out_too() {
+    let zone = Bare::new(true);
+    let server = zone.start();
+    let table = format!("{PLAIN}[signing]\nenabled = false\n");
+    let two = format!("{table}split_keys = true\nzsk_days = 40\n");
+    server.save("two", replace(META, &two)).unwrap();
+    let refused = server.refuses(&zone.keys, &on(), "one key").to_string();
+    assert!(refused.contains("and zsk_days too"), "{refused}");
+    let half = format!("{table}zsk_days = 40\n");
+    assert!(server.save("half", replace(META, &half)).is_err());
+    server.save("one", replace(META, &table)).unwrap();
+    let done = server.on("k", &on()).unwrap();
+    assert_eq!(done.key, KeyOutcome::InPlaceBefore);
+}
+
+/// Two new keys never share a key tag: the second one is made again, and a maker that never gives another tag
+/// ends the change.
+/// Breaks: the first such pair is taken. The tries have no end.
+#[test]
+fn two_new_keys_have_two_tags() {
+    let algorithm = NewKeyAlgorithm::EcdsaP256Sha256;
+    let make = |role| StoredKey::generate(algorithm, role, RolloverState::Active).unwrap();
+    let tag_of = |key: &StoredKey| key.key().dnskey().key_tag();
+    // Two of a few hundred keys on each side share a tag.
+    let mut ksks: BTreeMap<u16, StoredKey> = BTreeMap::new();
+    let mut zsks: BTreeMap<u16, StoredKey> = BTreeMap::new();
+    let pair = loop {
+        let (ksk, zsk) = (make(KeyRole::Ksk), make(KeyRole::Zsk));
+        ksks.insert(tag_of(&ksk), ksk);
+        zsks.insert(tag_of(&zsk), zsk);
+        if let Some(tag) = ksks.keys().find(|tag| zsks.contains_key(tag)).copied() {
+            break [ksks.remove(&tag).unwrap(), zsks.remove(&tag).unwrap()];
+        }
+    };
+    let tag = tag_of(&pair[0]);
+    let apex = Name::from_text(APEX).unwrap();
+    let mode = KeyMode::KskZsk;
+    let file = KeyFile::new(1, &apex, algorithm.into(), mode, pair.into()).unwrap();
+    let octets = octets_of(&file);
+    let held = |role| {
+        let file = KeyFile::read_from(&apex, &mut octets.as_slice()).unwrap();
+        let mut keys = file.into_keys().into_iter();
+        keys.find(|key| key.key().role() == role).unwrap()
+    };
+    for (taken, is_made) in [(0, true), (1, true), (7, true), (8, false)] {
+        let mut calls = 0;
+        let made = made_keys(mode, |role| {
+            calls += usize::from(role == KeyRole::Zsk);
+            Ok(match role == KeyRole::Zsk && calls > taken {
+                true => loop {
+                    let key = make(role);
+                    if tag_of(&key) != tag {
+                        break key;
+                    }
+                },
+                false => held(role),
+            })
+        });
+        assert_eq!(made.is_ok(), is_made, "{taken}");
+        assert_eq!(calls, (taken + 1).min(8), "{taken}");
+        if let Ok(keys) = made {
+            assert_ne!(tag_of(&keys[0]), tag_of(&keys[1]), "{taken}");
+        }
     }
 }
 
@@ -402,15 +502,11 @@ fn a_key_file_in_place_leaves_only_where_it_is_asked() {
 fn the_key_has_the_algorithm_that_is_asked() {
     let zone = Bare::new(false);
     let server = zone.start();
-    let rsa = SignOn {
-        algorithm: SignChoice::Is(PolicyAlgorithm::RsaSha256),
-        ..on()
-    };
-    let refused = server.refuses(&zone.keys, &rsa, "RSA");
+    let refused = server.refuses(&zone.keys, &rsa(), "RSA");
     assert!(matches!(refused, SignOnError::NoRsaKey(_)), "{refused}");
     // An import brings one key, so it is no way to two.
     server.save("two", asks_for(true)).unwrap();
-    let refused = server.refuses(&zone.keys, &rsa, "two of RSA");
+    let refused = server.refuses(&zone.keys, &rsa(), "two of RSA");
     assert!(matches!(refused, SignOnError::NoRsaPair(_)), "{refused}");
     server.save("one", asks_for(false)).unwrap();
     let done = server.on("k", &ed25519()).unwrap();

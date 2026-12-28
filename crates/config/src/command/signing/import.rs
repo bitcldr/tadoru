@@ -16,7 +16,7 @@ use signer::{
 };
 use state::{KeysKind, KeysRow, Outcome, Recorded};
 use tadoru_core::{Again, CommandId, UnixSeconds};
-use zone::ZoneId;
+use zone::{PolicyAlgorithm, ZoneId};
 
 use super::guard::meta_of;
 use super::keys::brought::says_of;
@@ -359,9 +359,7 @@ impl ConfigManager {
         if policy.is_none() && is_held {
             return Err(SignOnError::HeldImport(id.clone()));
         }
-        if policy.is_some_and(|policy| policy.split_keys()) {
-            return Err(SignOnError::SplitKeys(id.clone()));
-        }
+        let split = policy.filter(|policy| policy.split_keys());
         // With no policy each algorithm fits. Turning signing on compares it with the one that is asked.
         let wants = policy.map(|policy| algorithm_of(policy.algorithm()));
         if let Some(wants) = wants.filter(|wants| *wants != brought.algorithm) {
@@ -374,7 +372,7 @@ impl ConfigManager {
         let is_signed = !is_held && self.protected().was_served_signed(apex);
         let in_place = place.identity();
         // Before the answer for a key that is in place, or the caller takes that for a signed zone.
-        if self.live.is_none() && !is_held && !is_signed && policy.is_some() {
+        if self.live.is_none() && !is_held && !is_signed && policy.is_some() && split.is_none() {
             return Err(SignOnError::NeedsSignature(id.clone()));
         }
         if let InPlace::Reads(_, Some(public)) = &place
@@ -390,14 +388,22 @@ impl ConfigManager {
                 false => SignOnError::OtherKeyFile(id.clone()),
             });
         }
-        if is_held {
-            if served_key.is_some() && in_place == served_key {
-                return Err(SignOnError::HeldOwnKey {
+        if is_held && served_key.is_some() && in_place == served_key {
+            return Err(SignOnError::HeldOwnKey {
+                zone: id.clone(),
+                apex: apex.clone(),
+            });
+        }
+        if let Some(split) = split {
+            return Err(match split.algorithm() {
+                PolicyAlgorithm::RsaSha256 => SignOnError::NoRsaPair(id.clone()),
+                _ => SignOnError::SplitKeys {
                     zone: id.clone(),
-                    apex: apex.clone(),
-                });
-            }
-        } else if policy.is_some() {
+                    is_held,
+                },
+            });
+        }
+        if !is_held && policy.is_some() {
             // A key that waits signs nothing. The change that turns signing on asks.
             self.has_no_open_end(id, apex)?;
         }

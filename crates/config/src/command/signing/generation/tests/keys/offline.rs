@@ -16,6 +16,7 @@ use super::leaves::{Permitted, facts};
 use super::on::{on, with_new_key};
 use super::*;
 use crate::command::applying::Purpose;
+use crate::command::signing::guard::hooks::with_later_build;
 use crate::command::signing::import::KeyImported;
 use crate::command::signing::on::{KeyOutcome, SignChoice, SignOn, SignOnError, TurnedOn};
 use crate::command::signing::rollover::NotRolled;
@@ -558,6 +559,16 @@ fn a_stopped_server_signs_nothing() {
     }
     let refused = import_by(&stopped.0, "k", &new_key(), &asked()).unwrap_err();
     assert!(matches!(refused, SignOnError::NeedsServer), "{refused}");
+    // The steps of the first refusal would bring one key into a zone that asks for two.
+    let split = First::new((true, false));
+    let two = replace(META, &(signed_for(14) + "split_keys = true\n"));
+    with_later_build(|| split.start().save("two", two)).unwrap();
+    let on_split = Stopped::on(&split.disk, &split.keys);
+    let refused = on_split.refuses(&split.keys, &new_key(), "two keys");
+    assert!(
+        matches!(refused, SignOnError::SplitKeys { .. }),
+        "{refused}"
+    );
     let by = (
         crate::command::tests::by_hand(),
         Authority::Socket,

@@ -18,6 +18,7 @@ use crate::command::applying::Purpose;
 use crate::command::signing::guard::hooks::with_later_build;
 use crate::command::signing::import::{FirstWrite, KeyImport, KeyImported};
 use crate::command::signing::on::{KeyOutcome, SignOnError};
+use crate::command::witness::restore_keys::tests::rsa_file;
 
 type Done = Result<KeyImported, SignOnError>;
 
@@ -304,11 +305,47 @@ fn what_an_import_does_not_take() {
     let two = replace(META, &(signed_for(14) + "split_keys = true\n"));
     with_later_build(|| server.save("two", two)).unwrap();
     let refused = server.refuses_import(&first.keys, &key, &asked(), "two keys");
-    assert!(matches!(refused, SignOnError::SplitKeys(_)), "{refused}");
-    let way = "tadoru zone signing on example-test";
+    assert!(
+        matches!(refused, SignOnError::SplitKeys { .. }),
+        "{refused}"
+    );
+    let way = "tadoru zone signing on example-test with";
     assert!(refused.to_string().contains(way), "{refused}");
     server.on("both", &on::on()).unwrap();
-    assert!(server.zone().signed().is_some());
+
+    let split = signed_for(14) + "split_keys = true\nalgorithm = \"rsasha256\"\n";
+    let first = First::new((true, false));
+    let server = first.start();
+    with_later_build(|| server.save("two", replace(META, &split))).unwrap();
+    let rsa = Pem::of(&rsa_file(APEX));
+    let as_rsa = How {
+        algorithm: Some(SigningAlgorithm::RsaSha256),
+        ..asked()
+    };
+    let refused = server.refuses_import(&first.keys, &rsa, &as_rsa, "two keys of RSA");
+    assert!(matches!(refused, SignOnError::NoRsaPair(_)), "{refused}");
+
+    // A zone that two keys sign, and then a hold of its name.
+    let zone = Zoned::split();
+    let server = zone.start();
+    let refused = server.refuses_import(&zone.keys, &key, &asked(), "signed by two keys");
+    assert!(matches!(refused, SignOnError::IsSigned(_)), "{refused}");
+    let own = zone.keys.take(CURRENT).unwrap();
+    let refused = server.refuses_import(&zone.keys, &key, &asked(), "its two keys went");
+    assert!(matches!(refused, SignOnError::OtherKeyFile(_)), "{refused}");
+    zone.keys.put(CURRENT, own);
+    drop(server);
+    hold(&zone.disk.dir, APEX);
+    let server = zone.start();
+    let refused = server.refuses_import(&zone.keys, &key, &asked(), "held, with its keys");
+    assert!(
+        matches!(refused, SignOnError::HeldOwnKey { .. }),
+        "{refused}"
+    );
+    zone.keys.take(CURRENT);
+    let refused = server.refuses_import(&zone.keys, &key, &asked(), "held, with no key");
+    let way = "tadoru zone signing on example-test --new-key with";
+    assert!(refused.to_string().contains(way), "{refused}");
 
     let zone = Zoned::new();
     let server = zone.start();

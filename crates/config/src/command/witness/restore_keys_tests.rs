@@ -260,6 +260,17 @@ pub(in crate::command) fn id(text: &str) -> ZoneId {
     ZoneId::new(text).unwrap()
 }
 
+/// A key file of `apex` with one RSA key, which is a test key of the crate that signs.
+pub(in crate::command) fn rsa_file(apex: &str) -> Vec<u8> {
+    const FILE: &str = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../signer/fuzz/seeds/key_file/rsa"
+    ));
+    let own = "apex = \"example.org.\"";
+    assert!(FILE.contains(own));
+    FILE.replace(own, &format!("apex = \"{apex}.\"")).into()
+}
+
 /// The octets of a new key file of `apex`, and its identity.
 pub(in crate::command) fn key(apex: &str) -> (Vec<u8>, KeyFileId) {
     let (octets, identity) = key_file_for_tests(&name(apex));

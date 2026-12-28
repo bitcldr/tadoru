@@ -48,8 +48,8 @@ const DAY: i64 = 24 * 60 * 60;
 /// How old the look at the servers can be at the decision of a step. A server that went back to an
 /// older version since is not seen, so the time is short beside each wait.
 const LOOK_LASTS: Duration = Duration::from_secs(60 * 60);
-/// How many keys a start makes until one has a key tag that no key of the zone has.
-const MOST_KEYS_MADE: usize = 8;
+/// How many keys a change makes until one has a key tag that no key of the zone has.
+pub(super) const MOST_KEYS_MADE: usize = 8;
 
 /// Why a step of a rollover was not taken. The zone goes on with the keys that it has.
 #[derive(Debug, thiserror::Error)]

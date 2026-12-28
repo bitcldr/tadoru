@@ -1494,7 +1494,7 @@ What the import does depends on the zone:
 | It asks for no signing | The key comes into its place, and signs nothing |
 | Its name is held | Its `zone.toml` must have `[signing]` with `enabled = true`, and the algorithm there must be the one of the key. The key comes into its place, and the hold stays. Then do the steps for a held name below |
 | It asks for signing, and was never signed | With the server running, the server makes the first signature with the key. With the server stopped it is refused. Start the server, or do the steps for the first signature below |
-| It asks for signing with `split_keys = true` | Refused, because an import brings one key. To import a key, take `split_keys` out of its `zone.toml` first. To keep two keys, run `tadoru zone signing on`, which makes both |
+| It asks for signing with `split_keys = true` | Refused, because an import brings one key. To import a key, take `split_keys` out of its `zone.toml` first, and `zsk_days` too where the table has it. To keep two keys, run `tadoru zone signing on`, which makes both. A held name needs `--new-key` there. The server makes no RSA key, so a zone with RSA has one key |
 | It is signed | Refused, because a new key at once would make the zone wrong for each resolver that checks signatures |
 | It is frozen | Refused. Start the server, run `tadoru zone thaw`, then import the key. This is also the order for a held name |
 

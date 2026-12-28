@@ -12,8 +12,8 @@ use std::sync::Arc;
 use dns_proto::{Algorithm, Name};
 use settings::error::ConfigError;
 use signer::{
-    ImportError, KeyFile, KeyFileId, KeyMode, KeyRole, NewKeyAlgorithm, RolloverState,
-    SigningAlgorithm, StoredKey,
+    ImportError, KeyFile, KeyFileId, KeyMode, KeyRole, NewKeyAlgorithm, RolloverError,
+    RolloverState, SigningAlgorithm, StoredKey,
 };
 use state::{AuditState, EndsMark, KeysKind, KeysRow, OpenEnds, OverrideWay, Recorded};
 use tadoru_core::rights::{Authority, Touched, Word};
@@ -28,6 +28,7 @@ use super::import::{says_in_place, says_no_import};
 use super::keys::brought::{BroughtKeys, SIGNING_OF, is_answer_of, says_of};
 use super::keys::{KeyBase, NewKeys};
 use super::release::bounded;
+use super::rollover::MOST_KEYS_MADE;
 use super::serial_room::{SerialsShort, Signs};
 use super::show::word_of;
 use super::stands::{InPlace, Stands};
@@ -40,6 +41,10 @@ use crate::command::hooks;
 use crate::command::touched::in_time;
 use crate::command::witness::apex_key;
 use crate::command::{By, Command, CommandError, ConfigManager, KeyFileFault, Locked, Payload};
+
+/// The way from two keys to one. A zone with one key refuses `zsk_days`.
+const ONE_KEY: &str =
+    "Take split_keys out of its zone.toml, and zsk_days too where the table has it";
 
 /// How the words of a change name the mark of the ends whose old DS records a person said are gone.
 const GONE: &str = ", old DS records gone ";
@@ -157,24 +162,24 @@ pub enum SignOnError {
     Moved(ZoneId),
     /// An import into a zone that asks for two keys.
     #[error(
-        "the zone {0} has split_keys = true, and an import brings one key. Take split_keys out of its \
-         zone.toml first, and then import the key. To keep two keys, run tadoru zone signing on {0} \
-         with no import: the server makes both"
+        "the zone {zone} has split_keys = true, and an import brings one key. {ONE_KEY}. Then import the \
+         key. To keep two keys, run tadoru zone signing on {zone}{} with no import: the server makes both",
+        if *.is_held { " --new-key" } else { "" }
     )]
-    SplitKeys(ZoneId),
+    SplitKeys { zone: ZoneId, is_held: bool },
     #[error("this server makes no RSA key, and the zone {0} has none. Import one")]
     NoRsaKey(ZoneId),
     #[error(
         "this server makes no RSA key, and an import brings one key, so the zone {0} cannot have two RSA \
-         keys. Take split_keys out of its zone.toml and import a key, or use another algorithm"
+         keys. {ONE_KEY}. Then import a key. Another way is another algorithm"
     )]
     NoRsaPair(ZoneId),
     #[error(
-        "the key file of the zone {zone} has {}, and the zone asks for {}. {}--new-key makes what the \
-         zone asks for, and keeps this file under a retired name",
+        "the key file of the zone {zone} has {}, and the zone asks for {}. {}{}",
         keys_of(word_of(*.has), *.is_split),
         keys_of(policy_word(*.wants), *.wants_split),
-        way_of_other_keys(*.has, algorithm_of(*.wants) == *.has, *.is_split == *.wants_split)
+        way_of_other_keys(*.has, algorithm_of(*.wants) == *.has, (*.is_split, *.wants_split)),
+        way_of_new_keys(*.wants, *.wants_split)
     )]
     OtherKeys {
         zone: ZoneId,
@@ -302,12 +307,50 @@ fn keys_of(algorithm: &str, is_split: bool) -> String {
 }
 
 /// The way to use the file as it is, where one change is enough for that.
-fn way_of_other_keys(has: SigningAlgorithm, is_algorithm: bool, is_number: bool) -> String {
-    match (is_algorithm, is_number) {
+fn way_of_other_keys(
+    has: SigningAlgorithm,
+    is_algorithm: bool,
+    (is_split, wants_split): (bool, bool),
+) -> String {
+    match (is_algorithm, is_split == wants_split) {
         (false, true) => format!("--algorithm {} uses this file. ", word_of(has)),
-        (true, false) => String::from("Another split_keys in its zone.toml uses this file. "),
+        (true, false) if wants_split => format!("{ONE_KEY}, and the zone uses this file. "),
+        (true, false) => {
+            String::from("With split_keys = true in its zone.toml the zone uses this file. ")
+        }
         _ => String::new(),
     }
+}
+
+/// The way to the keys that the zone asks for. The server makes no RSA key.
+const fn way_of_new_keys(wants: PolicyAlgorithm, wants_split: bool) -> &'static str {
+    match (wants, wants_split) {
+        (PolicyAlgorithm::RsaSha256, false) => "This server makes no RSA key, so import one",
+        (PolicyAlgorithm::RsaSha256, true) => {
+            "This server makes no RSA key, and an import brings one key"
+        }
+        _ => "--new-key makes what the zone asks for, and keeps this file under a retired name",
+    }
+}
+
+/// The keys of a new file in `mode`, each one from `make`. The second one is made again while it has the key
+/// tag of the first, because a DS record and a signature name a key by its tag.
+pub(super) fn made_keys(
+    mode: KeyMode,
+    mut make: impl FnMut(KeyRole) -> Result<StoredKey, String>,
+) -> Result<Vec<StoredKey>, String> {
+    let tag_of = |key: &StoredKey| key.key().dnskey().key_tag();
+    let first = match mode {
+        KeyMode::Csk => return Ok(vec![make(KeyRole::Csk)?]),
+        KeyMode::KskZsk => make(KeyRole::Ksk)?,
+    };
+    for _ in 0..MOST_KEYS_MADE {
+        let second = make(KeyRole::Zsk)?;
+        if tag_of(&second) != tag_of(&first) {
+            return Ok(vec![first, second]);
+        }
+    }
+    Err(RolloverError::TagTaken.to_string())
 }
 
 const fn policy_word(algorithm: PolicyAlgorithm) -> &'static str {
@@ -745,20 +788,21 @@ impl ConfigManager {
         new: &NewKey,
         base: &KeyBase<'_>,
     ) -> Result<KeyFile, CommandError> {
-        let failed = |why: &dyn std::fmt::Display| {
-            self.not_on(id, format!("has no new key, because none was made: {why}"))
+        let make = |role| {
+            StoredKey::generate(new.algorithm, role, RolloverState::Active)
+                .map_err(|error| error.to_string())
         };
-        let roles: &[KeyRole] = match new.mode {
-            KeyMode::Csk => &[KeyRole::Csk],
-            KeyMode::KskZsk => &[KeyRole::Ksk, KeyRole::Zsk],
-        };
-        let keys = (roles.iter())
-            .map(|role| StoredKey::generate(new.algorithm, *role, RolloverState::Active))
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|error| failed(&error))?;
-        let algorithm = new.algorithm.into();
-        KeyFile::new(base.revision, base.apex, algorithm, new.mode, keys)
-            .map_err(|error| failed(&error))
+        let made = made_keys(new.mode, make).and_then(|keys| {
+            KeyFile::new(
+                base.revision,
+                base.apex,
+                new.algorithm.into(),
+                new.mode,
+                keys,
+            )
+            .map_err(|error| error.to_string())
+        });
+        made.map_err(|why| self.not_on(id, format!("has no new key, because none was made: {why}")))
     }
 
     /// The answer of the ledger to `asked`, or `None` for a new command.
@@ -941,7 +985,10 @@ impl ConfigManager {
                     wants_split: policy.split_keys(),
                 });
             }
-            InPlace::Damaged(fault, identity) if !on.new_key => {
+            // For an RSA key the way out is an import, which `makes` says.
+            InPlace::Damaged(fault, identity)
+                if !on.new_key && policy.algorithm() != PolicyAlgorithm::RsaSha256 =>
+            {
                 let named = files.retired_name(id, apex, *identity);
                 let named = named.map_err(|fault| SignOnError::KeyRefused {
                     zone: id.clone(),

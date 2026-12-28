@@ -15,7 +15,7 @@ use crate::command::signing::guard::tests::{adopted, hold, id, name, serve_signe
 use crate::command::signing::lost::tests::lose;
 use crate::command::signing::start::tests::Fixture;
 use crate::command::tests::{ZONE_META, by_hand, replace, roots_of};
-use crate::command::witness::restore_keys::tests::{Files, key};
+use crate::command::witness::restore_keys::tests::{Files, key, rsa_file};
 use crate::command::witness::tests::sweeps::clock_with;
 use crate::command::witness::tests::{NOW, offline, started, state_root};
 use crate::command::witness::with_witness_stop;
@@ -661,6 +661,33 @@ fn a_key_file_with_another_number_of_keys_closes_serve() {
         );
         let open = serve(&fits);
         assert!(open.is_ok(), "{split_keys}: {open:?}");
+    }
+}
+
+/// A held name with one RSA key, whose table asks for two. The server makes no RSA key, so the reason says
+/// to put the setting back. That way opens `--serve`.
+/// Break: the reason of each algorithm says to make new keys.
+#[test]
+fn a_held_name_with_an_rsa_key_gets_no_offer_of_new_keys() {
+    let _open = settings::open_signing_for_tests();
+    let files = Files::new();
+    files.put(&id(), &rsa_file(APEX));
+    for (table, is_open) in [("split_keys = true\nzsk_days = 40\n", false), ("", true)] {
+        let meta = format!("{}algorithm = \"rsasha256\"\n{table}", signed_meta());
+        let dir = adopted(&meta, &[]);
+        hold(&dir, APEX);
+        serve_signed(&dir, APEX);
+        let (manager, _live) = running(&dir, &files);
+        let shown = preview(&manager);
+        let said = says(&shown, SERVE);
+        assert_eq!(said.is_ok(), is_open, "{said:?}");
+        if let Err(why) = said {
+            assert!(
+                why.contains("Put split_keys back, and take zsk_days out too")
+                    && !why.contains("Make new keys"),
+                "{why}"
+            );
+        }
     }
 }
 

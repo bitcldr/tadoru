@@ -30,8 +30,8 @@ tadoru zone signing on home-arpa
 
 The server makes one ECDSA P-256 key, writes `[signing]` into `zone.toml`, and serves the signed zone.
 `--algorithm ed25519` gives an Ed25519 key. If `zone.toml` has `split_keys = true` in `[signing]`, the server
-makes two keys, and it replaces the second one by itself. [Signing: `[signing]`](configuration.md#signing-signing) lists each
-key of that table.
+makes two keys, and it replaces the second one by itself.
+[Signing: `[signing]`](configuration.md#signing-signing) lists each key of that table.
 
 To use a key of your own, import it first and then turn signing on:
 
@@ -40,9 +40,14 @@ tadoru zone signing import home-arpa --key-file key.pem
 ```
 
 For a key of Ed25519 or RSA, give `--algorithm ed25519` or `--algorithm rsasha256` to both commands. The
-server makes no RSA key, so a zone with RSA needs an import. An import brings one key, so a zone with
-`split_keys = true` refuses it. [`tadoru zone`](cli.md#tadoru-zone) says
-what forms of a key the command takes, and what it does for each state of a zone.
+server makes no RSA key, so a zone with RSA needs an import.
+
+An import brings one key, so do not import a key for a zone with `split_keys = true`. If the table also has
+`enabled = true`, the import is refused. With `enabled = false`, the key comes into its place, and
+`tadoru zone signing on` then refuses the number of keys.
+
+[`tadoru zone`](cli.md#tadoru-zone) says what forms of a key the command takes, and what it does for each
+state of a zone.
 
 ## Add the DS record
 
