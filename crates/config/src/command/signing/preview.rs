@@ -560,6 +560,7 @@ impl Stands {
         let zone = match &self.records {
             Records::Read { zone, .. } => zone,
             Records::Damaged(reason) => {
+                self.freeze_ends(reason)?;
                 return Err(format!(
                     "the records of the zone do not read: {reason}. Correct that, or delete the zone \
                      with `--delete-zone`"
@@ -628,6 +629,7 @@ impl Stands {
     fn leave(&self) -> Result<String, String> {
         match &self.records {
             Records::Damaged(reason) if self.is_signed() => {
+                self.freeze_ends(reason)?;
                 return Err(format!(
                     "the records of the zone do not read, so no unsigned zone can answer in its \
                      place: {reason}. The way `--delete-zone` ends the signing with the zone"
@@ -678,25 +680,32 @@ impl Stands {
                  first, and ask again",
             ));
         }
-        if self.noted.is_frozen {
-            return Err(format!(
-                "the zone is frozen, and its journal does not read, so no thaw can end the freeze: \
-                 {reason}. Stop the server, put the journal back from a backup, and start the server \
-                 again. With no backup, start the server again, and ask again"
-            ));
-        }
+        self.freeze_ends(reason)?;
         Ok(format!(
             "The records of the zone do not read: {reason}. If a backup has the journal of the zone, \
              stop the server, restore the file from there first, and ask again. The next preview shows \
              if that journal has the changes that this server knows. This way deletes the zone {name} \
              from the configuration, with each record of its file. The server no longer uses the \
-             changes in its journal, and the file of the journal stays in the state root. If you make \
-             the zone again, give it another ID, because a zone with the ID {id} stops for that \
-             journal, also after a restart. It is not known if the zone was frozen, so edits that a person \
+             changes in its journal. If the file of the journal is there, it stays in the state root. If \
+             you make the zone again, give it another ID, because a zone with the ID {id} stops with \
+             `freeze-uncertain`, also after a restart and also if the journal is lost. It is not known if the zone was frozen, so edits that a person \
              made in its files during a freeze are deleted too. The server then does not answer for it. The files in {}/{id}/ \
              go, so copy them first. {LEAVES} If another zone of this server is above the name, that \
              zone answers for it from then on. {CACHES}",
             crate::ZONES_DIR
+        ))
+    }
+
+    /// Refuse each way of a zone that this process knows as frozen, whose records do not read for
+    /// `reason`. No command here ends that freeze, and the act refuses the deletion for it.
+    fn freeze_ends(&self, reason: &str) -> Result<(), String> {
+        if !self.noted.is_frozen {
+            return Ok(());
+        }
+        Err(format!(
+            "the zone is frozen, and its journal does not read, so no thaw can end the freeze: \
+             {reason}. Stop the server, put the journal back from a backup, and start the server \
+             again. With no backup, start the server again, and ask again"
         ))
     }
 

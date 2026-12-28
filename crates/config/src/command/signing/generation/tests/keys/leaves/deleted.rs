@@ -111,8 +111,14 @@ fn a_person_deletes_a_zone_whose_records_do_not_read() {
         assert_eq!(server.files_of_the_zone().len(), 3, "{case}");
         let ask = server.way(OverrideWay::Delete).unwrap();
         assert_eq!(server.delete(&ask).as_deref(), Ok(ENDED), "{case}");
+        assert_eq!(journal_of(&zoned).exists(), !is_lost, "{case}");
         let ended = Some((AuditState::Applied, Some(String::from(ENDED))));
-        for server in [server, zoned.start()] {
+        let mut server = server;
+        for starts in 0..2 {
+            if starts > 0 {
+                drop(server);
+                server = zoned.start();
+            }
             assert_eq!(server.audit_of_delete(), ended, "{case}");
             assert!(server.files_of_the_zone().is_empty(), "{case}");
             zoned.has_left(&server, ("delete", &sentence()), &case);
@@ -193,7 +199,8 @@ fn a_deletion_is_for_the_seen_fault_alone() {
 
 /// The records read again since the preview, because a person put the journal back. The deletion that the
 /// person confirmed is for records that do not read, so it is refused before the audit row, and nothing goes.
-/// Break: the act does not read the records again.
+/// The marks of the files say it first. With the marks of now, the second read of the records says it.
+/// Break: the act takes the records that the preview read.
 #[test]
 fn records_that_read_again_are_not_deleted() {
     let (zoned, server) = frozen();
@@ -203,26 +210,41 @@ fn records_that_read_again_are_not_deleted() {
     let ask = server.way(OverrideWay::Delete).unwrap();
     let current = server.manager.generations.current().unwrap();
     std::fs::write(journal_of(&zoned), whole).unwrap();
-    assert_eq!(server.delete(&ask), Err(OverrideError::Changed));
-    assert_eq!(server.audit_of_delete(), None);
+    let later = {
+        let applying = server.manager.hold_plain();
+        let locked = applying.locked();
+        let asks = locked.override_asks();
+        let now = std::time::Instant::now();
+        let mut kept = asks.take(&ask, now).unwrap();
+        assert!(matches!(kept.found, Found::Damaged(_)));
+        let again = asks.keep(kept.clone(), now);
+        kept.noted.files = Some(locked.marks_of(&id()));
+        [again, asks.keep(kept, now)]
+    };
+    for ask in later {
+        assert_eq!(server.delete(&ask), Err(OverrideError::Changed));
+        assert_eq!(server.audit_of_delete(), None);
+    }
     assert_eq!(server.manager.generations.current().unwrap(), current);
     assert_eq!(server.files_of_the_zone().len(), 3);
     assert_eq!(zoned.keys.names(), [CURRENT]);
 }
 
-/// The journal gets a fault while the server runs, and the server knows that the zone is frozen. The way is
+/// The journal gets a fault while the server runs, and the server knows that the zone is frozen. Each way is
 /// closed and says so, no audit row is written, and the start that no longer knows it opens the way.
 /// Break: the preview does not ask what the process knows.
 #[test]
 fn a_freeze_that_the_server_knows_closes_the_way() {
     let (zoned, server) = frozen();
     spoil(&zoned);
-    let reason = server.way(OverrideWay::Delete).unwrap_err();
-    assert!(
-        reason.starts_with("the zone is frozen, and its journal does not read"),
-        "{reason}"
-    );
-    assert!(!reason.contains("tadoru zone thaw"), "{reason}");
+    for way in [OverrideWay::Serve, OverrideWay::Leave, OverrideWay::Delete] {
+        let reason = server.way(way).unwrap_err();
+        let says = "the zone is frozen, and its journal does not read";
+        assert!(reason.starts_with(says), "{way:?}: {reason}");
+        for closed in ["tadoru zone thaw", "--delete-zone"] {
+            assert!(!reason.contains(closed), "{way:?}: {reason}");
+        }
+    }
     assert_eq!(server.audit_of_delete(), None);
     assert_eq!(server.files_of_the_zone().len(), 3);
     drop(server);
@@ -287,7 +309,12 @@ fn a_zone_that_is_made_again_needs_a_new_id() {
             ),
         ]);
         server.save("again", made).unwrap();
-        for server in [server, zoned.start()] {
+        let mut server = server;
+        for starts in 0..2 {
+            if starts > 0 {
+                drop(server);
+                server = zoned.start();
+            }
             match plain_serial(&server) {
                 Ok(serial) => assert!(is_new && serial == 900, "{case}: {serial}"),
                 Err(why) => assert!(!is_new && why.contains("freeze-uncertain"), "{case}: {why}"),
