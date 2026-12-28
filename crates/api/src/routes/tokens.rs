@@ -268,7 +268,9 @@ pub(super) async fn create_token(
         }
         // The password was right for the verifier it was checked against, so this is no guess.
         Ok(Ok((state::PasswordWrite::Moved, _))) => proof::moved().into_response(),
-        Ok(Ok((state::PasswordWrite::FactorOn, _))) => attempt.factor_on(&state).into_response(),
+        Ok(Ok((state::PasswordWrite::FactorOn | state::PasswordWrite::CodeUsed, _))) => {
+            attempt.factor_on(&state).into_response()
+        }
         Ok(Err(error)) => Problem::store("Writing the token failed", &error).into_response(),
         Err(error) => Problem::storage("Writing the token failed", crate::problem::ended(&error))
             .into_response(),

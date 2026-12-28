@@ -1079,7 +1079,7 @@ pub(super) async fn set_password(
         Ok(Ok(
             refused @ (Changed::WrongCurrent
             | Changed::FactorOn
-            | Changed::Stored(state::Replaced::FactorOn)),
+            | Changed::Stored(state::Replaced::FactorOn | state::Replaced::CodeUsed)),
         )) => {
             if !matches!(refused, Changed::WrongCurrent) {
                 factor_refused(&account.name);

@@ -501,6 +501,7 @@ fn a_factor_that_is_on_stops_each_write_of_a_password() {
             }
             PasswordWrite::Moved => assert_eq!(replaced, Replaced::Moved, "{name}"),
             PasswordWrite::FactorOn => assert_eq!(replaced, Replaced::FactorOn, "{name}"),
+            PasswordWrite::CodeUsed => unreachable!("no code was sent"),
         }
         assert!(
             all_of(&store, &alice) == before,

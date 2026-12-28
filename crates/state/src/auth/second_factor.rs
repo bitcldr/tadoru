@@ -22,6 +22,7 @@ use zeroize::Zeroizing;
 use super::AuthStore;
 use crate::error::StoreError;
 
+pub(crate) mod code;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests;

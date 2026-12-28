@@ -539,6 +539,7 @@ fn given(credential: AccountCredential, account: &Account) -> PasswordChecked {
         credential,
         account: account.id.clone(),
         mark: account.mark.clone(),
+        code: None,
     }
 }
 

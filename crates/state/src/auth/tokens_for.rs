@@ -41,7 +41,7 @@ pub struct ListedToken {
 impl AuthStore {
     /// Store an API token that acts as its account, for the administrator that `proved` names, but only while
     /// all that the proof stood on holds, the person is an administrator, and the account is there and on. The
-    /// token and its history row are one transaction, and the row names both.
+    /// token and its history row are one transaction, and the row names both. A refusal gives the proof back.
     ///
     /// # Errors
     ///
@@ -67,7 +67,7 @@ impl AuthStore {
         // A token of the own account is made as each person makes one, so it names no maker.
         let maker = Some(proved.account()).filter(|maker| *maker != account);
         let failed = |error| StoreError::failed("making a token for an account", &error);
-        self.write(
+        self.write_proved(
             |transaction| {
                 let now = clock();
                 // Before the account is read, so a person with no right learns nothing of it.
@@ -98,6 +98,7 @@ impl AuthStore {
                 record_token(transaction, token, by, now)?;
                 Ok(TokenMade::Written)
             },
+            |made| *made == TokenMade::Written,
             |_| false,
         )
     }

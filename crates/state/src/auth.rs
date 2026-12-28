@@ -578,6 +578,8 @@ pub enum Replaced {
     Moved,
     /// The second factor of the account is on, so its current password alone changes nothing.
     FactorOn,
+    /// The code of the second factor was right, and another write used it first.
+    CodeUsed,
 }
 
 /// What was done to an account: the words of the column `action` that this build knows.
@@ -969,7 +971,7 @@ impl AuthStore {
                 disabled_at: None,
                 mark: AccountMark::generate(),
             };
-            let made = self.write(
+            let made = self.write_proved(
                 |transaction| {
                     let needed = role == Role::Admin || verifier.is_some();
                     if let Err(unproved) = vouch.stands(transaction, needed)? {
@@ -1006,6 +1008,8 @@ impl AuthStore {
                     )?;
                     Ok(Ok(true))
                 },
+                // An identifier that is taken gives the proof back for the next try.
+                |made| *made == Ok(true),
                 |_| false,
             )?;
             match made {
@@ -1154,8 +1158,9 @@ impl AuthStore {
             allowed_display(display)?;
         }
 
-        self.write(
+        self.write_proved(
             |transaction| changed(transaction, id, asked, vouch, by, now),
+            |changed| matches!(changed, Changed::Applied { .. }),
             // An account that went off lost its sessions.
             |changed| {
                 matches!(
@@ -1201,7 +1206,7 @@ impl AuthStore {
     ) -> Result<Replaced, StoreError> {
         short_enough("verifier", verifier)?;
 
-        self.write(
+        self.write_proved(
             |transaction| {
                 let Some(account) = one_account(transaction, id)? else {
                     return Ok(Replaced::Missing);
@@ -1214,6 +1219,7 @@ impl AuthStore {
                         PasswordWrite::Done => {}
                         PasswordWrite::Moved => return Ok(Replaced::Moved),
                         PasswordWrite::FactorOn => return Ok(Replaced::FactorOn),
+                        PasswordWrite::CodeUsed => return Ok(Replaced::CodeUsed),
                     }
                 }
 
@@ -1236,6 +1242,7 @@ impl AuthStore {
                 Ok(Replaced::Applied { tokens_ended })
             },
             |replaced| matches!(replaced, Replaced::Applied { .. }),
+            |replaced| matches!(replaced, Replaced::Applied { .. }),
         )
     }
 
@@ -1247,18 +1254,25 @@ impl AuthStore {
     /// then writes one made with the password the reset replaced. Found by review. The same holds for an
     /// account that goes off, and for one that is on again by then: only the mark tells that one.
     ///
-    /// A second factor that is on refuses the session, whatever the mark is: the password alone proves nobody then.
-    /// The write asks for itself, so a factor that came on during the hash refuses it too.
+    /// A second factor that is on refuses a session with no code, whatever the mark is: the password alone proves
+    /// nobody then. The write asks for itself, so a factor that came on during the hash refuses it too. A code is
+    /// used up here, and only where all else holds.
     ///
     /// The login is in the ledger of the sessions, in the same write. The name is the one that the
     /// account has in that write. The session keeps where it came from, `from`, and the sessions of the
     /// account past [`SESSIONS_OF_AN_ACCOUNT`] end in that write too.
-    pub fn start_session(
+    pub fn start_session<'a>(
         &self,
         session: &Session,
-        expected: &AccountMark,
+        stands: impl Into<LoginStands<'a>>,
         from: impl Into<LoginFrom>,
     ) -> Result<PasswordWrite, StoreError> {
+        let LoginStands { mark, code } = stands.into();
+        if code.is_some_and(|code| !code.is_of(&session.account)) {
+            return Err(StoreError::refused(
+                &"the code of a second factor starts a session of its own account alone",
+            ));
+        }
         let from = from.into();
         // Whether the limit of the sessions ended one, which the cut of the log then has to know.
         let ended = std::cell::Cell::new(false);
@@ -1267,9 +1281,10 @@ impl AuthStore {
         short_enough("account", &session.account)?;
         short_enough("csrf", &session.csrf)?;
 
-        self.write(
+        self.write_proved(
             |transaction| {
-                if second_factor::refuses_password(transaction, &session.account) {
+                if code.is_none() && second_factor::refuses_password(transaction, &session.account)
+                {
                     return Ok(PasswordWrite::FactorOn);
                 }
                 let started = transaction
@@ -1284,12 +1299,17 @@ impl AuthStore {
                             session.csrf,
                             session.created_at.value(),
                             session.expires_at.value(),
-                            expected.bytes(),
+                            mark.bytes(),
                         ],
                     )
                     .map_err(|error| StoreError::failed("starting a session", &error))?;
                 if started == 0 {
                     return Ok(PasswordWrite::Moved);
+                }
+                if let Some(code) = code
+                    && !code.use_up(transaction, session.created_at)?
+                {
+                    return Ok(PasswordWrite::CodeUsed);
                 }
                 let name: String = transaction
                     .query_row(
@@ -1310,6 +1330,7 @@ impl AuthStore {
                 ended.set(sessions::opened(transaction, session, &from)?);
                 Ok(PasswordWrite::Done)
             },
+            |written| written.is_done(),
             |_| ended.get(),
         )
     }
@@ -1381,7 +1402,7 @@ impl AuthStore {
         short_enough("verifier", &token.verifier)?;
         short_enough("account", account)?;
 
-        self.write(
+        self.write_proved(
             |transaction| {
                 let now = clock();
                 let stands = proved.spend(transaction, now)?;
@@ -1391,6 +1412,7 @@ impl AuthStore {
                 }
                 Ok(stands)
             },
+            |written| written.is_done(),
             |_| false,
         )
     }
@@ -1796,6 +1818,34 @@ impl AuthStore {
     /// the statement back, and the take puts the connection back as it unwinds.
     fn locked(&self) -> Taken<'_> {
         self.connection.take()
+    }
+
+    /// [`AuthStore::write`] for a write that a proof allows. Where `wrote` says that an answer of `body` is a
+    /// refusal, all that `body` did is taken back, so a refused act uses no proof up: not a code, and nothing else
+    /// that the proof changed. An answer that is no refusal commits, also where it found nothing to change.
+    fn write_proved<T>(
+        &self,
+        body: impl FnOnce(&Transaction<'_>) -> Result<T, StoreError>,
+        wrote: impl FnOnce(&T) -> bool,
+        cuts: impl FnOnce(&T) -> bool,
+    ) -> Result<T, StoreError> {
+        let step = |transaction: &Transaction<'_>, statement: &str| {
+            transaction
+                .execute_batch(statement)
+                .map_err(|error| StoreError::failed("keeping a proof for a refused write", &error))
+        };
+        self.write(
+            |transaction| {
+                step(transaction, "SAVEPOINT proved")?;
+                let value = body(transaction)?;
+                if !wrote(&value) {
+                    step(transaction, "ROLLBACK TO proved")?;
+                }
+                step(transaction, "RELEASE proved")?;
+                Ok(value)
+            },
+            cuts,
+        )
     }
 
     /// Run `body` as one write of the part, in one `BEGIN IMMEDIATE`, commit it, and cut the
@@ -2459,6 +2509,7 @@ pub use in_use::{
 };
 pub use vouch::{Unproved, Vouch};
 pub(crate) mod second_factor;
+pub use second_factor::code::{CodeChecked, CodeVerdict, LoginStands, NoSeed, recovery_verifier};
 pub use second_factor::{
     FactorId, NoRandom, NotOpened, NotSealed, SealKey, SealedSeed, SealingKey, SecondFactor,
 };

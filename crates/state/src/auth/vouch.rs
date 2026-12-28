@@ -34,12 +34,17 @@ pub enum Unproved {
     Moved,
     /// The second factor of the person is on, so the password alone is no proof.
     FactorOn,
+    /// The code of the second factor was right, and another write used it first.
+    CodeUsed,
 }
 
 impl Vouch<'_> {
     /// Whether the write can go on, in its own transaction and before its first change. `needed` is what the
     /// write read there. A proof that comes is always spent, also where the write does not need it, so a
     /// caller that shows one never learns less than whether it still holds.
+    ///
+    /// A write that takes one of these goes through [`super::AuthStore::write_proved`], because a refusal after
+    /// this must give the proof back.
     pub(super) fn stands(
         self,
         transaction: &Transaction<'_>,
@@ -53,6 +58,7 @@ impl Vouch<'_> {
                 PasswordWrite::Done => Ok(()),
                 PasswordWrite::Moved => Err(Unproved::Moved),
                 PasswordWrite::FactorOn => Err(Unproved::FactorOn),
+                PasswordWrite::CodeUsed => Err(Unproved::CodeUsed),
             },
         })
     }

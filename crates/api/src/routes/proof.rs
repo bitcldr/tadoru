@@ -88,13 +88,17 @@ impl Shown<'_> {
         unproved: state::Unproved,
     ) -> Problem {
         match (unproved, self.attempt) {
-            (state::Unproved::FactorOn, Some(attempt)) => attempt.factor_on(state),
+            (state::Unproved::FactorOn | state::Unproved::CodeUsed, Some(attempt)) => {
+                attempt.factor_on(state)
+            }
             (state::Unproved::Needed, _) => {
                 caller.gave_no_proof(state);
                 session_alone(caller).err().unwrap_or_else(needed)
             }
             // The password was right for the verifier it was checked against, so this is no guess.
-            (state::Unproved::Moved | state::Unproved::FactorOn, _) => moved(),
+            (state::Unproved::Moved | state::Unproved::FactorOn | state::Unproved::CodeUsed, _) => {
+                moved()
+            }
         }
     }
 }

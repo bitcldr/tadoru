@@ -7,7 +7,9 @@
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use tadoru_core::UnixSeconds;
 
-use super::{Account, AuthStore, Session, Token, read_session, read_token, second_factor};
+use super::{
+    Account, AuthStore, CodeChecked, Session, Token, read_session, read_token, second_factor,
+};
 use crate::error::StoreError;
 
 #[cfg(test)]
@@ -138,7 +140,7 @@ pub(super) fn stands(
 
 /// What became of a write that the password of an account proves.
 ///
-/// The caller must not take the last two for one. It answers a write that found the factor on as a wrong
+/// The caller must not take the last three for one. It answers a write that found the factor on as a wrong
 /// password, so the answer does not say that the password was right.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[must_use]
@@ -149,6 +151,8 @@ pub enum PasswordWrite {
     Moved,
     /// The second factor of the account is on, so the password alone is no proof, and nothing is written.
     FactorOn,
+    /// The code of the second factor was right, and another write used it first. Nothing is written.
+    CodeUsed,
 }
 
 impl PasswordWrite {
@@ -167,6 +171,8 @@ pub struct PasswordChecked {
     credential: AccountCredential,
     account: String,
     mark: AccountMark,
+    /// The code of the second factor, where the account has one that is on. The write uses it up.
+    code: Option<CodeChecked>,
 }
 
 impl PasswordChecked {
@@ -187,8 +193,22 @@ impl PasswordChecked {
                 credential,
                 account: account.id.clone(),
                 mark: account.mark.clone(),
+                code: None,
             }),
         )
+    }
+
+    /// The same check with the code of the second factor, which was right too. `None` where the code is the one of
+    /// another account.
+    #[must_use]
+    pub fn with_code(self, code: CodeChecked) -> Option<Self> {
+        match code.is_of(&self.account) {
+            true => Some(Self {
+                code: Some(code),
+                ..self
+            }),
+            false => None,
+        }
     }
 
     /// The account whose password was checked.
@@ -197,13 +217,14 @@ impl PasswordChecked {
     }
 
     /// Whether all of it still holds at `now`, in the transaction of the write: the credential is there and did
-    /// not end, its account is on and has the same mark, and no second factor of it is on.
+    /// not end, its account is on and has the same mark. A second factor that is on needs the code of this check,
+    /// and the code is used up here as the last look, so a check that does not hold leaves it.
     pub(super) fn still(
         &self,
         transaction: &Transaction<'_>,
         now: UnixSeconds,
     ) -> Result<PasswordWrite, StoreError> {
-        if second_factor::refuses_password(transaction, &self.account) {
+        if self.code.is_none() && second_factor::refuses_password(transaction, &self.account) {
             return Ok(PasswordWrite::FactorOn);
         }
         let (from, id) = match &self.credential {
@@ -214,7 +235,7 @@ impl PasswordChecked {
             AccountCredential::Token(_) => "AND held.spent_at IS NULL",
             AccountCredential::Session(_) => "",
         };
-        transaction
+        let holds: bool = transaction
             .query_row(
                 &format!(
                     "SELECT EXISTS (SELECT 1 FROM {from} JOIN accounts ON accounts.id = held.account
@@ -225,14 +246,14 @@ impl PasswordChecked {
                 params![id, self.account, self.mark.bytes(), now.value()],
                 |row| row.get(0),
             )
-            .map(|stands| {
-                if stands {
-                    PasswordWrite::Done
-                } else {
-                    PasswordWrite::Moved
-                }
-            })
-            .map_err(|error| StoreError::failed("reading what a check stood on", &error))
+            .map_err(|error| StoreError::failed("reading what a check stood on", &error))?;
+        if !holds {
+            return Ok(PasswordWrite::Moved);
+        }
+        Ok(match &self.code {
+            Some(code) if !code.use_up(transaction, now)? => PasswordWrite::CodeUsed,
+            _ => PasswordWrite::Done,
+        })
     }
 }
 
@@ -254,8 +275,8 @@ impl PersonProved {
     }
 
     /// Use the proof in the transaction of the write that it is for. Where the answer is not
-    /// [`PasswordWrite::Done`], the write must do nothing. A password is not used up. A proof that is good for one use
-    /// ends here, so it ends with the write and never without it.
+    /// [`PasswordWrite::Done`], the write must do nothing. A password is not used up. A code ends here. A write that is
+    /// refused after this must roll it back, which [`AuthStore::write_proved`] does.
     pub(super) fn spend(
         &self,
         transaction: &Transaction<'_>,

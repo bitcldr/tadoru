@@ -305,7 +305,7 @@ pub(super) async fn log_in(
                 .attempts
                 .account_succeeded(&account.id, verifier, address);
         }
-        Ok(Ok(state::PasswordWrite::FactorOn)) => {
+        Ok(Ok(state::PasswordWrite::FactorOn | state::PasswordWrite::CodeUsed)) => {
             factor_refused(&account.name);
             return refuse(attempt, Some(FACTOR_ON));
         }

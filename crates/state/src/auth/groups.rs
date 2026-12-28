@@ -344,7 +344,7 @@ impl AuthStore {
     ) -> Result<GroupMade, StoreError> {
         allowed_name(name)?;
         let ids: Vec<String> = (0..IDENTIFIER_TRIES).map(|_| next()).collect();
-        self.write(
+        self.write_proved(
             |transaction| {
                 if let Err(unproved) = vouch.stands(transaction, role == Role::Admin)? {
                     return Ok(GroupMade::Unproved(unproved));
@@ -387,6 +387,7 @@ impl AuthStore {
                     updated_at: now,
                 }))
             },
+            |made| matches!(made, GroupMade::Applied(_)),
             |_| false,
         )
     }
@@ -408,8 +409,9 @@ impl AuthStore {
         if let Some(name) = name {
             allowed_name(name)?;
         }
-        self.write(
+        self.write_proved(
             |transaction| group_changed(transaction, id, (name, role), vouch, by, now),
+            |changed| matches!(changed, GroupChanged::Applied(_)),
             |_| false,
         )
     }
@@ -473,8 +475,10 @@ impl AuthStore {
         by: &Acting,
         now: UnixSeconds,
     ) -> Result<MemberAdded, StoreError> {
-        self.write(
+        self.write_proved(
             |transaction| member_added(transaction, group, account, vouch, by, now),
+            // An account that is in the group already is no refusal.
+            |added| matches!(added, MemberAdded::Applied | MemberAdded::Already),
             |_| false,
         )
     }
