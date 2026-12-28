@@ -15,6 +15,7 @@ use super::firsts::First;
 use super::on::{account, asks_one_more_right, ended, is_not_allowed, on_all_zones, other_file};
 use super::*;
 use crate::command::applying::Purpose;
+use crate::command::signing::guard::hooks::with_later_build;
 use crate::command::signing::import::{FirstWrite, KeyImport, KeyImported};
 use crate::command::signing::on::{KeyOutcome, SignOnError};
 
@@ -256,7 +257,7 @@ fn a_held_name_gets_the_key_file_alone() {
 
 /// What an import does not take: a key of another algorithm than the
 /// one of the zone or than the one that is named, a file that can be a good one, a name whose signing
-/// ended, and a signed zone. Nothing changes.
+/// ended, a zone that asks for two keys, and a signed zone. Nothing changes.
 /// Breaks: each look left out.
 #[test]
 fn what_an_import_does_not_take() {
@@ -296,6 +297,18 @@ fn what_an_import_does_not_take() {
     ended(&server, "applied", OverrideEnd::Applied("yes"));
     let refused = server.refuses_import(&first.keys, &key, &asked(), "an old DS record");
     assert!(matches!(refused, SignOnError::OldDs { .. }), "{refused}");
+
+    // An import brings one key, and the refusal says how the zone gets two.
+    let first = First::new((true, false));
+    let server = first.start();
+    let two = replace(META, &(signed_for(14) + "split_keys = true\n"));
+    with_later_build(|| server.save("two", two)).unwrap();
+    let refused = server.refuses_import(&first.keys, &key, &asked(), "two keys");
+    assert!(matches!(refused, SignOnError::SplitKeys(_)), "{refused}");
+    let way = "tadoru zone signing on example-test";
+    assert!(refused.to_string().contains(way), "{refused}");
+    server.on("both", &on::on()).unwrap();
+    assert!(server.zone().signed().is_some());
 
     let zone = Zoned::new();
     let server = zone.start();

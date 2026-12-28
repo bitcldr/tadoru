@@ -108,6 +108,76 @@ fn split_file() -> Vec<u8> {
     octets_of(&file.unwrap())
 }
 
+/// The settings of a zone with no signature that asks for two keys, or for one.
+pub(super) fn asks_for(two: bool) -> Payload {
+    let text = format!("{PLAIN}[signing]\nenabled = false\nsplit_keys = {two}\n");
+    replace(META, &text)
+}
+
+fn roles_in(keys: &Store) -> Vec<KeyRole> {
+    let apex = Name::from_text(APEX).unwrap();
+    let octets = keys.octets(CURRENT).unwrap();
+    let file = KeyFile::read_from(&apex, &mut octets.as_slice()).unwrap();
+    file.keys().iter().map(|key| key.key().role()).collect()
+}
+
+/// A key file with one key does not fit a zone that asks for two, and the other way round. The refusal has
+/// both numbers. A new key is what the zone asks for, and the file of before has a retired name. A file
+/// that fits is used.
+/// Breaks: the number is not compared. The refusal has the number of the file twice. A new key is one key.
+#[test]
+fn the_zone_gets_as_many_keys_as_it_asks_for() {
+    let one = other_file(NewKeyAlgorithm::EcdsaP256Sha256);
+    for two in [false, true] {
+        let zone = Bare::new(true);
+        let server = zone.start();
+        server.save("number", asks_for(two)).unwrap();
+        let (fits, other, says, roles) = match two {
+            false => (
+                one.clone(),
+                split_file(),
+                "has two keys of ecdsap256sha256, and the zone asks for one key of ecdsap256sha256. ",
+                vec![KeyRole::Csk],
+            ),
+            true => (
+                split_file(),
+                one.clone(),
+                "has one key of ecdsap256sha256, and the zone asks for two keys of ecdsap256sha256. ",
+                vec![KeyRole::Ksk, KeyRole::Zsk],
+            ),
+        };
+        zone.keys.put(CURRENT, other.clone());
+        let refused = server.refuses(&zone.keys, &on(), says).to_string();
+        let way = "Another split_keys in its zone.toml uses this file. --new-key";
+        assert!(
+            refused.contains(says) && refused.contains(way),
+            "{two}: {refused}"
+        );
+        // No single setting makes a file fit that has another algorithm too.
+        let refused = server.refuses(&zone.keys, &ed25519(), says).to_string();
+        assert!(!refused.contains("uses this file"), "{two}: {refused}");
+        let done = server.on("k", &with_new_key()).unwrap();
+        let KeyOutcome::Made {
+            retired: Some(name),
+            ..
+        } = &done.key
+        else {
+            panic!("{two}: {done:?}");
+        };
+        assert!(zone.keys.octets(name) == Some(other), "{two}");
+        assert_eq!(roles_in(&zone.keys), roles);
+        assert!(server.zone().signed().is_some(), "{two}");
+
+        let zone = Bare::new(true);
+        let server = zone.start();
+        server.save("number", asks_for(two)).unwrap();
+        zone.keys.put(CURRENT, fits);
+        let done = server.on("k", &on()).unwrap();
+        assert_eq!(done.key, KeyOutcome::InPlaceBefore, "{two}");
+        assert!(server.zone().signed().is_some(), "{two}");
+    }
+}
+
 /// A zone with no key gets one, and a zone with a key that agrees uses it. Each other line of its
 /// `zone.toml` stays. A repeat with the same id gets the same answer, and one with a new id changes
 /// nothing, also after an edit and a start.
@@ -261,7 +331,7 @@ fn a_key_file_in_place_leaves_only_where_it_is_asked() {
         (
             "two keys",
             split_file(),
-            "two keys of ecdsap256sha256",
+            "two keys of ecdsap256sha256, and the zone asks for one key of",
             true,
         ),
         ("empty", Vec::new(), "damaged", true),
@@ -326,8 +396,8 @@ fn a_key_file_in_place_leaves_only_where_it_is_asked() {
 }
 
 /// The algorithm of the question is the one of the key, and a file with that algorithm is used. RSA
-/// needs a key that a person brings.
-/// Break: the file of before gives the algorithm.
+/// needs a key that a person brings, and two of them are not possible.
+/// Breaks: the file of before gives the algorithm. The refusal of two keys names an import.
 #[test]
 fn the_key_has_the_algorithm_that_is_asked() {
     let zone = Bare::new(false);
@@ -338,6 +408,11 @@ fn the_key_has_the_algorithm_that_is_asked() {
     };
     let refused = server.refuses(&zone.keys, &rsa, "RSA");
     assert!(matches!(refused, SignOnError::NoRsaKey(_)), "{refused}");
+    // An import brings one key, so it is no way to two.
+    server.save("two", asks_for(true)).unwrap();
+    let refused = server.refuses(&zone.keys, &rsa, "two of RSA");
+    assert!(matches!(refused, SignOnError::NoRsaPair(_)), "{refused}");
+    server.save("one", asks_for(false)).unwrap();
     let done = server.on("k", &ed25519()).unwrap();
     let KeyOutcome::Made { algorithm, .. } = done.key else {
         panic!("{done:?}");
@@ -353,17 +428,15 @@ fn the_key_has_the_algorithm_that_is_asked() {
     assert!(server.zone().signed().is_some());
 }
 
-/// A zone that is off, that is of another kind, that is not there, or that asks for two keys is not
-/// turned on, and nothing of it changes.
+/// A zone that is off, that is of another kind, or that is not there is not turned on, and nothing of it
+/// changes.
 /// Breaks: each of the looks left out.
 #[test]
 fn a_zone_that_cannot_be_signed_is_refused() {
     let off = format!("{PLAIN}enabled = false\n");
-    let split = format!("{PLAIN}[signing]\nenabled = false\nsplit_keys = true\n");
     let secondary = "name = \"example.test\"\nkind = \"secondary\"\nprimaries = [\"192.0.2.9\"]\n";
     for (case, meta, says) in [
         ("off", &*off, "turned off"),
-        ("two keys", &split, "split_keys"),
         ("a secondary", secondary, "no primary zone"),
     ] {
         let zone = Bare::with_no_journal();
@@ -513,6 +586,21 @@ fn a_held_name_gets_a_key_alone() {
     assert!(!left.is_empty());
 }
 
+/// A held name whose zone asks for two keys gets both by a new key alone.
+/// Break: a key alone is one key.
+#[test]
+fn a_held_name_gets_two_keys_where_it_asks_for_them() {
+    let zone = Zoned::split();
+    drop(zone.start());
+    hold(&zone.disk.dir, APEX);
+    let server = zone.start();
+    zone.keys.take(CURRENT);
+    let done = server.on("k", &with_new_key()).unwrap();
+    assert!(matches!(done.key, KeyOutcome::Made { .. }), "{done:?}");
+    assert_eq!(roles_in(&zone.keys), [KeyRole::Ksk, KeyRole::Zsk]);
+    assert!(doubts::is_held(&server));
+}
+
 /// Another key file or another policy that comes while the first version is signed ends the change, and
 /// what came stays.
 /// Breaks: the way is chosen once.
@@ -532,8 +620,7 @@ fn a_change_of_another_writer_ends_it() {
             match case {
                 "a key file" => keys.put(CURRENT, other.clone()),
                 "the settings" => {
-                    let ended = format!("{PLAIN}[signing]\nenabled = false\nsplit_keys = true\n");
-                    let note = command("note", replace(META, &ended));
+                    let note = command("note", asks_for(true));
                     manager.submit(note, at(20)).unwrap();
                 }
                 _ => drop(keys.take(CURRENT)),
@@ -541,11 +628,10 @@ fn a_change_of_another_writer_ends_it() {
         });
         let refused = server.on("k", &on()).unwrap_err();
         assert!(runs.get() > 0, "{case}");
-        let is_expected = match case {
-            "the settings" => matches!(refused, SignOnError::SplitKeys(_)),
-            _ => matches!(refused, SignOnError::Moved(_)),
-        };
-        assert!(is_expected, "{case}: {refused}");
+        assert!(
+            matches!(refused, SignOnError::Moved(_)),
+            "{case}: {refused}"
+        );
         let left = (case == "a key file").then_some(came);
         assert!(zone.keys.octets(CURRENT) == left, "{case}");
         assert!(zone.keys.octets(NEXT).is_none(), "{case}");

@@ -602,13 +602,18 @@ impl Stands {
         match keys_fit(keys, policy) {
             Ok(()) => {}
             Err(NotMade::OtherMode) => {
-                let (has, asks) = match policy.split_keys() {
-                    true => ("one key", "two"),
-                    false => ("two keys", "one"),
+                let (has, asks, way) = match policy.split_keys() {
+                    // An import brings one key.
+                    true => ("one key", "two", "Make new keys first"),
+                    false => (
+                        "two keys",
+                        "one",
+                        "Import a key file that fits or make a new one first",
+                    ),
                 };
                 return Err(format!(
                     "the key file {} has {has}, and the zone asks for {asks}, by split_keys of \
-                     [signing]. Import a key file that fits or make a new one first, or use `--leave`",
+                     [signing]. {way}, or use `--leave`",
                     self.key_place()
                 ));
             }

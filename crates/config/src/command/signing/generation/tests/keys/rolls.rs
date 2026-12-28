@@ -14,10 +14,12 @@ use zone::sign::{Covered, ZoneKey as _};
 use zone_store::zone_clock::{Ask, WaitLook};
 
 use super::super::turns::outside;
+use super::brought::Bare;
 use super::turns::hold_now;
 use super::*;
 use crate::command::SignedZone;
 use crate::command::signing::guard::hooks::with_later_build;
+use crate::command::signing::on::KeyOutcome;
 use crate::command::signing::rollover::hooks::{IN_WRITE, OLD_AT};
 use crate::command::signing::rollover::{NotRolled, StepAsk};
 use crate::command::signing::version::hooks::with_most;
@@ -45,7 +47,7 @@ struct Look {
 
 impl Zoned {
     /// A zone that a KSK and a ZSK sign, with a ZSK for 90 days.
-    fn split() -> Self {
+    pub(super) fn split() -> Self {
         let key = |role| {
             let made = StoredKey::generate(
                 NewKeyAlgorithm::EcdsaP256Sha256,
@@ -420,6 +422,55 @@ fn a_whole_rollover_goes_step_by_step() {
     assert!(listed.len() == 3 && listed.iter().all(|row| row.keys));
     // Nothing says how old the new key is until the next look.
     assert!(matches!(server.begin(), Err(NotRolled::NotDue)));
+}
+
+/// A zone that asks for two keys gets a KSK and a ZSK by the change that turns its signing on. The tag in the
+/// answer, in the ledger and in the DS record is the one of the KSK. After 90 days, with no other setting,
+/// the ZSK rolls and the KSK stays.
+/// Breaks: one key is made. The tag is the one of the last key.
+#[test]
+fn a_zone_that_gets_two_keys_renews_its_zsk() {
+    let bare = Bare::new(false);
+    let server = bare.start();
+    server.save("split", on::asks_for(true)).unwrap();
+    let done = server.on("k", &on::on()).unwrap();
+    let zone = Zoned {
+        serial: server.serves().unwrap(),
+        from: bare.keys.identity(CURRENT).unwrap(),
+        disk: bare.disk,
+        keys: bare.keys,
+    };
+    let first = zone.file();
+    let made = |file: &KeyFile| -> Vec<_> {
+        let keys = file.keys().iter();
+        keys.map(|key| (key.key().role(), key.state())).collect()
+    };
+    let both = [KeyRole::Ksk, KeyRole::Zsk].map(|role| (role, RolloverState::Active));
+    assert_eq!(made(&first), both);
+    assert!(server.zone().signed().is_some());
+
+    let own = first.keys()[0].key().dnskey().key_tag();
+    assert_ne!(own, first.keys()[1].key().dnskey().key_tag());
+    let KeyOutcome::Made { tag, .. } = &done.key else {
+        panic!("{done:?}");
+    };
+    assert_eq!(*tag, own);
+    assert_eq!(KeysRow::of(&server.row("k")).unwrap().tag, own);
+    let page = server.page();
+    assert_eq!(page.keys.len(), 2);
+    let ds: Vec<_> = page.ds.iter().map(|(ds, _)| ds.key_tag()).collect();
+    assert_eq!(ds, [own]);
+    assert_eq!(server.on("k", &on::on()).unwrap(), done);
+
+    server.ripen(&first, 90);
+    server.begin().unwrap();
+    for _ in 0..2 {
+        server.step(&server.look(&zone.file())).unwrap();
+    }
+    let last = zone.file();
+    assert_eq!(made(&last), both);
+    assert_eq!(signer::first_ds_key(&last), signer::first_ds_key(&first));
+    assert_ne!(signer::active_zsk(&last), signer::active_zsk(&first));
 }
 
 /// A start with no reason leaves no row in the ledger and no key file. The same zone starts once the

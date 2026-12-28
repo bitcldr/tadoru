@@ -7,7 +7,7 @@ use super::*;
 use crate::command::{RolloverShown, SigningShown, StageShown};
 
 impl Server {
-    fn page(&self) -> SigningShown {
+    pub(super) fn page(&self) -> SigningShown {
         let signing = self.manager.zones().signing();
         let clock = tadoru_core::Clock::Synchronized;
         signing.shown(&id(), clock, None).unwrap()

@@ -32,6 +32,7 @@ use super::serial_room::{SerialsShort, Signs};
 use super::show::word_of;
 use super::stands::{InPlace, Stands};
 use super::turn::OldDsGone;
+use super::version::algorithm_of;
 use crate::command::StoppedHandle;
 use crate::command::applying::Purpose;
 use crate::command::handles::SigningHandle;
@@ -154,19 +155,26 @@ pub enum SignOnError {
     FactsLost(ZoneId),
     #[error("the key file or the settings of the zone {0} changed meanwhile. Run this again")]
     Moved(ZoneId),
+    /// An import into a zone that asks for two keys.
     #[error(
-        "the zone {0} has split_keys = true, and this server makes one key for a zone. Delete the \
-         setting first"
+        "the zone {0} has split_keys = true, and an import brings one key. Take split_keys out of its \
+         zone.toml first, and then import the key. To keep two keys, run tadoru zone signing on {0} \
+         with no import: the server makes both"
     )]
     SplitKeys(ZoneId),
     #[error("this server makes no RSA key, and the zone {0} has none. Import one")]
     NoRsaKey(ZoneId),
     #[error(
-        "the key file of the zone {zone} has {}, and the zone asks for one key of {}. {}--new-key \
-         makes another key and keeps this file under a retired name",
-        keys_of(*.has, *.is_split),
-        policy_word(*.wants),
-        way_of_other_keys(*.has, *.is_split)
+        "this server makes no RSA key, and an import brings one key, so the zone {0} cannot have two RSA \
+         keys. Take split_keys out of its zone.toml and import a key, or use another algorithm"
+    )]
+    NoRsaPair(ZoneId),
+    #[error(
+        "the key file of the zone {zone} has {}, and the zone asks for {}. {}--new-key makes what the \
+         zone asks for, and keeps this file under a retired name",
+        keys_of(word_of(*.has), *.is_split),
+        keys_of(policy_word(*.wants), *.wants_split),
+        way_of_other_keys(*.has, algorithm_of(*.wants) == *.has, *.is_split == *.wants_split)
     )]
     OtherKeys {
         zone: ZoneId,
@@ -174,6 +182,7 @@ pub enum SignOnError {
         /// Whether the file has one key for the zone and one for the keys.
         is_split: bool,
         wants: PolicyAlgorithm,
+        wants_split: bool,
     },
     #[error(
         "the key file of the zone {zone} is damaged: {fault}. --new-key makes another key and keeps \
@@ -285,17 +294,19 @@ impl From<state::StoreError> for SignOnError {
     }
 }
 
-fn keys_of(has: SigningAlgorithm, is_split: bool) -> String {
+fn keys_of(algorithm: &str, is_split: bool) -> String {
     match is_split {
-        true => format!("two keys of {}", word_of(has)),
-        false => format!("one key of {}", word_of(has)),
+        true => format!("two keys of {algorithm}"),
+        false => format!("one key of {algorithm}"),
     }
 }
 
-fn way_of_other_keys(has: SigningAlgorithm, is_split: bool) -> String {
-    match is_split {
-        true => String::new(),
-        false => format!("--algorithm {} uses this file. ", word_of(has)),
+/// The way to use the file as it is, where one change is enough for that.
+fn way_of_other_keys(has: SigningAlgorithm, is_algorithm: bool, is_number: bool) -> String {
+    match (is_algorithm, is_number) {
+        (false, true) => format!("--algorithm {} uses this file. ", word_of(has)),
+        (true, false) => String::from("Another split_keys in its zone.toml uses this file. "),
+        _ => String::new(),
     }
 }
 
@@ -344,12 +355,13 @@ struct Found {
     ends: Option<(Name<'static>, OpenEnds)>,
 }
 
-/// A key that the change makes.
+/// The key file that the change makes: one key, or a KSK and a ZSK.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct NewKey {
     /// The name that the key is for.
     apex: Name<'static>,
     algorithm: NewKeyAlgorithm,
+    mode: KeyMode,
     /// The key file in place, which leaves.
     retires: Option<KeyFileId>,
 }
@@ -575,12 +587,12 @@ impl ConfigManager {
                     old_ds,
                     asks: &|| self.ask_again(&asked),
                     judge: &mut |_| same(),
-                    make: &mut |base| self.new_key(zone, key.algorithm, base),
+                    make: &mut |base| self.new_key(zone, key, base),
                 };
                 self.save_with_keys(&command, keys, now).map(drop)
             }
             Way::KeyAlone(key) => {
-                let mut make = |base: &KeyBase<'_>| self.new_key(zone, key.algorithm, base);
+                let mut make = |base: &KeyBase<'_>| self.new_key(zone, key, base);
                 let from = (key.retires, false, old_ds);
                 self.key_alone(&asked, from, None, &mut || same(), &mut make)
             }
@@ -726,20 +738,26 @@ impl ConfigManager {
         ))
     }
 
-    /// One key for the zone and its keys, for a file that starts from `base`.
+    /// The keys of `new`, each one active, in a file that starts from `base`.
     fn new_key(
         &self,
         id: &ZoneId,
-        algorithm: NewKeyAlgorithm,
+        new: &NewKey,
         base: &KeyBase<'_>,
     ) -> Result<KeyFile, CommandError> {
         let failed = |why: &dyn std::fmt::Display| {
             self.not_on(id, format!("has no new key, because none was made: {why}"))
         };
-        let key = StoredKey::generate(algorithm, KeyRole::Csk, RolloverState::Active)
+        let roles: &[KeyRole] = match new.mode {
+            KeyMode::Csk => &[KeyRole::Csk],
+            KeyMode::KskZsk => &[KeyRole::Ksk, KeyRole::Zsk],
+        };
+        let keys = (roles.iter())
+            .map(|role| StoredKey::generate(new.algorithm, *role, RolloverState::Active))
+            .collect::<Result<Vec<_>, _>>()
             .map_err(|error| failed(&error))?;
-        let mode = KeyMode::Csk;
-        KeyFile::new(base.revision, base.apex, algorithm.into(), mode, vec![key])
+        let algorithm = new.algorithm.into();
+        KeyFile::new(base.revision, base.apex, algorithm, new.mode, keys)
             .map_err(|error| failed(&error))
     }
 
@@ -853,9 +871,6 @@ impl ConfigManager {
         let has_settings = edited == now.text;
         let policy = self.declared_in(id, &edited)?.policy;
         let policy = policy.ok_or(SignOnError::NotOpen)?;
-        if policy.split_keys() {
-            return Err(SignOnError::SplitKeys(id.clone()));
-        }
         let Stands {
             is_held,
             served_key,
@@ -923,6 +938,7 @@ impl ConfigManager {
                     has: reads.algorithm,
                     is_split: reads.mode != KeyMode::Csk,
                     wants: policy.algorithm(),
+                    wants_split: policy.split_keys(),
                 });
             }
             InPlace::Damaged(fault, identity) if !on.new_key => {
@@ -1001,6 +1017,9 @@ impl SignOn {
         let algorithm = match policy.algorithm() {
             PolicyAlgorithm::EcdsaP256Sha256 => NewKeyAlgorithm::EcdsaP256Sha256,
             PolicyAlgorithm::Ed25519 => NewKeyAlgorithm::Ed25519,
+            PolicyAlgorithm::RsaSha256 if policy.split_keys() => {
+                return Err(SignOnError::NoRsaPair(zone()));
+            }
             PolicyAlgorithm::RsaSha256 => return Err(SignOnError::NoRsaKey(zone())),
         };
         let retires = place.identity();
@@ -1010,6 +1029,10 @@ impl SignOn {
         Ok(NewKey {
             apex: apex.clone(),
             algorithm,
+            mode: match policy.split_keys() {
+                true => KeyMode::KskZsk,
+                false => KeyMode::Csk,
+            },
             retires,
         })
     }
