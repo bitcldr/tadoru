@@ -298,7 +298,8 @@ impl ConfigManager {
 
         // The files of the zone in the config root, as the watcher reads them, against the files
         // that the revision holds.
-        let mut changes = match self.is_only_in_revision(zone, &files) {
+        let only_in_revision = self.is_only_in_revision(zone, &files);
+        let mut changes = match only_in_revision {
             true => Vec::new(),
             false => {
                 self.check_not_moved(zone, &files)?;
@@ -416,9 +417,11 @@ impl ConfigManager {
                 .join(zone.as_str())
                 .join(settings::zones::RECORDS);
             // The text that the bump replaces, bound to the generation of the thaw, so that its
-            // projection writes over that text alone and keeps no copy of it.
+            // projection writes over that text alone and keeps no copy of it. Where the root holds no
+            // text of the zone, there is none to bind.
             bumped_from = edited
                 .get(&path)
+                .filter(|_| !only_in_revision)
                 .map(|(text, _)| <[u8; 32]>::from(<sha2::Sha256 as sha2::Digest>::digest(text)));
             changes.retain(
                 |change| !matches!(change, Payload::ReplaceFile { path: at, .. } if *at == path),
@@ -529,14 +532,18 @@ impl ConfigManager {
     }
 
     /// The new zones in the configuration root, which the revision `files` does not hold, in order.
-    /// `unseen` says whether one whose `zone.toml` cannot be looked at counts.
+    /// `unseen` says whether one whose `zone.toml` cannot be looked at counts. A plain file beside the
+    /// zones is no zone, and a root with no directory of zones has no new one.
     fn new_zones_in_root(
         &self,
         files: &crate::generation::FileSet,
         unseen: bool,
     ) -> Result<Vec<String>, crate::walk::Refused> {
         let root = &self.roots.config.path;
-        let zones = crate::walk::directory_below(root, Path::new(crate::ZONES_DIR))?;
+        let zones = match crate::walk::directory_below(root, Path::new(crate::ZONES_DIR)) {
+            Err(crate::walk::Refused::Missing(_)) => return Ok(Vec::new()),
+            zones => zones?,
+        };
         let mut new: Vec<String> = Vec::new();
         for name in zones.names()? {
             let Ok(id) = name?.into_string() else {
@@ -545,10 +552,11 @@ impl ConfigManager {
             let meta = Path::new(crate::ZONES_DIR)
                 .join(&id)
                 .join(settings::zones::META);
-            if zone::ZoneId::new(&id).is_ok()
-                && !files.contains_key(&meta)
-                && crate::walk::there_below(root, &meta).unwrap_or(unseen)
-            {
+            let there = match crate::walk::there_below(root, &meta) {
+                Err(crate::walk::Refused::NotDirectory(_)) => false,
+                there => there.unwrap_or(unseen),
+            };
+            if zone::ZoneId::new(&id).is_ok() && !files.contains_key(&meta) && there {
                 new.push(id);
             }
         }

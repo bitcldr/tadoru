@@ -452,6 +452,23 @@ fn a_thaw_takes_the_files_of_the_revision_where_the_root_never_had_them() {
     }
 }
 
+/// Neither a root with no directory of zones nor a plain file beside the zones is a place that the zone
+/// moved to, so the thaw lands. Breaks: a directory that is not there counts as one that cannot be
+/// looked at; a plain file counts as a new zone.
+#[test]
+fn a_thaw_takes_the_files_of_the_revision_where_no_zone_can_have_moved() {
+    for has_zones in [true, false] {
+        let (dir, manager, _live) = frozen_inside_the_bound();
+        let zones = dir.path().join("config/zones");
+        match has_zones {
+            true => std::fs::write(zones.join("notes"), "x").unwrap(),
+            false => std::fs::rename(&zones, dir.path().join("aside")).unwrap(),
+        }
+        super::thaws::thaw(&manager, "new-test", NOW + 50, true).unwrap();
+        assert!(in_root(&dir).iter().all(Option::is_some), "{has_zones}");
+    }
+}
+
 /// The thaw takes the files of the revision only where nothing says that a person touched them. It
 /// refuses, and the zone stays frozen, where the record names a file of the zone, where the record is
 /// gone or does not read, where any name is in its directory, and where a new zone can be the zone
