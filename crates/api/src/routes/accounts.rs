@@ -809,7 +809,7 @@ pub struct NewPassword {
     /// The password being replaced. Required for your own password, and ignored for
     /// an administrator setting somebody else's.
     pub current: Option<String>,
-    /// Needed for the password of another account, and not for your own. A proof that comes is checked in any case.
+    /// Needed for the password of another account. Refused with your own, because `current` is the proof there.
     #[serde(default)]
     #[schema(nullable = false)]
     pub proof: Option<Proof>,
@@ -873,7 +873,7 @@ impl std::fmt::Debug for NewPassword {
         (status = 400, body = Problem, content_type = "application/problem+json", description = "A body this cannot read"),
         (status = 415, body = Problem, content_type = "application/problem+json", description = "The content type is not one this route takes. A JSON body needs `application/json`, and a configuration file is sent as text"),
         (status = 404, body = Problem, content_type = "application/problem+json", description = "No account with that identifier"),
-        (status = 422, body = Problem, content_type = "application/problem+json", description = "A password too short to be one"),
+        (status = 422, body = Problem, content_type = "application/problem+json", description = "A password too short to be one. Or: `proof` came with a change of your own password, where `current` is the proof (`proof-not-taken`, with `setting` set to `proof`)"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "Too many passwords are being checked at once. The check is deliberately slow, so a few run at a time. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`)"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "Reading or writing the store failed"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
@@ -911,6 +911,11 @@ pub(super) async fn set_password(
         ))
         .into_response();
     }
+    // The current password is the proof of a change of the own one. So one request checks one password, and takes
+    // one place in the counts.
+    if own && asked.proof.is_some() {
+        return proof::not_beside_current().into_response();
+    }
     if asked.password.chars().count() < PASSWORD_LENGTH {
         return weak_password().into_response();
     }
@@ -919,8 +924,7 @@ pub(super) async fn set_password(
         Ok(shown) => shown,
         Err(problem) => return problem.into_response(),
     };
-    // A change of the own password stands on the current one, and not on a proof beside it.
-    let proved = shown.proved.take().filter(|_| !own);
+    let proved = shown.proved.take();
     // The write refuses this too. Here it comes before the hash, which is slow.
     if !own && proved.is_none() {
         return shown

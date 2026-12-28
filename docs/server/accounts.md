@@ -368,7 +368,7 @@ the server.
 ### Failed attempts
 
 The server counts failed attempts in a window of one minute. A wrong password, a wrong setup
-token, a wrong current password and a wrong password for a new API token count as logins. A bad
+token, a wrong current password and a wrong password in `proof` count as logins. A bad
 API token and a bad session count as credentials. The two have separate budgets, so bad tokens
 never use up the budget of a login.
 
@@ -385,8 +385,9 @@ An address is the whole IPv4 address, or the first 64 bits of an IPv6 address. T
 address apply to `api_listen`. Behind a proxy of `api_trust`, the address is the client that the
 proxy names. On the socket, the
 server counts the first row and the fourth: a login counts under the uid of the caller and the
-name, a setup token under its token, and a change of your own password or a new API token under
-its account. Past a
+name, a setup token under its token, and a wrong current password or a wrong password in `proof`
+under the account of the caller. So the first row counts the logins of an account apart from its changes,
+and all the changes together. The rows of an address count both. Past a
 limit, the answer is 429 and says
 how many seconds to wait. A try that answers 503 `accounts-busy`, because the accounts did not
 answer in time, counts no failure. A good password or token clears the count of its name or
@@ -401,7 +402,7 @@ such a name can be a password that went into the wrong field.
 
 The server also counts the failed logins of each account over every address and door together,
 in a sliding hour. A wrong current password on a change of your own password, and a wrong password
-for a new API token, count there too. This count bounds a guess that many addresses share, such as
+in `proof`, count there too. This count bounds a guess that many addresses share, such as
 a botnet that sends ten guesses a minute from each of its addresses.
 
 When one account reaches 100 in an hour, a login of that account answers 429 from an address that
@@ -504,15 +505,19 @@ Where the proof does not stand, the server changes nothing and answers in one of
   again with it.
 - `403 proof-needed` with no `setting`: an API token asked. It cannot make this change, even with the right password.
   Log in, and use the session.
-- `401` with `setting` set to `proof`: the password is wrong. Your session goes on. It counts as a failed login of
-  your account, as [Failed attempts](#failed-attempts) says, with one count for the login and all of these changes.
+- `401` with `setting` set to `proof`: the password is wrong. Your session goes on. All of these changes and a change of
+  your own password have one count of a minute, and a login has another one. The count of your address and the count of
+  an hour hold the logins and the changes together, as [Failed attempts](#failed-attempts) says.
 - `401` with no `setting`: your account, your role or your session changed during the request. Log in again.
 
 A proof that comes is always checked and used, also where the change does not need it. So a wrong password in `proof`
-refuses a new display name too.
+refuses a new display name too. Only a change of your own password takes no `proof`, because `current` is the proof
+there. It answers `422 proof-not-taken` and checks no password.
 
-On the host, `tadoru accounts` makes these changes with no proof, because whoever runs it can write the file of the
-accounts. A program on the management socket cannot make them with the word of the kernel alone.
+On the host, some of these changes need no proof, because whoever runs a command there can write the file of the
+accounts. `tadoru accounts add` makes an account with any role and a first password, `role` changes the role,
+`password` sets the password of any account, and `enable` turns an account on. No command makes an API token or changes
+a group. A program on the management socket cannot make them with the word of the kernel alone.
 
 ## Changing an account
 

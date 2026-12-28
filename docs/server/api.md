@@ -59,7 +59,8 @@ A="authorization: Bearer $TOK"
 ```
 
 A program sends `$A`. A browser sends the cookie, and then every change also needs the
-`x-csrf-token` header: a browser sends a cookie whether or not the page meant to.
+`x-csrf-token` header: a browser sends a cookie whether or not the page meant to. A call with
+`proof` in its body needs the session too, because a token is refused with it.
 
 Five routes answer without credentials: `GET /api/health`, `GET /api/openapi.json`,
 `GET /api/setup`, `POST /api/setup` and `POST /api/session`. Everything else answers 401
@@ -4304,7 +4305,7 @@ Role: `admin`.
 | 503 | [`Problem`](#schema-problem) as `application/problem+json` | Too many passwords are being checked at once. Or: a read of the accounts did not end within 3 seconds (`accounts-busy`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
 
 ```bash
-curl -s -X PUT --unix-socket $S -H "$A" \
+curl -s -X PUT --unix-socket $S -H "cookie: $JAR" -H "x-csrf-token: $CSRF" \
   -H 'content-type: application/json' \
   -d '{"proof":{"password":"a long enough passphrase"}}' \
   http://localhost/api/account-groups/7de6046c6554b95c/members/b470dfe3a6d01b92
@@ -4427,7 +4428,7 @@ Role: `admin`.
 | 503 | [`Problem`](#schema-problem) as `application/problem+json` | Too many passwords are being checked at once. Or: a read of the accounts did not end within 3 seconds (`accounts-busy`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
 
 ```bash
-curl -s -X POST --unix-socket $S -H "$A" \
+curl -s -X POST --unix-socket $S -H "cookie: $JAR" -H "x-csrf-token: $CSRF" \
   -H 'content-type: application/json' \
   -d '{"display":"Bob Smith","name":"bob","password":"bob long passphrase","proof":{"password":"a long enough passphrase"},"role":"operator"}' \
   http://localhost/api/accounts
@@ -4600,7 +4601,7 @@ Role: your own, whatever your role, or anybody's with `admin`.
 | header | `x-csrf-token` | string | no | The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token |
 | body | `current` | string | no | The password being replaced. Required for your own password, and ignored for an administrator setting somebody else's. |
 | body | `password` | string | yes | The new password, at least 12 characters. |
-| body | `proof` | [`Proof`](#schema-proof) | no | Needed for the password of another account, and not for your own. A proof that comes is checked in any case. |
+| body | `proof` | [`Proof`](#schema-proof) | no | Needed for the password of another account. Refused with your own, because `current` is the proof there. |
 
 | Answer | Body | Means |
 | --- | --- | --- |
@@ -4612,13 +4613,13 @@ Role: your own, whatever your role, or anybody's with `admin`.
 | 408 | [`Problem`](#schema-problem) as `application/problem+json` | The body was not whole 10 seconds after the head (`body-too-slow`). |
 | 413 | [`Problem`](#schema-problem) as `application/problem+json` | The body passes the limit of this route, 16 KiB (`body-too-large`). |
 | 415 | [`Problem`](#schema-problem) as `application/problem+json` | The content type is not one this route takes. A JSON body needs `application/json`, and a configuration file is sent as text |
-| 422 | [`Problem`](#schema-problem) as `application/problem+json` | A password too short to be one |
+| 422 | [`Problem`](#schema-problem) as `application/problem+json` | A password too short to be one. Or: `proof` came with a change of your own password, where `current` is the proof (`proof-not-taken`, with `setting` set to `proof`) |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Reading or writing the store failed |
 | 503 | [`Problem`](#schema-problem) as `application/problem+json` | Too many passwords are being checked at once. The check is deliberately slow, so a few run at a time. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). |
 
 ```bash
-curl -s -X PUT --unix-socket $S -H "$A" \
+curl -s -X PUT --unix-socket $S -H "cookie: $JAR" -H "x-csrf-token: $CSRF" \
   -H 'content-type: application/json' \
   -d '{"password":"bob long passphrase","proof":{"password":"a long enough passphrase"}}' \
   http://localhost/api/accounts/7de6046c6554b95c/password
@@ -9268,7 +9269,7 @@ What a password change is asked for.
 | --- | --- | --- | --- |
 | `current` | string | no | The password being replaced. Required for your own password, and ignored for an administrator setting somebody else's. |
 | `password` | string | yes | The new password, at least 12 characters. |
-| `proof` | [`Proof`](#schema-proof) | no | Needed for the password of another account, and not for your own. A proof that comes is checked in any case. |
+| `proof` | [`Proof`](#schema-proof) | no | Needed for the password of another account. Refused with your own, because `current` is the proof there. |
 
 <a id="schema-newstubserver"></a>
 

@@ -145,6 +145,19 @@ pub(super) fn needed() -> Problem {
     }
 }
 
+/// The 422 of a proof beside the current password, in a change of the own password.
+pub(super) fn not_beside_current() -> Problem {
+    Problem {
+        setting: Some(String::from(PROOF_FIELD)),
+        ..Problem::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "proof-not-taken",
+            "A change of your own password takes no `proof`",
+            "`current` is the proof here. Send the current password there alone. No password was checked",
+        )
+    }
+}
+
 /// Refuse a caller that is no session, before anything of the body is read. A bearer token proves a
 /// program and no person, so a token that somebody stole makes nothing that outlives it.
 pub(super) fn session_alone(caller: &Caller) -> Result<(), Problem> {

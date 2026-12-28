@@ -224,6 +224,17 @@ fn cookie_only(operation: &Value) -> bool {
         })
 }
 
+/// Whether the example body of this route shows the password of the caller again. A bearer token is refused with it.
+fn shows_proof(operation: &Value) -> bool {
+    operation
+        .get("requestBody")
+        .and_then(|body| body.get("content"))
+        .and_then(Value::as_object)
+        .and_then(|content| content.values().next())
+        .and_then(|held| held.get("example"))
+        .is_some_and(|example| example.get("proof").is_some())
+}
+
 /// Whether this route answers without credentials, which its own security list says.
 fn open(operation: &Value) -> bool {
     operation
@@ -367,7 +378,7 @@ fn example(method: &str, path: &str, operation: &Value) -> String {
     } else if cookie_only(operation) && method == "get" {
         // A read needs no forgery token, and the read of the session is how a page gets it back.
         String::from(" -H \"cookie: $JAR\"")
-    } else if cookie_only(operation) {
+    } else if cookie_only(operation) || shows_proof(operation) {
         String::from(" -H \"cookie: $JAR\" -H \"x-csrf-token: $CSRF\"")
     } else {
         String::from(" -H \"$A\"")
@@ -803,7 +814,8 @@ A="authorization: Bearer $TOK"
 ```
 
 A program sends `$A`. A browser sends the cookie, and then every change also needs the
-`x-csrf-token` header: a browser sends a cookie whether or not the page meant to.
+`x-csrf-token` header: a browser sends a cookie whether or not the page meant to. A call with
+`proof` in its body needs the session too, because a token is refused with it.
 
 Five routes answer without credentials: `GET /api/health`, `GET /api/openapi.json`,
 `GET /api/setup`, `POST /api/setup` and `POST /api/session`. Everything else answers 401
@@ -1106,6 +1118,24 @@ mod tests {
         );
         assert!(call.contains("-H 'idempotency-key: add-www-1'"), "{call}");
         assert!(call.contains("-d '{\"add\":"), "{call}");
+    }
+
+    /// A call that shows the password of the caller again sends the session and its forgery token, because a token is
+    /// refused with it. Break: take the credential from the security list alone.
+    #[test]
+    fn a_call_with_a_proof_sends_the_session() {
+        let page = page();
+        let mut seen = 0;
+        for call in page.split("```bash\n").skip(1) {
+            let call = call.split("```").next().unwrap();
+            for one in call.split("curl ").filter(|one| one.contains("\"proof\"")) {
+                assert!(!one.contains("$A"), "{one}");
+                assert!(one.contains("-H \"cookie: $JAR\""), "{one}");
+                assert!(one.contains("-H \"x-csrf-token: $CSRF\""), "{one}");
+                seen += 1;
+            }
+        }
+        assert_eq!(seen, 5, "the calls of the page with a proof");
     }
 
     /// A required header with no example is shown by its name in angle brackets, a header that

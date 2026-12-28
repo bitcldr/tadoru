@@ -132,12 +132,12 @@ That holds for an edit by hand and for the settings routes of the API: the `PATC
 the check of `server.toml`, `node.toml`, `blocking.toml` and `clients.toml`, and the `PATCH` of a
 zone and its check. The list of revisions shows such a change with its value left out. A file that
 holds a whole number past what 64 bits hold names no setting, only the line. The JSON body of
-`POST /api/zones`, `POST /api/zones/{id}/convert` and its check, `POST /api/accounts`,
-`PATCH /api/accounts/{account}`, `PUT /api/blocking/state`,
+`POST /api/zones`, `POST /api/zones/{id}/convert` and its check, `PUT /api/blocking/state`,
 `POST /api/blocking/sources/{id}/accept`, `POST /api/cache/flush`, `POST /api/queries/redact`
 and `POST /api/zones/{id}/thaw` is refused the same way, with the line and the column of the
 value. The body of `POST /api/zones/{id}/records` keeps the words of its own reader, which can
-repeat the value.
+repeat the value. A body that can hold a password, such as the one of `POST /api/accounts`, is
+refused with fixed words that name no field and no place.
 
 A refusal that names no setting, no line and no rule says `the file could not be used`. A refusal that the
 [ledger](glossary.md#ledger) answered says `refused before, as the ledger says`. For the reason, run

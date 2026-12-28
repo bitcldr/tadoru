@@ -326,17 +326,6 @@ async fn a_proof_that_is_not_needed_is_still_checked() {
         assert_eq!(answered, status, "{answer}");
     }
     assert_eq!(image(&state), before);
-    let own = state.auth.account_named("tester").unwrap().unwrap().id;
-    let change = json!({"password": "a new long passphrase", "current": PASSWORD});
-    let request = with_body(
-        person(&state.auth),
-        "PUT",
-        &format!("/api/accounts/{own}/password"),
-        &proved(&change, WRONG),
-    );
-    assert_eq!(call(&router, request).await.0, StatusCode::UNAUTHORIZED);
-    assert_eq!(image(&state), before);
-
     let request = with_body(
         person(&state.auth),
         "PATCH",
@@ -344,6 +333,36 @@ async fn a_proof_that_is_not_needed_is_still_checked() {
         &proved(&shown("Bobby"), PASSWORD),
     );
     assert_eq!(call(&router, request).await.0, StatusCode::OK);
+}
+
+/// A change of the own password takes no proof beside the current one, and checks no password then: more tries than
+/// the count allows get the same answer, and a change with the current password alone still lands. Break: check the
+/// proof first.
+#[tokio::test]
+async fn a_change_of_the_own_password_takes_no_proof() {
+    let (_dir, state, router) = door();
+    let before = image(&state);
+    let own = state.auth.account_named("tester").unwrap().unwrap().id;
+    let path = format!("/api/accounts/{own}/password");
+    let change = json!({"password": "a new long passphrase", "current": PASSWORD});
+    for turn in 0..12 {
+        let password = if turn % 2 == 0 { WRONG } else { PASSWORD };
+        let request = with_body(
+            person(&state.auth),
+            "PUT",
+            &path,
+            &proved(&change, password),
+        );
+        let (status, answer) = call(&router, request).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{turn}: {answer}");
+        assert_eq!(kind(&answer), "/problems/proof-not-taken");
+        assert_eq!(setting(&answer).as_deref(), Some("proof"));
+        assert!(!answer.contains(password), "{answer}");
+    }
+    assert_eq!(image(&state), before);
+    let request = with_body(person(&state.auth), "PUT", &path, &change.to_string());
+    let (status, answer) = call(&router, request).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
 }
 
 /// One request makes an account with its first password, and that person logs in with it. One that is too short makes
