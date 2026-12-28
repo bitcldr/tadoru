@@ -30,14 +30,21 @@ pub struct LoginFrom {
     address: Option<IpAddr>,
     uid: Option<u32>,
     agent: Option<String>,
+    /// Read in the write of the login. `None` takes the time of the new session.
+    clock: Option<fn() -> UnixSeconds>,
 }
 
 impl LoginFrom {
     /// The client of a TCP door by its `address`, or the `uid` on the socket, and the octets of
     /// `User-Agent`. The text of the agent is that of a stranger, so it keeps printable ASCII alone,
     /// each other octet as `?`, and its first 200 characters. No direction mark and no escape of a
-    /// terminal gets past.
-    pub fn new(address: Option<IpAddr>, uid: Option<u32>, agent: Option<&[u8]>) -> Self {
+    /// terminal gets past. `clock` says which sessions of the account still count, inside the write.
+    pub fn new(
+        address: Option<IpAddr>,
+        uid: Option<u32>,
+        agent: Option<&[u8]>,
+        clock: fn() -> UnixSeconds,
+    ) -> Self {
         let kept = |octet: &u8| match *octet {
             0x20..=0x7e => char::from(*octet),
             _ => '?',
@@ -46,6 +53,7 @@ impl LoginFrom {
             address,
             uid,
             agent: agent.map(|octets| octets.iter().take(AGENT_KEPT).map(kept).collect()),
+            clock: Some(clock),
         }
     }
 
@@ -64,7 +72,10 @@ impl LoginFrom {
 
 impl From<Option<IpAddr>> for LoginFrom {
     fn from(address: Option<IpAddr>) -> Self {
-        Self::new(address, None, None)
+        Self {
+            address,
+            ..Self::default()
+        }
     }
 }
 
@@ -94,16 +105,19 @@ pub struct Asker {
 pub enum SessionsEnded {
     /// Done, with the count of the sessions that went.
     Ended(usize),
-    /// Nothing that the asker can end is there: no such session or account, or one of somebody else
-    /// where the asker is no administrator. Nothing is written.
+    /// No such session or account is there. Nothing is written.
     NotThere,
-    /// The credential of the asker is gone, or its account is off. Nothing is written.
+    /// It is of somebody else, and the asker is no administrator. Nothing is written. A caller of the
+    /// asker must answer it as [`SessionsEnded::NotThere`].
+    NotTheirs,
+    /// The credential of the asker is gone or ran out, or its account is off. Nothing is written.
     Unproved,
 }
 
 /// What a session that took keeps of its login, and the end of the sessions of its account past
 /// [`SESSIONS_OF_AN_ACCOUNT`], the oldest first by the time of their start and then by the order of
-/// their rows. The new session stays. Whether a session ended.
+/// their rows. The new session stays, and one that ran out by the clock of this write does not count, so it
+/// gets no row. Whether a session ended.
 pub(super) fn opened(
     transaction: &Transaction<'_>,
     session: &Session,
@@ -116,6 +130,7 @@ pub(super) fn opened(
             params![session.id, from.client(), from.agent],
         )
         .map_err(failed)?;
+    let now = from.clock.map_or(session.created_at, |clock| clock());
     let others = i64::try_from(SESSIONS_OF_AN_ACCOUNT - 1).unwrap_or(i64::MAX);
     let past: Vec<String> = transaction
         .prepare(
@@ -124,12 +139,7 @@ pub(super) fn opened(
         )
         .map_err(failed)?
         .query_map(
-            params![
-                session.account,
-                session.id,
-                session.created_at.value(),
-                others
-            ],
+            params![session.account, session.id, now.value(), others],
             |row| row.get(0),
         )
         .map_err(failed)?
@@ -140,7 +150,7 @@ pub(super) fn opened(
     for id in &past {
         write_act(
             transaction,
-            session.created_at,
+            now,
             &by,
             SessionAction::End,
             &session.account,
@@ -153,10 +163,39 @@ pub(super) fn opened(
     Ok(!past.is_empty())
 }
 
-/// Whether `asker` can administer, by its own role or a group, as the store says now. `None` where its
-/// credential is gone or its account is off.
-fn administers(transaction: &Transaction<'_>, asker: &Asker) -> Result<Option<bool>, StoreError> {
-    if !in_use::stands(transaction, &asker.account, &asker.credential)? {
+/// Whether the credential did not run out at `now`. The row of one that did stays until a prune or a
+/// revoke.
+fn lasts(
+    transaction: &Transaction<'_>,
+    credential: &AccountCredential,
+    now: UnixSeconds,
+) -> Result<bool, StoreError> {
+    let (table, id) = match credential {
+        AccountCredential::Token(id) => ("tokens", id),
+        AccountCredential::Session(id) => ("sessions", id),
+    };
+    transaction
+        .query_row(
+            &format!(
+                "SELECT EXISTS (SELECT 1 FROM {table}
+                 WHERE id = ?1 AND (expires_at IS NULL OR expires_at > ?2))"
+            ),
+            params![id, now.value()],
+            |row| row.get(0),
+        )
+        .map_err(|error| StoreError::failed("reading a credential again", &error))
+}
+
+/// Whether `asker` can administer, by its own role or a group, as the store says at `now`. `None` where
+/// its credential is gone or ran out, or its account is off.
+fn administers(
+    transaction: &Transaction<'_>,
+    asker: &Asker,
+    now: UnixSeconds,
+) -> Result<Option<bool>, StoreError> {
+    if !in_use::stands(transaction, &asker.account, &asker.credential)?
+        || !lasts(transaction, &asker.credential, now)?
+    {
         return Ok(None);
     }
     let whole = groups::rights_in(transaction, &asker.account, || {})?;
@@ -209,7 +248,8 @@ impl AuthStore {
     }
 
     /// End the session `id` for `asker`: its own, or any one for an administrator. `by` is who the row
-    /// names.
+    /// names. `clock` is read inside the write, so a wait for it lets no credential through that ran
+    /// out in between.
     ///
     /// # Errors
     ///
@@ -219,12 +259,13 @@ impl AuthStore {
         asker: &Asker,
         id: &str,
         by: &Acting,
-        now: UnixSeconds,
+        clock: &dyn Fn() -> UnixSeconds,
     ) -> Result<SessionsEnded, StoreError> {
         let failed = |error| StoreError::failed("ending a session", &error);
         self.write(
             |transaction| {
-                let Some(admin) = administers(transaction, asker)? else {
+                let now = clock();
+                let Some(admin) = administers(transaction, asker, now)? else {
                     return Ok(SessionsEnded::Unproved);
                 };
                 let owner: Option<String> = transaction
@@ -235,9 +276,12 @@ impl AuthStore {
                     )
                     .optional()
                     .map_err(failed)?;
-                let Some(owner) = owner.filter(|owner| admin || *owner == asker.account) else {
+                let Some(owner) = owner else {
                     return Ok(SessionsEnded::NotThere);
                 };
+                if !(admin || owner == asker.account) {
+                    return Ok(SessionsEnded::NotTheirs);
+                }
                 write_act(transaction, now, by, SessionAction::End, &owner, id)?;
                 transaction
                     .execute("DELETE FROM sessions WHERE id = ?1", params![id])
@@ -249,7 +293,8 @@ impl AuthStore {
     }
 
     /// End the sessions of `account` for `asker`, all but `keep`: its own, or those of any account for an
-    /// administrator. A session that ran out goes with no row, because it ended by itself.
+    /// administrator. A session that ran out goes with no row, because it ended by itself. `clock` is
+    /// read inside the write.
     ///
     /// # Errors
     ///
@@ -260,14 +305,19 @@ impl AuthStore {
         account: &str,
         keep: Option<&str>,
         by: &Acting,
-        now: UnixSeconds,
+        clock: &dyn Fn() -> UnixSeconds,
     ) -> Result<SessionsEnded, StoreError> {
         let failed = |error| StoreError::failed("ending the sessions of an account", &error);
         self.write(
             |transaction| {
-                let Some(admin) = administers(transaction, asker)? else {
+                let now = clock();
+                let Some(admin) = administers(transaction, asker, now)? else {
                     return Ok(SessionsEnded::Unproved);
                 };
+                // Before the read of the account, which a caller with no right does not get.
+                if !(admin || account == asker.account) {
+                    return Ok(SessionsEnded::NotTheirs);
+                }
                 let stands: bool = transaction
                     .query_row(
                         "SELECT EXISTS (SELECT 1 FROM accounts WHERE id = ?1)",
@@ -275,7 +325,7 @@ impl AuthStore {
                         |row| row.get(0),
                     )
                     .map_err(failed)?;
-                if !stands || !(admin || account == asker.account) {
+                if !stands {
                     return Ok(SessionsEnded::NotThere);
                 }
                 let counted: Vec<String> = transaction

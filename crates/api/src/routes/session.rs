@@ -291,7 +291,9 @@ pub(super) async fn log_in(
         let agent = headers
             .get(header::USER_AGENT)
             .map(|value| value.as_bytes());
-        let came = state::LoginFrom::new(address, from.map(|local| local.uid), agent);
+        let came = state::LoginFrom::new(address, from.map(|local| local.uid), agent, || {
+            UnixSeconds::new(now_seconds())
+        });
         tokio::task::spawn_blocking(move || auth.start_session(&session, &mark, came)).await
     };
     match started {

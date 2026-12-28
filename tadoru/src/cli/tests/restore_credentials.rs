@@ -27,11 +27,27 @@ fn a_restore_leaves_no_session_of_its_archive_in_the_file() {
                 UnixSeconds::new(100),
             )
             .unwrap();
+        // Five accounts, because one account keeps at most 64 sessions.
+        let crowd: Vec<String> = std::iter::once(bob.id.clone())
+            .chain((1..5).map(|n| {
+                store
+                    .create_account(
+                        &format!("bob-{n}"),
+                        tadoru_core::Role::Operator,
+                        None,
+                        Some(held),
+                        &tadoru_core::Acting::cli("test", "test"),
+                        UnixSeconds::new(100),
+                    )
+                    .unwrap()
+                    .id
+            }))
+            .collect();
         for n in 0..300 {
             let session = state::Session {
                 id: format!("session-{n:03}"),
                 verifier: format!("verifier-{n:03}"),
-                account: bob.id.clone(),
+                account: crowd[n % crowd.len()].clone(),
                 csrf: csrf(n),
                 created_at: UnixSeconds::new(100),
                 expires_at: UnixSeconds::new(i64::MAX),

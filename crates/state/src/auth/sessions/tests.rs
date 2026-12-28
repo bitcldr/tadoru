@@ -99,33 +99,52 @@ fn a_person_ends_an_own_session_and_an_admin_any_one_and_each_end_has_one_row() 
     let bob = asker(&held.bob, "b-1");
 
     assert_eq!(
-        store.end_session(&bob, "r-1", &by, NOW).unwrap(),
-        SessionsEnded::NotThere
+        store.end_session(&bob, "r-1", &by, &|| NOW).unwrap(),
+        SessionsEnded::NotTheirs
     );
     assert_eq!(
-        store.end_session(&bob, "no-such", &by, NOW).unwrap(),
+        store.end_session(&bob, "no-such", &by, &|| NOW).unwrap(),
         SessionsEnded::NotThere
     );
     assert_eq!(
         store
-            .end_sessions_of(&bob, &held.root.id, None, &by, NOW)
+            .end_sessions_of(&bob, &held.root.id, None, &by, &|| NOW)
             .unwrap(),
-        SessionsEnded::NotThere
+        SessionsEnded::NotTheirs
     );
     assert_eq!(ends(store), []);
 
     for _ in 0..2 {
-        let _ = store.end_session(&bob, "b-2", &by, NOW).unwrap();
+        let _ = store.end_session(&bob, "b-2", &by, &|| NOW).unwrap();
     }
     let root = asker(&held.root, "r-1");
     assert_eq!(
-        store.end_session(&root, "b-3", &by, NOW).unwrap(),
+        store.end_session(&root, "b-3", &by, &|| NOW).unwrap(),
         SessionsEnded::Ended(1)
     );
     let ended: Vec<String> = ends(store).into_iter().map(|(id, _)| id).collect();
     assert_eq!(ended, ["b-2", "b-3"]);
     assert_eq!(ids(store, &held.bob), ["b-1"]);
     assert_eq!(ids(store, &held.root), ["r-1"]);
+}
+
+/// The asker of `account` by a token with no end, which lives on where each session ran out.
+fn lasting(store: &AuthStore, account: &Account, id: &str) -> Asker {
+    let token = Token {
+        id: id.to_string(),
+        verifier: String::from("the-hash-of-the-secret"),
+        kind: TokenKind::Api,
+        label: None,
+        account: Some(account.id.clone()),
+        created_at: NOW,
+        expires_at: None,
+        spent_at: None,
+    };
+    store.put_token(&token, &Acting::server(), NOW).unwrap();
+    Asker {
+        account: account.id.clone(),
+        credential: AccountCredential::Token(id.to_string()),
+    }
 }
 
 /// The sessions of an account end but the kept one, a session that ran out goes with no row, and an
@@ -142,27 +161,35 @@ fn the_end_of_all_keeps_the_named_one_and_writes_no_row_for_one_that_ran_out() {
     let root = asker(&held.root, "r-1");
     assert_eq!(
         store
-            .end_sessions_of(&root, "no-such", None, &by, NOW)
+            .end_sessions_of(&root, "no-such", None, &by, &|| NOW)
             .unwrap(),
         SessionsEnded::NotThere
     );
     // Past the end of each session, so none of them counts.
     let late = at(20_000);
     assert_eq!(
-        store.end_session(&root, "b-1", &by, late).unwrap(),
+        store
+            .end_session(&lasting(store, &held.root, "t-root"), "b-1", &by, &|| late)
+            .unwrap(),
         SessionsEnded::NotThere
     );
     let bob = asker(&held.bob, "b-2");
     assert_eq!(
         store
-            .end_sessions_of(&bob, &held.bob.id, Some("b-2"), &by, NOW)
+            .end_sessions_of(&bob, &held.bob.id, Some("b-2"), &by, &|| NOW)
             .unwrap(),
         SessionsEnded::Ended(2)
     );
     assert_eq!(ids(store, &held.bob), ["b-2"]);
     assert_eq!(
         store
-            .end_sessions_of(&bob, &held.bob.id, None, &by, late)
+            .end_sessions_of(
+                &lasting(store, &held.bob, "t-bob"),
+                &held.bob.id,
+                None,
+                &by,
+                &|| late
+            )
             .unwrap(),
         SessionsEnded::Ended(0)
     );
@@ -215,29 +242,107 @@ fn a_right_or_a_credential_that_went_ends_nothing() {
     assert!(matches!(changed, Changed::Applied(_)), "{changed:?}");
     let root = asker(&held.root, "r-1");
     assert_eq!(
-        store.end_session(&root, "b-1", &by, NOW).unwrap(),
-        SessionsEnded::NotThere
+        store.end_session(&root, "b-1", &by, &|| NOW).unwrap(),
+        SessionsEnded::NotTheirs
     );
     assert_eq!(
         store
-            .end_sessions_of(&root, &held.bob.id, None, &by, NOW)
+            .end_sessions_of(&root, &held.bob.id, None, &by, &|| NOW)
             .unwrap(),
-        SessionsEnded::NotThere
+        SessionsEnded::NotTheirs
     );
 
     assert!(store.forget_token("t-1", &by, NOW).unwrap());
     assert_eq!(
-        store.end_session(&with_token, "b-1", &by, NOW).unwrap(),
+        store.end_session(&with_token, "b-1", &by, &|| NOW).unwrap(),
         SessionsEnded::Unproved
     );
     assert_eq!(
         store
-            .end_sessions_of(&with_token, &held.bob.id, None, &by, NOW)
+            .end_sessions_of(&with_token, &held.bob.id, None, &by, &|| NOW)
             .unwrap(),
         SessionsEnded::Unproved
     );
     assert_eq!(ids(store, &held.bob), ["b-1"]);
     assert_eq!(ends(store), []);
+}
+
+/// A credential whose time is over ends nothing, also where its row is still there, and its time is read
+/// inside the write. Breaks: judge the credential by its row alone, or read the clock before the write.
+#[test]
+fn a_credential_that_ran_out_ends_nothing() {
+    let held = store();
+    let store = &held.store;
+    plain(store, &held.root, "r-1");
+    plain(store, &held.bob, "b-1");
+    let token = Token {
+        id: String::from("t-1"),
+        verifier: String::from("the-hash-of-the-secret"),
+        kind: TokenKind::Api,
+        label: None,
+        account: Some(held.root.id.clone()),
+        created_at: NOW,
+        expires_at: Some(at(10_000)),
+        spent_at: None,
+    };
+    store.put_token(&token, &Acting::server(), NOW).unwrap();
+    let with_token = Asker {
+        account: held.root.id.clone(),
+        credential: AccountCredential::Token(String::from("t-1")),
+    };
+    let file = held._dir.path().join(sqlite_base::part::FILE);
+    let by = Acting::server();
+    for over in [at(10_000), at(10_001)] {
+        let clock = || {
+            let other = rusqlite::Connection::open(&file).unwrap();
+            other.busy_timeout(std::time::Duration::ZERO).unwrap();
+            assert!(
+                other.execute_batch("BEGIN IMMEDIATE").is_err(),
+                "the clock was read outside the write"
+            );
+            over
+        };
+        for asker in [&asker(&held.root, "r-1"), &with_token] {
+            assert_eq!(
+                store.end_session(asker, "b-1", &by, &clock).unwrap(),
+                SessionsEnded::Unproved
+            );
+            assert_eq!(
+                store
+                    .end_sessions_of(asker, &held.bob.id, None, &by, &clock)
+                    .unwrap(),
+                SessionsEnded::Unproved
+            );
+        }
+    }
+    assert_eq!(ids(store, &held.bob), ["b-1"]);
+    assert_eq!(ends(store), []);
+}
+
+/// A session that ran out before the write of a login does not count for the limit, so it gets no row and
+/// no session that counts goes. Break: count at the time of the new session.
+#[test]
+fn a_session_that_ran_out_before_the_write_makes_room() {
+    let held = store();
+    let store = &held.store;
+    for n in 0..SESSIONS_OF_AN_ACCOUNT {
+        plain(store, &held.bob, &format!("b-{n:02}"));
+    }
+    // Each of them ends at 10,000. This one is made to end sooner.
+    let file = held._dir.path().join(sqlite_base::part::FILE);
+    rusqlite::Connection::open(&file)
+        .unwrap()
+        .execute(
+            "UPDATE sessions SET expires_at = 1500 WHERE id = 'b-00'",
+            [],
+        )
+        .unwrap();
+
+    let from = LoginFrom::new(None, None, None, || at(2_000));
+    start(store, &held.bob, "new", 1_000, from);
+
+    assert_eq!(ends(store), []);
+    assert!(ids(store, &held.bob).contains(&String::from("b-01")));
 }
 
 /// An account keeps 64 sessions. The login past that ends the oldest one by the time of its start and
@@ -278,14 +383,14 @@ fn a_session_keeps_where_it_came_from_and_shows_the_later_last_use() {
     let address: IpAddr = "192.0.2.7".parse().unwrap();
     let mut agent = b"a\x1b[31m\x00b\xe2\x80\xae\x7f~ ".to_vec();
     agent.extend(std::iter::repeat_n(b'x', 300));
-    let from = LoginFrom::new(Some(address), Some(5), Some(&agent));
+    let from = LoginFrom::new(Some(address), Some(5), Some(&agent), || NOW);
     start(store, &held.bob, "tcp", 1_000, from);
     start(
         store,
         &held.bob,
         "socket",
         1_000,
-        LoginFrom::new(None, Some(998), None),
+        LoginFrom::new(None, Some(998), None, || NOW),
     );
 
     let listed = |id: &str| {

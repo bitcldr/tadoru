@@ -258,6 +258,36 @@ async fn keep_current_keeps_the_session_of_the_request() {
     );
 }
 
+/// The log has a line for the end of a session of somebody else, and none for one that is not there, such
+/// as an own session that was ended before. The answer is the same 404. Break: log each 404 of a caller
+/// with no right.
+#[tokio::test]
+async fn only_a_session_of_somebody_else_is_logged_as_refused() {
+    let held = served();
+    let Served {
+        state,
+        router,
+        admin,
+        bob,
+        ..
+    } = &held;
+    let second = session(state, "bob");
+    let end = |id: &str| by(bob, "DELETE", &format!("/api/sessions/{id}"));
+    let (kept, guard) = crate::testing::capture();
+    assert_eq!(
+        call(router, end(&second.id)).await.0,
+        StatusCode::NO_CONTENT
+    );
+    let again = call(router, end(&second.id)).await;
+    assert_eq!(again.0, StatusCode::NOT_FOUND);
+    let lines = || kept.text().matches("lacks a right").count();
+    assert_eq!(lines(), 0, "{}", kept.text());
+    let theirs = call(router, end(&admin.id)).await;
+    drop(guard);
+    assert_eq!(theirs.0, StatusCode::NOT_FOUND);
+    assert_eq!(lines(), 1, "{}", kept.text());
+}
+
 /// Each query that a route does not take is refused, and so is a change with no forgery token, a bearer
 /// token that asks to keep the current session, and a request with no credential.
 #[tokio::test]

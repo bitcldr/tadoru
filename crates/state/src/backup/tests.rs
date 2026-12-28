@@ -1907,6 +1907,22 @@ fn an_archive_holds_the_credentials_as_their_copy_ended() {
             UnixSeconds::new(100),
         )
         .unwrap();
+    // Five accounts, because one account keeps at most 64 sessions.
+    let crowd: Vec<String> = std::iter::once(bob.id.clone())
+        .chain((1..5).map(|n| {
+            store
+                .create_account(
+                    &format!("bob-{n}"),
+                    tadoru_core::Role::Operator,
+                    None,
+                    Some(held),
+                    &by,
+                    UnixSeconds::new(100),
+                )
+                .unwrap()
+                .id
+        }))
+        .collect();
     let csrf = |when: &str, n: usize| format!("csrf-{when}-{n:03}-0123456789abcdef0123456789");
     for (when, expires_at) in [("before", 150), ("after", 250)] {
         let count = if when == "before" { 300 } else { 3 };
@@ -1914,7 +1930,7 @@ fn an_archive_holds_the_credentials_as_their_copy_ended() {
             let session = crate::Session {
                 id: format!("{when}-{n:03}"),
                 verifier: format!("verifier-{when}-{n:03}"),
-                account: bob.id.clone(),
+                account: crowd[n % crowd.len()].clone(),
                 csrf: csrf(when, n),
                 created_at: UnixSeconds::new(100),
                 expires_at: UnixSeconds::new(expires_at),

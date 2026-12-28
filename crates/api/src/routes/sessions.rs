@@ -212,10 +212,10 @@ fn answered(
             tracing::info!(target: "api::routes", user = caller.name.as_str(), sessions, "sessions were ended");
             StatusCode::NO_CONTENT.into_response()
         }
-        Ok(Ok(state::SessionsEnded::NotThere)) => {
-            if !caller.administers() {
-                caller.refused(state, "the sessions of another account");
-            }
+        Ok(Ok(state::SessionsEnded::NotThere)) => missing().into_response(),
+        // The same answer. The log alone tells that the caller lacked the right.
+        Ok(Ok(state::SessionsEnded::NotTheirs)) => {
+            caller.refused(state, "the sessions of another account");
             missing().into_response()
         }
         Ok(Ok(state::SessionsEnded::Unproved)) => Problem::new(
@@ -265,7 +265,7 @@ pub(super) async fn end_session(
     let auth = std::sync::Arc::clone(&state.auth);
     let by = actor(&caller);
     let ended = tokio::task::spawn_blocking(move || {
-        auth.end_session(&asker, &id, &by, UnixSeconds::new(now_seconds()))
+        auth.end_session(&asker, &id, &by, &|| UnixSeconds::new(now_seconds()))
     })
     .await;
     answered(&state, &caller, ended, no_such_session)
@@ -325,8 +325,8 @@ pub(super) async fn end_account_sessions(
     let auth = std::sync::Arc::clone(&state.auth);
     let by = actor(&caller);
     let ended = tokio::task::spawn_blocking(move || {
-        let now = UnixSeconds::new(now_seconds());
-        auth.end_sessions_of(&asker, &account, keep.as_deref(), &by, now)
+        let clock = || UnixSeconds::new(now_seconds());
+        auth.end_sessions_of(&asker, &account, keep.as_deref(), &by, &clock)
     })
     .await;
     answered(&state, &caller, ended, no_such_account)
