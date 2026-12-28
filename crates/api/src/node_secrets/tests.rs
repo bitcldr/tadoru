@@ -1328,10 +1328,15 @@ async fn a_held_write_keeps_its_charge_past_its_answer() {
 }
 
 /// A body of a `DELETE` is read by the guard and dropped, and a body that never ends is 408 before
-/// anything reaches the task. Break: give the `DELETE` row a body of 0.
+/// anything reaches the task. The time of the body is a short one of this test, because a body that
+/// sends no byte waits all of it. Break: give the `DELETE` row a body of 0.
 #[tokio::test]
 async fn a_delete_drops_its_body_and_a_stalled_body_is_408() {
     let (_dir, state, token, script) = served(Role::Admin);
+    let mut short = state.clone();
+    let server = state.waits;
+    let wait = Duration::from_millis(200);
+    short.waits = crate::Waits::of_a_test(wait, server.change(), server.request());
     let router = crate::testing::router(state, crate::Door::Api);
     let request = request("DELETE", PATH, Proof::Token(&token), Some(b"anything"));
     assert_eq!(call(&router, request).await.0, StatusCode::OK);
@@ -1342,8 +1347,8 @@ async fn a_delete_drops_its_body_and_a_stalled_body_is_408() {
         .header("authorization", format!("Bearer {token}"))
         .body(Body::new(Stalled))
         .unwrap();
-    // The guard waits 10 seconds for a body, so this one call waits longer than `DEADLINE`.
-    let answered = tokio::time::timeout(DEADLINE * 3, router.clone().oneshot(request))
+    let router = crate::testing::router(short, crate::Door::Api);
+    let answered = tokio::time::timeout(DEADLINE, router.oneshot(request))
         .await
         .expect("the guard answered")
         .unwrap();

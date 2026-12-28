@@ -1189,10 +1189,14 @@ async fn a_post_under_its_limit_is_answered_and_one_over_it_gets_413() {
     );
 }
 
-/// A body that is not whole 10 seconds after its head gets the whole 408 of the guard.
+/// A body that is not whole at the end of the time of a body gets the whole 408 of the guard. The time
+/// is a short one of this test.
 #[tokio::test]
 async fn a_body_too_slow_gets_408() {
-    let (_dir, _state, _manager, address, root) = console_door(Waits::SERVED);
+    let (_dir, mut state, _manager, _token) = crate::testing::served();
+    let (wait, server) = (Duration::from_millis(500), state.waits);
+    state.waits = crate::Waits::of_a_test(wait, server.change(), server.request());
+    let (address, root) = door(crate::console::router(state, &FILES), Waits::SERVED);
     let (mut asking, _connection) = client(address, root).await;
     let request = to("POST", "/api/session")
         .header("content-type", "application/json")
@@ -1201,7 +1205,7 @@ async fn a_body_too_slow_gets_408() {
         .unwrap();
     let mut stream = asking.send_request(request).await.unwrap();
     stream.send_data(Bytes::from_static(b"{")).await.unwrap();
-    let answer = tokio::time::timeout(crate::guard::BODY_WAIT + AT_MOST, read_answer(&mut stream))
+    let answer = tokio::time::timeout(AT_MOST, read_answer(&mut stream))
         .await
         .unwrap();
     assert_eq!(answer.status, StatusCode::REQUEST_TIMEOUT);
