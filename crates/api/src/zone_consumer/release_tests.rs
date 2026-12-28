@@ -2,6 +2,7 @@
 //! apart, the refusals before anything reaches the task, the body and its digest, and the answer of
 //! each thing that the task answers, from a test end that answers as it is told.
 
+use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
@@ -22,6 +23,8 @@ use crate::zone_secondary::tests::{Served, served_with};
 enum Act {
     /// Answer it.
     Answer(CatalogReleased),
+    /// Answer each with the next of these.
+    Answers(Arc<Mutex<VecDeque<CatalogReleased>>>),
     /// Drop it with no answer.
     Drop,
     /// Keep it and never answer.
@@ -63,6 +66,10 @@ fn with_end(role: Role, act: Act, room: usize) -> (Served, Seen) {
                 .push((release.catalog.to_string(), release.digest));
             match act.clone() {
                 Act::Answer(answer) => (release.reply)(answer),
+                Act::Answers(answers) => {
+                    let next = answers.lock().unwrap().pop_front();
+                    (release.reply)(next.expect("an answer for each release"))
+                }
                 Act::Drop => drop(release),
                 Act::Hold => held.push(release),
             }
@@ -316,15 +323,21 @@ async fn each_answer_of_the_task_has_its_answer() {
         ["content"]["application/problem+json"]["schema"]
         .clone();
     let moved = json!({"$ref": "#/components/schemas/CatalogMoved"});
-    for (answered, status, kind, setting) in cases {
-        let (served, seen) = with_end(Role::Operator, Act::Answer(answered.clone()), 4);
+    // One server for all of them: the answer of the task is all that differs.
+    let answers = cases
+        .iter()
+        .map(|(answered, ..)| answered.clone())
+        .collect();
+    let act = Act::Answers(Arc::new(Mutex::new(answers)));
+    let (served, seen) = with_end(Role::Operator, act, 4);
+    for (at, (answered, status, kind, setting)) in cases.into_iter().enumerate() {
         let (got, body, retry) = answer(
             &served,
             post("/api/zones/catalog/catalog/release", &release_body()),
         )
         .await;
         assert_eq!(got, status, "{answered:?}: {body}");
-        assert_eq!(seen.lock().unwrap().len(), 1, "{answered:?}");
+        assert_eq!(seen.lock().unwrap().len(), at + 1, "{answered:?}");
         match &answered {
             CatalogReleased::Synced(_) => assert_eq!(
                 body,
