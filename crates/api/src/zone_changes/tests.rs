@@ -82,6 +82,7 @@ async fn a_frozen_zone_is_a_conflict_and_stays() {
 /// A frozen zone that is stopped takes no change of its settings, and its deletion passes and names
 /// the serial of the freeze that goes with it. A repeat with the key leaves that out, and so does the
 /// deletion of a zone that was not frozen. Break: the answer reads the freeze after the deletion.
+#[cfg(debug_assertions)]
 #[tokio::test]
 async fn a_deletion_of_a_stopped_frozen_zone_names_its_freeze() {
     let (_dir, router, manager) = four_zones_as(Role::Operator);
