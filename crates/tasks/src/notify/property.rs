@@ -11,6 +11,7 @@
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
+use std::ops::RangeInclusive;
 
 use dns_proto::Serial;
 
@@ -595,10 +596,10 @@ fn run(seed: u64, steps: usize, control: Control) -> Vec<String> {
     model.broken
 }
 
-#[test]
-fn the_plan_holds_its_invariants_under_random_changes() {
+/// The runs of `seeds`, each of 300 steps, break no invariant.
+fn holds(seeds: RangeInclusive<u64>) {
     let mut report = String::new();
-    for seed in 1..=300 {
+    for seed in seeds {
         let broken = run(seed, 300, Control::None);
         if !broken.is_empty() {
             let _ = writeln!(report, "seed {seed}: {broken:#?}");
@@ -607,29 +608,87 @@ fn the_plan_holds_its_invariants_under_random_changes() {
     assert!(report.is_empty(), "{report}");
 }
 
-/// How many of 50 runs under `control` report `fault`.
-fn caught(control: Control, fault: &str) -> usize {
-    (1..=50)
+/// At least `least` of the runs of `seeds` under `control` report `fault`.
+fn caught(control: Control, fault: &str, seeds: RangeInclusive<u64>, least: usize) {
+    let all = seeds.clone().count();
+    let caught = seeds
         .filter(|seed| {
             run(*seed, 300, control)
                 .iter()
                 .any(|found| found.contains(fault))
         })
-        .count()
+        .count();
+    assert!(caught >= least, "{caught} of {all} runs caught {control:?}");
+}
+
+/// The property over 300 seeds, one test for each 25 of them.
+mod the_plan_holds_its_invariants_under_random_changes {
+    macro_rules! groups {
+        ($($test:ident: $seeds:expr;)*) => {
+            $(
+                #[test]
+                fn $test() {
+                    super::holds($seeds);
+                }
+            )*
+
+            const GROUPS: &[super::RangeInclusive<u64>] = &[$($seeds),*];
+        };
+    }
+
+    groups! {
+        with_the_seeds_from_1: 1..=25;
+        with_the_seeds_from_26: 26..=50;
+        with_the_seeds_from_51: 51..=75;
+        with_the_seeds_from_76: 76..=100;
+        with_the_seeds_from_101: 101..=125;
+        with_the_seeds_from_126: 126..=150;
+        with_the_seeds_from_151: 151..=175;
+        with_the_seeds_from_176: 176..=200;
+        with_the_seeds_from_201: 201..=225;
+        with_the_seeds_from_226: 226..=250;
+        with_the_seeds_from_251: 251..=275;
+        with_the_seeds_from_276: 276..=300;
+    }
+
+    /// Break: a seed left out, or a seed that two tests run.
+    #[test]
+    fn the_groups_run_each_seed_once() {
+        assert!(GROUPS.iter().cloned().flatten().eq(1..=300));
+    }
 }
 
 /// The control: a plan that cuts the round in flight at a newer serial fails the last invariant
-/// in most runs, so the property can fail.
-#[test]
-fn a_plan_that_cuts_a_round_at_a_newer_serial_fails_the_property() {
-    let cut = caught(Control::Cut, "cut while its zone and target stay");
-    assert!(cut >= 40, "{cut} of 50 runs caught the cut");
+/// in most runs, so the property can fail. Of 50 runs at least 40 report it, 20 in each test.
+mod a_plan_that_cuts_a_round_at_a_newer_serial_fails_the_property {
+    use super::{Control, caught};
+
+    const FAULT: &str = "cut while its zone and target stay";
+
+    #[test]
+    fn with_the_seeds_from_1() {
+        caught(Control::Cut, FAULT, 1..=25, 20);
+    }
+
+    #[test]
+    fn with_the_seeds_from_26() {
+        caught(Control::Cut, FAULT, 26..=50, 20);
+    }
 }
 
 /// The control of the other arm of the last invariant: a plan that ends a round in flight before
-/// the model ends it, which the model still holds, fails it in most runs.
-#[test]
-fn a_plan_that_ends_a_round_early_fails_the_property() {
-    let early = caught(Control::EndEarly, "ended early");
-    assert!(early >= 40, "{early} of 50 runs caught the early end");
+/// the model ends it, which the model still holds, fails it in most runs. Of 50 runs at least 40
+/// report it, 20 in each test.
+mod a_plan_that_ends_a_round_early_fails_the_property {
+    use super::{Control, caught};
+
+    #[test]
+    fn with_the_seeds_from_1() {
+        caught(Control::EndEarly, "ended early", 1..=25, 20);
+    }
+
+    #[test]
+    fn with_the_seeds_from_26() {
+        caught(Control::EndEarly, "ended early", 26..=50, 20);
+    }
 }
