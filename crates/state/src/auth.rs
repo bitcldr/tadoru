@@ -609,13 +609,17 @@ pub enum AccountAction {
     /// The account was turned off: its sessions ended, and its tokens rest.
     Disable,
     Enable,
-    /// The second factor and the recovery codes of the account were taken away, and its sessions ended.
+    /// The second factor and the recovery codes of the account were taken away, and sessions of it ended.
     FactorOff,
+    /// The second factor of the account came on, with new recovery codes, and its other sessions ended.
+    FactorOn,
+    /// The account got new recovery codes in place of the old ones.
+    RecoveryCodes,
 }
 
 impl AccountAction {
     /// Every action.
-    pub const ALL: [Self; 19] = [
+    pub const ALL: [Self; 21] = [
         Self::Create,
         Self::Rename,
         Self::Role,
@@ -635,6 +639,8 @@ impl AccountAction {
         Self::Disable,
         Self::Enable,
         Self::FactorOff,
+        Self::FactorOn,
+        Self::RecoveryCodes,
     ];
 
     /// The word that the store holds for this action.
@@ -659,6 +665,8 @@ impl AccountAction {
             Self::Disable => "disable",
             Self::Enable => "enable",
             Self::FactorOff => "totp-off",
+            Self::FactorOn => "totp-on",
+            Self::RecoveryCodes => "recovery-codes",
         }
     }
 
@@ -1568,6 +1576,8 @@ impl AuthStore {
                                 None,
                             )?;
                         }
+                        // The second factor goes too, or this way back ends at a phone that is lost.
+                        factor_off::mended(transaction, (&id, name), &by, now)?;
                         let mended = Account {
                             id,
                             name: name.to_string(),
@@ -2510,11 +2520,15 @@ pub use in_use::{
 pub use vouch::{Unproved, Vouch};
 pub(crate) mod second_factor;
 pub use second_factor::code::{CodeChecked, CodeVerdict, LoginStands, NoSeed, recovery_verifier};
+pub use second_factor::enroll::{
+    CodesRenewed, Confirming, FactorBegun, FactorConfirmed, NewFactor, RecoveryCodes, SeedChecked,
+    SeedWaiting, WaitingSeed,
+};
 pub use second_factor::{
     FactorId, NoRandom, NotOpened, NotSealed, SealKey, SealedSeed, SealingKey, SecondFactor,
 };
 mod factor_off;
-pub use factor_off::{FactorRemoved, FactorsRemoved};
+pub use factor_off::{FactorRemoved, FactorTaken, FactorsRemoved};
 mod sessions;
 mod token_ends;
 mod tokens_for;

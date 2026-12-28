@@ -7,8 +7,8 @@ use tadoru_core::{Acting, Role, UnixSeconds};
 use super::{AccountCredential, AccountMark, PasswordChecked, PersonProved, Stood};
 use crate::Vouch;
 use crate::auth::{
-    Account, AuthStore, Change, Changed, Removed, Replaced, Session, SetUp, Switched, Token,
-    TokenKind,
+    Account, AuthStore, Change, Changed, CodeChecked, Removed, Replaced, Session, SetUp, Switched,
+    Token, TokenKind,
 };
 use crate::error::StoreError;
 use crate::state_file::STATE_FILE as FILE;
@@ -547,6 +547,13 @@ fn given(credential: AccountCredential, account: &Account) -> PasswordChecked {
 pub(in crate::auth) fn proved_by(id: &str, account: &Account) -> PersonProved {
     let session = AccountCredential::Session(id.to_string());
     PersonProved::of(given(session, account)).expect("a session")
+}
+
+/// The same proof with the right code `code`.
+pub(in crate::auth) fn proved_with(id: &str, account: &Account, code: CodeChecked) -> PersonProved {
+    let session = AccountCredential::Session(id.to_string());
+    let checked = given(session, account).with_code(code);
+    PersonProved::of(checked.expect("a code of the account")).expect("a session")
 }
 
 /// The right password gives a check, a wrong one gives none, and a verifier that does not read is neither. A

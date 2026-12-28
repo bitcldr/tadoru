@@ -285,6 +285,8 @@ pub enum AccountChangeAction {
     Disable,
     Enable,
     TotpOff,
+    TotpOn,
+    RecoveryCodes,
     /// A word of a newer build, which this one does not know.
     Unknown,
 }
@@ -312,6 +314,8 @@ impl From<Option<state::AccountAction>> for AccountChangeAction {
             Some(Action::Disable) => Self::Disable,
             Some(Action::Enable) => Self::Enable,
             Some(Action::FactorOff) => Self::TotpOff,
+            Some(Action::FactorOn) => Self::TotpOn,
+            Some(Action::RecoveryCodes) => Self::RecoveryCodes,
             None => Self::Unknown,
         }
     }
@@ -906,6 +910,8 @@ mod tests {
             (AccountAction::Disable, "disable"),
             (AccountAction::Enable, "enable"),
             (AccountAction::FactorOff, "totp-off"),
+            (AccountAction::FactorOn, "totp-on"),
+            (AccountAction::RecoveryCodes, "recovery-codes"),
         ];
         assert_eq!(actions.map(|(action, _)| action), AccountAction::ALL);
         for (action, literal) in actions {

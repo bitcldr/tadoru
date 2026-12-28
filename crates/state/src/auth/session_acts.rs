@@ -160,13 +160,25 @@ pub(super) fn end_sessions(
     by: &Acting,
     now: UnixSeconds,
 ) -> Result<usize, StoreError> {
+    end_other_sessions(transaction, account, None, by, now)
+}
+
+/// [`end_sessions`] for every session but `keep`.
+pub(super) fn end_other_sessions(
+    transaction: &Transaction<'_>,
+    account: &str,
+    keep: Option<&str>,
+    by: &Acting,
+    now: UnixSeconds,
+) -> Result<usize, StoreError> {
     actor_fits(by)?;
     let ended = transaction
         .execute(
             "INSERT INTO session_acts
                  (at, action, object, detail, actor, actor_name, how, credential, client)
              SELECT ?1, ?2, account, id, ?4, ?5, ?6, ?7, ?8
-             FROM sessions WHERE account = ?3 AND expires_at > ?1 ORDER BY created_at, id",
+             FROM sessions WHERE account = ?3 AND id IS NOT ?9 AND expires_at > ?1
+             ORDER BY created_at, id",
             params![
                 now.value(),
                 SessionAction::End.label(),
@@ -176,11 +188,15 @@ pub(super) fn end_sessions(
                 by.how().label(),
                 by.credential(),
                 by.client().map(|client| client.to_string()),
+                keep,
             ],
         )
         .map_err(|error| StoreError::failed("recording the end of the sessions", &error))?;
     transaction
-        .execute("DELETE FROM sessions WHERE account = ?1", params![account])
+        .execute(
+            "DELETE FROM sessions WHERE account = ?1 AND id IS NOT ?2",
+            params![account, keep],
+        )
         .map(|_| ended)
         .map_err(|error| StoreError::failed("ending an account's sessions", &error))
 }

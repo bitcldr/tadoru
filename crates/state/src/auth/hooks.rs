@@ -85,8 +85,7 @@ pub(super) fn unwatch_busy(connection: &mut Connection, watched: bool, wait: Dur
     crate::state_file::testing::hooks::unwatch_busy(connection, watched, wait);
 }
 
-/// Store `factor` for the account `account` in place of the one that it has. No command of this build does
-/// it, so only a test has an account whose second factor is on.
+/// Store `factor` for the account `account` in place of the one that it has, with no proof and no first code.
 ///
 /// # Errors
 ///

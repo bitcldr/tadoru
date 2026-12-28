@@ -366,7 +366,7 @@ fn value(text: &str, series: &str) -> Option<f64> {
 const DEADLINE: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// A connection that reads the state file under `dir`, and holds its read until it goes.
-fn held_reader(dir: &Path) -> Connection {
+pub(super) fn held_reader(dir: &Path) -> Connection {
     let reader = Connection::open(dir.join(sqlite_base::part::FILE)).unwrap();
     reader.execute_batch("BEGIN").unwrap();
     let _: i64 = reader

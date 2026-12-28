@@ -148,6 +148,11 @@ impl CodeChecked {
         self.account == account
     }
 
+    /// Whether it is a recovery code, and not one of the phone.
+    pub(in crate::auth) fn is_recovery(&self) -> bool {
+        matches!(self.matched, Matched::Recovery(_))
+    }
+
     /// Use the code up at `now`, in the transaction of the write that it allows. `false` where another write used
     /// it, or the factor is not the one of the check any more, and then nothing changed.
     pub(in crate::auth) fn use_up(

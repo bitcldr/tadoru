@@ -40,8 +40,8 @@ pub(super) const MIGRATION_7: &str = "
     ALTER TABLE tokens ADD COLUMN last_used_at INTEGER;
 ";
 
-/// The mark of an account: a new one at each change of its password or its role, and each time that it goes
-/// off or on.
+/// The mark of an account: a new one at each change of its password or its role, each time that it goes off or
+/// on, and when its second factor comes on or is taken away.
 ///
 /// A check that takes long, such as a hash of a password, reads the mark with what it checks, and its write
 /// asks for the same mark. A comparison of the values misses a change that somebody took back in between.
@@ -283,6 +283,19 @@ impl PersonProved {
     /// The account of the person.
     pub fn account(&self) -> &str {
         &self.0.account
+    }
+
+    /// The session that the proof came with.
+    pub(super) fn session(&self) -> Option<&str> {
+        match &self.0.credential {
+            AccountCredential::Session(id) => Some(id),
+            AccountCredential::Token(_) => None,
+        }
+    }
+
+    /// Whether the code of the proof is a recovery code.
+    pub(super) fn has_recovery_code(&self) -> bool {
+        (self.0.code.as_ref()).is_some_and(CodeChecked::is_recovery)
     }
 
     /// Use the proof in the transaction of the write that it is for. Where the answer is not

@@ -23,6 +23,7 @@ use super::AuthStore;
 use crate::error::StoreError;
 
 pub(crate) mod code;
+pub(crate) mod enroll;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests;
@@ -403,7 +404,7 @@ pub(super) fn refuses_password(connection: &Connection, account: &str) -> bool {
     })
 }
 
-fn is_on(connection: &Connection, account: &str) -> Result<bool, StoreError> {
+pub(super) fn is_on(connection: &Connection, account: &str) -> Result<bool, StoreError> {
     connection
         .query_row(
             "SELECT EXISTS (SELECT 1 FROM second_factors

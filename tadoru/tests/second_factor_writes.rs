@@ -1,6 +1,7 @@
-//! No code of the product turns a second factor on yet. A statement that makes a row of a factor or of a recovery
-//! code, or that says that a factor is confirmed, stands in one hook of the tests alone. The step that lets a
-//! person turn one on adds its place here.
+//! One file of the product turns a second factor on. A statement that makes a row of a factor or of a recovery
+//! code, or that says that a factor is confirmed, stands there and in one hook of the tests. No other file of the
+//! product calls the write that turns a factor on yet, so nobody can have one. The route that lets a person do it
+//! adds its place here.
 //!
 //! The copy of a whole part, in a backup, a restore and a rewrite, names its tables by a variable, so it is no
 //! statement that this finds. It copies the rows that are there.
@@ -10,7 +11,17 @@
 use std::path::{Path, PathBuf};
 
 /// Each file with such a statement, once for each one.
-const PLACES: [&str; 2] = ["crates/state/src/auth/hooks.rs"; 2];
+const PLACES: [&str; 5] = [
+    "crates/state/src/auth/hooks.rs",
+    "crates/state/src/auth/hooks.rs",
+    // A new seed, its confirmation, and the recovery codes.
+    "crates/state/src/auth/second_factor/enroll.rs",
+    "crates/state/src/auth/second_factor/enroll.rs",
+    "crates/state/src/auth/second_factor/enroll.rs",
+];
+
+/// The writes of the store that begin a second factor and turn it on.
+const STEPS: [&str; 2] = ["begin_factor", "confirm_factor"];
 
 const TABLES: [&str; 2] = ["second_factors", "recovery_codes"];
 
@@ -92,9 +103,42 @@ fn found(sources: &[(String, String)]) -> Vec<&str> {
     found
 }
 
+/// The files that name one of [`STEPS`], but for the one that has them.
+fn callers(sources: &[(String, String)]) -> Vec<&str> {
+    sources
+        .iter()
+        .filter(|(shown, _)| *shown != PLACES[2])
+        .filter(|(_, source)| {
+            words(source)
+                .iter()
+                .any(|word| STEPS.contains(&word.as_str()))
+        })
+        .map(|(shown, _)| shown.as_str())
+        .collect()
+}
+
+/// Break: a call of one of the two in a route.
+#[test]
+fn no_route_turns_a_second_factor_on() {
+    let mut sources = sources();
+    assert_eq!(callers(&sources), Vec::<&str>::new());
+    for step in STEPS {
+        assert!(
+            sources.iter().any(|(shown, source)| *shown == PLACES[2]
+                && source.contains(&format!("pub fn {step}("))),
+            "{step}"
+        );
+    }
+    let kept = sources[0].1.clone();
+    for call in ["store.begin_factor(new)", "AuthStore::confirm_factor"] {
+        sources[0].1 = format!("{kept}\nfn more() {{ {call}; }}");
+        assert_eq!(callers(&sources).len(), 1, "{call}");
+    }
+}
+
 /// Break: a statement of one of the forms below in a file of the product.
 #[test]
-fn no_code_of_the_product_turns_a_second_factor_on() {
+fn one_file_of_the_product_turns_a_second_factor_on() {
     let mut sources = sources();
     assert_eq!(found(&sources), PLACES);
     let route = "crates/api/src/routes/session.rs";

@@ -756,9 +756,13 @@ password, no credential, and no stopped server. Or, for a server nobody can admi
 all, let a start write a setup token and redeem it. Both ways end the sessions and the API tokens
 of the account, as every new password does.
 
+A new password from the command leaves the second factor on. If the phone and the recovery codes are lost, run
+`tadoru accounts totp-off <name>` on the host, as [Take a second factor away](#take-a-second-factor-away) says.
+
 Give that redemption the name you cannot log in as. It mends that account rather than
 refusing the name: the same account, the same history, and a new password. Give it another
-name instead, and you get a second administrator beside the one you cannot use.
+name instead, and you get a second administrator beside the one you cannot use. If the account has a second factor,
+the redemption takes it and its recovery codes away, so the new password alone opens the account.
 
 A state root of an older build, which kept the accounts in a file of its own, `auth.sqlite`, is
 the other way to lose the accounts. This build never reads that file, and a start logs one
