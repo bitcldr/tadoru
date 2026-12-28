@@ -5,6 +5,7 @@ import { test } from "node:test"
 import {
   algorithmChoices,
   answerOf,
+  canMakeKey,
   daysOf,
   denialChoices,
   endPhrase,
@@ -23,8 +24,8 @@ import type { SentOutcome } from "../../../../lib/drafts/save.ts"
 
 const NONE: ZoneSigning = { zone: "home", name: "home.example.", state: "not_signed", keys: [], ds: [], warnings: [] }
 const KEY = { tag: 60485, algorithm: "ed25519", role: "csk", state: "active", dnskey: "257 3 15 AA" } as const
-const ALL = { changes: true, frozen: false, enabled: true }
-const FORM = { algorithm: "ecdsap256sha256", denial: "nsec", days: "30" }
+const ALL = { changes: true, decides: true, frozen: false, enabled: true }
+const FORM = { algorithm: "ecdsap256sha256", denial: "nsec", days: "30", newKey: false }
 const BODY = signBody(FORM, 30, null)
 const SENT: Sent = { body: BODY, key: "k1", unsure: false }
 const UNSURE: Sent = { ...SENT, unsure: true }
@@ -54,7 +55,7 @@ test("only an account that can change the zone gets the button, for a zone that 
     assert.equal(signOffer({ ...NONE, state }, { ...ALL, changes: false }), null, state)
     assert.equal(signOffer({ ...NONE, state }, { ...ALL, frozen: true }), "thaw", state)
     assert.equal(signOffer({ ...NONE, state }, { ...ALL, enabled: false }), "turnOn", state)
-    assert.equal(signOffer({ ...NONE, state }, { changes: false, frozen: true, enabled: false }), null, state)
+    assert.equal(signOffer({ ...NONE, state }, { ...ALL, changes: false, frozen: true, enabled: false }), null, state)
   }
   for (const state of ["signed", "held", "stopped", "moon"]) {
     assert.equal(signOffer({ ...NONE, state } as ZoneSigning, ALL), null, state)
@@ -64,7 +65,7 @@ test("only an account that can change the zone gets the button, for a zone that 
 test("the form starts with the values of zone.toml, the defaults, or the algorithm of the key in place", () => {
   assert.deepEqual(startForm(NONE), FORM)
   const set = { ...NONE, algorithm: "ed25519", denial: "nsec3", signature_days: 40 }
-  assert.deepEqual(startForm(set), { algorithm: "ed25519", denial: "nsec3", days: "40" })
+  assert.deepEqual(startForm(set), { algorithm: "ed25519", denial: "nsec3", days: "40", newKey: false })
   assert.equal(startForm({ ...NONE, algorithm: "ecdsap256sha256", keys: [KEY] }).algorithm, "ed25519")
   const broken = { ...NONE, algorithm: "ecdsap256sha256", keys: [KEY], key_fault: "damaged" as const }
   assert.equal(startForm(broken).algorithm, "ecdsap256sha256")
@@ -99,14 +100,14 @@ test("the days are a whole number from 14 to 90", () => {
 
 test("the body has each value that the form shows, and the mark only where it is given", () => {
   assert.deepEqual(BODY, { enabled: true, algorithm: "ecdsap256sha256", denial: "nsec", signature_days: 30 })
-  assert.deepEqual(signBody({ algorithm: "rsasha256", denial: "nsec3", days: "40" }, 40, MARK), {
+  assert.deepEqual(signBody({ algorithm: "rsasha256", denial: "nsec3", days: "40", newKey: false }, 40, MARK), {
     enabled: true,
     algorithm: "rsasha256",
     denial: "nsec3",
     signature_days: 40,
     old_ds_is_gone: MARK,
   })
-  assert.deepEqual(signBody({ algorithm: "mldsa44", denial: "nsec5", days: "30" }, 30, null), {
+  assert.deepEqual(signBody({ algorithm: "mldsa44", denial: "nsec5", days: "30", newKey: false }, 30, null), {
     enabled: true,
     signature_days: 30,
   })
@@ -139,7 +140,8 @@ test("a zone is signed only with no problem and a key that is in place", () => {
 test("an answer that is no success keeps the form with the words of the server, and the next try has a new key", () => {
   for (const outcome of ["made", "in_place_before", "not_in_place", "not_known", "moon"]) {
     const step = stays(stepOf(saved({ key: { outcome }, problem: "the disk is full" }), SENT))
-    assert.deepEqual(step.notice, { kind: "partly", text: "the disk is full", outcome })
+    assert.deepEqual(step.notice, { kind: "partly", text: "the disk is full", outcome, retired: null })
+    assert.equal(step.isOver, true)
     assert.equal(step.last, null)
     assert.equal(step.reads, true)
   }
@@ -147,7 +149,10 @@ test("an answer that is no success keeps the form with the words of the server, 
     kind: "partly",
     text: null,
     outcome: "moon",
+    retired: null,
   })
+  const moved = stays(stepOf(saved({ key: { outcome: "made", retired: "keys.retired-1.toml" }, problem: "x" }), SENT))
+  assert.equal(moved.notice?.kind === "partly" && moved.notice.retired, "keys.retired-1.toml")
 })
 
 test("a success says whether the server changed something", () => {
@@ -198,6 +203,7 @@ test("already-refused and outcome-unknown read the tab again, and the next try h
     for (const outcome of [refused, failed(refusal(409, "outcome-unknown")), failed(refused.problem, true)]) {
       const step = stays(stepOf(outcome, sent))
       assert.equal(step.notice?.kind, "problem")
+      assert.equal(step.isOver, true)
       assert.equal(step.last, null)
       assert.equal(step.gate, null)
       assert.equal(step.reads, true)
@@ -261,4 +267,49 @@ test("each earlier end says when and how, and a way that nobody knows shows as i
   assert.equal(key("leave"), "zones.signing.oldDs.end.leave")
   assert.equal(key("delete"), "zones.signing.oldDs.end.delete")
   assert.equal(key("toString"), "zones.signing.oldDs.endOther")
+})
+
+test("only an administrator can make a new key, and never for a signed zone or a held name", () => {
+  const can = (parts: object, decides = true) => canMakeKey({ ...NONE, ...parts } as ZoneSigning, decides)
+  const keyed = { state: "key_ready", keys: [KEY] }
+  assert.deepEqual([can(keyed), can(keyed, false)], [true, false])
+  for (const state of ["not_signed", "key_ready", "waits", "stopped", "signed", "held", "moon"]) {
+    const isLate = state === "signed" || state === "held" || state === "moon"
+    assert.equal(can({ state, key_fault: "damaged" }), !isLate, state)
+    assert.equal(can({ state, key_fault: "damaged" }, false), false, state)
+    if (state !== "key_ready") assert.equal(can({ state }), false, state)
+    for (const key_fault of ["unreadable", "refused", "later_form", "other_zone", "moon"]) {
+      assert.equal(can({ state, key_fault }), state === "key_ready", `${state} ${key_fault}`)
+    }
+  }
+})
+
+test("with a damaged key file, only an administrator gets the button", () => {
+  for (const state of ["not_signed", "waits", "stopped"] as const) {
+    const damaged = { ...NONE, state, key_fault: "damaged" as const }
+    assert.equal(signOffer(damaged, ALL), "sign", state)
+    assert.equal(signOffer(damaged, { ...ALL, decides: false }), null, state)
+    assert.equal(signOffer(damaged, { ...ALL, frozen: true }), "thaw", state)
+  }
+  assert.equal(signOffer({ ...NONE, state: "signed", key_fault: "damaged" }, ALL), null)
+  assert.equal(signOffer({ ...NONE, state: "held", key_fault: "damaged" }, ALL), null)
+})
+
+test("the body asks for a new key only where the switch is on, and that is a changed value", () => {
+  const body = signBody({ ...FORM, newKey: true }, 30, null)
+  assert.equal(body.new_key, true)
+  assert.equal(Object.hasOwn(BODY, "new_key"), false)
+  assert.equal(nextSend(SENT, body, () => "k2").key, "k2")
+})
+
+test("a refusal of the new key goes to its switch", () => {
+  const forbidden = failed(refusal(403, "forbidden"))
+  assert.equal(stays(stepOf(forbidden, { ...SENT, body: { ...BODY, new_key: true } })).notice?.kind, "newKey")
+  assert.equal(stays(stepOf(forbidden, SENT)).notice?.kind, "problem")
+})
+
+test("a success names the new key and the old key file", () => {
+  const key = { outcome: "made", tag: 7, algorithm: "ed25519", retired: "keys.toml.damaged-1" }
+  const step = stepOf(saved({ key, revision: 8 }), SENT)
+  assert.deepEqual(step, { kind: "signed", isNew: true, tag: 7, retired: "keys.toml.damaged-1" })
 })

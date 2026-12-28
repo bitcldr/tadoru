@@ -491,3 +491,143 @@ test("words of the server show as text", async () => {
   assert.equal(await says("<b id=evil>bold</b>"), 1)
   assert.equal(document.querySelectorAll("#evil").length, 0)
 })
+
+const DAMAGED = { ...NONE, key_fault: "damaged" }
+const READY = { ...NONE, state: "key_ready", keys: [KEY] }
+const RETIRED = { key: { ...MADE.key, retired: "keys.retired-1.toml" }, revision: 8 }
+const NEW_KEY = { name: "Make a new key" }
+const switches = () => drawer().queryAllByRole("switch", NEW_KEY).length
+
+test("Make a new key is there for an administrator with a key in place or a damaged file alone", async () => {
+  const user = userEvent.setup()
+  for (const [read, account, count] of [
+    [NONE, ADMIN, 0],
+    [{ ...READY, state: "waits" }, ADMIN, 0],
+    [READY, ADMIN, 1],
+    [DAMAGED, ADMIN, 1],
+    [{ ...DAMAGED, state: "stopped" }, ADMIN, 1],
+    [READY, MODIFIES, 0],
+    [READY, { role: "operator" }, 0],
+  ] as const) {
+    const page = open([], { reads: [read], account })
+    await openForm(user)
+    assert.equal(switches(), count, JSON.stringify([read.state, account]))
+    page.unmount()
+  }
+})
+
+test("a damaged key file of a signed zone or a held name asks to put it back, with no button", async () => {
+  for (const state of ["signed", "held"]) {
+    const page = open([], { reads: [{ ...SIGNED, state, keys: [], key_fault: "damaged" }] })
+    const tab = await panel()
+    assert.equal((await tab.findAllByText("Put the key file back from a backup.")).length, 1, state)
+    assert.equal(tab.queryAllByRole("button", { name: "Sign zone" }).length, 0, state)
+    assert.equal(tab.queryAllByText(/--new-key/).length, state === "held" ? 1 : 0)
+    page.unmount()
+  }
+})
+
+test("another account reads that an administrator can correct a damaged key file, and gets no button", async () => {
+  open([], { reads: [DAMAGED], account: MODIFIES })
+  const tab = await panel()
+  assert.equal((await tab.findAllByText("An administrator can put it back or make a new key.")).length, 1)
+  assert.equal(tab.queryAllByRole("button", { name: "Sign zone" }).length, 0)
+})
+
+test("a new key keeps the drawer once, with the new name of the old key file", async () => {
+  const user = userEvent.setup()
+  const page = open([answers(RETIRED)], { reads: [READY, SIGNED] })
+  await openForm(user)
+  assert.equal(await says("The zone uses the key 60485, which is in place."), 1)
+  await user.click(drawer().getByRole("switch", NEW_KEY))
+  assert.equal(drawer().queryAllByText("The zone uses the key 60485, which is in place.").length, 0)
+  await user.click(send())
+  assert.equal((await drawer().findAllByText(/^The old key file has the name keys\.retired-1\.toml now\./)).length, 1)
+  assert.equal(page.bodies()[0]?.new_key, true)
+  assert.equal(await says("Signed home.example with the new key 60485."), 1)
+  // A toast covers the name of the file on a phone.
+  assert.deepEqual(toasts, [])
+  assert.equal(drawer().queryAllByRole("button", { name: "Sign zone" }).length, 0)
+  await user.click(drawer().getAllByRole("button", { name: "Close" }).at(-1) as HTMLElement)
+  await waitFor(() => assert.equal(drawers(), 0))
+  await (await panel()).findByRole("heading", { name: "Signed" })
+})
+
+test("after a change that can have made a key, the switch is off, so the next send makes no other one", async () => {
+  const user = userEvent.setup()
+  for (const answer of [
+    answers({ ...RETIRED, problem: "No signature came." }),
+    refuses(409, "already-refused"),
+    refuses(409, "outcome-unknown"),
+  ]) {
+    const page = open([answer], { reads: [READY] })
+    await openForm(user)
+    await user.click(drawer().getByRole("switch", NEW_KEY))
+    await user.click(send())
+    await drawer().findByRole("alert")
+    await settled()
+    assert.equal(drawer().getByRole("switch", NEW_KEY).getAttribute("aria-checked"), "false")
+    await user.click(send())
+    await waitFor(() => assert.equal(page.puts().length, 2))
+    assert.deepEqual(
+      page.bodies().map((body) => body.new_key),
+      [true, undefined],
+    )
+    assert.equal(page.keys()[0] === page.keys()[1], false)
+    page.unmount()
+  }
+})
+
+test("a repeat after no answer asks for the same key again, and makes no other one", async () => {
+  const user = userEvent.setup()
+  const page = open([refuses(500, "storage"), answers(RETIRED)], { reads: [READY, READY, SIGNED] })
+  await openForm(user)
+  await user.click(drawer().getByRole("switch", NEW_KEY))
+  await user.click(send())
+  await says("It is not known yet if the change came.")
+  await settled()
+  await user.click(send())
+  await drawer().findAllByText(/^The old key file has the name/)
+  assert.deepEqual(page.bodies()[0], page.bodies()[1])
+  assert.equal(page.keys()[0] === page.keys()[1], true)
+})
+
+test("a refusal of the new key stands under the switch", async () => {
+  const user = userEvent.setup()
+  open([refuses(403, "forbidden")], { reads: [READY] })
+  await openForm(user)
+  await user.click(drawer().getByRole("switch", NEW_KEY))
+  await user.click(send())
+  const alert = await drawer().findByRole("alert")
+  assert.equal(alert.textContent, "The words of the server.")
+  assert.equal(
+    drawer().getByRole("switch", NEW_KEY).getAttribute("aria-describedby")?.split(" ").includes(alert.id),
+    true,
+  )
+})
+
+test("a key that left its place with no signature names the old key file too", async () => {
+  const user = userEvent.setup()
+  open([answers({ ...RETIRED, problem: "No signature came." })], { reads: [READY] })
+  await openForm(user)
+  await user.click(drawer().getByRole("switch", NEW_KEY))
+  await user.click(send())
+  assert.equal(await says("The old key file has the name keys.retired-1.toml now."), 1)
+  assert.deepEqual(toasts, [])
+})
+
+test("a switch that a later read takes away no longer counts", async () => {
+  const user = userEvent.setup()
+  const page = open([refuses(409, "signing-refused")], { reads: [READY, NONE] })
+  await openForm(user)
+  await user.click(drawer().getByRole("switch", NEW_KEY))
+  await user.click(send())
+  await waitFor(() => assert.equal(switches(), 0))
+  await settled()
+  await user.click(send())
+  await waitFor(() => assert.equal(page.puts().length, 2))
+  assert.deepEqual(
+    page.bodies().map((body) => body.new_key),
+    [true, undefined],
+  )
+})

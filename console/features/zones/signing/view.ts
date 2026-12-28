@@ -106,6 +106,7 @@ export function signingLines(
   if (state === "held") {
     lines.push(line({ key: "zones.signing.held", values: {} }))
     lines.push(line({ key: decides ? "zones.signing.heldYou" : "zones.signing.heldAdmin", values: {} }))
+    if (decides) lines.push(line({ key: "zones.signing.heldNewKey", values: { zone: signing.zone } }))
   }
   if ((state === "waits" || state === "stopped") && stop !== undefined) {
     const isOff = !enabled && (stop === "waits_for_signature" || stop === "not_served")
@@ -120,7 +121,15 @@ export function signingLines(
     lines.push(line({ key: "zones.signing.renewalAgain", values: {} }))
   }
   if (keyFault !== undefined) lines.push(line(wordOf("keyFault", KEY_FAULTS, keyFault), "ochre"))
+  if (keyFault === "damaged") lines.push(line({ key: damagedKey(state, decides), values: {} }))
   return lines
+}
+
+// What to do about a damaged key file. The parent zone of a signed zone or of a held name can name that key, so
+// there the file must come back.
+function damagedKey(state: string, decides: boolean): string {
+  if (state === "signed" || state === "held") return "zones.signing.damaged.putBack"
+  return decides ? "zones.signing.damaged.you" : "zones.signing.damaged.admin"
 }
 
 // The end of the first signature. The line promises new signatures only where the server has a time for

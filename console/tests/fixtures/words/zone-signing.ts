@@ -390,4 +390,27 @@ export const ZONE_SIGNING_WORDS: readonly (readonly [string, string])[] = [
     "zones.signing.oldDs.admin",
     "An administrator has to answer that each old DS record left the parent zone and each cache. Ask one to sign the zone here.",
   ],
+  [
+    "zones.signing.heldNewKey",
+    'To give the name a new key, run tadoru zone signing on {{zone}} --new-key on the server. The page "Signed zones" of the server docs says when that is safe.',
+  ],
+  ["zones.signing.damaged.you", "Put the key file back from a backup. If you have none, make a new key."],
+  ["zones.signing.damaged.admin", "An administrator can put it back or make a new key."],
+  ["zones.signing.damaged.putBack", "Put the key file back from a backup."],
+  ["zones.signing.sign.newKey", "Make a new key"],
+  [
+    "zones.signing.sign.newKeyHelp",
+    "The key file of now stays on the server under another name. No backup has that file. If the parent zone names its key, copy it to a safe place yourself.",
+  ],
+  ["zones.signing.sign.made", "Signed {{name}} with the new key {{tag}}."],
+  ["zones.signing.sign.madeNoTag", "Signed {{name}} with a new key."],
+  ["zones.signing.sign.retired", "The old key file has the name {{file}} now."],
+  [
+    "zones.signing.sign.retiredIn",
+    "The old key file has the name {{file}} now. It is in the directory secrets/dnssec/{{zone}} of the state root on the server.",
+  ],
+  [
+    "zones.signing.sign.retiredCopy",
+    "No backup has that file. If the parent zone names its key, copy it to a safe place yourself.",
+  ],
 ]

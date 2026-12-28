@@ -1548,6 +1548,27 @@ an old DS record, and 7 days went by since the last one dropped it. If the TTL o
 longer, wait that time. The server cannot see what a cache still has, so it cannot make sure of this for you. If
 the list changes, the box is off again. Another account sees the list and no box.
 
+### Make a new key
+
+The form has the switch "Make a new key" for an administrator, where a key is in place and the zone asks for no
+signature, or where the key file is damaged. No other account has it. A damaged file stops "Sign zone", so
+another account reads that an administrator can put the file back or make a new key.
+
+If the key file is damaged, first look for a backup of it. A good copy is the safer way where the parent zone
+names that key. If you have none, turn on "Make a new key".
+
+The old key file stays on the server under another name, such as `keys.retired-1.toml` or `keys.toml.damaged-1`.
+After the change, the form shows that name once. No backup has that file. If the parent zone names its key, copy
+the file to a safe place yourself.
+
+If the form says that it is not known if the change came, "Sign zone" sends the same request again and makes no
+second key. After an answer that says what happened, the switch is off, because the new key can be in place
+already.
+
+A signed zone has no such switch, because a new key there is a change of its key. With a damaged file, put the
+file back before the signatures end. A held name takes a new key with `tadoru zone signing on <zone-id> --new-key`
+on the server. [Signed zones](../server/signing.md) describes it.
+
 ### The DS record
 
 The DS record is the record with which the parent zone names your key. With it, a resolver that checks signatures

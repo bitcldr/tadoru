@@ -67,9 +67,10 @@ export function SigningTab({
   const serials = signingSerials(signing)
   const records = signingDs(signing, at, i18n.language)
   const keys = signingKeys(signing, at)
-  const offer = signOffer(signing, { changes, frozen, enabled })
+  const offer = signOffer(signing, { changes, decides, frozen, enabled })
   // The server shows what became of the send: the zone is past its start. A later "Sign zone" is a new change.
-  if (held !== null && !signs && signOffer(signing, { changes: true, frozen: false, enabled: true }) === null) {
+  const canStart = signOffer(signing, { changes: true, decides: true, frozen: false, enabled: true }) !== null
+  if (held !== null && !signs && !canStart) {
     setHeld(null)
   }
   const action =
@@ -123,6 +124,7 @@ export function SigningTab({
         zone={zone}
         name={name}
         signing={signing}
+        decides={decides}
         reading={busy}
         held={held}
         onHold={setHeld}

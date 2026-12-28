@@ -27,9 +27,11 @@ export type SignForm = {
   denial: string
   // The text of the field, so a half of a number stays as the user typed it.
   days: string
+  // The switch "Make a new key", which takes a key file that is in place out of its place.
+  newKey: boolean
 }
 
-export const DEFAULT_FORM: SignForm = { algorithm: "ecdsap256sha256", denial: "nsec", days: "30" }
+export const DEFAULT_FORM: SignForm = { algorithm: "ecdsap256sha256", denial: "nsec", days: "30", newKey: false }
 const DAYS_LEAST = 14
 const DAYS_MOST = 90
 
@@ -47,14 +49,24 @@ const isDenial = (value: string): value is Denial => (DENIALS as readonly string
 // each need something else first.
 const STARTS: readonly SigningState[] = ["not_signed", "key_ready", "waits"]
 
+// A damaged key file stops each start, and only an administrator can move it out of its place. A new key for
+// a signed zone is a change of its key, and a held name takes one on the server alone.
+const isDamaged = ({ state, key_fault: fault }: ZoneSigning) =>
+  fault === "damaged" && (STARTS.includes(state) || state === "stopped")
+
+// Whether the form has the switch "Make a new key": for an administrator alone.
+export const canMakeKey = (signing: ZoneSigning, decides: boolean) =>
+  decides && (signing.state === "key_ready" || isDamaged(signing))
+
 // What the tab shows in the place of "Sign zone": the button, what the zone needs before it, or nothing.
 export type SignOffer = "sign" | "thaw" | "turnOn" | null
 
 export function signOffer(
-  { state }: ZoneSigning,
-  { changes, frozen, enabled }: { changes: boolean; frozen: boolean; enabled: boolean },
+  signing: ZoneSigning,
+  { changes, decides, frozen, enabled }: { changes: boolean; decides: boolean; frozen: boolean; enabled: boolean },
 ): SignOffer {
-  if (!changes || !STARTS.includes(state)) return null
+  const canStart = isDamaged(signing) ? decides : STARTS.includes(signing.state)
+  if (!changes || !canStart) return null
   if (frozen) return "thaw"
   return enabled ? "sign" : "turnOn"
 }
@@ -69,6 +81,7 @@ export function startForm(signing: ZoneSigning): SignForm {
     algorithm: keyInPlace(signing)?.algorithm ?? signing.algorithm ?? DEFAULT_FORM.algorithm,
     denial: signing.denial ?? DEFAULT_FORM.denial,
     days: signing.signature_days === undefined ? DEFAULT_FORM.days : String(signing.signature_days),
+    newKey: false,
   }
 }
 
@@ -108,6 +121,7 @@ export function signBody(form: SignForm, days: number, mark: string | null): Sig
   const body: SigningAsked = { enabled: true, signature_days: days }
   if (isAlgorithm(form.algorithm)) body.algorithm = form.algorithm
   if (isDenial(form.denial)) body.denial = form.denial
+  if (form.newKey) body.new_key = true
   if (mark !== null) body.old_ds_is_gone = mark
   return body
 }
@@ -135,18 +149,29 @@ export type SignNotice =
   | { kind: "problem"; problem: Problem }
   // The words of the server for the number of days, under its field.
   | { kind: "days"; problem: Problem }
+  // The server gives a new key to an administrator alone. The words stand under the switch.
+  | { kind: "newKey"; problem: Problem }
   | { kind: "busy" }
   // Nobody knows if the change came.
   | { kind: "unknown"; problem: Problem }
   // A 200 that is no success, with the words of the server, or with its word for what became of the key.
-  | { kind: "partly"; text: string | null; outcome: string }
+  // `retired` is the new name of the old key file, where it left its place.
+  | { kind: "partly"; text: string | null; outcome: string; retired: string | null }
 
 export type SignStep =
   // The zone is signed, or it had all of this before, and the server changed nothing.
-  | { kind: "signed"; answer: SigningTurnedOn; isNew: boolean }
+  | { kind: "signed"; isNew: boolean; tag: number | null; retired: string | null }
   // The form stays. `last` is the send that a next try can repeat, and null asks for a new key. `gate` takes
-  // the place of the one in the form, where `keep` leaves it.
-  | { kind: "stays"; notice: SignNotice | null; last: Sent | null; gate: Gate | null | "keep"; reads: boolean }
+  // the place of the one in the form, where `keep` leaves it. `isOver` says that the change came to its end
+  // and can have made a key, so the switch goes off, and a next send makes one more only where the person asks.
+  | {
+      kind: "stays"
+      notice: SignNotice | null
+      last: Sent | null
+      gate: Gate | null | "keep"
+      reads: boolean
+      isOver?: true
+    }
 
 const REFUSED = "/problems/signing-refused"
 const BUSY = "/problems/signing-busy"
@@ -171,7 +196,7 @@ export function stepOf(outcome: SentOutcome<SigningTurnedOn>, sent: Sent): SignS
   const { problem } = outcome
   // The change failed, or a restore took what became of it. The same key gets this answer each time.
   if (problem.type === ALREADY_REFUSED || problem.type === OUTCOME_UNKNOWN) {
-    return { kind: "stays", notice: { kind: "problem", problem }, last: null, gate: null, reads: true }
+    return { kind: "stays", notice: { kind: "problem", problem }, last: null, gate: null, reads: true, isOver: true }
   }
   // The server judged this very request and changed nothing, also after a try with no answer.
   const ends = problem.old_ds_ends
@@ -192,7 +217,8 @@ export function stepOf(outcome: SentOutcome<SigningTurnedOn>, sent: Sent): SignS
     return { kind: "stays", notice: { kind: "busy" }, last: sent, gate: "keep", reads: false }
   }
   const isDays = problem.status === 422 && DAYS_SETTING.test(problem.setting ?? "")
-  const notice: SignNotice = isDays ? { kind: "days", problem } : { kind: "problem", problem }
+  const isKey = problem.status === 403 && problem.type === FORBIDDEN && sent.body.new_key === true
+  const notice: SignNotice = { kind: isDays ? "days" : isKey ? "newKey" : "problem", problem }
   const canRepeat = problem.status === 429 || problem.status === 408
   return { kind: "stays", notice, last: canRepeat ? sent : null, gate: "keep", reads: problem.status === 404 }
 }
@@ -204,12 +230,19 @@ function answered(answer: SigningTurnedOn, sent: Sent): SignStep {
   }
   if (isSigned(answer)) {
     // With the settings and the key in place before, the server wrote no revision and signed nothing now.
-    return { kind: "signed", answer, isNew: answer.key.outcome === "made" || answer.revision !== undefined }
+    const isNew = answer.key.outcome === "made" || answer.revision !== undefined
+    return { kind: "signed", isNew, tag: answer.key.tag ?? null, retired: textIn(answer.key.retired) }
   }
-  const { problem }: { problem?: unknown } = answer
-  const text = typeof problem === "string" && problem !== "" ? problem : null
-  return { kind: "stays", notice: { kind: "partly", text, outcome }, last: null, gate: null, reads: true }
+  const notice: SignNotice = {
+    kind: "partly",
+    text: textIn(answer.problem),
+    outcome,
+    retired: textIn(answer.key.retired),
+  }
+  return { kind: "stays", notice, last: null, gate: null, reads: true, isOver: true }
 }
+
+const textIn = (value: unknown): string | null => (typeof value === "string" && value !== "" ? value : null)
 
 const unknown = (problem: Problem, sent: Sent): SignStep => ({
   kind: "stays",

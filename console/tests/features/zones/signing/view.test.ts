@@ -135,7 +135,17 @@ test("the server makes no new signatures with a key file that it cannot read, wh
   assert.deepEqual(keysOf(signed({ key_fault: "damaged" })), [
     "zones.signing.endsOnly",
     "zones.signing.keyFault.damaged",
+    "zones.signing.damaged.putBack",
   ])
+})
+
+test("a damaged key file must come back for a signed zone and a held name, and else an administrator can replace it", () => {
+  const last = (state: "held" | "not_signed" | "stopped", decides: boolean) =>
+    keysOf(unsigned(state, { keys: [], ds: [], key_fault: "damaged" }), decides).at(-1)
+  for (const decides of [true, false]) assert.equal(last("held", decides), "zones.signing.damaged.putBack")
+  assert.equal(last("not_signed", true), "zones.signing.damaged.you")
+  assert.equal(last("not_signed", false), "zones.signing.damaged.admin")
+  assert.equal(last("stopped", true), "zones.signing.damaged.you")
 })
 
 test("a signature that ended is crimson, from the second of its end", () => {
@@ -152,8 +162,9 @@ test("each fault of a renewal and of the key file has its words in ochre, and an
     isText(`zones.signing.renewal.${fault}`)
   }
   for (const fault of codesOf<KeyFaultCode>("KeyFaultCode")) {
-    const line = lines(unsigned("not_signed", { keys: [], ds: [], key_fault: fault }))
-    assert.deepEqual(line, [{ key: `zones.signing.keyFault.${fault}`, values: {}, tone: "ochre" }])
+    const all = lines(unsigned("not_signed", { keys: [], ds: [], key_fault: fault }))
+    assert.deepEqual(all[0], { key: `zones.signing.keyFault.${fault}`, values: {}, tone: "ochre" })
+    assert.equal(all.length, fault === "damaged" ? 2 : 1)
     isText(`zones.signing.keyFault.${fault}`)
   }
   assert.deepEqual(lines(signed({ renewal: { due_at: END, fault: laterWord("moon") } }))[1], {
@@ -168,7 +179,11 @@ test("each fault of a renewal and of the key file has its words in ochre, and an
 
 test("a held zone says who decides, by the account", () => {
   assert.deepEqual(keysOf(unsigned("held")), ["zones.signing.held", "zones.signing.heldAdmin"])
-  assert.deepEqual(keysOf(unsigned("held"), true), ["zones.signing.held", "zones.signing.heldYou"])
+  assert.deepEqual(keysOf(unsigned("held"), true), [
+    "zones.signing.held",
+    "zones.signing.heldYou",
+    "zones.signing.heldNewKey",
+  ])
 })
 
 test("each warning has its words, and the two with numbers name them", () => {

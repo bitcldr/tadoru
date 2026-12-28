@@ -6,6 +6,7 @@ import { useTranslation } from "react-i18next"
 import { ProblemLines } from "@/components/feedback/states"
 import { ChoiceBox } from "@/components/forms/choice-box"
 import { FormDrawer, FormDrawerBody, FormDrawerCancel, FormDrawerFooter } from "@/components/forms/form-drawer"
+import { SwitchField } from "@/components/forms/switch-field"
 import { Button } from "@/components/ui/button"
 import { Field, FieldDescription, FieldError, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
@@ -15,6 +16,7 @@ import { OldDs } from "@/features/zones/signing/old-ds"
 import {
   algorithmChoices,
   answerOf,
+  canMakeKey,
   daysOf,
   DEFAULT_FORM,
   denialChoices,
@@ -49,6 +51,8 @@ type SignDrawerProps = {
   zone: string
   name: string
   signing: ZoneSigning
+  // Whether the account is an administrator, who alone makes a new key where a key file is in place.
+  decides: boolean
   // The tab reads the signing. A send waits for it, because the read can say that the zone is signed.
   reading: boolean
   held: HeldSend | null
@@ -56,7 +60,7 @@ type SignDrawerProps = {
 }
 
 // "Sign zone" in the form drawer: what happens, the settings, what to think of first, and the answers of the
-// server. The drawer closes after a success alone.
+// server. The drawer closes after a success alone, and stays once where an old key file got another name.
 export function SignDrawer(props: SignDrawerProps) {
   const { t } = useTranslation()
   return (
@@ -66,7 +70,9 @@ export function SignDrawer(props: SignDrawerProps) {
   )
 }
 
-function SignZone({ open, onClose, zone, name, signing, reading, held, onHold }: SignDrawerProps) {
+type Target = "top" | "days" | "gate" | "new-key" | "moved"
+
+function SignZone({ open, onClose, zone, name, signing, decides, reading, held, onHold }: SignDrawerProps) {
   const { t } = useTranslation()
   const id = useId()
   // The values of the open. A read that comes later changes no field under the hands of the user.
@@ -77,16 +83,18 @@ function SignZone({ open, onClose, zone, name, signing, reading, held, onHold }:
   const [notice, setNotice] = useState<SignNotice | null>(held?.notice ?? null)
   const [gate, setGate] = useState<Gate | null>(held?.gate ?? null)
   const [checked, setChecked] = useState(held?.checked ?? false)
+  // The new key and the new name of the old key file, after a success that moved it.
+  const [moved, setMoved] = useState<{ tag: number | null; retired: string } | null>(null)
   const [daysWrong, setDaysWrong] = useState(false)
   // A move of the focus to what the answer says, which the form asks for after it shows.
-  const [focus, setFocus] = useState<{ to: "top" | "days" | "gate"; n: number } | null>(null)
+  const [focus, setFocus] = useState<{ to: Target; n: number } | null>(null)
   const { mutate, isPending: sending } = useMutation(signChange(zone))
   const signal = useUnmountSignal()
 
   useEffect(() => {
     if (focus !== null) document.getElementById(`${id}-${focus.to}`)?.focus()
   }, [focus, id])
-  const focusOn = (to: "top" | "days" | "gate") => setFocus((old) => ({ to, n: (old?.n ?? 0) + 1 }))
+  const focusOn = (to: Target) => setFocus((old) => ({ to, n: (old?.n ?? 0) + 1 }))
 
   // While nobody knows what became of the last send, only the same request goes again, so no field changes.
   const unsure = last?.unsure === true
@@ -94,6 +102,10 @@ function SignZone({ open, onClose, zone, name, signing, reading, held, onHold }:
   useUnsaved(open && edited ? 1 : 0)
   const locked = sending || unsure
   const waits = gate !== null && (gate.mark === null || !checked)
+
+  // The rights and the state can change while the form is open, and the switch counts only while it shows.
+  const offersKey = canMakeKey(signing, decides)
+  const makesKey = form.newKey && offersKey
 
   const change = (patch: Partial<SignForm>) => setForm((old) => ({ ...old, ...patch }))
 
@@ -107,7 +119,7 @@ function SignZone({ open, onClose, zone, name, signing, reading, held, onHold }:
       focusOn("days")
       return
     }
-    const sent = nextSend(last, signBody(form, days, answerOf(gate, checked)))
+    const sent = nextSend(last, signBody({ ...form, newKey: makesKey }, days, answerOf(gate, checked)))
     setNotice(null)
     mutate({
       ...sent,
@@ -117,6 +129,12 @@ function SignZone({ open, onClose, zone, name, signing, reading, held, onHold }:
         if (step === null) return false
         if (step.kind === "signed") {
           onHold(null)
+          if (step.retired !== null) {
+            // The view says "Signed" itself, because a toast covers the name of the old file on a phone.
+            setMoved({ tag: step.tag, retired: step.retired })
+            focusOn("moved")
+            return true
+          }
           if (step.isNew) saved(t("zones.signing.sign.signed", { name }))
           else info(t("zones.signing.sign.wasThere", { name }))
           onClose()
@@ -129,6 +147,7 @@ function SignZone({ open, onClose, zone, name, signing, reading, held, onHold }:
         setNotice(step.notice)
         setGate(nextGate)
         setChecked(nextChecked)
+        if (step.isOver) change({ newKey: false })
         onHold(
           step.last?.unsure === true && step.notice !== null
             ? { form, gate: nextGate, checked: nextChecked, last: step.last, notice: step.notice }
@@ -137,6 +156,8 @@ function SignZone({ open, onClose, zone, name, signing, reading, held, onHold }:
         if (step.notice?.kind === "days") {
           setAdvanced(true)
           focusOn("days")
+        } else if (step.notice?.kind === "newKey" && offersKey) {
+          focusOn("new-key")
         } else {
           focusOn(step.notice === null ? "gate" : "top")
         }
@@ -145,7 +166,9 @@ function SignZone({ open, onClose, zone, name, signing, reading, held, onHold }:
     })
   }
 
-  const key = keyInPlace(signing)
+  if (moved !== null) return <Moved key="moved" id={`${id}-moved`} zone={zone} name={name} {...moved} />
+
+  const key = makesKey ? null : keyInPlace(signing)
   const daysError = daysWrong
     ? t("zones.signing.sign.daysWrong")
     : notice?.kind === "days"
@@ -154,9 +177,9 @@ function SignZone({ open, onClose, zone, name, signing, reading, held, onHold }:
   const items = (choices: readonly SignChoice[]) =>
     choices.map(({ value, label }) => ({ value, label: textOf(label, t) }))
   return (
-    <form onSubmit={onSubmit} className="flex min-h-0 flex-1 flex-col">
+    <form key="form" onSubmit={onSubmit} className="flex min-h-0 flex-1 flex-col">
       <FormDrawerBody>
-        <Notice id={`${id}-top`} notice={notice} />
+        <Notice id={`${id}-top`} notice={notice} offersKey={offersKey} />
         <div className="flex flex-col gap-2 text-sm">
           <p>{t(key === null ? "zones.signing.sign.makes" : "zones.signing.sign.uses")}</p>
           {key === null ? null : <p>{t("zones.signing.sign.keyInPlace", { tag: key.tag })}</p>}
@@ -164,6 +187,31 @@ function SignZone({ open, onClose, zone, name, signing, reading, held, onHold }:
           <p>{t("zones.signing.sign.dsLater")}</p>
         </div>
         <div className="flex min-w-0 flex-col gap-4">
+          {offersKey ? (
+            <div className="flex flex-col gap-3">
+              {signing.key_fault === "damaged" ? (
+                <p className="text-sm">
+                  <span className="text-ochre">{t("zones.signing.keyFault.damaged")}</span>{" "}
+                  {t("zones.signing.damaged.you")}
+                </p>
+              ) : null}
+              <SwitchField
+                id={`${id}-new-key`}
+                label={t("zones.signing.sign.newKey")}
+                help={t("zones.signing.sign.newKeyHelp")}
+                checked={form.newKey}
+                onCheckedChange={(newKey) => {
+                  change({ newKey })
+                  setNotice((old) => (old?.kind === "newKey" ? null : old))
+                }}
+                disabled={locked}
+                errorId={notice?.kind === "newKey" ? `${id}-new-key-error` : undefined}
+              />
+              {notice?.kind === "newKey" ? (
+                <FieldError id={`${id}-new-key-error`}>{problemText(notice.problem, t)}</FieldError>
+              ) : null}
+            </div>
+          ) : null}
           <div className="flex flex-col gap-4">
             <Button
               type="button"
@@ -255,10 +303,10 @@ function SignZone({ open, onClose, zone, name, signing, reading, held, onHold }:
 }
 
 // What became of the last send, at the top of the form.
-function Notice({ id, notice }: { id: string; notice: SignNotice | null }) {
+function Notice({ id, notice, offersKey }: { id: string; notice: SignNotice | null; offersKey: boolean }) {
   const { t } = useTranslation()
-  if (notice === null || notice.kind === "days") return null
-  if (notice.kind === "problem") return <ProblemLines id={id} problem={notice.problem} />
+  if (notice === null || notice.kind === "days" || (notice.kind === "newKey" && offersKey)) return null
+  if (notice.kind === "problem" || notice.kind === "newKey") return <ProblemLines id={id} problem={notice.problem} />
   return (
     <div id={id} tabIndex={-1} role="alert" className="flex flex-col gap-1 text-sm outline-none">
       {notice.kind === "busy" ? <p className="text-crimson">{t("zones.signing.sign.busy")}</p> : null}
@@ -275,8 +323,35 @@ function Notice({ id, notice }: { id: string; notice: SignNotice | null }) {
           <p className="text-crimson wrap-anywhere">
             {notice.text ?? t("zones.signing.sign.partlyOther", { word: notice.outcome })}
           </p>
+          {notice.retired === null ? null : (
+            <p className="wrap-anywhere">{t("zones.signing.sign.retired", { file: notice.retired })}</p>
+          )}
         </>
       ) : null}
     </div>
+  )
+}
+
+// The one view after a success that gave the old key file another name, because no page of the console has
+// that name later.
+type MovedProps = { id: string; zone: string; name: string; tag: number | null; retired: string }
+
+function Moved({ id, zone, name, tag, retired }: MovedProps) {
+  const { t } = useTranslation()
+  return (
+    <>
+      <FormDrawerBody>
+        <div id={id} tabIndex={-1} className="flex flex-col gap-3 text-sm outline-none">
+          <p className="font-semibold">
+            {tag === null ? t("zones.signing.sign.madeNoTag", { name }) : t("zones.signing.sign.made", { name, tag })}
+          </p>
+          <p className="wrap-anywhere">{t("zones.signing.sign.retiredIn", { file: retired, zone })}</p>
+          <p>{t("zones.signing.sign.retiredCopy")}</p>
+        </div>
+      </FormDrawerBody>
+      <FormDrawerFooter edited={false}>
+        <FormDrawerCancel word="close" />
+      </FormDrawerFooter>
+    </>
   )
 }

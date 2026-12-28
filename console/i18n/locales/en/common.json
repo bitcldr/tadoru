@@ -4573,7 +4573,14 @@
         "partly": "The server did not do all of this.",
         "partlyOther": "The server gives this result: {{word}}.",
         "signed": "Signed {{name}}",
-        "wasThere": "{{name}} had these settings and a key already. The tab says how far the signing is."
+        "wasThere": "{{name}} had these settings and a key already. The tab says how far the signing is.",
+        "newKey": "Make a new key",
+        "newKeyHelp": "The key file of now stays on the server under another name. No backup has that file. If the parent zone names its key, copy it to a safe place yourself.",
+        "made": "Signed {{name}} with the new key {{tag}}.",
+        "madeNoTag": "Signed {{name}} with a new key.",
+        "retired": "The old key file has the name {{file}} now.",
+        "retiredIn": "The old key file has the name {{file}} now. It is in the directory secrets/dnssec/{{zone}} of the state root on the server.",
+        "retiredCopy": "No backup has that file. If the parent zone names its key, copy it to a safe place yourself."
       },
       "oldDs": {
         "title": "The signing of this name ended before",
@@ -4588,6 +4595,12 @@
         "wait": "Select the box only when no server of the parent zone has the DS record of an old key, and 7 days went by since the last one dropped it. If the TTL of that record and 3 days are longer, wait that time. This server cannot see what a cache still has.",
         "box": "Each old DS record left the parent zone and each cache",
         "admin": "An administrator has to answer that each old DS record left the parent zone and each cache. Ask one to sign the zone here."
+      },
+      "heldNewKey": "To give the name a new key, run tadoru zone signing on {{zone}} --new-key on the server. The page \"Signed zones\" of the server docs says when that is safe.",
+      "damaged": {
+        "you": "Put the key file back from a backup. If you have none, make a new key.",
+        "admin": "An administrator can put it back or make a new key.",
+        "putBack": "Put the key file back from a backup."
       }
     },
     "find": {
