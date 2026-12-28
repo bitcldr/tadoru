@@ -11,6 +11,7 @@ import { type PairError, type PairField, pairOutcome } from "@/features/settings
 import { pkcs12Change } from "@/features/settings/reads"
 import { missingValue } from "@/features/settings/secret-row"
 import { useAuditAction } from "@/hooks/use-audit-action"
+import { usePageHide } from "@/hooks/use-page-hide"
 import { useUnmountSignal } from "@/hooks/use-unmount-signal"
 import { runSecret } from "@/lib/api/secret-change"
 import { problemText } from "@/lib/feedback/problem-message"
@@ -55,6 +56,7 @@ function PairForm({ open, etag, busy, setBusy, onClose }: FormProps) {
   const alive = useUnmountSignal()
   const [file, setFile] = useState("")
   const [password, setPassword] = useState("")
+  usePageHide(() => setPassword(""))
   const [missing, setMissing] = useState<PairField[]>([])
   const [error, setError] = useState<PairError | null>(null)
 

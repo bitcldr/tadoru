@@ -443,3 +443,19 @@ test("a page that hides empties the proof of a form and the own password in the 
     assert.equal(input(panel, key).value, "", key)
   }
 })
+
+for (const name of ["a new account", "the password of another account"] as const) {
+  test(`${name}: a page that hides empties the new password in the same turn`, async () => {
+    const user = userEvent.setup()
+    playServer()
+    const { render, open } = STEPS[name]
+    render()
+    const { form } = await open(user)
+    await user.type(password(form), PASSWORD)
+    assert.equal(input(form, "accounts.newPassword").value, NEW_PASSWORD)
+    window.dispatchEvent(new Event("pagehide"))
+    for (const key of ["accounts.newPassword", "accounts.passwordAgain", "accounts.ownPassword"]) {
+      assert.equal(input(form, key).value, "", key)
+    }
+  })
+}

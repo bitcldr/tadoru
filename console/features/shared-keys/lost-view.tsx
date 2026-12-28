@@ -28,8 +28,9 @@ type Line =
 type LostViewProps = {
   sent: SentKey
   before: Before
-  // Sends the POST of the form once more, with the same name, algorithm and secret.
-  tryAgain: () => Promise<AddStep>
+  // Sends the POST of the form once more, with the same name, algorithm and secret. Null where the form
+  // has the secret no more: nothing went out, and the form asks for it again in place of this view.
+  tryAgain: () => Promise<AddStep | null>
   // A step of "Try again" that leaves the view: the secret, a close, or a sure refusal for the form.
   onStep: (step: AddStep) => void
   // The form again, with its values, and the line of a key that a remove of this view took away.
@@ -77,7 +78,7 @@ export function LostView({ sent, before, tryAgain, onStep, onBack, onClose, send
     setSending(true)
     const step = await tryAgain()
     setSending(false)
-    if (alive().aborted) return
+    if (alive().aborted || step === null) return
     if (step.kind === "lost") void read()
     else if (step.kind === "runs") setLine({ kind: "runs" })
     else onStep(step)

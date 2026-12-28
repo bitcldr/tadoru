@@ -76,6 +76,17 @@ const fileField = () =>
     name: (name) => name.startsWith(words("settingsFields.node.tls_pkcs12_file.label")),
   })
 
+test("a page that hides empties the password in the same turn, and the file stays", async () => {
+  const { user, drawer } = await openDrawer([])
+  const file = within(drawer).getByLabelText<HTMLInputElement>(words("settings.pkcs12.file"))
+  const password = within(drawer).getByLabelText<HTMLInputElement>(words("settings.pkcs12.password"))
+  await user.type(file, NEW)
+  await user.type(password, PASSWORD)
+  window.dispatchEvent(new Event("pagehide"))
+  assert.equal(password.value, "")
+  assert.equal(file.value, NEW)
+})
+
 test("the file and its password go in one request, and the page reads the node and its secrets again", async () => {
   const { user, drawer, calls } = await openDrawer([changed])
   assert.equal(fileField().value, OLD)

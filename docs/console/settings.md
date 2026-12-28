@@ -1190,6 +1190,7 @@ the server does not give that person the state.
 
 "Set password" and "Change password" open a panel with one field, "New password". Type the
 password and click "Save password". An empty field gives "Type a password." and sends nothing.
+When you leave the page, the console forgets the password that you typed.
 The server first opens the file with the new password, and a wrong password changes nothing: the
 panel stays, with the words of the server under the field. When the password is saved, the panel
 closes and a message says what the server did, such as "Password saved. The certificate of the
@@ -1211,6 +1212,7 @@ A new PKCS #12 file at a new path comes with its own password. "Change file and 
 both in one request, so they come into force in one revision. It opens a panel with two fields,
 "New PKCS #12 file", the full path of the file on this node, and "Password of the file". Fill in
 both and click "Change file and password". An empty field gives its own line and sends nothing.
+When you leave the page, the console forgets the password here too.
 Right after a save of the page, the button stays off until the page has read the settings again.
 
 The server opens the new file with the new password first. A file that does not open with it, or

@@ -11,6 +11,7 @@ import { makeChange } from "@/features/accounts/reads"
 import { newAccountBody, type PasswordProblem, passwordProblem, roleChoices, roleHelp } from "@/features/accounts/view"
 import { useOwnProof } from "@/features/accounts/use-own-proof"
 import { useRefusalFocus } from "@/features/accounts/use-refusal-focus"
+import { usePageHide } from "@/hooks/use-page-hide"
 import { useUnmountSignal } from "@/hooks/use-unmount-signal"
 import type { Problem } from "@/lib/api/problem"
 import { runSecret } from "@/lib/api/secret-change"
@@ -60,6 +61,11 @@ function NewAccountForm({ open, busy, setBusy, onClose }: NewAccountFormProps) {
   const [password, setPasswordText] = useState(OPENED.password)
   const [again, setAgain] = useState(OPENED.again)
   const own = useOwnProof()
+  // The proof empties itself.
+  usePageHide(() => {
+    setPasswordText("")
+    setAgain("")
+  })
   const [check, setCheck] = useState<PasswordProblem | null>(null)
   const [problem, setProblem] = useState<Problem | null>(null)
 

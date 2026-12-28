@@ -25,6 +25,7 @@ import {
   type UnreadableWhy,
 } from "@/features/settings/secret-row"
 import { useKept } from "@/hooks/use-kept"
+import { usePageHide } from "@/hooks/use-page-hide"
 import { useUnmountSignal } from "@/hooks/use-unmount-signal"
 import type { Problem } from "@/lib/api/problem"
 import { runSecret } from "@/lib/api/secret-change"
@@ -198,7 +199,7 @@ type DrawerProps = {
 }
 
 // "Set the password" or "Change the password" in the form drawer. The value lives in the
-// state of the form alone, and goes when the drawer closes.
+// state of the form alone, and goes when the drawer closes or the user leaves the page.
 function SecretDrawer({ secret, label, mode, shown, onClose }: DrawerProps) {
   const { t } = useTranslation()
   const [busy, setBusy] = useState(false)
@@ -227,6 +228,7 @@ function SecretForm({ secret, open, busy, setBusy, shown, onClose }: FormProps) 
   const { mutateAsync, reset } = useMutation(secretWriteChange())
   const alive = useUnmountSignal()
   const [value, setValue] = useState("")
+  usePageHide(() => setValue(""))
   const [missing, setMissing] = useState(false)
   const [error, setError] = useState<SecretError | null>(null)
   const id = `secret-${secret.name}-value`

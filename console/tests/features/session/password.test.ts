@@ -4,6 +4,7 @@ import { test } from "node:test"
 import {
   capsLockOn,
   clearPasswords,
+  clearSecrets,
   passwordNames,
   passwordView,
   shownAfter,
@@ -68,6 +69,21 @@ test("clearPasswords clears each password field and keeps the rest", () => {
     password: { type: "password", value: "" },
     token: { type: "text", value: "abc" },
   })
+})
+
+test("clearSecrets also clears a text that is a secret, which a refusal keeps", () => {
+  const values = () => ({
+    token: { type: "text", value: "abc" },
+    user: { type: "text", value: "alice" },
+    code: { type: "text", value: "123456" },
+  })
+  const fields = [{ name: "token", secret: true }, { name: "user" }, { name: "code", type: "code" }] as const
+  const hidden = values()
+  clearSecrets(fields, inputsOf(hidden))
+  assert.deepEqual([hidden.token.value, hidden.user.value, hidden.code.value], ["", "alice", ""])
+  const refused = values()
+  clearPasswords(fields, inputsOf(refused))
+  assert.equal(refused.token.value, "abc")
 })
 
 test("clearPasswords clears a password that shows as text", () => {

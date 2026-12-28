@@ -113,7 +113,7 @@ async function typeKey(opened: Opened, name = NAME) {
 }
 
 const secretArea = (opened: Opened, kind: "secretBase64" | "secretText") =>
-  within(opened.drawer).getByRole("textbox", { name: words(`sharedKeys.${kind}`) })
+  within(opened.drawer).getByRole<HTMLTextAreaElement>("textbox", { name: words(`sharedKeys.${kind}`) })
 
 test("the form gives each field its help, with hmac-sha256 and a made secret picked", async () => {
   const opened = await openDrawer({ list: () => json(listOf()) })
@@ -625,4 +625,60 @@ test("while Remove key of the view runs, the leave guard does not ask with the w
   await waitFor(() => assert.equal(opened.page.router.state.location.pathname, "/zones/"))
   assert.equal(screen.queryAllByText(words("sharedKeys.leaveTitle")).length, 0)
   assert.equal(screen.queryAllByText(words("sharedKeys.leaveText")).length, 0)
+})
+
+const TYPED = "the secret of the peer"
+const NOT_THERE = { after: () => json(listOf(OTHER)), secret: "secretText" as const, posts: [PROXY] }
+
+test("a page that hides empties a typed secret in the same turn, of both choices, and keeps the name", async () => {
+  const opened = await openDrawer({ list: () => json(listOf()) })
+  const { user, drawer, name } = opened
+  await typeKey(opened)
+  for (const kind of ["secretText", "secretBase64"] as const) {
+    await user.click(within(drawer).getByRole("radio", { name: words(`sharedKeys.${kind}`) }))
+    await user.type(secretArea(opened, kind), TYPED)
+  }
+  window.dispatchEvent(new Event("pagehide"))
+  assert.equal(secretArea(opened, "secretBase64").value, "")
+  await user.click(within(drawer).getByRole("radio", { name: words("sharedKeys.secretText") }))
+  assert.equal(secretArea(opened, "secretText").value, "")
+  assert.equal((name as HTMLInputElement).value, NAME)
+})
+
+test("Try again after a lost answer sends the same typed secret once more", async () => {
+  const opened = await loseAnswer(NOT_THERE)
+  await opened.user.click(await within(opened.drawer).findByRole("button", { name: words("sharedKeys.tryAgain") }))
+  await waitFor(() => assert.equal(bodiesOf(opened.calls).length, 2))
+  const body = { name: NAME, algorithm: "hmac-sha256", secret_text: TYPED }
+  assert.deepEqual(bodiesOf(opened.calls), [body, body])
+})
+
+test("Try again after the page was hidden sends nothing, and the form asks for the secret again", async () => {
+  const opened = await loseAnswer(NOT_THERE)
+  const again = await within(opened.drawer).findByRole("button", { name: words("sharedKeys.tryAgain") })
+  window.dispatchEvent(new Event("pagehide"))
+  await opened.user.click(again)
+  await within(opened.drawer).findByText(words("sharedKeys.typeSecret"))
+  const area = secretArea(opened, "secretText")
+  await waitFor(() => assert.equal(document.activeElement === area, true))
+  assert.equal(area.value, "")
+  assert.equal(bodiesOf(opened.calls).length, 1)
+  // The form works on with a secret that the user types again.
+  await opened.user.type(area, "another secret")
+  await add(opened)
+  await waitFor(() => assert.equal(bodiesOf(opened.calls).length, 2))
+  assert.deepEqual(bodiesOf(opened.calls)[1], {
+    name: NAME,
+    algorithm: "hmac-sha256",
+    secret_text: "another secret",
+  })
+})
+
+test("a made secret that shows stays when the page hides, because the server shows it only once", async () => {
+  const opened = await showSecret()
+  window.dispatchEvent(new Event("pagehide"))
+  const area = within(opened.drawer).getByRole<HTMLTextAreaElement>("textbox", {
+    name: words("sharedKeys.secretBase64Label"),
+  })
+  assert.equal(area.value, SECRET)
 })

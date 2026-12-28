@@ -69,6 +69,18 @@ test("the drawer has one password input that no browser fills in, and the write 
   )
 })
 
+test("a page that hides empties the typed password in the same turn", async () => {
+  const user = userEvent.setup()
+  shown("admin")
+  await user.click(await screen.findByRole("button", { name: words("settings.secret.setButton") }))
+  const drawer = await screen.findByRole("dialog")
+  const input = within(drawer).getByLabelText<HTMLInputElement>(words("settings.secret.newPassword"))
+  await user.type(input, PASSWORD)
+  // The browser can stop the page right after the event, so nothing waits here.
+  window.dispatchEvent(new Event("pagehide"))
+  assert.equal(input.value, "")
+})
+
 test("a viewer sends no read of the secrets, and sees who can see the state", async () => {
   const { calls } = shown("viewer")
   await screen.findByText(words("settings.secret.viewer"))

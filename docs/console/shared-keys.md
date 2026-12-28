@@ -53,7 +53,7 @@ form keeps what you typed, so you can fix it. If the server is busy with another
 the form waits one second and sends once more.
 
 The secret field is a text field, not a password field, so the browser does not offer to save the
-secret of a peer.
+secret of a peer. When you leave the page, the console forgets a secret that you typed.
 
 ### The secret, once
 
@@ -76,6 +76,7 @@ what it found:
 
 - If the list does not hold the key, or the console cannot read it, click "Try again". The server
   refuses a second key of the same name, so a second send is safe.
+  If you left the page in the meantime, the form asks for a typed secret again and sends nothing before.
 - If a key of this name was there before, or differs from the key that you sent, click "Back to
   the form" and pick another name.
 - If the key is there with a secret that the server made, the secret did not reach the console.

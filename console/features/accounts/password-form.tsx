@@ -11,6 +11,7 @@ import { passwordChange } from "@/features/accounts/reads"
 import { useOwnProof } from "@/features/accounts/use-own-proof"
 import { useRefusalFocus } from "@/features/accounts/use-refusal-focus"
 import { useKept } from "@/hooks/use-kept"
+import { usePageHide } from "@/hooks/use-page-hide"
 import { useUnmountSignal } from "@/hooks/use-unmount-signal"
 import type { AccountRow } from "@/lib/api/accounts"
 import type { Problem } from "@/lib/api/problem"
@@ -66,6 +67,11 @@ function PasswordForm({ account, open, busy, setBusy, onClose }: PasswordFormPro
   const [password, setPasswordText] = useState(OPENED.password)
   const [again, setAgain] = useState(OPENED.again)
   const own = useOwnProof()
+  // The proof empties itself.
+  usePageHide(() => {
+    setPasswordText("")
+    setAgain("")
+  })
   const [check, setCheck] = useState<PasswordProblem | null>(null)
   const [problem, setProblem] = useState<Problem | null>(null)
 

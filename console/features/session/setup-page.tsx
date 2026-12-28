@@ -13,7 +13,7 @@ import { saved } from "@/lib/feedback/toast"
 import { LOGIN_PATH } from "@/lib/navigation"
 
 const FIELDS: readonly FieldSpec<"token" | "user" | "password">[] = [
-  { name: "token", label: "setup.token", help: "setup.tokenHelp", autoComplete: "off" },
+  { name: "token", label: "setup.token", help: "setup.tokenHelp", autoComplete: "off", secret: true },
   { name: "user", label: "setup.user", help: "setup.userHelp", autoComplete: "username" },
   {
     name: "password",

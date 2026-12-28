@@ -23,7 +23,12 @@ export function passwordView(shown: boolean): PasswordView {
 }
 
 // The part of a field of the form that the rules below read.
-export type PasswordSpec<Name extends string> = { name: Name; type?: "text" | "password" | "code" }
+export type PasswordSpec<Name extends string> = {
+  name: Name
+  type?: "text" | "password" | "code"
+  // A text that is a secret too, such as the setup token. A refusal keeps it, and a page that hides does not.
+  secret?: boolean
+}
 
 // The names of the fields of a form that hold a password or a code, from its
 // spec. The spec says what a field is, so a password that shows as text still
@@ -46,11 +51,18 @@ export function clearPasswords<Name extends string>(
   inputs: NamedInputs,
   keeps?: Name,
 ): void {
-  for (const name of passwordNames(fields)) {
-    if (name === keeps) continue
-    const input = inputs.namedItem(name)
-    if (typeof input === "object" && input !== null && "value" in input) input.value = ""
-  }
+  for (const name of passwordNames(fields)) if (name !== keeps) empty(inputs, name)
+}
+
+// When the page hides, the form clears each password, each code and each other secret.
+export function clearSecrets<Name extends string>(fields: readonly PasswordSpec<Name>[], inputs: NamedInputs): void {
+  for (const name of passwordNames(fields)) empty(inputs, name)
+  for (const field of fields) if (field.secret) empty(inputs, field.name)
+}
+
+function empty(inputs: NamedInputs, name: string): void {
+  const input = inputs.namedItem(name)
+  if (typeof input === "object" && input !== null && "value" in input) input.value = ""
 }
 
 // What changes the password field that shows its password: a click on the

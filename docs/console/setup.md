@@ -39,6 +39,9 @@ The console shows "Administrator made. Log in with the new name and password." a
 "Log in to Tadoru" page. Setup does not log you in. Log in as the next step, as
 [Logging In and Out](logging-in.md) tells.
 
+The form keeps the setup token and the password only while the page is open. When you leave the page, the
+console forgets both.
+
 ## If setup fails
 
 The form shows the words of the server above the fields, or under the field that the server names.

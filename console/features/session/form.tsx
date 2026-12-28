@@ -7,7 +7,8 @@ import { Button } from "@/components/ui/button"
 import { Field, FieldDescription, FieldError, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from "@/components/ui/input-group"
-import { capsLockOn, clearPasswords, passwordView, shownAfter } from "@/features/session/password"
+import { capsLockOn, clearPasswords, clearSecrets, passwordView, shownAfter } from "@/features/session/password"
+import { usePageHide } from "@/hooks/use-page-hide"
 import type { Result } from "@/lib/api/client"
 import { type Problem, SUPERSEDED_PROBLEM_TYPE } from "@/lib/api/problem"
 import { stopSessionCalls } from "@/lib/api/session"
@@ -20,6 +21,8 @@ export type FieldSpec<Name extends string> = {
   label: string
   help?: string
   type?: "text" | "password" | "code"
+  // A text that is a secret too, so it goes when the page hides (clearSecrets).
+  secret?: boolean
   autoComplete: string
   // The text that the field opens with.
   value?: string
@@ -89,6 +92,10 @@ export function SessionForm<Name extends string>({
     const input = refocus && formRef.current?.elements.namedItem(refocus.name)
     if (input instanceof HTMLInputElement) input.focus()
   }, [refocus])
+  // The inputs hold their own text, and not the state. A request on its way goes on.
+  usePageHide(() => {
+    if (formRef.current) clearSecrets(fields, formRef.current.elements)
+  })
   // When the page closes, the running request stops, so the browser drops
   // its answer and its cookie.
   useEffect(

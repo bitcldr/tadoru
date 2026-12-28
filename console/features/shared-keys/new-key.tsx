@@ -27,6 +27,7 @@ import {
   type SentKey,
   sentOf,
 } from "@/features/shared-keys/view"
+import { usePageHide } from "@/hooks/use-page-hide"
 import { useUnmountSignal } from "@/hooks/use-unmount-signal"
 import type { Problem } from "@/lib/api/problem"
 import { runSecret } from "@/lib/api/secret-change"
@@ -98,6 +99,10 @@ function NewKey({ open, onClose, before }: NewKeyProps) {
   const unsure = useRef(new Map<string, Before>())
   const { mutateAsync, reset } = useMutation(tsigKeyAdd())
   const alive = useUnmountSignal()
+
+  // A secret that the user typed goes when the page hides. The one that the server made stays, because
+  // the server never shows it again.
+  usePageHide(() => setForm((old) => ({ ...old, base64: "", text: "" })))
 
   // The leave guard asks with the words of a secret while the send of a made secret runs, and while
   // the secret shows until a copy worked. A typed name or secret is a change with the usual words.
@@ -211,7 +216,16 @@ function NewKey({ open, onClose, before }: NewKeyProps) {
         key="lost"
         sent={view.sent}
         before={view.before}
-        tryAgain={() => send(true, view.before)}
+        tryAgain={async () => {
+          // A page that hid emptied the typed secret, so the form asks for it again and sends nothing.
+          if (!missingOf(form).secret) return send(true, view.before)
+          setView({ kind: "form" })
+          setRefusal(null)
+          setLine(null)
+          setMissing({ name: false, secret: true })
+          focusOn("secret")
+          return null
+        }}
         onStep={(step) => apply(step, view.sent, view.before)}
         onBack={(removed) => {
           setView({ kind: "form" })
