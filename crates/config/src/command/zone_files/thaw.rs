@@ -298,8 +298,13 @@ impl ConfigManager {
 
         // The files of the zone in the config root, as the watcher reads them, against the files
         // that the revision holds.
-        self.check_not_moved(zone, &files)?;
-        let mut changes = self.zone_changes(zone, &files)?;
+        let mut changes = match self.is_only_in_revision(zone, &files) {
+            true => Vec::new(),
+            false => {
+                self.check_not_moved(zone, &files)?;
+                self.zone_changes(zone, &files)?
+            }
+        };
         let changed = changes.iter().filter_map(|change| match change {
             Payload::ReplaceFile { path, content } => {
                 Some((path.as_path(), Some(content.as_bytes()), true))
@@ -499,6 +504,58 @@ impl ConfigManager {
         })
     }
 
+    /// Whether the files of `zone` stand in the revision `files` alone, so its thaw takes them
+    /// unchanged. A zone made again over its frozen journal is one: its files waited from the start,
+    /// so this server never wrote them into the configuration root. A record that reads must name
+    /// no file of the zone, nothing at all can be in its directory, and no new zone can be there that
+    /// it moved to. Where one of them is not certain, the thaw reads the directory and refuses.
+    fn is_only_in_revision(&self, zone: &zone::ZoneId, files: &crate::generation::FileSet) -> bool {
+        let root = &self.roots.config.path;
+        let directory = Path::new(crate::ZONES_DIR).join(zone.as_str());
+        let Some(record) = Record::read(&self.roots.state.path).usable() else {
+            return false;
+        };
+        let named = record.paths().any(|path| path.starts_with(&directory));
+        let is_empty = match crate::walk::there_below(root, &directory) {
+            Ok(false) => true,
+            Ok(true) => crate::walk::directory_below(root, &directory)
+                .and_then(|there| Ok(there.names()?.next().is_none()))
+                .unwrap_or(false),
+            Err(_) => false,
+        };
+        // A place that cannot be looked at counts as one where the zone can be.
+        let moved = || self.new_zones_in_root(files, true);
+        !named && is_empty && moved().is_ok_and(|moved| moved.is_empty())
+    }
+
+    /// The new zones in the configuration root, which the revision `files` does not hold, in order.
+    /// `unseen` says whether one whose `zone.toml` cannot be looked at counts.
+    fn new_zones_in_root(
+        &self,
+        files: &crate::generation::FileSet,
+        unseen: bool,
+    ) -> Result<Vec<String>, crate::walk::Refused> {
+        let root = &self.roots.config.path;
+        let zones = crate::walk::directory_below(root, Path::new(crate::ZONES_DIR))?;
+        let mut new: Vec<String> = Vec::new();
+        for name in zones.names()? {
+            let Ok(id) = name?.into_string() else {
+                continue;
+            };
+            let meta = Path::new(crate::ZONES_DIR)
+                .join(&id)
+                .join(settings::zones::META);
+            if zone::ZoneId::new(&id).is_ok()
+                && !files.contains_key(&meta)
+                && crate::walk::there_below(root, &meta).unwrap_or(unseen)
+            {
+                new.push(id);
+            }
+        }
+        new.sort();
+        Ok(new)
+    }
+
     /// Refuse the thaw of `zone` where its directory is gone from the configuration root, and
     /// name the new zone directories there, which the revision `files` does not hold, as where it
     /// can have moved. The watcher holds such a directory for the thaw (`Waiting`), and the thaw
@@ -533,24 +590,7 @@ impl ConfigManager {
                 ),
             )
         };
-        let zones =
-            crate::walk::directory_below(root, Path::new(crate::ZONES_DIR)).map_err(listed)?;
-        let mut moved: Vec<String> = Vec::new();
-        for name in zones.names().map_err(listed)? {
-            let Ok(id) = name.map_err(listed)?.into_string() else {
-                continue;
-            };
-            let held = Path::new(crate::ZONES_DIR)
-                .join(&id)
-                .join(settings::zones::META);
-            if zone::ZoneId::new(&id).is_ok()
-                && !files.contains_key(&held)
-                && crate::walk::there_below(root, &held).unwrap_or(false)
-            {
-                moved.push(id);
-            }
-        }
-        moved.sort();
+        let moved = self.new_zones_in_root(files, false).map_err(listed)?;
         let problem = match moved.as_slice() {
             [] => format!(
                 "its directory is gone from the configuration root. Put it back in \

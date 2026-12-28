@@ -359,42 +359,152 @@ fn save_a_note(manager: &ConfigManager, name: &str, now: i64) {
     generation(manager, name, note, now);
 }
 
-/// The whole way that the stop tells: a save brings the files, then the reset, the thaw with the
-/// server stopped and a start, which serves the records of the revision that the rollback took.
-/// Break: each file of a stopped zone waits, and the thaw finds no `zone.toml`.
+/// The addresses of `new-test` as `live` serves it past the serial `last`.
 #[cfg(debug_assertions)]
-#[test]
-fn the_way_out_of_a_stop_at_the_bound_ends_with_the_records_of_the_rollback() {
-    let (dir, manager, live) = stopped_at_the_bound();
-    let stop = stop_in(&live, "new-test").flatten().unwrap();
-    let way_out = "after the reset, run `tadoru zone thaw new-test --serial-bump` with the server \
-                   still stopped, then start it";
-    assert!(stop.contains(way_out), "{stop}");
-    save_a_note(&manager, "note", NOW + 50);
-    drop(manager);
-    ConfigManager::open(&roots_of(&dir))
-        .unwrap()
-        .witness()
-        .reset_witness("new.test", "uid:1000", UnixSeconds::new(NOW + 60))
-        .unwrap();
-    offline(&dir, NOW + 70, |manager| {
-        super::thaws::thaw(manager, "new-test", NOW + 70, true).unwrap();
-    });
-    let (_manager, live, _moved) = super::start::a_start(&dir, NOW + 80);
-    assert_eq!(stop_in(&live, "new-test"), Some(None));
-    let serial = Serial::new(served(&live, "new-test").0);
-    assert!(serial.is_ahead_of(Serial::new(SPENT)), "{serial}");
+fn addresses_past(live: &Live, last: u32) -> Vec<String> {
+    assert_eq!(stop_in(live, "new-test"), Some(None));
+    let serial = Serial::new(served(live, "new-test").0);
+    assert!(serial.is_ahead_of(Serial::new(last)), "{serial}");
     let zones = live.snapshot().zones.clone();
     let zone = zones.iter().find(|zone| zone.id().as_str() == "new-test");
-    let addresses: Vec<String> = zone
-        .unwrap()
+    zone.unwrap()
         .holds()
         .filter_map(|record| match &record.rdata {
             dns_proto::RData::A(address) => Some(address.to_string()),
             _ => None,
         })
-        .collect();
-    assert_eq!(addresses, ["192.0.2.9"]);
+        .collect()
+}
+
+/// The whole way that the stop tells: the reset, the thaw with the server stopped and a start, which
+/// serves the records of the revision that the rollback took. A person can follow it at once, or after
+/// a save, which writes the files into the root. Breaks: each file of a stopped zone waits, and the
+/// thaw after the save finds none of them; the thaw reads the root alone, and the one with no save
+/// finds none.
+#[cfg(debug_assertions)]
+#[test]
+fn the_way_out_of_a_stop_at_the_bound_ends_with_the_records_of_the_rollback() {
+    for saves in [false, true] {
+        let (dir, manager, live) = stopped_at_the_bound();
+        let stop = stop_in(&live, "new-test").flatten().unwrap();
+        let way_out = "after the reset, run `tadoru zone thaw new-test --serial-bump` with the \
+                       server still stopped, then start it";
+        assert!(stop.contains(way_out), "{stop}");
+        if saves {
+            save_a_note(&manager, "note", NOW + 50);
+        }
+        assert_eq!(in_root(&dir)[0].is_some(), saves);
+        drop(manager);
+        ConfigManager::open(&roots_of(&dir))
+            .unwrap()
+            .witness()
+            .reset_witness("new.test", "uid:1000", UnixSeconds::new(NOW + 60))
+            .unwrap();
+        offline(&dir, NOW + 70, |manager| {
+            super::thaws::thaw(manager, "new-test", NOW + 70, true).unwrap();
+        });
+        let (_manager, live, _moved) = super::start::a_start(&dir, NOW + 80);
+        assert_eq!(addresses_past(&live, SPENT), ["192.0.2.9"], "{saves}");
+        assert!(in_root(&dir).iter().all(Option::is_some), "{saves}");
+    }
+}
+
+/// A server that runs with `new-test` frozen inside the bound, with its row at H + 100, after a
+/// rollback with the server stopped made the zone again. Its files are not in the configuration root.
+fn frozen_inside_the_bound() -> (tempfile::TempDir, ConfigManager, Arc<Live>) {
+    let (dir, made) = kept_with_row(H + 100);
+    offline(&dir, NOW + 30, |manager| {
+        let to = Revision::new(made);
+        generation(manager, "back", Payload::Rollback { to }, NOW + 30);
+    });
+    let (manager, live, _witness, replayed) = started(&dir, NOW + 40, |_| {});
+    replayed.unwrap();
+    let id = zone::ZoneId::new("new-test").unwrap();
+    assert!(matches!(manager.files_held(&id), Held::Frozen(_)));
+    assert_eq!(in_root(&dir), [None, None]);
+    (dir, manager, live)
+}
+
+/// Inside the bound, the thaw that the zone waits for takes the files of the revision, in the server
+/// and with it stopped. The zone serves the records of the rollback, and its files are in the root.
+/// Break: the thaw reads the root alone.
+#[cfg(debug_assertions)]
+#[test]
+fn a_thaw_takes_the_files_of_the_revision_where_the_root_never_had_them() {
+    for in_server in [true, false] {
+        let (dir, manager, live) = frozen_inside_the_bound();
+        match in_server {
+            true => {
+                super::thaws::thaw(&manager, "new-test", NOW + 50, true).unwrap();
+                assert_eq!(addresses_past(&live, H + 100), ["192.0.2.9"]);
+                drop(manager);
+            }
+            false => {
+                drop(manager);
+                offline(&dir, NOW + 50, |manager| {
+                    super::thaws::thaw(manager, "new-test", NOW + 50, true).unwrap();
+                });
+            }
+        }
+        let (_manager, live, _moved) = super::start::a_start(&dir, NOW + 80);
+        assert_eq!(addresses_past(&live, H + 100), ["192.0.2.9"], "{in_server}");
+        assert!(in_root(&dir).iter().all(Option::is_some), "{in_server}");
+    }
+}
+
+/// The thaw takes the files of the revision only where nothing says that a person touched them. It
+/// refuses, and the zone stays frozen, where the record names a file of the zone, where the record is
+/// gone or does not read, where any name is in its directory, and where a new zone can be the zone
+/// moved. Once that is as before, the same thaw lands. Breaks: each of them taken for a certain
+/// answer.
+#[test]
+fn a_thaw_refuses_where_a_person_can_have_touched_the_files() {
+    type Change = fn(&std::path::Path, &std::path::Path);
+    let record = crate::projected::FILE;
+    let cases: [(&str, Change); 6] = [
+        ("the record names a file", |_, state| {
+            let read = crate::projected::Record::read(state).usable();
+            let mut names = read.unwrap();
+            names.set(std::path::Path::new("zones/new-test/hosts.zone"), b"x");
+            names.write(state).unwrap();
+        }),
+        ("no record", |_, state| {
+            std::fs::remove_file(state.join(crate::projected::FILE)).unwrap();
+        }),
+        ("a damaged record", |_, state| {
+            std::fs::write(state.join(crate::projected::FILE), "files = 7\n").unwrap();
+        }),
+        ("a hidden name", |zones, _| {
+            std::fs::create_dir_all(zones.join("new-test")).unwrap();
+            std::fs::write(zones.join("new-test/.swp"), "").unwrap();
+        }),
+        ("an empty directory in it", |zones, _| {
+            std::fs::create_dir_all(zones.join("new-test/old")).unwrap();
+        }),
+        ("a directory that looks moved", |zones, _| {
+            std::fs::create_dir_all(zones.join("moved")).unwrap();
+            std::fs::write(zones.join("moved/zone.toml"), "name = \"moved.test\"\n").unwrap();
+        }),
+    ];
+    for (case, change) in cases {
+        let (dir, manager, _live) = frozen_inside_the_bound();
+        let (zones, state) = (dir.path().join("config/zones"), state_root(&dir));
+        let kept = std::fs::read(state.join(record)).unwrap();
+        change(&zones, &state);
+        let refused = super::thaws::thaw(&manager, "new-test", NOW + 50, true);
+        let refused = refused.unwrap_err().to_string();
+        assert!(refused.contains("takes no thaw"), "{case}: {refused}");
+        let id = zone::ZoneId::new("new-test").unwrap();
+        let held = manager.files_held(&id);
+        assert!(matches!(held, Held::Frozen(_)), "{case}: {held:?}");
+
+        std::fs::write(state.join(record), kept).unwrap();
+        for name in ["new-test", "moved"] {
+            let _ = std::fs::remove_dir_all(zones.join(name));
+        }
+        let landed = super::thaws::thaw(&manager, "new-test", NOW + 60, true);
+        assert!(landed.is_ok(), "{case}: {landed:?}");
+    }
 }
 
 /// Only a record that reads says that the server never wrote a file. Where the record is gone, or does
