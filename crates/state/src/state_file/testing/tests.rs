@@ -97,6 +97,57 @@ fn a_copied_root_is_the_one_that_the_steps_make() {
     }
 }
 
+/// A root whose witness is made in a copy holds what a start makes in an empty one, with the witness and
+/// with no mark of a lost one: the modes, the header, the objects of the schema and every row. Two roots
+/// have a lineage of their own, and the time of the make of the witness. The order of the objects is the
+/// one thing that differs, because the witness comes last.
+/// Breaks: the witness is not made. The lineage comes from the copy.
+#[test]
+fn a_root_with_its_witness_made_in_a_copy_is_the_one_that_a_start_makes() {
+    let of = |root: &Path| {
+        let (header, mut schema, mut rows) = holds(root);
+        schema.sort_by_key(|object| format!("{object:?}"));
+        for table in rows.values_mut() {
+            table.sort_by_key(|row| format!("{row:?}"));
+        }
+        // The lineage and the time leave the comparison, and every other column stays in it.
+        let store = rows.get_mut("store").expect("the witness is made");
+        let [store] = &mut store[..] else {
+            panic!("one store row, not {store:?}");
+        };
+        let [_, made_at @ Value::Integer(_), lineage @ Value::Blob(_), ..] = &mut store[..] else {
+            panic!("another store row: {store:?}");
+        };
+        *made_at = Value::Null;
+        let lineage = std::mem::replace(lineage, Value::Null);
+        ((modes(root), header, schema, rows), lineage)
+    };
+    let new = || tempfile::tempdir().unwrap();
+    let mut lineages = Vec::new();
+    let ledger = |root: &Path| drop(control(root).unwrap());
+    let serials = |root: &Path| drop(witness(root).unwrap());
+    let accounts = |root: &Path| drop(command_store(root).unwrap());
+    let opens: [&dyn Fn(&Path); 3] = [&ledger, &serials, &accounts];
+    for open in opens {
+        // The same open runs over the file of a start, because it sets the mode of the journal.
+        let made = new();
+        state_file(made.path()).unwrap();
+        open(made.path());
+        let root = new();
+        open(root.path());
+        let (made, first) = of(made.path());
+        let (copied, second) = of(root.path());
+        assert_eq!(copied, made);
+        for lineage in [first, second] {
+            assert!(
+                !lineages.contains(&lineage),
+                "a lineage that two roots have"
+            );
+            lineages.push(lineage);
+        }
+    }
+}
+
 /// Two copied roots share no file, and a start over each gives its witness an identity of its own.
 /// Break: the files are kept with the witness in them.
 #[test]

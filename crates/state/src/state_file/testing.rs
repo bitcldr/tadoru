@@ -56,6 +56,21 @@ pub fn state_file_made(state_root: &Path) -> Result<bool, StoreError> {
     Ok(true)
 }
 
+/// Make what [`state_file`] makes, where no state file stands, for a test of what comes after a start.
+/// A root that holds no file gets a copy of the parts that hold no identity and no time
+/// ([`state_file_where_none`]), and its witness is made in it by its steps, with a lineage of its own.
+/// Every step of every other part takes most of the time of a short test. In a build with no debug
+/// assertions there is no copy, and the start makes the file.
+fn state_file_in(state_root: &Path) -> Result<(), StateFileError> {
+    #[cfg(any(test, debug_assertions))]
+    if hooks::holds_no_file(state_root)? {
+        hooks::state_file_where_none(state_root)?;
+        drop(SerialWitness::open(state_root)?);
+        return Ok(());
+    }
+    state_file(state_root)
+}
+
 /// The part `auth` of the state file of `state_root`, as a server opens it: the file is made as a
 /// start makes it, where it does not stand, and every write goes through the write queue of the
 /// process.
@@ -77,7 +92,7 @@ pub fn auth_store(state_root: &Path) -> Result<AuthStore, StateFileError> {
 /// The errors of [`super::open_at_start`] and of the open of a part.
 pub fn command_store(state_root: &Path) -> Result<AuthStore, StateFileError> {
     if !super::stands(&state_root.join(part::FILE))? {
-        state_file(state_root)?;
+        state_file_in(state_root)?;
     }
     Ok(AuthStore::open(state_root)?)
 }
@@ -91,7 +106,7 @@ pub fn command_store(state_root: &Path) -> Result<AuthStore, StateFileError> {
 /// The errors of [`super::open_at_start`] and of the open of the ledger.
 pub fn control(state_root: &Path) -> Result<crate::ControlStore, StateFileError> {
     if !super::stands(&state_root.join(part::FILE))? {
-        state_file(state_root)?;
+        state_file_in(state_root)?;
     }
     Ok(crate::ControlStore::open(state_root)?)
 }
@@ -127,7 +142,7 @@ pub fn older_ledger_file(state_root: &Path) -> Result<(), StoreError> {
 /// The errors of [`super::open_at_start`] and of the open of a part.
 pub fn witness(state_root: &Path) -> Result<SerialWitness, StateFileError> {
     if !super::stands(&state_root.join(part::FILE))? {
-        state_file(state_root)?;
+        state_file_in(state_root)?;
     }
     Ok(SerialWitness::open(state_root)?)
 }
