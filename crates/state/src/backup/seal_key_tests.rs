@@ -334,15 +334,18 @@ fn a_backup_with_no_passphrase_passes_over_a_file_with_one_name_alone() {
     }
 }
 
-/// Where a directory that folds case lists the key, its directory or both in another spelling, the preview and the
+/// Where a directory that folds names lists the key, its directory or both in another spelling, the preview and the
 /// restore still leave the key, and say nothing of it. The hook stands for the folding: the look finds what the listing
-/// names. The other secret goes, and so does a second name of the key in another directory, with that directory. The
-/// control, with no hook: the same entries are other files, and go. Breaks: compare the names alone in the sweep, in the
-/// preview of the files or in the one of the directories; keep each entry with the inode of the key.
+/// names. One spelling has a character that a folding directory leaves out, so no rule of letters finds it. A pipe
+/// beside the key stops nothing, as beside one with the exact name. A second name of the key in its directory stays then
+/// too, and one in another directory goes, with that directory. The control, with no hook: the same entries are other
+/// files, and go. Breaks: compare the names alone in the sweep, in the look for blockers, in the preview of the files or
+/// in the one of the directories; keep each entry with the inode of the key; take one of two matches for a stray file.
 #[test]
 fn the_key_stays_where_the_listing_spells_its_path_in_another_way() {
     for listed in [
         "secrets/accounts/Seal.key",
+        "secrets/accounts/seal\u{200d}.key",
         "secrets/Accounts/seal.key",
         "secrets/ACCOUNTS/\u{17f}eal.\u{212a}ey",
     ] {
@@ -357,33 +360,50 @@ fn the_key_stays_where_the_listing_spells_its_path_in_another_way() {
                 continue;
             }
             let (file, second) = (root.join(listed), root.join("secrets/old/key"));
+            let own = file.parent().unwrap();
+            // Only a directory that the archive does not carry can be stopped by a pipe.
+            let goes = !folds && !own.ends_with("accounts");
+            let (beside, pipe) = (own.join("beside"), own.join("pipe"));
+            let exact = file.ends_with("seal.key");
+            if !exact {
+                std::fs::hard_link(&file, &beside).unwrap();
+            }
+            let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+            assert!(made.unwrap().success());
             std::fs::create_dir(second.parent().unwrap()).unwrap();
             std::fs::hard_link(&file, &second).unwrap();
             hooks::SEAL_KEY_AT.with(|at| at.set(folds.then_some(listed)));
             let staged = staged(&what, &archive);
-            let files = would_remove(&staged, root).unwrap();
-            let directories = would_remove_directories(&staged, root).unwrap();
             let pinned = PinnedRoot::open(root).unwrap();
             let blockers = sweep_blockers(&staged, &pinned).unwrap();
+            assert_eq!(blockers.len(), usize::from(goes), "{listed}: {blockers:?}");
+            if goes {
+                std::fs::remove_file(&pipe).unwrap();
+            }
+            let files = would_remove(&staged, root).unwrap();
+            let directories = would_remove_directories(&staged, root).unwrap();
             let ran = placed(&staged, root);
             hooks::SEAL_KEY_AT.with(|at| at.set(None));
             ran.unwrap();
 
             assert_eq!(files.contains(&file), !folds, "{listed}: {files:?}");
+            assert_eq!(
+                files.contains(&beside),
+                !folds && !exact,
+                "{listed}: {files:?}"
+            );
             assert!(files.contains(&second), "{listed}: {files:?}");
-            let own = file.parent().unwrap();
-            let goes = !folds && !own.ends_with("accounts");
             assert_eq!(
                 directories.iter().any(|at| at == own),
                 goes,
                 "{listed}: {directories:?}"
             );
-            assert!(blockers.is_empty(), "{blockers:?}");
             assert_eq!(
                 std::fs::read(&file).ok(),
                 folds.then(|| KEY.to_vec()),
                 "{listed}"
             );
+            assert_eq!(beside.exists(), folds && !exact, "{listed}");
             assert_eq!(own.exists(), !goes, "{listed}");
             assert!(!second.parent().unwrap().exists(), "{listed}");
             assert!(root.join("secrets/tsig/key").exists(), "{listed}");
@@ -391,27 +411,72 @@ fn the_key_stays_where_the_listing_spells_its_path_in_another_way() {
     }
 }
 
+/// The exact name wins. A second name of the key beside it, in another case, is an ordinary file: it is in the preview
+/// and goes, also where the archive replaces the key, so no copy of the old key stays. Break: ask for the inode with the
+/// exact name there.
+#[test]
+fn a_second_name_beside_the_exact_one_goes() {
+    for replaces in [true, false] {
+        let (_dir, what, archive) = node();
+        let root = &what.state_root;
+        put(root, "secrets/tsig/key", b"another secret");
+        if replaces {
+            enrolls(root, "alice");
+        }
+        write(&what, &archive).unwrap();
+        let old = [9; SealKey::LEN];
+        put(root, SEAL_KEY_FILE, &old);
+        let (key, second) = (
+            root.join(SEAL_KEY_FILE),
+            root.join("secrets/accounts/Seal.key"),
+        );
+        if second.exists() {
+            // The disk of this test folds case, and has one entry for both names.
+            continue;
+        }
+        std::fs::hard_link(&key, &second).unwrap();
+        let staged = staged(&what, &archive);
+        assert_eq!(
+            would_remove(&staged, root).unwrap(),
+            std::slice::from_ref(&second)
+        );
+        placed(&staged, root).unwrap();
+        assert!(!second.exists());
+        let wanted = if replaces { KEY } else { old };
+        assert_eq!(std::fs::read(&key).unwrap(), wanted, "{replaces}");
+    }
+}
+
 /// Of the directory of the key, a run that takes over names each entry by itself, once, however deep the file in it lies.
-/// Break: name the entry of `secrets/`, or go on in a directory that has its name in the answer.
+/// The key is not in the answer, also where the listing spells it and its directory in another way, for which the hook
+/// stands. Breaks: name the entry of `secrets/`; go on in a directory that has its name in the answer; compare the names
+/// alone.
 #[test]
 fn a_takeover_names_each_entry_beside_the_key() {
-    let (_dir, mut what, archive) = node();
-    what.passphrase = None;
-    write(&what, &archive).unwrap();
-    let root = &what.state_root;
-    for file in [
-        "accounts/seal.key",
-        "accounts/old/a",
-        "accounts/old/deep/b",
-        "accounts/notes",
-        "tsig/a",
-        "tsig/b",
+    for listed in [
+        SEAL_KEY_FILE,
+        "secrets/accounts/Seal.key",
+        "secrets/Accounts/Seal.key",
     ] {
-        put(&root.join("secrets"), file, &KEY);
+        let (_dir, mut what, archive) = node();
+        what.passphrase = None;
+        write(&what, &archive).unwrap();
+        let root = &what.state_root;
+        put(root, listed, &KEY);
+        let own = root.join(listed).parent().unwrap().to_path_buf();
+        for file in ["old/a", "old/deep/b", "notes"] {
+            put(&own, file, &KEY);
+        }
+        for file in ["secrets/tsig/a", "secrets/tsig/b"] {
+            put(root, file, &KEY);
+        }
+        hooks::SEAL_KEY_AT.with(|at| at.set(Some(listed)));
+        let pinned = PinnedRoot::open(root).unwrap();
+        let left = takeover::secrets_left(&staged(&what, &archive), &pinned);
+        hooks::SEAL_KEY_AT.with(|at| at.set(None));
+        // By the canonical path, which a directory that folds case takes too.
+        let named = ["accounts/notes", "accounts/old", "tsig"];
+        let named = named.map(|name| root.join("secrets").join(name));
+        assert_eq!(left.unwrap(), named, "{listed}");
     }
-    let pinned = PinnedRoot::open(root).unwrap();
-    let left = takeover::secrets_left(&staged(&what, &archive), &pinned).unwrap();
-    let named =
-        ["accounts/notes", "accounts/old", "tsig"].map(|name| root.join("secrets").join(name));
-    assert_eq!(left, named);
 }

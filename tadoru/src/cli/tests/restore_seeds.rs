@@ -398,27 +398,18 @@ fn a_key_that_does_not_read_for_a_mode_is_not_said_to_be_lost() {
     std::fs::remove_file(&key).unwrap();
     source.put(TSIG, b"the key of the archive");
     let (other, _) = source.archive("b.tar.gz", true);
+    const FILE: &str = "cannot be read now: the mode of the file is not 0600";
+    const ABOVE: &str = "cannot be read now: the mode of a directory of the secrets is not 0700";
+    // A user that no mode stops opens the file, and finds the mode.
+    const SHUT: [&str; 2] = ["cannot be read now: the file does not read", FILE];
+    let file = state::backup::SEAL_KEY_FILE;
     for (archive, open, at, mode, why, reads_then) in [
-        (&plain, false, "", 0, "", true),
-        (&plain, false, "secrets", 0o750, "0700", false),
-        (&plain, false, "secrets/accounts", 0o755, "0700", false),
-        (
-            &plain,
-            false,
-            state::backup::SEAL_KEY_FILE,
-            0o644,
-            "0600",
-            false,
-        ),
-        (
-            &plain,
-            false,
-            state::backup::SEAL_KEY_FILE,
-            0,
-            "does not read",
-            false,
-        ),
-        (&other, true, "secrets", 0o750, "0700", true),
+        (&plain, false, "", 0, &[""][..], true),
+        (&plain, false, "secrets", 0o750, &[ABOVE], false),
+        (&plain, false, "secrets/accounts", 0o755, &[ABOVE], false),
+        (&plain, false, file, 0o644, &[FILE], false),
+        (&plain, false, file, 0, &SHUT, false),
+        (&other, true, "secrets", 0o750, &[ABOVE], true),
     ] {
         let node = Node::new();
         node.put_key(1);
@@ -430,7 +421,10 @@ fn a_key_that_does_not_read_for_a_mode_is_not_said_to_be_lost() {
             let said = node.restore(archive, open, yes).unwrap();
             assert_eq!(said.contains(LATER), !at.is_empty(), "{at} {yes}: {said}");
             assert_eq!(said.contains(WORK), at.is_empty(), "{at} {yes}: {said}");
-            assert!(said.contains(why), "{at} {yes}: {said}");
+            assert!(
+                why.iter().any(|why| said.contains(why)),
+                "{at} {yes}: {said}"
+            );
             assert!(!said.contains(NEEDS), "{at} {yes}: {said}");
         }
         let root = std::fs::File::open(&node.roots.state.path).unwrap();

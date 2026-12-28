@@ -9,7 +9,7 @@ use std::ffi::OsStr;
 use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
 
-use rustix::fs::{AtFlags, Stat};
+use rustix::fs::{AtFlags, Dir, Mode, OFlags, Stat};
 use rustix::io::Errno;
 
 use super::server_secrets::folds_to;
@@ -50,12 +50,16 @@ pub(super) fn without_its_accounts(staged: &Staged, relative: &Path) -> bool {
     is(relative) && staged.accounts().is_none()
 }
 
-/// The file of the key and its directory on the disk of one state root, by the device and the inode that a look at
-/// the canonical path found. A directory that folds case can list each of them in another spelling, and a start still
-/// opens the key there. So a walk asks here for the path that an entry has.
+/// The file of the key and its directory on the disk of one state root, for a walk that must know them. An entry with
+/// the exact name is the one, and each entry beside it is an ordinary one, also a second name of the key. A directory
+/// that folds case can list an entry in another spelling and in no exact one, and a start still opens the key there. Only
+/// then each entry of that directory with the device and the inode of the canonical path is the one. So where the key has
+/// two names there, no walk takes either of them away.
 #[derive(Debug, Clone, Default)]
 pub(super) struct OnDisk {
+    /// The device and the inode of the directory. `None` where its exact name is listed, or nothing is there.
     directory: Option<(u64, u64)>,
+    /// The same of the file.
     file: Option<(u64, u64)>,
 }
 
@@ -67,21 +71,24 @@ impl OnDisk {
     /// Where a look fails for another cause than that nothing is there, or that this process cannot reach it, which
     /// then cannot change it either.
     pub(super) fn looked(from: impl AsFd, way: &Path, shown: &Path) -> Result<Self, StoreError> {
-        let path = Path::new(hooks::seal_key_at(SEAL_KEY_FILE));
-        let look = |path: &Path| match looked_at(&from, &way.join(path)) {
+        let file = Path::new(hooks::seal_key_at(SEAL_KEY_FILE));
+        let look = |path: &Path, canonical: &str| match spelled_otherwise(
+            &from,
+            &way.join(path),
+            Path::new(canonical).file_name().unwrap_or_default(),
+        ) {
             Err(Errno::NOTDIR | Errno::LOOP | Errno::ACCESS) => Ok(None),
             found => found.map_err(|error| failed_at(LOOK, &shown.join(path), error)),
         };
         Ok(Self {
-            directory: path.parent().map(look).transpose()?.flatten(),
-            file: look(path)?,
+            directory: look(file.parent().unwrap_or(file), DIRECTORY)?,
+            file: look(file, SEAL_KEY_FILE)?,
         })
     }
 
     /// `relative`, the path from the state root of the entry at `way` from the open directory `from`, or the
     /// canonical path of the key or of its directory where the entry is one of them in another spelling. The
-    /// directory above it must have its canonical path in `relative`. A second name of the key that no folding gives
-    /// is another entry.
+    /// directory above it must have its canonical path in `relative`.
     pub(super) fn spelled(
         &self,
         from: impl AsFd,
@@ -89,12 +96,13 @@ impl OnDisk {
         relative: PathBuf,
     ) -> Result<PathBuf, StoreError> {
         for (canonical, id) in [(DIRECTORY, self.directory), (SEAL_KEY_FILE, self.file)] {
-            if id.is_none() || relative == Path::new(canonical) || !folds(&relative, canonical) {
+            let canonical = Path::new(canonical);
+            if id.is_none() || relative.parent() != canonical.parent() {
                 continue;
             }
             let found = looked_at(&from, way).map_err(|error| failed_at(LOOK, &relative, error))?;
             if found == id {
-                return Ok(PathBuf::from(canonical));
+                return Ok(canonical.to_path_buf());
             }
         }
         Ok(relative)
@@ -127,15 +135,24 @@ fn looked_at(from: impl AsFd, way: &Path) -> Result<Option<(u64, u64)>, Errno> {
     }
 }
 
-/// Whether `relative` is in the directory of `canonical` and a file system that folds case takes its name for that of
-/// `canonical`.
-fn folds(relative: &Path, canonical: &str) -> bool {
-    let canonical = Path::new(canonical);
-    let name = |path: &Path| path.file_name().and_then(OsStr::to_str).map(String::from);
-    relative.parent() == canonical.parent()
-        && name(relative)
-            .zip(name(canonical))
-            .is_some_and(|(here, wanted)| folds_to(&here, wanted.chars()))
+/// [`looked_at`] where the directory of `way` does not list the exact `name`. `None` where it does.
+fn spelled_otherwise(
+    from: impl AsFd,
+    way: &Path,
+    name: &OsStr,
+) -> Result<Option<(u64, u64)>, Errno> {
+    let Some(id) = looked_at(&from, way)? else {
+        return Ok(None);
+    };
+    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let above = way.parent().unwrap_or(way);
+    let above = rustix::fs::openat(from, above, flags, Mode::empty())?;
+    for entry in Dir::read_from(above)? {
+        if entry?.file_name().to_bytes() == name.as_encoded_bytes() {
+            return Ok(None);
+        }
+    }
+    Ok(Some(id))
 }
 
 /// Whether `found` is a regular file with one name. A second name can lie where an archive carries files in the clear.
