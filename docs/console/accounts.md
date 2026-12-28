@@ -466,6 +466,7 @@ has three columns:
   - "Set the password of bob"
   - "Turned off the account bob"
   - "Turned on the account bob"
+  - "Took the second factor of bob away", for `tadoru accounts totp-off` on the host of the server
   - "Removed the account bob"
   - "Made a token for bob: a dashboard", or "Made a token for bob" for a token with no label
   - "Revoked a token of bob"

@@ -221,6 +221,7 @@ test("historyRows gives the words of each action", () => {
   for (const action of ["disable", "enable"] as const) {
     assert.deepEqual(what({ action }), { key: `accounts.action.${action}`, values: { name: "bob" } })
   }
+  assert.deepEqual(what({ action: "totp-off" }), { key: "accounts.action.totpOff", values: { name: "bob" } })
   assert.deepEqual(what({ action: "unknown" }), { key: "accounts.action.unknown", values: { name: "bob" } })
 })
 

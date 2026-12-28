@@ -29,6 +29,12 @@ test("each action has its words, and no two are the same", () => {
   for (const { action } of actions) assert.equal(typeof english(`audit.action.${action}`), "string", action)
 })
 
+test("each action of an account that the server can write has its words", () => {
+  const { enum: written } = readFixture().components?.schemas?.AccountChangeAction as { enum: string[] }
+  assert.deepEqual(new Set(ACTIONS.accounts), new Set(written))
+  assert.equal(actionWords("totp-off", t, "accounts"), "Took a second factor away")
+})
+
 test("an action of a newer server shows as it comes", () => {
   assert.equal(actionWords("node-join", t, "acts"), "node-join")
 })

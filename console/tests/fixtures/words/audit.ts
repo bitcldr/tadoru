@@ -197,6 +197,7 @@ export const AUDIT_WORDS: readonly (readonly [string, string])[] = [
   ["audit.action.group-right", "Changed a right of a group"],
   ["audit.action.disable", "Turned an account off"],
   ["audit.action.enable", "Turned an account on"],
+  ["audit.action.totp-off", "Took a second factor away"],
   ["audit.action.unknown", "Unknown change of an account"],
   ["audit.action.login", "Logged in"],
   ["audit.action.logout", "Logged out"],
