@@ -444,7 +444,7 @@ const SITES: &[(&str, &str, Role)] = &[
     ),
     (
         "crates/state/src/state_file/testing.rs",
-        "break_table",
+        "renamed",
         Role::Administrator,
     ),
     (
