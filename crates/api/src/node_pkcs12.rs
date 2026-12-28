@@ -86,7 +86,7 @@ pub enum Pkcs12Reload {
     path = "/api/node/pkcs12",
     tag = "configuration",
     params(("If-Match" = Option<String>, Header, description = "The `ETag` of a read of `GET /api/node`. A stale one refuses the change")),
-    request_body(content = Pkcs12Change, description = "Two members, `file` and `password`, each once, and no other", example = json!({"file": "/etc/tadoru/tls/node.p12", "password": "the password of the file"})),
+    request_body(content = Pkcs12Change, description = "Two members, `file` and `password`, each once, and no other", example = json!({"file": "/etc/tadoru-tls/node.p12", "password": "the password of the file"})),
     responses(
         (status = 200, body = Pkcs12Changed, description = "The file and its password are in force and durable", example = json!({"revision": 12, "command": "api:4f1c0e2a9b7d3c51e8a6f402", "waits_for_restart": ["udp_workers"], "warnings": [], "reload": "served"})),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "`unreadable-body`: the body is not the object of two strings. The problem holds nothing of the body. `bad-request`: a bad `If-Match`, or an `Idempotency-Key`"),

@@ -6065,14 +6065,18 @@ export type Node = {
      * `tls_private_key_file` or `acme_names`. The server reads it in place, as it reads a key
      * file: owned by root or the user that runs the server, with no bit for other users and no
      * group write, and at most 64 KiB. Its password is the secret `tls_pkcs12_password` of the
-     * node, which `PUT /api/node/secrets/tls_pkcs12_password` sets, never this file. Where no
+     * node, which `PUT /api/node/secrets/tls_pkcs12_password` sets, never this file. Keep the
+     * PKCS #12 file outside the config root and the state root: one that is in the config root
+     * at the first start goes into the revisions and into each archive of a backup, and the
+     * passphrase of the backup does not encrypt it there. Only the password of the file protects the key in it. Where no
      * password is set, the server tries the empty one.
      */
     tls_pkcs12_file?: string | null;
     /**
      * The private key of the leaf in `tls_certificate_file`, as a PEM file. An absolute path. None
-     * by default. The server reads the key in place and never copies it, so a backup of the
-     * server does not carry it.
+     * by default. The server reads the key where it is. Keep the file outside the config root and
+     * the state root: a key file in the config root goes into each revision and into each archive
+     * of a backup, and no passphrase encrypts it there.
      */
     tls_private_key_file?: string | null;
     /**
@@ -6542,14 +6546,18 @@ export type NodePatch = {
      * `tls_private_key_file` or `acme_names`. The server reads it in place, as it reads a key
      * file: owned by root or the user that runs the server, with no bit for other users and no
      * group write, and at most 64 KiB. Its password is the secret `tls_pkcs12_password` of the
-     * node, which `PUT /api/node/secrets/tls_pkcs12_password` sets, never this file. Where no
+     * node, which `PUT /api/node/secrets/tls_pkcs12_password` sets, never this file. Keep the
+     * PKCS #12 file outside the config root and the state root: one that is in the config root
+     * at the first start goes into the revisions and into each archive of a backup, and the
+     * passphrase of the backup does not encrypt it there. Only the password of the file protects the key in it. Where no
      * password is set, the server tries the empty one.
      */
     tls_pkcs12_file?: string | null;
     /**
      * The private key of the leaf in `tls_certificate_file`, as a PEM file. An absolute path. None
-     * by default. The server reads the key in place and never copies it, so a backup of the
-     * server does not carry it.
+     * by default. The server reads the key where it is. Keep the file outside the config root and
+     * the state root: a key file in the config root goes into each revision and into each archive
+     * of a backup, and no passphrase encrypts it there.
      */
     tls_private_key_file?: string | null;
     /**

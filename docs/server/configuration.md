@@ -352,7 +352,8 @@ An address in `tls_listen` needs a certificate: both files, or `tls_pkcs12_file`
 names one file without the other is refused, and so is one that names an address and no
 certificate. A revision that names `tls_pkcs12_file` beside either PEM file is refused, because one
 certificate serves every name. The server reads both files where they
-are. It never copies the key, so a backup of the server does not hold it.
+are. Keep them outside the config root and the state root. A key file in the config root goes into each
+revision and into each archive of a backup, and no passphrase encrypts it there.
 
 The server reads both files whenever `node.toml` names them, with or without `tls_listen`, and
 refuses the revision if either one is wrong. A revision that the command line applies while the
@@ -370,7 +371,10 @@ server is stopped is judged at the next start. The rules are these:
 `tls_pkcs12_file` names one PKCS #12 file in place of the two files, such as a file that Windows
 or a router exports. It takes the rules of the key file, and holds 64 KiB at most. Its password is
 the secret `tls_pkcs12_password` of the node, which `PUT /api/node/secrets/tls_pkcs12_password`
-sets, and which no file of the configuration holds. Where no password is set, the server tries the
+sets, and which no file of the configuration holds. Keep the PKCS #12 file outside the config root and
+the state root. A PKCS #12 file that is in the config root at the first start goes into the revisions
+and into each archive of a backup, and the passphrase of the backup does not encrypt it there. Only the password of the file protects the key
+in it. Where no password is set, the server tries the
 empty one. Set the password first, then name the file: a revision whose file the password does not
 open is refused. [A certificate from a PKCS #12 file](encrypted-dns.md#a-certificate-from-a-pkcs-12-file) shows the
 steps, and [A PKCS #12 file the server will not take](troubleshooting.md#a-pkcs-12-file-the-server-will-not-take) each

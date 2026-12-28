@@ -1242,3 +1242,28 @@ fn each_setting_has_a_full_row_that_the_schema_agrees_with() {
     assert!(checked >= 140, "the test read only {checked} settings");
     assert!(faults.is_empty(), "configuration.md: {faults:#?}");
 }
+
+/// The page of the secrets names each kind that `tadoru secret list` prints, so a new kind of secret
+/// does not come without its row.
+#[test]
+fn the_secrets_page_names_every_kind_of_the_list() {
+    let page = std::fs::read_to_string(server().join("secrets.md")).expect("secrets.md reads");
+    let first_cells: Vec<&str> = page
+        .lines()
+        .filter_map(|line| line.strip_prefix('|'))
+        .filter_map(|row| row.split('|').next())
+        .map(str::trim)
+        .collect();
+    let mut missing = Vec::new();
+    for kind in api::secrets::ListedSecret::ALL {
+        let cell = format!("`{}`", kind.name());
+        // One row says where it is and one says how to change it.
+        if first_cells.iter().filter(|found| **found == cell).count() != 2 {
+            missing.push(cell);
+        }
+    }
+    assert!(
+        missing.is_empty(),
+        "secrets.md has not two rows of: {missing:?}"
+    );
+}

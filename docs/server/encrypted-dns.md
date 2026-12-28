@@ -51,8 +51,9 @@ encrypted_allow_recursion = ["0.0.0.0/0", "::/0"]
 `tls_listen` names an address of this machine, as `listen` does. Use the address your router
 forwards to. A TLS address cannot use port 53, which carries plain DNS. If you leave the port out, it is 853.
 
-The two files are read where they are. The server never copies the key, so a backup of the server
-does not hold it. Each path must be absolute. The server sends each certificate of
+The two files are read where they are. Keep them outside the config root and the state root. A key
+file in the config root goes into each revision and into each archive of a backup, and no passphrase
+encrypts it there. Each path must be absolute. The server sends each certificate of
 `tls_certificate_file` to every client, so it refuses a file where a section with the label
 `CERTIFICATE` is not an X.509 certificate.
 
@@ -135,6 +136,10 @@ Windows and many routers export a certificate and its key as one PKCS #12 file, 
 `tls_certificate_file` and `tls_private_key_file`. The password is a secret of the node: it is
 never in `node.toml`, and no route gives it back.
 
+Keep the file outside the config root and the state root. A PKCS #12 file that is in the config root
+at the first start goes into the revisions and into each archive of a backup, and the passphrase of
+the backup does not encrypt it there. Only the password of the file protects the key in it.
+
 A PKCS #12 file needs Linux with `/proc` mounted. The server opens the path once with no I/O,
 checks that it names a regular file, and reads that same file through `/proc/self/fd`, so nothing
 that takes the place of the file at its path in the meantime is ever opened. Where `/proc` is not
@@ -147,11 +152,13 @@ that the path still names the file that it read. A file that you replace by hand
 after that check can still be left with no password that opens it, so the next start stops. A
 change through the route, or with the server stopped, never meets that span.
 
-1. Put the file where the server reads it, owned by root or by `tadoru`, with nothing for other
-   users and no write for its group:
+1. Make a directory outside the config root and the state root, such as `/etc/tadoru-tls/`, for the
+   server to read. Put the file there, owned by root or by `tadoru`, with nothing for other users and
+   no write for its group:
 
    ```bash
-   sudo install -o root -g tadoru -m 0640 server.p12 /etc/tadoru/tls/server.p12
+   sudo install -d -o root -g tadoru -m 0750 /etc/tadoru-tls
+   sudo install -o root -g tadoru -m 0640 server.p12 /etc/tadoru-tls/server.p12
    ```
 
 2. Set the password before you name the file. A [revision](glossary.md#revision) whose file the password does not open
@@ -169,7 +176,7 @@ change through the route, or with the server stopped, never meets that span.
 
    ```toml
    tls_listen = ["192.168.1.2:853"]
-   tls_pkcs12_file = "/etc/tadoru/tls/server.p12"
+   tls_pkcs12_file = "/etc/tadoru-tls/server.p12"
    ```
 
 The server reads the file where it is, and checks its MAC with the password before anything else.
@@ -191,7 +198,7 @@ into force in one revision:
 ```bash
 IFS= read -rs PASSWORD
 printf '%s' "$PASSWORD" |
-  jq -Rs --arg file /etc/tadoru/tls/next.p12 '{file: $file, password: .}' |
+  jq -Rs --arg file /etc/tadoru-tls/next.p12 '{file: $file, password: .}' |
   curl -X PUT https://dns.example.net:5380/api/node/pkcs12 \
     -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
     --data-binary @-

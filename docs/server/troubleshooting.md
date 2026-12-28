@@ -3507,7 +3507,7 @@ health report reads `reload_failed` with no `expires_at` until a read serves. Th
 setting and the file:
 
 ```
-tadoru: ./data/config/node.toml, setting tls_pkcs12_file: node.toml: tls_pkcs12_file names /etc/tadoru/tls/server.p12, which does not open: the password does not open the file, or the file changed after it was written. Set the password with tadoru secret set tls_pkcs12_password, which asks the server while it runs and writes the file with it stopped
+tadoru: ./data/config/node.toml, setting tls_pkcs12_file: node.toml: tls_pkcs12_file names /etc/tadoru-tls/server.p12, which does not open: the password does not open the file, or the file changed after it was written. Set the password with tadoru secret set tls_pkcs12_password, which asks the server while it runs and writes the file with it stopped
 ```
 
 Each refusal of the file or of its password names `node.toml` as its `file` and `tls_pkcs12_file`
@@ -3516,7 +3516,7 @@ as its `setting`.
 A restore refuses to replace the only password that opens the file, before it replaces anything:
 
 ```
-tadoru: this restore is refused: the restored revision names the PKCS #12 file /etc/tadoru/tls/server.p12, and the password here, ./data/state/secrets/node/tls_pkcs12_password, is the only one that opens it: the password of the archive does not open the file there now, which the restore leaves at the PKCS #12 file /etc/tadoru/tls/server.p12. The password here opens it, and the restore replaces it. Nothing was replaced. Restore without --passphrase-file: the secrets here stay, and so does this password. Or save a copy of ./data/state/secrets/node/tls_pkcs12_password, and of /etc/tadoru/tls/server.p12, in a directory that only you can read, with mode 0600 on each file. Then run again with --replace-pkcs12-password. The next start then stops until the password is set, so a run also needs --restore-needs-pkcs12-password.
+tadoru: this restore is refused: the restored revision names the PKCS #12 file /etc/tadoru-tls/server.p12, and the password here, ./data/state/secrets/node/tls_pkcs12_password, is the only one that opens it: the password of the archive does not open the file there now, which the restore leaves at the PKCS #12 file /etc/tadoru-tls/server.p12. The password here opens it, and the restore replaces it. Nothing was replaced. Restore without --passphrase-file: the secrets here stay, and so does this password. Or save a copy of ./data/state/secrets/node/tls_pkcs12_password, and of /etc/tadoru-tls/server.p12, in a directory that only you can read, with mode 0600 on each file. Then run again with --replace-pkcs12-password. The next start then stops until the password is set, so a run also needs --restore-needs-pkcs12-password.
 ```
 
 Where the password that the restore leaves is proven not to open the file, as a password here that
@@ -3739,7 +3739,7 @@ password of a change of the PKCS #12 file:
 file, the revision, the command and the caller, and never the password:
 
 ```
-INFO tadoru::secrets::routes: a change of the PKCS #12 file and its password is in place file="/etc/tadoru/tls/next.p12" revision=12 command="api:4f1c0e2a9b7d3c51e8a6f402" caller="7f3a9c01"
+INFO tadoru::secrets::routes: a change of the PKCS #12 file and its password is in place file="/etc/tadoru-tls/next.p12" revision=12 command="api:4f1c0e2a9b7d3c51e8a6f402" caller="7f3a9c01"
 ```
 
 Its answers beside those of the table above:

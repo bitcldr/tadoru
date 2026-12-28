@@ -49,16 +49,22 @@
 #:     tls_certificate_file = "/etc/letsencrypt/live/dns.example.net/fullchain.pem"
 #:     tls_private_key_file = "/etc/letsencrypt/live/dns.example.net/privkey.pem"
 #:
-#: The server reads both files in place. It never copies the key, so a backup of
-#: the server does not hold it.
+#: The server reads both files where they are. Keep them outside the config
+#: root and the state root. A key file in the config root goes into each
+#: revision and into each archive of a backup, and no passphrase encrypts it
+#: there.
 #:
 #: In place of the two files, tls_pkcs12_file can name one PKCS #12 file that
 #: holds the chain and its key, such as a file that Windows or a router exports.
+#: Keep it outside the config root and the state root. A PKCS #12 file that is
+#: in the config root at the first start goes into the revisions and into each
+#: archive of a backup, and the passphrase of the backup does not encrypt it
+#: there.
 #: It has no default either, and it cannot go with the two files. Its password is
 #: a secret of the node, which the API sets and this file never holds. Set the
 #: password first, then name the file. For example:
 #:
-#:     tls_pkcs12_file = "/etc/tadoru/tls/server.p12"
+#:     tls_pkcs12_file = "/etc/tadoru-tls/server.p12"
 
 # tls_listen = []
 
