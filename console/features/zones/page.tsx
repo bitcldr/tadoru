@@ -40,10 +40,11 @@ export function Zones() {
     if (seesHeld) void health.refetch()
   }
   const lang = i18n.language
-  // A list from before a failed read can be old, so it says nothing about a name.
+  // An answer from before a failed read can be old. Such a list says nothing about a name, and such a
+  // health gives no name, because the name can be free by now.
   const settled = read !== undefined || error !== null
   const zones = error === null ? (read?.data ?? null) : null
-  const withheld = seesHeld ? health.data?.withheld_names : undefined
+  const withheld = seesHeld && health.error === null ? health.data?.withheld_names : undefined
   const held = useMemo(() => (settled ? heldNames(withheld ?? [], zones) : []), [settled, withheld, zones])
   const heldUnread = seesHeld && health.error !== null && health.error.type !== NO_HEALTH_PROBLEM_TYPE
   const rows = useMemo(() => (read ? zoneRows(read.data, read.at, lang) : null), [read, lang])

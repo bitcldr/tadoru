@@ -2697,14 +2697,15 @@
         "held": {
           "off": "A zone with this name is turned off. The link opens it. Turn it on. If the name still gives no answer, the page of the zone says why.",
           "on": "A zone with this name is on. The link opens it.",
-          "decide": "No zone has this name. A resolver that checks DNSSEC signatures refuses an answer with no signature, so the server gives none. An administrator decides about the name. Zones has the steps and the command.",
+          "decide": "No zone has this name. A resolver that checks DNSSEC signatures refuses an answer with no signature, so the server gives none. An administrator decides: bring the zone back, or give the name up. Zones has the steps and the command.",
           "retries": "The server tries the step again by itself. If this line stays, read the log of the server, and restart the server.",
-          "restart": "Read the log of the server. It says which place does not read. Correct that, and restart the server.",
           "log": "Read the log of the server. It says why.",
-          "unread": "The name was signed with DNSSEC, or can have been. Zones lists the name."
+          "unread": "The name was signed with DNSSEC, or can have been. Zones lists the name.",
+          "stub": "A stub zone has this name, but the server still holds the name back. An administrator decides.",
+          "localRoot": "The local root has this name, but the server still holds the name back. An administrator decides."
         },
         "signingClock": {
-          "no-time-witness": "A DS record names the key of a zone in the zone above it. The server waits for days before it says that the record can go there, and it counts these waits only with a clock that it trusts. The zones answer as before. A time client, a program that sets the clock from the internet, confirms the clock by itself.",
+          "no-time-witness": "A DS record names the key of a zone in the zone above it. The server waits for days before it says that the record can go there, and it counts these waits only with a clock that it trusts. The wait before the signing of a zone can stop does not end either. The zones answer as before. A time client, a program that sets the clock from the internet, confirms the clock by itself.",
           "other": "The gray words above say what to do."
         }
       },
@@ -5391,11 +5392,13 @@
       "step": {
         "off": "A zone with this name is turned off. Turn it on. If the name still gives no answer, the page of the zone says why.",
         "on": "A zone with this name is on. Open its page to see its state.",
-        "decide": "No zone has this name, so an administrator decides. A wrong step makes the name fail for each resolver that checks signatures. To give the name up, first delete its DS record, the one that names its key, at the parent zone. From the moment when no server of the parent zone has it, wait 7 days, or its longest TTL and 3 days where that is longer. Then run this command on the host of the server. It shows what stands, and changes nothing until somebody types the name. After it, this version of the server does not sign the name again.",
+        "decide": "No zone has this name, so an administrator decides. If you still want the zone, bring it back with its [signing] table and its key file, for example from a revision or a backup. Do not delete its DS record then. If the name still gives no answer after that, the page of the zone says why.",
         "retries": "The server tries the step again by itself. If this line stays, read the log of the server, and restart the server.",
-        "restart": "Read the log of the server. It says which place does not read. Correct that, and restart the server.",
-        "log": "Read the log of the server. It says why."
-      }
+        "log": "Read the log of the server. It says why.",
+        "stub": "A stub zone has this name, but the server still holds the name back. An administrator decides.",
+        "localRoot": "The local root has this name, but the server still holds the name back. An administrator decides."
+      },
+      "giveUp": "To give the name up, first delete its DS record, the one that names its key, at the parent zone, and each trust anchor for it in your resolvers. A private name has only the trust anchors. From the moment when no server of the parent zone has the record, wait 7 days, or its longest TTL and 3 days where that is longer. Then run this command on the host of the server. It shows what stands, and changes nothing until somebody types the name. After it, this version of the server does not sign the name again."
     }
   },
   "sharedKeys": {

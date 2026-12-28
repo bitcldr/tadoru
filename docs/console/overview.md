@@ -163,13 +163,14 @@ that the serial witness stops](../server/troubleshooting.md#a-zone-that-the-seri
 "The name example.org gives no answer" means that the server gives no answer for a name because of its
 signing, and that no zone that is on has this name. The part fails. Two gray lines say why and what to do.
 If a zone with this name is turned off, the link opens that zone. Turn the zone on. If no zone has the
-name, the link opens the [Zones](zones.md#held-names) page, which has the steps and the command for an
-administrator. An account that cannot see every zone does not get this problem.
+name, an administrator brings the zone back or gives the name up. The link then opens the
+[Zones](zones.md#held-names) page, which has the steps and the command. An account that cannot see every zone does not get this problem.
 
 "The signing of zones waits for somebody to confirm the clock" means that no
 [time client](../server/install.md#the-time-client) set the clock of the host. The zones answer as before.
 But the server counts the waits of the signing only with a clock that it trusts, so no DS record gets ready
-for the parent zone. The gray words of the server give the command. Run it on the host of the server.
+for the parent zone. The wait before the signing of a zone can stop does not end either. The gray words of the
+server give the command. Run it on the host of the server.
 
 When the server says why a certificate failed, its words show in gray right under the problem,
 with a line at their left, and the line that says what to do comes after them. For

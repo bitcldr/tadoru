@@ -43,7 +43,8 @@ const SECRET_REASONS: SecretReason[] = [
 
 // A reason of each step for a name that gives no answer.
 const WITHHELD_REASONS = ["signed_before", "signing_owed", "signing_lost", "signing_files"] as const
-const zoneOf = (enabled: boolean) => ({ id: "ex", name: "signed_before.example.", enabled }) as ZoneRow
+const zoneOf = (enabled: boolean, kind: ZoneRow["kind"] = "primary") =>
+  ({ id: "ex", name: "signed_before.example.", kind, enabled }) as ZoneRow
 
 // Each reason, and one of a newer server, of a secret of the node and of a
 // shared one: the two kinds have their own texts for a bad value.
@@ -227,7 +228,7 @@ test("each problem that the helpers give has its line of help", () => {
   const info = { waits_for_restart: ["listen"] } as unknown as Info
   const problems = [
     ...lineProblems({ health: sick, readAt: 0, info }, 0, null),
-    ...[[], [zoneOf(false)], [zoneOf(true)]].flatMap((zones) =>
+    ...[[], [zoneOf(false)], [zoneOf(true)], [zoneOf(true, "stub")], [zoneOf(true, "local_root")]].flatMap((zones) =>
       lineProblems({ health: sick, readAt: 0, zones }, 0, null),
     ),
     ...(["off", laterWord<BlockingState>("paused")] as const).flatMap((state) =>
@@ -280,7 +281,7 @@ test("each problem that the helpers give has its line of help", () => {
     "zoneSigning.not_renewed",
     "zoneSigning.expire_too_long",
     "zoneSigning.no_room_for_rollover",
-    ...["off", "on", "decide", "retries", "restart", "log", "unread"].map((step) => `held.${step}`),
+    ...["off", "on", "stub", "localRoot", "decide", "retries", "log", "unread"].map((step) => `held.${step}`),
     "signingClock.no-time-witness",
     "signingClock.other",
     "witness.bound",

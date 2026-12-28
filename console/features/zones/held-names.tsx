@@ -38,9 +38,12 @@ export function HeldNames({ names }: { names: readonly HeldName[] }) {
               <span className="text-muted-foreground max-w-prose">{t(`zones.held.step.${held.step}`)}</span>
             )}
             {held.step === "decide" ? (
-              <code className="bg-muted mt-1 self-start rounded px-2 py-1 font-mono wrap-anywhere select-all">
-                {leaveCommand(held.name)}
-              </code>
+              <>
+                <span className="text-muted-foreground max-w-prose">{t("zones.held.giveUp")}</span>
+                <code className="bg-muted mt-1 self-start rounded px-2 py-1 font-mono wrap-anywhere select-all">
+                  {leaveCommand(held.name)}
+                </code>
+              </>
             ) : null}
           </li>
         ))}

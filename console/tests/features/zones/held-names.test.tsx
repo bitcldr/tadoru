@@ -53,7 +53,7 @@ const textOf = (reason: string, step: string) => words(`zones.held.why.${reason}
 test("a name with no zone has the command, and a zone that is turned off has its link and no command", async () => {
   mount()
   assert.deepEqual(await items(), [
-    `gone.example${textOf("signed_before", "decide")}tadoru zone signing override gone.example --leave`,
+    `gone.example${textOf("signed_before", "decide")}${words("zones.held.giveUp")}tadoru zone signing override gone.example --leave`,
     `off.example${textOf("signed_before", "off")}`,
   ])
   const links = within(await block()).getAllByRole("link")
@@ -89,6 +89,23 @@ test("a health that does not read says so, and the list stays", async () => {
   await screen.findByText(words("zones.held.unread"))
   await screen.findByRole("table", { name: words("zones.title") })
   assert.equal(noBlock(), true)
+})
+
+test("a health that fails after a good read gives no name and no command from the old answer", async () => {
+  let works = true
+  mount({ health: () => (works ? json({ ...HEALTH, withheld_names: NAMES }) : failed()) })
+  assert.equal((await items()).length, 2)
+  works = false
+  await userEvent.setup().click(screen.getByRole("button", { name: words("zones.readAgain") }))
+  await screen.findByText(words("zones.held.unread"))
+  assert.equal(noBlock(), true)
+  assert.equal(screen.queryByText(/--leave/) === null, true)
+})
+
+test("a stub with the name gives its own words, with no command and no link", async () => {
+  mount({ names: NAMES.slice(0, 1), list: () => json([{ ...zone("st", "gone.example."), kind: "stub" }]) })
+  assert.deepEqual(await items(), [`gone.example${textOf("signed_before", "stub")}`])
+  assert.equal(within(await block()).queryByRole("link") === null, true)
 })
 
 test("an account with a right on one zone does not ask for the health", async () => {

@@ -29,16 +29,24 @@ export const ZONES_WORDS: readonly (readonly [string, string])[] = [
   ],
   ["zones.held.step.on", "A zone with this name is on. Open its page to see its state."],
   [
+    "zones.held.step.stub",
+    "A stub zone has this name, but the server still holds the name back. An administrator decides.",
+  ],
+  [
+    "zones.held.step.localRoot",
+    "The local root has this name, but the server still holds the name back. An administrator decides.",
+  ],
+  [
     "zones.held.step.decide",
-    "No zone has this name, so an administrator decides. A wrong step makes the name fail for each resolver that checks signatures. To give the name up, first delete its DS record, the one that names its key, at the parent zone. From the moment when no server of the parent zone has it, wait 7 days, or its longest TTL and 3 days where that is longer. Then run this command on the host of the server. It shows what stands, and changes nothing until somebody types the name. After it, this version of the server does not sign the name again.",
+    "No zone has this name, so an administrator decides. If you still want the zone, bring it back with its [signing] table and its key file, for example from a revision or a backup. Do not delete its DS record then. If the name still gives no answer after that, the page of the zone says why.",
+  ],
+  [
+    "zones.held.giveUp",
+    "To give the name up, first delete its DS record, the one that names its key, at the parent zone, and each trust anchor for it in your resolvers. A private name has only the trust anchors. From the moment when no server of the parent zone has the record, wait 7 days, or its longest TTL and 3 days where that is longer. Then run this command on the host of the server. It shows what stands, and changes nothing until somebody types the name. After it, this version of the server does not sign the name again.",
   ],
   [
     "zones.held.step.retries",
     "The server tries the step again by itself. If this line stays, read the log of the server, and restart the server.",
-  ],
-  [
-    "zones.held.step.restart",
-    "Read the log of the server. It says which place does not read. Correct that, and restart the server.",
   ],
   ["zones.held.step.log", "Read the log of the server. It says why."],
   ["zones.name", "Name"],

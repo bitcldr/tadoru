@@ -52,23 +52,28 @@ On a normal day, there is no box.
 
 Each name has a line that says why, and a gray line that says what to do:
 
-| The name                                               | What to do                                                                                               |
-| ------------------------------------------------------ | -------------------------------------------------------------------------------------------------------- |
-| A zone with it is turned off                           | Click the name to open the zone, and turn the zone on. It needs no decision about the signing            |
-| No zone has it                                         | An administrator decides. The box has the command for the host of the server                             |
-| A step of its signing did not end                      | Nothing at first, because the server tries again. If the line stays, read the log and restart the server |
-| The server lost its record of the names that it signed | Read the log, correct the place that it names, and restart the server                                    |
+| The name                             | What to do                                                                                               |
+| ------------------------------------ | -------------------------------------------------------------------------------------------------------- |
+| A zone with it is turned off         | Click the name to open the zone, and turn the zone on. It needs no decision about the signing            |
+| No zone has it                       | An administrator brings the zone back, or gives the name up                                              |
+| A stub zone or the local root has it | The server still holds the name back, and an administrator decides                                       |
+| A step of its signing did not end    | Nothing at first, because the server tries again. If the line stays, read the log and restart the server |
 
-The console has no button that ends the signing of a name. The command is `tadoru zone signing override`
-with `--leave`. Before you run it, delete the DS record at the parent zone. From the moment when no server
-of the parent has it, wait 7 days, or its longest TTL and 3 days where that is longer. If you run it
-earlier, each resolver that still has the record refuses the name. The command shows what stands, and
-changes nothing until you type the name. After it, this version of the server does not sign the name again.
-[Signed zones](../server/signing.md#a-held-zone) has more about it.
+A missing zone is often an accident, for example after a restore. If you still want the zone, bring it back
+with its `[signing]` table and its key file, for example from a revision or a backup. Do not delete its DS
+record then. If the name still gives no answer after that, the page of the zone says why.
+
+To give the name up, first delete its DS record at the parent zone, and each trust anchor for it in your
+resolvers. A private name, such as one below `home.arpa`, has only the trust anchors. From the moment when no
+server of the parent has the DS record, wait 7 days, or its longest TTL and 3 days where that is longer. If
+you do not wait, each resolver that still has the record refuses the name. Then run the command of the box on
+the host of the server. It is `tadoru zone signing override` with `--leave`, because the console has no button
+for it. The command shows what stands, and changes nothing until you type the name. After it, this version of
+the server does not sign the name again. [Signed zones](../server/signing.md#a-held-zone) has more about it.
 
 The box needs `view` on `node` and on `zones`. "Read again" reads it too. If the list of the zones does not
 load, the box shows each name with its reason alone, because the page cannot say if a zone has the name. If
-the page says "The server did not say if it holds names back", click "Read again".
+the page says "The server did not say if it holds names back", it shows no name. Click "Read again".
 
 ## Find a zone
 

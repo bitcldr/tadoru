@@ -6,7 +6,8 @@ import type { ZoneRow } from "../../lib/api/zones.ts"
 import { heldNames, leaveCommand, type WithheldName } from "../../lib/held-names.ts"
 import { english, laterWord, readFixture } from "../helpers.ts"
 
-const zone = (id: string, name: string, enabled: boolean) => ({ id, name, kind: "primary", enabled }) as ZoneRow
+const zone = (id: string, name: string, enabled: boolean, kind: ZoneRow["kind"] = "primary") =>
+  ({ id, name, kind, enabled }) as ZoneRow
 const held = (reason: WithheldName["reason"], name = "example.org."): WithheldName => ({ name, reason })
 const REASONS = (readFixture() as unknown as { components: { schemas: { SigningStopCode: { enum: string[] } } } })
   .components.schemas.SigningStopCode.enum as WithheldName["reason"][]
@@ -29,7 +30,7 @@ test("only a name with no zone asks an administrator to decide, and only for two
     signing_held: "decide",
     signed_before: "decide",
     signing_owed: "retries",
-    signing_lost: "restart",
+    signing_lost: "log",
     signing_files: "log",
     waits_for_signature: "log",
     not_served: "log",
@@ -54,6 +55,50 @@ test("a zone that is on and a list that did not read give no decision", () => {
   assert.deepEqual([on?.step, on?.zone], ["on", "ex"])
   const [unread] = heldNames([held("signing_held")], null)
   assert.deepEqual([unread?.step, unread?.zone], ["unread", undefined])
+})
+
+test("a stub and a local root are not the zone that was signed, on or off", () => {
+  for (const enabled of [true, false]) {
+    const [stub] = heldNames([held("signed_before")], [zone("st", "example.org.", enabled, "stub")])
+    assert.deepEqual([stub?.step, stub?.zone], ["stub", undefined], String(enabled))
+    const [root] = heldNames([held("signing_held", ".")], [zone("root", ".", enabled, "local_root")])
+    assert.deepEqual([root?.step, root?.zone], ["localRoot", undefined], String(enabled))
+  }
+  // The server tries this step again by itself, so nobody decides.
+  const [owed] = heldNames([held("signing_owed")], [zone("st", "example.org.", true, "stub")])
+  assert.deepEqual([owed?.step, owed?.zone], ["retries", undefined])
+})
+
+test("a stub does not hide a primary of the same name", () => {
+  for (const enabled of [true, false]) {
+    const both = [zone("a-stub", "example.org.", true, "stub"), zone("ex", "example.org.", enabled)]
+    const [name] = heldNames([held("signed_before")], both)
+    assert.deepEqual([name?.step, name?.zone], [enabled ? "on" : "off", "ex"])
+  }
+})
+
+test("the words bring the zone back first, and the way to give the name up names the trust anchors", () => {
+  const back = String(english("zones.held.step.decide"))
+  assert.match(back, /bring it back with its \[signing\] table and its key file/)
+  assert.match(back, /Do not delete its DS record then/)
+  assert.doesNotMatch(back, /first delete/)
+  const up = String(english("zones.held.giveUp"))
+  assert.match(up, /^To give the name up, first delete its DS record/)
+  assert.match(up, /each trust anchor for it in your resolvers/)
+  assert.match(String(english("overview.health.help.held.decide")), /bring the zone back, or give the name up/)
+})
+
+test("the words for a stub and a local root name no command", () => {
+  for (const key of ["zones.held.step.stub", "zones.held.step.localRoot", "overview.health.help.held.stub"]) {
+    const text = String(english(key))
+    assert.match(text, /still holds the name back/, key)
+    assert.doesNotMatch(text, /command|[Tt]urn it on/, key)
+  }
+})
+
+test("the help of the clock names both waits", () => {
+  const text = String(english("overview.health.help.signingClock.no-time-witness"))
+  assert.match(text, /The wait before the signing of a zone can stop does not end either/)
 })
 
 test("the root zone keeps its dot", () => {

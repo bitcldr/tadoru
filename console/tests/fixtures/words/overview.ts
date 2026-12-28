@@ -49,22 +49,26 @@ export const OVERVIEW_WORDS: readonly (readonly [string, string])[] = [
   ],
   ["overview.health.help.held.on", "A zone with this name is on. The link opens it."],
   [
+    "overview.health.help.held.stub",
+    "A stub zone has this name, but the server still holds the name back. An administrator decides.",
+  ],
+  [
+    "overview.health.help.held.localRoot",
+    "The local root has this name, but the server still holds the name back. An administrator decides.",
+  ],
+  [
     "overview.health.help.held.decide",
-    "No zone has this name. A resolver that checks DNSSEC signatures refuses an answer with no signature, so the server gives none. An administrator decides about the name. Zones has the steps and the command.",
+    "No zone has this name. A resolver that checks DNSSEC signatures refuses an answer with no signature, so the server gives none. An administrator decides: bring the zone back, or give the name up. Zones has the steps and the command.",
   ],
   [
     "overview.health.help.held.retries",
     "The server tries the step again by itself. If this line stays, read the log of the server, and restart the server.",
   ],
-  [
-    "overview.health.help.held.restart",
-    "Read the log of the server. It says which place does not read. Correct that, and restart the server.",
-  ],
   ["overview.health.help.held.log", "Read the log of the server. It says why."],
   ["overview.health.help.held.unread", "The name was signed with DNSSEC, or can have been. Zones lists the name."],
   [
     "overview.health.help.signingClock.no-time-witness",
-    "A DS record names the key of a zone in the zone above it. The server waits for days before it says that the record can go there, and it counts these waits only with a clock that it trusts. The zones answer as before. A time client, a program that sets the clock from the internet, confirms the clock by itself.",
+    "A DS record names the key of a zone in the zone above it. The server waits for days before it says that the record can go there, and it counts these waits only with a clock that it trusts. The wait before the signing of a zone can stop does not end either. The zones answer as before. A time client, a program that sets the clock from the internet, confirms the clock by itself.",
   ],
   ["overview.health.help.signingClock.other", "The gray words above say what to do."],
   ["overview.health.tokens_one", "{{count, number}} API token ends within 14 days"],
