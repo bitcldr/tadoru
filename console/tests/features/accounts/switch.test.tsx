@@ -51,7 +51,10 @@ const ADMINS: AccountGroup = {
 type Refusal = { type: string; title: string; detail?: string; setting?: string }
 
 // A server that turns grace off and on, and gives each answer of `first` before it does so.
-function playServer(grace: AccountRow, { groups = [] as AccountGroup[], first = [] as (() => Response)[] } = {}) {
+function playServer(
+  grace: AccountRow,
+  { groups = [] as AccountGroup[], first = [] as (() => Response | Promise<Response>)[] } = {},
+) {
   let row = grace
   return serve((request, path) => {
     if (path === PATH && request.method === "PATCH") {
@@ -153,6 +156,8 @@ const LAST: Refusal = {
   detail: "Give somebody else that role and a password first",
 }
 const BUSY: Refusal = { type: "/problems/accounts-busy", title: "The accounts are busy" }
+const NEEDED: Refusal = { type: "/problems/proof-needed", title: "This needs your password again", setting: "proof" }
+const WRONG: Refusal = { type: "/problems/unauthenticated", title: "That is not the password", setting: "proof" }
 const TOKEN: Refusal = { type: "/problems/proof-needed", title: "This needs a person who is logged in" }
 const IN_QUESTION: [string, AccountRow, "turnOff" | "turnOn", number, Refusal][] = [
   ["the last administrator", { ...GRACE, role: "admin" }, "turnOff", 409, LAST],
@@ -205,11 +210,12 @@ test("an account that is gone gives a toast and a new read, for both questions",
   }
 })
 
+const offline = (): Response => {
+  throw new TypeError("Failed to fetch")
+}
+
 test("a switch with no answer says so, closes the question and reads the lists again", async () => {
   const user = userEvent.setup()
-  const offline = (): Response => {
-    throw new TypeError("Failed to fetch")
-  }
   const { calls } = playServer(GRACE, { first: [offline] })
   open()
   await pick(user, "accounts.turnOff")
@@ -223,6 +229,47 @@ test("a switch with no answer says so, closes the question and reads the lists a
   await waitFor(() => assert.equal(lists(calls), reads + 1))
   await focusOnTab()
 })
+
+test("the form with no answer says so, closes, and gives the focus to the tab", async () => {
+  const user = userEvent.setup()
+  const { calls } = playServer({ ...OFF, role: "admin" }, { first: [offline] })
+  const page = open()
+  await pick(user, "accounts.turnOn")
+  const reads = lists(calls)
+  await user.type(own(await screen.findByRole("dialog", FORM)), `${OWN_PASSWORD}{Enter}`)
+  await closed("dialog")
+  assert.deepEqual(
+    toasts.map(([kind]) => kind),
+    ["failed"],
+  )
+  await waitFor(() => assert.equal(lists(calls), reads + 1))
+  await focusOnTab()
+  assertNoPassword(page)
+})
+
+const LATE: [string, AccountRow, "turnOff" | "turnOn", number, Refusal][] = [
+  ["the question", GRACE, "turnOff", 503, BUSY],
+  ["the question that needs a password", OFF, "turnOn", 403, NEEDED],
+  ["the form", { ...OFF, role: "admin" }, "turnOn", 503, BUSY],
+  ["the form with a wrong password", { ...OFF, role: "admin" }, "turnOn", 401, WRONG],
+]
+for (const [name, row, key, status, refusal] of LATE) {
+  test(`a refusal (${status}) of ${name} gets a toast where the page went before it came`, async () => {
+    const user = userEvent.setup()
+    let answer = () => {}
+    const held = new Promise<Response>((resolve) => (answer = () => resolve(problem(status, refusal))))
+    const { calls } = playServer(row, { first: [() => held] })
+    const page = open()
+    await pick(user, `accounts.${key}`)
+    if (row.role === "admin") await user.type(own(await screen.findByRole("dialog", FORM)), `${OWN_PASSWORD}{Enter}`)
+    else await press(user, await screen.findByRole("alertdialog", title(key)), `accounts.${key}`)
+    await waitFor(() => assert.equal(bodies(calls).length, 1))
+    page.unmount()
+    assert.deepEqual(toasts, [])
+    answer()
+    await waitFor(() => assert.deepEqual(toasts, [["failed", refusal.title]]))
+  })
+}
 
 test("Turn on of an operator asks, sends no proof, and says that its token works again", async () => {
   const user = userEvent.setup()
@@ -262,9 +309,6 @@ for (const [name, row, groups] of RIGHTS) {
     assertNoPassword(page)
   })
 }
-
-const NEEDED: Refusal = { type: "/problems/proof-needed", title: "This needs your password again", setting: "proof" }
-const WRONG: Refusal = { type: "/problems/unauthenticated", title: "That is not the password", setting: "proof" }
 
 test("where the server asks for the password after the question, the form takes its place", async () => {
   const user = userEvent.setup()

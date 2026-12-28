@@ -182,8 +182,8 @@ account off.
 3. If the account is an administrator, by its own role or by a group, a panel opens. Type the password that
    you log in with in "Your password", and click "Turn on". See [Your password](#your-password).
 
-The tokens of the account work again at once, and so does its password. A message says how many tokens work
-again, such as "Turned on the account bob, and its 2 tokens work again".
+The tokens of the account work again at once. If the account has a password, that works again too. A
+message says how many tokens work again, such as "Turned on the account bob, and its 2 tokens work again".
 
 Did you turn the account off because another person knew its password or a token? Then set a new password
 before you turn it on. A new password ends every token of the account, and the account stays off until you

@@ -181,7 +181,7 @@ export const ACCOUNTS_WORDS: readonly (readonly [string, string])[] = [
   ["accounts.turnOn", "Turn on"],
   ["accounts.turnOnTitle", "Turn on the account {{name}}?"],
   ["accounts.turnOnForm", "Turn on the account {{name}}"],
-  ["accounts.turnOnDescription", "Its tokens work again at once, and so does its password."],
+  ["accounts.turnOnDescription", "Its tokens work again at once. If it has a password, that works again too."],
   [
     "accounts.turnOnPasswordHelp",
     "The password that you log in with, not the one of this account. The account has the rights of an administrator, so the server asks for it.",

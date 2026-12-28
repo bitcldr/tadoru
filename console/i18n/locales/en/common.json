@@ -1655,7 +1655,7 @@
     "turnOn": "Turn on",
     "turnOnTitle": "Turn on the account {{name}}?",
     "turnOnForm": "Turn on the account {{name}}",
-    "turnOnDescription": "Its tokens work again at once, and so does its password.",
+    "turnOnDescription": "Its tokens work again at once. If it has a password, that works again too.",
     "turnOnPasswordHelp": "The password that you log in with, not the one of this account. The account has the rights of an administrator, so the server asks for it.",
     "turnedOn": "Turned on the account {{name}}",
     "turnedOnTokens_one": "Turned on the account {{name}}, and its token works again",

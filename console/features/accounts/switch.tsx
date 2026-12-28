@@ -43,6 +43,7 @@ export function useAccountSwitch(tab: RefObject<HTMLElement | null>): AccountSwi
   // The form that is open, with the refusal of the question that it follows.
   const [form, setForm] = useState<TurnOnForm | null>(null)
   const [sending, setSending] = useState(false)
+  const alive = useUnmountSignal()
   const { asked, ask, busy, problem, question } = useQuestion<Named & { off: boolean }>({
     tab,
     send: async ({ id, name, off }) => {
@@ -53,8 +54,9 @@ export function useAccountSwitch(tab: RefObject<HTMLElement | null>): AccountSwi
           : turnedOnPhrase(name, answer.data.tokens_again)
         saved(textOf(done, t))
       } else if (answer.problem.status === 404) info(t("accounts.gone"))
-      // No answer came, so the question closes and the lists say what happened. A refusal stays in the question.
-      else if (changedLists(answer)) failed(answer.problem, t)
+      // No answer came, so the question closes and the lists say what happened. A refusal stays in the question,
+      // and needs a toast only where the page has gone.
+      else if (changedLists(answer) || alive().aborted) failed(answer.problem, t)
       return answer
     },
     refused: (refusal, { id, name, off }) => {
@@ -144,6 +146,8 @@ function TurnOnFields({ form, open, busy, setBusy, onDone }: TurnOnFieldsProps) 
       .finally(() => setBusy(false))
     if (answer.ok) saved(textOf(turnedOnPhrase(form.name, answer.data.tokens_again), t))
     else if (answer.problem.status === 404) info(t("accounts.gone"))
+    // As in the question: with no answer the switch can have worked, and a form that went shows no refusal.
+    else if (changedLists(answer) || alive().aborted) failed(answer.problem, t)
     else {
       if (own.takes(answer.problem)) return
       setProblem(answer.problem)
