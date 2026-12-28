@@ -238,15 +238,14 @@ function PlainStep({ title, busy = false, children, action }: PlainStepProps) {
   )
 }
 
-type ExpiredStepProps = { problem: Problem | null; unsure: boolean; onAgain: () => void }
+type ExpiredStepProps = { unsure: boolean; onAgain: () => void }
 
-// The secret is gone, with the refusal that says why, where one did.
-export function ExpiredStep({ problem, unsure, onAgain }: ExpiredStepProps) {
+// The secret is gone.
+export function ExpiredStep({ unsure, onAgain }: ExpiredStepProps) {
   const { t } = useTranslation()
   const again = <Button onClick={onAgain}>{t("factor.startAgain")}</Button>
   return (
     <PlainStep title={t("factor.expired")} action={again}>
-      <ProblemLines problem={problem} />
       <p className="text-sm">{t(unsure ? "factor.expiredUnsure" : "factor.expiredHelp")}</p>
     </PlainStep>
   )

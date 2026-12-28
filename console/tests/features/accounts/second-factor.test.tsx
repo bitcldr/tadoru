@@ -240,15 +240,19 @@ test("a secret that another tab replaced gives Start again, with the password fi
   assert.deepEqual(JSON.parse(String(callsTo(calls, "PUT", TOTP)[1]?.init.body)), { enrollment: "e2", code: "123456" })
 })
 
-test("a server that cannot open the secret says so, with Start again", async () => {
+test("a server with no key for the secret says so, and the same secret and code work once it has one", async () => {
   const user = userEvent.setup()
-  play({ put: [() => refuse(503, "no-seal-key")] })
+  const { calls } = play({ put: [() => refuse(503, "no-seal-key"), () => json(ON)] })
   openPage()
   const box = await toScan(user)
+  const reads = callsTo(calls, "GET", "/api/session").length
   await sendCode(user, box)
-  await heading(box, "factor.expired")
   await says(box, "The title")
-  assert.equal(document.body.innerHTML.includes(SECRET), false)
+  assert.equal(field(box, "factor.secret").value, SECRET)
+  // Nothing changed, so no read has to say how it ended.
+  assert.equal(callsTo(calls, "GET", "/api/session").length, reads)
+  await sendCode(user, box)
+  await heading(box, "factor.codesStep")
 })
 
 test("the secret goes after ten minutes, and not while its code is on the way", async () => {

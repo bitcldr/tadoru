@@ -11,13 +11,7 @@ import { usePageHide } from "@/hooks/use-page-hide"
 import { useUnmountSignal } from "@/hooks/use-unmount-signal"
 import { codeRefusal } from "@/lib/api/code"
 import { endsSession, type Problem } from "@/lib/api/problem"
-import {
-  askFactor,
-  type Enrollment,
-  ENROLLMENT_REPLACED_PROBLEM_TYPE,
-  type FactorFound,
-  NO_SEAL_KEY_PROBLEM_TYPE,
-} from "@/lib/api/second-factor"
+import { askFactor, type Enrollment, ENROLLMENT_REPLACED_PROBLEM_TYPE, type FactorFound } from "@/lib/api/second-factor"
 import { runSecret } from "@/lib/api/secret-change"
 import { warned } from "@/lib/feedback/toast"
 import * as session from "@/lib/session/store"
@@ -33,19 +27,19 @@ type Seed = Enrollment & { until: number }
 
 // - password: the password of the user. `again` is true after "Start again".
 // - scan: the QR code, the secret and the field for its first code.
-// - expired: the secret is gone. `problem` is a refusal that says why.
+// - expired: the secret is gone.
 // - codes: the factor is on, with its recovery codes.
 // - lost: the factor is on, and its recovery codes did not arrive.
 // - unknown: nobody can say yet whether the factor is on. The secret stays for its time, or is gone (null).
 type Step =
   | { kind: "password"; again: boolean }
   | { kind: "scan"; seed: Seed }
-  | { kind: "expired"; problem: Problem | null }
+  | { kind: "expired" }
   | { kind: "codes"; codes: readonly string[]; ended: number }
   | { kind: "lost" }
   | { kind: "unknown"; seed: Seed | null }
 
-const EXPIRED: Step = { kind: "expired", problem: null }
+const EXPIRED: Step = { kind: "expired" }
 
 const seedOf = (step: Step): Seed | null => ("seed" in step ? step.seed : null)
 
@@ -139,8 +133,8 @@ function FactorSteps({ account, user, open, busy, setBusy, onClose }: Busy & Omi
       const isOpen = answer.found === "off" || answer.found === "failed"
       if (isOpen && alive().aborted) warn("factor.unsureUnseen")
       if (takeFound(answer.found)) return null
-    } else if (problem.type === ENROLLMENT_REPLACED_PROBLEM_TYPE || problem.type === NO_SEAL_KEY_PROBLEM_TYPE) {
-      setStep(problem.type === NO_SEAL_KEY_PROBLEM_TYPE ? { kind: "expired", problem } : EXPIRED)
+    } else if (problem.type === ENROLLMENT_REPLACED_PROBLEM_TYPE) {
+      setStep(EXPIRED)
       return null
     } else if (codeRefusal(problem) === null && endsSession(problem)) warnEnded()
     // The page hid while the code was on its way, so the secret is gone.
@@ -201,14 +195,7 @@ function FactorSteps({ account, user, open, busy, setBusy, onClose }: Busy & Omi
       )
     }
     case "expired":
-      return (
-        <ExpiredStep
-          key="expired"
-          problem={step.problem}
-          unsure={unsure}
-          onAgain={() => setStep({ kind: "password", again: true })}
-        />
-      )
+      return <ExpiredStep key="expired" unsure={unsure} onAgain={() => setStep({ kind: "password", again: true })} />
     case "codes":
       return <CodesStep key="codes" codes={step.codes} ended={step.ended} user={user} onKept={onClose} />
     case "lost":

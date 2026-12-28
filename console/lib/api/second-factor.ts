@@ -23,7 +23,7 @@ export const ENROLLMENT_REPLACED_PROBLEM_TYPE = "/problems/enrollment-replaced"
 export const FACTOR_ON_PROBLEM_TYPE = "/problems/factor-on"
 // No second factor of the account is on.
 export const FACTOR_OFF_PROBLEM_TYPE = "/problems/factor-off"
-// The server has no key that opens the seed.
+// The server has no key for the seed now. Nothing changed, the code did not count, and the seed still waits.
 export const NO_SEAL_KEY_PROBLEM_TYPE = "/problems/no-seal-key"
 
 // What a read of the session says of the factor after an answer that left it open.

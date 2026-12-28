@@ -137,6 +137,9 @@ To close the panel before the end:
   ends the wait.
 - "The clock of the server is wrong, so it cannot read a code.": an administrator must set the clock of the
   server first.
+- "The server cannot keep a second factor now": the server lost its key file, and its log says why.
+  Nothing changed, and your code did not count. An administrator must put the file back. Then send the next code, or
+  start again if the 10 minutes are over.
 - "This secret does not work any more.": the 10 minutes are over, you left the page, or you started again in
   another tab. Delete the entry in your app, and click "Start again". If the panel says that the second factor
   can be on all the same, keep the entry until your next login.
