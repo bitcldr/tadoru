@@ -15,8 +15,7 @@ import type { SentOutcome } from "../../../lib/drafts/save.ts"
 import { sameValue } from "../../../lib/drafts/values.ts"
 import type { Notice } from "../../../lib/feedback/toast.ts"
 import type { Phrase } from "../../../lib/phrase.ts"
-import { canWrite, type Role } from "../../../lib/session/store.ts"
-import { canChangeZone } from "../../../lib/zone-rights.ts"
+import { takesChange, type ZoneRights } from "../../../lib/zone-rights.ts"
 import { KEPT_NOWHERE } from "../records/records-outcome.ts"
 
 // One row of the panel, in the order of the panel.
@@ -168,24 +167,30 @@ export function transfersNote(zone: Pick<ZoneRow, "serving" | "anames">): Phrase
   return null
 }
 
-// An `operator` or an `admin` changes the settings of a primary zone that is
+// An account with `settings` changes them on a primary zone that is
 // not frozen, of a catalog zone, and of a secondary zone or a secondary
 // catalog, because the route refuses a stub and a frozen zone. A secondary
 // is never frozen. A member of a secondary catalog has no panel. A zone that
 // is off can change them.
-export function canChangeTransfers(zone: Pick<ZoneRow, "kind" | "state" | "made_by">, role: Role | null): boolean {
-  return role !== null && zone.made_by === undefined && canChangeZone(zone, role)
+export function canChangeTransfers(
+  zone: Pick<ZoneRow, "kind" | "state" | "made_by">,
+  rights: Pick<ZoneRights, "settings">,
+): boolean {
+  return rights.settings && zone.made_by === undefined && takesChange(zone)
 }
 
 // What the panel offers in its header: "Edit" where canChangeTransfers
 // holds, the line "Thaw the zone first." for a writer of a frozen primary
-// zone, and nothing for a viewer and for a stub.
+// zone, and nothing for another account and for a stub.
 export type TransfersEdit = "edit" | "thawFirst" | "none"
 
-export function transfersEdit(zone: Pick<ZoneRow, "kind" | "state" | "made_by">, role: Role | null): TransfersEdit {
-  if (canChangeTransfers(zone, role)) return "edit"
+export function transfersEdit(
+  zone: Pick<ZoneRow, "kind" | "state" | "made_by">,
+  rights: Pick<ZoneRights, "settings">,
+): TransfersEdit {
+  if (canChangeTransfers(zone, rights)) return "edit"
   // A writer of a primary zone that cannot change it holds a frozen zone.
-  return role !== null && canWrite(role) && zone.kind === "primary" ? "thawFirst" : "none"
+  return rights.settings && zone.kind === "primary" ? "thawFirst" : "none"
 }
 
 // The inputs of the drawer "Transfers and NOTIFY". Each setting keeps its

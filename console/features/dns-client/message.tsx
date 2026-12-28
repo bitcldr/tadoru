@@ -7,6 +7,8 @@ import type { DnsClientMessage, DnsClientReply } from "@/lib/api/dns-client"
 import { formatCount } from "@/lib/format"
 import { textOf } from "@/lib/phrase"
 import { AddToZone } from "@/features/dns-client/add-drawer"
+import { useSession } from "@/contexts/session"
+import { canSomeZone } from "@/lib/session/rights"
 import { type EdnsFacts, ednsShown, headerFacts, sectionsOf } from "@/features/dns-client/reply"
 import { canAdd } from "@/features/dns-client/zone-pick"
 
@@ -116,12 +118,14 @@ function EdnsLines({ facts: edns }: { facts: EdnsFacts }) {
 function Records({ reply, message }: { reply: DnsClientReply; message: DnsClientMessage }) {
   const { t, i18n } = useTranslation()
   const { tooLarge, sections } = sectionsOf(reply)
+  // Without a zone that the account can change, the drawer would offer none.
+  const adds = canSomeZone(useSession(), "modify")
   const ttlInfo = t("dnsClient.ttlInfo")
   return (
     <div className="flex flex-col gap-4 border-t pt-5">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="text-base font-semibold">{t("dnsClient.sections.title")}</h2>
-        {canAdd(message) ? <AddToZone message={message} /> : null}
+        {adds && canAdd(message) ? <AddToZone message={message} /> : null}
       </div>
       {tooLarge ? <p className="text-muted-foreground max-w-prose">{t("dnsClient.sections.tooLarge")}</p> : null}
       {sections.map((section) => (

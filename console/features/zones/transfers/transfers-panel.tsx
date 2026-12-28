@@ -8,7 +8,8 @@ import { NavLink } from "@/components/nav/link"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
 import { useApi } from "@/contexts/api"
-import { useSession } from "@/contexts/session"
+import { useCan } from "@/hooks/use-can"
+import { useZoneRights } from "@/hooks/use-zone-rights"
 import { type ServerSettings, type Settings, settingsQuery } from "@/lib/api/settings"
 import type { ZoneRow } from "@/lib/api/zones"
 import { textOf } from "@/lib/phrase"
@@ -45,10 +46,10 @@ import { TRANSFERS_PANEL_ID } from "@/features/zones/view"
 // or a secondary catalog (hasTransfers of view.ts): who can transfer the zone,
 // the servers that it notifies, and the two serials that the serial witness
 // keeps for its apex. The limits of the drawer come from the OpenAPI
-// document, so there is no panel while it cannot be read. An `operator` or an
-// `admin` gets "Edit", which opens the drawer of transfers-form.tsx. A writer
-// of a frozen zone gets the line "Thaw the zone first." in its place, and a
-// viewer gets neither. `tag` is the tag of the read of the zone, for the save.
+// document, so there is no panel while it cannot be read. An account that
+// can change the settings gets "Edit", which opens the drawer of transfers-form.tsx. A writer
+// of a frozen zone gets the line "Thaw the zone first." in its place, and
+// another account gets neither. `tag` is the tag of the read of the zone, for the save.
 export function TransfersPanel({ zone, tag }: { zone: ZoneRow; tag: string | undefined }) {
   const api = useApi()
   if (api.kind === "error") return null
@@ -80,8 +81,7 @@ type PanelProps = {
 function Panel({ zone, tag, rows, lines, serials, limits }: PanelProps) {
   const { t } = useTranslation()
   const note = transfersNote(zone)
-  const role = useSession()?.identity.role ?? null
-  const edit = transfersEdit(zone, role)
+  const edit = transfersEdit(zone, useZoneRights(zone.name))
   const [open, setOpen] = useState(false)
   const name = withoutFinalDot(zone.name)
   const save = useZoneSettingsSave<TransfersBody, TransfersStep>({ id: zone.id, name, open, step: transfersStep })
@@ -89,7 +89,8 @@ function Panel({ zone, tag, rows, lines, serials, limits }: PanelProps) {
   // The read of GET /api/server runs only where a row takes the value of
   // [zones]. The DNS page and the panel share its query, so the read is one
   // cache entry.
-  const dns = useQuery({ ...settingsQuery("server"), enabled: readsDnsSettings(lines) })
+  const seesDns = useCan("resolver", "view")
+  const dns = useQuery({ ...settingsQuery("server"), enabled: seesDns && readsDnsSettings(lines) })
   return (
     <PanelSection
       id={TRANSFERS_PANEL_ID}
@@ -186,9 +187,10 @@ function SerialRow({ line }: { line: SerialLine }) {
 // The value of [zones] for a row that takes it, with a link to the DNS page:
 // gray while the first read runs, and "Try again" where a read fails. A
 // later read that fails keeps the old entries, with the line of the failure
-// under them (dnsView).
+// under them (dnsView). An account that cannot see the DNS settings gets a line that says so.
 function DnsEntries({ row, dns }: { row: TransfersLine["row"]; dns: DnsRead }) {
   const { t } = useTranslation()
+  const seesDns = useCan("resolver", "view")
   const view = dnsView(row, dns)
   const failure = (
     <div role="alert" className="flex flex-col items-start gap-2">
@@ -198,6 +200,7 @@ function DnsEntries({ row, dns }: { row: TransfersLine["row"]; dns: DnsRead }) {
       </Button>
     </div>
   )
+  if (!seesDns) return <p className="text-muted-foreground">{t("feedback.closedList")}</p>
   if (view.kind === "failed") return failure
   if (view.kind !== "loading") {
     return (

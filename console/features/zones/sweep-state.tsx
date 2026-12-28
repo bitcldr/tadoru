@@ -19,7 +19,7 @@ const RESUME_LINE_ID = "zone-clock-resume-line"
 
 // The state of the removal of the records at their expiry times, under the header of the page of a
 // zone: the line of `sweepLine`, in its color. Where a hold of the zone clock keeps the records, a
-// writing role (`resume`) gets "Resume the zone clock", with a question first. The line of its
+// person who can change the settings (`resume`) gets "Resume the zone clock", with a question first. The line of its
 // answer stays after the read that follows, also where that read takes the button away. After a
 // resume that worked, the server still says `clock` or `outage` until it looks at the zones again,
 // so the green answer stands alone in place of that line and of the button.

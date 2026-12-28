@@ -7,7 +7,6 @@ import { FoundRows } from "@/components/tables/found-rows"
 import { type ColumnClass, DataTable } from "@/components/tables/data-table"
 import { PhoneLabel } from "@/components/tables/phone-label"
 import { Button } from "@/components/ui/button"
-import { useSession } from "@/contexts/session"
 import type { MadeMembers, RefusedMember } from "@/features/zones/catalog/made-members"
 import { MembersTable } from "@/features/zones/catalog/members-table"
 import { EditScope } from "@/features/zones/catalog/scope-edit"
@@ -16,12 +15,12 @@ import { useRelease } from "@/features/zones/catalog/use-release"
 import { PanelItem, PanelList, PanelWord } from "@/features/zones/panel-parts"
 import { ZoneQuestion } from "@/features/zones/zone-question"
 import { textOf } from "@/lib/phrase"
-import { canWrite } from "@/lib/session/store"
+import { useZoneRights } from "@/hooks/use-zone-rights"
 
 // The panel "Members" of a secondary catalog: where the catalog stands and what holds its sync
 // back, then the members that it made, then the zones of its list that it refused. Its primary
-// decides the list, so no role changes a member here. A writing role has "Release change" on a change
-// that waits, and "Edit" for the names and the limit. `name` is the name of the catalog, with no final
+// decides the list, so no account changes a member here. An account that can change the
+// settings has "Release change" on a change that waits, and "Edit" for the names and the limit. `name` is the name of the catalog, with no final
 // dot, `tag` the tag of its read, and `primaries` the servers that it copies its list from.
 type MadeMembersPanelProps = {
   id: string
@@ -33,8 +32,7 @@ type MadeMembersPanelProps = {
 
 export function MadeMembersPanel({ id, name, made, tag, primaries }: MadeMembersPanelProps) {
   const { t } = useTranslation()
-  const role = useSession()?.identity.role ?? null
-  const writer = role !== null && canWrite(role)
+  const writer = useZoneRights(name).settings
   const release = useRelease({ id, name })
   const releaseButton = useRef<HTMLButtonElement>(null)
   const headingId = useId()

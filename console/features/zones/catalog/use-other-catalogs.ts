@@ -14,7 +14,7 @@ export type OtherCatalogReads = {
   retrying: boolean
 }
 
-// The reads of the other catalog zones, for a writing role on the page of a
+// The reads of the other catalog zones, for an account that can change the settings on the page of a
 // catalog zone: the list of the zones, then each other zone of kind
 // `catalog`. The read of a primary does not name its catalog zone, so this
 // is how the page knows which zones another catalog zone lists. A viewer

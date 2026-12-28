@@ -4,13 +4,13 @@ import { useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import { useSavedToast } from "@/features/zones/use-remove-zone"
+import { useAuditAction } from "@/hooks/use-audit-action"
 import { useUnmountSignal } from "@/hooks/use-unmount-signal"
 import type { Result } from "@/lib/api/client"
 import type { Problem } from "@/lib/api/problem"
 import type { Guard } from "@/lib/api/settings"
 import { changeZone, freezeZone, removeZone, replaceRecords, thawZone } from "@/lib/api/zones"
 import { failed, notify, saved } from "@/lib/feedback/toast"
-import { revisionHref } from "@/lib/drafts/form"
 import { sendKeyed, type SentOutcome } from "@/lib/drafts/save"
 import { dropPending, pendingAfterSend, sentFor, startPending, type ZonePending } from "@/features/zones/add"
 import type { ZoneAction } from "@/features/zones/outcome"
@@ -52,6 +52,7 @@ const NO_REPLACE: ReplaceShown = { problem: null, line: null, count: 0 }
 export function useZoneChange({ id, name, tag, pendingRef, onRecordsReset, onTurned, names }: Options) {
   const { t } = useTranslation()
   const navigate = useNavigate()
+  const inAudit = useAuditAction()
   const alive = useUnmountSignal()
   const savedToast = useSavedToast()
   const { mutateAsync, reset } = useMutation(zoneChange())
@@ -150,10 +151,7 @@ export function useZoneChange({ id, name, tag, pendingRef, onRecordsReset, onTur
     if (outcome === null) return
     if (outcome.kind === "saved") {
       const { revision } = outcome.answer
-      saved(t("zones.removed", { name }), {
-        label: t("settings.showInAudit"),
-        onClick: () => void navigate(revisionHref(revision)),
-      })
+      saved(t("zones.removed", { name }), inAudit(revision))
       // The zone is gone, so the page goes back to the list and reads nothing.
       void navigate({ to: "/zones/", ignoreBlocker: true })
       return

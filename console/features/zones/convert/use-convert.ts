@@ -3,11 +3,11 @@ import { useNavigate } from "@tanstack/react-router"
 import { useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
+import { useAuditAction } from "@/hooks/use-audit-action"
 import { useUnmountSignal } from "@/hooks/use-unmount-signal"
 import { keys as cacheKeys, startChange } from "@/lib/api/keys"
 import { checkConvert, type Converted, type ConvertZone } from "@/lib/api/zones"
 import { checkSignal } from "@/lib/drafts/check"
-import { revisionHref } from "@/lib/drafts/form"
 import { failedPhrase, info, saved } from "@/lib/feedback/toast"
 import { convertChange } from "@/features/zones/reads"
 import {
@@ -51,6 +51,7 @@ export type CheckAnswer = (Exclude<ConvertCheck, { kind: "checking" }> | { kind:
 export function useConvert({ id, name, onLanded }: Options) {
   const { t } = useTranslation()
   const navigate = useNavigate()
+  const inAudit = useAuditAction()
   const client = useQueryClient()
   const alive = useUnmountSignal()
   const { mutateAsync, reset } = useMutation(convertChange(id))
@@ -78,11 +79,7 @@ export function useConvert({ id, name, onLanded }: Options) {
       answer.dropped.length === 0 ? null : t("zones.convert.savedDropped", { keys: answer.dropped.join(", ") }),
     ].filter((line) => line !== null)
     const phrase = savedPhrase(targetOfBody(body), name, answer.revision)
-    saved(
-      t(phrase.key, phrase.values),
-      { label: t("settings.showInAudit"), onClick: () => void navigate(revisionHref(answer.revision)) },
-      lines.length > 0 ? lines.join(" ") : undefined,
-    )
+    saved(t(phrase.key, phrase.values), inAudit(answer.revision), lines.length > 0 ? lines.join(" ") : undefined)
     if (answer.zone !== id) {
       void navigate({ to: "/zones/$id/", params: { id: answer.zone }, replace: true, ignoreBlocker: true })
     }

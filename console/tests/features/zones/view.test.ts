@@ -26,6 +26,7 @@ import {
   zoneTab,
   zoneTabs,
 } from "../../../features/zones/view.ts"
+import { ADMIN, NONE, OPERATOR, VIEWER, ZONE_OWNER, ZONE_WRITER } from "../../helpers.ts"
 
 const NOW = Date.UTC(2026, 9, 21, 12, 0, 0)
 const NOW_S = NOW / 1000
@@ -260,32 +261,32 @@ test("a row keeps its kind and state for the menu", () => {
   assert.deepEqual([stub?.rawKind, stub?.rawState], ["stub", "static"])
 })
 
-test("the menu of a row follows the role, the kind and the freeze", () => {
+test("the menu of a row follows the rights, the kind and the freeze", () => {
   const plain = { kind: "primary", state: "dynamic" } as const
   const frozen = { kind: "primary", state: "frozen" } as const
   const stub = { kind: "stub", state: "static" } as const
-  assert.equal(rowMenu(plain, "operator"), "remove")
-  assert.equal(rowMenu(plain, "admin"), "remove")
-  assert.equal(rowMenu(plain, "viewer"), "none")
-  assert.equal(rowMenu(plain, null), "none")
-  assert.equal(rowMenu(stub, "admin"), "none")
-  assert.equal(rowMenu(frozen, "admin"), "thawFirst")
-  assert.equal(rowMenu(frozen, "viewer"), "none")
+  assert.equal(rowMenu(plain, OPERATOR), "remove")
+  assert.equal(rowMenu(plain, ADMIN), "remove")
+  assert.equal(rowMenu(plain, VIEWER), "none")
+  assert.equal(rowMenu(plain, NONE), "none")
+  assert.equal(rowMenu(stub, ADMIN), "none")
+  assert.equal(rowMenu(frozen, ADMIN), "thawFirst")
+  assert.equal(rowMenu(frozen, VIEWER), "none")
 })
 
 test("zoneMenu offers turn, freeze, import, replace, change of kind and remove to a writer on a static primary zone", () => {
   const on = { kind: "primary", state: "static", enabled: true } as const
   const off = { ...on, enabled: false } as const
-  assert.deepEqual(zoneMenu(on, "operator"), ["turnOff", "freeze", "importRecords", "replace", "convert", "remove"])
-  assert.deepEqual(zoneMenu(on, "admin"), ["turnOff", "freeze", "importRecords", "replace", "convert", "remove"])
+  assert.deepEqual(zoneMenu(on, OPERATOR), ["turnOff", "freeze", "importRecords", "replace", "convert", "remove"])
+  assert.deepEqual(zoneMenu(on, ADMIN), ["turnOff", "freeze", "importRecords", "replace", "convert", "remove"])
   // A zone that is off refuses a change of its records, so it has no import. It can change its kind.
-  assert.deepEqual(zoneMenu(off, "admin"), ["turnOn", "freeze", "replace", "convert", "remove"])
+  assert.deepEqual(zoneMenu(off, ADMIN), ["turnOn", "freeze", "replace", "convert", "remove"])
 })
 
 test("zoneMenu gives the line to replace on the server for a dynamic zone, on or off", () => {
   const on = { kind: "primary", state: "dynamic", enabled: true } as const
   // The import goes through the journal, so a zone that takes updates has it.
-  assert.deepEqual(zoneMenu(on, "operator"), [
+  assert.deepEqual(zoneMenu(on, OPERATOR), [
     "turnOff",
     "freeze",
     "importRecords",
@@ -293,7 +294,7 @@ test("zoneMenu gives the line to replace on the server for a dynamic zone, on or
     "convert",
     "remove",
   ])
-  assert.deepEqual(zoneMenu({ ...on, enabled: false }, "admin"), [
+  assert.deepEqual(zoneMenu({ ...on, enabled: false }, ADMIN), [
     "turnOn",
     "freeze",
     "updatesOnServer",
@@ -304,13 +305,13 @@ test("zoneMenu gives the line to replace on the server for a dynamic zone, on or
 
 test("zoneMenu of a frozen zone offers thaw and the line to thaw first", () => {
   const frozen = { kind: "primary", state: "frozen", enabled: true } as const
-  assert.deepEqual(zoneMenu(frozen, "operator"), ["thaw", "thawFirst"])
+  assert.deepEqual(zoneMenu(frozen, OPERATOR), ["thaw", "thawFirst"])
 })
 
 // A stop clears the freeze of the zone that the server shows, so the menu cannot offer the thaw.
 test("zoneMenu of a stopped primary zone offers no thaw, even where its files are frozen", () => {
   const stopped = { kind: "primary", state: "static", serving: "stopped", enabled: true } as const
-  const items: string[] = zoneMenu(stopped, "admin")
+  const items: string[] = zoneMenu(stopped, ADMIN)
   assert.deepEqual(
     items.filter((item) => item.startsWith("thaw")),
     [],
@@ -318,13 +319,31 @@ test("zoneMenu of a stopped primary zone offers no thaw, even where its files ar
   assert.equal(items.includes("freeze"), true)
 })
 
-test("zoneMenu is empty for a viewer, no role, a stub with no source and a kind it does not know", () => {
+test("a right on one zone gives its records and its state, and no turn, no change of kind and no line for them", () => {
   const live = { kind: "primary", state: "static", enabled: true } as const
-  assert.deepEqual(zoneMenu(live, "viewer"), [])
-  assert.deepEqual(zoneMenu(live, null), [])
-  assert.deepEqual(zoneMenu({ kind: "stub", state: "static", enabled: true }, "admin"), [])
-  assert.deepEqual(zoneMenu({ kind: "local_root", state: "static", enabled: true }, "admin"), [])
-  assert.deepEqual(zoneMenu({ ...STUB, kind: "stub", state: "static", enabled: true }, "viewer"), [])
+  const frozen = { ...live, state: "frozen" } as const
+  assert.deepEqual(zoneMenu(live, ZONE_WRITER), ["freeze", "importRecords", "replace"])
+  assert.deepEqual(zoneMenu({ ...live, state: "dynamic" }, ZONE_WRITER), ["freeze", "importRecords", "updatesOnServer"])
+  assert.deepEqual(zoneMenu({ ...live, enabled: false }, ZONE_WRITER), ["freeze", "replace"])
+  assert.deepEqual(zoneMenu(frozen, ZONE_WRITER), ["thaw"])
+  assert.deepEqual(zoneMenu({ kind: "secondary", state: "static", enabled: true }, ZONE_WRITER), [])
+  assert.deepEqual(zoneMenu({ ...STUB, kind: "stub", state: "static", enabled: true }, ZONE_WRITER), [])
+  assert.equal(rowMenu(live, ZONE_WRITER), "none")
+  assert.equal(rowMenu(frozen, ZONE_WRITER), "none")
+  // "Remove" on the one zone adds the removal alone.
+  assert.deepEqual(zoneMenu(live, ZONE_OWNER), ["freeze", "importRecords", "replace", "remove"])
+  assert.deepEqual(zoneMenu(frozen, ZONE_OWNER), ["thaw", "thawFirst"])
+  assert.equal(rowMenu(live, ZONE_OWNER), "remove")
+  assert.equal(rowMenu(frozen, ZONE_OWNER), "thawFirst")
+})
+
+test("zoneMenu is empty for a viewer, no account, a stub with no source and a kind it does not know", () => {
+  const live = { kind: "primary", state: "static", enabled: true } as const
+  assert.deepEqual(zoneMenu(live, VIEWER), [])
+  assert.deepEqual(zoneMenu(live, NONE), [])
+  assert.deepEqual(zoneMenu({ kind: "stub", state: "static", enabled: true }, ADMIN), [])
+  assert.deepEqual(zoneMenu({ kind: "local_root", state: "static", enabled: true }, ADMIN), [])
+  assert.deepEqual(zoneMenu({ ...STUB, kind: "stub", state: "static", enabled: true }, VIEWER), [])
 })
 
 const STUB = {
@@ -332,32 +351,32 @@ const STUB = {
 } as const satisfies Partial<ZoneRow>
 
 test("zoneMenu of a stub, learned or static, on or off, offers the change of kind alone", () => {
-  assert.deepEqual(zoneMenu({ ...STUB, kind: "stub", state: "static", enabled: true }, "operator"), ["convert"])
-  assert.deepEqual(zoneMenu({ ...STUB, kind: "stub", state: "frozen", enabled: false }, "admin"), ["convert"])
+  assert.deepEqual(zoneMenu({ ...STUB, kind: "stub", state: "static", enabled: true }, OPERATOR), ["convert"])
+  assert.deepEqual(zoneMenu({ ...STUB, kind: "stub", state: "frozen", enabled: false }, ADMIN), ["convert"])
   const listed = { stub: { ...STUB.stub, source: "static" } } as const
-  assert.deepEqual(zoneMenu({ ...listed, kind: "stub", state: "static", enabled: true }, "admin"), ["convert"])
+  assert.deepEqual(zoneMenu({ ...listed, kind: "stub", state: "static", enabled: true }, ADMIN), ["convert"])
 })
 
 test("the menus of a secondary: the turn, the change of kind and the removal", () => {
   const copy = { kind: "secondary", state: "static", enabled: true } as const
-  for (const role of ["operator", "admin"] as const) {
-    assert.deepEqual(zoneMenu(copy, role), ["turnOff", "convert", "remove"])
-    assert.deepEqual(zoneMenu({ ...copy, enabled: false }, role), ["turnOn", "convert", "remove"])
-    assert.equal(rowMenu(copy, role), "remove")
+  for (const rights of [OPERATOR, ADMIN]) {
+    assert.deepEqual(zoneMenu(copy, rights), ["turnOff", "convert", "remove"])
+    assert.deepEqual(zoneMenu({ ...copy, enabled: false }, rights), ["turnOn", "convert", "remove"])
+    assert.equal(rowMenu(copy, rights), "remove")
   }
-  assert.deepEqual(zoneMenu(copy, "viewer"), [])
-  assert.equal(rowMenu(copy, "viewer"), "none")
+  assert.deepEqual(zoneMenu(copy, VIEWER), [])
+  assert.equal(rowMenu(copy, VIEWER), "none")
 })
 
 test("the menus of a member that a catalog made: the turn, and a line in place of the removal", () => {
   const member = { kind: "secondary", state: "static", enabled: true, made_by: "catalog" } as const
-  for (const role of ["operator", "admin"] as const) {
-    assert.deepEqual(zoneMenu(member, role), ["turnOff", "removeAtPrimary"])
-    assert.deepEqual(zoneMenu({ ...member, enabled: false }, role), ["turnOn", "removeAtPrimary"])
-    assert.equal(rowMenu(member, role), "removeAtPrimary")
+  for (const rights of [OPERATOR, ADMIN]) {
+    assert.deepEqual(zoneMenu(member, rights), ["turnOff", "removeAtPrimary"])
+    assert.deepEqual(zoneMenu({ ...member, enabled: false }, rights), ["turnOn", "removeAtPrimary"])
+    assert.equal(rowMenu(member, rights), "removeAtPrimary")
   }
-  assert.deepEqual(zoneMenu(member, "viewer"), [])
-  assert.equal(rowMenu(member, "viewer"), "none")
+  assert.deepEqual(zoneMenu(member, VIEWER), [])
+  assert.equal(rowMenu(member, VIEWER), "none")
   assert.deepEqual(
     zoneRows([zone(member), zone({ kind: "secondary" })], NOW).map(({ madeBy }) => madeBy),
     ["catalog", undefined],
@@ -402,12 +421,14 @@ test("oneLabel gives null for the apex itself and for a label that is no host na
 })
 
 test("turnOnToEdit holds for a writer on a primary zone that is off, and nowhere else", () => {
-  assert.equal(turnOnToEdit(zone({ enabled: false }), "operator"), true)
-  assert.equal(turnOnToEdit(zone(), "operator"), false)
-  assert.equal(turnOnToEdit(zone({ enabled: false }), "viewer"), false)
-  assert.equal(turnOnToEdit(zone({ enabled: false }), null), false)
-  assert.equal(turnOnToEdit(zone({ enabled: false, state: "frozen" }), "admin"), false)
-  assert.equal(turnOnToEdit(zone({ enabled: false, kind: "stub", state: "static" }), "admin"), false)
+  assert.equal(turnOnToEdit(zone({ enabled: false }), OPERATOR), true)
+  assert.equal(turnOnToEdit(zone(), OPERATOR), false)
+  assert.equal(turnOnToEdit(zone({ enabled: false }), VIEWER), false)
+  assert.equal(turnOnToEdit(zone({ enabled: false }), NONE), false)
+  // The turn is a change of the settings, which a right on the one zone does not give.
+  assert.equal(turnOnToEdit(zone({ enabled: false }), ZONE_WRITER), false)
+  assert.equal(turnOnToEdit(zone({ enabled: false, state: "frozen" }), ADMIN), false)
+  assert.equal(turnOnToEdit(zone({ enabled: false, kind: "stub", state: "static" }), ADMIN), false)
 })
 
 test("recordMenu offers edit, a turn and remove, and for a record that is off no edit but Edit comment", () => {
@@ -430,19 +451,19 @@ test("recordMenu offers nothing for the SOA, an ANAME, the types of a signer and
   for (const record of lines) assert.deepEqual(recordMenu({ record, off: false }, "home.arpa."), [], record)
 })
 
-test("draftWaits gives the reason why changes wait: the role, a freeze, or a zone that is off", () => {
-  assert.equal(draftWaits(zone({ state: "frozen" }), "admin", 2), "frozen")
-  assert.equal(draftWaits(zone({ enabled: false }), "admin", 1), "off")
-  assert.equal(draftWaits(zone({ enabled: false, state: "frozen" }), "operator", 1), "frozen")
-  assert.equal(draftWaits(zone(), "viewer", 1), "role")
-  assert.equal(draftWaits(zone(), null, 1), "role")
-  assert.equal(draftWaits(zone(), "admin", 1), null)
-  assert.equal(draftWaits(zone({ state: "frozen" }), "admin", 0), null)
+test("draftWaits gives the reason why changes wait: the right, a freeze, or a zone that is off", () => {
+  assert.equal(draftWaits(zone({ state: "frozen" }), ADMIN, 2), "frozen")
+  assert.equal(draftWaits(zone({ enabled: false }), ADMIN, 1), "off")
+  assert.equal(draftWaits(zone({ enabled: false, state: "frozen" }), OPERATOR, 1), "frozen")
+  assert.equal(draftWaits(zone(), VIEWER, 1), "role")
+  assert.equal(draftWaits(zone(), NONE, 1), "role")
+  assert.equal(draftWaits(zone(), ADMIN, 1), null)
+  assert.equal(draftWaits(zone({ state: "frozen" }), ADMIN, 0), null)
 })
 
 test("draftWaits gives its own reason for a zone that is not primary", () => {
-  assert.equal(draftWaits(zone({ kind: "secondary" } as unknown as Partial<ZoneRow>), "admin", 1), "kind")
-  assert.equal(draftWaits(zone({ kind: "stub", state: "static" }), "admin", 1), "kind")
+  assert.equal(draftWaits(zone({ kind: "secondary" } as unknown as Partial<ZoneRow>), ADMIN, 1), "kind")
+  assert.equal(draftWaits(zone({ kind: "stub", state: "static" }), ADMIN, 1), "kind")
 })
 
 // A catalog zone of this server, which lists zones of this server and whose records the server
@@ -463,20 +484,20 @@ test("a catalog zone has its kind word and the gray state of its build, and a se
 test("the menus of both kinds of catalog: a turn and the removal for a writer, nothing for a viewer", () => {
   for (const kind of ["catalog", "secondary_catalog"] as const) {
     const catalog = { ...CATALOG, kind }
-    for (const role of ["operator", "admin"] as const) {
-      assert.deepEqual(zoneMenu(zone(catalog), role), ["turnOff", "remove"], kind)
-      assert.deepEqual(zoneMenu(zone({ ...catalog, enabled: false }), role), ["turnOn", "remove"], kind)
-      assert.equal(rowMenu(zone(catalog), role), "remove", kind)
+    for (const rights of [OPERATOR, ADMIN]) {
+      assert.deepEqual(zoneMenu(zone(catalog), rights), ["turnOff", "remove"], kind)
+      assert.deepEqual(zoneMenu(zone({ ...catalog, enabled: false }), rights), ["turnOn", "remove"], kind)
+      assert.equal(rowMenu(zone(catalog), rights), "remove", kind)
     }
-    assert.deepEqual(zoneMenu(zone(catalog), "viewer"), [], kind)
-    assert.equal(rowMenu(zone(catalog), "viewer"), "none", kind)
+    assert.deepEqual(zoneMenu(zone(catalog), VIEWER), [], kind)
+    assert.equal(rowMenu(zone(catalog), VIEWER), "none", kind)
   }
 })
 
 test("a catalog zone that is off never says to turn it on to change its records, and its changes wait for its kind", () => {
-  assert.equal(turnOnToEdit(zone({ ...CATALOG, enabled: false }), "admin"), false)
-  assert.equal(turnOnToEdit(zone({ enabled: false }), "admin"), true)
-  assert.equal(draftWaits(zone(CATALOG), "admin", 1), "kind")
+  assert.equal(turnOnToEdit(zone({ ...CATALOG, enabled: false }), ADMIN), false)
+  assert.equal(turnOnToEdit(zone({ enabled: false }), ADMIN), true)
+  assert.equal(draftWaits(zone(CATALOG), ADMIN, 1), "kind")
 })
 
 test("panelStep: no ?panel= does nothing, and a word that the console does not know goes at once", () => {
@@ -602,11 +623,11 @@ test("each reason of the server why a local root is not in use has a word of the
   }
 })
 
-test("a local root has no menu, on its row or on its page, for every role", () => {
-  for (const role of ["admin", "operator", "viewer", null] as const) {
-    assert.equal(rowMenu({ kind: "local_root", state: "static" }, role), "none")
-    assert.deepEqual(zoneMenu(localRoot(), role), [])
-    assert.deepEqual(zoneMenu(localRoot({ enabled: false }), role), [])
+test("a local root has no menu, on its row or on its page, for every account", () => {
+  for (const rights of [ADMIN, OPERATOR, VIEWER, NONE]) {
+    assert.equal(rowMenu({ kind: "local_root", state: "static" }, rights), "none")
+    assert.deepEqual(zoneMenu(localRoot(), rights), [])
+    assert.deepEqual(zoneMenu(localRoot({ enabled: false }), rights), [])
   }
 })
 
@@ -619,8 +640,8 @@ test("readsRecords is false for a stub and a local root, whose records no route 
 })
 
 test("a local root takes no change of records and shows no transfers panel", () => {
-  assert.equal(turnOnToEdit(localRoot({ enabled: false }), "admin"), false)
-  assert.equal(draftWaits(localRoot(), "admin", 1), "kind")
+  assert.equal(turnOnToEdit(localRoot({ enabled: false }), ADMIN), false)
+  assert.equal(draftWaits(localRoot(), ADMIN, 1), "kind")
   assert.equal(panelStep("transfers", { zone: localRoot(), problem: null, reading: false }, "ready"), "drop")
 })
 

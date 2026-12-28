@@ -8,8 +8,7 @@ import type { RecordLine, ZoneRow } from "../../lib/api/zones.ts"
 import { DAY_MS, HOUR_MS, MINUTE_MS, SECOND_MS } from "../../lib/hours.ts"
 import type { Phrase } from "../../lib/phrase.ts"
 import { splitRecord, withoutFinalDot, zoneName } from "../../lib/record-line.ts"
-import { canWrite, type Role } from "../../lib/session/store.ts"
-import { canChangeRecords, canChangeZone } from "../../lib/zone-rights.ts"
+import { canChangeRecords, takesChange, type ZoneRights } from "../../lib/zone-rights.ts"
 import { copiesZone } from "./refresh.ts"
 
 // The word of a state. A state that the console does not know gets the key
@@ -235,27 +234,28 @@ export function oneLabel(name: string, apex: string): string | null {
 
 // True where the page says to turn the zone on to change its records: a
 // zone that is off and could change them once on, by the rule of
-// canChangeRecords. A catalog zone that is off never could. The page shows no
+// canChangeRecords. The account can also turn it on, which is a change of the
+// settings. A catalog zone that is off never could. The page shows no
 // edit control there.
-export function turnOnToEdit(zone: Pick<ZoneRow, "kind" | "state" | "enabled">, role: Role | null): boolean {
-  return canChangeRecords({ ...zone, enabled: true }, role) && !zone.enabled
+export function turnOnToEdit(zone: Pick<ZoneRow, "kind" | "state" | "enabled">, rights: ZoneRights): boolean {
+  return rights.settings && canChangeRecords({ ...zone, enabled: true }, rights) && !zone.enabled
 }
 
 // Why the page holds changes of records that it cannot save now, or null:
-// the zone is not a primary zone, the role lost the right, the zone froze, or
+// the zone is not a primary zone, the account lost the right, the zone froze, or
 // it went off. The draft and its
 // bar stay, so leaving the page still asks first.
 export type DraftWait = "kind" | "role" | "frozen" | "off"
 
 export function draftWaits(
   zone: Pick<ZoneRow, "kind" | "state" | "enabled">,
-  role: Role | null,
+  rights: Pick<ZoneRights, "write">,
   count: number,
 ): DraftWait | null {
-  if (count === 0 || canChangeRecords(zone, role)) return null
+  if (count === 0 || canChangeRecords(zone, rights)) return null
   // A zone of another kind takes no change of records, whoever asks.
   if (zone.kind !== "primary") return "kind"
-  if (role === null || !canWrite(role)) return "role"
+  if (!rights.write) return "role"
   return zone.state === "frozen" ? "frozen" : "off"
 }
 
@@ -278,16 +278,16 @@ export function recordMenu(line: RecordLine, apex: string): RecordMenuItem[] {
   return line.off ? ["turnOn", "comment", "remove"] : ["edit", "turnOff", "remove"]
 }
 
-// What the menu of a row offers: "Remove zone" where canChangeZone holds, the
+// What the menu of a row offers: "Remove zone" where takesChange holds, the
 // line "Thaw the zone first." for a frozen primary zone, and no menu for a stub
-// and for a viewer. A member of a secondary catalog has a line that says where
+// and for an account that cannot remove the zone. A member of a secondary catalog has a line that says where
 // to remove it, because the server refuses to: its next sync would make it again.
 export type RowMenu = "remove" | "thawFirst" | "removeAtPrimary" | "none"
 
-export function rowMenu(row: Pick<ZoneRow, "kind" | "state" | "made_by">, role: Role | null): RowMenu {
-  if (role === null || !canWrite(role)) return "none"
+export function rowMenu(row: Pick<ZoneRow, "kind" | "state" | "made_by">, rights: Pick<ZoneRights, "remove">): RowMenu {
+  if (!rights.remove) return "none"
   if (row.made_by !== undefined) return "removeAtPrimary"
-  if (canChangeZone(row, role)) return "remove"
+  if (takesChange(row)) return "remove"
   return row.kind === "primary" ? "thawFirst" : "none"
 }
 
@@ -305,7 +305,30 @@ export type ZoneMenuItem =
   | "thawFirst"
   | "removeAtPrimary"
 
-// What the menu of the page offers. A viewer gets none. A stub gets "Change
+// What each item of the menu takes. The line of a frozen zone stands for the turn, the change of kind
+// and the removal, so it shows to an account that can do one of them.
+const ITEM_NEEDS: Readonly<Record<ZoneMenuItem, (rights: ZoneRights) => boolean>> = {
+  turnOff: (rights) => rights.settings,
+  turnOn: (rights) => rights.settings,
+  freeze: (rights) => rights.write,
+  importRecords: (rights) => rights.write,
+  replace: (rights) => rights.write,
+  updatesOnServer: (rights) => rights.write,
+  convert: (rights) => rights.settings,
+  thaw: (rights) => rights.write,
+  remove: (rights) => rights.remove,
+  thawFirst: (rights) => rights.settings || rights.remove,
+  removeAtPrimary: (rights) => rights.remove,
+}
+
+// What the menu of the page offers: the items that the zone takes and that the account can do.
+export function zoneMenu(zone: MenuZone, rights: ZoneRights): ZoneMenuItem[] {
+  return itemsOf(zone).filter((item) => ITEM_NEEDS[item](rights))
+}
+
+type MenuZone = Pick<ZoneRow, "kind" | "state" | "enabled" | "stub" | "made_by">
+
+// The items that a zone takes. A stub gets "Change
 // kind" alone, where the read names its source. A secondary gets "Turn off" or
 // "Turn on", "Change kind" and "Remove zone". A member that a secondary catalog
 // made gets the turn, and a line that says where to remove it, because the
@@ -321,11 +344,7 @@ export type ZoneMenuItem =
 // "Turn off" or "Turn on" and "Remove zone" alone: the server builds its
 // records, and refuses a freeze, an import, a replace and a change of kind.
 // A secondary catalog gets the same: its records are a copy.
-export function zoneMenu(
-  zone: Pick<ZoneRow, "kind" | "state" | "enabled" | "stub" | "made_by">,
-  role: Role | null,
-): ZoneMenuItem[] {
-  if (role === null || !canWrite(role)) return []
+function itemsOf(zone: MenuZone): ZoneMenuItem[] {
   if (zone.kind === "stub") return zone.stub === undefined ? [] : ["convert"]
   if (zone.kind === "secondary") {
     const turn = zone.enabled ? "turnOff" : "turnOn"
@@ -334,7 +353,7 @@ export function zoneMenu(
   if (zone.kind === "catalog" || zone.kind === "secondary_catalog")
     return [zone.enabled ? "turnOff" : "turnOn", "remove"]
   if (zone.kind !== "primary") return []
-  if (!canChangeZone(zone, role)) return ["thaw", "thawFirst"]
+  if (!takesChange(zone)) return ["thaw", "thawFirst"]
   const replace = zone.state === "dynamic" ? "updatesOnServer" : "replace"
   if (!zone.enabled) return ["turnOn", "freeze", replace, "convert", "remove"]
   return ["turnOff", "freeze", "importRecords", replace, "convert", "remove"]

@@ -10,7 +10,8 @@ import { Button } from "@/components/ui/button"
 import { Field, FieldDescription, FieldError, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { useApi } from "@/contexts/api"
-import { useSession } from "@/contexts/session"
+import { useCan } from "@/hooks/use-can"
+import { useZoneRights } from "@/hooks/use-zone-rights"
 import type { Problem } from "@/lib/api/problem"
 import { settingsQuery } from "@/lib/api/settings"
 import type { ZoneRow } from "@/lib/api/zones"
@@ -63,7 +64,7 @@ const inputId = (key: TtlKey) => `zone-defaults-${key}`
 // the lifetime of a new NS set, and how the serial moves, each as its key of
 // zone.toml or "Not set", with the value in force under it. Another kind of
 // zone has no panel. The ranges of the fields come from the OpenAPI document,
-// so the panel waits for it. An `operator` or an `admin` gets "Edit", as in
+// so the panel waits for it. An account that can change the settings gets "Edit", as in
 // the panel "Transfers and NOTIFY", and a writer of a frozen zone the line
 // "Thaw the zone first."
 export function NsTtlPanel({ zone, tag }: { zone: ZoneRow; tag: string | undefined }) {
@@ -84,8 +85,8 @@ type PanelProps = {
 
 function Panel({ zone, keys, tag, limits }: PanelProps) {
   const { t } = useTranslation()
-  const role = useSession()?.identity.role ?? null
-  const edit = transfersEdit(zone, role)
+  const edit = transfersEdit(zone, useZoneRights(zone.name))
+  const seesDns = useCan("resolver", "view")
   const [open, setOpen] = useState(false)
   const name = withoutFinalDot(zone.name)
   const save = useZoneSettingsSave<DefaultsBody, NsTtlStep>({ id: zone.id, name, open, step: nsTtlStep })
@@ -111,7 +112,7 @@ function Panel({ zone, keys, tag, limits }: PanelProps) {
           <Row key={key} read={zone} setting={key} />
         ))}
       </dl>
-      {keys.some((key) => setOf(zone, key) === null) ? (
+      {seesDns && keys.some((key) => setOf(zone, key) === null) ? (
         <NavLink to="/settings/dns/" search={{ tab: "zones" }} className="self-start underline underline-offset-4">
           {t("zones.transfers.dnsSettings")}
         </NavLink>
@@ -213,7 +214,8 @@ function DefaultsForm({ onClose, read, keys, tag, limits, saving, onSave }: Form
   const changes = defaultsReview(read, body)
   // The read of a zone with a scheme of its own does not say the one of the DNS settings, so the form
   // reads it where the zone goes back to it. The DNS page shares the query.
-  const dns = useQuery({ ...settingsQuery("server"), enabled: body.serial === null })
+  const seesDns = useCan("resolver", "view")
+  const dns = useQuery({ ...settingsQuery("server"), enabled: seesDns && body.serial === null })
   const moves = schemeMoves(read, body, dns.data?.settings.zones?.serial)
   // The words of the server under the field go with the next edit, and so
   // does the line of an unknown outcome, which holds for the body sent.

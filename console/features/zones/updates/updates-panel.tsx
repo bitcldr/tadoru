@@ -5,7 +5,7 @@ import { CodeTip } from "@/components/feedback/code-tip"
 import { PanelSection } from "@/components/feedback/states"
 import { FormDrawer } from "@/components/forms/form-drawer"
 import { Button } from "@/components/ui/button"
-import { useSession } from "@/contexts/session"
+import { useZoneRights } from "@/hooks/use-zone-rights"
 import type { ZoneRow } from "@/lib/api/zones"
 import { withoutFinalDot } from "@/lib/record-line"
 import { transfersEdit } from "@/features/zones/transfers/transfers"
@@ -17,7 +17,7 @@ import { useThawFocus } from "@/features/zones/use-thaw-focus"
 import { useZoneSettingsSave } from "@/features/zones/use-zone-settings-save"
 
 // The panel "Dynamic updates" of a primary zone: who can change its records with an update, one
-// block for each rule, and its aging. Every role reads it. An `operator` or an `admin` gets "Edit", as
+// block for each rule, and its aging. Each account that sees the zone reads it. One that can change the settings gets "Edit", as
 // in the panel "Transfers and NOTIFY", but not over rules that the console cannot read whole.
 export function UpdatesPanel({ zone, tag }: { zone: ZoneRow; tag: string | undefined }) {
   const view = updatesView(zone)
@@ -26,8 +26,7 @@ export function UpdatesPanel({ zone, tag }: { zone: ZoneRow; tag: string | undef
 
 function Panel({ zone, tag, view }: { zone: ZoneRow; tag: string | undefined; view: UpdatesView }) {
   const { t } = useTranslation()
-  const role = useSession()?.identity.role ?? null
-  const edit = transfersEdit(zone, role)
+  const edit = transfersEdit(zone, useZoneRights(zone.name))
   const { update } = zone
   // The read that the open form started from. The form outlives a read that has none.
   const [first, setFirst] = useState<UpdatesBase | null>(null)

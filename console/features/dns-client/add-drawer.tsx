@@ -67,14 +67,14 @@ function AddForm({ message }: { message: DnsClientMessage }) {
   const id = useId()
   const navigate = useNavigate()
   const { give } = useRecordsHandoff()
-  const role = useSession()?.identity.role ?? null
+  const session = useSession()
   const zones = useQuery(zonesQuery())
   const [picks] = useState(() => picksOf(message))
   const [picked, setPicked] = useState<ReadonlySet<string>>(() => new Set(picks.start))
   // The zone that the user chose. Until then, the field follows the picked names.
   const [chosen, setChosen] = useState<string | null>(null)
   const [errors, setErrors] = useState<PickErrors | null>(null)
-  const choices = zones.data === undefined ? [] : zoneChoices(zones.data.data, role)
+  const choices = zones.data === undefined ? [] : zoneChoices(zones.data.data, session)
   const names = picks.records.filter((record) => picked.has(record.id)).map((record) => record.parts.owner)
   const zone = chosen ?? zoneFor(names, choices)?.id ?? null
   const lines = pickedLines(picks.records, picked)

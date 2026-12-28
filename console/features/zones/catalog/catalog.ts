@@ -11,7 +11,7 @@ import type { SentOutcome } from "../../../lib/drafts/save.ts"
 import type { Notice } from "../../../lib/feedback/toast.ts"
 import type { Phrase } from "../../../lib/phrase.ts"
 import { withoutFinalDot } from "../../../lib/record-line.ts"
-import { canWrite, type Role } from "../../../lib/session/store.ts"
+import type { ZoneRights } from "../../../lib/zone-rights.ts"
 import { dnsView, type TransfersLine } from "../transfers/transfers.ts"
 import { idFromName, insideZone } from "../view.ts"
 
@@ -94,8 +94,8 @@ export type MemberRow = {
 // `coo` names another, or another catalog zone lists it with a `coo` to this
 // one. A removal there takes `catalog_leaving` out too, so the user writes
 // the keys of a move by hand. Until the reads of the other catalog zones are
-// in, no row has a menu.
-export function memberRows(catalog: ZoneRow, others: OtherCatalogs, role: Role | null): MemberRow[] {
+// in, no row has a menu. A change of the members is a change of the settings.
+export function memberRows(catalog: ZoneRow, others: OtherCatalogs, rights: Pick<ZoneRights, "settings">): MemberRow[] {
   const apex = sameName(catalog.name)
   return membersOf(catalog).map((member) => {
     const name = withoutFinalDot(member.name)
@@ -105,7 +105,7 @@ export function memberRows(catalog: ZoneRow, others: OtherCatalogs, role: Role |
             (listing) => listing.coo !== null && sameName(listing.coo) === apex,
           )
         : undefined
-    const writes = role !== null && canWrite(role) && others.kind === "ready"
+    const writes = rights.settings && others.kind === "ready"
     return {
       zone: member.zone,
       name,

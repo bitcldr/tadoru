@@ -2,8 +2,7 @@
 // who holds them, and when the page of the zone takes them. The context of
 // contexts/records-handoff.tsx and the page of a zone only wire these rules.
 import type { ZoneRow } from "./api/zones.ts"
-import { canWrite, type Role } from "./session/store.ts"
-import { canChangeRecords } from "./zone-rights.ts"
+import { canChangeRecords, type ZoneRights } from "./zone-rights.ts"
 
 // The id of the zone and the `zone_line` of each picked record, and nothing else. The words test
 // of the DNS client holds this type to those two fields.
@@ -34,7 +33,7 @@ export type HandoffRefusal = "gone" | "kind" | "role" | "frozen" | "off"
 // What the page of zone `id` does with the lines that the handoff holds: nothing yet, take them
 // into its draft, or let them go with the reason. `taken` is the hand-over that the page already
 // took, so the lines go in once. The page waits for its zone, and takes the lines only where the
-// role can change its records (canChangeRecords).
+// account can change its records (canChangeRecords).
 export type HandoffStep =
   | { kind: "wait" }
   | { kind: "take"; handed: RecordsHanded }
@@ -46,19 +45,13 @@ export function handoffStep(
   id: string,
   zone: Pick<ZoneRow, "kind" | "state" | "enabled"> | null,
   gone: boolean,
-  role: Role | null,
+  rights: Pick<ZoneRights, "write">,
 ): HandoffStep {
   if (held === null || held === taken || held.zone !== id) return { kind: "wait" }
   if (gone) return { kind: "refuse", handed: held, why: "gone" }
   if (zone === null) return { kind: "wait" }
-  if (canChangeRecords(zone, role)) return { kind: "take", handed: held }
+  if (canChangeRecords(zone, rights)) return { kind: "take", handed: held }
   const why: HandoffRefusal =
-    zone.kind !== "primary"
-      ? "kind"
-      : role === null || !canWrite(role)
-        ? "role"
-        : zone.state === "frozen"
-          ? "frozen"
-          : "off"
+    zone.kind !== "primary" ? "kind" : !rights.write ? "role" : zone.state === "frozen" ? "frozen" : "off"
   return { kind: "refuse", handed: held, why }
 }

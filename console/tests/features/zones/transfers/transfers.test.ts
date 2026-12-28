@@ -6,7 +6,6 @@ import type { Applied, ServerSettings } from "../../../../lib/api/settings.ts"
 import type { ReplicationRow, ZoneRow } from "../../../../lib/api/zones.ts"
 import { keyFor } from "../../../../lib/drafts/key.ts"
 import type { SentOutcome } from "../../../../lib/drafts/save.ts"
-import type { Role } from "../../../../lib/session/store.ts"
 import {
   CHOICE_WORDS,
   type Choice,
@@ -42,7 +41,7 @@ import {
   transfersStep,
 } from "../../../../features/zones/transfers/transfers.ts"
 import { ZONE_TRANSFERS_WORDS } from "../../../fixtures/words/zone-transfers.ts"
-import { english, readFixture } from "../../../helpers.ts"
+import { ADMIN, NONE, OPERATOR, VIEWER, ZONE_OWNER, ZONE_WRITER, english, readFixture } from "../../../helpers.ts"
 
 const fixture = readFixture()
 
@@ -289,54 +288,54 @@ test("each key that transfersNote gives is a row of ZONE_TRANSFERS_WORDS", () =>
   }
 })
 
-const ROLES: readonly (Role | null)[] = ["admin", "operator", "viewer", null]
+// A right on the one zone gives no change of its settings.
+const ACCOUNTS = Object.entries({ ADMIN, OPERATOR, VIEWER, NONE, ZONE_OWNER, ZONE_WRITER })
 
 test("an operator and an admin change the transfers of a primary zone that is not frozen", () => {
-  const expected: Record<string, boolean> = { admin: true, operator: true, viewer: false, null: false }
-  for (const role of ROLES) {
-    assert.equal(canChangeTransfers(zone(), role), expected[String(role)], String(role))
-    assert.equal(canChangeTransfers(zone({ state: "dynamic" }), role), expected[String(role)], String(role))
+  for (const [who, rights] of ACCOUNTS) {
+    assert.equal(canChangeTransfers(zone(), rights), rights.settings, who)
+    assert.equal(canChangeTransfers(zone({ state: "dynamic" }), rights), rights.settings, who)
   }
 })
 
 test("a zone that is off keeps its Edit", () => {
-  assert.equal(canChangeTransfers(zone({ enabled: false, serving: "off" }), "operator"), true)
-  assert.equal(transfersEdit(zone({ enabled: false, serving: "off" }), "operator"), "edit")
+  assert.equal(canChangeTransfers(zone({ enabled: false, serving: "off" }), OPERATOR), true)
+  assert.equal(transfersEdit(zone({ enabled: false, serving: "off" }), OPERATOR), "edit")
 })
 
 test("an operator and an admin change the transfers of a secondary zone and of a secondary catalog", () => {
-  const expected: Record<string, boolean> = { admin: true, operator: true, viewer: false, null: false }
-  for (const role of ROLES) {
+  for (const [who, rights] of ACCOUNTS) {
     for (const kind of ["secondary", "secondary_catalog"] as const) {
-      assert.equal(canChangeTransfers(zone({ kind, state: "static" }), role), expected[String(role)], String(role))
-      assert.equal(transfersEdit(zone({ kind, state: "static" }), role), expected[String(role)] ? "edit" : "none")
+      assert.equal(canChangeTransfers(zone({ kind, state: "static" }), rights), rights.settings, who)
+      assert.equal(transfersEdit(zone({ kind, state: "static" }), rights), rights.settings ? "edit" : "none")
     }
     // A member of a secondary catalog has no panel, so nobody changes its transfers there.
-    assert.equal(canChangeTransfers(zone({ kind: "secondary", made_by: "cat" }), role), false, String(role))
+    assert.equal(canChangeTransfers(zone({ kind: "secondary", made_by: "cat" }), rights), false, who)
   }
 })
 
 test("nobody changes the transfers of a frozen zone or of a stub", () => {
-  for (const role of ROLES) {
-    assert.equal(canChangeTransfers(zone({ state: "frozen" }), role), false, String(role))
-    assert.equal(canChangeTransfers(zone({ kind: "stub" }), role), false, String(role))
+  for (const [who, rights] of ACCOUNTS) {
+    assert.equal(canChangeTransfers(zone({ state: "frozen" }), rights), false, who)
+    assert.equal(canChangeTransfers(zone({ kind: "stub" }), rights), false, who)
   }
 })
 
 test("a writer of a frozen zone gets the line Thaw the zone first, and a viewer gets no line", () => {
   const frozen = zone({ state: "frozen", frozen_since: 1 })
-  assert.equal(transfersEdit(frozen, "operator"), "thawFirst")
-  assert.equal(transfersEdit(frozen, "admin"), "thawFirst")
-  assert.equal(transfersEdit(frozen, "viewer"), "none")
-  assert.equal(transfersEdit(frozen, null), "none")
-  assert.equal(transfersEdit(zone(), "viewer"), "none")
-  assert.equal(transfersEdit(zone(), "admin"), "edit")
+  assert.equal(transfersEdit(frozen, OPERATOR), "thawFirst")
+  assert.equal(transfersEdit(frozen, ADMIN), "thawFirst")
+  assert.equal(transfersEdit(frozen, VIEWER), "none")
+  assert.equal(transfersEdit(frozen, NONE), "none")
+  assert.equal(transfersEdit(frozen, ZONE_OWNER), "none")
+  assert.equal(transfersEdit(zone(), VIEWER), "none")
+  assert.equal(transfersEdit(zone(), ADMIN), "edit")
 })
 
 test("a stub gets no Edit and no line, whoever asks", () => {
-  for (const role of ROLES) {
-    assert.equal(transfersEdit(zone({ kind: "stub" }), role), "none", String(role))
-    assert.equal(transfersEdit(zone({ kind: "stub", state: "frozen" }), role), "none", String(role))
+  for (const [who, rights] of ACCOUNTS) {
+    assert.equal(transfersEdit(zone({ kind: "stub" }), rights), "none", who)
+    assert.equal(transfersEdit(zone({ kind: "stub", state: "frozen" }), rights), "none", who)
   }
 })
 

@@ -67,7 +67,7 @@ type EditScopeProps = {
   primaries: readonly string[]
 }
 
-// "Edit" of the panel "Members" of a secondary catalog, for a writing role: the drawer with the names at or
+// "Edit" of the panel "Members" of a secondary catalog, for an account that can change the settings: the drawer with the names at or
 // below which the catalog makes its members, and the most members that it makes.
 export function EditScope({ id, name, made, tag, primaries }: EditScopeProps) {
   const { t } = useTranslation()

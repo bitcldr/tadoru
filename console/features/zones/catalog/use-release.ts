@@ -1,14 +1,13 @@
 import { useQueryClient } from "@tanstack/react-query"
-import { useNavigate } from "@tanstack/react-router"
 import { useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import { releaseStep } from "@/features/zones/catalog/release"
 import type { LeaveStep } from "@/features/zones/catalog/catalog"
+import { useAuditAction } from "@/hooks/use-audit-action"
 import { useUnmountSignal } from "@/hooks/use-unmount-signal"
 import { startChange } from "@/lib/api/keys"
 import { type HeldRow, releasePlan } from "@/lib/api/zones"
-import { revisionHref } from "@/lib/drafts/form"
 import { TRY_DEADLINE_MS } from "@/lib/drafts/save"
 import { notify } from "@/lib/feedback/toast"
 
@@ -19,7 +18,7 @@ import { notify } from "@/lib/feedback/toast"
 // key. A second click after an unknown outcome sends the same digest, which is safe.
 export function useRelease({ id, name }: { id: string; name: string }) {
   const { t } = useTranslation()
-  const navigate = useNavigate()
+  const inAudit = useAuditAction()
   const client = useQueryClient()
   const alive = useUnmountSignal()
   const [asked, setAsked] = useState<HeldRow | null>(null)
@@ -44,10 +43,7 @@ export function useRelease({ id, name }: { id: string; name: string }) {
         setAsked(result.problem.held)
       }
       if (step.kind === "close") {
-        notify([step.notice], t, (revision) => ({
-          label: t("settings.showInAudit"),
-          onClick: () => void navigate(revisionHref(revision)),
-        }))
+        notify([step.notice], t, inAudit)
       }
       return step
     } finally {

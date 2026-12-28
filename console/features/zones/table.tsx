@@ -10,7 +10,9 @@ import { type SortOrder, ZONE_SORTS, type ZoneSort } from "@/features/zones/list
 import { ZoneRowMenu } from "@/features/zones/records/row-menu"
 import { STATE_CLASS } from "@/features/zones/state-class"
 import { textOf } from "@/lib/phrase"
-import { canWrite, type Role } from "@/lib/session/store"
+import { canSomeZone } from "@/lib/session/rights"
+import type { Session } from "@/lib/session/store"
+import { zoneRights } from "@/lib/zone-rights"
 import { rowMenu, type ZoneListRow, zoneHref } from "@/features/zones/view"
 
 type ColumnId = "name" | "kind" | "state" | "records" | "serial" | "actions"
@@ -38,37 +40,40 @@ const DASH = "–"
 // What the menu of a row takes from the page. The page makes a new onRemove at each render, so
 // the cells read it here, and the columns stay the same. Each cell then stays mounted, with an
 // open menu.
-type RowParts = { role: Role | null; onRemove: (row: ZoneListRow) => void }
+type RowParts = { session: Session | null; onRemove: (row: ZoneListRow) => void }
 const RowPartsOf = createContext<RowParts | null>(null)
 
 function MenuCell({ zone }: { zone: ZoneListRow }) {
   const parts = useContext(RowPartsOf)
   if (parts === null) throw new Error("A cell of the zones table needs its ZoneTable.")
-  const menu = rowMenu({ kind: zone.rawKind, state: zone.rawState, made_by: zone.madeBy }, parts.role)
+  const menu = rowMenu(
+    { kind: zone.rawKind, state: zone.rawState, made_by: zone.madeBy },
+    zoneRights(parts.session, zone.name),
+  )
   if (menu === "none") return null
   return <ZoneRowMenu menu={menu} name={zone.name} onRemove={() => parts.onRemove(zone)} />
 }
 
 // The zones in the order of the page. A click on a head sorts by its column. A zone that is not served as usual shows the
 // words of the server under it, and a forgotten freeze shows its line.
-// A cell of its own holds the menu, for an operator and an admin.
+// A cell of its own holds the menu, where the account can remove a zone.
 export function ZoneTable({
   rows,
-  role,
+  session,
   onRemove,
   sort,
   order,
   onSort,
 }: {
   rows: ZoneListRow[]
-  role: Role | null
+  session: Session | null
   onRemove: (row: ZoneListRow) => void
   sort: ZoneSort
   order: SortOrder
   onSort: (sort: ZoneSort) => void
 }) {
   const { t } = useTranslation()
-  const writer = role !== null && canWrite(role)
+  const removes = canSomeZone(session, "delete")
   const columns = useMemo(
     () =>
       helper.columns([
@@ -127,7 +132,7 @@ export function ZoneTable({
             </>
           ),
         }),
-        ...(writer
+        ...(removes
           ? [
               helper.display({
                 id: "actions" satisfies ColumnId,
@@ -137,11 +142,11 @@ export function ZoneTable({
             ]
           : []),
       ]),
-    [t, writer],
+    [t, removes],
   )
   const table = useTable({ features, columns, data: rows, getRowId: (row) => row.id })
   return (
-    <RowPartsOf value={{ role, onRemove }}>
+    <RowPartsOf value={{ session, onRemove }}>
       <DataTable
         table={table}
         label={t("zones.title")}

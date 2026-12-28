@@ -6,7 +6,7 @@ import { PanelSection, ProblemLines } from "@/components/feedback/states"
 import { CheckWarnings } from "@/components/forms/check-warnings"
 import { FormDrawer, FormDrawerBody, FormDrawerCancel, FormDrawerFooter } from "@/components/forms/form-drawer"
 import { Button } from "@/components/ui/button"
-import { useSession } from "@/contexts/session"
+import { useZoneRights } from "@/hooks/use-zone-rights"
 import type { Problem } from "@/lib/api/problem"
 import type { ZoneRow } from "@/lib/api/zones"
 import { revisionOf } from "@/lib/drafts/draft"
@@ -18,7 +18,6 @@ import { fieldRefusal } from "@/features/zones/outcome"
 import { PanelItem, PanelList } from "@/features/zones/panel-parts"
 import { PrimaryCheckFields } from "@/features/zones/primary-check-fields"
 import {
-  canChangeCheck,
   type CheckBody,
   checkClash,
   checkBody,
@@ -81,12 +80,12 @@ const LABELS = {
 
 // The panel "Connection to the primaries" of a secondary zone: the pins that check its primaries, and
 // whether this server shows them its client certificate. The primaries stand in the panel of the copy
-// above, and "Edit" opens all three. An `operator` or an `admin` gets "Edit", as in the panel "Transfers
-// and NOTIFY", and a viewer sees the rows alone.
+// above, and "Edit" opens all three. An account that can change the settings gets "Edit", as in the panel
+// "Transfers and NOTIFY", and another account sees the rows alone.
 export function PrimaryCheckPanel({ zone, tag }: { zone: ZoneRow; tag: string | undefined }) {
   // A new object for each read of the zone alone, so the form sees a new read as such.
   const read = useMemo(() => checkRead(zone), [zone])
-  const canEdit = canChangeCheck(useSession()?.identity.role ?? null)
+  const canEdit = useZoneRights(zone.name).settings
   const [asking, setAsking] = useState(false)
   const line = useRef<HTMLParagraphElement>(null)
   const returnButton = useRef<HTMLButtonElement>(null)

@@ -10,7 +10,6 @@ import type { ZoneRow } from "../../../lib/api/zones.ts"
 import type { SentOutcome } from "../../../lib/drafts/save.ts"
 import { sameValue } from "../../../lib/drafts/values.ts"
 import type { Phrase } from "../../../lib/phrase.ts"
-import { canWrite, type Role } from "../../../lib/session/store.ts"
 import { type LeaveStep, leaveStep } from "../catalog/catalog.ts"
 import { copiesZone } from "../refresh.ts"
 import { linesOf, type TransfersStep, transfersStep } from "../transfers/transfers.ts"
@@ -106,12 +105,6 @@ export function moveLines(read: CheckRead, body: CheckBody): string[] {
     ...(after && read.forwards ? ["zones.primaryCheck.stopsForwards"] : []),
     ...(read.scope === "catalog" ? ["zones.primaryCheck.oneTransport"] : []),
   ]
-}
-
-// An `operator` or an `admin` changes the settings, also of a zone that is off. A secondary
-// zone is never frozen.
-export function canChangeCheck(role: Role | null): boolean {
-  return role !== null && canWrite(role)
 }
 
 // The inputs of the drawer: the primaries and the pins, one on each line, and the switch.

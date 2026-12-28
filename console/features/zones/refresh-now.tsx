@@ -8,7 +8,7 @@ import { STATE_CLASS } from "@/features/zones/state-class"
 import { problemText } from "@/lib/feedback/problem-message"
 import { textOf } from "@/lib/phrase"
 
-// "Refresh now" of a panel, for a role and a zone that can ask: whether an
+// "Refresh now" of a panel, for an account and a zone that can ask: whether an
 // ask is in flight, the line of the last answer, and the ask. `whole` is
 // "Transfer the whole zone" of a secondary zone, with the name of the zone for
 // its question, and the ask that the question sends.

@@ -12,7 +12,7 @@ import {
   zoneChoices,
   zoneFor,
 } from "../../../features/dns-client/zone-pick.ts"
-import { readFixture } from "../../helpers.ts"
+import { readFixture, sessionOf } from "../../helpers.ts"
 
 const record = (owner: string, type: string, data: string, more: Partial<DnsClientRecord> = {}): DnsClientRecord => ({
   owner,
@@ -132,10 +132,10 @@ test("the zones of the field are those that can take records for the role, by na
     zone("arpa", "home.arpa."),
   ]
   assert.deepEqual(
-    zoneChoices(zones, "operator").map((each) => each.id),
+    zoneChoices(zones, sessionOf("operator")).map((each) => each.id),
     ["arpa", "lab"],
   )
-  assert.deepEqual(zoneChoices(zones, "viewer"), [])
+  assert.deepEqual(zoneChoices(zones, sessionOf("viewer")), [])
   assert.deepEqual(zoneChoices(zones, null), [])
 })
 

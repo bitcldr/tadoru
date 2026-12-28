@@ -8,6 +8,7 @@ import { runInNewContext } from "node:vm"
 import type { OpenApiDocument } from "../lib/api/openapi.ts"
 
 import type { Rights, Role, Session } from "../lib/session/store.ts"
+import { zoneRights } from "../lib/zone-rights.ts"
 
 export type Call = { url: string; init: RequestInit }
 
@@ -260,3 +261,17 @@ export function english(key: string): unknown {
   const messages: unknown = JSON.parse(readFileSync(join(ROOT, "i18n/locales/en/common.json"), "utf8"))
   return key.split(".").reduce<unknown>((node, part) => (node as Record<string, unknown> | undefined)?.[part], messages)
 }
+
+// What each kind of account can do with a zone: the roles, and an account with a right on the one zone.
+export const ADMIN = zoneRights(sessionOf("admin"), "home.arpa.")
+export const OPERATOR = zoneRights(sessionOf("operator"), "home.arpa.")
+export const VIEWER = zoneRights(sessionOf("viewer"), "home.arpa.")
+export const NONE = zoneRights(null, "home.arpa.")
+export const ZONE_WRITER = zoneRights(
+  sessionOf("limited", { zones: [{ zone: "home.arpa.", level: "modify" }] }),
+  "home.arpa.",
+)
+export const ZONE_OWNER = zoneRights(
+  sessionOf("limited", { zones: [{ zone: "home.arpa.", level: "delete" }] }),
+  "home.arpa.",
+)

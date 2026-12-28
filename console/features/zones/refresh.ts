@@ -8,7 +8,7 @@ import type { RefreshAsked, ZoneRow } from "../../lib/api/zones.ts"
 import { formatClock } from "../../lib/format.ts"
 import { SECOND_MS } from "../../lib/hours.ts"
 import type { Phrase } from "../../lib/phrase.ts"
-import { canWrite, type Role } from "../../lib/session/store.ts"
+import type { ZoneRights } from "../../lib/zone-rights.ts"
 
 // The kinds that copy from their primaries: a secondary zone, and a secondary
 // catalog zone, which is a secondary zone that lists other zones.
@@ -16,11 +16,14 @@ export function copiesZone(kind: ZoneRow["kind"]): boolean {
   return kind === "secondary" || kind === "secondary_catalog"
 }
 
-// "Refresh now" is for a writing role on a zone that is on and that asks its
+// "Refresh now" is for an account with `write` on a zone that is on and that asks its
 // primaries: a learned stub or a secondary zone. The route refuses a static
 // stub and a zone that is off, so they get no button.
-export function canRefresh(zone: Pick<ZoneRow, "kind" | "enabled" | "stub">, role: Role | null): boolean {
-  if (role === null || !canWrite(role) || !zone.enabled) return false
+export function canRefresh(
+  zone: Pick<ZoneRow, "kind" | "enabled" | "stub">,
+  rights: Pick<ZoneRights, "write">,
+): boolean {
+  if (!rights.write || !zone.enabled) return false
   if (zone.kind === "stub") return zone.stub?.source === "learned"
   return copiesZone(zone.kind)
 }
@@ -42,10 +45,13 @@ export function copyMoved(before: CopyRead | undefined, after: CopyRead | undefi
 }
 
 // "Transfer the whole zone" asks a secondary zone or a secondary catalog for
-// its whole zone, with no check of the serial first, for the same roles and
+// its whole zone, with no check of the serial first, for the same accounts and
 // the same zones as "Refresh now". A stub has no zone to transfer.
-export function canTransferWhole(zone: Pick<ZoneRow, "kind" | "enabled" | "stub">, role: Role | null): boolean {
-  return copiesZone(zone.kind) && canRefresh(zone, role)
+export function canTransferWhole(
+  zone: Pick<ZoneRow, "kind" | "enabled" | "stub">,
+  rights: Pick<ZoneRights, "write">,
+): boolean {
+  return copiesZone(zone.kind) && canRefresh(zone, rights)
 }
 
 // Whose words the lines take: a stub asks for its servers, a secondary zone

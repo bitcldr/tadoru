@@ -10,7 +10,7 @@ import { test, vi } from "vitest"
 
 import { ZoneTable } from "@/features/zones/table"
 import type { ZoneListRow } from "@/features/zones/view"
-import type { Role } from "@/lib/session/store"
+import { sessionOf } from "../../helpers.ts"
 
 vi.mock("@/components/nav/link", () => ({
   NavLink: ({ children, className }: { children: ReactNode; className?: string }) => (
@@ -22,9 +22,9 @@ vi.mock("@/components/nav/link", () => ({
 
 const word = (key: string) => ({ key, values: {} })
 
-// The role of the session. A viewer sees no menu, and an admin sees the menu of each row.
-const VIEWER: Role = "viewer"
-const ADMIN: Role = "admin"
+// A viewer sees no menu, and an admin sees the menu of each row.
+const VIEWER = sessionOf("viewer")
+const ADMIN = sessionOf("admin")
 
 const ROWS: ZoneListRow[] = [
   {
@@ -58,7 +58,7 @@ const ROWS: ZoneListRow[] = [
 const SORT = { sort: "name", order: "asc", onSort: () => undefined } as const
 
 test("each zone is a row with its cells, and the words of the server under its row", () => {
-  render(<ZoneTable {...SORT} rows={ROWS} role={VIEWER} onRemove={() => undefined} />)
+  render(<ZoneTable {...SORT} rows={ROWS} session={VIEWER} onRemove={() => undefined} />)
   const table = screen.getByRole("table", { name: "Zones" })
   const heads = within(table)
     .getAllByRole("columnheader")
@@ -78,12 +78,14 @@ test("an open menu of a row stays open when the page draws the table again", asy
   const user = userEvent.setup()
   const removed: string[] = []
   const view = render(
-    <ZoneTable {...SORT} rows={ROWS} role={ADMIN} onRemove={(row) => removed.push(`first ${row.id}`)} />,
+    <ZoneTable {...SORT} rows={ROWS} session={ADMIN} onRemove={(row) => removed.push(`first ${row.id}`)} />,
   )
   await user.click(screen.getByRole("button", { name: "More actions for home.arpa" }))
   await screen.findByRole("menuitem", { name: "Remove zone" })
   // The page draws again, as after a read, with a new function.
-  view.rerender(<ZoneTable {...SORT} rows={ROWS} role={ADMIN} onRemove={(row) => removed.push(`second ${row.id}`)} />)
+  view.rerender(
+    <ZoneTable {...SORT} rows={ROWS} session={ADMIN} onRemove={(row) => removed.push(`second ${row.id}`)} />,
+  )
   assert.equal(screen.queryAllByRole("menuitem", { name: "Remove zone" }).length, 1, "the menu closed")
   await user.click(screen.getByRole("menuitem", { name: "Remove zone" }))
   assert.deepEqual(removed, ["second home"])
@@ -117,7 +119,7 @@ test("on a phone, the name and the menu share the first line, and the state take
       madeBy: undefined,
     },
   ]
-  render(<ZoneTable {...SORT} rows={rows} role={ADMIN} onRemove={() => undefined} />)
+  render(<ZoneTable {...SORT} rows={rows} session={ADMIN} onRemove={() => undefined} />)
   const zone = "catalog.printers-and-cameras.office.example"
   const menu = screen.getByRole("button", { name: `More actions for ${zone}` }).closest("td")
   assert.ok(menu)
@@ -134,4 +136,17 @@ test("on a phone, the name and the menu share the first line, and the state take
   assert.equal(state.includes("max-md:basis-full"), true)
   assert.equal(state.includes("whitespace-nowrap"), false, "the state cannot wrap on a phone")
   assert.equal(state.includes("md:whitespace-nowrap"), true)
+})
+
+test("only the rows of the zones that the account can remove have a menu, and no other account has its column", () => {
+  const zones = (level: string) => sessionOf("limited", { zones: [{ zone: "home.arpa.", level }] })
+  const lab = { ...ROWS[0]!, id: "lab", name: "lab.home.arpa" }
+  const rows = [{ ...ROWS[0]!, name: "home.arpa", rawKind: "primary", rawState: "static" } as const, lab]
+  const view = render(<ZoneTable {...SORT} rows={rows} session={zones("delete")} onRemove={() => undefined} />)
+  const names = () =>
+    screen.queryAllByRole("button", { name: /^More actions for/ }).map((each) => each.getAttribute("aria-label"))
+  assert.deepEqual(names(), ["More actions for home.arpa"])
+  view.rerender(<ZoneTable {...SORT} rows={rows} session={zones("modify")} onRemove={() => undefined} />)
+  assert.deepEqual(names(), [])
+  assert.equal(screen.queryAllByRole("columnheader", { name: "Actions" }).length, 0)
 })

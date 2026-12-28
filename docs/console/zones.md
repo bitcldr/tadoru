@@ -15,8 +15,29 @@ read.
 ## The header
 
 The header says "Zones" and "The names this server answers for itself." On the right is "Read
-again". Click it to read the list again. An operator and an admin also see "Add zone" beside it.
-A viewer sees neither "Add zone" nor the menus of the rows.
+again". Click it to read the list again. A person with the right `modify` on `zones` also
+sees "Add zone" beside it.
+Another person sees no "Add zone".
+
+### What each right gives
+
+An account can have a right on `zones`, for every zone, or on one zone alone. The page shows a button only
+where the account has its right. An operator and an administrator have `delete` on `zones`, so they see every
+button. A viewer has `view` on `zones`, and sees no button that changes a zone.
+
+| Right    | On one zone                                                       | On `zones`                                                                    |
+| -------- | ----------------------------------------------------------------- | ----------------------------------------------------------------------------- |
+| `view`   | See the zone, its records and its settings, and download its file | The same, for every zone                                                      |
+| `modify` | Change, import and replace the records, freeze, thaw and refresh  | The same, and "Add zone", each "Edit", the turn off and on, and "Change kind" |
+| `delete` | The same, and "Remove zone"                                       | The same, and "Remove zone"                                                   |
+
+A setting of a zone can reach past its records. So the server changes the settings only for an account with
+`modify` on `zones`. On this page, "a person who can change the zone" has `modify` on the zone or on `zones`, and
+"a person who can change the settings" has it on `zones`. The rights and their groups are in
+[Accounts](accounts.md).
+
+Some settings of a zone take their value from the DNS settings. An account that cannot see the DNS settings reads
+"This account cannot see this list." in place of that value.
 
 ## Find a zone
 
@@ -93,7 +114,7 @@ such as home.arpa."
 
 ## Add a zone
 
-An operator and an admin click "Add zone". A panel opens at the right side of the page, beside the
+A person with the right `modify` on `zones` clicks "Add zone". A panel opens at the right side of the page, beside the
 list. On a phone, it rises from the bottom. The buttons stay at the bottom of the panel, and the
 fields scroll above them. The panel starts with a "Kind" bar of six parts, "Primary", "Stub",
 "Secondary", "Catalog", "Secondary catalog" and "Local root". It starts on "Primary". Use the arrow keys to change the
@@ -327,7 +348,7 @@ comes, and the panel waits for it before it sends.
 
 ## Remove a zone
 
-An operator and an admin see a menu button at the end of the row of each primary zone, each
+A person with the right `delete` on a zone sees a menu button at the end of its row. This holds for each primary zone, each
 secondary zone, each catalog zone and each secondary catalog. Its name for a screen
 reader is "More actions for home.arpa". Click it, then click "Remove zone".
 
@@ -396,7 +417,7 @@ the records that leave at their expiry time:
   rule or the cause. Change the expiry times, or the records that the rule names.
 
 [When a record leaves](../server/zones.md#when-a-record-leaves) says more. Where the zone clock
-holds, or the records wait after a stop of the server, an operator and an admin see "Resume the
+holds, or the records wait after a stop of the server, a person who can change the settings sees "Resume the
 zone clock" under the line. Click it, then "Resume the zone clock" in the question. The server then
 trusts the clock of this machine as it reads now, for every zone of this server. Resume only if the
 clock of this machine is right. The page reads the zone again, and a green line says "The zone
@@ -411,7 +432,7 @@ The header has these buttons:
   again by itself.
 - "Download zone file" saves the zone as a text file named after the zone, such as `home.arpa.zone`.
   If the server refuses, a toast shows its words.
-- An operator and an admin also see a menu button there. [Change a zone](#change-a-zone) describes it.
+- A person who can change the zone or its settings also sees a menu button there. [Change a zone](#change-a-zone) describes it.
 
 The page of a primary zone has two tabs under the header:
 
@@ -428,7 +449,7 @@ panel of its copy ([A secondary zone](#a-secondary-zone)), the panel "Connection
 ([Transfers and NOTIFY](#transfers-and-notify)), and its records below. Nobody can change its
 records here, because they come from its primaries. A secondary catalog has the same header and the same panel of its copy, then the tabs
 "Members" and "Records" ([A secondary catalog](#a-secondary-catalog)). A stub zone has the header, such as "Stub,
-learned from its primaries.", and the panel below. It has no records and no download. An operator and an admin see the menu button with one item,
+learned from its primaries.", and the panel below. It has no records and no download. A person who can change the settings sees the menu button with one item,
 "Change kind" ([Change the kind of a zone](#change-the-kind-of-a-zone)). A catalog zone has the tabs "Members" and "Records"
 ([A catalog zone](#a-catalog-zone)). A local root has the header, its panel, the gray line of its
 kind, and "Read again" alone ([A local root](#a-local-root)).
@@ -488,7 +509,7 @@ memory, so after a restart they start again:
 
 ### Refresh a stub now
 
-An operator and an admin see "Refresh now" at the end of the panel of a stub that learns its
+A person who can change the zone sees "Refresh now" at the end of the panel of a stub that learns its
 servers and that is on. It asks the primaries at once, before the timers say so. Use it after the
 servers of the other domain changed, or to see why the last refresh failed. The page then reads the
 zone once, and a line under the button says what the server did:
@@ -506,8 +527,8 @@ zone once, and a line under the button says what the server did:
   The server log says why, and a restart starts it again.
 
 The line stays until you click "Read again" or change the zone. A stub that is off and a stub with
-servers that you list have no "Refresh now", because they have nothing to refresh. A viewer sees
-the rows and no button.
+servers that you list have no "Refresh now", because they have nothing to refresh. Another person sees the
+rows and no button.
 
 ## A secondary zone
 
@@ -581,7 +602,7 @@ that waits for the refresh task, has no tries, so these rows are not there:
 
 ### Refresh a secondary zone now
 
-An operator and an admin see "Refresh now" at the end of the panel of a secondary zone that is on.
+A person who can change the zone sees "Refresh now" at the end of the panel of a secondary zone that is on.
 It asks the primaries for the serial at once, and copies the zone if the serial is newer. Use it
 after a change on the primary, or to see why the last try failed. The page then reads the zone
 once, and a line under the button says what the server did:
@@ -600,12 +621,13 @@ once, and a line under the button says what the server did:
   zones stopped. The server log says why, and a restart starts it again.
 
 The line stays until you click "Read again" or change the zone. A zone that is off has no "Refresh
-now". A viewer sees the rows and no button.
+now". Another person sees the
+rows and no button.
 
 ### Transfer the whole zone again
 
 "Refresh now" copies only a newer serial, and an IXFR can bring only the changes. A whole transfer
-asks for every record, with no check of the serial first. An operator and an admin see "Transfer
+asks for every record, with no check of the serial first. A person who can change the zone sees "Transfer
 the whole zone" beside "Refresh now". Click it, then "Transfer the whole zone" in the question.
 
 - If the records are the same, the zone keeps its copy, and "Found current" and "Copy expires"
@@ -637,8 +659,8 @@ has no `primaries` in its own `zone.toml`, in its profile or in `[member]` of th
 - "Show a client certificate to the primaries": "On" or "Off". If it is on, this server shows its
   transfer identity to a primary that asks for a certificate.
 
-An operator and an admin see "Edit", which opens "Primaries" and both settings at the right. A viewer
-sees the rows alone. To save a change:
+A person who can change the settings sees "Edit", which opens "Primaries" and both settings at the
+right. Another person sees the rows alone. To save a change:
 
 1. Change the primaries or the pins, one on each line, or the switch. "Primaries" takes the same lines as
    in "Add zone", such as `10.0.0.53` or `tls://ns1.corp.example (10.0.0.53)`.
@@ -677,7 +699,7 @@ uses TLS or QUIC, so must the primaries of the member, and the form says so.
 
 A member with its own primaries has its own pins and certificate setting too, and a line in the panel
 says so. For a member with plain primaries, the line names the primaries alone. To make the member take
-the settings of its catalog again, as an operator or an admin:
+the settings of its catalog again, a person who can change the settings does this:
 
 1. Click "Give back to catalog" under the line. A question names what changes.
 2. Click "Give back to catalog" in the question.
@@ -765,13 +787,13 @@ the secondaries delete their copies. Then remove the catalog.
 
 ### Add a member
 
-An operator and an admin see "Add member" beside the title of the panel "Members". The page first
+A person who can change the settings sees "Add member" beside the title of the panel "Members". The page first
 reads the list of the zones and each other catalog zone. The list says which catalog lists each
 zone. The other catalog zones say which members move here from another catalog. While these reads
 run, the rows have no menu. If one of them fails, the panel says "The other
 catalog zones did not load. Until they do, no member can change." with the words of the server and
-"Try again". A viewer sees neither the button nor the menus, and the page makes none of these
-reads.
+"Try again". Another person sees neither the button nor the menus, and the page makes none of
+these reads.
 
 Click "Add member". The panel "Add a member to catalog.invalid" opens at the right side of the
 page. On a phone, it rises from the bottom. It has two fields:
@@ -812,8 +834,8 @@ with "Show in Audit", and the catalog reads again.
 
 ### Remove a member
 
-An operator and an admin see a menu button at the end of each row. Click it, then click "Remove
-from catalog". The question "Take example.com out of catalog.invalid?" says "Each secondary that
+A person who can change the settings sees a menu button at the end of each row. Click it, then click
+"Remove from catalog". The question "Take example.com out of catalog.invalid?" says "Each secondary that
 reads the catalog deletes its copy of example.com. The zone stays on this server." Click "Remove
 from catalog" to go on, or "Cancel".
 
@@ -842,9 +864,9 @@ for [a secondary zone](#a-secondary-zone). Under it are the tabs "Members" and "
 "Members" has the panels "Members" and "Transfers and NOTIFY"
 ([Transfers and NOTIFY](#transfers-and-notify)).
 
-Each role sees the panel "Members", with the count of the members beside its title. No role
-can change a member here, because the primary decides the list. To add or remove a member, change the catalog on
-its primary. An operator and an admin can release a change that waits, and change "Member names" and
+Each person who can view the zone sees the panel "Members", with the count of the members beside its title.
+Nobody can change a member here, because the primary decides the list. To add or remove a member, change the catalog on
+its primary. A person who can change the settings can release a change that waits, and change "Member names" and
 "Most members" with "Edit". The panel starts with these
 rows:
 
@@ -952,7 +974,7 @@ names one such zone.
 
 ### Release a change that waits
 
-An operator and an admin see the button "Release change" in the row "Change that waits". Click it.
+A person who can change the settings sees the button "Release change" in the row "Change that waits". Click it.
 The question "Release the change of catalog.partner.example?" gives the counts of the change: how
 many members it adds, removes and changes, and how many there are now. The server gives no names. If
 the change removes members, the server stops answering for each of them and deletes its files. A
@@ -1039,7 +1061,7 @@ or idle, and one that waits for the refresh task, has no tries, so these two row
 A zone transfer copies the whole zone to a secondary server, which then answers for it too. NOTIFY is a
 short message that tells a secondary server that the zone changed, so that it asks for the new version at
 once. Click the title of the panel to read both meanings. Each person who can view the zone reads the
-panel. An operator and an admin change both settings with "Edit" ([Change the transfers of a
+panel. A person who can change the settings changes both with "Edit" ([Change the transfers of a
 zone](#change-the-transfers-of-a-zone)). On the server, they are in the file `zones/<zone-id>/zone.toml`
 of the [config root](../server/glossary.md#config-root), the directory that holds the settings files of
 the server.
@@ -1097,7 +1119,8 @@ again" to read them again.
 
 A row that takes the value of the DNS page has the link "DNS settings" under it. The link opens
 the "Zones" tab of the DNS page. While the page reads the DNS settings, the row shows a gray line.
-If the read fails, the row says "The DNS settings did not load." Click "Try again" under it. If a
+An account that cannot see
+them reads "This account cannot see this list.". If the read fails, the row says "The DNS settings did not load." Click "Try again" under it. If a
 later read fails, the row keeps the values of the read before, and shows the same line under them.
 "Read again" in the header reads the DNS settings again too.
 
@@ -1117,10 +1140,10 @@ no panel. On a phone, each row has two lines: the label, then the value.
 
 ### Change the transfers of a zone
 
-An operator and an admin click "Edit" beside the title of the panel. The panel "Transfers and
+A person who can change the settings clicks "Edit" beside the title of the panel. The panel "Transfers and
 NOTIFY of home.arpa" opens at the right side of the page. On a phone, it rises from the bottom.
 A frozen zone has no "Edit", because the server does not change a frozen zone. The panel says
-"Thaw the zone first." in its place. A viewer gets neither. A zone that is off keeps "Edit".
+"Thaw the zone first." in its place. Another person gets neither. A zone that is off keeps "Edit".
 
 Each setting is a group of three choices. The Tab key moves to a group, and the arrow keys move
 between its choices. The form opens with the choices that the zone has now.
@@ -1240,9 +1263,8 @@ removes none.
 
 ### Change who can update a zone
 
-An operator and an admin click "Edit" beside the title of the panel. The panel "Dynamic updates of
-home.arpa" opens. A frozen zone has no "Edit". The panel says "Thaw the zone first." in its place. A
-viewer gets neither. If the server did not read the rules, or they have parts that the console does
+A person who can change the settings clicks "Edit" beside the title of the panel. The panel "Dynamic updates of
+home.arpa" opens. A frozen zone has no "Edit". The panel says "Thaw the zone first." in its place. Another person gets neither. If the server did not read the rules, or they have parts that the console does
 not know, there is no "Edit" either, and a line says so. Change `zone.toml` on the server then.
 
 The form has one group for each rule. "Add a rule" adds one, and "Remove rule" takes one out. A new
@@ -1329,9 +1351,8 @@ a label to read what the setting does.
 
 ### Change the zone defaults
 
-An operator and an admin click "Edit" beside the title of the panel. The panel "Zone defaults of
-home.arpa" opens. A frozen zone has no "Edit". The panel says "Thaw the zone first." in its place. A
-viewer gets neither.
+A person who can change the settings clicks "Edit" beside the title of the panel. The panel "Zone defaults of
+home.arpa" opens. A frozen zone has no "Edit". The panel says "Thaw the zone first." in its place. Another person gets neither.
 
 1. Type a lifetime in seconds, such as `86400` for one day. The range of the server shows under the
    help.
@@ -1374,9 +1395,9 @@ label to read what the setting does. Other kinds of zone have no such panel.
 
 ### Turn expiry times on or off
 
-An operator and an admin click "Edit" beside the title of the panel. The panel "Expiry times of
+A person who can change the settings clicks "Edit" beside the title of the panel. The panel "Expiry times of
 home.arpa" opens. A frozen zone has no "Edit". The panel says "Thaw the zone first." in its place.
-A viewer gets neither.
+Another person gets neither.
 
 1. Turn the switch "Expiry times" on or off.
 2. Click "Review". The review shows the "Old value" and the "New value".
@@ -1496,7 +1517,7 @@ such records the list leaves out. The review still shows every change.
 
 ## Change the records
 
-An operator and an admin can change the records of a primary zone. Your changes stay on the page
+A person who can change the zone can change the records of a primary zone. Your changes stay on the page
 until you save them, and the server saves them all as one change. The serial of the zone moves
 forward once.
 
@@ -1818,8 +1839,9 @@ When the server refuses the changes:
   records again, because the changes can have landed.
 
 A zone that is off shows its records, and you cannot change them. The page says "Turn the zone on
-to change its records." Click "Turn on" beside it. A frozen zone and a stub zone have no controls
-for their records, and a viewer cannot change records.
+to change its records." Click "Turn on" beside it. A person who cannot
+change the settings does not see this line. A frozen zone and a stub zone have no controls
+for their records, and so does a zone that the person cannot change.
 
 ## When the zone does not load
 
@@ -1831,8 +1853,10 @@ the server and "Try again".
 
 ## Change a zone
 
-An operator and an admin see a menu button after "Read again" on the page of a zone. Its name for a
-screen reader is "More actions for home.arpa". A viewer has no menu. The menu of a stub zone has
+A person who can change the zone sees a menu button after "Read again" on the page of a zone. Its name for a
+screen reader is "More actions for home.arpa". It holds the items that the
+right of the person gives ([What each right gives](#what-each-right-gives)). With no such item, the page has no
+menu. The menu of a stub zone has
 "Change kind" alone. The menu of a catalog zone and of a secondary catalog has "Turn off" or "Turn
 on", and "Remove zone". The menu of a secondary zone has these and "Change kind". A zone that a
 secondary catalog made has "Turn off" or "Turn on" alone, with a line that says where to remove the zone.

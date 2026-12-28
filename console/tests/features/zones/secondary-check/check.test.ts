@@ -3,7 +3,6 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 
 import {
-  canChangeCheck,
   checkBody,
   checkClash,
   checkEdited,
@@ -24,6 +23,7 @@ import {
   saveLines,
 } from "../../../../features/zones/secondary-check/check.ts"
 import type { SecondaryRow, ZoneRow } from "../../../../lib/api/zones.ts"
+import {} from "../../../helpers.ts"
 
 const PIN = "mN2v8w1b4k5Q0G7dXJ9a2yQe6LwT3rR1uH5pZcVnPs8="
 const NEXT_PIN = "Rk3v8w1b4k5Q0G7dXJ9a2yQe6LwT3rR1uH5pZcVnPs8="
@@ -66,13 +66,6 @@ test("a member takes the settings of its catalog until its own file writes prima
   const member = { groups: [], label: "abcd", profile: null }
   assert.equal(checkRead(zone([PRIMARY], { member: { ...member, set_here: ["query_from"] } }))?.scope, "inherits")
   assert.equal(checkRead(zone([PRIMARY], { member: { ...member, set_here: ["primaries"] } }))?.scope, "apart")
-})
-
-test("a viewer cannot change the settings", () => {
-  assert.equal(canChangeCheck("viewer"), false)
-  assert.equal(canChangeCheck(null), false)
-  assert.equal(canChangeCheck("operator"), true)
-  assert.equal(canChangeCheck("admin"), true)
 })
 
 test("a change of one setting sends the three together, and no change sends nothing", () => {

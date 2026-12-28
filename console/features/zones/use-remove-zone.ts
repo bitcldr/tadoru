@@ -1,14 +1,13 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query"
-import { useNavigate } from "@tanstack/react-router"
 import { useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
+import { useAuditAction } from "@/hooks/use-audit-action"
 import { useUnmountSignal } from "@/hooks/use-unmount-signal"
 import { keys } from "@/lib/api/keys"
 import { removeZone, type ZoneRow, type ZonesRead } from "@/lib/api/zones"
 import { failed, notify, saved, warned } from "@/lib/feedback/toast"
 import { type Phrase, textOf } from "@/lib/phrase"
-import { revisionHref } from "@/lib/drafts/form"
 import { sendKeyed } from "@/lib/drafts/save"
 import { keepPending, sentFor, startPending, type ZonePending } from "@/features/zones/add"
 import { zoneNames } from "@/features/zones/catalog/catalog"
@@ -34,7 +33,7 @@ const WARNINGS_MS = 10_000
 // warns of in the zone: the toast is then a warning, with them on its second line.
 export function useSavedToast() {
   const { t } = useTranslation()
-  const navigate = useNavigate()
+  const inAudit = useAuditAction()
   return (
     key: string,
     name: string,
@@ -43,7 +42,7 @@ export function useSavedToast() {
     warnings: readonly Phrase[] = [],
   ) => {
     const text = t(key, { name, ...values })
-    const action = { label: t("settings.showInAudit"), onClick: () => void navigate(revisionHref(revision)) }
+    const action = inAudit(revision)
     if (warnings.length === 0) return saved(text, action)
     warned(text, warnings.map((warning) => textOf(warning, t)).join(" "), action, WARNINGS_MS)
   }

@@ -6,8 +6,8 @@ import type { SecondaryPanel as Panel, ZonemdLine } from "@/features/zones/secon
 import { textOf } from "@/lib/phrase"
 
 // The panel of a secondary zone: its primaries, where its copy stands, the copy with its serial
-// and its deadline, the timers, and the tries of the refresh task. Each role sees the rows. A
-// role that can refresh the zone sees "Refresh now" at the end, with the line of its last answer.
+// and its deadline, the timers, and the tries of the refresh task. Each account sees the rows. An
+// account that can refresh the zone sees "Refresh now" at the end, with the line of its last answer.
 // Addresses, serials and times use the mono face with tabular figures.
 export function SecondaryPanel({ panel, refresh }: { panel: Panel; refresh?: RefreshControl }) {
   const { t } = useTranslation()

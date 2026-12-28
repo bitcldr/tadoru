@@ -7,7 +7,7 @@ import { FormDrawer, FormDrawerBody, FormDrawerCancel, FormDrawerFooter } from "
 import { SwitchField } from "@/components/forms/switch-field"
 import { Button } from "@/components/ui/button"
 import { FieldError } from "@/components/ui/field"
-import { useSession } from "@/contexts/session"
+import { useZoneRights } from "@/hooks/use-zone-rights"
 import type { Problem } from "@/lib/api/problem"
 import type { ZoneRow } from "@/lib/api/zones"
 import { revisionOf } from "@/lib/drafts/draft"
@@ -39,8 +39,8 @@ const REVIEW_BUTTON_ID = "record-expiry-review-button"
 const ERROR_ID = "record-expiry-error"
 
 // The panel "Expiry times" of a primary zone: whether its records take an expiry time, as
-// `record_expiry` of its zone.toml. Other kinds of zone have no panel. An `operator` or an `admin`
-// gets "Edit", as in the panel "Zone defaults", and a writer of a frozen zone the line "Thaw the zone
+// `record_expiry` of its zone.toml. Other kinds of zone have no panel. An account that can change
+// the settings gets "Edit", as in the panel "Zone defaults", and a writer of a frozen zone the line "Thaw the zone
 // first."
 export function RecordExpiryPanel({ zone, tag }: { zone: ZoneRow; tag: string | undefined }) {
   const read = recordExpiryOf(zone)
@@ -50,8 +50,7 @@ export function RecordExpiryPanel({ zone, tag }: { zone: ZoneRow; tag: string | 
 
 function Panel({ zone, read, tag }: { zone: ZoneRow; read: boolean; tag: string | undefined }) {
   const { t } = useTranslation()
-  const role = useSession()?.identity.role ?? null
-  const edit = transfersEdit(zone, role)
+  const edit = transfersEdit(zone, useZoneRights(zone.name))
   const [open, setOpen] = useState(false)
   const name = withoutFinalDot(zone.name)
   const save = useZoneSettingsSave<RecordExpiryBody, RecordExpiryStep>({

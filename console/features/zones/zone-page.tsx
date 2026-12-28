@@ -46,7 +46,8 @@ import { zoneNames } from "@/features/zones/catalog/catalog"
 import { useCrumb } from "@/contexts/crumb"
 import { type RecordsHanded, useRecordsHandoff } from "@/contexts/records-handoff"
 import { handoffStep } from "@/lib/records-handoff"
-import { useSession } from "@/contexts/session"
+import { useCan } from "@/hooks/use-can"
+import { useZoneRights } from "@/hooks/use-zone-rights"
 import { useUnsaved } from "@/contexts/unsaved"
 import { importOpen } from "@/features/zones/import/records-import"
 import { useRecordsImport } from "@/features/zones/import/use-records-import"
@@ -101,7 +102,6 @@ import {
   zoneTabs,
 } from "@/features/zones/view"
 import { splitRecord, withoutFinalDot } from "@/lib/record-line"
-import { canWrite } from "@/lib/session/store"
 import { canChangeRecords } from "@/lib/zone-rights"
 
 // The page of one zone, /zones/<id>/: its header, its records page by page,
@@ -129,7 +129,8 @@ function ZoneBody({ id }: { id: string }) {
   const readAgain = () => void refetch()
   const client = useQueryClient()
   const zone = query.data ?? null
-  const role = useSession()?.identity.role ?? null
+  const rights = useZoneRights(zone?.data.name ?? "")
+  const seesDns = useCan("resolver", "view")
   // ?panel= of a link, such as one of Shared keys. It runs before the early returns below, so the
   // key also goes where the zone is gone or its first read failed.
   useFindPanel({ zone: zone?.data ?? null, problem: error, reading })
@@ -172,7 +173,7 @@ function ZoneBody({ id }: { id: string }) {
   // secondary zone whose zone.toml names none. The transfers panel shares the query. The server
   // takes `verify` where [zones] names none either.
   const zonemdFromDns = zone !== null && copiesZone(zone.data.kind) && zone.data.secondary?.zonemd === null
-  const dns = useQuery({ ...settingsQuery("server"), enabled: zonemdFromDns })
+  const dns = useQuery({ ...settingsQuery("server"), enabled: seesDns && zonemdFromDns })
   const zonemdInDns = dns.data === undefined ? null : (dns.data.settings.zones?.zonemd ?? "verify")
   const ids = list.data?.data.map((row) => row.id) ?? null
   // "Read again" also reads the DNS settings, where the transfers panel shows
@@ -221,11 +222,11 @@ function ZoneBody({ id }: { id: string }) {
   const save = useRecordsSave({ id, name: withoutFinalDot(zone?.data.name ?? id), etag: view.etag, read, reload })
   const { draft, setDraft } = save
   // The lines that "Add to a zone" of the DNS client handed to this zone go into the draft once, as
-  // adds, under "New records", once the zone has loaded and the role can change its records.
+  // adds, under "New records", once the zone has loaded and the account can change its records.
   // Otherwise a line says why they did not go in. Either way the handoff lets them go.
   const handoff = useRecordsHandoff()
   const [taken, setTaken] = useState<RecordsHanded | null>(null)
-  const step = handoffStep(handoff.held, taken, id, zone?.data ?? null, gone, role)
+  const step = handoffStep(handoff.held, taken, id, zone?.data ?? null, gone, rights)
   if (step.kind !== "wait") {
     setTaken(step.handed)
     if (step.kind === "take") setDraft((current) => withAdds(current, step.handed.lines))
@@ -242,10 +243,10 @@ function ZoneBody({ id }: { id: string }) {
     serial: zone?.data.serial,
     onRecordsReset: () => setRecordsNotice(null),
   })
-  const editable = zone !== null && canChangeRecords(zone.data, role)
+  const editable = zone !== null && canChangeRecords(zone.data, rights)
   // A zone that froze or went off closes the import, so the drawer does not
   // open by itself after a later Thaw or Turn on (importOpen).
-  if (zone !== null && imports.open && !importOpen(imports.open, zone.data, role)) imports.setOpen(false)
+  if (zone !== null && imports.open && !importOpen(imports.open, zone.data, rights)) imports.setOpen(false)
   // The shell asks before it leaves a page with changes, also while the zone
   // cannot take them, so the draft is not lost.
   useUnsaved(changeCount(draft))
@@ -291,7 +292,7 @@ function ZoneBody({ id }: { id: string }) {
 
   const stub = zone.data.kind === "stub"
   const showsRecords = readsRecords(zone.data.kind)
-  const menu = zoneMenu(zone.data, role)
+  const menu = zoneMenu(zone.data, rights)
   const catalog = zone.data.kind === "catalog"
   // A read of one zone gives the local root with its sources. A read with no sources draws no panel.
   const rootPanel = zone.data.kind === "local_root" ? localRootPanel(zone.data) : null
@@ -299,12 +300,12 @@ function ZoneBody({ id }: { id: string }) {
   const copyRow = copiesZone(zone.data.kind) ? zone.data.secondary : undefined
   const memberCount = made?.rows.length ?? 0
   const keys = questionKeys(change.asked ?? "turnOff", zone.data.kind, memberCount, zone.data.member_of !== undefined)
-  const refreshControl = canRefresh(zone.data, role)
+  const refreshControl = canRefresh(zone.data, rights)
     ? {
         asking: refresh.asking,
         line: refresh.line,
         onAsk: () => void refresh.ask(),
-        ...(canTransferWhole(zone.data, role)
+        ...(canTransferWhole(zone.data, rights)
           ? { whole: { name: header.name, onAsk: () => void refresh.ask(true) } }
           : {}),
       }
@@ -345,7 +346,7 @@ function ZoneBody({ id }: { id: string }) {
       }
     : undefined
   const count = changeCount(draft)
-  const waits = draftWaits(zone.data, role, count)
+  const waits = draftWaits(zone.data, rights, count)
   const tabs = zoneTabs(zone.data.kind)
   const tab = zoneTab(tabs, tabInAddress)
   // A move of the tab replaces the address, so Back leaves the page.
@@ -358,7 +359,7 @@ function ZoneBody({ id }: { id: string }) {
     })
   const recordsPart = (
     <>
-      {turnOnToEdit(zone.data, role) ? (
+      {turnOnToEdit(zone.data, rights) ? (
         <div className="flex flex-wrap items-center gap-3">
           <p className="text-muted-foreground text-sm">{t("zones.edit.turnOnFirst")}</p>
           <Button size="sm" variant="outline" disabled={change.busy || reading} onClick={change.turnOn}>
@@ -488,7 +489,7 @@ function ZoneBody({ id }: { id: string }) {
       {header.reason ? <p className="text-muted-foreground text-sm">{header.reason}</p> : null}
       <SweepState
         line={sweepLine(zone.data.expiry, Math.floor(zone.at / 1000))}
-        resume={role !== null && canWrite(role) ? clock : undefined}
+        resume={rights.settings ? clock : undefined}
       />
       <StaleProblem problem={error} />
       {resolving && resolved && convert.moveTo !== null ? (
@@ -637,7 +638,7 @@ function ZoneBody({ id }: { id: string }) {
           />
           {editable ? (
             <RecordsImportDrawer
-              open={importOpen(imports.open, zone.data, role)}
+              open={importOpen(imports.open, zone.data, rights)}
               onOpenChange={imports.setOpen}
               zone={zone.data}
               count={count}

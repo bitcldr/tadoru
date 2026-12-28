@@ -21,6 +21,19 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
+const ZONE = {
+  id: "home",
+  name: "home.arpa.",
+  kind: "primary",
+  state: "static",
+  enabled: true,
+  serial: 7,
+  served_serial: 7,
+  first_serial: 1,
+  ns_ttl: { set: null, in_force: 3600 },
+  default_ttl: { set: null, in_force: 3600 },
+  replication: { transfer: null, notify: null, notify_key: null, primary_key: null },
+}
 // Two revisions, of which the server can bring back the older one.
 const revision = (number: number, running: boolean) => ({
   revision: number,
@@ -35,6 +48,7 @@ const revision = (number: number, running: boolean) => ({
   summary: "set max_retries to 4 in server.toml",
   changed: { files: [] },
 })
+const WWW = "www.home.arpa. 300 IN A 192.0.2.1"
 const OWN = {
   "/api/cache": {
     name: ".",
@@ -51,6 +65,9 @@ const OWN = {
     },
   },
   "/api/revisions": [revision(2, true), revision(1, false)],
+  "/api/zones": [ZONE],
+  "/api/zones/home": ZONE,
+  "/api/zones/home/records": { zone: "home", version: "1", next: null, records: [{ record: WWW, off: false }] },
 }
 
 // admin is a button that no set of rights gives.
@@ -72,6 +89,15 @@ const BUTTONS: Readonly<Record<string, readonly Row[]>> = {
     [words("rules.addBlock"), ["blocking", "modify"]],
   ],
   "/devices/": [[words("devices.addDevice"), ["clients", "modify"]]],
+  "/zones/": [
+    [words("zones.add"), ["zones", "modify"]],
+    ["More actions for home.arpa", ["zones", "delete"]],
+  ],
+  "/zones/home/": [
+    [words("zones.download"), ["zones", "view"]],
+    [words("zones.edit.add"), ["zones", "modify"]],
+    [words("zones.edit.edit"), ["zones", "modify"]],
+  ],
   "/settings/dns/": [[words("settings.table.add.forward"), ["resolver", "modify"]]],
   "/settings/node/": [
     [words("settings.access.add"), ["node", "modify"]],
@@ -83,7 +109,7 @@ const BUTTONS: Readonly<Record<string, readonly Row[]>> = {
 
 const allows = (account: session.Session, need: Need) =>
   need === "admin" ? session.isAdmin(account) : can(account, ...need)
-const pageOf = (address: string) => address.split("?")[0] ?? ""
+const pageOf = (address: string) => (address === "/zones/home/" ? "/zones/" : (address.split("?")[0] ?? ""))
 const limited = (sections: readonly (readonly [Section, string])[]) =>
   sessionOf("limited", { sections: sections.map(([section, level]) => ({ section, level })) })
 
@@ -126,11 +152,11 @@ for (const [address, rows] of Object.entries(BUTTONS)) {
 }
 
 test("each single right opens its pages with no refused read", async () => {
-  const pages = navigation.flatMap((group) => group.items.map((item) => item.path as string))
+  const pages = [...navigation.flatMap((group) => group.items.map((item) => item.path as string)), "/zones/home/"]
   for (const section of SECTIONS) {
     for (const level of LEVELS[section]) {
       const account = limited([[section, level]])
-      for (const path of pages.filter((page) => canOpen(account, page))) {
+      for (const path of pages.filter((page) => canOpen(account, pageOf(page)))) {
         const { refused, settled } = open(path, account, { answer: examplesFor(account, OWN) })
         await screen.findByRole("heading", { level: 1 })
         await settled()
@@ -140,6 +166,40 @@ test("each single right opens its pages with no refused read", async () => {
     }
   }
 }, 60_000)
+
+const oneZone = (level: Level) => sessionOf("limited", { zones: [{ zone: "home.arpa.", level }] })
+
+test("a person who can change one zone edits its records and its state, and sees its settings with no Edit", async () => {
+  const user = userEvent.setup()
+  const { refused, settled } = open("/zones/", oneZone("modify"), { answer: examplesFor(oneZone("modify"), OWN) })
+  await user.click(await screen.findByRole("link", { name: "home.arpa" }))
+  await screen.findByRole("heading", { level: 1, name: "home.arpa" })
+  await settled()
+  assert.equal(shows(words("zones.edit.add")), true)
+  assert.equal(shows("More actions for www"), true)
+  await user.click(screen.getByRole("button", { name: "More actions for home.arpa" }))
+  const items = within(await screen.findByRole("menu"))
+    .getAllByRole("menuitem")
+    .map((item) => item.textContent)
+  assert.deepEqual(items, [words("zones.freeze"), words("zones.importRecords.menu"), words("zones.replace")])
+  await user.keyboard("{Escape}")
+  await user.click(screen.getByRole("tab", { name: words("zones.tabs.settings") }))
+  assert.equal(await screen.findByText(words("zones.transfers.title")).then(Boolean), true)
+  assert.equal(screen.queryAllByText(words("feedback.closedList")).length > 0, true)
+  assert.equal(shows(words("zones.edit.edit")), false)
+  assert.deepEqual(refused, [])
+})
+
+test("a person who can see one zone changes nothing on it", async () => {
+  const { refused, settled } = open("/zones/home/", oneZone("view"), { answer: examplesFor(oneZone("view"), OWN) })
+  await screen.findByRole("heading", { level: 1, name: "home.arpa" })
+  await settled()
+  for (const button of [words("zones.edit.add"), words("zones.edit.edit"), "Actions", "More actions"]) {
+    assert.equal(shows(button), false, button)
+  }
+  assert.equal(shows(words("zones.download")), true)
+  assert.deepEqual(refused, [])
+})
 
 // A form reads a list of another section only where the account can see it, and says so where it cannot.
 for (const [address, right, opens, choice] of [

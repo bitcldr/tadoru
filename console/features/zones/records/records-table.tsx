@@ -25,7 +25,7 @@ import { splitRecord } from "@/lib/record-line"
 
 type Line = ReturnType<typeof splitRecord> & { off: boolean; source: RecordLine }
 
-// The draft of the page, for a role that can change the records: the menu of
+// The draft of the page, for an account that can change the records: the menu of
 // each record, the change of each row by its line, and what the menu and
 // "Undo" do. Without it the table only shows the records.
 export type RecordsEditing = {

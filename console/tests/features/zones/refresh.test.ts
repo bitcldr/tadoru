@@ -13,7 +13,7 @@ import {
   refreshWords,
 } from "../../../features/zones/refresh.ts"
 import { stubPanel } from "../../../features/zones/stub/stub.ts"
-import { withZone } from "../../helpers.ts"
+import { ADMIN, NONE, OPERATOR, VIEWER, withZone } from "../../helpers.ts"
 
 const asked = (parts: Partial<RefreshAsked>): Result<RefreshAsked> => ({
   ok: true,
@@ -99,25 +99,25 @@ const zone = (parts: Partial<ZoneRow>): ZoneRow => ({
 })
 
 test("canRefresh is for a writing role on a learned stub that is on", () => {
-  assert.equal(canRefresh(zone({}), "operator"), true)
-  assert.equal(canRefresh(zone({}), "admin"), true)
-  assert.equal(canRefresh(zone({}), "viewer"), false)
-  assert.equal(canRefresh(zone({}), null), false)
-  assert.equal(canRefresh(zone({ enabled: false }), "admin"), false)
-  assert.equal(canRefresh(zone({ stub: { ...STUB, source: "static" } }), "admin"), false)
-  assert.equal(canRefresh(zone({ kind: "primary", stub: undefined }), "admin"), false)
+  assert.equal(canRefresh(zone({}), OPERATOR), true)
+  assert.equal(canRefresh(zone({}), ADMIN), true)
+  assert.equal(canRefresh(zone({}), VIEWER), false)
+  assert.equal(canRefresh(zone({}), NONE), false)
+  assert.equal(canRefresh(zone({ enabled: false }), ADMIN), false)
+  assert.equal(canRefresh(zone({ stub: { ...STUB, source: "static" } }), ADMIN), false)
+  assert.equal(canRefresh(zone({ kind: "primary", stub: undefined }), ADMIN), false)
 })
 
 test("canRefresh is for a writing role on a secondary zone or a secondary catalog that is on", () => {
   const secondary = zone({ kind: "secondary", stub: undefined })
-  assert.equal(canRefresh(secondary, "operator"), true)
-  assert.equal(canRefresh(secondary, "admin"), true)
-  assert.equal(canRefresh(secondary, "viewer"), false)
-  assert.equal(canRefresh(secondary, null), false)
-  assert.equal(canRefresh({ ...secondary, enabled: false }, "admin"), false)
-  assert.equal(canRefresh(zone({ kind: "secondary_catalog", stub: undefined }), "operator"), true)
-  assert.equal(canRefresh(zone({ kind: "catalog", stub: undefined }), "admin"), false)
-  assert.equal(canRefresh(zone({ kind: "local_root", stub: undefined }), "admin"), false)
+  assert.equal(canRefresh(secondary, OPERATOR), true)
+  assert.equal(canRefresh(secondary, ADMIN), true)
+  assert.equal(canRefresh(secondary, VIEWER), false)
+  assert.equal(canRefresh(secondary, NONE), false)
+  assert.equal(canRefresh({ ...secondary, enabled: false }, ADMIN), false)
+  assert.equal(canRefresh(zone({ kind: "secondary_catalog", stub: undefined }), OPERATOR), true)
+  assert.equal(canRefresh(zone({ kind: "catalog", stub: undefined }), ADMIN), false)
+  assert.equal(canRefresh(zone({ kind: "local_root", stub: undefined }), ADMIN), false)
 })
 
 const AT = 1_795_680_000
@@ -218,13 +218,13 @@ test("a whole transfer words its start, its wait and a try that runs, and takes 
 test("canTransferWhole is for a writing role on a secondary zone or a secondary catalog that is on", () => {
   for (const kind of ["secondary", "secondary_catalog"] as const) {
     const copied = zone({ kind, stub: undefined })
-    assert.equal(canTransferWhole(copied, "operator"), true, kind)
-    assert.equal(canTransferWhole(copied, "admin"), true, kind)
-    assert.equal(canTransferWhole(copied, "viewer"), false, kind)
-    assert.equal(canTransferWhole(copied, null), false, kind)
-    assert.equal(canTransferWhole({ ...copied, enabled: false }, "admin"), false, kind)
+    assert.equal(canTransferWhole(copied, OPERATOR), true, kind)
+    assert.equal(canTransferWhole(copied, ADMIN), true, kind)
+    assert.equal(canTransferWhole(copied, VIEWER), false, kind)
+    assert.equal(canTransferWhole(copied, NONE), false, kind)
+    assert.equal(canTransferWhole({ ...copied, enabled: false }, ADMIN), false, kind)
   }
   // A learned stub can refresh, and has no zone to transfer.
-  assert.equal(canRefresh(zone({}), "admin"), true)
-  assert.equal(canTransferWhole(zone({}), "admin"), false)
+  assert.equal(canRefresh(zone({}), ADMIN), true)
+  assert.equal(canTransferWhole(zone({}), ADMIN), false)
 })

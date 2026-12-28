@@ -22,21 +22,21 @@ import { ZoneTable } from "@/features/zones/table"
 import type { ZoneListRow } from "@/features/zones/view"
 import { pageMoves, pageOfStart, pagePlace } from "@/lib/pages"
 import { textOf } from "@/lib/phrase"
-import type { Role } from "@/lib/session/store"
+import type { Session } from "@/lib/session/store"
 
 const PAGE_SIZES = [25, 50, 100] as const
 type PageSize = (typeof PAGE_SIZES)[number]
 
 type ZoneListProps = {
   rows: ZoneListRow[]
-  role: Role | null
+  session: Session | null
   onRemove: (row: ZoneListRow) => void
 }
 
 // The zones with their search, a button for each kind and for the zones that need attention, and the
 // pages. The page holds every zone, so the list follows the text at once. The search, the filters and
 // the sort are in the address, and each move replaces it, so Back leaves the page.
-export function ZoneList({ rows, role, onRemove }: ZoneListProps) {
+export function ZoneList({ rows, session, onRemove }: ZoneListProps) {
   const { t } = useTranslation()
   const navigate = useNavigate()
   const field = useRef<HTMLInputElement>(null)
@@ -126,7 +126,7 @@ export function ZoneList({ rows, role, onRemove }: ZoneListProps) {
       ) : (
         <ZoneTable
           rows={found.slice(page.start, page.end)}
-          role={role}
+          session={session}
           onRemove={onRemove}
           sort={view.sort}
           order={view.order}

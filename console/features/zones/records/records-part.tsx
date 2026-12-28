@@ -37,7 +37,7 @@ type PartProps = {
   // "Read again" and a save clear it.
   notice: Phrase | null
   onNotice: (notice: Phrase | null) => void
-  // "Add record", for a role that can change the records.
+  // "Add record", for an account that can change the records.
   onAdd?: () => void
 }
 

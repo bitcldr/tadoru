@@ -3,10 +3,9 @@ import { useTranslation } from "react-i18next"
 
 import { PanelSection, ProblemLines } from "@/components/feedback/states"
 import { Button } from "@/components/ui/button"
-import { useSession } from "@/contexts/session"
 import type { MemberChange, ZoneRow } from "@/lib/api/zones"
 import { withoutFinalDot } from "@/lib/record-line"
-import { canWrite } from "@/lib/session/store"
+import { useZoneRights } from "@/hooks/use-zone-rights"
 import { AddMemberDrawer } from "@/features/zones/catalog/add-member-drawer"
 import {
   leaveBody,
@@ -26,17 +25,17 @@ import { useZoneSettingsSave } from "@/features/zones/use-zone-settings-save"
 // order of the read, which is the order of their labels. The members come
 // with the read of the zone, so the table has no load of its own. A catalog
 // that is off or stopped keeps its list, and a line says that no secondary
-// can read it. A writing role gets "Add member", and "Remove from catalog"
+// can read it. An account that can change the settings gets "Add member", and "Remove from catalog"
 // on each row that the console can change. Both need the reads of the other
-// catalog zones, which a viewer does not make. `tag` is the tag of the read
+// catalog zones, which another account does not make. `tag` is the tag of the read
 // of the catalog zone: it names the revision, so each save of a member sends
 // it in If-Match.
 export function MembersPanel({ zone, tag }: { zone: ZoneRow; tag: string | undefined }) {
   const { t } = useTranslation()
-  const role = useSession()?.identity.role ?? null
-  const writer = role !== null && canWrite(role)
+  const rights = useZoneRights(zone.name)
+  const writer = rights.settings
   const reads = useOtherCatalogs(zone, writer)
-  const rows = memberRows(zone, reads.state, role)
+  const rows = memberRows(zone, reads.state, rights)
   const catalogName = withoutFinalDot(zone.name)
   const headingId = useId()
   const addButton = useRef<HTMLButtonElement>(null)

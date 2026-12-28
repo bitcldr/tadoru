@@ -6,8 +6,8 @@ import type { DnsClientMessage } from "../../lib/api/dns-client.ts"
 import type { ZoneRow } from "../../lib/api/zones.ts"
 import type { Phrase } from "../../lib/phrase.ts"
 import type { RecordParts } from "../../lib/record-line.ts"
-import type { Role } from "../../lib/session/store.ts"
-import { canChangeRecords } from "../../lib/zone-rights.ts"
+import type { Session } from "../../lib/session/store.ts"
+import { canChangeRecords, zoneRights } from "../../lib/zone-rights.ts"
 import { recordParts } from "./reply.ts"
 
 // The sections whose records can go into a zone. A question is not a record.
@@ -57,9 +57,11 @@ export function reasonOf(reason: string): Phrase {
     : { key: "dnsClient.add.reason.other", values: { reason } }
 }
 
-// The zones that can take a change of their records for this role, by name.
-export function zoneChoices(zones: readonly ZoneRow[], role: Role | null): ZoneRow[] {
-  return zones.filter((zone) => canChangeRecords(zone, role)).sort((a, b) => plain(a.name).localeCompare(plain(b.name)))
+// The zones that can take a change of their records from this account, by name.
+export function zoneChoices(zones: readonly ZoneRow[], session: Session | null): ZoneRow[] {
+  return zones
+    .filter((zone) => canChangeRecords(zone, zoneRights(session, zone.name)))
+    .sort((a, b) => plain(a.name).localeCompare(plain(b.name)))
 }
 
 // The zone with the longest name that holds every name, or null where no zone holds them all.

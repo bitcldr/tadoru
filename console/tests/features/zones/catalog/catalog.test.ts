@@ -28,6 +28,7 @@ import {
   showsCatalogReach,
   zoneNames,
 } from "../../../../features/zones/catalog/catalog.ts"
+import { ADMIN, NONE, OPERATOR, VIEWER } from "../../../helpers.ts"
 
 const member = (parts: Partial<CatalogMemberRow> = {}): CatalogMemberRow => ({
   zone: "example-com",
@@ -68,7 +69,7 @@ test("each member row keeps the order of the read, names its id where the name d
       member({ zone: "example-com", name: "example.com.", label: "a" }),
     ]),
     READY,
-    "operator",
+    OPERATOR,
   )
   assert.deepEqual(
     rows.map((row) => [row.name, row.id, row.groups, row.label]),
@@ -87,7 +88,7 @@ test("a salt above 0 gives the mark with the name that it meets, and a coo gives
       member(),
     ]),
     READY,
-    "operator",
+    OPERATOR,
   )
   assert.deepEqual(salted?.salt, { key: "zones.catalog.salt", values: { name: "m1335177.example" } })
   assert.equal(salted?.menu, true)
@@ -105,7 +106,7 @@ test("a member that another catalog zone moves here is read-only, and one that a
   const [here, elsewhere] = memberRows(
     catalog([member(), member({ zone: "lab", name: "lab.example." })]),
     { kind: "ready", listings },
-    "admin",
+    ADMIN,
   )
   assert.equal(here?.movingHere, "old.invalid")
   assert.equal(here?.menu, false)
@@ -115,11 +116,11 @@ test("a member that another catalog zone moves here is read-only, and one that a
 
 test("no row has a menu for a viewer, nor while the reads of the other catalog zones load or fail", () => {
   const read = catalog([member()])
-  assert.equal(memberRows(read, READY, "viewer")[0]?.menu, false)
-  assert.equal(memberRows(read, READY, null)[0]?.menu, false)
-  assert.equal(memberRows(read, { kind: "loading" }, "operator")[0]?.menu, false)
-  assert.equal(memberRows(read, { kind: "failed", problem: problem(503, "x") }, "operator")[0]?.menu, false)
-  assert.equal(memberRows(read, READY, "operator")[0]?.menu, true)
+  assert.equal(memberRows(read, READY, VIEWER)[0]?.menu, false)
+  assert.equal(memberRows(read, READY, NONE)[0]?.menu, false)
+  assert.equal(memberRows(read, { kind: "loading" }, OPERATOR)[0]?.menu, false)
+  assert.equal(memberRows(read, { kind: "failed", problem: problem(503, "x") }, OPERATOR)[0]?.menu, false)
+  assert.equal(memberRows(read, READY, OPERATOR)[0]?.menu, true)
 })
 
 test("otherCatalogIds reads each other catalog zone of the list", () => {

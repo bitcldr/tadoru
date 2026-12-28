@@ -4,7 +4,7 @@ import type { LocalRootPanel as Panel } from "@/features/zones/local-root/local-
 import { PanelItem, PanelList, PanelWord } from "@/features/zones/panel-parts"
 
 // The panel of a local root: where its copy comes from, the serial of the copy of the resolver,
-// the withdraw of the copy, and the tries of the refresh task. It is read-only for every role.
+// the withdraw of the copy, and the tries of the refresh task. It is read-only for every account.
 // Addresses, serials and times use the mono face with tabular figures.
 export function LocalRootPanel({ panel }: { panel: Panel }) {
   const { t } = useTranslation()

@@ -13,7 +13,7 @@ import { useSession } from "@/contexts/session"
 import { useRemoveZone, useSavedToast } from "@/features/zones/use-remove-zone"
 import { useUnmountSignal } from "@/hooks/use-unmount-signal"
 import { zonesQuery } from "@/lib/api/zones"
-import { canWrite } from "@/lib/session/store"
+import { can, canSomeZone } from "@/lib/session/rights"
 import { ROOT_NAME, type ZonePending } from "@/features/zones/add"
 import { zoneRows } from "@/features/zones/view"
 
@@ -22,8 +22,9 @@ import { zoneRows } from "@/features/zones/view"
 // The page does not poll. It reads on open and on "Read again".
 export function Zones() {
   const { t, i18n } = useTranslation()
-  const role = useSession()?.identity.role ?? null
-  const writer = role !== null && canWrite(role)
+  const session = useSession()
+  // A right on one zone adds none.
+  const adds = can(session, "zones", "modify")
   // A failed read keeps the rows that the page had, with its problem.
   const { data: read, error, isFetching: reading, refetch } = useQuery(zonesQuery())
   const readAgain = () => void refetch()
@@ -37,7 +38,7 @@ export function Zones() {
   const alive = useUnmountSignal()
   const savedToast = useSavedToast()
   const remove = useRemoveZone(pending, readAgain)
-  const addButton = writer ? (
+  const addButton = adds ? (
     <Button size="sm" onClick={() => setAdding(true)}>
       {t("zones.add")}
     </Button>
@@ -57,7 +58,7 @@ export function Zones() {
     body = (
       <>
         <StaleProblem problem={error} />
-        <ZoneList rows={rows} role={role} onRemove={(row) => remove.start(row.id, row.name, row.rawKind)} />
+        <ZoneList rows={rows} session={session} onRemove={(row) => remove.start(row.id, row.name, row.rawKind)} />
       </>
     )
   }
@@ -77,29 +78,29 @@ export function Zones() {
         }
       />
       {body}
-      {writer ? (
-        <>
-          <AddZoneDialog
-            open={adding}
-            onOpenChange={setAdding}
-            pendingRef={pending}
-            signal={alive}
-            onAdded={(name, revision, warnings) =>
-              savedToast(name === ROOT_NAME ? "zones.localRoot.added" : "zones.added", name, revision, {}, warnings)
-            }
-          />
-          <Ask
-            open={remove.open}
-            onOpenChange={remove.setOpen}
-            question={t("zones.removeTitle", { name: remove.asked?.name ?? "" })}
-            description={t(
-              questionKeys("remove", remove.asked?.kind, remove.asked?.members, remove.asked?.listed).description,
-              { name: remove.asked?.name ?? "", count: remove.asked?.members ?? 0 },
-            )}
-            action={t("zones.remove")}
-            onConfirm={remove.confirm}
-          />
-        </>
+      {adds ? (
+        <AddZoneDialog
+          open={adding}
+          onOpenChange={setAdding}
+          pendingRef={pending}
+          signal={alive}
+          onAdded={(name, revision, warnings) =>
+            savedToast(name === ROOT_NAME ? "zones.localRoot.added" : "zones.added", name, revision, {}, warnings)
+          }
+        />
+      ) : null}
+      {canSomeZone(session, "delete") ? (
+        <Ask
+          open={remove.open}
+          onOpenChange={remove.setOpen}
+          question={t("zones.removeTitle", { name: remove.asked?.name ?? "" })}
+          description={t(
+            questionKeys("remove", remove.asked?.kind, remove.asked?.members, remove.asked?.listed).description,
+            { name: remove.asked?.name ?? "", count: remove.asked?.members ?? 0 },
+          )}
+          action={t("zones.remove")}
+          onConfirm={remove.confirm}
+        />
       ) : null}
     </Page>
   )
