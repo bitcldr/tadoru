@@ -802,48 +802,61 @@ mod tests {
         assert!(!usable(&body, "cloudflare").iter().any(|word| word == "h3"));
     }
 
-    /// For each profile and each proxy setting of a table, a save of the entries of a transport
-    /// that `usable` lists passes, and a save of one that it does not list is refused. Break:
-    /// let `usable` read another rule than the save, such as a rule that refuses `https`.
-    #[tokio::test]
-    async fn a_save_passes_for_a_usable_transport_and_is_refused_for_the_others() {
-        let settings = [
-            "",
-            HTTP_PROXY,
-            "outbound_proxy = \"socks5://127.0.0.1:9050\"\noutbound_proxy_for = [\"forwarders\"]\n",
-            "outbound_proxy = \"socks5://127.0.0.1:9050\"\noutbound_proxy_for = [\"forwarders\"]\noutbound_proxy_bypass = [\"1.1.1.1/32\", \"1.0.0.1/32\", \"2606:4700:4700::1111/128\", \"2606:4700:4700::1001/128\"]\n",
-        ];
+    /// For each profile, a save of the entries of a transport that `usable` lists under the proxy
+    /// `setting` passes, and a save of one that it does not list is refused. `refuses` says whether
+    /// the setting refuses any. Break: let `usable` read another rule than the save, such as a rule
+    /// that refuses `https`.
+    async fn a_save_agrees_with_usable(setting: &str, refuses: bool) {
         let (_dir, state, manager, token) = crate::testing::served();
         let router = crate::testing::router(state, crate::Door::Api);
+        // A server with the default forwarders, so the node can change under it.
+        try_replace(&manager, "server.toml", "").unwrap();
+        try_replace(&manager, "node.toml", setting).unwrap();
+        let (_, _, body) = get(&router, Some(&token)).await;
         let mut refused = 0;
-        for setting in settings {
-            // A server with the default forwarders, so the node can change under it.
-            try_replace(&manager, "server.toml", "").unwrap();
-            try_replace(&manager, "node.toml", setting).unwrap();
-            let (_, _, body) = get(&router, Some(&token)).await;
-            for profile in FORWARDERS {
-                let usable = usable(&body, profile.id());
-                for one in profile.entries() {
-                    let list: Vec<String> =
-                        one.entries().iter().map(|e| format!("{e:?}")).collect();
-                    let saved = try_replace(
-                        &manager,
-                        "server.toml",
-                        &format!("forwarders = [{}]\n", list.join(", ")),
-                    );
-                    let word = one.transport().label();
-                    assert_eq!(
-                        saved.is_ok(),
-                        usable.iter().any(|u| u == word),
-                        "{} {word} on {setting:?}: {saved:?}",
-                        profile.id()
-                    );
-                    refused += usize::from(saved.is_err());
-                    try_replace(&manager, "server.toml", "").unwrap();
-                }
+        for profile in FORWARDERS {
+            let usable = usable(&body, profile.id());
+            for one in profile.entries() {
+                let list: Vec<String> = one.entries().iter().map(|e| format!("{e:?}")).collect();
+                let saved = try_replace(
+                    &manager,
+                    "server.toml",
+                    &format!("forwarders = [{}]\n", list.join(", ")),
+                );
+                let word = one.transport().label();
+                assert_eq!(
+                    saved.is_ok(),
+                    usable.iter().any(|u| u == word),
+                    "{} {word} on {setting:?}: {saved:?}",
+                    profile.id()
+                );
+                refused += usize::from(saved.is_err());
             }
         }
-        assert!(refused > 0, "no setting refused a transport");
+        assert_eq!(refused > 0, refuses, "{refused} on {setting:?}");
+    }
+
+    #[tokio::test]
+    async fn a_save_agrees_with_usable_with_no_proxy() {
+        a_save_agrees_with_usable("", false).await;
+    }
+
+    #[tokio::test]
+    async fn a_save_agrees_with_usable_on_an_http_proxy() {
+        a_save_agrees_with_usable(HTTP_PROXY, true).await;
+    }
+
+    #[tokio::test]
+    async fn a_save_agrees_with_usable_on_a_socks_proxy() {
+        let setting =
+            "outbound_proxy = \"socks5://127.0.0.1:9050\"\noutbound_proxy_for = [\"forwarders\"]\n";
+        a_save_agrees_with_usable(setting, true).await;
+    }
+
+    #[tokio::test]
+    async fn a_save_agrees_with_usable_past_a_bypass_of_a_socks_proxy() {
+        let setting = "outbound_proxy = \"socks5://127.0.0.1:9050\"\noutbound_proxy_for = [\"forwarders\"]\noutbound_proxy_bypass = [\"1.1.1.1/32\", \"1.0.0.1/32\", \"2606:4700:4700::1111/128\", \"2606:4700:4700::1001/128\"]\n";
+        a_save_agrees_with_usable(setting, false).await;
     }
 
     mod erased {
