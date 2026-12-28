@@ -334,9 +334,9 @@ fn a_permission_is_for_one_change() {
             &turn,
         );
         let refused = made.unwrap_err().to_string();
-        // An override ends the signing only of a zone that stays.
+        // An override permits only the way out that its person confirmed: the zone stays, or it goes.
         let why = match what {
-            "another way" => "cannot end the signing of a zone",
+            "another way" | "a permission to delete the zone" => "cannot end the signing of a zone",
             _ => "this is not allowed yet",
         };
         assert!(refused.contains(why), "{what}, {says}: {refused}");
