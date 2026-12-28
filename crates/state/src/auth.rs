@@ -2513,6 +2513,7 @@ mod admin_proof;
 pub(crate) mod groups;
 mod in_use;
 mod last_use;
+mod rehash;
 mod vouch;
 pub use in_use::{
     AccountCredential, AccountMark, PasswordChecked, PasswordWrite, PersonProved, Stood,

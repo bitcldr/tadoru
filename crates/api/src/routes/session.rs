@@ -11,7 +11,7 @@ use super::accounts::forgetting;
 use super::code::{self, Judge, Judged, Refused, Right, Takes, Whence};
 use super::login::{
     ABSENT_VERIFIER, FACTOR_UNREAD, busy_hashing, factor_refused, factor_unread,
-    factor_unread_again, failed_login, waiting_to_hash,
+    factor_unread_again, failed_login, renew_weaker, waiting_to_hash,
 };
 use super::{AccountRole, Identity, now_seconds};
 use crate::problem::Problem;
@@ -241,12 +241,14 @@ impl Tried {
                 .as_ref()
                 .map_or_else(String::new, |account| account.id.clone());
             let verdict = check_password(&password, account);
-            (verdict, factor_unread_again(&store, &id), permit)
+            (verdict, factor_unread_again(&store, &id), permit, password)
         })
         .await;
-        let (checked, late, permit) = match checked {
-            Ok((verdict, late, permit)) => (Ok(verdict), late, Some(permit)),
-            Err(error) => (Err(error), true, None),
+        let (checked, late, permit, password) = match checked {
+            Ok((verdict, late, permit, password)) => {
+                (Ok(verdict), late, Some(permit), Some(password))
+            }
+            Err(error) => (Err(error), true, None, None),
         };
 
         let account = match checked {
@@ -455,6 +457,11 @@ impl Tried {
             tokio::task::spawn_blocking(move || {
                 let _ = auth.prune_sessions(now);
             });
+        }
+
+        // The whole login is good, its code too.
+        if let Some(password) = password {
+            renew_weaker(&state, &account, password);
         }
 
         // On a TCP door the cookie of an older release, `tadoru_session`, goes too: it counts for

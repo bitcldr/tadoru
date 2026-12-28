@@ -982,3 +982,6 @@ async fn a_factor_that_comes_on_during_the_hash_asks_for_the_code() {
 
 #[path = "factor_routes_tests.rs"]
 mod factor_routes;
+
+#[path = "rehash_tests.rs"]
+mod rehash;

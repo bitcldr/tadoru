@@ -99,6 +99,45 @@ pub fn verifier_is_usable(verifier: &str) -> bool {
         && argon2::Params::try_from(&parsed).is_ok()
 }
 
+/// Whether a stored verifier is weaker than one that this build makes, so that a good login replaces it.
+///
+/// The first of these that differs decides: the algorithm, where every other one is weaker than argon2id,
+/// the version, the work, which is the memory times the passes, and then the memory. The number of
+/// lanes does not count, because lanes split the work and do not add to it. So of two settings at most
+/// one is weaker, and two builds never replace the verifiers of each other in turn.
+///
+/// A verifier that this build cannot check a password against is not weaker: nobody can prove the password
+/// that it was made from.
+pub fn verifier_is_weaker(verifier: &str) -> bool {
+    is_weaker_than(verifier, &Params::DEFAULT)
+}
+
+/// [`verifier_is_weaker`] against the costs `today`.
+fn is_weaker_than(verifier: &str, today: &Params) -> bool {
+    if !verifier_is_usable(verifier) {
+        return false;
+    }
+    let Ok(parsed) = PasswordHash::new(verifier) else {
+        return false;
+    };
+    let (Ok(algorithm), Ok(costs)) = (
+        Algorithm::try_from(parsed.algorithm.as_str()),
+        Params::try_from(&parsed),
+    ) else {
+        return false;
+    };
+    // A text with no version is read as the newest one, as the check of a password reads it.
+    let is_older = |version| version < u32::from(Version::V0x13);
+    if algorithm != Algorithm::Argon2id || parsed.version.is_some_and(is_older) {
+        return true;
+    }
+    let strength = |costs: &Params| {
+        let memory = u64::from(costs.m_cost());
+        (memory * u64::from(costs.t_cost()), memory)
+    };
+    strength(&costs) < strength(today)
+}
+
 /// A token, as the string that is stored for it.
 ///
 /// SHA-256 in hexadecimal. No salt, and that is not an oversight: a salt defends
@@ -243,6 +282,81 @@ mod tests {
             "the case is a verifier that parses"
         );
         assert!(!verifier_is_usable(elsewhere));
+    }
+
+    /// Only weaker settings are weaker, and each mixed pair has one answer. What no password can be checked
+    /// against never is.
+    /// Breaks: each of the four steps is left out. More lanes count as weaker. A verifier that is not
+    /// usable counts.
+    #[test]
+    fn a_weaker_verifier_is_told_from_the_others() {
+        let today = hash_password(&Secret::new("a long enough passphrase")).unwrap();
+        let with = |from: &str, to: &str| {
+            let other = today.replace(from, to);
+            assert_ne!(other, today, "{from}");
+            other
+        };
+        let costs = "m=19456,t=2,p=1$";
+        let stronger = with(costs, "m=65536,t=3,p=1$");
+        let cut = with(costs, "m=9728,t=2,p=1$");
+        let cut = cut.rsplit_once('$').unwrap().0.to_owned();
+        for (verifier, expected) in [
+            (today.clone(), false),
+            (stronger.clone(), false),
+            (with(costs, "m=9728,t=2,p=1$"), true),
+            (with(costs, "m=19456,t=1,p=1$"), true),
+            (with(costs, "m=19456,t=3,p=1$"), false),
+            (with(costs, "m=65536,t=2,p=1$"), false),
+            // More of one and less of the other: the work decides.
+            (with(costs, "m=47104,t=1,p=1$"), false),
+            (with(costs, "m=12288,t=3,p=1$"), true),
+            // The same work: the memory decides.
+            (with(costs, "m=9728,t=4,p=1$"), true),
+            (with(costs, "m=38912,t=1,p=1$"), false),
+            (with("p=1$", "p=4$"), false),
+            (with(costs, "m=9728,t=2,p=4$"), true),
+            (with("argon2id", "argon2i"), true),
+            (with("argon2id", "argon2d"), true),
+            (stronger.replace("argon2id", "argon2i"), true),
+            (with("v=19", "v=16"), true),
+            (stronger.replace("v=19", "v=16"), true),
+            (with("$v=19", ""), false),
+            // None of these can be checked.
+            (String::new(), false),
+            (String::from("not a PHC string"), false),
+            (with("v=19", "v=20"), false),
+            (with(costs, "m=1,t=1,p=1$"), false),
+            (with("argon2id", "scrypt"), false),
+            (cut, false),
+        ] {
+            assert_eq!(verifier_is_weaker(&verifier), expected, "{verifier}");
+        }
+    }
+
+    /// Of two settings, at most one is weaker than the other, so two builds never take turns.
+    /// Break: any weaker value decides.
+    #[test]
+    fn two_settings_are_never_weaker_than_each_other() {
+        let today = hash_password(&Secret::new("a long enough passphrase")).unwrap();
+        let all: Vec<Params> = [8_192, 9_728, 19_456, 38_912, 47_104]
+            .into_iter()
+            .flat_map(|memory| {
+                [1, 2, 4].map(|passes| Params::new(memory, passes, 1, None).unwrap())
+            })
+            .collect();
+        let text = |costs: &Params| {
+            let costs = format!("m={},t={},p=1$", costs.m_cost(), costs.t_cost());
+            today.replace("m=19456,t=2,p=1$", &costs)
+        };
+        for one in &all {
+            for other in &all {
+                let first = is_weaker_than(&text(one), other);
+                let second = is_weaker_than(&text(other), one);
+                let is_same = (one.m_cost(), one.t_cost()) == (other.m_cost(), other.t_cost());
+                assert_eq!(first ^ second, !is_same, "{one:?} {other:?}");
+                assert!(!(first && second), "{one:?} {other:?}");
+            }
+        }
     }
 
     /// A verifier this build cannot read is an error and not a wrong password.

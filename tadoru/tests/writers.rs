@@ -2271,7 +2271,7 @@ const PART_WRITES: &[PartWrite] = &[
             ),
             (
                 "crates/api/src/routes/login.rs",
-                "one read: whether the second factor of an account is on",
+                "whether the second factor of an account is on, and the new hash of the same password after a good login",
             ),
             (
                 "crates/api/src/routes/proof.rs",
@@ -2296,6 +2296,10 @@ const PART_WRITES: &[PartWrite] = &[
             (
                 "crates/api/src/routes/second_factor_tests.rs",
                 "through ApiState::auth: a test that gives an account a second factor",
+            ),
+            (
+                "crates/api/src/routes/rehash_tests.rs",
+                "through ApiState::auth: a test that gives an account a weaker hash and reads what a login made of it",
             ),
             ("crates/api/src/routes/session.rs", "through ApiState::auth"),
             (

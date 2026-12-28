@@ -1,11 +1,12 @@
 //! The parts of the routes that check a password: the answers of a login that are the same for a
 //! name with an account and a name without one, so that neither the time nor the answer tells a
-//! stranger which names are real, the place in the queue of the hash, and what became of a change
-//! of a password.
+//! stranger which names are real, the place in the queue of the hash, what became of a change of a
+//! password, and the new hash of a password after a good login.
 
 use axum::http::StatusCode;
 
 use crate::ApiState;
+use crate::auth::rehash::End;
 use crate::problem::Problem;
 
 /// What became of a change of a password, beside the refusals of the store.
@@ -113,6 +114,108 @@ pub(super) fn busy_hashing() -> Problem {
     )
 }
 
+/// Hash the `password` of a good login again, where the stored verifier of `account` is weaker than one of this
+/// build, and store that in its place. The caller checked `password` against that verifier, and the session of
+/// the login is written. So a password with no right code gets nothing here.
+///
+/// It runs in a task of its own, and the login does not wait for it. Whatever fails here, the login is good, the
+/// account keeps its verifier, and the next login tries again. The task holds the password, which is wiped where
+/// it drops: right after the hash, or where the task ends or is dropped before it. The stop of the server drops
+/// the task, and the thread of a hash that runs then ends by itself.
+pub(super) fn renew_weaker(
+    state: &ApiState,
+    account: &state::Account,
+    password: tadoru_core::Secret,
+) {
+    let stored = account.verifier.clone();
+    let Some(before) = stored.filter(|stored| tadoru_core::verifier_is_weaker(stored)) else {
+        return;
+    };
+    // Two logins at once make one new hash.
+    let Some(turn) = state.attempts.rehashes.turn(&account.id) else {
+        return;
+    };
+    let (state, id, name) = (state.clone(), account.id.clone(), account.name.clone());
+    tokio::spawn(async move {
+        let end = renewed(&state, id, before, password).await;
+        let (end, cause) = match end {
+            Ok(true) => (End::Renewed, None),
+            // The password or the account changed, so there is nothing to renew.
+            Ok(false) => return,
+            Err((end, cause)) => (end, Some(cause)),
+        };
+        if !turn.has_line(end, std::time::Instant::now()) {
+            return;
+        }
+        match cause {
+            None => tracing::info!(
+                target: "api::routes",
+                user = name,
+                "the stored hash of a password got the stronger settings of this version"
+            ),
+            Some(cause) => tracing::warn!(
+                target: "api::routes",
+                user = name,
+                cause,
+                "the stored hash of a password keeps its weaker settings until a later login. The login was good"
+            ),
+        }
+    });
+}
+
+/// Hash `password` again and store it in the place of `before`. It says whether the account still had `before`.
+async fn renewed(
+    state: &ApiState,
+    id: String,
+    before: String,
+    password: tadoru_core::Secret,
+) -> Result<bool, (End, String)> {
+    let Some(permit) = waiting_to_hash(state).await else {
+        let cause = "too many passwords are checked at once";
+        return Err((End::NoPlace, String::from(cause)));
+    };
+    let not_stored = |error: state::StoreError| (End::NotStored, error.to_string());
+    let store = std::sync::Arc::clone(&state.auth);
+    let stored = before.clone();
+    let hashed = tokio::task::spawn_blocking(move || {
+        // A login that read the account before another one renewed its hash comes here with the old one.
+        let now = store.account(&id).map_err(not_stored)?;
+        let is_same = now.is_some_and(|now| now.verifier.as_ref() == Some(&stored));
+        let after = match is_same {
+            true => tadoru_core::hash_password(&password).map(Some),
+            false => Ok(None),
+        };
+        // The place is for the hash alone, and no write waits with it.
+        drop((password, permit));
+        let after = after.map_err(|error| (End::NotHashed, error.to_string()))?;
+        Ok::<_, (End, String)>((id, after))
+    });
+    let (id, after) = match hashed.await {
+        Ok(hashed) => hashed?,
+        Err(error) => return Err((End::NotHashed, crate::problem::ended(&error).to_string())),
+    };
+    let Some(after) = after else {
+        return Ok(false);
+    };
+    let (auth, attempts) = (
+        std::sync::Arc::clone(&state.auth),
+        std::sync::Arc::clone(&state.attempts),
+    );
+    let written = tokio::task::spawn_blocking(move || {
+        hooks::hashed_again(&auth, &id);
+        let is_written = auth.renew_verifier(&id, &before, &after)?;
+        if is_written {
+            attempts.verifier_renewed(&id, &before, &after);
+        }
+        Ok::<_, state::StoreError>(is_written)
+    });
+    match written.await {
+        Ok(Ok(is_written)) => Ok(is_written),
+        Ok(Err(error)) => Err(not_stored(error)),
+        Err(error) => Err((End::NotStored, crate::problem::ended(&error).to_string())),
+    }
+}
+
 /// What a test does and sees between the hash of a password and the write that it is for. A release build of the
 /// tests has none that uses it.
 #[cfg(all(test, debug_assertions))]
@@ -128,6 +231,10 @@ pub(super) mod hooks {
     static LATE: Mutex<Vec<Late>> = Mutex::new(Vec::new());
     /// What runs once after the judge of the code, before the write.
     static JUDGED: Mutex<Vec<Late>> = Mutex::new(Vec::new());
+    /// What runs once after the new hash of the password of a good login, before its write.
+    static AGAIN: Mutex<Vec<Late>> = Mutex::new(Vec::new());
+    /// The id of each account that such a hash was made for.
+    static HASHED_AGAIN: Mutex<Vec<String>> = Mutex::new(Vec::new());
     /// The id of the account of each new password that was hashed.
     static HASHED: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
@@ -151,6 +258,27 @@ pub(super) mod hooks {
             account: id.to_owned(),
             run: Box::new(late),
         });
+    }
+
+    pub(crate) fn after_the_new_hash(
+        id: &str,
+        late: impl FnOnce(&state::AuthStore) + Send + 'static,
+    ) {
+        kept(&AGAIN).push(Late {
+            account: id.to_owned(),
+            run: Box::new(late),
+        });
+    }
+
+    pub(crate) fn hashed_again(store: &state::AuthStore, id: &str) {
+        kept(&HASHED_AGAIN).push(id.to_owned());
+        run(&AGAIN, store, id);
+    }
+
+    /// How many good logins of the account made a new hash.
+    pub(crate) fn new_hashes(id: &str) -> usize {
+        let hashed = kept(&HASHED_AGAIN);
+        hashed.iter().filter(|account| *account == id).count()
     }
 
     pub(crate) fn asked_again(store: &state::AuthStore, id: &str) {
@@ -191,6 +319,9 @@ pub(super) mod hooks {
 
     #[inline(always)]
     pub(crate) fn judged(_: &state::AuthStore, _: &str) {}
+
+    #[inline(always)]
+    pub(crate) fn hashed_again(_: &state::AuthStore, _: &str) {}
 
     #[inline(always)]
     pub(crate) fn hashes_a_new_password(_: &str) {}

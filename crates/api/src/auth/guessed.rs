@@ -176,6 +176,9 @@ struct Guessed {
 #[derive(Debug, Default)]
 struct Known {
     prefixes: Vec<(Prefix, u64, Instant)>,
+    /// The digest of a verifier and the one of the verifier that took its place with no change of the
+    /// password, so what logged in with the first counts for the second.
+    renewed: Option<(u64, u64)>,
 }
 
 impl Known {
@@ -192,10 +195,12 @@ impl Known {
         }
     }
 
-    /// Whether `prefix` logged in with the verifier of `digest` within [`RECENT`] of `now`.
+    /// Whether `prefix` logged in with the verifier of `digest`, or with the one that it renewed, within
+    /// [`RECENT`] of `now`.
     fn holds(&self, prefix: Prefix, digest: u64, now: Instant) -> bool {
         self.prefixes.iter().any(|(kept, checked, at)| {
-            *kept == prefix && *checked == digest && now.saturating_duration_since(*at) < RECENT
+            let is_of = *checked == digest || self.renewed == Some((*checked, digest));
+            *kept == prefix && is_of && now.saturating_duration_since(*at) < RECENT
         })
     }
 
@@ -323,6 +328,15 @@ impl Accounts {
             .entry(id.to_owned())
             .or_default()
             .add(prefix, digest, now);
+    }
+
+    /// The verifier `after` took the place of `before` at the account `id`, and the password is the same. A
+    /// login that checked `before` and records late counts for `after` too. Only for a write that is done.
+    pub(crate) fn renewed(&self, id: &str, before: &str, after: &str) {
+        let renewed = (self.digest(before), self.digest(after));
+        if let Some(known) = self.locked().known.get_mut(id) {
+            known.renewed = Some(renewed);
+        }
     }
 
     /// A digest of `verifier` with the keys of this process. It tells one verifier from another
@@ -765,6 +779,40 @@ mod tests {
         let mut expected = vec![0];
         expected.extend(137..200);
         assert_eq!(open, expected);
+    }
+
+    /// A prefix that logged in with a verifier keeps its place under the one that renewed it, also where its
+    /// success is recorded after the renewal. The verifier of a new password gives it no place, and another
+    /// account gets nothing.
+    /// Breaks: the renewal is not kept. Every verifier counts for the new one. The renewal counts for each
+    /// verifier that comes later. The renewal is kept for another account.
+    #[test]
+    fn a_renewed_verifier_keeps_the_prefixes_of_the_one_before() {
+        let start = Instant::now();
+        let accounts = Accounts::since(start);
+        let (id, other) = ("b470dfe3a6d01b92", "c581e0f4b7e12ca3");
+        let (early, late) = (prefix("198.51.100.1"), prefix("198.51.100.2"));
+        let of = |id, verifier| Named::Account {
+            id,
+            verifier: Some(verifier),
+        };
+        let (renewed, changed) = ("$argon2id$v=19$renewed", "$argon2id$v=19$changed");
+        accounts.succeeded(id, "$argon2id$v=19$older", late, at(start, 1));
+        for id in [id, other] {
+            accounts.succeeded(id, VERIFIER, early, at(start, 1));
+            for _ in 0..ACCOUNT_FAILURES {
+                accounts.failed(Some((id, "alice")), at(start, 5));
+            }
+        }
+        let open = |id, verifier, from| accounts.open(of(id, verifier), from, at(start, 5));
+        assert!(!open(id, renewed, early));
+        accounts.renewed(id, VERIFIER, renewed);
+        assert!(open(id, renewed, early));
+        // This one logged in with an older password alone.
+        assert!(!open(id, renewed, late));
+        accounts.succeeded(id, VERIFIER, late, at(start, 5));
+        assert!(open(id, renewed, late));
+        assert!(!open(id, changed, early) && !open(other, renewed, early));
     }
 
     /// A late success with an old verifier keeps the newer success of the same prefix with the new

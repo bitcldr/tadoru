@@ -147,6 +147,6 @@ pub use value::{
 };
 pub use verifier::{
     Presented, VerifierError, hash_password, hash_token, token_matches, verifier_is_usable,
-    verify_password,
+    verifier_is_weaker, verify_password,
 };
 pub use wall_time::{UnixMillis, UnixSeconds};

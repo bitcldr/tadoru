@@ -526,6 +526,30 @@ of `PUT /api/accounts/{account}/password` counts the tokens that ended, as in
 `{"tokens_ended": 2}`. The history of the accounts has a row `revoke-token` for each one, with its
 identifier.
 
+### A release with stronger settings for the hash
+
+The verifier holds the settings of its hash: the memory, the passes and the lanes. A release can raise
+them. No release did this until now, so today this part has no effect. After an update to such a
+release, each old password still works. The next good login of a person gives the account a new hash of
+the same password with the stronger settings. For an account with a second factor, a good login includes
+the code.
+
+This is not a new password. Every session and every API token stays, and the history of the accounts
+gets no row. The login does not wait for the new hash. The log then has one of two lines, with the name
+of the account in `user`:
+
+- `the stored hash of a password got the stronger settings of this version`. The work is done.
+- `the stored hash of a password keeps its weaker settings until a later login. The login was good`. The
+  field `cause` says why, such as a full disk. The next good login tries again. For each cause and
+  account, this line comes at most once an hour.
+
+An account that nobody logs in to keeps its old hash. To replace it, set a new password. A hash that is
+stronger than the settings of the release stays, for example after you go back to an older release.
+
+The server removes the old hash from its state file. A backup from before the login still holds it, so
+protect old backups as before. A restore of such a backup brings the old hash back, and the next good
+login replaces it again.
+
 ## API tokens
 
 A token acts as one account, with the role and the rights of that account. An account makes its own

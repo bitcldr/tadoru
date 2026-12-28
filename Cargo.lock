@@ -144,6 +144,7 @@ name = "api"
 version = "0.1.0-alpha.7"
 dependencies = [
  "arc-swap",
+ "argon2",
  "axum",
  "base64",
  "blake3",

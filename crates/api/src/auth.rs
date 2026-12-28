@@ -34,6 +34,7 @@ use crate::problem::Problem;
 pub(crate) mod codes;
 mod guessed;
 mod reads;
+pub(crate) mod rehash;
 
 pub(crate) use guessed::Named;
 pub use reads::Reads;
@@ -1630,6 +1631,8 @@ pub struct Attempts {
     accounts: guessed::Accounts,
     /// The wrong codes of the second factor of each account over every address.
     pub(crate) codes: std::sync::Arc<codes::Codes>,
+    /// The new hashes of the passwords that run now.
+    pub(crate) rehashes: std::sync::Arc<rehash::Rehashes>,
     /// The lines of the log about callers without a right.
     refusals: Refusals,
 }
@@ -1908,6 +1911,12 @@ impl Attempts {
     pub(crate) fn account_succeeded(&self, id: &str, verifier: &str, address: Option<IpAddr>) {
         self.accounts
             .succeeded(id, verifier, address.map(Prefix::of), Instant::now());
+    }
+
+    /// The store wrote the verifier `after` in the place of `before` at the account `id`, and the password is
+    /// the same. So each address that logged in with `before` keeps its place.
+    pub(crate) fn verifier_renewed(&self, id: &str, before: &str, after: &str) {
+        self.accounts.renewed(id, before, after);
     }
 
     /// The name and the failed logins in the last hour of each account past its count, by name.
