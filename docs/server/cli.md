@@ -2214,7 +2214,7 @@ address of the metadata, which can be empty. The server never shows the value. S
 to an older version, have a copy of the value, or make a new secret at the provider, and then clear
 the secret. Write it again with the older version. An older version reads a file with a provider as
 unreadable, with the reason `bad_character`, or `too_large` for a long file. Its backup with a
-passphrase is refused while such a file is there.
+passphrase is refused while such a file is there, and it refuses a backup that holds such a file.
 
 ### While the server runs
 

@@ -533,6 +533,15 @@ pub fn hold_applier_for_tests(manager: &ConfigManager) -> Option<impl Sized + '_
     manager.hold_for(Purpose::Read).ok()
 }
 
+/// How many writers wait for the lock of the command applier of `manager`, for a test that holds it
+/// and waits until a change stands in the line.
+impl ConfigManager {
+    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+    pub fn writers_waiting_for_tests(&self) -> usize {
+        self.applier.waiting()
+    }
+}
+
 /// Let the saves of `manager` sign zones by the clock of the host, which counts as synchronized, for a test
 /// of another crate. The file of the clock comes into `directory`.
 #[cfg(all(debug_assertions, any(test, feature = "test-support")))]

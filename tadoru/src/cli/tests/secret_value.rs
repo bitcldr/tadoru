@@ -7,8 +7,8 @@ use std::path::Path;
 use tadoru_core::UnixSeconds;
 
 use super::*;
-use crate::cli::secret::DESCRIPTORS;
 use crate::cli::secret::value::{Unread, read_value};
+use crate::cli::secret::{AFTER_THROUGH, Bound, DESCRIPTORS, Taken, Unread as RootUnread};
 use crate::secrets::Held;
 use tadoru_core::BadValue;
 
@@ -679,6 +679,16 @@ fn a_stopped_write_with_an_edit_that_no_start_took_is_refused() {
             "[oidc]\nissuer = \"https://a.example\"\nclient_id = \"t\"\n\
              metadata_url = \"https://m.example/x\"\n",
         ),
+        // Neither names a provider, and the edit still names another one.
+        (
+            "[oidc]\nissuer = \"https://a.example\"\n",
+            "[oidc]\nissuer = \"https://a.example\"\n\
+             metadata_url = \"https://m.example/x\"\n",
+        ),
+        (
+            "[oidc]\nissuer = \"https://a.example\"\n",
+            "[oidc]\nissuer = \"https://b.example\"\n",
+        ),
     ] {
         let dir = tempfile::tempdir().unwrap();
         let roots = roots_in(dir.path());
@@ -731,6 +741,36 @@ fn a_root_that_is_not_read_through_its_descriptor_is_never_one_with_no_configura
     let text = refused(&said).to_string();
     assert!(text.contains("nothing changed"), "{text}");
     assert_eq!(std::fs::read_to_string(&file).unwrap(), written);
+}
+
+/// Where the system has no directory of the descriptors, a state root that moved after the path
+/// was chosen leaves another directory at the path, with no pointer. That is a refusal, and never a
+/// root with no active configuration. Break: prove the root only after a pointer that was found.
+#[test]
+fn a_root_that_moved_before_its_pointer_is_read_is_never_one_with_no_configuration() {
+    let dir = tempfile::tempdir().unwrap();
+    let roots = roots_in(dir.path());
+    active_sign_in(
+        &roots,
+        "[oidc]\nissuer = \"https://a.example\"\nclient_id = \"t\"\n",
+    );
+    let Ok(Taken::Stopped(bound)) = Bound::open(&roots, "tadoru secret set") else {
+        panic!("the stopped command does not take the root");
+    };
+    let (path, moved) = (roots.state.path.clone(), dir.path().join("moved"));
+    DESCRIPTORS.with(|at| *at.borrow_mut() = Some(dir.path().join("no-proc")));
+    AFTER_THROUGH.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(move || {
+            std::fs::rename(&path, &moved).unwrap();
+            std::fs::create_dir(&path).unwrap();
+        }));
+    });
+    let read = bound.active_reader(&roots);
+    DESCRIPTORS.with(|at| *at.borrow_mut() = None);
+    assert!(
+        matches!(read, Err(RootUnread::Held(_))),
+        "the move was not seen"
+    );
 }
 
 /// A `sign-in.toml` of the active generation that does not read refuses the stopped write, and the

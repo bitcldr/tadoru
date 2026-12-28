@@ -167,41 +167,49 @@ async fn the_address_of_the_metadata_is_part_of_the_provider() {
 }
 
 /// No change of the configuration goes between the read of the provider and the rename of the
-/// file: a change waits for the lock of the applier. Break: write the file with no lock.
+/// file: a change of the provider waits in the line of the applier until the write ends. Break:
+/// write the file with no lock.
+#[cfg(debug_assertions)]
 #[tokio::test(flavor = "multi_thread")]
 async fn no_change_of_the_configuration_goes_between_the_provider_and_the_rename() {
-    let went = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let seen = Arc::clone(&went);
+    let ended = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let change = Arc::new(std::sync::Mutex::new(None));
+    let (seen, spawned) = (Arc::clone(&ended), Arc::clone(&change));
     let rig = hooked(
         "[oidc]\nissuer = \"https://id.example\"\nclient_id = \"t\"\n",
         move |manager| {
             let manager = Arc::clone(manager);
             tests::Hooks {
                 before_rename: Some(Arc::new(move || {
-                    let (manager, (done, waits)) =
-                        (Arc::clone(&manager), std::sync::mpsc::channel());
-                    std::thread::spawn(move || {
-                        config::command::Transactions::of(&manager)
-                            .stage(|| ())
+                    let (manager, ended) = (Arc::clone(&manager), Arc::clone(&seen));
+                    let other = Arc::clone(&manager);
+                    *spawned.lock().unwrap() = Some(std::thread::spawn(move || {
+                        config::command::Transactions::of(&other)
+                            .settle(None, None, None, |_| {
+                                ended.store(true, std::sync::atomic::Ordering::SeqCst);
+                            })
                             .unwrap();
-                        let _ = done.send(());
-                    });
-                    if waits
-                        .recv_timeout(std::time::Duration::from_millis(500))
-                        .is_ok()
+                    }));
+                    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+                    while manager.writers_waiting_for_tests() == 0
+                        && !seen.load(std::sync::atomic::Ordering::SeqCst)
                     {
-                        seen.store(true, std::sync::atomic::Ordering::SeqCst);
+                        assert!(std::time::Instant::now() < until, "no change came");
+                        std::thread::sleep(std::time::Duration::from_millis(1));
                     }
+                    assert!(
+                        !seen.load(std::sync::atomic::Ordering::SeqCst),
+                        "a change took the lock of the applier before the rename"
+                    );
                 })),
                 ..tests::Hooks::default()
             }
         },
     );
     let _ = rig.written("s3cret").await;
-    assert!(
-        !went.load(std::sync::atomic::Ordering::SeqCst),
-        "a change took the lock of the applier before the rename"
-    );
+    let change = change.lock().unwrap().take().unwrap();
+    change.join().unwrap();
+    assert!(ended.load(std::sync::atomic::Ordering::SeqCst));
 }
 
 /// A server that serves a revision and whose pointer is gone, or names another, cannot say which

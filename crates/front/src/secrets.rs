@@ -960,6 +960,14 @@ pub fn provider_of(
     manager: &config::ConfigManager,
     revision: tadoru_core::Revision,
 ) -> Result<Option<SecretBinding>, String> {
+    Ok(sign_in_of(manager, revision)?.and_then(|read| binding_of(read.settings())))
+}
+
+/// The sign-in settings of `revision`, or `None` where it holds no file of them.
+pub fn sign_in_of(
+    manager: &config::ConfigManager,
+    revision: tadoru_core::Revision,
+) -> Result<Option<settings::sign_in::SignInFile>, String> {
     let file = std::path::Path::new(settings::sign_in::FILE);
     let Some(bytes) = manager
         .file_of(revision, file)
@@ -969,9 +977,9 @@ pub fn provider_of(
     };
     let text = std::str::from_utf8(&bytes).map_err(|_| "it is not text".to_owned())?;
     let path = manager.generations().directory(revision).join(file);
-    let read =
-        settings::sign_in::SignInFile::from_text(text, &path).map_err(|error| error.to_string())?;
-    Ok(binding_of(read.settings()))
+    settings::sign_in::SignInFile::from_text(text, &path)
+        .map(Some)
+        .map_err(|error| error.to_string())
 }
 
 /// The provider that the settings of a sign-in file name, or `None` where the issuer or the client id

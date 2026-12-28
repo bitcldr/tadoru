@@ -480,7 +480,7 @@ pub(super) struct Active {
     pub(super) active: Option<(config::ConfigManager, Revision)>,
     /// The path of the descriptor that the reader reads through, and the path of the state root
     /// that the words name in its place.
-    through: String,
+    through: std::path::PathBuf,
     shown: String,
     /// The descriptor of the root, held as long as the reader reads through it.
     _held: OwnedFd,
@@ -489,12 +489,12 @@ pub(super) struct Active {
 impl Active {
     /// `problem` with the path of the state root where it names the descriptor.
     pub(super) fn shown(&self, problem: &str) -> String {
-        problem.replace(&self.through, &self.shown)
+        problem.replace(&self.through.display().to_string(), &self.shown)
     }
 
     /// After a read: the path that was read still names the held root.
     pub(super) fn proven(&self, roots: &Roots) -> Result<(), Stop> {
-        names_held(&self._held, Path::new(&self.through), roots)
+        names_held(&self._held, &self.through, roots)
     }
 }
 
@@ -684,9 +684,9 @@ impl Bound {
                 Unread::Held(stop) => stop,
                 Unread::Read(problem) => unread(problem),
             })?;
-        let provider = match &active.active {
+        let in_force = match &active.active {
             None => None,
-            Some((manager, revision)) => crate::secrets::provider_of(manager, *revision)
+            Some((manager, revision)) => crate::secrets::sign_in_of(manager, *revision)
                 .map_err(|problem| unread(active.shown(&problem)))?,
         };
         active.proven(roots)?;
@@ -699,13 +699,27 @@ impl Bound {
         };
         let root = settings::sign_in::read(&file)
             .map_err(|error| edited(&format!("{} does not read: {error}", file.display())))?;
-        if crate::secrets::binding_of(root.settings()) != provider {
+        // Each of the three settings on its own: two files with no client id name no provider,
+        // and can still differ in the issuer or the address of the metadata.
+        let named = |settings: Option<&settings::sign_in::SignIn>| {
+            let oidc = settings.map(settings::sign_in::SignIn::oidc);
+            [
+                oidc.and_then(|oidc| oidc.issuer())
+                    .map_or("", |issuer| issuer.as_str()),
+                oidc.map_or("", |oidc| oidc.client_id()),
+                oidc.and_then(|oidc| oidc.metadata_url())
+                    .map_or("", |url| url.as_str()),
+            ]
+            .map(str::to_owned)
+        };
+        let in_force = in_force.as_ref().map(|file| file.settings());
+        if named(Some(root.settings())) != named(in_force) {
             return Err(edited(&format!(
                 "{} names another provider than the active configuration",
                 file.display()
             )));
         }
-        Ok(provider)
+        Ok(in_force.and_then(crate::secrets::binding_of))
     }
 
     /// A reader of the generations of this root and its active revision, through a descriptor of
@@ -732,6 +746,12 @@ impl Bound {
             )))
         })?;
         let through = through(&held, roots).map_err(Unread::Held)?;
+        #[cfg(test)]
+        AFTER_THROUGH.with(|hook| {
+            if let Some(hook) = hook.borrow_mut().take() {
+                hook();
+            }
+        });
         let mut held_roots = roots.clone();
         held_roots.state.path = through.clone();
         let replaced = |problem: String| {
@@ -741,9 +761,10 @@ impl Bound {
             )
         };
         // The pointer first, so a root with no active generation opens no store to say so.
-        let revision = config::Generations::new(&held_roots.state.path)
-            .current()
-            .map_err(|error| Unread::Read(replaced(error.to_string())))?;
+        let pointer = config::Generations::new(&held_roots.state.path).current();
+        // Also where it is missing: another directory at the path has no pointer.
+        names_held(&held, &through, roots).map_err(Unread::Held)?;
+        let revision = pointer.map_err(|error| Unread::Read(replaced(error.to_string())))?;
         let active = match revision {
             None => None,
             Some(revision) => Some((
@@ -753,7 +774,7 @@ impl Bound {
             )),
         };
         Ok(Active {
-            through: through.display().to_string(),
+            through,
             shown: roots.state.path.display().to_string(),
             active,
             _held: held,
@@ -962,6 +983,8 @@ thread_local! {
     /// The directory of the descriptors of this process, where a test names another one.
     pub(crate) static DESCRIPTORS: std::cell::RefCell<Option<std::path::PathBuf>> =
         const { std::cell::RefCell::new(None) };
+    /// Runs once the path to read the held root by is chosen: a test moves the state root there.
+    pub(crate) static AFTER_THROUGH: Hook = const { std::cell::RefCell::new(None) };
     /// Runs after the owner check, before the lock: a test swaps the state root there.
     pub(crate) static AFTER_THE_CHECK: Hook = const { std::cell::RefCell::new(None) };
     /// Runs after the proof of the lock, before the mark and the files.

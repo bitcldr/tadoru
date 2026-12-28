@@ -242,6 +242,12 @@ impl<W> Gate<W> {
         }
     }
 
+    /// How many callers wait for the gate, for a test of this crate or of another one.
+    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+    pub(crate) fn waiting(&self) -> usize {
+        lines(&self.line).waits.len()
+    }
+
     /// Let each caller of [`Self::lock_until`] ask now whether its wait ends.
     pub(crate) fn wake(&self) {
         let line = lines(&self.line);
@@ -383,11 +389,6 @@ pub(crate) mod hooks {
         /// Whether a holder has the gate now, as a test of the applier asks.
         pub(crate) fn held_for_tests(&self) -> bool {
             super::lines(&self.line).is_held
-        }
-
-        /// How many callers wait for the gate.
-        pub(crate) fn waiting(&self) -> usize {
-            super::lines(&self.line).waits.len()
         }
     }
 }
