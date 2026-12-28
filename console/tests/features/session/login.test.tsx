@@ -251,9 +251,16 @@ test("after a login, the code goes at once, and the form stays closed until the 
   await settle()
   assert.equal(logins().length, 2)
   assert.equal(session.get()?.csrf, "token-1")
-  // A move that ends on this page again leaves a form that works.
+  // A move that ends on this page asks for the password again, because the page has it no more. The code
+  // alone would send an empty password, and end the session that just started.
   arrive()
-  await waitFor(() => assert.equal(off("Log in"), false))
+  await screen.findByLabelText("Password")
+  assert.equal(heading(), "Log in to Tadoru")
+  assert.equal(value("Password"), "")
+  assert.equal(value("User name"), "alice")
+  assert.equal(off("Log in"), false)
+  assert.equal(logins().length, 2)
+  assert.equal(session.get()?.csrf, "token-1")
 })
 
 test("after a login with no code, the password goes at once too", async () => {
@@ -281,6 +288,32 @@ test("a page that hides at the code drops the password and the code in the same 
   assert.equal(heading(), "Log in to Tadoru")
   assert.equal(value("Password"), "")
   assert.equal(value("User name"), "alice")
+})
+
+test("a page that hides right after the question for the code keeps no password", async () => {
+  const late = waiting()
+  const { user, queryClient, logins } = await openLogin(late.answer)
+  // The change leaves the cache in the turn of the answer. The event comes some promises later, and before
+  // the next task, in which React draws a change that waits.
+  const hidden = new Promise<void>((done) => {
+    const stop = queryClient.getMutationCache().subscribe(({ type }) => {
+      if (type !== "removed") return
+      stop()
+      void (async () => {
+        for (let turn = 0; turn < 100; turn++) await Promise.resolve()
+        leavePage()
+        done()
+      })()
+    })
+  })
+  await sendPassword(user)
+  await waitFor(() => assert.equal(logins().length, 1))
+  late.give(needsCode())
+  await hidden
+  await settle()
+  assert.equal(heading(), "Log in to Tadoru")
+  assert.equal(value("Password"), "")
+  assert.equal(off("Log in"), false)
 })
 
 test("a page that hides while the code is on its way stops the request, and a late answer logs nobody in", async () => {

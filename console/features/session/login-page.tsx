@@ -1,5 +1,5 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query"
-import { useNavigate, useSearch } from "@tanstack/react-router"
+import { useNavigate, useRouter, useSearch } from "@tanstack/react-router"
 import { useEffect, useEffectEvent, useRef, useState } from "react"
 import { flushSync } from "react-dom"
 import { useTranslation } from "react-i18next"
@@ -17,7 +17,7 @@ import { codePhrase, codeRefusal, plainCode } from "@/lib/api/code"
 import type { Problem } from "@/lib/api/problem"
 import { runSecret } from "@/lib/api/secret-change"
 import { type Login, logInChange, stopSessionCalls } from "@/lib/api/session"
-import { SETUP_PATH } from "@/lib/navigation"
+import { LOGIN_PATH, SETUP_PATH } from "@/lib/navigation"
 import { nextPath } from "@/features/session/next-path"
 import { cn } from "@/lib/utils"
 
@@ -112,8 +112,11 @@ export function LoginPage() {
                   problem={step.problem}
                   focusUser={focusesUser(view, finePointer())}
                   onCode={(taken) => {
-                    password.current = taken.password
-                    setStep({ ask: "code", user: taken.user })
+                    // At once, so a page that hides next finds the step to the code and drops the password.
+                    flushSync(() => {
+                      password.current = taken.password
+                      setStep({ ask: "code", user: taken.user })
+                    })
                   }}
                 />
                 {view === "unknown" ? (
@@ -141,14 +144,18 @@ function finePointer(): boolean {
 function useLogIn() {
   const client = useQueryClient()
   const navigate = useNavigate()
+  const router = useRouter()
   const next = useSearch({ from: "/auth/login" }).next
   const { mutateAsync: logIn, reset } = useMutation(logInChange())
   return {
     send: (login: Login) => runSecret(logIn, reset, login),
-    onDone: () => {
+    // Opens the next page. True where the move ended and the login page is still there, such as after
+    // another move that brought the user back.
+    onDone: async (): Promise<boolean> => {
       // No answer of the last session reaches the next one.
       forgetAnswers(client)
-      return navigate({ href: nextPath(next), replace: true, ignoreBlocker: true })
+      await navigate({ href: nextPath(next), replace: true, ignoreBlocker: true })
+      return router.state.location.pathname === LOGIN_PATH
     },
   }
 }
@@ -220,9 +227,10 @@ function CodeForm({ send, onTaken, onBack }: CodeFormProps) {
         return { name: "code", error: { title: t(key, values) }, keeps: refusal === "invalid" }
       }}
       send={(value) => send(logIn, plainCode(value("code")))}
-      onDone={() => {
+      onDone={async () => {
         onTaken()
-        return onDone()
+        // The password is gone, so a page that stays asks for it again, before the form takes a code.
+        if (await onDone()) flushSync(() => onBack(null))
       }}
     >
       <Button type="button" variant="outline" className="h-11 w-full" onClick={() => onBack(null)}>
