@@ -596,6 +596,32 @@ fn two_calls_of_one_change_get_one_answer() {
     assert_eq!(first.keys.names(), [CURRENT]);
 }
 
+/// A new key with no decision whose prepared file does not go for certain has no end yet, and the first call
+/// says so. A later try ends the row.
+/// Break: the first call gives the error of the decision.
+#[test]
+fn a_key_that_leaves_a_file_has_no_end_yet() {
+    let first = First::new((true, false));
+    let server = first.start();
+    first.keys.fail("sync of discard", STEP, 1);
+    server.store(state::SerialWitness::fail_next_write);
+    for call in ["first", "repeat"] {
+        let open = server.on("k", &on());
+        assert!(
+            matches!(
+                open,
+                Err(SignOnError::Command(CommandError::NotSettled { .. }))
+            ),
+            "{call}: {open:?}"
+        );
+        assert_eq!(server.state("k"), CommandState::Received, "{call}");
+    }
+    server.settle();
+    assert_eq!(server.state("k"), CommandState::Failed);
+    assert!(server.on("k", &on()).is_err());
+    assert_eq!(first.keys.names(), Vec::<String>::new());
+}
+
 /// Between two turns the zone gets another name. The change ends, and no key file has that name.
 /// Break: the name is no part of what the change does.
 #[test]

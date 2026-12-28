@@ -507,7 +507,8 @@ fn a_renewal_that_a_later_try_ends_makes_the_lost_version_good() {
 
 /// A delete of the prepared key file that did not sync keeps the row open, before the decision and
 /// after it, and so does the next try. The row fails only after a sync.
-/// Breaks: a name with no file is not synced again. The ledger says the end before the files go.
+/// Breaks: a name with no file is not synced again. The ledger says the end before the files go. The first
+/// call gives the error of the decision.
 #[test]
 fn a_change_fails_only_after_its_prepared_file_went_for_certain() {
     for is_decided in [false, true] {
@@ -518,7 +519,7 @@ fn a_change_fails_only_after_its_prepared_file_went_for_certain() {
         match is_decided {
             false => {
                 server.store(state::SerialWitness::fail_next_write);
-                assert!(server.change("k").is_err(), "{case}");
+                assert!(is_open(&server.change("k")), "{case}");
             }
             true => {
                 zone.keys.fail("commit", STEP, 2);

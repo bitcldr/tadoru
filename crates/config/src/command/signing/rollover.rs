@@ -18,8 +18,8 @@ use signer::{
     ZoneSeen,
 };
 use state::{
-    DsTtlSeen, GoalChoice, KeysKind, RestsOn, SaidFact, ServedSigned, SigningFact, SigningRollover,
-    SigningWait, StepRests, TargetRollover, WaitKind,
+    DsTtlSeen, GoalChoice, KeysKind, RestsOn, SaidFact, ServedSigned, SigningDecision, SigningFact,
+    SigningRollover, SigningWait, StepRests, TargetRollover, WaitKind,
 };
 use tadoru_core::{Acting, ChangeOrigin, CommandId, UnixSeconds};
 use zone::{Zone, ZoneId};
@@ -120,9 +120,13 @@ impl Grounds {
         }
     }
 
-    /// Those of the change `command`, which an earlier run decided.
-    pub(super) fn left(command: &CommandId) -> Self {
-        match (STEP_NAMES.iter()).any(|name| command.as_str().starts_with(name)) {
+    /// Those of the change `decision`, which an earlier run decided. The start of a person takes no key
+    /// away. The person chose its id, which can look like one of a step.
+    pub(super) fn left(decision: &SigningDecision) -> Self {
+        let command = decision.head.command.as_str();
+        let mut targets = decision.targets.iter();
+        let is_start = targets.any(|on| on.target.rollover == Some(TargetRollover::Start));
+        match !is_start && (STEP_NAMES.iter()).any(|name| command.starts_with(name)) {
             true => Self::Gone,
             false => Self::Stand,
         }

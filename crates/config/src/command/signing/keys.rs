@@ -218,7 +218,7 @@ impl KeyWork {
                 to: target.key_after.map(KeyFileId::from_octets),
             },
             signs: matches!(target.row, TargetRow::Signed(_)),
-            grounds: Grounds::left(&decision.head.command),
+            grounds: Grounds::left(decision),
             is_alone: target.is_key_alone(),
             has_moved: false,
             head: None,
@@ -528,8 +528,13 @@ impl Locked<'_> {
         };
         let drops = |work: &KeyWork, error: CommandError| {
             let why = self.recorded_words(&error);
-            self.drop_keys(&id, work, why, now);
-            Err(error)
+            // A repeat finds the row with no end then, so this call gives the same answer.
+            Err(match self.drop_keys(&id, work, why, now) {
+                true => error,
+                false => CommandError::NotSettled {
+                    command: command.clone(),
+                },
+            })
         };
         let recorded = self
             .control
@@ -1020,13 +1025,18 @@ impl Locked<'_> {
 
     /// Drop the change of `work`, which has no decision, for `why`: its files, and then its row.
     /// What does not go stays with the zone, and a later try goes on.
-    fn drop_keys(&self, id: &ZoneId, work: &KeyWork, why: String, now: UnixSeconds) {
-        let open = match self.try_drop_keys(id, work, &why, now) {
+    ///
+    /// Whether all of it went.
+    fn drop_keys(&self, id: &ZoneId, work: &KeyWork, why: String, now: UnixSeconds) -> bool {
+        let dropped = self.try_drop_keys(id, work, &why, now);
+        let is_gone = dropped.is_ok();
+        let open = match dropped {
             Ok(()) => None,
             Err(Waits(problem)) => {
                 tracing::error!(
                     command = work.command.as_str(),
                     zone = id.as_str(),
+                    why,
                     problem,
                     "a change of keys that was not decided left a file or its row, and its zone \
                      takes no other change until they went"
@@ -1035,6 +1045,7 @@ impl Locked<'_> {
             }
         };
         self.owe(id, open);
+        is_gone
     }
 
     /// Delete the prepared key file of `command`, which the last run recorded and never decided, and

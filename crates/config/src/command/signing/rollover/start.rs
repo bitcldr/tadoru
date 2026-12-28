@@ -13,7 +13,7 @@ use std::time::Duration;
 use dns_proto::{Algorithm, Ds};
 use signer::{KeyFile, KeyRole, Lengths, RolloverError, RolloverState, SigningAlgorithm};
 use state::{KeysKind, KeysRow, Recorded};
-use tadoru_core::rights::Touched;
+use tadoru_core::rights::{Authority, Touched};
 use tadoru_core::{Again, CommandId, CommandState};
 use zone::ZoneId;
 
@@ -24,7 +24,7 @@ use crate::command::signing::keys::NewKeys;
 use crate::command::signing::keys::brought::is_answer_of;
 use crate::command::signing::owed::failed_with;
 use crate::command::touched::in_time;
-use crate::command::{By, CommandError, ConfigManager};
+use crate::command::{By, CommandError, ConfigManager, KeyFileFault};
 
 /// Which key of which zone gets a new one beside it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -44,7 +44,9 @@ pub struct RolloverStarted {
     /// The first version with the new key. `None` where that version was lost: the keys are in place
     /// then, and the next renewal makes a version with both.
     pub serial: Option<u32>,
-    pub ds: Option<LaterDs>,
+    /// `None` where the zone has another key file now. The error says why the key file does not read, and
+    /// then a later repeat can have the DS.
+    pub ds: Result<Option<LaterDs>, KeyFileFault>,
     /// Why there is no version yet.
     pub problem: Option<String>,
 }
@@ -114,6 +116,16 @@ pub enum StartRefused {
          take its place yet"
     )]
     DsNotReady(ZoneId),
+    /// The row says that the start failed, and the key file in place does not say it.
+    #[error(
+        "the start {command} did not end as it was asked: {problem}. It is not known whether its new key \
+         is in place, because the key file does not read: {fault}"
+    )]
+    NotKnown {
+        command: CommandId,
+        problem: String,
+        fault: KeyFileFault,
+    },
     #[error(transparent)]
     Command(#[from] CommandError),
 }
@@ -143,8 +155,9 @@ impl SigningHandle<'_> {
     ///
     /// # Errors
     ///
-    /// [`StartRefused`]. Nothing of the change is left then, but for [`CommandError::NotSettled`]: that
-    /// change goes on, and a repeat of the command gets its answer.
+    /// [`StartRefused`]. Nothing of the change is left then, but for two. With
+    /// [`CommandError::NotSettled`] the change or its clean-up goes on, and a repeat of the command gets
+    /// its answer. With [`StartRefused::NotKnown`] the new key can be in place.
     pub fn start_rollover(
         self,
         id: &CommandId,
@@ -249,11 +262,12 @@ impl ConfigManager {
         self.can_double(ask, None).map(|()| None)
     }
 
-    /// Whether the caller is an admin who can change the zone `id` now. The caller holds the lock.
+    /// Whether the caller is a person, an admin who can change the zone `id` now. Root and the user of the
+    /// server come on the word of the socket. The caller holds the lock.
     fn ask_admin_of(&self, by: &By, id: &ZoneId) -> Result<(), CommandError> {
         self.ask_zone_held(by, id)?;
         let missing = Touched::AdminOnly { proof: false };
-        match by.1.allows(&missing) {
+        match by.1 != Authority::Server && by.1.allows(&missing) {
             true => Ok(()),
             false => Err(CommandError::NotAllowed { missing }),
         }
@@ -344,17 +358,29 @@ impl ConfigManager {
         keys: &KeysRow,
         id: &ZoneId,
     ) -> Result<RolloverStarted, StartRefused> {
-        // The new key file can be in place with no version. Both keys are there then, and so is the goal.
-        let is_doubled = |problem: &String| problem.contains(&failed_with("", true));
+        let new_ds = self.new_ds(id, keys);
+        // The new key file can be in place with no version, also after a restore ended the change. Both
+        // keys are there then.
+        let is_doubled = |problem: &str| {
+            problem.contains(&failed_with("", true)) || matches!(&new_ds, Ok(Some(_)))
+        };
+        let problem =
+            || (row.problem.clone()).unwrap_or_else(|| String::from("no reason was recorded"));
         let serial = match row.state {
             CommandState::Activated => keys.serial,
-            CommandState::Failed if row.problem.as_ref().is_some_and(is_doubled) => None,
+            CommandState::Failed if is_doubled(&problem()) => None,
             CommandState::Failed => {
-                let problem = row.problem;
-                return Err(StartRefused::Command(CommandError::AlreadyFailed {
-                    id: row.id,
-                    problem: problem.unwrap_or_else(|| String::from("no reason was recorded")),
-                }));
+                return Err(match new_ds {
+                    Err(fault) => StartRefused::NotKnown {
+                        command: row.id.clone(),
+                        problem: problem(),
+                        fault,
+                    },
+                    Ok(_) => StartRefused::Command(CommandError::AlreadyFailed {
+                        id: row.id.clone(),
+                        problem: problem(),
+                    }),
+                });
             }
             _ => return Err(CommandError::NotSettled { command: row.id }.into()),
         };
@@ -366,21 +392,25 @@ impl ConfigManager {
             tag: keys.tag,
             algorithm: Algorithm::new(keys.algorithm),
             serial,
-            ds: self.new_ds(id, keys).map(|ds| LaterDs { ds, waits_for }),
+            ds: new_ds.map(|ds| ds.map(|ds| LaterDs { ds, waits_for })),
             problem: row.problem,
         })
     }
 
     /// The DS of the new key of `keys`, where the zone `id` still has the key file of that change.
-    fn new_ds(&self, id: &ZoneId, keys: &KeysRow) -> Option<Ds<'static>> {
-        let files = self.key_files.as_ref()?().ok()?;
-        let apex = files.apex(id).ok()??;
-        let file = files.read(id, &apex).ok()??;
-        if *file.identity().octets() != keys.key {
-            return None;
-        }
-        let new = (file.keys().iter()).find(|key| key.state() == RolloverState::Incoming)?;
-        new.key().ds(&apex).ok()
+    fn new_ds(&self, id: &ZoneId, keys: &KeysRow) -> Result<Option<Ds<'static>>, KeyFileFault> {
+        let Some(open) = &self.key_files else {
+            return Ok(None);
+        };
+        let files = open()?;
+        let Some(apex) = files.apex(id)? else {
+            return Ok(None);
+        };
+        let file = files.read(id, &apex)?;
+        let file = file.filter(|file| *file.identity().octets() == keys.key);
+        let new = file.iter().flat_map(KeyFile::keys);
+        let mut new = new.filter(|key| key.state() == RolloverState::Incoming);
+        Ok(new.next().and_then(|key| key.key().ds(&apex).ok()))
     }
 }
 
