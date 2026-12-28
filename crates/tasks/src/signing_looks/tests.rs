@@ -1575,8 +1575,11 @@ async fn the_stop_waits_for_a_write_that_began() {
             tokio::task::spawn_blocking(|| {}).await.unwrap();
         }
         let stopping = tokio::spawn(looking.stop());
+        // A blocking task that ends before its first poll gives no other task a turn, and the clock of
+        // the test must not move before the bound of the stop runs.
         for _ in 0..20 {
             tokio::task::spawn_blocking(|| {}).await.unwrap();
+            tokio::task::yield_now().await;
         }
         assert!(!stopping.is_finished(), "{ends}");
         match ends {
