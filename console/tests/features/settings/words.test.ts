@@ -923,6 +923,8 @@ test("the help of each setting of the outbound proxy holds the facts of its row"
       "A forwarder on the LAN then goes through the proxy too",
       label("outbound_proxy_bypass"),
       "refuses",
+      "By default, all but the forwarders and the sign-in provider",
+      `"${String(english("settingsFields.node.outbound_proxy_for.choices.sign-in"))}"`,
     ],
     outbound_proxy_bypass: ["lan", "Up to 64 entries", "10.0.0.0/8"],
     outbound_proxy_user: ["255 bytes", "no colon", "no encryption", label("outbound_proxy_password")],

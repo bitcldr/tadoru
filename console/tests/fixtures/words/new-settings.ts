@@ -6,7 +6,7 @@
 // - A key such as "server.forwarder_timeout_ms" or "node.tcp_backlog" is the short form of a field
 //   of settingsFields, such as settingsFields.server.forwarder_timeout_ms. Its text is the label of
 //   the field, and its last cell is the short text of the field.
-// - The keys "blocklists", "acme", "updates" and "forwarders" are the words of the set of
+// - The keys "blocklists", "acme", "updates", "forwarders" and "sign-in" are the words of the set of
 //   outbound_proxy_for, each settingsFields.node.outbound_proxy_for.choices.<word>.
 export const NEW_SETTINGS_WORDS: readonly (readonly [string, string, string])[] = [
   ["settings.unit.KiB", "KiB", "KiB"],
@@ -467,4 +467,5 @@ export const NEW_SETTINGS_WORDS: readonly (readonly [string, string, string])[] 
   ["acme", "Certificate requests (ACME)", "Certificate requests (ACME)"],
   ["updates", "The update check", "The update check"],
   ["forwarders", "Forwarders", "Forwarders"],
+  ["sign-in", "Requests to the sign-in provider", "Requests to the sign-in provider"],
 ]

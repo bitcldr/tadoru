@@ -1247,12 +1247,13 @@
       "outbound_proxy_for": {
         "label": "Requests through the proxy",
         "short": "Which requests of the server go through the proxy.",
-        "help": "Which requests of the server go through \"Proxy address\": the downloads of the blocklists, the requests of ACME for a certificate, the update check, and the queries to the forwarders. By default, all but the forwarders. With a proxy set, pick at least one, or the server refuses the change. Many HTTP proxies carry port 443 alone, so through them a forwarder of DNS over TLS on port 853, or a plain forwarder on port 53, fails, and every forwarded query with it. Pick \"Forwarders\" only where the proxy carries those ports, as a SOCKS5 proxy often does. A forwarder on the LAN then goes through the proxy too, unless \"Hosts that go direct\" names it. Through the proxy, a plain forwarder asks over TCP alone, and a forwarder of QUIC or HTTP/3 is refused, because a proxy carries TCP alone. Through a SOCKS5 proxy, an encrypted forwarder can name a host with no address, such as tls://dns.example, because the proxy looks the name up. A change of the way to the forwarders empties the cache of answers. A change applies with no restart.",
+        "help": "Which requests of the server go through \"Proxy address\": the downloads of the blocklists, the requests of ACME for a certificate, the update check, the queries to the forwarders, and the requests to the sign-in provider. A sign-in provider is a service that people log in with in place of a password of this server. By default, all but the forwarders and the sign-in provider. With a proxy set, pick at least one, or the server refuses the change. Many HTTP proxies carry port 443 alone, so through them a forwarder of DNS over TLS on port 853, or a plain forwarder on port 53, fails, and every forwarded query with it. Pick \"Forwarders\" only where the proxy carries those ports, as a SOCKS5 proxy often does. A forwarder on the LAN then goes through the proxy too, unless \"Hosts that go direct\" names it. Through the proxy, a plain forwarder asks over TCP alone, and a forwarder of QUIC or HTTP/3 is refused, because a proxy carries TCP alone. Through a SOCKS5 proxy, an encrypted forwarder can name a host with no address, such as tls://dns.example, because the proxy looks the name up. A change of the way to the forwarders empties the cache of answers. Pick \"Requests to the sign-in provider\" only where the proxy can reach the provider. A provider often runs in your own network, and a proxy often cannot reach it there. Then nobody can log in with the provider. A change applies with no restart.",
         "choices": {
           "blocklists": "Downloads of blocklists",
           "acme": "Certificate requests (ACME)",
           "updates": "The update check",
-          "forwarders": "Forwarders"
+          "forwarders": "Forwarders",
+          "sign-in": "Requests to the sign-in provider"
         }
       },
       "outbound_proxy_bypass": {

@@ -1123,10 +1123,17 @@ restart.
   connection: where the proxy fails, the request fails. The walk from the root servers, the stub
   zones, NOTIFY, the checks of a DNS-01 challenge and the DNS client always go direct.
 - "Requests through the proxy" has a check box for each kind of request: "Downloads of
-  blocklists", "Certificate requests (ACME)", "The update check" and "Forwarders". By default, all
-  but "Forwarders" are on. With a proxy set, the server refuses a save with no box on, and its
+  blocklists", "Certificate requests (ACME)", "The update check", "Forwarders" and "Requests to the
+  sign-in provider". By default, "Forwarders" and "Requests to the sign-in provider" are off, and the
+  others are on. With a proxy set, the server refuses a save with no box on, and its
   words show under the boxes. Many HTTP proxies carry port 443 alone, so turn on "Forwarders" only
   where the proxy carries the ports of your forwarders.
+- "Requests to the sign-in provider" is one of these boxes. A sign-in provider is a service that people
+  log in with in place of a password of this server. With the box on, each request of the server to the
+  provider goes through the proxy. If the proxy fails, nobody can log in with the provider. Leave the box
+  off for a provider in your own network, where a proxy often cannot reach it. An `operator` can change
+  this box too. An older version of the server refuses the word `sign-in` in `node.toml`. So turn the box
+  off before you go back to one.
 - Some changes of the outbound proxy need an `admin`. The server refuses such a save of an
   `operator` with "This change needs an admin", and a line under it names each list:
   - Another proxy, or a new one, while the lists go through it: "The change sends the list ads

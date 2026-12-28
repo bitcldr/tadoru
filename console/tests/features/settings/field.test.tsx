@@ -274,11 +274,11 @@ test("a set gives a writer a group of check boxes that the label names, one for 
   const choice = (word: string) => String(english(`settingsFields.node.outbound_proxy_for.choices.${word}`))
   // Each box and its label share a line.
   const names = boxes.map((box) => box.parentElement?.textContent)
-  assert.deepEqual(names, [...["blocklists", "acme", "updates", "forwarders"].map(choice), "later"])
+  assert.deepEqual(names, [...["blocklists", "acme", "updates", "forwarders", "sign-in"].map(choice), "later"])
   assert.equal(screen.getByText("later").className, "font-mono")
   assert.deepEqual(
     boxes.map((box) => box.getAttribute("aria-checked")),
-    ["false", "true", "false", "false", "true"],
+    ["false", "true", "false", "false", "false", "true"],
   )
   // No group with no name inside the group of the set.
   assert.equal(within(group).queryAllByRole("group").length, 0)
