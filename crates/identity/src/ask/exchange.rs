@@ -2,7 +2,7 @@
 
 use std::future::{Future, poll_fn};
 use std::io;
-use std::net::{SocketAddr, ToSocketAddrs as _};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, ToSocketAddrs as _};
 use std::pin::{Pin, pin};
 use std::sync::Arc;
 use std::task::Poll;
@@ -197,6 +197,13 @@ impl ProviderClient {
         end: Instant,
     ) -> Result<TlsStream<Stream>, AskReason> {
         let (peer, port) = (url.peer(), url.port());
+        // An address that stands in the settings is judged whatever way it goes. A name is judged
+        // where this machine looks it up, on the direct way alone.
+        if let PeerName::Address(address) = peer
+            && !may_hold_a_provider(*address)
+        {
+            return Err(AskReason::Address);
+        }
         let route = way
             .routes
             .select(way.kind, &Target::host(peer.clone(), port))
@@ -230,10 +237,16 @@ impl ProviderClient {
 
     /// A socket to the first address that takes one. No octet of a request was written before.
     async fn direct(&self, destination: Destination, end: Instant) -> Result<Stream, AskReason> {
-        let addresses = match destination {
+        let mut addresses = match destination {
             Destination::Address(address) => vec![address],
             Destination::Name { host, port } => self.net.lookup(host.as_str(), port).await?,
         };
+        // Each address of the one lookup is judged, and the socket takes one that was judged, so no
+        // second lookup comes between.
+        addresses.retain(|at| may_hold_a_provider(at.ip()));
+        if addresses.is_empty() {
+            return Err(AskReason::Address);
+        }
         for at in addresses {
             let share = Instant::now()
                 .checked_add(ADDRESS_TIME)
@@ -246,6 +259,40 @@ impl ProviderClient {
         }
         Err(AskReason::Connect)
     }
+}
+
+/// Whether a provider can run at `address`. Link-local, unspecified and multicast addresses hold
+/// none, and the metadata service of a cloud machine is one of them. An IPv4 address inside an IPv6
+/// one, mapped, compatible or behind the well-known translation prefix, is judged as that IPv4
+/// address. Loopback and private addresses can hold one.
+fn may_hold_a_provider(address: IpAddr) -> bool {
+    match address {
+        IpAddr::V4(four) => four_may_hold_a_provider(four),
+        IpAddr::V6(six) => {
+            if six.is_unspecified() || six.is_multicast() || six.is_unicast_link_local() {
+                return false;
+            }
+            let groups = six.segments();
+            let carried = match groups[..6] {
+                [0x64, 0xff9b, 0, 0, 0, 0] => {
+                    let [.., a, b, c, d] = six.octets();
+                    Some(Ipv4Addr::new(a, b, c, d))
+                }
+                _ if six.is_loopback() => None,
+                _ => six.to_ipv4(),
+            };
+            carried.is_none_or(four_may_hold_a_provider)
+        }
+    }
+}
+
+/// [`may_hold_a_provider`] of an IPv4 address: none of `0.0.0.0/8`, `169.254.0.0/16`,
+/// `224.0.0.0/4` or `255.255.255.255`.
+fn four_may_hold_a_provider(address: Ipv4Addr) -> bool {
+    !(address.octets()[0] == 0
+        || address.is_link_local()
+        || address.is_multicast()
+        || address.is_broadcast())
 }
 
 /// Send `request` over `stream`, and read the answer. No octet of the request goes out after `end`.

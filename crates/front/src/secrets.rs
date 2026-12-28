@@ -32,8 +32,8 @@ use std::sync::{Arc, PoisonError, RwLock};
 
 use arc_swap::ArcSwap;
 use tadoru_core::{
-    BadValue, NodeSecret, ProxyKind, Refusal, Reload, Secret, SecretFault, SecretProblem,
-    ServerSecret, SharedSecret,
+    BadValue, NodeSecret, ProxyKind, Refusal, Reload, Secret, SecretBinding, SecretFault,
+    SecretProblem, ServerSecret, SharedSecret,
 };
 use tokio::sync::{mpsc, oneshot};
 
@@ -64,6 +64,9 @@ pub struct Entry {
     /// Moved by each committed change of this name alone, from 0 at each start.
     pub(crate) generation: u64,
     pub held: Held,
+    /// The provider that the value of the client secret was set for, where it is set and bound.
+    /// The value goes to no other provider. `None` for every other name.
+    pub binding: Option<SecretBinding>,
 }
 
 impl Entry {
@@ -72,6 +75,7 @@ impl Entry {
         Self {
             generation: 0,
             held,
+            binding: None,
         }
     }
 }
@@ -164,18 +168,29 @@ impl SecretBook {
     }
 
     /// Put `held` in place for `secret`, move its generation alone, and answer the new
-    /// generation and the problems of the new book. The secret task is its one caller outside
-    /// the tests.
+    /// generation and the problems of the new book, with no provider.
+    #[cfg(test)]
     pub(crate) fn publish(
         &self,
         secret: impl Into<ServerSecret>,
         held: Held,
+    ) -> (u64, Vec<SecretProblem>) {
+        self.publish_bound(secret, held, None)
+    }
+
+    /// [`SecretBook::publish`] of a value with the provider that it was set for, both at once.
+    pub(crate) fn publish_bound(
+        &self,
+        secret: impl Into<ServerSecret>,
+        held: Held,
+        binding: Option<SecretBinding>,
     ) -> (u64, Vec<SecretProblem>) {
         let mut book = self.0.write().unwrap_or_else(PoisonError::into_inner);
         let mut next = Book::clone(&book);
         let entry = next.entry_mut(secret.into());
         entry.generation += 1;
         entry.held = held;
+        entry.binding = binding;
         let generation = entry.generation;
         let problems = next.problems();
         *book = Arc::new(next);
@@ -481,6 +496,24 @@ struct Hold {
 }
 
 impl Inner {
+    /// The provider of the sign-in settings of the active configuration, or `None` where they name
+    /// none, and for a task with no configuration.
+    fn provider_of_now(&self) -> Result<Option<SecretBinding>, Failure> {
+        let Some(manager) = &self.config else {
+            return Ok(None);
+        };
+        let unread = || {
+            Failure::Unwritten(Failed {
+                step: Step::Provider,
+                cause: Cause::System(None),
+            })
+        };
+        let Some(revision) = manager.generations().current().map_err(|_| unread())? else {
+            return Ok(None);
+        };
+        provider_of(manager, revision).map_err(|_| unread())
+    }
+
     fn readers(&self, secret: ServerSecret) -> Readers {
         #[cfg(test)]
         if let Some(script) = &self.script {
@@ -508,14 +541,20 @@ impl Inner {
     /// Put `held` in place, publish the health, hand the password of the proxy to every caller, and
     /// reload. The callers take it before the change answers, with a proxy in force or none, so a
     /// revision that sets a proxy later finds the password of now.
-    fn commit(&self, secret: ServerSecret, held: Held, readers: &Readers) -> Reload {
+    fn commit(
+        &self,
+        secret: ServerSecret,
+        held: Held,
+        binding: Option<SecretBinding>,
+        readers: &Readers,
+    ) -> Reload {
         let handed = match (secret, &self.ways) {
             (ServerSecret::Node(NodeSecret::OutboundProxyPassword), Some(ways)) => {
                 Some((ways, held.clone()))
             }
             _ => None,
         };
-        let (generation, problems) = self.book.publish(secret, held);
+        let (generation, problems) = self.book.publish_bound(secret, held, binding);
         if let Some((ways, held)) = handed {
             ways.set_password(&held);
         }
@@ -533,8 +572,13 @@ impl Inner {
             Held::Unreadable(SecretFault::Unsettled)
         );
         if unsettled {
-            let held = self.files.read(secret);
-            self.commit(secret, held, &self.readers(secret));
+            let (held, binding) = match secret {
+                ServerSecret::Shared(SharedSecret::OidcClientSecret) => {
+                    self.files.read_client_secret()
+                }
+                ServerSecret::Node(_) => (self.files.read(secret), None),
+            };
+            self.commit(secret, held, binding, &self.readers(secret));
         }
     }
 
@@ -544,6 +588,7 @@ impl Inner {
         self.commit(
             secret,
             Held::Unreadable(SecretFault::Unsettled),
+            None,
             &self.readers(secret),
         );
     }
@@ -738,8 +783,19 @@ impl Inner {
                     cause: Cause::System(None),
                 }));
             }
+            // The client secret is set for the provider of the settings of now.
+            let binding = match secret {
+                ServerSecret::Shared(SharedSecret::OidcClientSecret) => self.provider_of_now()?,
+                ServerSecret::Node(_) => None,
+            };
             in_time(deadline)?;
-            match self.files.write_until(secret, &value, deadline) {
+            let written = match secret {
+                ServerSecret::Shared(SharedSecret::OidcClientSecret) => self
+                    .files
+                    .write_client_secret_until(&value, binding.as_ref(), deadline),
+                ServerSecret::Node(_) => self.files.write_until(secret, &value, deadline),
+            };
+            match written {
                 Outcome::Committed { done, synced } => {
                     // The stage goes only where the path still names the file that the value
                     // opened; else the next settle decides it.
@@ -750,7 +806,7 @@ impl Inner {
                         value,
                         changed_at: done,
                     };
-                    Ok(answer(self.commit(secret, held, &readers), synced))
+                    Ok(answer(self.commit(secret, held, binding, &readers), synced))
                 }
                 Outcome::Uncommitted(failed) => Err(not_made(failed)),
                 Outcome::Unknown(failed) => {
@@ -785,7 +841,7 @@ impl Inner {
             match self.files.clear_until(secret, deadline) {
                 Outcome::Committed { done, synced } => {
                     let reload = match done || !unset {
-                        true => self.commit(secret, Held::Unset, &readers),
+                        true => self.commit(secret, Held::Unset, None, &readers),
                         false => Reload::None,
                     };
                     Ok(answer(reload, synced))
@@ -851,6 +907,7 @@ pub fn open(files: &Files) -> Book {
         shared,
         removed,
         left,
+        client_binding,
     } = files.open();
     for secret in removed {
         tracing::info!(target: TARGET, %secret, "removed the temporary file of a write of {} that stopped", noun(secret));
@@ -882,11 +939,36 @@ pub fn open(files: &Files) -> Book {
             tracing::info!(target: TARGET, "a staged password of tls_pkcs12_file is there; the start settles it after its recovery");
         }
     }
+    let mut shared = shared.map(Entry::read);
+    shared[SharedSecret::OidcClientSecret.index()].binding = client_binding;
     Book {
         entries: held.map(Entry::read),
-        shared: shared.map(Entry::read),
+        shared,
         staging: Staging::of(&looked.found),
     }
+}
+
+/// The provider that `sign-in.toml` of the configuration `revision` names: the issuer and the client
+/// id as they stand there, or `None` where one of the two is not set. An error says why the file does
+/// not read.
+pub fn provider_of(
+    manager: &config::ConfigManager,
+    revision: tadoru_core::Revision,
+) -> Result<Option<SecretBinding>, String> {
+    let file = std::path::Path::new(settings::sign_in::FILE);
+    let Some(bytes) = manager
+        .file_of(revision, file)
+        .map_err(|error| error.to_string())?
+    else {
+        return Ok(None);
+    };
+    let text = std::str::from_utf8(&bytes).map_err(|_| "it is not text".to_owned())?;
+    let path = manager.generations().directory(revision).join(file);
+    let read =
+        settings::sign_in::SignInFile::from_text(text, &path).map_err(|error| error.to_string())?;
+    let oidc = read.settings().oidc();
+    let issuer = oidc.issuer().map_or("", |issuer| issuer.as_str());
+    Ok(SecretBinding::new(issuer, oidc.client_id()))
 }
 
 /// What a log line calls a secret, before its name.

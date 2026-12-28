@@ -119,6 +119,7 @@ fn server(slow: Duration) -> Server {
                 let _ = ask.reply.send(Ok(ChangeDone {
                     reload: tadoru_core::Reload::None,
                     durable: true,
+                    bound: None,
                 }));
             }
         }

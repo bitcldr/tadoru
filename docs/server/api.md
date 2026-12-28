@@ -1936,6 +1936,10 @@ curl -s -X DELETE --unix-socket $S -H "$A" \
 Write a secret that all nodes share. The server stores the value and does not try it, so the
 answer says `reload: none`. No route returns the value.
 
+The client secret is stored for the provider that `issuer` and `client_id` of `sign-in.toml`
+name now, and goes to no other. The answer says so in `bound`. With `bound: false` the settings
+name no provider, and the value is sent nowhere until it is written again.
+
 The checks come in this order: the caller, the size of the body, the name, the content type, the
 body, the value, and whether another change runs. The audit has a row for a change that passed
 them all. The answer can come a moment before that row has its end.
@@ -1972,6 +1976,7 @@ curl -s -X PUT --unix-socket $S -H "$A" \
 
 ```json
 {
+  "bound": true,
   "reload": "none"
 }
 ```
@@ -10887,6 +10892,8 @@ What a change that is in place and durable answers.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
+| `bound` | boolean | no | Present after a write of the client secret alone: whether the value is set for the provider that `sign-in.toml` names now. The server sends it to that provider and to no other. |
+| `note` | string | no | Present with `bound: false` alone: what to do next. |
 | `reason` | [`SecretReloadReason`](#schema-secretreloadreason) | no | Why the reload failed. Present with `reload: failed` alone. |
 | `reload` | [`SecretReload`](#schema-secretreload) | yes |  |
 

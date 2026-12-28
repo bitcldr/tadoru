@@ -9,14 +9,15 @@ use std::path::Path;
 
 use rustix::fs::{Mode, OFlags};
 use rustix::io::Errno;
-use tadoru_core::{NodeSecret, Secret, SharedSecret};
+use tadoru_core::{CLIENT_SECRET_FILE_MAX, Secret, SharedSecret, split_client_secret_file};
 use zeroize::Zeroizing;
 
 use super::{Entry, Message, failed_at, key_files, server_secrets};
 use crate::error::StoreError;
 
-/// The longest value of a shared secret, in bytes.
-const LARGEST: usize = NodeSecret::LARGEST;
+/// The longest file of a shared secret, in bytes. The one shared secret is the client secret, whose
+/// file holds its provider beside the value.
+const LARGEST: usize = CLIENT_SECRET_FILE_MAX;
 
 const READING: &str = "reading a secret to encrypt it";
 
@@ -118,8 +119,8 @@ fn bounded(mut file: impl std::io::Read) -> std::io::Result<Zeroizing<Vec<u8>>> 
     Ok(plain)
 }
 
-const TOO_LONG_HERE: &str = "is no secret that the server takes: the value is longer than 1024 \
-     bytes. Write the secret again, or remove the file, and run the backup again";
+const TOO_LONG_HERE: &str = "is no secret that the server takes: the file is longer than the one \
+     of a secret can be. Write the secret again, or remove the file, and run the backup again";
 
 /// The shared secret whose file `relative` is. It copies no part of the path.
 fn of_shared(relative: &Path) -> Option<SharedSecret> {
@@ -135,7 +136,13 @@ fn value_checked(secret: SharedSecret, plain: &[u8]) -> Result<(), String> {
     if plain.len() > LARGEST {
         return Err(tadoru_core::BadValue::TooLong.to_string());
     }
-    let Some(value) = Secret::from_utf8(Zeroizing::new(plain.to_vec())) else {
+    let value = match secret {
+        SharedSecret::OidcClientSecret => match split_client_secret_file(plain) {
+            Some((value, _)) => value,
+            None => return Err("its file holds more or less than a value and its provider".into()),
+        },
+    };
+    let Some(value) = Secret::from_utf8(Zeroizing::new(value.to_vec())) else {
         return Err(tadoru_core::BadValue::NotPrintable.to_string());
     };
     secret.check(&value).map_err(|why| why.to_string())

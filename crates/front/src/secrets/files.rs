@@ -21,7 +21,10 @@ use std::time::{Instant, SystemTime};
 
 use rustix::fs::{AtFlags, FileType, Mode, OFlags};
 use rustix::io::Errno;
-use tadoru_core::{NodeSecret, Secret, SecretFault, ServerSecret, SharedSecret};
+use tadoru_core::{
+    CLIENT_SECRET_FILE_MAX, NodeSecret, Secret, SecretBinding, SecretFault, ServerSecret,
+    SharedSecret, client_secret_file, split_client_secret_file,
+};
 use zeroize::Zeroizing;
 
 /// The mode of each directory of the secrets, as `MetadataExt::mode` gives it. A call that sets it takes
@@ -79,6 +82,8 @@ pub enum Step {
     /// The pointer of the configuration, which a change of `tls_pkcs12_password` alone needs read,
     /// synced and served before it writes.
     Pointer,
+    /// The sign-in settings of the active configuration, which a write of the client secret reads.
+    Provider,
     /// The PKCS #12 file in force changed at its path after the try of the value.
     FileMoved,
     /// The look at the end of the time of a change, right before its commit.
@@ -142,6 +147,7 @@ impl Step {
                 "secrets/node did not sync after the record of the staged password went"
             }
             Self::Ended => "the work of the change ended without its answer",
+            Self::Provider => "the sign-in settings of the active configuration do not read",
             Self::FileMoved => {
                 "the PKCS #12 file in force changed at its path after the value was tried on it"
             }
@@ -377,10 +383,14 @@ impl Files {
         let stages = super::stage::TEMPORARIES
             .map(|temporary| (temporary.to_owned(), NodeSecret::TlsPkcs12Password.into()));
         let held = self.open_leaf(Leaf::Node, NodeSecret::ALL, &stages, &mut swept);
-        let shared = self.open_leaf(Leaf::Shared, SharedSecret::ALL, &[], &mut swept);
+        let mut shared = self.open_leaf(Leaf::Shared, SharedSecret::ALL, &[], &mut swept);
+        // Read once more for the provider that it was set for. Nothing else writes at a start.
+        let (client, client_binding) = self.read_client_secret();
+        shared[SharedSecret::OidcClientSecret.index()] = client;
         Opened {
             held,
             shared,
+            client_binding,
             removed: swept.removed,
             left: swept.left,
         }
@@ -449,6 +459,51 @@ impl Files {
             }) => Held::Unreadable(fault),
             Err(_) => Held::Unreadable(SecretFault::DirectoryUnread),
         }
+    }
+
+    /// The client secret, with the provider that it was set for, from one read of its file.
+    pub fn read_client_secret(&self) -> (Held, Option<SecretBinding>) {
+        let secret = ServerSecret::Shared(SharedSecret::OidcClientSecret);
+        match self.walk(Leaf::of(secret), false) {
+            Ok(Found::Missing) => (Held::Unset, None),
+            Ok(Found::Walked(walk)) => {
+                let opened =
+                    rustix::fs::openat(&walk.leaf, secret.name(), READ_FLAGS, Mode::empty());
+                read_parts(opened, || is_link(&walk.leaf, secret.name()), secret, None)
+            }
+            Err(Failed {
+                cause: Cause::Judged(fault),
+                ..
+            }) => (Held::Unreadable(fault), None),
+            Err(_) => (Held::Unreadable(SecretFault::DirectoryUnread), None),
+        }
+    }
+
+    /// Write the client secret `value`, set for the provider of `binding`, in the order of
+    /// [`Files::write_until`]. The one rename writes the value and the provider together.
+    pub(super) fn write_client_secret_until(
+        &self,
+        value: &Secret,
+        binding: Option<&SecretBinding>,
+        deadline: Option<Instant>,
+    ) -> Outcome<Option<SystemTime>> {
+        let secret = ServerSecret::Shared(SharedSecret::OidcClientSecret);
+        self.replace(
+            Leaf::of(secret),
+            secret.name(),
+            &secret.temporary_name(),
+            &client_secret_file(value, binding),
+            deadline,
+        )
+    }
+
+    /// [`Files::write_client_secret_until`] with no deadline.
+    pub fn write_client_secret(
+        &self,
+        value: &Secret,
+        binding: Option<&SecretBinding>,
+    ) -> Outcome<Option<SystemTime>> {
+        self.write_client_secret_until(value, binding, None)
     }
 
     /// Write `value` as the secret, in this order: a temporary file, synced, then renamed over the
@@ -882,6 +937,8 @@ pub struct Opened {
     pub held: [Held; NodeSecret::ALL.len()],
     /// Each shared name, in the order of [`SharedSecret::ALL`].
     pub shared: [Held; SharedSecret::ALL.len()],
+    /// The provider that the client secret was set for, where it is set and bound.
+    pub client_binding: Option<SecretBinding>,
     pub removed: Vec<ServerSecret>,
     pub(crate) left: Vec<(ServerSecret, Failed)>,
 }
@@ -998,64 +1055,97 @@ fn read_opened(
     secret: ServerSecret,
     placed: Option<(u32, u32)>,
 ) -> Held {
+    read_parts(opened, link, secret, placed).0
+}
+
+/// [`read_opened`], with the provider of a client secret.
+fn read_parts(
+    opened: rustix::io::Result<OwnedFd>,
+    link: impl FnOnce() -> bool,
+    secret: ServerSecret,
+    placed: Option<(u32, u32)>,
+) -> (Held, Option<SecretBinding>) {
     let descriptor = match opened {
         Ok(descriptor) => descriptor,
-        Err(Errno::NOENT) => return Held::Unset,
+        Err(Errno::NOENT) => return (Held::Unset, None),
         Err(Errno::LOOP) if link() => {
-            return Held::Unreadable(SecretFault::Link);
+            return (Held::Unreadable(SecretFault::Link), None);
         }
         // A socket, or a device with nothing behind it: not a regular file.
-        Err(Errno::NXIO) => return Held::Unreadable(SecretFault::NotAFile),
-        Err(_) => return Held::Unreadable(SecretFault::Unread),
+        Err(Errno::NXIO) => return (Held::Unreadable(SecretFault::NotAFile), None),
+        Err(_) => return (Held::Unreadable(SecretFault::Unread), None),
     };
     let mut file = File::from(descriptor);
     let Ok(metadata) = file.metadata() else {
-        return Held::Unreadable(SecretFault::Unread);
+        return (Held::Unreadable(SecretFault::Unread), None);
     };
     let (owner, mode) = placed.unwrap_or((metadata.uid(), metadata.mode()));
     let service = placed.map_or_else(service, |(owner, _)| owner);
-    if let Err(fault) = judge_file(
+    let client = secret == ServerSecret::Shared(SharedSecret::OidcClientSecret);
+    // The file of a client secret holds its provider beside the value.
+    let largest = match client {
+        true => CLIENT_SECRET_FILE_MAX,
+        false => NodeSecret::LARGEST,
+    };
+    if let Err(fault) = judge_file_of(
+        largest,
         metadata.file_type().is_file(),
         owner,
         mode,
         metadata.size(),
         service,
     ) {
-        return Held::Unreadable(fault);
+        return (Held::Unreadable(fault), None);
     }
     // A name elsewhere of the same file: another program can hold it, and no check of a directory
     // sees it. A file that a write replaced since the open has no name left, and it reads.
     if matches!(secret, ServerSecret::Shared(_)) && metadata.nlink() > 1 {
-        return Held::Unreadable(SecretFault::HardLink);
+        return (Held::Unreadable(SecretFault::HardLink), None);
     }
     // One allocation of a fixed length, wiped at its drop, so no growth leaves a copy behind.
-    let mut bytes = Zeroizing::new(vec![0u8; NodeSecret::LARGEST + 1]);
+    let mut bytes = Zeroizing::new(vec![0u8; largest + 1]);
     let mut length = 0;
     while length < bytes.len() {
         match file.read(&mut bytes[length..]) {
             Ok(0) => break,
             Ok(read) => length += read,
             Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
-            Err(_) => return Held::Unreadable(SecretFault::Unread),
+            Err(_) => return (Held::Unreadable(SecretFault::Unread), None),
         }
     }
     match length {
-        0 => return Held::Unreadable(SecretFault::Empty),
-        length if length > NodeSecret::LARGEST => {
-            return Held::Unreadable(SecretFault::TooLarge);
+        0 => return (Held::Unreadable(SecretFault::Empty), None),
+        length if length > largest => {
+            return (Held::Unreadable(SecretFault::TooLarge), None);
         }
         length => bytes.truncate(length),
     }
+    let mut binding = None;
+    if client {
+        let Some((value, found)) = split_client_secret_file(&bytes) else {
+            return (Held::Unreadable(SecretFault::BadCharacter), None);
+        };
+        (length, binding) = (value.len(), found);
+        bytes.truncate(length);
+        match length {
+            0 => return (Held::Unreadable(SecretFault::Empty), None),
+            length if length > NodeSecret::LARGEST => {
+                return (Held::Unreadable(SecretFault::TooLarge), None);
+            }
+            _ => {}
+        }
+    }
     let Some(value) = Secret::from_utf8(bytes) else {
-        return Held::Unreadable(SecretFault::NotUtf8);
+        return (Held::Unreadable(SecretFault::NotUtf8), None);
     };
     if secret.check(&value).is_err() {
-        return Held::Unreadable(SecretFault::BadCharacter);
+        return (Held::Unreadable(SecretFault::BadCharacter), None);
     }
-    Held::Set {
+    let held = Held::Set {
         value,
         changed_at: metadata.modified().ok(),
-    }
+    };
+    (held, binding)
 }
 
 pub(super) fn is_link(above: &OwnedFd, name: &str) -> bool {
@@ -1096,7 +1186,20 @@ pub(crate) fn judge_directory(owner: u32, mode: u32, service: u32) -> Result<(),
 
 /// The rule of a file of a secret: a regular file, of the user that runs the server, of mode 0600,
 /// and of 1 to 1024 bytes.
+#[cfg(test)]
 pub(crate) fn judge_file(
+    regular: bool,
+    owner: u32,
+    mode: u32,
+    size: u64,
+    service: u32,
+) -> Result<(), SecretFault> {
+    judge_file_of(NodeSecret::LARGEST, regular, owner, mode, size, service)
+}
+
+/// [`judge_file`] of a file of at most `largest` bytes.
+fn judge_file_of(
+    largest: usize,
     regular: bool,
     owner: u32,
     mode: u32,
@@ -1106,7 +1209,7 @@ pub(crate) fn judge_file(
     judge_kept(regular, owner, mode, service)?;
     match size {
         0 => Err(SecretFault::Empty),
-        size if size > NodeSecret::LARGEST as u64 => Err(SecretFault::TooLarge),
+        size if size > largest as u64 => Err(SecretFault::TooLarge),
         _ => Ok(()),
     }
 }

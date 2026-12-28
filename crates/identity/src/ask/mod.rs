@@ -5,8 +5,10 @@
 //! system took from it already still goes out, and a lookup of the system that runs still ends by itself.
 //! A redirect is never followed, and no request is sent a second time.
 //!
-//! An address inside the house is allowed, because a provider often runs there. The certificate has
-//! to name the host in each case.
+//! An address inside the house is allowed, because a provider often runs there. A link-local, an
+//! unspecified and a multicast address are refused, where they stand in the settings and where a
+//! lookup of this machine gives them. Through a proxy the proxy looks the name up, so it has to
+//! guard this. The certificate has to name the host in each case.
 
 mod bounded;
 pub(crate) mod exchange;

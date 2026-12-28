@@ -635,14 +635,22 @@ fn a_shared_secret_with_a_second_name_refuses_the_backup() {
     }
 }
 
+/// The longest file of a client secret: the longest value, bound to the longest provider.
+fn longest_bound() -> String {
+    let issuer = format!("https://{}", "a".repeat(2040));
+    format!("{}\n{issuer}\n{}", "x".repeat(1024), "c".repeat(1024))
+}
+
 /// A shared secret that the server does not take refuses the backup, by its path and with no byte of
-/// it. The longest value that it takes is carried whole.
+/// it. The longest file that it takes is carried whole, with its provider.
 /// Break: leave the rule or the bound out of the read.
 #[test]
 fn a_value_that_the_server_does_not_take_refuses_the_backup() {
     let longest = "x".repeat(1024);
+    let form = "more or less than a value and its provider";
     for (text, why) in [
-        ("MARKER\n", "not printable ASCII"),
+        ("MARKER\n", form),
+        ("MARKER\nhttps://id.example", form),
         ("MARKER \u{fc}", "not printable ASCII"),
         ("", "is empty"),
         (&*format!("MARKER{longest}"), "longer than 1024 bytes"),
@@ -651,14 +659,17 @@ fn a_value_that_the_server_does_not_take_refuses_the_backup() {
         let words = backup_refused(&what, &archive);
         assert!(words.contains(CLIENT) && words.contains(why), "{words}");
         // A secret of the node has its own rule, which a start asks.
+        // The longest value of a secret of the node is longer, and its rule takes each of these.
         let (_dir, what, archive) = holding(&[(PASSWORD, text)]);
         write(&what, &archive).unwrap();
     }
-    let (_dir, what, archive) = holding(&[(CLIENT, &longest)]);
-    write(&what, &archive).unwrap();
-    let staged = opened(&archive);
-    let carried = staged.directory.path().join(inside(Path::new(CLIENT)));
-    assert_eq!(std::fs::read_to_string(carried).unwrap(), longest);
+    for file in [longest, longest_bound()] {
+        let (_dir, what, archive) = holding(&[(CLIENT, &file)]);
+        write(&what, &archive).unwrap();
+        let staged = opened(&archive);
+        let carried = staged.directory.path().join(inside(Path::new(CLIENT)));
+        assert_eq!(std::fs::read_to_string(carried).unwrap(), file);
+    }
 }
 
 /// An archive made by hand with a shared secret that the server does not take is refused while it is
@@ -670,6 +681,7 @@ fn an_archive_with_a_value_that_the_server_does_not_take_is_refused() {
     let (dir, what, archive) = holding(&[(PASSWORD, "a password")]);
     write(&what, &archive).unwrap();
     let longest = "x".repeat(1024);
+    let too_long = format!("{}M", longest_bound());
     let refused = |plain: &str, passphrase: Option<&tadoru_core::Secret>| {
         let made = with_sealed(&dir, &archive, CLIENT, plain.as_bytes());
         let words = stage(&made, "0.1.0", passphrase).map(drop);
@@ -677,18 +689,20 @@ fn an_archive_with_a_value_that_the_server_does_not_take_is_refused() {
     };
     let passphrase = what.passphrase.as_ref();
     for (plain, why) in [
-        ("MARKER\n", "not printable ASCII"),
+        ("MARKER\n", "more or less than a value and its provider"),
         ("MARKER \u{fc}", "not printable ASCII"),
         ("", "is empty"),
-        (&*format!("{longest}M"), secret_file::TOO_LONG),
+        (&*format!("{longest}M"), "longer than 1024 bytes"),
+        (&*too_long, secret_file::TOO_LONG),
     ] {
         let words = refused(plain, passphrase).unwrap_err();
         assert!(words.contains(CLIENT) && words.contains(why), "{words}");
         assert!(!words.contains("MARKER"), "{words}");
     }
-    let words = refused(&format!("{longest}M"), None).unwrap_err();
+    let words = refused(&too_long, None).unwrap_err();
     assert!(words.contains(secret_file::TOO_LONG), "{words}");
     assert_eq!(refused(&longest, passphrase), Ok(()));
+    assert_eq!(refused(&longest_bound(), passphrase), Ok(()));
 }
 
 /// The names of the shared secrets are taken for nothing else in an archive: no file at the name of

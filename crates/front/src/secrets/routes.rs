@@ -217,11 +217,19 @@ async fn change(secrets: Secrets, ask: ChangeAsk) {
     let kind = Kind::of(&change);
     let deadline = Some(deadline.into_std());
     // The route keeps a task that waits for the answer, also where its caller goes away.
+    let written = matches!(change, SecretChange::Write(_));
     let answered = match change {
         SecretChange::Write(value) => secrets.write_until(secret, value, deadline).await,
         SecretChange::Clear => secrets.clear_until(secret, deadline).await,
     };
-    let answer = answer_of(answered);
+    let mut answer = answer_of(answered);
+    // The permit still holds every other change of the routes off the book.
+    if written
+        && matches!(secret, ServerSecret::Shared(_))
+        && let Ok(done) = &mut answer
+    {
+        done.bound = Some(secrets.book().load().entry(secret).binding.is_some());
+    }
     logged(secret, &actor, kind, &answer);
     // The permit goes before the answer, so a caller who asks again the moment it is answered is
     // not refused as though this change still ran. The charge of the body of a write goes with it,
@@ -330,10 +338,12 @@ fn answer_of(answered: Answer) -> ChangeAnswer {
         Ok(Done::Committed { reload }) => Ok(ChangeDone {
             reload,
             durable: true,
+            bound: None,
         }),
         Ok(Done::Uncertain { reload, .. }) => Ok(ChangeDone {
             reload,
             durable: false,
+            bound: None,
         }),
         Err(Failure::BadValue(bad)) => Err(ChangeFailed::BadValue(bad)),
         Err(Failure::Refused(refusal)) => Err(ChangeFailed::Refused(refusal)),
@@ -355,6 +365,7 @@ fn logged(secret: ServerSecret, actor: &str, kind: Kind, answer: &ChangeAnswer) 
         Ok(ChangeDone {
             reload,
             durable: true,
+            ..
         }) => tracing::info!(
             target: TARGET,
             %secret, caller = %actor, change, reload = reload.word(),
@@ -363,6 +374,7 @@ fn logged(secret: ServerSecret, actor: &str, kind: Kind, answer: &ChangeAnswer) 
         Ok(ChangeDone {
             reload,
             durable: false,
+            ..
         }) => tracing::warn!(
             target: TARGET,
             %secret, caller = %actor, change, reload = reload.word(), result = "uncertain",

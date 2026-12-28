@@ -337,6 +337,13 @@ impl Script {
         self
     }
 
+    /// `name` has the address `address`, which goes to `port`.
+    pub(super) fn at(mut self, name: &str, address: IpAddr, port: u16) -> Self {
+        self.names.entry(name.to_owned()).or_default().push(address);
+        self.ports.insert(address, port);
+        self
+    }
+
     /// Nobody listens at `address`.
     pub(super) fn closed(mut self, address: [u8; 4]) -> Self {
         self.ports.insert(address.into(), 0);

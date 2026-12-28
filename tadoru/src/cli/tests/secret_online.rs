@@ -1583,3 +1583,34 @@ fn a_descriptor_swapped_between_the_two_looks_proves_nothing() {
     AFTER_THE_READ.with(|hook| *hook.borrow_mut() = None);
     assert_eq!(swapped, Ok(false));
 }
+
+/// Where the server answers that the client secret is set for no provider, the command says so and
+/// what to do next. An answer with no such field, of an older server, says nothing of it.
+/// Break: drop the field of the answer.
+#[test]
+fn a_write_that_the_server_set_for_no_provider_is_said() {
+    let shared = r#"{"secrets":[{"name":"oidc_client_secret","set":false,"readable":true}]}"#;
+    let written = "oidc_client_secret is written. The server stored it and did not try it";
+    for (body, note) in [
+        (r#"{"reload":"none","bound":false,"note":"words"}"#, true),
+        (r#"{"reload":"none","bound":true}"#, false),
+        (r#"{"reload":"none"}"#, false),
+    ] {
+        // Each fake binds a socket of its own.
+        let dir = tempfile::tempdir().unwrap();
+        let roots = roots_in(dir.path());
+        let _server = crate::cli::tests::owned(&roots.state.path);
+        let fake = Fake::on(&roots, vec![answer(200, shared), answer(200, body)]);
+        let (read, _probe) = input(&format!("{MARKER}\n"));
+        let said = set(&roots, CLIENT, read.as_fd(), std::io::stderr().as_fd());
+        let line = said.result.unwrap();
+        assert!(line.starts_with(written), "{body}: {line}");
+        assert_eq!(
+            line.contains("It is not set for a provider"),
+            note,
+            "{body}: {line}"
+        );
+        let (_, more) = fake.finish();
+        assert_eq!(more, 0, "one connection");
+    }
+}

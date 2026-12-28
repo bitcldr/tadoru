@@ -55,6 +55,10 @@ pub struct SharedSecretValue {
 /// Write a secret that all nodes share. The server stores the value and does not try it, so the
 /// answer says `reload: none`. No route returns the value.
 ///
+/// The client secret is stored for the provider that `issuer` and `client_id` of `sign-in.toml`
+/// name now, and goes to no other. The answer says so in `bound`. With `bound: false` the settings
+/// name no provider, and the value is sent nowhere until it is written again.
+///
 /// The checks come in this order: the caller, the size of the body, the name, the content type, the
 /// body, the value, and whether another change runs. The audit has a row for a change that passed
 /// them all. The answer can come a moment before that row has its end.
@@ -69,7 +73,7 @@ pub struct SharedSecretValue {
     params(("name" = SharedSecretName, Path, description = "The name of the secret")),
     request_body(content = SharedSecretValue, description = "One member, `value`, and no other: 1 to 1024 bytes of printable ASCII", example = json!({"value": "the secret of the client"})),
     responses(
-        (status = 200, body = SecretChanged, description = "The value is in place and durable. Nothing tried it", example = json!({"reload": "none"})),
+        (status = 200, body = SecretChanged, description = "The value is in place and durable. Nothing tried it", example = json!({"reload": "none", "bound": true})),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "`unreadable-body`: the body is not one object with the one member `value`, a string. The problem holds nothing of the body"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows, and not the server's own uid or root on the socket"),
         (status = 403, body = Problem, content_type = "application/problem+json", description = "A caller who is not an admin, or a session with no forgery token"),

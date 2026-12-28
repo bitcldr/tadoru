@@ -276,6 +276,9 @@ pub struct ChangeDone {
     pub reload: Reload,
     /// Whether the sync after the commit passed. Where it failed, a crash can still lose the change.
     pub durable: bool,
+    /// After a write of the client secret, whether it is set for the provider that the sign-in
+    /// settings name. `None` for every other change.
+    pub bound: Option<bool>,
 }
 
 /// The change did not happen, or it is not known whether it did.
@@ -409,6 +412,28 @@ pub struct SecretChanged {
     /// Why the reload failed. Present with `reload: failed` alone.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<SecretReloadReason>,
+    /// Present after a write of the client secret alone: whether the value is set for the provider
+    /// that `sign-in.toml` names now. The server sends it to that provider and to no other.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bound: Option<bool>,
+    /// Present with `bound: false` alone: what to do next.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<&'static str>,
+}
+
+/// The note of a write of the client secret while the settings name no provider.
+pub const NOT_BOUND: &str = "the secret is stored and is not set for a provider, so it is sent \
+     nowhere: set issuer and client_id in [oidc] of sign-in.toml, then write the secret again";
+
+impl SecretChanged {
+    /// The answer of a change that is in place.
+    fn of(reload: Reload, bound: Option<bool>) -> Self {
+        Self {
+            bound,
+            note: (bound == Some(false)).then_some(NOT_BOUND),
+            ..Self::from(reload)
+        }
+    }
 }
 
 /// What the reload after a change did.
@@ -456,7 +481,12 @@ impl From<Reload> for SecretChanged {
             Reload::NextRequest => (SecretReload::NextRequest, None),
             Reload::None => (SecretReload::None, None),
         };
-        Self { reload, reason }
+        Self {
+            reload,
+            reason,
+            bound: None,
+            note: None,
+        }
     }
 }
 
@@ -732,10 +762,12 @@ fn answer_of(answered: ChangeAnswer) -> axum::response::Response {
         Ok(ChangeDone {
             reload,
             durable: true,
-        }) => Json(SecretChanged::from(reload)).into_response(),
+            bound,
+        }) => Json(SecretChanged::of(reload, bound)).into_response(),
         Ok(ChangeDone {
             reload,
             durable: false,
+            ..
         }) => uncertain(format!(
             "the change is in place and serves, and the sync after it failed, so a crash can \
              still lose it. Its reload: {}",

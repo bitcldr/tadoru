@@ -20,6 +20,7 @@ pub mod cached;
 pub mod certificate;
 pub mod client;
 pub mod client_query;
+pub mod client_secret;
 pub mod client_target;
 pub mod clock;
 pub mod command;
@@ -85,6 +86,9 @@ pub use client::{
     WrittenTwice,
 };
 pub use client_query::{AttemptTime, ClientQuestion, PayloadSize, QuestionRefusal};
+pub use client_secret::{
+    CLIENT_SECRET_FILE_MAX, SecretBinding, client_secret_file, split_client_secret_file,
+};
 pub use client_target::{
     ClientTarget, ClientTargetError, ClientTransport, NamedTarget, PlainTarget, PlainTransport,
 };

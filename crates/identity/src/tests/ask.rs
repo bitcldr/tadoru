@@ -3,6 +3,7 @@
 mod host;
 
 use std::future::Future;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::channel;
 use std::sync::{Arc, Mutex};
@@ -1095,6 +1096,117 @@ async fn an_address_needs_no_lookup_and_a_certificate_of_its_own() {
         "{request}"
     );
     assert_eq!(named, None);
+}
+
+/// Addresses that no provider runs on, one of them the metadata service of a cloud machine, in each
+/// spelling that reaches the same place.
+const NEVER: [&str; 16] = [
+    "0.0.0.0",
+    "0.1.2.3",
+    "169.254.0.1",
+    "169.254.169.254",
+    "224.0.0.1",
+    "239.255.255.250",
+    "255.255.255.255",
+    "::",
+    "fe80::1",
+    "ff02::1",
+    "::ffff:169.254.169.254",
+    "::ffff:0.0.0.0",
+    "::ffff:224.0.0.1",
+    "::169.254.169.254",
+    "64:ff9b::a9fe:a9fe",
+    "64:ff9b::e000:1",
+];
+
+/// Inside addresses, where a provider often runs, and public ones.
+const ALLOWED: [&str; 9] = [
+    "127.0.0.1",
+    "10.0.0.1",
+    "192.168.1.1",
+    "::1",
+    "fd00::1",
+    "::ffff:10.0.0.1",
+    "64:ff9b::a00:1",
+    "192.0.2.1",
+    "2001:db8::1",
+];
+
+/// Break: judge the address as it is written, without the IPv4 address that it carries.
+#[tokio::test]
+async fn a_name_with_an_address_that_no_provider_has_opens_no_socket() {
+    for address in NEVER {
+        let script = Script::default().at("id.example", address.parse().unwrap(), 443);
+        let client = script.client(&id());
+        let routes = direct();
+        let read = client.provider(&registration(), way(&routes), long()).await;
+        let reason = read.unwrap_err().reason;
+        assert_eq!(reason, AskReason::Address, "{address}");
+        assert_eq!(script.sockets(), 0, "{address}");
+    }
+}
+
+/// The addresses of one lookup are judged one by one, and the socket goes to one that was judged,
+/// with no second lookup. Break: judge the first address alone, or look up once more to connect.
+#[tokio::test]
+async fn each_address_of_a_lookup_is_judged_and_the_socket_takes_a_judged_one() {
+    let identity = id();
+    let host = Host::start(&identity, vec![Act::Say(ok(METADATA))]);
+    let good: IpAddr = [192, 0, 2, 1].into();
+    let script = Script::default()
+        .at("id.example", [169, 254, 169, 254].into(), host.port)
+        .at("id.example", "fe80::1".parse().unwrap(), host.port)
+        .at("id.example", good, host.port);
+    let routes = direct();
+    let client = script.client(&identity);
+    let read = client.provider(&registration(), way(&routes), long()).await;
+    assert!(read.is_ok());
+    let opened: Vec<IpAddr> = script
+        .opened
+        .lock()
+        .unwrap()
+        .iter()
+        .map(SocketAddr::ip)
+        .collect();
+    assert_eq!(opened, [good]);
+    assert_eq!(script.lookups(), ["id.example"]);
+}
+
+/// Break: refuse each address that is not public.
+#[tokio::test]
+async fn an_inside_address_is_still_asked() {
+    for address in ALLOWED {
+        let identity = id();
+        let host = Host::start(&identity, vec![Act::Say(ok(METADATA))]);
+        let script = Script::default().at("id.example", address.parse().unwrap(), host.port);
+        let routes = direct();
+        let client = script.client(&identity);
+        let read = client.provider(&registration(), way(&routes), long()).await;
+        assert!(read.is_ok(), "{address}");
+    }
+}
+
+/// An address that stands in the settings is judged too, whatever way it goes. Break: judge what a
+/// lookup gave and nothing else, or judge on the direct way alone.
+#[tokio::test]
+async fn an_address_in_the_settings_is_judged_on_each_way() {
+    for address in NEVER {
+        let host = match address.contains(':') {
+            true => format!("[{address}]"),
+            false => address.to_owned(),
+        };
+        let mut parts = registration_parts();
+        parts.metadata_url = Some(HttpsUrl::parse(&format!("https://{host}/x")).unwrap());
+        let registration = Arc::new(Registration::new(parts).unwrap());
+        for routes in [direct(), proxied(ProxyKind::Socks5, &[], None)] {
+            let script = Script::default();
+            let client = script.client(&id());
+            let read = client.provider(&registration, way(&routes), long()).await;
+            let reason = read.unwrap_err().reason;
+            assert_eq!(reason, AskReason::Address, "{address}");
+            assert_eq!(script.sockets(), 0, "{address}");
+        }
+    }
 }
 
 /// The provider sends the secrets of the client back in each place that it has. Break: the text of a

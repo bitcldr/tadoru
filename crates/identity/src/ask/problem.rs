@@ -47,6 +47,10 @@ pub enum AskReason {
     Proxy(outbound::Problem),
     #[error("the lookup of the host gave no address")]
     Lookup,
+    #[error(
+        "the address of the host is link-local, unspecified or multicast, where no provider runs"
+    )]
+    Address,
     #[error("no address of the host took the connection")]
     Connect,
     #[error("TLS: {0}")]

@@ -3623,7 +3623,8 @@ refuse too, and it repairs nothing.
 A shared secret is one that is the same on every node. It is a file under `secrets/shared/` of the
 state root, such as `secrets/shared/oidc_client_secret`. A start reads it by the rules of a secret of
 the node, in the directories `secrets/` and `secrets/shared/`. Its value is 1 to 1024 bytes of
-printable ASCII. A shared secret that is unreadable does not stop the start. The log shows one
+printable ASCII. The file of the client secret can hold two more lines, its provider
+([The provider of the client secret](cli.md#the-provider-of-the-client-secret)). A shared secret that is unreadable does not stop the start. The log shows one
 warning:
 
 ```

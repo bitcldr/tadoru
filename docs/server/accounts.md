@@ -64,7 +64,9 @@ last changed, and which command changes it. For a key, the server looks at the o
 size and the time of the file. It does not open the file. No entry holds a value, a path or a count.
 `PUT` and `DELETE /api/secrets/{name}` write and clear a secret that all nodes share. There is one:
 `oidc_client_secret`, the secret of this server as a client of an OpenID Connect provider. The
-server stores it and does not try it. All three routes need an admin, the list too, and a session
+server stores it and does not try it. It stores it for one provider
+([The provider of the client secret](cli.md#the-provider-of-the-client-secret)), and a write
+answers `bound` to say whether it did. All three routes need an admin, the list too, and a session
 also sends its forgery token with a change. An operator or a viewer gets 403.
 
 The server puts a change of a secret in place only within 20 seconds of the check of its caller. At

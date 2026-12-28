@@ -187,12 +187,26 @@ struct RawChanged<'a> {
     reload: &'a RawValue,
     #[serde(borrow, default)]
     reason: Option<&'a RawValue>,
+    #[serde(borrow, default)]
+    bound: Option<&'a RawValue>,
+}
+
+/// The one parse of the answer of a change.
+fn raw_changed(body: &[u8]) -> Option<RawChanged<'_>> {
+    let changed = serde_json::from_str::<RawChanged<'_>>(plain(body)?).ok()?;
+    Some(changed)
+}
+
+/// Whether the answer of a change says that the value is not set for a provider. An older server
+/// says nothing of it.
+pub(super) fn unbound(body: &[u8]) -> bool {
+    raw_changed(body).and_then(|answer| answer.bound.and_then(flag)) == Some(false)
 }
 
 /// The answer of a change, or `None` where it does not read or holds a word that this command does
 /// not know.
 pub(super) fn changed(body: &[u8]) -> Option<Reload> {
-    let changed = serde_json::from_str::<RawChanged<'_>>(plain(body)?).ok()?;
+    let changed = raw_changed(body)?;
     let reason = match changed.reason {
         None => None,
         Some(reason) => Some(match word(reason)? {

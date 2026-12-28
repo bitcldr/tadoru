@@ -390,6 +390,10 @@ fn changed(
         )),
         // The server says so of each change of a shared secret, which it stores and does not try.
         (Reload::None, _) if matches!(secret, ServerSecret::Shared(_)) => Ok(match change {
+            Change::Set if reply::unbound(&answered.body) => format!(
+                "{done}. The server stored it and did not try it. {}",
+                super::NOT_BOUND
+            ),
             Change::Set => format!("{done}. The server stored it and did not try it"),
             Change::Clear => done,
         }),

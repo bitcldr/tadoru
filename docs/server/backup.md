@@ -721,7 +721,9 @@ such an archive gives back.
 
 A backup with a passphrase follows no link in `secrets/`. It is refused if the client secret in
 `secrets/shared/` has a second name (a hard link), or holds a value that the server does not take.
-The server takes 1 to 1024 bytes of printable ASCII. The message names the file and not the value.
+The server takes 1 to 1024 bytes of printable ASCII, alone or with the lines of its provider
+([The provider of the client secret](cli.md#the-provider-of-the-client-secret)). The message names
+the file and not the value.
 To repair it, write the secret again or remove the file. A start does not read a file in
 `secrets/shared/` that has a second name.
 
@@ -1289,8 +1291,9 @@ with `--yes` says so again when it finishes. No line holds the value. If a run s
 same archive again, the second run says no line for a file that the first run removed.
 
 After a restore, make sure that the client secret is the one that your provider has now. An archive
-can hold an older one. If the restored configuration names another provider than before, the file
-that stayed is not the secret for it.
+can hold an older one. The file holds the provider that the secret was written for, and the server
+sends it to no other. So if the restored configuration names another provider, write the secret
+again.
 
 A rollback of the configuration changes no secret. It does not bring back an older client secret,
 because no revision holds one.

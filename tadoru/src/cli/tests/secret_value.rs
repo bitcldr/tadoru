@@ -463,6 +463,11 @@ fn a_directory_at_the_name_of_the_secret_is_refused_by_a_write() {
 /// A state root at `state` whose active generation holds `node` as its `node.toml`, with the lock
 /// file of a start, and its config root beside it.
 fn active(state: &Path, node: &str) {
+    active_with(state, "node.toml", node);
+}
+
+/// [`active`] with the configuration file `name` that holds `text`.
+fn active_with(state: &Path, name: &str, text: &str) {
     let decided = |path: std::path::PathBuf| config::Decided {
         path,
         source: config::Source::Flag,
@@ -474,7 +479,7 @@ fn active(state: &Path, node: &str) {
     };
     config::prepare(&roots).unwrap();
     state::testing::state_file(&roots.state.path).unwrap();
-    std::fs::write(roots.config.path.join("node.toml"), node).unwrap();
+    std::fs::write(roots.config.path.join(name), text).unwrap();
     let manager = config::ConfigManager::open(&roots).unwrap();
     assert!(manager.adopt(UnixSeconds::new(100)).unwrap().is_some());
     drop(manager);
@@ -594,5 +599,40 @@ fn a_stopped_write_refuses_a_damaged_node_of_the_active_generation() {
                 .join("secrets/node/outbound_proxy_password")
                 .exists()
         );
+    }
+}
+
+/// With the server stopped, the client secret is written for the provider of the active
+/// configuration of the root. Where that names none, or no configuration is active, the value is
+/// stored alone and the line says what to do next.
+/// Break: write the value alone, or say nothing of it.
+#[test]
+fn a_stopped_write_of_the_client_secret_is_set_for_the_active_provider() {
+    const NAMED: &str = "[oidc]\nissuer = \"https://id.example\"\nclient_id = \"tadoru\"\n";
+    for (sign_in, file_after) in [
+        (Some(NAMED), "s3cret\nhttps://id.example\ntadoru"),
+        (Some(""), "s3cret"),
+        (None, "s3cret"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let roots = roots_in(dir.path());
+        match sign_in {
+            Some(text) => active_with(&roots.state.path, settings::sign_in::FILE, text),
+            None => started(&roots.state.path),
+        }
+        let input = input(b"s3cret\n");
+        let prompt = nowhere();
+        let shared = tadoru_core::SharedSecret::OidcClientSecret;
+        let said = set(&roots, shared, input.as_fd(), prompt.as_fd());
+        let line = said.result.unwrap();
+        assert!(line.starts_with("oidc_client_secret is written."), "{line}");
+        let bound = file_after.contains('\n');
+        assert_eq!(
+            !line.contains("It is not set for a provider"),
+            bound,
+            "{line}"
+        );
+        let file = roots.state.path.join("secrets/shared/oidc_client_secret");
+        assert_eq!(std::fs::read_to_string(file).unwrap(), file_after);
     }
 }

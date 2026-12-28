@@ -10,6 +10,7 @@ use super::files::hooks::When;
 use super::files::{Cause, Step};
 use super::*;
 
+mod client_secret;
 mod proxy;
 
 /// The hook of a test: what a try and a reload answer, and each call, in order.

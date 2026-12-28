@@ -54,7 +54,12 @@ fn a_write_and_a_clear_of_the_client_secret_reach_its_file() {
         *kept = rig.actor.clone();
         assert_eq!(rig.listed("oidc_client_secret").await["set"], false);
         let sent = rig.send("PUT", CLIENT, body_of(MARKER)).await;
-        assert_eq!(sent, (200, String::from(r#"{"reload":"none"}"#)));
+        // The task of this test has no configuration, so no settings name a provider.
+        let answer = format!(
+            r#"{{"reload":"none","bound":false,"note":"{}"}}"#,
+            api::node_secrets::NOT_BOUND
+        );
+        assert_eq!(sent, (200, answer));
         let file = rig.root.path().join(FILE);
         assert_eq!(std::fs::read_to_string(&file).unwrap(), MARKER);
         let row = rig.listed("oidc_client_secret").await;

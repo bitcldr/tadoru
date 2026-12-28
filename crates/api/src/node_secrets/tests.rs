@@ -103,6 +103,7 @@ pub(crate) fn scripted(state: ApiState, wait: Duration) -> (ApiState, Arc<Script
             match step.unwrap_or(Step::Answer(Ok(ChangeDone {
                 reload: Reload::None,
                 durable: true,
+                bound: None,
             }))) {
                 // The charge of the body goes with the permit, as the task of the binary drops
                 // the ask whole once it answered it.
@@ -831,7 +832,13 @@ pub(crate) fn marked_bodies() -> Vec<Vec<u8>> {
 
 /// What each answer of the task becomes: the status, the type, and the body of a success.
 pub(crate) fn answers() -> Vec<(ChangeAnswer, StatusCode, &'static str)> {
-    let done = |reload, durable| Ok(ChangeDone { reload, durable });
+    let done = |reload, durable| {
+        Ok(ChangeDone {
+            reload,
+            durable,
+            bound: None,
+        })
+    };
     vec![
         (
             done(Reload::Served, true),
@@ -1005,6 +1012,7 @@ async fn the_password_of_the_proxy_has_its_own_name() {
     script.then(Step::Answer(Ok(ChangeDone {
         reload: Reload::NextRequest,
         durable: true,
+        bound: None,
     })));
     let (status, _, body) =
         call(&router, request("PUT", path, proof, Some(&body_of("pass")))).await;
@@ -1229,6 +1237,7 @@ async fn one_change_at_a_time_until_the_task_answers() {
         .send(Ok(ChangeDone {
             reload: Reload::None,
             durable: true,
+            bound: None,
         }))
         .unwrap();
     let changing = Arc::clone(&control.changing);
@@ -1298,6 +1307,7 @@ async fn a_held_write_keeps_its_charge_past_its_answer() {
         .send(Ok(ChangeDone {
             reload: Reload::None,
             durable: true,
+            bound: None,
         }))
         .unwrap();
     assert!(crate::testing::within(DEADLINE, || charged() == 0).await);

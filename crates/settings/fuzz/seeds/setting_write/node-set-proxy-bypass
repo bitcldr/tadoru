@@ -435,11 +435,12 @@
 
 #: The proxy that the requests of this server for itself go through, those that
 #: outbound_proxy_for names: the downloads of the lists, the requests of ACME,
-#: the update check, the forwarders, and the requests to the sign-in provider. http:// or socks5://, then an IP
-#: address and its port, such as "socks5://127.0.0.1:9050" for the SOCKS port of
-#: Tor. A name is refused, and so is a user part: the user goes in
-#: outbound_proxy_user, and its password in the node secret
-#: outbound_proxy_password. Empty means every request connects direct.
+#: the update check, the forwarders, and the requests to the sign-in provider.
+#: http:// or socks5://, then an IP address and its port, such as
+#: "socks5://127.0.0.1:9050" for the SOCKS port of Tor. A name is refused, and
+#: so is a user part: the user goes in outbound_proxy_user, and its password in
+#: the node secret outbound_proxy_password. Empty means every request connects
+#: direct.
 #:
 #: A request through the proxy never falls back to a direct connection. The
 #: forwarders go through it only where outbound_proxy_for names them.

@@ -33,7 +33,7 @@ use clap::Subcommand;
 use config::Roots;
 use rustix::fs::{AtFlags, Mode, OFlags};
 use rustix::io::Errno;
-use tadoru_core::{NodeSecret, ServerSecret};
+use tadoru_core::{NodeSecret, ServerSecret, SharedSecret};
 
 use crate::secrets::{Cause, Failed, Files, Outcome, Step};
 use online::Online;
@@ -50,6 +50,10 @@ mod terminal;
 /// The reader of a value, into one wiped buffer.
 mod value;
 
+/// What a command says after the write of a client secret that is set for no provider.
+const NOT_BOUND: &str = "It is not set for a provider, so it is sent nowhere: set issuer and \
+     client_id in [oidc] of sign-in.toml, then run this again";
+
 /// What `tadoru secret` can do.
 #[derive(Debug, Clone, Subcommand)]
 pub enum SecretCommand {
@@ -57,7 +61,8 @@ pub enum SecretCommand {
     ///
     /// On a terminal the value is asked for and not shown. One final line break is removed. While
     /// the server runs, it writes the value. It tries a password of this node first. It does not
-    /// try oidc_client_secret.
+    /// try oidc_client_secret. It writes that one for the provider of sign-in.toml, so set the
+    /// provider first.
     Set {
         /// The name of the secret: tls_pkcs12_password, outbound_proxy_password or
         /// oidc_client_secret.
@@ -200,6 +205,23 @@ pub(crate) fn set(
             after,
         };
     }
+    // The client secret is set for the provider of the active configuration of the held root,
+    // which the next start runs.
+    let client = secret == ServerSecret::Shared(SharedSecret::OidcClientSecret);
+    let binding = match client {
+        true => match bound.provider(roots) {
+            Ok(binding) => binding,
+            Err(stop) => {
+                drop(value);
+                drop(bound);
+                return Said {
+                    result: Err(stop),
+                    after,
+                };
+            }
+        },
+        false => None,
+    };
     let files = bound.files();
     #[cfg(test)]
     FILES_HOOK.with(|hook| {
@@ -211,7 +233,17 @@ pub(crate) fn set(
     let result = files.and_then(|files| {
         let held = bound.settled(roots, &files, secret, Some(&value))?;
         held.still_judged().map_err(Stop::failed)?;
-        let said = said_of_write(secret, &roots.state.path, files.write(secret, &value));
+        let written = match client {
+            true => files.write_client_secret(&value, binding.as_ref()),
+            false => files.write(secret, &value),
+        };
+        let mut said = said_of_write(secret, &roots.state.path, written);
+        if client
+            && binding.is_none()
+            && let Ok(line) = &mut said
+        {
+            *line = format!("{line}. {NOT_BOUND}");
+        }
         if said.is_ok()
             && let Err(warning) = held.replaced(&files)
         {
@@ -617,6 +649,30 @@ impl Bound {
                 proxy.kind.scheme()
             ))
         })
+    }
+
+    /// The provider that the sign-in settings of the active configuration of the held root name,
+    /// or `None` where they name none or no configuration is active.
+    fn provider(&self, roots: &Roots) -> Result<Option<tadoru_core::SecretBinding>, Stop> {
+        let shown = &roots.state.path;
+        let unread = |problem: String| {
+            Stop::failed(format!(
+                "nothing changed: the sign-in settings of the active configuration of {} do not \
+                 read, so the secret cannot be set for their provider: {problem}",
+                shown.display(),
+            ))
+        };
+        let active = self
+            .active_reader(roots)
+            .map_err(|unread_by| match unread_by {
+                Unread::Held(stop) => stop,
+                Unread::Read(problem) => unread(problem),
+            })?;
+        let Some((manager, revision)) = &active.active else {
+            return Ok(None);
+        };
+        crate::secrets::provider_of(manager, *revision)
+            .map_err(|problem| unread(active.shown(&problem)))
     }
 
     /// A reader of the generations of this root and its active revision, through a descriptor of
