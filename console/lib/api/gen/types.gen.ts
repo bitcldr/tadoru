@@ -17578,7 +17578,7 @@ export type CheckpointErrors = {
      */
     429: Problem;
     /**
-     * Recording the checkpoint failed, the last change of a signed or held zone is not at its end (`storage`), or reading the credential failed. The server tries that end again each minute, or a restart ends it where the zone is stopped, or a start ends it after the hold of the zone. The problem says which, and no key keeps this answer
+     * Recording the checkpoint failed, reading the credential failed, or an earlier write of a signed or held zone is not at its end (`storage`). No key keeps the refusal for an earlier write. The server tries the end of that write again each minute, or a restart ends it where the zone is stopped, or a start ends it after the hold of the zone. The problem gives the reason. An account that has rights on some zones alone gets a general text, and the log of the server has the reason
      */
     500: Problem;
     /**

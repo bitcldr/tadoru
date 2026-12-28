@@ -199,7 +199,7 @@ impl Updated {
 
 /// The server stops at each step of a checkpoint. The next start serves the same octets, no command
 /// waits, and the zone takes a checkpoint and an update.
-/// Break: the start does not end the command of a stage that it finished.
+/// Break: the start leaves a command open that stopped before its stage, and does not write it off.
 #[test]
 fn a_stop_at_each_step_of_a_checkpoint_loses_nothing() {
     for step in [

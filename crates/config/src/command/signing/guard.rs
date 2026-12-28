@@ -11,12 +11,13 @@
 //!    decision ([`Locked::guard_signing`]).
 //! 3. Nothing else writes to the journal of a signed zone or ends an old command of it
 //!    ([`ConfigManager::signing_bar`]). Only a running server does, and each writer has a gate of its
-//!    own. A change of records has `takes_an_update`. A freeze, a thaw and a checkpoint have
+//!    own. A change of records enters by `write_barrier`. A freeze, a thaw and a checkpoint have
 //!    [`ConfigManager::frozen_refusal`], and then [`Locked::settle_for_files`] for the write before
-//!    them. A checkpoint writes the files and no frame. The prune puts another file in the place of the
-//!    journal, behind [`ConfigManager::frozen_refusal`] and [`Locked::try_owed`], and it leaves a zone
-//!    in the state `unsettled`. A start asks once for each zone ([`StartBars`]), and each of its steps
-//!    that writes for a zone takes that answer.
+//!    them. The checkpoint also asks the ledger, by [`Locked::settle_for_checkpoint`]. It writes the
+//!    files and no frame. The prune puts another file in the place of the journal, behind
+//!    [`ConfigManager::frozen_refusal`] and [`Locked::try_owed`], and it skips a zone in the state
+//!    `unsettled`. A start asks once for each zone ([`StartBars`]), and each of its steps that writes
+//!    for a zone takes that answer.
 //!
 //! A zone whose signing ended is an unsigned one for each part, also while its old files are there.
 //!
