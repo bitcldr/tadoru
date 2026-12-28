@@ -996,7 +996,11 @@ pub(crate) async fn prove(
         } if *end <= now => return Err(unknown_token()),
         _ => {}
     }
-    answered(proof, account, before, address)
+    // The credential proved its caller, also where the guard then refuses for a right.
+    let credential = proof.credential();
+    let answer = answered(proof, account, before, address)?;
+    state.auth.note_use(credential, now);
+    Ok(answer)
 }
 
 /// The answer where the account or what gives it a right does not read. It has no word of the store,

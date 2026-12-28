@@ -8,6 +8,7 @@ pub mod audit_clean;
 pub mod auth_log;
 mod evidence;
 pub mod expiry_sweep;
+pub mod last_use;
 pub mod learned;
 pub mod negative;
 pub mod notify;

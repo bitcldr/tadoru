@@ -5,7 +5,7 @@
 
 mod accounts;
 use tadoru_core::UnixSeconds;
-use tasks::{aname, anchors, audit_clean, auth_log};
+use tasks::{aname, anchors, audit_clean, auth_log, last_use};
 mod cache_routes;
 mod challenges;
 mod cli;
@@ -1133,6 +1133,8 @@ fn open_node(owner: &Owner, auth: state::AuthStore) -> Result<Opened, Box<dyn st
         .build()?;
     // The cut of the write-ahead log of the state file at the start, and its retry every minute.
     runtime.spawn(auth_log::watch(Arc::downgrade(&auth), auth_log::EVERY));
+    // The last use of each token and session waits in memory, and one write an hour keeps it.
+    runtime.spawn(last_use::watch(Arc::downgrade(&auth), last_use::EVERY));
     Ok(Opened {
         identity_writes: None,
         metrics: metric_descriptions::Stopping::default(),
@@ -1979,6 +1981,10 @@ fn serve_and_stop(
         &manager,
     );
     stop_runtime(opened.runtime, opened.metrics);
+    // No request runs now, so this write takes the last use of each.
+    if let Err(error) = opened.auth.write_last_uses() {
+        last_use::failed(&error.to_string());
+    }
     // Nothing writes the configuration now: the applier is closed, after the timer, the watcher
     // and the writer that held it. So the revision in force is the last one. A revision that
     // turned the snapshot off after its task ended still deletes the file.

@@ -726,6 +726,8 @@ pub struct AuthStore {
     /// Why the write-ahead log holds frames that the last cut of this store could not take, or
     /// `None` after a cut. The gauge [`names::LOG_CUT_PENDING`] follows it.
     pending: Mutex<Option<String>>,
+    /// The last uses of the credentials that the next write takes.
+    uses: last_use::LastUses,
 }
 
 /// The names of the metrics of this store.
@@ -805,6 +807,7 @@ impl AuthStore {
             path,
             busy,
             pending: Mutex::new(None),
+            uses: last_use::LastUses::default(),
         })
     }
 
@@ -2365,6 +2368,7 @@ fn allowed_display(display: &str) -> Result<(), StoreError> {
 
 pub(crate) mod groups;
 mod in_use;
+mod last_use;
 pub use in_use::{AccountCredential, AccountMark, PasswordChecked, PersonProved, Stood};
 mod session_acts;
 pub use session_acts::{SESSION_ACTS_OF_AN_ACCOUNT, SessionAct, SessionAction};

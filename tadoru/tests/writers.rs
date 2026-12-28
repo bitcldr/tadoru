@@ -2282,6 +2282,10 @@ const PART_WRITES: &[PartWrite] = &[
                 "the retry of the cut of the log of the store",
             ),
             (
+                "crates/tasks/src/last_use.rs",
+                "the hourly write of the last uses",
+            ),
+            (
                 "tadoru/src/accounts.rs",
                 "the command `accounts`, which changes an account with the server stopped",
             ),

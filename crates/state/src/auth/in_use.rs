@@ -68,7 +68,7 @@ impl std::fmt::Debug for AccountMark {
 }
 
 /// The credential that a request stands on, by its public identifier.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum AccountCredential {
     Token(String),
     Session(String),

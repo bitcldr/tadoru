@@ -53,6 +53,37 @@ async fn a_token_is_shown_once_and_revoked_by_deletion() {
     assert_eq!(call(&router, with_new()).await.0, StatusCode::UNAUTHORIZED);
 }
 
+/// The requests of a token and of a session write nothing: the time waits in memory, and one write
+/// takes it. A wrong secret leaves no time.
+#[tokio::test]
+async fn a_thousand_requests_of_a_token_wait_for_one_write() {
+    let (_dir, state, router) = door();
+    let (id, _) = crate::testing::TOKEN.split_once('.').unwrap();
+    let used = state::AccountCredential::Token(id.to_owned());
+
+    let wrong = Request::builder()
+        .uri("/api/server")
+        .header("authorization", format!("Bearer {id}.not-the-secret"))
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(call(&router, wrong).await.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(state.auth.unwritten_use(&used), None);
+
+    for _ in 0..1_000 {
+        assert_eq!(call(&router, get("/api/server")).await.0, StatusCode::OK);
+    }
+    assert!(state.auth.unwritten_use(&used).is_some());
+    assert_eq!(state.auth.write_last_uses().unwrap(), 1);
+    assert_eq!(state.auth.unwritten_use(&used), None);
+
+    let request = person(&state.auth)
+        .uri("/api/server")
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(call(&router, request).await.0, StatusCode::OK);
+    assert_eq!(state.auth.write_last_uses().unwrap(), 1);
+}
+
 /// The password of every account of the test server.
 const PASSWORD: &str = "a long enough passphrase";
 
