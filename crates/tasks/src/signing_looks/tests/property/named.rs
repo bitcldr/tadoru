@@ -1,7 +1,7 @@
 //! Random rollovers of the key that the parent names, the KSK or the CSK, on the same real parts. A person
 //! starts each one, changes the DS, cancels, goes back and states what is true.
 
-use config::{RolloverWord, SayRollover, StartRollover};
+use config::{RolloverWord, SayRollover, SourcesSeen, StartRollover};
 use truth::DsOf;
 
 use super::*;
@@ -39,11 +39,13 @@ impl World {
     /// A person starts the rollover of the key `role`.
     fn begin(&mut self, role: KeyRole, delays: &[Minutes]) {
         let command = self.command();
+        let signing = self.manager().zones().signing();
+        let page = signing.shown(&zone_id(), tadoru_core::Clock::Synchronized, None);
         let ask = StartRollover {
             zone: zone_id(),
             role,
+            key_file: page.unwrap().key_file_mark().unwrap(),
         };
-        let signing = self.manager().zones().signing();
         let started = signing.start_rollover(&command, &Self::a_person(), &ask);
         started.unwrap_or_else(|error| panic!("{error:?}\n{}", self.story()));
         self.settle(delays);
@@ -53,21 +55,27 @@ impl World {
     fn say(&mut self, word: RolloverWord) {
         self.truth.note(format_args!("a person says {word:?}"));
         let (command, seen) = (self.command(), self.read_zone().step_mark());
+        let signing = self.manager().zones().signing();
         let ask = SayRollover {
             zone: zone_id(),
             seen,
             word,
+            sources: Some(SourcesSeen {
+                mark: signing.sources_mark(&zone_id(), &[]).unwrap(),
+                named: Vec::new(),
+            }),
         };
-        let signing = self.manager().zones().signing();
         let said = signing.say_of_rollover(&command, ("a", &Self::a_person()), &ask);
         said.unwrap_or_else(|error| panic!("{error:?}\n{}", self.story()));
         match word {
-            RolloverWord::Finish | RolloverWord::Cancel => self.takes_the_goal(),
-            RolloverWord::ServerIsCurrent(server) => {
+            RolloverWord::Finish { .. } | RolloverWord::Cancel { .. } => self.takes_the_goal(),
+            RolloverWord::ServerIsCurrent { at: server, .. } => {
                 self.truth.facts.push(StatedFact::ServerIsCurrent(server));
             }
-            RolloverWord::ParentNamesStayingKeyAlone => {
-                (self.truth.facts).push(StatedFact::ParentNamesStayingKeyAlone);
+            // The truth counts it for the DS alone, whatever else it says.
+            RolloverWord::ParentNamesStayingKeyAlone { names_servers } => {
+                let fact = StatedFact::ParentNamesStayingKeyAlone { names_servers };
+                self.truth.facts.extend([truth::BY_THE_DS_ALONE, fact]);
             }
         }
     }
@@ -128,7 +136,10 @@ impl World {
         for (number, server) in self.truth.servers.iter().enumerate() {
             let is_current = server.serves == self.truth.current && server.second.is_none();
             if server.is_silent && !server.is_unknown && is_current {
-                words.push(RolloverWord::ServerIsCurrent(truth::at(2, number)));
+                words.push(RolloverWord::ServerIsCurrent {
+                    at: truth::at(2, number),
+                    counts: true,
+                });
             }
         }
         let is_right = |parent: &truth::Parent| {
@@ -140,12 +151,20 @@ impl World {
             && parents.iter().any(|parent| parent.is_silent)
             && parents.iter().all(is_right)
         {
-            words.push(RolloverWord::ParentNamesStayingKeyAlone);
+            // The person looks at the NS records too, and at each server that they name.
+            let names_servers = (self.truth.servers.iter())
+                .all(|server| server.serves == self.truth.current && server.second.is_none());
+            words.push(RolloverWord::ParentNamesStayingKeyAlone { names_servers });
         }
         let is_new = |word: &RolloverWord| {
-            let fact = match word {
-                RolloverWord::ServerIsCurrent(server) => StatedFact::ServerIsCurrent(*server),
-                _ => StatedFact::ParentNamesStayingKeyAlone,
+            let fact = match *word {
+                RolloverWord::ServerIsCurrent { at: server, .. } => {
+                    StatedFact::ServerIsCurrent(server)
+                }
+                RolloverWord::ParentNamesStayingKeyAlone { names_servers } => {
+                    StatedFact::ParentNamesStayingKeyAlone { names_servers }
+                }
+                _ => return false,
             };
             !self.truth.facts.contains(&fact)
         };
@@ -184,14 +203,17 @@ fn followed(seed: u64, counts: &mut Counts) {
         let mut count = |what| *counts.entry(what).or_default() += 1;
         if world.truth.goal.is_none() {
             count("a goal after a restore");
-            let word = [RolloverWord::Finish, RolloverWord::Cancel][draw.below(2) as usize];
+            let word = [
+                RolloverWord::Finish { again: true },
+                RolloverWord::Cancel { again: true },
+            ][draw.below(2) as usize];
             world.say(word);
         } else if !is_calm && draw.one_in(60) {
             let is_cancel = draw.one_in(2);
             count(["a finish again", "a cancel"][usize::from(is_cancel)]);
             world.say(match is_cancel {
-                true => RolloverWord::Cancel,
-                false => RolloverWord::Finish,
+                true => RolloverWord::Cancel { again: true },
+                false => RolloverWord::Finish { again: true },
             });
         }
         if !is_calm && draw.one_in(20) {
@@ -265,7 +287,7 @@ fn alone(
         }
         if cancels.is_some_and(|at| at <= now) && !world.truth.is_idle() {
             cancels = None;
-            world.say(RolloverWord::Cancel);
+            world.say(RolloverWord::Cancel { again: true });
         }
         world.look_and_go_on(&[0, TRUE_HOUR]);
         world.pass(3 * TRUE_HOUR);
@@ -365,7 +387,7 @@ fn a_cancel_moves_no_ds_before_each_server_has_the_old_key() {
         let mut world = World::ready_for(role, 2, 1, 0);
         world.begin(role, &[0]);
         let (old, new) = world.both().unwrap();
-        world.say(RolloverWord::Finish);
+        world.say(RolloverWord::Finish { again: true });
         let on = |world: &mut World| {
             world.pass(3 * TRUE_HOUR);
             world.look_to_the_end();
@@ -394,7 +416,7 @@ fn a_cancel_moves_no_ds_before_each_server_has_the_old_key() {
         world.ready = None;
         world.look_to_the_end();
         assert_eq!(world.read_zone().ready, None, "{}", world.story());
-        world.say(RolloverWord::Cancel);
+        world.say(RolloverWord::Cancel { again: true });
         // A notice that comes too early shows here as a refused chain.
         let early = (0..2 * 8).filter(|_| on(&mut world)).count();
         assert_eq!(early, 0, "{}", world.story());

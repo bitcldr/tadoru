@@ -74,7 +74,9 @@ impl Lab {
         let key_identity = *self.store.look().file.identity().octets();
         self.store.rollover.lock().unwrap().facts = vec![SigningFact {
             apex: b"\x07example\x04test\x00".to_vec(),
-            fact: SaidFact::Parent,
+            fact: SaidFact::Parent {
+                names_servers: false,
+            },
             key_identity,
             serial: SERIAL,
             goal: 4,
