@@ -254,9 +254,11 @@ pub struct Node {
     pub console_http3: Option<bool>,
     /// The address that people open the console at, such as `https://dns1.lan:5343`, where a login at
     /// a provider sends the browser back to. The scheme, the host in lower case and the port alone,
-    /// with no `/` at the end and no `:443`. None by default. No account can change it through the API
-    /// in this version, also not an admin: the answer is 403 `not-permitted`. An edit of the file by
-    /// hand and a caller of the Unix socket can.
+    /// with no `/` at the end and no `:443`. None by default. Through the API, an administrator with a
+    /// session changes it, with the password again in the header `Tadoru-Proof`. A session without that
+    /// header and an API token of an administrator get 403 `proof-needed`, and another account that can
+    /// change this file gets 403 `not-permitted`. An edit of the file by hand and a caller of the Unix
+    /// socket need no proof.
     pub console_url: Option<String>,
     /// Where to serve the management API alone, over TLS, for a script on another host. An address
     /// with a port after it, or without one to default to 8453. The rules of `console_listen`

@@ -410,7 +410,7 @@ fn a_failed_try_repeats_no_part_of_the_file() {
         replace(FILE, &format!("= {PASTED}\n")),
         Payload::Batch(vec![
             replace("server.toml", "max_retries = 5\n"),
-            set_key(FILE, "oidc.client_id", &format!("\"{PASTED}\"")),
+            set_key(FILE, "oidc.client_id", &format!("\"{PASTED}\u{e9}\"")),
         ]),
     ];
     let count = tries.len();

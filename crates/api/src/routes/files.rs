@@ -1712,7 +1712,9 @@ pub(super) fn repeated_member(body: &str) -> Option<String> {
 
 /// The first two names of `names` that read as one TOML key path, such as `update.allow` and
 /// `'update'.allow`, or `None`. A name that does not read is the applier's to refuse.
-fn one_setting_twice<'n>(names: impl Iterator<Item = &'n String>) -> Option<(&'n str, &'n str)> {
+pub(super) fn one_setting_twice<'n>(
+    names: impl Iterator<Item = &'n String>,
+) -> Option<(&'n str, &'n str)> {
     let mut seen: std::collections::HashMap<Vec<String>, &str> = std::collections::HashMap::new();
     for name in names {
         let Ok(keys) = toml_edit::Key::parse(name) else {

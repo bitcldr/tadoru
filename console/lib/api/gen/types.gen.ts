@@ -1788,6 +1788,12 @@ export type ClientRow = {
 };
 
 /**
+ * Whether the client secret that this server holds fits the settings that run. No value of it and no
+ * provider that it was set for.
+ */
+export type ClientSecretState = 'absent' | 'ready' | 'other_provider' | 'unreadable';
+
+/**
  * `clients.toml`: who is asking, by name, and the policy each one is under.
  *
  * Entries only. Each `[[client]]` is a name and the selectors that pick it out, each
@@ -5780,9 +5786,11 @@ export type Node = {
     /**
      * The address that people open the console at, such as `https://dns1.lan:5343`, where a login at
      * a provider sends the browser back to. The scheme, the host in lower case and the port alone,
-     * with no `/` at the end and no `:443`. None by default. No account can change it through the API
-     * in this version, also not an admin: the answer is 403 `not-permitted`. An edit of the file by
-     * hand and a caller of the Unix socket can.
+     * with no `/` at the end and no `:443`. None by default. Through the API, an administrator with a
+     * session changes it, with the password again in the header `Tadoru-Proof`. A session without that
+     * header and an API token of an administrator get 403 `proof-needed`, and another account that can
+     * change this file gets 403 `not-permitted`. An edit of the file by hand and a caller of the Unix
+     * socket need no proof.
      */
     console_url?: string | null;
     /**
@@ -6261,9 +6269,11 @@ export type NodePatch = {
     /**
      * The address that people open the console at, such as `https://dns1.lan:5343`, where a login at
      * a provider sends the browser back to. The scheme, the host in lower case and the port alone,
-     * with no `/` at the end and no `:443`. None by default. No account can change it through the API
-     * in this version, also not an admin: the answer is 403 `not-permitted`. An edit of the file by
-     * hand and a caller of the Unix socket can.
+     * with no `/` at the end and no `:443`. None by default. Through the API, an administrator with a
+     * session changes it, with the password again in the header `Tadoru-Proof`. A session without that
+     * header and an API token of an administrator get 403 `proof-needed`, and another account that can
+     * change this file gets 403 `not-permitted`. An edit of the file by hand and a caller of the Unix
+     * socket need no proof.
      */
     console_url?: string | null;
     /**
@@ -6721,6 +6731,57 @@ export type OctetRange = {
  * memory back after the measure of a redaction.
  */
 export type OffReason = 'not_linux' | 'no_store_id' | 'place_unread' | 'place_unwritten' | 'place_unrecorded' | 'unfit' | 'unreachable' | 'not_memory' | 'ramfs' | 'unbounded' | 'one_directory' | 'open_path' | 'directory' | 'store_file' | 'no_room' | 'moved' | 'unopenable' | 'unmeasured' | 'no_thread' | 'panicked' | 'below_least' | 'busy';
+
+/**
+ * `[oidc]` of `sign-in.toml`: the one provider of OpenID Connect. This version checks these settings
+ * and keeps them, and offers no login at a provider yet.
+ */
+export type Oidc = {
+    /**
+     * How this server proves itself at the provider: `"basic"`, in the header of the request, or
+     * `"post"`, in its body. The default is `"basic"`.
+     */
+    client_auth?: 'basic' | 'post' | null;
+    /**
+     * The id of this server at the provider. Up to 1,024 characters of printable ASCII. Empty by
+     * default. The secret of the client is not in this file.
+     */
+    client_id?: string | null;
+    /**
+     * Whether people can sign in at the provider. `false` by default. `true` needs `name`, `issuer`
+     * and `client_id`.
+     */
+    enabled?: boolean | null;
+    /**
+     * The claim that holds the groups of a person. 1 to 256 bytes. The default is `"groups"`.
+     */
+    groups_claim?: string | null;
+    /**
+     * The issuer, as the provider writes it in its tokens, a `/` at the end included. An `https`
+     * address with no query, up to 2,048 characters. Empty by default.
+     */
+    issuer?: string | null;
+    /**
+     * Where the metadata are, for a provider that has them at another place than below its issuer.
+     * An `https` address, up to 2,048 characters. Empty by default.
+     */
+    metadata_url?: string | null;
+    /**
+     * The name of the provider on the login page. Up to 64 characters, with no control character and
+     * no space at an end. Empty by default.
+     */
+    name?: string | null;
+    /**
+     * What a login asks for. 1 to 32 scopes with `openid` among them, each once and of 1 to 256
+     * characters. The default is `["openid", "profile"]`.
+     */
+    scopes?: Array<string> | null;
+    /**
+     * Who gets an account at the first login: `"mapped"`, a person in a group that a group of this
+     * server is mapped to, `"off"`, nobody, or `"all"`. The default is `"mapped"`.
+     */
+    sign_up?: 'mapped' | 'off' | 'all' | null;
+};
 
 /**
  * A copy of the store at another place.
@@ -9868,6 +9929,90 @@ export type SharedSecretValue = {
      * digits, the punctuation and the space.
      */
     value: string;
+};
+
+/**
+ * `sign-in.toml`: how people sign in, beside the accounts of this server.
+ */
+export type SignIn = {
+    oidc?: Oidc | null;
+    /**
+     * After how many days an account from outside of this server has to sign in there again. 1 to
+     * 365, and 30 by default.
+     */
+    outside_login_days?: number | null;
+};
+
+/**
+ * The body of `PATCH /api/sign-in-settings`: the settings of `sign-in.toml` to change, with each key of `[oidc]` by its dotted name. A key that the body leaves out stays as it is, and a key sent as `null` goes back to its default.
+ */
+export type SignInPatch = {
+    /**
+     * How this server proves itself at the provider: `"basic"`, in the header of the request, or
+     * `"post"`, in its body. The default is `"basic"`.
+     */
+    'oidc.client_auth'?: 'basic' | 'post' | null;
+    /**
+     * The id of this server at the provider. Up to 1,024 characters of printable ASCII. Empty by
+     * default. The secret of the client is not in this file.
+     */
+    'oidc.client_id'?: string | null;
+    /**
+     * Whether people can sign in at the provider. `false` by default. `true` needs `name`, `issuer`
+     * and `client_id`.
+     */
+    'oidc.enabled'?: boolean | null;
+    /**
+     * The claim that holds the groups of a person. 1 to 256 bytes. The default is `"groups"`.
+     */
+    'oidc.groups_claim'?: string | null;
+    /**
+     * The issuer, as the provider writes it in its tokens, a `/` at the end included. An `https`
+     * address with no query, up to 2,048 characters. Empty by default.
+     */
+    'oidc.issuer'?: string | null;
+    /**
+     * Where the metadata are, for a provider that has them at another place than below its issuer.
+     * An `https` address, up to 2,048 characters. Empty by default.
+     */
+    'oidc.metadata_url'?: string | null;
+    /**
+     * The name of the provider on the login page. Up to 64 characters, with no control character and
+     * no space at an end. Empty by default.
+     */
+    'oidc.name'?: string | null;
+    /**
+     * What a login asks for. 1 to 32 scopes with `openid` among them, each once and of 1 to 256
+     * characters. The default is `["openid", "profile"]`.
+     */
+    'oidc.scopes'?: Array<string> | null;
+    /**
+     * Who gets an account at the first login: `"mapped"`, a person in a group that a group of this
+     * server is mapped to, `"off"`, nobody, or `"all"`. The default is `"mapped"`.
+     */
+    'oidc.sign_up'?: 'mapped' | 'off' | 'all' | null;
+    /**
+     * After how many days an account from outside of this server has to sign in there again. 1 to
+     * 365, and 30 by default.
+     */
+    outside_login_days?: number | null;
+};
+
+/**
+ * The settings of the login at a provider that run, and what a person needs beside them.
+ */
+export type SignInSettings = {
+    /**
+     * The address to register at the provider, where it sends a person back to. `null` where `node.toml` has
+     * no `console_url`.
+     */
+    callback?: string | null;
+    client_secret: ClientSecretState;
+    /**
+     * Each setting of `sign-in.toml` with its value, also at its default. An address, a name or an id that is
+     * not set is an empty text.
+     */
+    settings: SignIn;
 };
 
 /**
@@ -18037,6 +18182,137 @@ export type SetupResponses = {
 };
 
 export type SetupResponse = SetupResponses[keyof SetupResponses];
+
+export type ReadSignInSettingsData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/sign-in-settings';
+};
+
+export type ReadSignInSettingsErrors = {
+    /**
+     * On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.
+     */
+    400: Problem;
+    /**
+     * No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    401: Problem;
+    /**
+     * A caller who is not an administrator. An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     */
+    403: Problem;
+    /**
+     * Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    429: Problem;
+    /**
+     * The file of the running revision could not be read
+     */
+    500: Problem;
+    /**
+     * Nothing answers for the secrets of the server, or the state of the client secret did not come in time (`unavailable`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
+     */
+    503: Problem;
+};
+
+export type ReadSignInSettingsError = ReadSignInSettingsErrors[keyof ReadSignInSettingsErrors];
+
+export type ReadSignInSettingsResponses = {
+    /**
+     * The settings that run
+     */
+    200: SignInSettings;
+};
+
+export type ReadSignInSettingsResponse = ReadSignInSettingsResponses[keyof ReadSignInSettingsResponses];
+
+export type PatchSignInSettingsData = {
+    /**
+     * The settings to change, by their dotted names. Anything left out is left alone. A key sent as `null` goes back to its default. A key that this server does not know is refused with 422, also as `null`, and the refusal does not repeat it
+     */
+    body: SignInPatch;
+    headers?: {
+        /**
+         * The ETag of a read of the configuration, as the read gave it, or a list of such tags. It names the revision and its record. A change written against a tag that does not run is refused with 409
+         */
+        'if-match'?: string | null;
+        /**
+         * Names this change, so sending it again answers with the first outcome rather than applying it twice
+         */
+        'idempotency-key'?: string | null;
+        /**
+         * Needed for each change, but for a repeat with the same `Idempotency-Key`, which gets its answer with no proof. The JSON object with `password`, the current password of your own account, and with a second factor `code`, in base64url with no padding, 8 KiB at most. It is used once, also where the change then fails
+         */
+        'tadoru-proof'?: string | null;
+        /**
+         * The forgery token from the session, required for a cookie-authenticated change
+         */
+        'x-csrf-token'?: string | null;
+    };
+    path?: never;
+    query?: never;
+    url: '/api/sign-in-settings';
+};
+
+export type PatchSignInSettingsErrors = {
+    /**
+     * A body or a header this cannot read, or a body that names no setting or one setting twice. Or: `Tadoru-Proof` came twice or is no proof (`bad-request`). Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.
+     */
+    400: Problem;
+    /**
+     * No credentials, or none this server knows. Or: the password in `Tadoru-Proof` is not the one of your account, which counts as a failed login. Or: your account has a second factor, and the proof has no code (`code-needed`), or a wrong or a used one (`code-wrong`). Each of these has `setting` set to `proof`. Or: your account, your role or your session changed during the request, and neither the change nor the code was used. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     */
+    401: Problem;
+    /**
+     * A caller who is not an administrator, or a session with no forgery token. Or: no `Tadoru-Proof` came (`proof-needed`, with `setting` set to `proof`). An API token gets the same type with no `setting`, also with a proof. An account that is not allowed to make this change, an API token, which is no person (`proof-needed`), or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     */
+    403: Problem;
+    /**
+     * The body was not whole 10 seconds after the head (`body-too-slow`).
+     */
+    408: Problem;
+    /**
+     * A revision that moved or an If-Match that does not match, or a change already refused
+     */
+    409: Problem;
+    /**
+     * The body passes the limit of this route, 64 KiB (`body-too-large`).
+     */
+    413: Problem;
+    /**
+     * The body is not `application/json`
+     */
+    415: Problem;
+    /**
+     * A setting that this server does not know, or a value that it does not take. It never repeats the value, and no proof was used. Or: the proof has a `code` that is no code (`invalid-code`)
+     */
+    422: Problem;
+    /**
+     * Too many failed attempts with this credential, or too many wrong passwords in proofs. Or: your account had 10 wrong codes in the last 24 hours, so no code of a phone is judged (`too-many-codes`). `Retry-After` has the wait. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     */
+    429: Problem;
+    /**
+     * Recording the change failed, or reading the credential failed
+     */
+    500: Problem;
+    /**
+     * Not settled inside the write timeout, and the outcome is unknown. Or the change waited 20 seconds for its turn (`out-of-time`): it was refused and changed nothing. Or the server is stopping (`stopping`). Or: a change with the same `Idempotency-Key` runs (`still-writing`), or too many changes wait (`too-many-changes`, `changes-busy`). Then the proof of this request was not used. Or: too many passwords are being checked at once. Or: the clock of the server is wrong, so no code of a phone is judged (`clock-wrong`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
+     */
+    503: Problem;
+};
+
+export type PatchSignInSettingsError = PatchSignInSettingsErrors[keyof PatchSignInSettingsErrors];
+
+export type PatchSignInSettingsResponses = {
+    /**
+     * Applied, with the revision it became
+     */
+    200: Applied;
+};
+
+export type PatchSignInSettingsResponse = PatchSignInSettingsResponses[keyof PatchSignInSettingsResponses];
 
 export type HourlyData = {
     body?: never;

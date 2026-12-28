@@ -235,6 +235,16 @@ fn shows_proof(operation: &Value) -> bool {
         .is_some_and(|example| example.get("proof").is_some())
 }
 
+/// Whether a session alone calls this route with a proof in the header `Tadoru-Proof`. An API token is refused there.
+fn takes_header_proof(method: &str, path: &str) -> bool {
+    crate::guard::ROUTES.iter().any(|route| {
+        route.session_alone
+            && route.header_proof
+            && route.path == path
+            && route.method.as_str().eq_ignore_ascii_case(method)
+    })
+}
+
 /// Whether this route answers without credentials, which its own security list says.
 fn open(operation: &Value) -> bool {
     operation
@@ -383,6 +393,10 @@ fn example(method: &str, path: &str, operation: &Value) -> String {
     } else if cookie_only(operation) && method == "get" {
         // A read needs no forgery token, and the read of the session is how a page gets it back.
         String::from(" -H \"cookie: $JAR\"")
+    } else if takes_header_proof(method, path) {
+        String::from(
+            " -H \"cookie: $JAR\" -H \"x-csrf-token: $CSRF\" \\\n  -H \"Tadoru-Proof: $PROOF\"",
+        )
     } else if cookie_only(operation) || shows_proof(operation) {
         String::from(" -H \"cookie: $JAR\" -H \"x-csrf-token: $CSRF\"")
     } else {
@@ -818,11 +832,14 @@ TOK=$(curl -s -X POST --unix-socket $S \
   http://localhost/api/tokens \
   | python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])')
 A="authorization: Bearer $TOK"
+
+# The password again, for a change that takes it in a header.
+PROOF=$(printf '%s' '{"password":"a long enough passphrase"}' | base64 | tr '+/' '-_' | tr -d '=\n')
 ```
 
 A program sends `$A`. A browser sends the cookie, and then every change also needs the
 `x-csrf-token` header: a browser sends a cookie whether or not the page meant to. A call with
-`proof` in its body needs the session too, because a token is refused with it.
+`proof` in its body or with `$PROOF` in a header needs the session too, because a token is refused with it.
 
 Five routes answer without credentials: `GET /api/health`, `GET /api/openapi.json`,
 `GET /api/setup`, `POST /api/setup` and `POST /api/session`. Everything else answers 401
@@ -1146,7 +1163,8 @@ mod tests {
     }
 
     /// A call that shows the password of the caller again sends the session and its forgery token, because a token is
-    /// refused with it. Break: take the credential from the security list alone.
+    /// refused with it. The same holds for a route that a session alone calls with a proof in the header. Break: take
+    /// the credential from the security list alone.
     #[test]
     fn a_call_with_a_proof_sends_the_session() {
         let page = page();
@@ -1161,6 +1179,28 @@ mod tests {
             }
         }
         assert_eq!(seen, 9, "the calls of the page with a proof");
+        let rows = crate::guard::ROUTES.iter();
+        let rows: Vec<_> = rows
+            .filter(|route| route.session_alone && route.header_proof)
+            .collect();
+        assert!(!rows.is_empty(), "a route takes a proof in the header");
+        for route in rows {
+            let start = format!("curl -s -X {} ", route.method);
+            let end = format!("http://localhost{}\n", route.path);
+            let call = page.split("```bash\n").skip(1).find_map(|call| {
+                let call = call.split("```").next()?;
+                (call.starts_with(&start) && call.ends_with(&end)).then_some(call)
+            });
+            let call = call.expect("a call of the route");
+            assert!(!call.contains("$A"), "{call}");
+            for header in [
+                "cookie: $JAR",
+                "x-csrf-token: $CSRF",
+                "Tadoru-Proof: $PROOF",
+            ] {
+                assert!(call.contains(&format!("-H \"{header}\"")), "{call}");
+            }
+        }
     }
 
     /// A required header with no example is shown by its name in angle brackets, a header that

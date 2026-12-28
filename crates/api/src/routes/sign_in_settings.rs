@@ -17,7 +17,7 @@ use serde::Serialize;
 use settings::sign_in::{self, SignIn};
 use tokio::sync::oneshot;
 
-use super::files::{repeated_member, running_bytes};
+use super::files::{one_setting_twice, repeated_member, running_bytes};
 use super::proved_change::{self, Asks, Showing};
 use super::{Applied, now_seconds, session_alone, settings_payload, tagged};
 use crate::guard::Needs;
@@ -257,6 +257,12 @@ fn names_known_settings(headers: &HeaderMap, body: &str) -> Result<(), Problem> 
             "the body has to be a JSON object of settings",
         ));
     };
+    // The read above keeps the last one of two with one name, and the reader after this names both spellings.
+    if repeated_member(body).is_some() || one_setting_twice(object.keys()).is_some() {
+        return Err(Problem::bad_request(
+            "the body names a setting twice, or a part of its value. A change names each once",
+        ));
+    }
     for (name, value) in object {
         let Some(setting) = sign_in::one_setting(name) else {
             return Err(refused(
@@ -272,12 +278,6 @@ fn names_known_settings(headers: &HeaderMap, body: &str) -> Result<(), Problem> 
                  answer does not repeat the value",
             ));
         }
-    }
-    // The read above keeps the last one of two with one name, so a value that it dropped can hold any name.
-    if repeated_member(body).is_some() {
-        return Err(Problem::bad_request(
-            "the body names a setting twice, and a change names each setting once",
-        ));
     }
     Ok(())
 }

@@ -9,6 +9,9 @@ use crate::routes::ClientSecretState;
 
 const PATH: &str = "/api/sign-in-settings";
 
+/// What somebody pasted by mistake.
+const PASTED: &str = "tadoru-sentinel-t6c";
+
 const WHOLE: &str = r#"outside_login_days = 12
 [oidc]
 name = "Company login"
@@ -227,10 +230,15 @@ async fn an_administrator_alone_gets_in() {
 
 /// A name that the file does not have and a value that it does not take are refused before the proof is judged, with
 /// a proof and with none. Each refusal names a setting of the file alone, writes no row, and uses no code up. Breaks:
-/// the check comes after the proof; an unknown name goes on to the readers that repeat it.
-#[tokio::test]
-async fn a_wrong_change_uses_no_code() {
-    const PASTED: &str = "tadoru-sentinel-t6c";
+/// the check comes after the proof; an unknown name goes on to the readers that repeat it; the thread of the early
+/// look writes the change down.
+#[test]
+fn a_wrong_change_uses_no_code() {
+    let log = crate::node_secrets::tests::traced(false, wrong_changes);
+    assert!(!log.contains(PASTED), "{log}");
+}
+
+async fn wrong_changes() {
     let mut changes = Changes::new();
     let session = changes.of.sessions.pop().unwrap();
     let session = session.headers_ref().unwrap().clone();
@@ -257,6 +265,17 @@ async fn a_wrong_change_uses_no_code() {
             bad,
             None,
         ),
+        (
+            format!(r#"{{"oidc.scopes": ["openid"], "oidc.scopes": {{"{p}": 1}}}}"#),
+            bad,
+            None,
+        ),
+        (
+            format!(r#"{{"oidc.name": "{p}", "'oidc'.name": {{"{p}": 1}}}}"#),
+            bad,
+            None,
+        ),
+        (format!(r#"{{"{p}": 1, "'{p}'": 1}}"#), bad, None),
         (format!(r#"{{"oidc.name": 1, "{p}""#), bad, None),
         (String::from("{}"), bad, None),
         (
@@ -292,6 +311,7 @@ async fn a_wrong_change_uses_no_code() {
             let answer = changes.ask(by(asks, what, Some("k1"), shown)).await;
             assert_eq!(answer.0, status, "{body}: {answer:?}");
             assert!(!answer.1.contains(PASTED), "{body}: {answer:?}");
+            assert!(!answer.1.contains("'oidc'"), "{body}: {answer:?}");
             assert_eq!(setting(&answer.1).as_deref(), named, "{body}: {answer:?}");
         }
     }
@@ -302,9 +322,10 @@ async fn a_wrong_change_uses_no_code() {
 
 /// A good change with no proof is 403, also where it changes nothing. With one it lands as one revision, its key
 /// gives the answer again with no proof, and `null` gives the default back. A stale tag is 409 and costs no code.
-/// Break: the route asks for a proof only where the applier does.
+/// The log has one line of the refusals with no proof. Break: the route asks for a proof only where the applier does.
 #[tokio::test]
 async fn each_change_needs_the_proof() {
+    let (logs, _logging) = crate::testing::capture();
     let mut changes = Changes::new();
     let used = header(PASSWORD, Some(&code(0)));
     let start = changes.revision();
@@ -315,6 +336,9 @@ async fn each_change_needs_the_proof() {
         assert!(is(&answer, PROOF_NEEDED.0, PROOF_NEEDED.1), "{answer:?}");
         assert_eq!(setting(&answer.1).as_deref(), Some("proof"));
     }
+    let said = logs.text();
+    let lines = said.matches("needs a proof of the person").count();
+    assert_eq!(lines, 1, "one line for both: {said}");
     let typed = recovery_text();
     let good = header(PASSWORD, Some(&typed));
     let mut stale = changes.sign_in(body, None, Some(&good));
@@ -356,11 +380,15 @@ async fn each_change_needs_the_proof() {
 }
 
 /// The texts of the file that the history hides are in no row, no change of a revision, no difference, no answer and
-/// no log. The words and the numbers are there. Break: a text of the file is of the class that shows its value.
-#[tokio::test]
-async fn the_hidden_texts_are_in_no_row() {
-    const PASTED: &str = "tadoru-sentinel-t6c";
-    let (logs, _logging) = crate::testing::capture();
+/// no log, and not in the stored values of the change. The words and the numbers are there. Breaks: a text of the
+/// file is of the class that shows its value; the thread of the applier writes the change down.
+#[test]
+fn the_hidden_texts_are_in_no_row() {
+    let log = crate::node_secrets::tests::traced(false, hidden_texts);
+    assert!(!log.contains(PASTED), "{log}");
+}
+
+async fn hidden_texts() {
     let mut changes = Changes::new();
     let body = json!({
         "outside_login_days": 77,
@@ -381,7 +409,14 @@ async fn the_hidden_texts_are_in_no_row() {
     let rows = format!("{:?}", rows.unwrap());
     assert!(!rows.contains(PASTED), "{rows}");
     let revision = changes.revision();
+    let applied: Value = serde_json::from_str(&answer.1).unwrap();
+    let id = config::CommandId::new(applied["command"].as_str().unwrap()).unwrap();
+    let values = changes.of.state.config.acts().values_of(&id);
+    let values = values.unwrap().expect("the stored values");
+    assert!(values.contains("77"), "{values}");
+    assert!(!values.contains(PASTED), "{values}");
     for (path, shows) in [
+        (format!("/api/audit/configuration/r{revision}"), true),
         (format!("/api/revisions/{revision}/changes"), true),
         (format!("/api/revisions/{}/difference", revision - 1), true),
         (String::from("/api/audit"), false),
@@ -395,5 +430,4 @@ async fn the_hidden_texts_are_in_no_row() {
         assert!(!answer.1.contains(PASTED), "{path}: {answer:?}");
         assert!(!shows || answer.1.contains("77"), "{path}: {answer:?}");
     }
-    assert!(!logs.text().contains(PASTED));
 }

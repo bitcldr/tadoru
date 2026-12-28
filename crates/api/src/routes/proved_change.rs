@@ -141,6 +141,7 @@ async fn applied(
     let Some(shown) = shown else {
         if asks == Asks::Always {
             let word = needed(state, caller, &command, early).await?;
+            caller.gave_no_proof(state);
             return Err(needs_a_proof(word.max(Word::Proof)));
         }
         return Ok(answered(

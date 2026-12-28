@@ -12491,6 +12491,299 @@
         "security": []
       }
     },
+    "/api/sign-in-settings": {
+      "get": {
+        "tags": ["configuration"],
+        "summary": "The settings of the login at a provider, and the state of the client secret.",
+        "description": "`client_secret` says whether the stored secret fits these settings. The answer holds no value of it.\n\nRole: `admin`. An API token of an administrator can read them. The local socket needs a credential too.",
+        "operationId": "read_sign_in_settings",
+        "responses": {
+          "200": {
+            "description": "The settings that run",
+            "headers": {
+              "etag": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "The revision this answer is from, with its record. Send it back as If-Match to write against it"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SignInSettings"
+                },
+                "example": {
+                  "callback": "https://dns1.lan:5343/api/session/oidc/callback",
+                  "client_secret": "ready",
+                  "settings": {
+                    "oidc": {
+                      "client_auth": "basic",
+                      "client_id": "tadoru",
+                      "enabled": false,
+                      "groups_claim": "groups",
+                      "issuer": "https://id.example.net/",
+                      "metadata_url": "",
+                      "name": "Company login",
+                      "scopes": ["openid", "profile"],
+                      "sign_up": "mapped"
+                    },
+                    "outside_login_days": 30
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A caller who is not an administrator. An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The file of the running revision could not be read",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Nothing answers for the secrets of the server, or the state of the client secret did not come in time (`unavailable`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": ["configuration"],
+        "summary": "Change the settings of the login at a provider that this names, and leave the rest of the file alone.",
+        "description": "The server judges the change before it looks at the proof. So a value that it does not take is 422, and no\ncode is used up. After a change of `issuer`, `client_id` or `metadata_url`, write the client secret again.\n\nRole: `admin`, from a session, with a proof in `Tadoru-Proof`. An API token cannot change them.",
+        "operationId": "patch_sign_in_settings",
+        "parameters": [
+          {
+            "name": "if-match",
+            "in": "header",
+            "description": "The ETag of a read of the configuration, as the read gave it, or a list of such tags. It names the revision and its record. A change written against a tag that does not run is refused with 409",
+            "required": false,
+            "schema": {
+              "type": ["string", "null"]
+            }
+          },
+          {
+            "name": "idempotency-key",
+            "in": "header",
+            "description": "Names this change, so sending it again answers with the first outcome rather than applying it twice",
+            "required": false,
+            "schema": {
+              "type": ["string", "null"]
+            }
+          },
+          {
+            "name": "tadoru-proof",
+            "in": "header",
+            "description": "Needed for each change, but for a repeat with the same `Idempotency-Key`, which gets its answer with no proof. The JSON object with `password`, the current password of your own account, and with a second factor `code`, in base64url with no padding, 8 KiB at most. It is used once, also where the change then fails",
+            "required": false,
+            "schema": {
+              "type": ["string", "null"]
+            }
+          },
+          {
+            "name": "x-csrf-token",
+            "in": "header",
+            "description": "The forgery token from the session, required for a cookie-authenticated change",
+            "required": false,
+            "schema": {
+              "type": ["string", "null"]
+            }
+          }
+        ],
+        "requestBody": {
+          "description": "The settings to change, by their dotted names. Anything left out is left alone. A key sent as `null` goes back to its default. A key that this server does not know is refused with 422, also as `null`, and the refusal does not repeat it",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SignInPatch"
+              },
+              "example": {
+                "oidc.client_id": "tadoru",
+                "oidc.issuer": "https://id.example.net/",
+                "outside_login_days": 14
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Applied, with the revision it became",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Applied"
+                },
+                "example": {
+                  "command": "api:9f31c0a7de54b18e2b7ac641",
+                  "revision": 2,
+                  "warnings": []
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A body or a header this cannot read, or a body that names no setting or one setting twice. Or: `Tadoru-Proof` came twice or is no proof (`bad-request`). Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credentials, or none this server knows. Or: the password in `Tadoru-Proof` is not the one of your account, which counts as a failed login. Or: your account has a second factor, and the proof has no code (`code-needed`), or a wrong or a used one (`code-wrong`). Each of these has `setting` set to `proof`. Or: your account, your role or your session changed during the request, and neither the change nor the code was used. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A caller who is not an administrator, or a session with no forgery token. Or: no `Tadoru-Proof` came (`proof-needed`, with `setting` set to `proof`). An API token gets the same type with no `setting`, also with a proof. An account that is not allowed to make this change, an API token, which is no person (`proof-needed`), or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "The body was not whole 10 seconds after the head (`body-too-slow`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "A revision that moved or an If-Match that does not match, or a change already refused",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body passes the limit of this route, 64 KiB (`body-too-large`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "The body is not `application/json`",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "A setting that this server does not know, or a value that it does not take. It never repeats the value, and no proof was used. Or: the proof has a `code` that is no code (`invalid-code`)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many failed attempts with this credential, or too many wrong passwords in proofs. Or: your account had 10 wrong codes in the last 24 hours, so no code of a phone is judged (`too-many-codes`). `Retry-After` has the wait. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Recording the change failed, or reading the credential failed",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Not settled inside the write timeout, and the outcome is unknown. Or the change waited 20 seconds for its turn (`out-of-time`): it was refused and changed nothing. Or the server is stopping (`stopping`). Or: a change with the same `Idempotency-Key` runs (`still-writing`), or too many changes wait (`too-many-changes`, `changes-busy`). Then the proof of this request was not used. Or: too many passwords are being checked at once. Or: the clock of the server is wrong, so no code of a phone is judged (`clock-wrong`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/stats/hourly": {
       "get": {
         "tags": ["statistics"],
@@ -20238,6 +20531,11 @@
           }
         }
       },
+      "ClientSecretState": {
+        "type": "string",
+        "description": "Whether the client secret that this server holds fits the settings that run. No value of it and no\nprovider that it was set for.",
+        "enum": ["absent", "ready", "other_provider", "unreadable"]
+      },
       "Clients": {
         "type": "object",
         "description": "`clients.toml`: who is asking, by name, and the policy each one is under.\n\nEntries only. Each `[[client]]` is a name and the selectors that pick it out, each\n`[[group]]` is a policy a client joins, and the file carries no settings of its own.\n\nBoth in one file because a group is what a client is for.",
@@ -25050,7 +25348,7 @@
           },
           "console_url": {
             "type": ["string", "null"],
-            "description": "The address that people open the console at, such as `https://dns1.lan:5343`, where a login at\na provider sends the browser back to. The scheme, the host in lower case and the port alone,\nwith no `/` at the end and no `:443`. None by default. No account can change it through the API\nin this version, also not an admin: the answer is 403 `not-permitted`. An edit of the file by\nhand and a caller of the Unix socket can."
+            "description": "The address that people open the console at, such as `https://dns1.lan:5343`, where a login at\na provider sends the browser back to. The scheme, the host in lower case and the port alone,\nwith no `/` at the end and no `:443`. None by default. Through the API, an administrator with a\nsession changes it, with the password again in the header `Tadoru-Proof`. A session without that\nheader and an API token of an administrator get 403 `proof-needed`, and another account that can\nchange this file gets 403 `not-permitted`. An edit of the file by hand and a caller of the Unix\nsocket need no proof."
           },
           "ecs_trust": {
             "type": ["array", "null"],
@@ -25533,7 +25831,7 @@
           },
           "console_url": {
             "type": ["string", "null"],
-            "description": "The address that people open the console at, such as `https://dns1.lan:5343`, where a login at\na provider sends the browser back to. The scheme, the host in lower case and the port alone,\nwith no `/` at the end and no `:443`. None by default. No account can change it through the API\nin this version, also not an admin: the answer is 403 `not-permitted`. An edit of the file by\nhand and a caller of the Unix socket can."
+            "description": "The address that people open the console at, such as `https://dns1.lan:5343`, where a login at\na provider sends the browser back to. The scheme, the host in lower case and the port alone,\nwith no `/` at the end and no `:443`. None by default. Through the API, an administrator with a\nsession changes it, with the password again in the header `Tadoru-Proof`. A session without that\nheader and an API token of an administrator get 403 `proof-needed`, and another account that can\nchange this file gets 403 `not-permitted`. An edit of the file by hand and a caller of the Unix\nsocket need no proof."
           },
           "ecs_trust": {
             "type": ["array", "null"],
@@ -26005,6 +26303,73 @@
           "below_least",
           "busy"
         ]
+      },
+      "Oidc": {
+        "type": "object",
+        "description": "`[oidc]` of `sign-in.toml`: the one provider of OpenID Connect. This version checks these settings\nand keeps them, and offers no login at a provider yet.",
+        "properties": {
+          "client_auth": {
+            "type": ["string", "null"],
+            "description": "How this server proves itself at the provider: `\"basic\"`, in the header of the request, or\n`\"post\"`, in its body. The default is `\"basic\"`.",
+            "default": "basic",
+            "enum": ["basic", "post", null]
+          },
+          "client_id": {
+            "type": ["string", "null"],
+            "description": "The id of this server at the provider. Up to 1,024 characters of printable ASCII. Empty by\ndefault. The secret of the client is not in this file.",
+            "default": "",
+            "x-max-bytes": 1024
+          },
+          "enabled": {
+            "type": ["boolean", "null"],
+            "description": "Whether people can sign in at the provider. `false` by default. `true` needs `name`, `issuer`\nand `client_id`.",
+            "default": false
+          },
+          "groups_claim": {
+            "type": ["string", "null"],
+            "description": "The claim that holds the groups of a person. 1 to 256 bytes. The default is `\"groups\"`.",
+            "default": "groups",
+            "maxLength": 256,
+            "minLength": 1,
+            "x-max-bytes": 256
+          },
+          "issuer": {
+            "type": ["string", "null"],
+            "description": "The issuer, as the provider writes it in its tokens, a `/` at the end included. An `https`\naddress with no query, up to 2,048 characters. Empty by default.",
+            "default": "",
+            "x-max-bytes": 2048
+          },
+          "metadata_url": {
+            "type": ["string", "null"],
+            "description": "Where the metadata are, for a provider that has them at another place than below its issuer.\nAn `https` address, up to 2,048 characters. Empty by default.",
+            "default": "",
+            "x-max-bytes": 2048
+          },
+          "name": {
+            "type": ["string", "null"],
+            "description": "The name of the provider on the login page. Up to 64 characters, with no control character and\nno space at an end. Empty by default.",
+            "default": "",
+            "maxLength": 64,
+            "minLength": 0
+          },
+          "scopes": {
+            "type": ["array", "null"],
+            "items": {
+              "type": "string"
+            },
+            "description": "What a login asks for. 1 to 32 scopes with `openid` among them, each once and of 1 to 256\ncharacters. The default is `[\"openid\", \"profile\"]`.",
+            "default": ["openid", "profile"],
+            "maxItems": 32,
+            "minItems": 1
+          },
+          "sign_up": {
+            "type": ["string", "null"],
+            "description": "Who gets an account at the first login: `\"mapped\"`, a person in a group that a group of this\nserver is mapped to, `\"off\"`, nobody, or `\"all\"`. The default is `\"mapped\"`.",
+            "default": "mapped",
+            "enum": ["mapped", "off", "all", null]
+          }
+        },
+        "additionalProperties": false
       },
       "OldCopyHealth": {
         "type": "object",
@@ -29329,6 +29694,115 @@
           "value": {
             "type": "string",
             "description": "The secret, as a string: 1 to 1024 bytes of printable ASCII, which are the letters, the\ndigits, the punctuation and the space."
+          }
+        }
+      },
+      "SignIn": {
+        "type": "object",
+        "description": "`sign-in.toml`: how people sign in, beside the accounts of this server.",
+        "properties": {
+          "oidc": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Oidc",
+                "description": "The one provider of OpenID Connect, such as Authentik or Keycloak."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "outside_login_days": {
+            "type": ["integer", "null"],
+            "format": "int32",
+            "description": "After how many days an account from outside of this server has to sign in there again. 1 to\n365, and 30 by default.",
+            "default": 30,
+            "maximum": 365,
+            "minimum": 1
+          }
+        },
+        "additionalProperties": false
+      },
+      "SignInPatch": {
+        "type": "object",
+        "description": "The body of `PATCH /api/sign-in-settings`: the settings of `sign-in.toml` to change, with each key of `[oidc]` by its dotted name. A key that the body leaves out stays as it is, and a key sent as `null` goes back to its default.",
+        "properties": {
+          "oidc.client_auth": {
+            "type": ["string", "null"],
+            "description": "How this server proves itself at the provider: `\"basic\"`, in the header of the request, or\n`\"post\"`, in its body. The default is `\"basic\"`.",
+            "enum": ["basic", "post", null]
+          },
+          "oidc.client_id": {
+            "type": ["string", "null"],
+            "description": "The id of this server at the provider. Up to 1,024 characters of printable ASCII. Empty by\ndefault. The secret of the client is not in this file.",
+            "x-max-bytes": 1024
+          },
+          "oidc.enabled": {
+            "type": ["boolean", "null"],
+            "description": "Whether people can sign in at the provider. `false` by default. `true` needs `name`, `issuer`\nand `client_id`."
+          },
+          "oidc.groups_claim": {
+            "type": ["string", "null"],
+            "description": "The claim that holds the groups of a person. 1 to 256 bytes. The default is `\"groups\"`.",
+            "maxLength": 256,
+            "minLength": 1,
+            "x-max-bytes": 256
+          },
+          "oidc.issuer": {
+            "type": ["string", "null"],
+            "description": "The issuer, as the provider writes it in its tokens, a `/` at the end included. An `https`\naddress with no query, up to 2,048 characters. Empty by default.",
+            "x-max-bytes": 2048
+          },
+          "oidc.metadata_url": {
+            "type": ["string", "null"],
+            "description": "Where the metadata are, for a provider that has them at another place than below its issuer.\nAn `https` address, up to 2,048 characters. Empty by default.",
+            "x-max-bytes": 2048
+          },
+          "oidc.name": {
+            "type": ["string", "null"],
+            "description": "The name of the provider on the login page. Up to 64 characters, with no control character and\nno space at an end. Empty by default.",
+            "maxLength": 64,
+            "minLength": 0
+          },
+          "oidc.scopes": {
+            "type": ["array", "null"],
+            "items": {
+              "type": "string"
+            },
+            "description": "What a login asks for. 1 to 32 scopes with `openid` among them, each once and of 1 to 256\ncharacters. The default is `[\"openid\", \"profile\"]`.",
+            "maxItems": 32,
+            "minItems": 1
+          },
+          "oidc.sign_up": {
+            "type": ["string", "null"],
+            "description": "Who gets an account at the first login: `\"mapped\"`, a person in a group that a group of this\nserver is mapped to, `\"off\"`, nobody, or `\"all\"`. The default is `\"mapped\"`.",
+            "enum": ["mapped", "off", "all", null]
+          },
+          "outside_login_days": {
+            "type": ["integer", "null"],
+            "format": "int32",
+            "description": "After how many days an account from outside of this server has to sign in there again. 1 to\n365, and 30 by default.",
+            "maximum": 365,
+            "minimum": 1
+          }
+        },
+        "additionalProperties": false
+      },
+      "SignInSettings": {
+        "type": "object",
+        "description": "The settings of the login at a provider that run, and what a person needs beside them.",
+        "required": ["settings", "client_secret"],
+        "properties": {
+          "callback": {
+            "type": ["string", "null"],
+            "description": "The address to register at the provider, where it sends a person back to. `null` where `node.toml` has\nno `console_url`."
+          },
+          "client_secret": {
+            "$ref": "#/components/schemas/ClientSecretState"
+          },
+          "settings": {
+            "$ref": "#/components/schemas/SignIn",
+            "description": "Each setting of `sign-in.toml` with its value, also at its default. An address, a name or an id that is\nnot set is an empty text."
           }
         }
       },

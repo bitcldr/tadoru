@@ -372,7 +372,8 @@ const SETTINGS_BODY: usize = 1024 * 1024;
 #[allow(clippy::cast_possible_truncation)]
 const LISTS_BODY: usize = settings::MAX_FILE_BYTES as usize;
 
-/// The most body of a change of `sign-in.toml`: its largest valid file with each character escaped.
+/// The most body of a change of `sign-in.toml`: its largest valid file as an ordinary encoder of JSON writes it, with
+/// room to spare. An encoder that writes each character as an escape can pass it.
 const SIGN_IN_BODY: usize = 64 * 1024;
 
 /// The most body of a small change, such as a login or a refresh.
