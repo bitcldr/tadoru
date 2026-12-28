@@ -274,6 +274,9 @@ struct Hooks {
     before_remove: std::sync::Mutex<()>,
     /// The deletions of files that reached [`Hooks::before_remove`].
     removes: std::sync::atomic::AtomicUsize,
+    /// The jobs of the loop that delete files: those that started, and those that ended.
+    removals_started: std::sync::atomic::AtomicUsize,
+    removals_ended: std::sync::atomic::AtomicUsize,
     /// The deletion of the files of this zone fails, each time.
     fail_remove: std::sync::Mutex<Option<ZoneId>>,
     /// Each zone whose files a deletion reached, in its order.
@@ -471,6 +474,8 @@ impl Default for Hooks {
             reads: std::sync::atomic::AtomicUsize::new(0),
             before_remove: std::sync::Mutex::new(()),
             removes: std::sync::atomic::AtomicUsize::new(0),
+            removals_started: std::sync::atomic::AtomicUsize::new(0),
+            removals_ended: std::sync::atomic::AtomicUsize::new(0),
             removed: Mutex::default(),
             fail_remove: std::sync::Mutex::new(None),
             held_back: std::sync::Mutex::new(None),
@@ -1567,6 +1572,8 @@ impl Task {
         }
         let (deleting, taken_kept) = (taken.clone(), taken.clone());
         let shared = Arc::clone(shared);
+        #[cfg(test)]
+        shared.hooks.removals_started.fetch_add(1, Ordering::SeqCst);
         let handle = self.jobs.spawn(async move {
             let deleted = on_manager(&shared, move |manager, shared| {
                 #[cfg(test)]
@@ -1629,6 +1636,8 @@ impl Task {
                         .collect(),
                 ),
             };
+            #[cfg(test)]
+            shared.hooks.removals_ended.fetch_add(1, Ordering::SeqCst);
             Job::Removed(taken, kept)
         });
         self.flights

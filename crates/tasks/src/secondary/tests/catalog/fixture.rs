@@ -333,18 +333,22 @@ impl Synced {
         crate::secondary::seconds(self.running.shared.wall.now())
     }
 
-    /// Wait in real time, with the paused clock held still, until each round that started ended
-    /// and the loop took its end.
+    /// Wait in real time, with the paused clock held still, until the task followed its first
+    /// revision, each deletion of files ended, and each round that started ended and the loop took
+    /// its end. The first deletion takes the temporary file of a copy that a test loads by hand
+    /// before it. A read of many members takes real time, and the paused clock would run past it.
     pub(super) async fn settle(&self) {
-        let end = std::time::Instant::now() + Duration::from_secs(20);
+        let end = std::time::Instant::now() + Duration::from_secs(120);
         loop {
             for _ in 0..50 {
                 tokio::task::yield_now().await;
             }
-            let hooks = self.hooks();
-            if hooks.rounds_started.load(Ordering::SeqCst)
-                == hooks.rounds_joined.load(Ordering::SeqCst)
-            {
+            let (task, hooks) = (&self.running.shared.hooks, self.hooks());
+            let count = |of: &AtomicUsize| of.load(Ordering::SeqCst);
+            let follows = count(&task.follows);
+            let removals = (count(&task.removals_started), count(&task.removals_ended));
+            let rounds = (count(&hooks.rounds_started), count(&hooks.rounds_joined));
+            if follows > 0 && removals.0 == removals.1 && rounds.0 == rounds.1 {
                 for _ in 0..200 {
                     tokio::task::yield_now().await;
                 }
@@ -352,7 +356,8 @@ impl Synced {
             }
             assert!(
                 std::time::Instant::now() < end,
-                "a round runs past the wait"
+                "the task does not settle: {follows} revisions followed, and of the deletions \
+                 {removals:?} and the rounds {rounds:?} started and ended"
             );
             std::thread::sleep(Duration::from_millis(2));
         }
@@ -554,23 +559,8 @@ impl Synced {
             releases,
             xot,
         };
-        server.followed().await;
+        server.settle().await;
         server
-    }
-
-    /// Wait in real time, with the paused clock held still, until the task followed its first
-    /// revision. A read of many members takes real time, and the paused clock would run past it.
-    pub(super) async fn followed(&self) {
-        let end = std::time::Instant::now() + Duration::from_secs(120);
-        while self.running.shared.hooks.follows.load(Ordering::SeqCst) == 0 {
-            assert!(
-                std::time::Instant::now() < end,
-                "the task follows no revision"
-            );
-            tokio::task::yield_now().await;
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        self.settle().await;
     }
 }
 
