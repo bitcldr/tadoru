@@ -351,6 +351,16 @@ impl Files {
         Self::of(Root::Opened(std::sync::Arc::new(root)))
     }
 
+    /// Whether `path` names another directory now than the state root of these files.
+    pub(super) fn names_another_root(&self, path: &std::path::Path) -> bool {
+        let found = |path: &std::path::Path| {
+            std::fs::metadata(path)
+                .ok()
+                .map(|root| (root.dev(), root.ino()))
+        };
+        found(path) != found(&self.state_root())
+    }
+
     /// The path of the state root, for the lock of the prune beside it and for the stores of the
     /// keys in `pki/`. A root that a descriptor holds names it through `/proc/self/fd`.
     pub fn state_root(&self) -> PathBuf {

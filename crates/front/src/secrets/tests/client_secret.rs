@@ -17,14 +17,24 @@ pub(in crate::secrets) struct Configured {
 }
 
 pub(in crate::secrets) fn configured(sign_in: &str) -> Configured {
-    hooked(sign_in, |_| tests::Hooks::default())
+    hooked(sign_in, |_| tests::Hooks::default(), Above::Folder)
+}
+
+/// What the folder above the state root is.
+#[derive(PartialEq, Eq)]
+enum Above {
+    Folder,
+    /// A link `data` to the folder `first`, which [`moved`] points elsewhere.
+    Link,
 }
 
 /// [`configured`] of a server that serves the revision, with the hooks that `hooks` makes of its
-/// manager.
+/// manager, with the folder `above` over the state root. The files take the state root by its path
+/// with every link resolved, as the server does.
 fn hooked(
     sign_in: &str,
     hooks: impl FnOnce(&Arc<config::ConfigManager>) -> tests::Hooks,
+    above: Above,
 ) -> Configured {
     let dir = tempfile::tempdir().unwrap();
     let decided = |name: &str| config::Decided {
@@ -33,7 +43,14 @@ fn hooked(
     };
     let roots = config::Roots {
         config: decided("config"),
-        state: decided("state"),
+        state: match above {
+            Above::Folder => decided("state"),
+            Above::Link => {
+                std::fs::create_dir(dir.path().join("first")).unwrap();
+                std::os::unix::fs::symlink("first", dir.path().join("data")).unwrap();
+                decided("data/state")
+            }
+        },
         runtime: decided("run"),
     };
     config::prepare(&roots).unwrap();
@@ -46,7 +63,7 @@ fn hooked(
     let manager = Arc::new(manager);
     manager.adopt(UnixSeconds::new(100)).unwrap();
     let hooks = hooks(&manager);
-    let files = Files::new(roots.state.path.clone());
+    let files = Files::new(std::fs::canonicalize(&roots.state.path).unwrap());
     let book = open(&files);
     files.faults.clear();
     let (secrets, stopper, health) = spawn_with(
@@ -205,11 +222,100 @@ async fn no_change_of_the_configuration_goes_between_the_provider_and_the_rename
                 ..tests::Hooks::default()
             }
         },
+        Above::Folder,
     );
     let _ = rig.written("s3cret").await;
     let change = change.lock().unwrap().take().unwrap();
     change.join().unwrap();
     assert!(ended.load(std::sync::atomic::Ordering::SeqCst));
+}
+
+/// Point the link above the state root of `rig` at another folder, with an empty state root. Gives
+/// the held state root and the one that the path of the configuration names from now on.
+fn moved(rig: &Configured) -> (std::path::PathBuf, std::path::PathBuf) {
+    let dir = rig.dir.path();
+    std::fs::create_dir_all(dir.join("other/state")).unwrap();
+    std::os::unix::fs::symlink("other", dir.join("next")).unwrap();
+    std::fs::rename(dir.join("next"), dir.join("data")).unwrap();
+    (dir.join("first/state"), dir.join("data/state"))
+}
+
+/// A server over a linked state root, with a provider.
+fn linked() -> Configured {
+    hooked(
+        "[oidc]\nissuer = \"https://id.example\"\nclient_id = \"t\"\n",
+        |_| tests::Hooks::default(),
+        Above::Link,
+    )
+}
+
+/// The path of the state root can name another directory later, as after a link above it moved.
+/// The write stays with the held root, the secret is set for the provider of the settings that
+/// serve, and nothing comes into the other directory.
+/// Break: read the pointer or the provider by the path of the configuration.
+#[tokio::test]
+async fn a_moved_root_path_keeps_the_write_and_its_provider() {
+    let rig = linked();
+    let (held, other) = moved(&rig);
+
+    let done = rig
+        .running
+        .secrets
+        .write(CLIENT, Secret::new("s3cret"))
+        .await;
+    assert!(matches!(done, Ok(Done::Committed { .. })), "{done:?}");
+    let file = std::fs::read_to_string(held.join(FILE)).unwrap();
+    assert_eq!(file, "s3cret\nhttps://id.example\nt\n");
+    assert_eq!(
+        rig.running.secrets.book().load().entry(CLIENT).binding,
+        SecretBinding::new("https://id.example", "t", "")
+    );
+    assert_eq!(std::fs::read_dir(&other).unwrap().count(), 0);
+}
+
+/// A write that is refused at the pointer: no file in the held root, and nothing in the other one.
+async fn refused_at_the_pointer(rig: &Configured, held: &std::path::Path, other: &std::path::Path) {
+    let done = rig
+        .running
+        .secrets
+        .write(CLIENT, Secret::new("s3cret"))
+        .await;
+    assert!(
+        matches!(&done, Err(Failure::Unwritten(failed)) if failed.step == Step::Pointer),
+        "{done:?}"
+    );
+    assert!(!held.join(FILE).exists());
+    assert_eq!(std::fs::read_dir(other).unwrap().count(), 0);
+}
+
+/// With the path moved, the pointer of the held root must still name the revision that serves.
+/// Break: take any revision that the pointer of the held root names.
+#[tokio::test]
+async fn a_moved_root_path_refuses_a_pointer_that_is_not_the_served_revision() {
+    let rig = linked();
+    let (held, other) = moved(&rig);
+    std::fs::write(held.join("generations/current"), "2\n").unwrap();
+    refused_at_the_pointer(&rig, &held, &other).await;
+}
+
+/// With the path moved, the pointer of the held root must still be synced.
+/// Break: read the pointer of the held root with no sync.
+#[cfg(debug_assertions)]
+#[test]
+fn a_moved_root_path_refuses_a_pointer_that_does_not_sync() {
+    // One blocking thread, so the fault of the sync is on the thread of the write.
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(1)
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let rig = linked();
+        let (held, other) = moved(&rig);
+        let fault = tokio::task::spawn_blocking(|| config::fail_pointer_sync_for_tests(true));
+        fault.await.unwrap();
+        refused_at_the_pointer(&rig, &held, &other).await;
+    });
 }
 
 /// A server that serves a revision and whose pointer is gone, or names another, cannot say which

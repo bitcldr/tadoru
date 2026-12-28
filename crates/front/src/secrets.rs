@@ -496,12 +496,32 @@ struct Hold {
 }
 
 impl Inner {
+    /// Whether the path of the configuration names another state root than the held one now, such
+    /// as after a link above it moved.
+    fn root_path_moved(&self, manager: &config::ConfigManager) -> bool {
+        self.files.names_another_root(&manager.roots().state.path)
+    }
+
+    /// The revision that the pointer of the held root names, read and synced, where it is the one
+    /// that the server serves. `None` where it is not, or where it does not read.
+    fn held_pointer(&self, manager: &config::ConfigManager) -> Option<Option<Revision>> {
+        let held = config::Generations::new(&self.files.state_root());
+        let revision = held.current().ok()??;
+        held.sync_pointer().ok()?;
+        (revision == manager.live()?.revision()).then_some(Some(revision))
+    }
+
     /// The provider of the sign-in settings of `revision`, or `None` where they name none, and
-    /// where no revision is active.
+    /// where no revision is active. Where the path of the configuration names another root, the
+    /// settings are those that the server serves, so nothing comes from that root.
     fn provider_at(&self, revision: Option<Revision>) -> Result<Option<SecretBinding>, Failure> {
         let (Some(manager), Some(revision)) = (&self.config, revision) else {
             return Ok(None);
         };
+        if self.root_path_moved(manager) {
+            let serving = manager.live().map(|live| live.snapshot());
+            return Ok(serving.and_then(|read| binding_of(read.sign_in.settings())));
+        }
         provider_of(manager, revision).map_err(|_| {
             Failure::Unwritten(Failed {
                 step: Step::Provider,
@@ -654,11 +674,14 @@ impl Inner {
     /// into force between its read and the file. The pointer must read, be synced and be the revision
     /// that the server serves, or a power cut could bring back a revision whose file the new password
     /// does not open, or the value could be set for a provider that the server does not run: else
-    /// nothing is written. `change` gets that revision, where the lock was taken. A closed applier
-    /// answers that the task stops, and nothing changed.
+    /// nothing is written. Where the path of the configuration names another root than the held one,
+    /// the write of the client secret asks the held root for its pointer. `change` gets that
+    /// revision, where the lock was taken. A closed applier answers that the task stops, and
+    /// nothing changed.
     fn under_applier(
         &self,
         locks: bool,
+        client: bool,
         change: impl FnOnce(Option<Revision>) -> Answer,
     ) -> Answer {
         match (locks, &self.config) {
@@ -668,9 +691,14 @@ impl Inner {
                         facts.pointer,
                         config::command::Pointer::Synced(_) | config::command::Pointer::None
                     );
-                    match durable && facts.serving_other.is_none() {
-                        true => change(facts.pointer.revision()),
-                        false => Err(Failure::Unwritten(Failed {
+                    let judged = match client && self.root_path_moved(manager) {
+                        true => self.held_pointer(manager),
+                        false => (durable && facts.serving_other.is_none())
+                            .then(|| facts.pointer.revision()),
+                    };
+                    match judged {
+                        Some(revision) => change(revision),
+                        None => Err(Failure::Unwritten(Failed {
                             step: Step::Pointer,
                             cause: Cause::System(None),
                         })),
@@ -772,7 +800,7 @@ impl Inner {
         secret.check(&value).map_err(Failure::BadValue)?;
         let hold = self.hold_for(secret, deadline, true)?;
         let client = secret == ServerSecret::Shared(SharedSecret::OidcClientSecret);
-        self.under_applier(hold.is_some() || client, |revision| {
+        self.under_applier(hold.is_some() || client, client, |revision| {
             self.settle(secret);
             let mut readers = self.readers(secret);
             readers
@@ -824,7 +852,7 @@ impl Inner {
 
     fn clear(&self, secret: ServerSecret, deadline: Option<std::time::Instant>) -> Answer {
         let hold = self.hold_for(secret, deadline, false)?;
-        self.under_applier(hold.is_some(), |_| {
+        self.under_applier(hold.is_some(), false, |_| {
             self.settle(secret);
             let unset = matches!(self.book.load().entry(secret).held, Held::Unset);
             // Nothing to clear: no try, no generation and no reload, and the answer of the sync, so a
