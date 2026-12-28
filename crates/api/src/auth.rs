@@ -18,7 +18,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use tadoru_core::UnixSeconds;
 
-use axum::http::{HeaderMap, StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use state::TokenKind;
 use tadoru_core::rights::{Level, Rights, Section, Touched, Word};
 use tadoru_core::{Presented, Role, Secret, token_matches};
@@ -1401,7 +1401,7 @@ pub fn session_id(door: crate::Door, headers: &HeaderMap) -> Option<String> {
 ///
 /// `value` is a credential this server made, or empty. It holds the octets of a cookie value of
 /// RFC 6265 section 4.1.1 alone, so nothing in it splits the attributes.
-pub fn session_cookie(door: crate::Door, value: &str, max_age: i64) -> String {
+pub fn session_cookie(door: crate::Door, value: &str, max_age: i64) -> HeaderValue {
     debug_assert!(
         value
             .bytes()
@@ -1413,7 +1413,18 @@ pub fn session_cookie(door: crate::Door, value: &str, max_age: i64) -> String {
         crate::Door::Api | crate::Door::Console => "Path=/; Secure;",
     };
     let name = cookie_name(door);
-    format!("{name}={value}; {place} HttpOnly; SameSite=Strict; Max-Age={max_age}")
+    cookie_header(format!(
+        "{name}={value}; {place} HttpOnly; SameSite=Strict; Max-Age={max_age}"
+    ))
+}
+
+/// The header of a cookie. It is marked as sensitive, so no `Debug` text of the headers shows it, and no peer of
+/// HTTP/2 or HTTP/3 keeps it in a table.
+fn cookie_header(text: String) -> HeaderValue {
+    // The octets of a cookie are those of a header, so the empty value is not reachable.
+    let mut value = HeaderValue::try_from(text).unwrap_or_else(|_| HeaderValue::from_static(""));
+    value.set_sensitive(true);
+    value
 }
 
 /// The `Set-Cookie` value that ends a session cookie of the socket's name in a browser of a TCP
@@ -1421,12 +1432,12 @@ pub fn session_cookie(door: crate::Door, value: &str, max_age: i64) -> String {
 /// socket, whose name it is. A login and a logout send it beside the cookie of the door, so the
 /// browser drops the old cookie, which counts for nothing there.
 #[must_use]
-pub fn old_cookie_ended(door: crate::Door) -> Option<String> {
+pub fn old_cookie_ended(door: crate::Door) -> Option<HeaderValue> {
     match door {
         crate::Door::Socket => None,
-        crate::Door::Api | crate::Door::Console => Some(format!(
+        crate::Door::Api | crate::Door::Console => Some(cookie_header(format!(
             "{COOKIE}=; Path=/api; Secure; HttpOnly; SameSite=Strict; Max-Age=0"
-        )),
+        ))),
     }
 }
 

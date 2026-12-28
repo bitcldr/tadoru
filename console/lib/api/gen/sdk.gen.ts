@@ -409,7 +409,8 @@ export const beginFactor = <ThrowOnError extends boolean = false>(options: Optio
  *
  * The answer has ten recovery codes, once, and a new cookie and a new forgery token for this session. The old ones
  * stop working. Your other sessions end, and the API tokens stay. From now on a login asks for a code. If you do not
- * get the answer, log in with your password and the next code of your phone, and make new recovery codes.
+ * get the answer, log in again. If the login asks for a code, the factor is on: send the next code of your phone, and
+ * make new recovery codes.
  *
  * `enrollment` names the seed of your last `POST`. A wrong code counts with the other wrong codes of the account.
  *

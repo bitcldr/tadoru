@@ -5001,7 +5001,8 @@ Turn the second factor of your own account on with its first code.
 
 The answer has ten recovery codes, once, and a new cookie and a new forgery token for this session. The old ones
 stop working. Your other sessions end, and the API tokens stay. From now on a login asks for a code. If you do not
-get the answer, log in with your password and the next code of your phone, and make new recovery codes.
+get the answer, log in again. If the login asks for a code, the factor is on: send the next code of your phone, and
+make new recovery codes.
 
 `enrollment` names the seed of your last `POST`. A wrong code counts with the other wrong codes of the account.
 
@@ -5027,7 +5028,7 @@ Role: any role, for your own account alone.
 | 422 | [`Problem`](#schema-problem) as `application/problem+json` | A `code` that has no six digits (`invalid-code`), a field that is not there or of the wrong type, or a field that the body does not have |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | The account had 10 wrong codes in the last 24 hours, so no code of a phone is judged (`too-many-codes`). `Retry-After` has the wait, and a new password ends it. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Reading the account or the write failed, and no second factor is on |
-| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The clock of the server is wrong, so no code of a phone is judged (`clock-wrong`). Or: the server cannot open the seed (`no-seal-key`), so begin again. Or: the request took too long before its write (`out-of-time`), or during it, and then the second factor can be on (`still-writing`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The clock of the server is wrong, so no code of a phone is judged (`clock-wrong`). Or: the server has no key for the seed now (`no-seal-key`), and its log says why. The code did not count, and no second factor is on. Or: the request took too long before its write (`out-of-time`), or during it, and then the second factor can be on (`still-writing`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
 
 ```bash
 curl -s -X PUT --unix-socket $S -H "cookie: $JAR" -H "x-csrf-token: $CSRF" \

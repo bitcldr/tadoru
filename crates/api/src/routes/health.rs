@@ -1292,9 +1292,8 @@ pub(super) async fn health(
             // proves nothing about the session. Found by review.
             if status == StatusCode::UNAUTHORIZED.as_u16()
                 && auth::judged_by_session(door, &headers)
-                && let Ok(cleared) =
-                    axum::http::HeaderValue::from_str(&auth::session_cookie(door, "", 0))
             {
+                let cleared = auth::session_cookie(door, "", 0);
                 answer.headers_mut().insert(header::SET_COOKIE, cleared);
             }
             return answer;

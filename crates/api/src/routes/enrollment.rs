@@ -154,20 +154,7 @@ pub(super) async fn begin_factor(
         proof::proved_by(&state, &caller, whence, charge.clone(), read).await?;
 
     let work = async move {
-        // The ask and the write have one end, the one of the request. The ask leaves the write its part.
-        let until = match &bound {
-            Some(axum::Extension(bound)) => bound
-                .until()
-                .checked_sub(FOR_THE_WRITE)
-                .unwrap_or_else(tokio::time::Instant::now),
-            None => tokio::time::Instant::now() + crate::WRITE_TIMEOUT,
-        };
-        let control = state.node_secrets.as_ref().ok_or_else(no_seal_key)?;
-        // The control wrote its line.
-        let key = control
-            .sealing_key(until)
-            .await
-            .map_err(|_| no_seal_key())?;
+        let key = key_of_the_file(&state, bound.as_ref()).await?;
 
         let auth = Arc::clone(&state.auth);
         let (id, name) = (caller.id.clone(), caller.name.clone());
@@ -223,6 +210,25 @@ pub(super) async fn begin_factor(
     proof::ended(auth::to_its_end(work).await)?
 }
 
+/// The key of the seeds, after the secret task found it in its file and synced the file.
+///
+/// The ask and the write after it have one end, the one of the request. The ask leaves the write its part.
+async fn key_of_the_file(
+    state: &ApiState,
+    bound: Option<&axum::Extension<RequestBound>>,
+) -> Result<state::SealingKey, Problem> {
+    let until = match bound {
+        Some(axum::Extension(bound)) => bound
+            .until()
+            .checked_sub(FOR_THE_WRITE)
+            .unwrap_or_else(tokio::time::Instant::now),
+        None => tokio::time::Instant::now() + crate::WRITE_TIMEOUT,
+    };
+    let control = state.node_secrets.as_ref().ok_or_else(no_seal_key)?;
+    // The control wrote its line.
+    control.sealing_key(until).await.map_err(|_| no_seal_key())
+}
+
 /// What became of a new seed, with the text of the answer.
 enum Begun {
     Waits(zeroize::Zeroizing<Vec<u8>>),
@@ -237,7 +243,8 @@ enum Begun {
 ///
 /// The answer has ten recovery codes, once, and a new cookie and a new forgery token for this session. The old ones
 /// stop working. Your other sessions end, and the API tokens stay. From now on a login asks for a code. If you do not
-/// get the answer, log in with your password and the next code of your phone, and make new recovery codes.
+/// get the answer, log in again. If the login asks for a code, the factor is on: send the next code of your phone, and
+/// make new recovery codes.
 ///
 /// `enrollment` names the seed of your last `POST`. A wrong code counts with the other wrong codes of the account.
 ///
@@ -262,7 +269,7 @@ enum Begun {
         (status = 422, body = Problem, content_type = "application/problem+json", description = "A `code` that has no six digits (`invalid-code`), a field that is not there or of the wrong type, or a field that the body does not have"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "The account had 10 wrong codes in the last 24 hours, so no code of a phone is judged (`too-many-codes`). `Retry-After` has the wait, and a new password ends it"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "Reading the account or the write failed, and no second factor is on"),
-        (status = 503, body = Problem, content_type = "application/problem+json", description = "The clock of the server is wrong, so no code of a phone is judged (`clock-wrong`). Or: the server cannot open the seed (`no-seal-key`), so begin again. Or: the request took too long before its write (`out-of-time`), or during it, and then the second factor can be on (`still-writing`)"),
+        (status = 503, body = Problem, content_type = "application/problem+json", description = "The clock of the server is wrong, so no code of a phone is judged (`clock-wrong`). Or: the server has no key for the seed now (`no-seal-key`), and its log says why. The code did not count, and no second factor is on. Or: the request took too long before its write (`out-of-time`), or during it, and then the second factor can be on (`still-writing`)"),
     ),
 )]
 pub(super) async fn confirm_factor(
@@ -304,6 +311,10 @@ pub(super) async fn confirm_factor(
                 return Err(*problem);
             }
         };
+
+        // The seed opened with the key in memory. If the file of that key is gone, the phone gives no good code after
+        // a restart, so nothing turns on then. A right code has no part in the count, so it stays good.
+        key_of_the_file(&state, bound.as_ref()).await?;
 
         let auth = Arc::clone(&state.auth);
         let by = actor(&caller);
@@ -521,7 +532,7 @@ fn begun_late() -> Response {
 
 fn confirmed_late() -> Response {
     uncertain(
-        "the write did not end in time, and it can still end. If this session does not work any more, the second factor \
-         is on: log in with your password and the next code of your phone, and make new recovery codes",
+        "the write did not end in time, and it can still end. Log in again, and send a code of your phone if the login \
+         asks for one. Then look at the second factor of your account: if it is on, make new recovery codes",
     )
 }

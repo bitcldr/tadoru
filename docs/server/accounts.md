@@ -509,15 +509,18 @@ answer also gives your session a new cookie, and a new forgery token in `csrf`. 
 somebody took before is worth nothing. Your other sessions end. The API tokens stay, so revoke each one that you do not
 know. The history gets a row `totp-on`.
 
-If the answer of step 3 does not reach you, log in with your password and the next code of your phone. Then make
-[new recovery codes](#new-recovery-codes).
+If the answer of step 3 does not reach you, log in again. If the login asks for a code, the second factor is on. Then send
+the next code of your phone, and make [new recovery codes](#new-recovery-codes). If the login asks for none, start again at
+step 1.
 
 A wrong code at step 3 counts as one of the 10 wrong codes of the account, but it writes no row `codes-guessed`. After 10
 of them, wait or set a new password. A second factor that is on starts a new count.
 
 The server seals each secret with a key in the file `secrets/accounts/seal.key`, which it makes for the first one. If it
-cannot make or read that file, step 1 gets 503 `no-seal-key`, nothing changes, and the log says why. If a second factor is
-on already, the answer is 409 `factor-on`. For a new phone, take the old one away first.
+cannot make or read that file, or if the file is gone or holds another key, step 1 gets 503 `no-seal-key`. Step 3 gets the
+same answer for a right code, because after a restart the server cannot check a code without that file. Nothing changes,
+the code does not count, and the log says why. Put the old file back, and send the step again. If a second factor is on
+already, the answer is 409 `factor-on`. For a new phone, take the old one away first.
 
 ### New recovery codes
 

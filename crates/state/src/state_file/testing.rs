@@ -805,6 +805,20 @@ pub(crate) mod hooks {
     ///
     /// [`StoreError::Refused`] for a name that is not a table of the part, and the errors of SQLite.
     pub fn break_table(state_root: &Path, table: &str) -> Result<(), StoreError> {
+        renamed(state_root, table, table, &format!("{table}_broken"))
+    }
+
+    /// Give a table that [`break_table`] renamed its name back, so the store works again.
+    ///
+    /// # Errors
+    ///
+    /// As [`break_table`].
+    pub fn mend_table(state_root: &Path, table: &str) -> Result<(), StoreError> {
+        renamed(state_root, table, &format!("{table}_broken"), table)
+    }
+
+    /// Rename `from` to `to`, where both are made of `table`. It has to be a table of the part.
+    fn renamed(state_root: &Path, table: &str, from: &str, to: &str) -> Result<(), StoreError> {
         if !TABLES.contains(&table) {
             return Err(StoreError::refused(&format!(
                 "{table} is not a table of the store"
@@ -814,9 +828,9 @@ pub(crate) mod hooks {
         let connection =
             Connection::open(&path).map_err(|error| StoreError::unopenable(&path, &error))?;
         connection
-            .execute(&format!("ALTER TABLE {table} RENAME TO {table}_broken"), [])
+            .execute(&format!("ALTER TABLE {from} RENAME TO {to}"), [])
             .map(|_| ())
-            .map_err(|error| StoreError::failed("breaking a table", &error))
+            .map_err(|error| StoreError::failed("renaming a table", &error))
     }
 
     /// Give each group of accounts in the state file at `path` the role `word`, which this build does
@@ -963,8 +977,9 @@ pub(crate) mod hooks {
 pub use hooks::{
     Cut, WriteHeld, WritePoint, after_the_next_read_alone_open, at_the_next, break_table,
     cut_inside, fail_the_next_attach_of_the_accounts, fail_the_next_read_of_rows, hold_writes,
-    ledger_version_read_only, query_log_dropped, query_log_logged, query_log_page_damaged,
-    query_log_read, state_file_where_none, unknown_role_of_a_group, witness_dropped,
+    ledger_version_read_only, mend_table, query_log_dropped, query_log_logged,
+    query_log_page_damaged, query_log_read, state_file_where_none, unknown_role_of_a_group,
+    witness_dropped,
 };
 #[cfg(test)]
 pub(crate) use hooks::{ledger_through, witness_part_at};

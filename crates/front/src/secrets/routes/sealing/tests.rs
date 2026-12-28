@@ -160,6 +160,31 @@ async fn no_key_comes_before_its_file_is_on_the_disk() {
     running.stopper.stop().await;
 }
 
+/// The file goes while the server runs. The server still opens a seed, but it gives no key to an ask and makes no other
+/// file, so nobody turns a second factor on. With the old file back, the next ask gets the key.
+/// Break: an ask gets the key of the memory with no look at the file.
+#[tokio::test]
+async fn a_file_that_goes_gives_no_key_until_it_is_back() {
+    let root = tempfile::tempdir().unwrap();
+    let running = started(root.path());
+    let (control, asks) = SecretControl::channel();
+    let runtime = tokio::runtime::Handle::current();
+    let forwarder = spawn(&runtime, running.secrets.clone(), asks);
+    control.sealing_key(later()).await.unwrap();
+    let (path, aside) = (file(root.path()), root.path().join("aside"));
+    std::fs::rename(&path, &aside).unwrap();
+    for _ in 0..2 {
+        let refused = control.sealing_key(later()).await;
+        assert_eq!(refused.unwrap_err(), NoSealingKey::Refused);
+        assert!(!path.exists(), "another key");
+        assert!(running.secrets.seal_key().is_some());
+    }
+    std::fs::rename(&aside, &path).unwrap();
+    control.sealing_key(later()).await.unwrap();
+    forwarder.stop().await;
+    running.stopper.stop().await;
+}
+
 /// A caller that goes away stops no making of the key, and the place stays taken until the end of it. The stop waits
 /// for the ask that runs.
 /// Break: the stop drops the ask that runs, or the place is free before the answer.

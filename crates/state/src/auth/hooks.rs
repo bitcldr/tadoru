@@ -173,7 +173,7 @@ pub mod testing {
     pub use super::{put_closed_factor, put_recovery_code, put_second_factor};
     // The two that open the state file with a connection of their own are with the open of the
     // state file, the one module that names the file.
-    pub use crate::state_file::testing::{WriteHeld, break_table, hold_writes};
+    pub use crate::state_file::testing::{WriteHeld, break_table, hold_writes, mend_table};
 
     /// The lock of a store, held by a test as a long write or a cut of the log holds it.
     #[derive(Debug)]

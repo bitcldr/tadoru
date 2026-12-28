@@ -13929,7 +13929,7 @@ export type ConfirmFactorErrors = {
      */
     500: Problem;
     /**
-     * The clock of the server is wrong, so no code of a phone is judged (`clock-wrong`). Or: the server cannot open the seed (`no-seal-key`), so begin again. Or: the request took too long before its write (`out-of-time`), or during it, and then the second factor can be on (`still-writing`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
+     * The clock of the server is wrong, so no code of a phone is judged (`clock-wrong`). Or: the server has no key for the seed now (`no-seal-key`), and its log says why. The code did not count, and no second factor is on. Or: the request took too long before its write (`out-of-time`), or during it, and then the second factor can be on (`still-writing`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
      */
     503: Problem;
 };

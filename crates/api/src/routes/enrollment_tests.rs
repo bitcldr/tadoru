@@ -1,6 +1,8 @@
 //! The two steps that turn a second factor on: which seed the first code turns on, what the session gets, what each
 //! refusal leaves, and that the seed and the codes go nowhere but into the one answer.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use tokio::sync::mpsc as channel;
 
 use super::*;
@@ -11,23 +13,34 @@ use crate::routes::{Enrollment, FactorTurnedOn, FirstCode};
 const TOTP_ON: Option<state::AccountAction> = Some(state::AccountAction::FactorOn);
 const REPLACED: (StatusCode, &str) = (StatusCode::CONFLICT, "enrollment-replaced");
 
-/// A tester with no factor, on a server whose secret task answers with `Ok` or as `refusal` says.
-fn enrolling(refusal: Option<NoSealingKey>) -> Coded {
-    let (mut of, mut asks) = asking();
+/// A tester with no factor, on a server whose secret task gives the key.
+fn enrolling() -> Coded {
+    let mut of = Coded::made(true, false);
+    keys(&mut of, None);
+    of
+}
+
+/// From now on the secret task of the server gives the key, or answers as `refusal` says. How often it was asked.
+fn keys(of: &mut Coded, refusal: Option<NoSealingKey>) -> Arc<AtomicUsize> {
+    let (control, mut asks) = SecretControl::channel();
+    of.state.node_secrets = Some(control);
+    of.reads_on_threads(Duration::from_secs(60));
     let key = of.seal_key();
+    let asked = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&asked);
     tokio::spawn(async move {
         while let Some(ask) = asks.recv().await {
             let SecretAsk::Sealing(SealingAsk { reply, permit }) = ask else {
                 panic!("{ask:?}");
             };
+            count.fetch_add(1, Ordering::SeqCst);
             drop(permit);
             let answer =
                 refusal.map_or_else(|| Ok(state::SealingKey::of_durable(Arc::clone(&key))), Err);
             let _ = reply.send(answer);
         }
     });
-    of.reads_on_threads(Duration::from_secs(60));
-    of
+    asked
 }
 
 /// A tester with no factor, and the asks of its server.
@@ -168,7 +181,7 @@ impl Coded {
 /// Breaks, each alone: the old verifier stays, the answer has the old forgery token, the end starts again.
 #[tokio::test]
 async fn the_first_code_turns_the_factor_on() {
-    let mut of = enrolling(None);
+    let mut of = enrolling();
     let (person, other) = (of.person(), of.person());
     let tokens = of.state.auth.tokens().unwrap().len();
     let sessions = of.sessions.len() + 1;
@@ -248,7 +261,7 @@ async fn the_first_code_turns_the_factor_on() {
 /// seed still works. Break: judge the code with the seed that waits, whatever the caller names.
 #[tokio::test]
 async fn the_caller_names_the_seed() {
-    let mut of = enrolling(None);
+    let mut of = enrolling();
     let (one, two) = (of.person(), of.person());
     let old = of.waits(&one).await;
     let new = of.waits(&two).await;
@@ -277,7 +290,7 @@ async fn the_caller_names_the_seed() {
 /// Break: an administrator begins for somebody else.
 #[tokio::test]
 async fn a_person_turns_on_the_own_factor_alone() {
-    let mut of = enrolling(None);
+    let mut of = enrolling();
     let (person, bob) = (of.person(), of.before.bob.clone());
     let shown = of.waits(&person).await;
     let before = of.off();
@@ -311,7 +324,7 @@ async fn a_person_turns_on_the_own_factor_alone() {
 #[tokio::test]
 async fn a_seed_waits_for_ten_minutes() {
     for (age, is_good) in [(590, true), (610, false), (-60, false)] {
-        let mut of = enrolling(None);
+        let mut of = enrolling();
         let person = of.person();
         let shown = of.waits(&person).await;
         let mut factor = of.state.auth.second_factor(&of.tester).unwrap().unwrap();
@@ -338,7 +351,7 @@ async fn a_seed_waits_for_ten_minutes() {
 /// Breaks, each alone: the wrong codes raise the alarm, the words of a login.
 #[tokio::test]
 async fn wrong_first_codes_fill_the_limit_and_raise_no_alarm() {
-    let mut of = enrolling(None);
+    let mut of = enrolling();
     let person = of.person();
     let shown = of.waits(&person).await;
     let ask = |code: &str| of.confirms(person.asks(), &of.tester, &first(&shown.id, code));
@@ -382,7 +395,7 @@ async fn the_write_of_the_first_code_asks_again() {
         (Now::Ended, (StatusCode::UNAUTHORIZED, "unauthenticated")),
         (Now::On, (StatusCode::CONFLICT, "factor-on")),
     ] {
-        let mut of = enrolling(None);
+        let mut of = enrolling();
         let person = of.person();
         let shown = of.waits(&person).await;
         let tester = of.tester.clone();
@@ -416,14 +429,15 @@ async fn the_write_of_the_first_code_asks_again() {
 /// on once the store works again. Break: a write for each step.
 #[tokio::test]
 async fn a_confirmation_that_fails_in_the_middle_changes_nothing() {
-    let mut of = enrolling(None);
+    let mut of = enrolling();
     let person = of.person();
     let shown = of.waits(&person).await;
     let before = of.state.auth.second_factor(&of.tester).unwrap();
     let mark = of.mark();
     let root = of._dir.path().join("state");
     state::auth::testing::break_table(&root, "account_changes").unwrap();
-    let request = of.confirms(person.asks(), &of.tester, &first(&shown.id, &shown.code(0)));
+    let typed = first(&shown.id, &shown.code(0));
+    let request = of.confirms(person.asks(), &of.tester, &typed);
     let answer = of.ask(request).await;
     let status = StatusCode::INTERNAL_SERVER_ERROR;
     assert!(is(&answer, status, "storage"), "{answer:?}");
@@ -435,6 +449,12 @@ async fn a_confirmation_that_fails_in_the_middle_changes_nothing() {
         let (status, _) = of.read(session, "/api/session").await;
         assert_eq!(status, StatusCode::OK, "a session ended");
     }
+    state::auth::testing::mend_table(&root, "account_changes").unwrap();
+    let request = of.confirms(person.asks(), &of.tester, &typed);
+    let answer = of.ask(request).await;
+    assert_eq!(answer.0, StatusCode::OK, "{answer:?}");
+    let left = of.state.auth.factor_on(&of.tester).unwrap().unwrap();
+    assert_eq!(left.recovery_codes_left, 10);
 }
 
 /// A server with no key, or whose secret task refuses, keeps no seed. The answer has no reason, because the log has
@@ -446,12 +466,14 @@ async fn no_key_leaves_no_seed() {
         Some(NoSealingKey::Refused),
         Some(NoSealingKey::Stopping),
     ] {
-        let mut of = enrolling(refusal);
+        let mut of = enrolling();
+        let person = of.person();
+        of.waits(&person).await;
+        keys(&mut of, refusal);
         if refusal.is_none() {
             of.state.node_secrets = None;
             of.reads_on_threads(Duration::from_secs(60));
         }
-        let person = of.person();
         let before = of.off();
         let request = of.begins(person.asks(), &of.tester, &body(PASSWORD, None));
         let answer = of.ask(request).await;
@@ -460,6 +482,110 @@ async fn no_key_leaves_no_seed() {
         assert!(!answer.1.contains("stops"), "{answer:?}");
         assert_eq!(of.off(), before, "{refusal:?}");
         assert_eq!(of.failures(), 0, "{refusal:?}");
+    }
+}
+
+/// The file of the key goes after the first step. The memory still has the key, so the server can judge the code, but
+/// after a restart no code would be right. So a right code turns nothing on and counts as nothing. A wrong code is a
+/// wrong code, and the secret task gets no ask for it. With the file back, the same code turns the factor on.
+/// Breaks, each alone: no ask at the second step, the ask comes before the verdict.
+#[tokio::test]
+async fn a_key_that_goes_after_the_seed_turns_nothing_on() {
+    for refusal in [
+        None,
+        Some(NoSealingKey::Refused),
+        Some(NoSealingKey::Stopping),
+        Some(NoSealingKey::NoAnswer),
+    ] {
+        let mut of = enrolling();
+        let person = of.person();
+        let shown = of.waits(&person).await;
+        let asked = keys(&mut of, refusal);
+        if refusal.is_none() {
+            of.state.node_secrets = None;
+            of.reads_on_threads(Duration::from_secs(60));
+        }
+        let before = of.off();
+        let confirms = |of: &Coded, code: &str| {
+            of.confirms(person.asks(), &of.tester, &first(&shown.id, code))
+        };
+        let answer = of.ask(confirms(&of, &shown.wrong())).await;
+        assert!(is(&answer, NOT_RIGHT.0, NOT_RIGHT.1), "{answer:?}");
+        assert_eq!(asked.load(Ordering::SeqCst), 0, "{refusal:?}");
+        assert_eq!(of.charged(), 1, "{refusal:?}");
+
+        let typed = shown.code(0);
+        let answer = of.ask(confirms(&of, &typed)).await;
+        let status = StatusCode::SERVICE_UNAVAILABLE;
+        assert!(is(&answer, status, "no-seal-key"), "{answer:?}");
+        let asks = usize::from(refusal.is_some());
+        assert_eq!(asked.load(Ordering::SeqCst), asks, "{refusal:?}");
+        assert_eq!((of.charged(), of.failures()), (1, 0), "{refusal:?}");
+        assert_eq!(of.off(), before, "{refusal:?}");
+        assert_eq!(of.state.auth.factor_on(&of.tester).unwrap(), None);
+        let (status, _) = of.read(person.asks(), "/api/session").await;
+        assert_eq!(status, StatusCode::OK, "{refusal:?}");
+
+        keys(&mut of, None);
+        let answer = of.ask(confirms(&of, &typed)).await;
+        assert_eq!(answer.0, StatusCode::OK, "{answer:?}");
+    }
+}
+
+/// The ask of the second step has the end of the request too. A key that comes in time leaves the write its part, and
+/// the factor is on. A key that does not come in time turns nothing on, and the code does not count.
+/// Break: the ask has its whole wait.
+#[tokio::test]
+async fn a_slow_key_leaves_the_write_its_time() {
+    for in_time in [true, false] {
+        let mut of = enrolling();
+        let person = of.person();
+        let shown = of.waits(&person).await;
+        let (control, mut asks) = SecretControl::channel();
+        of.state.node_secrets = Some(control);
+        of.reads_on_threads(Duration::from_secs(60));
+        let before = of.off();
+        let (judging, judged) = mpsc::channel();
+        let (go_on, goes_on) = mpsc::channel();
+        hooks::after_the_judge(&of.tester, move |_| {
+            judging.send(()).unwrap();
+            goes_on.recv().unwrap();
+        });
+        let asked =
+            of.send(of.confirms(person.asks(), &of.tester, &first(&shown.id, &shown.code(0))));
+        let long = Duration::from_secs(20);
+        let is_there = crate::testing::within(long, || judged.try_recv().is_ok());
+        assert!(is_there.await, "the code was not judged");
+        let passes = async |seconds| {
+            tokio::time::pause();
+            tokio::time::advance(Duration::from_secs(seconds)).await;
+            tokio::time::resume();
+        };
+        passes(18).await;
+        go_on.send(()).unwrap();
+        let Some(SecretAsk::Sealing(SealingAsk { reply, permit })) = asks.recv().await else {
+            panic!("no ask");
+        };
+        let key = state::SealingKey::of_durable(of.seal_key());
+        if in_time {
+            // 28 seconds of the 35 of the request. The ask has 30.
+            passes(10).await;
+            drop(permit);
+            reply.send(Ok(key)).unwrap();
+            let answer = asked.await.unwrap();
+            assert_eq!(answer.0, StatusCode::OK, "{answer:?}");
+            assert_eq!(of.charged(), 0);
+            continue;
+        }
+        // 31 seconds of the request, and 13 of the 20 of the control.
+        passes(13).await;
+        let answer = asked.await.unwrap();
+        let status = StatusCode::SERVICE_UNAVAILABLE;
+        assert!(is(&answer, status, "no-seal-key"), "{answer:?}");
+        drop(permit);
+        assert!(reply.send(Ok(key)).is_err(), "somebody took the late key");
+        assert_eq!(of.off(), before);
+        assert_eq!((of.charged(), of.failures()), (0, 0));
     }
 }
 
@@ -512,7 +638,7 @@ async fn a_key_that_comes_too_late_makes_no_seed() {
 #[tokio::test]
 async fn a_step_whose_time_is_over_writes_nothing() {
     for begins in [true, false] {
-        let mut of = enrolling(None);
+        let mut of = enrolling();
         let person = of.person();
         let shown = of.waits(&person).await;
         let before = of.off();
@@ -562,7 +688,7 @@ async fn a_step_whose_time_is_over_writes_nothing() {
 /// Break: the request alone runs the write.
 #[tokio::test]
 async fn a_lost_answer_leaves_a_way_in() {
-    let mut of = enrolling(None);
+    let mut of = enrolling();
     let person = of.person();
     let shown = of.waits(&person).await;
     let (judging, judged) = mpsc::channel();
@@ -590,13 +716,14 @@ async fn a_lost_answer_leaves_a_way_in() {
     assert_eq!(answer.0, StatusCode::OK, "{answer:?}");
 }
 
-/// Both steps with a wrong code between them, then a login with no code and one with a code: the answers, the cookies
-/// and the seed.
-async fn both_steps() -> (Coded, Vec<String>, Vec<String>, Shown) {
-    let mut of = enrolling(None);
+/// Both steps with a wrong code between them, then a login with no code and one with a code: the answers, the cookies,
+/// the `Debug` text of the headers and the seed.
+async fn both_steps() -> (Coded, Vec<String>, Vec<String>, String, Shown) {
+    let mut of = enrolling();
     let person = of.person();
     let mut answers = Vec::new();
     let mut cookies = Vec::new();
+    let mut printed = String::new();
     let mut shown: Option<Shown> = None;
     for step in 0..5 {
         let request = match (step, &shown) {
@@ -615,6 +742,7 @@ async fn both_steps() -> (Coded, Vec<String>, Vec<String>, Shown) {
         };
         let answer = of.router.clone().oneshot(request).await.unwrap();
         assert_eq!(answer.headers()["cache-control"], "no-store", "{step}");
+        writeln!(printed, "{:?}", answer.headers()).unwrap();
         for cookie in answer.headers().get_all("set-cookie") {
             cookies.push(cookie.to_str().unwrap().to_owned());
         }
@@ -622,11 +750,12 @@ async fn both_steps() -> (Coded, Vec<String>, Vec<String>, Shown) {
         answers.push(String::from_utf8(whole.unwrap().to_vec()).unwrap());
         shown = shown.or_else(|| Some(Shown::of(&answers[0])));
     }
-    (of, answers, cookies, shown.unwrap())
+    (of, answers, cookies, printed, shown.unwrap())
 }
 
 /// The seed, its link, the codes and the new secret of the session are in no line of the log at the finest level, in
-/// no row, in no other answer and in no file of the state, and no `Debug` form shows them. Each answer says `no-store`.
+/// no row, in no other answer and in no file of the state, and no `Debug` form shows them. The headers of each answer
+/// and of a login are there too. Each answer says `no-store`.
 /// Break: one line with the seed, from the thread of the write.
 #[test]
 fn no_seed_leaves_but_in_its_answer() {
@@ -634,16 +763,20 @@ fn no_seed_leaves_but_in_its_answer() {
     let log = crate::node_secrets::tests::traced(false, || async {
         done = Some(both_steps().await);
     });
-    let (of, answers, cookies, shown) = done.unwrap();
+    let (of, answers, cookies, printed, shown) = done.unwrap();
     let codes = codes_of(&answers[2]);
     let new_cookie = cookies[0].split_once(';').unwrap().0;
-    let secret = new_cookie.split_once('.').unwrap().1.to_owned();
+    let secret = |cookie: &str| cookie.split_once('.').unwrap().1.to_owned();
+    let login = secret(cookies[1].split_once(';').unwrap().0);
+    let secret = secret(new_cookie);
 
     let mut seen = log;
     assert!(seen.contains("a second factor was turned on"), "{seen}");
     for at in [1, 3, 4] {
         seen.push_str(&answers[at]);
     }
+    assert!(printed.contains("set-cookie"), "{printed}");
+    seen.push_str(&printed);
     seen.push_str(&of.kept());
     let asked: FirstCode = serde_json::from_str(&first(&shown.id, &shown.code(0))).unwrap();
     assert_eq!(format!("{asked:?}"), "FirstCode(..)");
@@ -666,7 +799,13 @@ fn no_seed_leaves_but_in_its_answer() {
         assert!(!octets.windows(seed.len()).any(|part| part == seed));
     }
     let secrets = codes.iter().map(String::as_str);
-    for secret in secrets.chain([shown.base32.as_str(), &shown.link, &secret, PASSWORD]) {
+    for secret in secrets.chain([
+        shown.base32.as_str(),
+        &shown.link,
+        &secret,
+        &login,
+        PASSWORD,
+    ]) {
         assert!(!seen.contains(secret), "{secret} is there");
         let bare = secret.replace('-', "");
         assert!(!seen.contains(&bare), "{secret} is there with no sign");

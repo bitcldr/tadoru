@@ -2817,7 +2817,7 @@
       "put": {
         "tags": ["accounts"],
         "summary": "Turn the second factor of your own account on with its first code.",
-        "description": "The answer has ten recovery codes, once, and a new cookie and a new forgery token for this session. The old ones\nstop working. Your other sessions end, and the API tokens stay. From now on a login asks for a code. If you do not\nget the answer, log in with your password and the next code of your phone, and make new recovery codes.\n\n`enrollment` names the seed of your last `POST`. A wrong code counts with the other wrong codes of the account.\n\nRole: any role, for your own account alone.",
+        "description": "The answer has ten recovery codes, once, and a new cookie and a new forgery token for this session. The old ones\nstop working. Your other sessions end, and the API tokens stay. From now on a login asks for a code. If you do not\nget the answer, log in again. If the login asks for a code, the factor is on: send the next code of your phone, and\nmake new recovery codes.\n\n`enrollment` names the seed of your last `POST`. A wrong code counts with the other wrong codes of the account.\n\nRole: any role, for your own account alone.",
         "operationId": "confirm_factor",
         "parameters": [
           {
@@ -2982,7 +2982,7 @@
             }
           },
           "503": {
-            "description": "The clock of the server is wrong, so no code of a phone is judged (`clock-wrong`). Or: the server cannot open the seed (`no-seal-key`), so begin again. Or: the request took too long before its write (`out-of-time`), or during it, and then the second factor can be on (`still-writing`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
+            "description": "The clock of the server is wrong, so no code of a phone is judged (`clock-wrong`). Or: the server has no key for the seed now (`no-seal-key`), and its log says why. The code did not count, and no second factor is on. Or: the request took too long before its write (`out-of-time`), or during it, and then the second factor can be on (`still-writing`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
             "content": {
               "application/problem+json": {
                 "schema": {
