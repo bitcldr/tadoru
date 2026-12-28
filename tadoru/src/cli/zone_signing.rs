@@ -62,11 +62,13 @@ pub enum ZoneSigningCommand {
         #[arg(long, value_enum)]
         algorithm: Option<zone_key::KeyAlgorithm>,
     },
-    /// Give a held zone a new key, with the server stopped and `--new-key`.
+    /// Turn the signing of a zone on, and make its key where it has none.
     ///
-    /// The table `[signing]` of the zone must be there with the settings that you ask for. The hold
-    /// stays until `tadoru zone signing override`. The command turns no signing on in this version,
-    /// because this version cannot sign zones yet.
+    /// The server must run, because it makes the signatures. A setting that you leave out stays as it is.
+    /// A key file that is in its place stays, but with `--new-key` the zone gets another key. A held
+    /// name takes a new key with the server running or stopped. Its table `[signing]` must have the
+    /// settings that you ask for, and its hold stays until `tadoru zone signing override`. This version
+    /// cannot sign zones yet, so it refuses each zone.
     On {
         /// The zone, by the name of its directory under `zones/`.
         #[arg(value_name = "ZONE")]
@@ -132,7 +134,8 @@ pub(super) fn show(roots: &Roots, zone: &str, json: bool) -> Result<String, Stri
     }
 }
 
-fn online(server: &crate::socket::Running, id: &zone::ZoneId) -> Result<Value, String> {
+/// What the running server says of the signing of the zone.
+pub(super) fn online(server: &crate::socket::Running, id: &zone::ZoneId) -> Result<Value, String> {
     let answer = asking(server.read(&format!("/api/zones/{id}/signing")))?;
     if !answer.ok() {
         return Err(answer.problem());

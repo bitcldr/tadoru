@@ -74,7 +74,7 @@ one command's own.
 | `zone signing show` | Works. It asks the server for the keys and the state of the signing |
 | `zone signing override` | Works. The server ends the hold of the name, or the signing of its zone |
 | `zone signing import` | Refused. It writes the key file of a zone with the server stopped |
-| `zone signing on`   | Refused. It writes the key file of a zone with the server stopped |
+| `zone signing on`   | Refused in this version, which cannot sign zones yet. A build that can sign asks the server |
 | `zone journal remake` | Refused. It writes the journal that the server holds         |
 | `zone journal cut`  | Refused. It writes the journal that the server holds            |
 | `zone journal settle-freeze` | Refused. It writes the journal and `state.sqlite`, which the server holds |
@@ -1496,22 +1496,38 @@ If the command says that it is not known if the key came into its place, start t
 the change. Until then, each later import into the zone is refused. A rollback with the server stopped is
 refused too where it changes the files of this zone.
 
-`zone signing on` with `--new-key` makes a new ECDSA P-256 or Ed25519 key for a held name, with the server
-stopped. Run it as the user that owns the state root, as the import. The table `[signing]` must be in the
+`zone signing on` turns the signing of a zone on. The server must run, because it makes the signatures. The
+command asks it over the socket, so run it as the user of the server or as root. It writes `[signing]` with
+`enabled = true` into the `zone.toml` of the zone, as a new revision. A setting that you leave out stays as
+the file has it. If the zone has no key file, the server makes an ECDSA P-256 or an Ed25519 key. It makes no
+RSA key. If a key file is in its place, the zone uses that key. The command ends once the server serves the
+signed version, and then it prints the lines of `zone signing show`.
+
+```bash
+tadoru zone signing on home-arpa
+tadoru zone signing on home-arpa --algorithm ed25519 --signature-days 40
+```
+
+With `--new-key` the server makes another key also where a key file is in its place. The old file gets the
+name `keys.retired-<number>.toml`. A zone that is served signed is refused, because a new key at once would
+make it wrong for each resolver that checks signatures.
+
+If the answer of the server is lost, the command sends the same request again, and the server makes no
+second key for it. If the command says that it is not known if the change came, run `zone signing show`.
+
+A held name takes a new key with `--new-key`, with the server running or stopped. With the server stopped,
+run the command as the user that owns the state root, as the import. The table `[signing]` must be in the
 `zone.toml` of the zone, with `enabled = true` and the settings that you ask for. The hold stays. A new key
 needs a new DS record in the parent zone, so use it only where no copy of the old key is left. Do the six
 steps for a held name above, with this command in place of the import. The new DS record comes last. The
-command refuses a held zone whose key file is the one that signed it last, because
-`zone signing override --serve` serves that zone.
+command refuses a held zone whose key file is the one that signed it last. For that zone, use `--serve` of
+`zone signing override`.
 
 ```bash
 tadoru zone signing on home-arpa --new-key
 ```
 
-For each name that is not held, `zone signing on` is refused in this version, with the server running and
-with it stopped. A zone with no key gets one from `zone signing import`. After that, start the server, and
-put `[signing]` with `enabled = true` and the algorithm of the key into its `zone.toml` with
-`tadoru config edit`.
+For each name that is not held, the command is refused with the server stopped, and says to start it.
 
 `zone checkpoint` writes the updates of the journal of a zone into its `records.zone`, as a new
 revision. The server makes such a checkpoint on its own once the journal of a zone passes its

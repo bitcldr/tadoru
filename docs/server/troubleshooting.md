@@ -2233,8 +2233,9 @@ order of the steps keeps the zone from an answer that resolvers refuse:
    zone no longer has it, wait 7 days, or the TTL of that record and 3 days where that is longer. Do this
    also where the parent zone shows no DS record now, and an old one went less than that time ago.
 2. If the zone is frozen, start the server and run `tadoru zone thaw <zone-id>`.
-3. With the server stopped, give the zone the new key.
-4. Start the server, and run `tadoru zone signing override <apex> --serve`.
+3. Give the zone the new key. The import needs the server stopped, and `zone signing on` works with the
+   server running too.
+4. If the server is stopped, start it. Then run `tadoru zone signing override <apex> --serve`.
 5. Wait until each server of the zone serves the new signed version, and then 7 days more. Only then add
    the DS record of the new key at the parent zone.
 
@@ -2251,6 +2252,8 @@ These lines come from `zone signing import` and `zone signing on`:
 | `this needs the state root to itself` | Stop the server, run the command again, and start the server afterwards |
 | `is not settled. Start the server first` | An earlier change did not end. Start the server, which ends it, then stop it and run the command again |
 | `it is not known if the key` | The key can be in its place. If the line says that the store does not read, repair that first. Then start the server, and run `tadoru zone signing show <zone-id>` |
+| `not known if the change came` | The server can have done it. Run `tadoru zone signing show <zone-id>`, which says what stands now |
+| `is not held, so turning its signing on makes signatures` | Start the server, and run the same command again |
 | `the change failed:` | Run `tadoru zone signing show <zone-id>`, which says which key is in its place. Repair the cause that the line gives |
 | `belongs to user` | Run the command as that user, as in `sudo -u tadoru`. Nothing was read or changed |
 | `asks for signing, and only the running server` | Take `[signing]` out with `tadoru config edit` first, as [CLI](cli.md#tadoru-zone) says |

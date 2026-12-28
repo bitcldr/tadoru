@@ -8,7 +8,7 @@ use std::os::unix::fs::PermissionsExt as _;
 use super::*;
 #[cfg(debug_assertions)]
 use crate::cli::tests::adopted_with_zone;
-use crate::cli::tests::fake_roots;
+use crate::cli::tests::{fake_roots, fake_server, http};
 
 #[cfg(debug_assertions)]
 const RECORDS: &str = "$TTL 300\n@ IN SOA ns admin ( 7 3600 600 604800 300 )\n@ IN NS ns\n\
@@ -93,8 +93,9 @@ fn another_owner_of_the_state_root_is_refused() {
     assert!(!roots.state.path.join("secrets").exists());
 }
 
-/// A build that signs no zone says so for both commands, and it does not look at the state root.
-/// Break: the words are the ones of a missing state root.
+/// A build that signs no zone says so for both commands. It does not look at the state root, and it sends
+/// nothing to a server that runs.
+/// Breaks: the words are the ones of a missing state root. The server is asked before the build.
 #[test]
 fn a_closed_build_says_so() {
     let dir = tempfile::tempdir().unwrap();
@@ -109,6 +110,9 @@ fn a_closed_build_says_so() {
     assert_eq!(unread_by(&roots, "a-test"), CLOSED);
     assert!(CLOSED.contains("cannot sign zones yet"));
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    let seen = fake_server(dir.path(), |_| http("200 OK", "", "{}"));
+    assert_eq!(on(&roots, "a-test", asks).unwrap_err(), CLOSED);
+    assert!(seen.lock().unwrap().is_empty());
 }
 
 fn terminal() -> (OwnedFd, OwnedFd) {
@@ -329,20 +333,19 @@ fn the_next_step_fits_the_state() {
     assert!(at("shows no DS record now") < at("start the server"));
 }
 
-/// No text sends a person from a stopped server to a running one and back: for a zone that is not held, both
-/// texts of `on` name the import and the edit of its file, which work in this version.
-/// Break: the words of the change itself, which say to start the server and turn the signing on there.
+/// For a zone that is not held, the refusal with the server stopped says to start the server and to run the
+/// same command again, which then goes over the socket. It names no edit of a file.
+/// Break: the words of the change itself, which name no command.
 #[test]
-fn the_ways_of_on_make_no_circle() {
+fn the_way_of_on_is_the_running_server() {
     let id = ZoneId::new("a-test").unwrap();
-    for said in [
-        refusal(&id, SignOnError::NeedsServer),
-        String::from(ON_WAY_OUT),
-    ] {
-        assert!(said.contains("tadoru zone signing import"), "{said}");
-        assert!(said.contains("tadoru config edit"), "{said}");
-        assert!(!said.contains("turn the signing on there"), "{said}");
-        let settings = "[signing] with enabled = true and the algorithm of the key";
-        assert!(said.contains(settings), "{said}");
-    }
+    let said = refusal(&id, SignOnError::NeedsServer);
+    assert!(
+        said.contains("Start the server, and run this again"),
+        "{said}"
+    );
+    assert!(
+        said.starts_with("nothing changed") && !said.contains("config edit"),
+        "{said}"
+    );
 }

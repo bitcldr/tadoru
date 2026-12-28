@@ -265,7 +265,7 @@ fn a_held_name_gets_a_new_key() {
     let server = root.start();
     let first = signed_serial(&server).expect("the first version");
     let (done, said) = on(&["--new-key"]);
-    assert!(!done && said.contains("a held name alone"), "{said}");
+    assert!(!done && said.contains("is a rollover"), "{said}");
     server.stop();
     let (done, said) = on(&["--new-key"]);
     assert!(!done && said.contains("is not held"), "{said}");
@@ -288,4 +288,64 @@ fn a_held_name_gets_a_new_key() {
     let next = signed_serial(&server).expect("the new version");
     assert!(next > first, "{next}");
     server.stop();
+}
+
+/// While the server runs, the command turns the signing of a plain zone on over the socket. The zone is served
+/// signed when the command ends. The same command again changes nothing, and a key file that is there leaves its
+/// place for `--new-key`. A held name gets its key there too, and its hold stays. With no server, a name that is
+/// not held is refused.
+/// Breaks: the command takes the way of a stopped server first. The word of the kernel does not count as an
+/// admin. The setting that was asked does not go.
+#[test]
+fn signing_is_turned_on_over_the_socket() {
+    let witness = tempfile::NamedTempFile::new().expect("a file");
+    let line = format!("clock_synchronized_file = {:?}\n", witness.path());
+    let zone = [
+        ("zones/example-test/zone.toml", PLAIN),
+        ("zones/example-test/records.zone", RECORDS),
+    ];
+    let mut root = Root::new(&line, &zone);
+    root.variable("TADORU_TEST_SIGNING", String::from("1"));
+    let on = |more: &[&str]| {
+        let words = [&["on", "example-test"], more].concat();
+        signing(&root, &words, Stdio::null())
+    };
+    let server = root.start();
+    let keys = root.state().join("secrets/dnssec/example-test");
+    let (done, said) = on(&["--algorithm", "ed25519", "--signature-days", "40"]);
+    assert!(done && said.contains("in force as revision"), "{said}");
+    assert!(!said.contains("start the server"), "{said}");
+    let first = signed_serial(&server).expect("the first version");
+    let meta = root.node.config().join("zones/example-test/zone.toml");
+    let meta = std::fs::read_to_string(meta).expect("the settings");
+    assert!(meta.contains("ed25519") && meta.contains("40"), "{meta}");
+    let (done, said) = on(&[]);
+    assert!(
+        done && said.contains("already, so nothing changed"),
+        "{said}"
+    );
+    server.stop();
+
+    hold(&root);
+    let server = root.start();
+    assert!(refuses(&server));
+    std::fs::remove_file(keys.join("keys.toml")).expect("the key goes");
+    let (done, said) = on(&["--new-key"]);
+    assert!(
+        done && said.contains("Then run `tadoru zone signing override"),
+        "{said}"
+    );
+    assert!(
+        keys.join("keys.toml").exists() && refuses(&server),
+        "{said}"
+    );
+    end_hold(&root, &["--serve", "--confirm", APEX]).expect("the end of the hold");
+    let next = signed_serial(&server).expect("the new version");
+    assert!(next > first, "{next}");
+    server.stop();
+    let (done, said) = on(&["--new-key"]);
+    assert!(
+        !done && said.contains("Start the server, and run this again"),
+        "{said}"
+    );
 }

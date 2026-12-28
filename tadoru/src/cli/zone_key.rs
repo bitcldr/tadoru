@@ -1,5 +1,5 @@
-//! `tadoru zone signing import` and `tadoru zone signing on --new-key`: a key file with the server
-//! stopped, under the lock of the state root.
+//! `tadoru zone signing import` and `tadoru zone signing on`. With the server stopped, both change a key
+//! file under the lock of the state root. While it runs, `on` asks it over the socket ([`online`]).
 //!
 //! A private key comes from a file or from standard input, straight from the descriptor into the one
 //! wiped buffer of [`Import`]. It is read after each look that needs no key, so a server that runs and a
@@ -20,24 +20,18 @@ use tadoru_core::rights::Authority;
 use zone::signed_file::Denial;
 use zone::{PolicyAlgorithm, ZoneId};
 
-use super::zone_signing::{lines, shown_of};
+use super::zone_signing::{WAY_OUT, lines, shown_of};
 use super::{acting, command_id_of, restore_finished, whoami, zone_id};
 use crate::cli::secret::{euid, refusal_of_root};
 use crate::cli::tsig::input::no_terminal;
-use crate::cli::{Roots, claim, open};
+use crate::cli::zone_change::Waits;
+use crate::cli::{Roots, answering, claim, open};
+
+mod online;
 
 /// What an import says where another process holds the state root.
 const IMPORT_WAY_OUT: &str = "Stop the process that holds it, which is usually the server. Run this \
                               again, and start the server afterwards. Nothing was read from the key";
-
-/// The same for `on`, which has no way over the socket yet.
-const ON_WAY_OUT: &str = "In this version the command makes a new key for a held name alone, with \
-                          --new-key and the server stopped. For such a name, stop the process that \
-                          holds the state root, which is usually the server, and run this again. For \
-                          each other name, give the zone a key first, with tadoru zone signing import \
-                          and the server stopped. Then start the server, and put [signing] with \
-                          enabled = true and the algorithm of the key into its zone.toml with \
-                          tadoru config edit";
 
 /// What a build says that signs no zone.
 const CLOSED: &str = "this version cannot sign zones yet, so it takes no key and makes none. Nothing was \
@@ -81,7 +75,8 @@ pub enum DenialKind {
     Nsec3,
 }
 
-/// The settings that `on` asks for. The table `[signing]` of a held zone must have them already.
+/// The settings that `on` asks for. One that is not given stays as `zone.toml` has it. The table `[signing]`
+/// of a held zone must have them already.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::Args)]
 pub struct Settings {
     /// The algorithm of the key.
@@ -211,13 +206,20 @@ pub(super) fn import(
     stopped.says((done.key, done.problem))
 }
 
-/// Make a new key for a held zone. Each other way to turn signing on makes signatures, so it needs a
-/// server.
+/// Turn the signing of the zone on, over the socket of the server that runs. With the server stopped this
+/// makes a new key for a held zone alone, because each other way makes signatures.
 pub(super) fn on(roots: &Roots, zone: &str, asks: Settings) -> Result<String, String> {
+    let id = zone_id(zone)?;
+    open_here(settings::zones::signing_is_open())?;
+    if let Some(server) = answering(roots)? {
+        return online::on(&server, &id, asks, Waits::RUN, &mut |note| {
+            eprintln!("tadoru zone signing on: {note}");
+        });
+    }
     let stopped = Stopped::open(
         roots,
         zone,
-        ("tadoru zone signing on ZONE --new-key", ON_WAY_OUT),
+        ("tadoru zone signing on ZONE --new-key", WAY_OUT),
     )?;
     let on = SignOn {
         zone: stopped.id.clone(),
@@ -270,11 +272,8 @@ fn refusal(id: &ZoneId, why: SignOnError) -> String {
              in its place"
         ),
         SignOnError::NeedsServer => format!(
-            "nothing changed: this version makes a new key for a held name alone, and the name of the \
-             zone {id} is not held. If the zone has no key, bring one with tadoru zone signing import. \
-             Then start the server, and put [signing] with enabled = true and the algorithm of the \
-             key into its zone.toml with tadoru config edit zones/{id}/zone.toml. This version makes no \
-             first key itself"
+            "nothing changed: the name of the zone {id} is not held, so turning its signing on makes \
+             signatures, and only the running server makes these. Start the server, and run this again"
         ),
         why => format!("nothing changed: {why}"),
     }
@@ -285,18 +284,10 @@ fn outcome(id: &ZoneId, (key, problem): (KeyOutcome, Option<String>)) -> Result<
     let why = problem.as_deref().unwrap_or("the ledger has no reason");
     match key {
         KeyOutcome::Made { tag, retired, .. } => {
-            let mut said = format!("zone {id}: the key {tag} is in its place");
-            if let Some(retired) = retired {
-                said.push_str(&format!(
-                    "\nThe key file of before is now secrets/dnssec/{id}/{retired} in the state \
-                     directory. The parent zone can name its key, so keep it. Nothing deletes it, and no \
-                     backup has it"
-                ));
-            }
+            let mut said = in_place(id, tag.into(), retired.as_deref());
             if let Some(problem) = problem {
                 said.push_str(&format!("\nNot all of the change came: {problem}"));
             }
-            said.push_str("\nFrom now on a backup needs a passphrase, because it takes the key");
             Ok(said)
         }
         KeyOutcome::InPlaceBefore => Ok(format!(
@@ -309,27 +300,48 @@ fn outcome(id: &ZoneId, (key, problem): (KeyOutcome, Option<String>)) -> Result<
     }
 }
 
+/// The lines on a new key that is in its place, and on the key file of before.
+fn in_place(id: &ZoneId, tag: u64, retired: Option<&str>) -> String {
+    let mut said = format!("zone {id}: the key {tag} is in its place");
+    if let Some(retired) = retired {
+        said.push_str(&format!(
+            "\nThe key file of before is now secrets/dnssec/{id}/{retired} in the state directory. The \
+             parent zone can name its key, so keep it. Nothing deletes it, and no backup has it"
+        ));
+    }
+    said.push_str("\nFrom now on a backup needs a passphrase, because it takes the key");
+    said
+}
+
 /// What the person does next, by the signing that `now` shows.
 fn next(now: &Value) -> Option<String> {
     let apex = now.get("name")?.as_str()?;
     Some(match now.get("state")?.as_str()? {
-        "held" => format!(
-            "The name is still held. Compare the DS record with the ones of the parent zone. If the \
-             parent has a DS record of another key, delete that record there first. From the moment when \
-             each server of the parent zone no longer has it, wait 7 days, or the TTL of that record and \
-             3 days where that is longer. Do this also where the parent shows no DS record now and an old \
-             one went less than that time ago. A resolver that cannot reach the servers can serve an old \
-             answer for up to three days past its TTL. Where the parent had the DS record of this \
-             key alone for all of that time, no wait is needed. Then start the server, and run `tadoru \
-             zone signing override {apex} --serve`. Add the DS record of a new key 7 days after each \
-             server of the zone serves the new signed version, and not before"
-        ),
+        "held" => held_steps(apex, false),
         "key_ready" | "not_signed" => String::from(
             "The key signs nothing until the signing of the zone is on. Start the server",
         ),
         // The key can be the one that signs the zone.
         _ => String::from("Start the server"),
     })
+}
+
+/// What a held name needs until it is served again. `runs` says that the server runs already.
+fn held_steps(apex: &str, runs: bool) -> String {
+    let start = match runs {
+        true => "Then run",
+        false => "Then start the server, and run",
+    };
+    format!(
+        "The name is still held. Compare the DS record with the ones of the parent zone. If the parent has \
+         a DS record of another key, delete that record there first. From the moment when each server of \
+         the parent zone no longer has it, wait 7 days, or the TTL of that record and 3 days where that is \
+         longer. Do this also where the parent shows no DS record now and an old one went less than that \
+         time ago. A resolver that cannot reach the servers can serve an old answer for up to three days \
+         past its TTL. Where the parent had the DS record of this key alone for all of that time, no wait \
+         is needed. {start} `tadoru zone signing override {apex} --serve`. Add the DS record of a new key \
+         7 days after each server of the zone serves the new signed version, and not before"
+    )
 }
 
 /// Where the key is read from, in words.
