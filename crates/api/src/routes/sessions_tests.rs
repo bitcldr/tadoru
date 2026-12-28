@@ -205,11 +205,15 @@ async fn the_end_of_a_session_of_somebody_else_is_404_and_ends_nothing() {
         2
     );
 
-    // An admin ends it, once.
+    // An admin ends it, once, and the ledger of the sessions has one row of it.
+    let rows = || state.auth.session_acts(1_000).unwrap().len();
+    let before = rows();
     let request = by(admin, "DELETE", &one(&bob.id));
     assert_eq!(call(router, request).await.0, StatusCode::NO_CONTENT);
+    assert_eq!(rows(), before + 1);
     let request = by(admin, "DELETE", &one(&bob.id));
     assert_eq!(call(router, request).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(rows(), before + 1);
     let request = by(bob, "GET", "/api/sessions");
     assert_eq!(call(router, request).await.0, StatusCode::UNAUTHORIZED);
 }
@@ -228,12 +232,19 @@ async fn ending_the_own_current_session_answers_204_and_the_next_request_401() {
     } = &held;
     let second = session(state, "tester");
     let uris = [
-        (bob, format!("/api/sessions/{}", bob.id)),
-        (admin, format!("/api/accounts/{}/sessions", admin.account)),
+        (bob, format!("/api/sessions/{}", bob.id), 1),
+        (
+            admin,
+            format!("/api/accounts/{}/sessions", admin.account),
+            2,
+        ),
     ];
-    for (who, uri) in uris {
+    let rows = || state.auth.session_acts(1_000).unwrap().len();
+    for (who, uri, ended) in uris {
+        let before = rows();
         let (status, body) = call(router, by(who, "DELETE", &uri)).await;
         assert_eq!(status, StatusCode::NO_CONTENT, "{uri}: {body}");
+        assert_eq!(rows(), before + ended, "{uri}");
         let (status, _) = call(router, by(who, "GET", "/api/sessions")).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED, "{uri}");
     }

@@ -649,7 +649,7 @@ async fn an_accept_says_why_it_failed_and_not_what_was_sent() {
 /// The routes that change something and that the walk below does not call, each with why. The tests of
 /// each route hold its row: no change of the configuration lands outside of a command, and a command
 /// takes who gives it.
-const NOT_WALKED: [(&str, &str, &str); 20] = [
+const NOT_WALKED: [(&str, &str, &str); 22] = [
     (
         "POST",
         crate::signing_override::PATH,
@@ -708,6 +708,16 @@ const NOT_WALKED: [(&str, &str, &str); 20] = [
         "it takes a password and gives a cookie",
     ),
     ("DELETE", "/api/session", "it takes the cookie of a session"),
+    (
+        "DELETE",
+        "/api/sessions/{id}",
+        "it needs a session that a login made",
+    ),
+    (
+        "DELETE",
+        "/api/accounts/{account}/sessions",
+        "it needs a session that a login made",
+    ),
     (
         "POST",
         "/api/revisions/{revision}/rollback",
