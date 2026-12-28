@@ -197,16 +197,18 @@ impl Coded {
         guessed.into_iter().map(|one| one.2).collect()
     }
 
-    /// Ten wrong codes of a day before, so none of them counts in the last 24 hours, and all since the last good one.
-    fn ten_of_yesterday(&self) {
+    /// `count` wrong codes of a day before, so none of them counts in the last 24 hours, and all since the last good
+    /// one.
+    fn wrong_yesterday(&self, count: u32) {
         let (mark, then) = (self.mark(), Instant::now());
         let codes = &self.state.attempts.codes;
-        for _ in 0..10 {
+        for _ in 0..count {
             codes.begin(&self.tester, &mark, then).unwrap().wrong();
         }
         let now = then + crate::auth::codes::WINDOW;
         codes.begin(&self.tester, &mark, now).unwrap().given_back();
-        assert_eq!((self.charged(), self.wrong_codes()), (0, vec![10]));
+        let guessed: &[u32] = if count < 10 { &[] } else { &[count] };
+        assert_eq!((self.charged(), &self.wrong_codes()[..]), (0, guessed));
     }
 
     /// Run each read on a thread of its own, as the server does, with `budget` for those of one request.
@@ -373,14 +375,16 @@ async fn a_refusal_counts_where_the_request_ended() {
 }
 
 /// A request that ends while its write runs leaves the code settled: a good one clears the wrong ones since the last
-/// good one, and one that another request used first counts as a wrong one. Break: the request settles the code.
+/// good one, and one that another request used first counts as a wrong one and raises the alarm of the tenth.
+/// Breaks, each alone: the request settles the code. The refusal of the write raises no alarm.
 #[tokio::test]
 async fn a_code_is_settled_where_the_request_ended() {
     for (used, other) in [(false, false), (true, false), (false, true), (true, true)] {
         let mut of = Coded::new();
         let bob = of.before.bob.clone();
         of.reads_on_threads(Duration::from_secs(30));
-        of.ten_of_yesterday();
+        // One more wrong code is the tenth then. A good one clears ten.
+        of.wrong_yesterday(if used { 9 } else { 10 });
         let typed = code(0);
         let root = of._dir.path().join("state");
         let key = of.state.seal_key.as_ref().unwrap().get();
@@ -435,7 +439,7 @@ async fn a_code_is_settled_where_the_request_ended() {
         drop(writes);
         let settled = crate::testing::within(long, || match used {
             // A code that is not settled holds a place too, so the place alone does not say that it is wrong.
-            true => of.wrong_codes() == [11],
+            true => of.wrong_codes() == [10],
             false => of.wrong_codes().is_empty(),
         });
         assert!(settled.await, "used: {used}, for another account: {other}");
@@ -444,6 +448,18 @@ async fn a_code_is_settled_where_the_request_ended() {
             usize::from(used),
             "for another account: {other}"
         );
+        // A used code that is the tenth wrong one writes one row at once, and not at the next login. Before a good
+        // one, the ten of the day before owe their row.
+        if used {
+            let rows = || {
+                let acts = of.state.auth.session_acts(100).unwrap();
+                let rows = acts.iter().filter(|act| act.action == "codes-guessed");
+                rows.count()
+            };
+            let came = crate::testing::within(long, || rows() > 0).await;
+            assert!(came, "for another account: {other}");
+            assert_eq!(rows(), 1, "for another account: {other}");
+        }
         assert_eq!(
             of.state.auth.tokens().unwrap().len(),
             1 + usize::from(!used)
@@ -485,6 +501,28 @@ async fn a_judge_that_is_late_writes_nothing() {
         assert_eq!(of.all(), before, "{name}");
         assert_eq!(of.charged(), 0, "{name}");
     }
+}
+
+/// A store that does not answer gives the judge no word on the factor, with a code or with none. It says so, and never
+/// that the account has no factor, although the write asks again. Break: an error of the store is no factor.
+#[tokio::test]
+async fn a_judge_whose_store_does_not_answer_says_so() {
+    let of = Coded::new();
+    let tester = of.state.auth.account(&of.tester).unwrap().unwrap();
+    let root = of._dir.path().join("state");
+    state::auth::testing::break_table(&root, "second_factors").unwrap();
+    for typed in [None, Some(code(0)), Some(recovery_text())] {
+        let kind = typed.as_ref().map(String::len);
+        let typed = typed.and_then(|text| tadoru_core::totp::LoginCode::parse(&text));
+        assert_eq!(typed.is_some(), kind.is_some());
+        let judge = crate::routes::code::Judge::new(&of.state, typed);
+        let judged = judge.judged(&of.state, &tester).await;
+        assert!(
+            matches!(judged, Ok(crate::routes::code::Judged::Unread)),
+            "a code of {kind:?} characters"
+        );
+    }
+    assert_eq!(of.charged(), 0);
 }
 
 /// The key that opens the seed can come while the password is hashed, as it does with the first factor of a server.
