@@ -38,6 +38,8 @@ use super::rows::HISTORY_WAIT;
 use super::*;
 
 #[cfg(debug_assertions)]
+mod property;
+#[cfg(debug_assertions)]
 mod rollover;
 
 const T: u64 = 1_900_000_000;

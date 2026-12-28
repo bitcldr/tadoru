@@ -21,7 +21,7 @@ use signer::{
 };
 use zone::sign::{Covered, ZoneKey as _};
 
-use crate::support::{apex, ed25519, stored};
+use super::support::{apex, ed25519, stored};
 
 /// The true time, in minutes.
 pub type Minutes = u64;
@@ -32,8 +32,15 @@ const STALE: Minutes = 3 * DAY;
 /// The TTL of the records of the zone, the largest that a signed zone takes.
 const RECORD_TTL: Minutes = 4 * DAY;
 
-/// A key is the number that `support::ed25519` makes it from.
+/// A key is the number that `support::ed25519` makes it from, or from [`FIRST_OWN`] on one that the
+/// server made itself.
 pub type Key = u32;
+const FIRST_OWN: Key = 1000;
+
+thread_local! {
+    /// The keys that the server made itself, in the order in which the model met them.
+    static OWN: RefCell<Vec<Dnskey<'static>>> = RefCell::default();
+}
 
 pub const ALGORITHM: SigningAlgorithm = SigningAlgorithm::Ed25519;
 
@@ -132,6 +139,9 @@ fn dnskey(role: KeyRole, key: Key) -> Dnskey<'static> {
     thread_local! {
         static MADE: RefCell<HashMap<(bool, Key), Dnskey<'static>>> = RefCell::default();
     }
+    if let Some(own) = key.checked_sub(FIRST_OWN) {
+        return OWN.with_borrow(|own_keys| own_keys[own as usize].clone());
+    }
     let is_zsk = role == KeyRole::Zsk;
     MADE.with_borrow_mut(|all| {
         let new = || {
@@ -155,7 +165,17 @@ pub fn number(key: &StoredKey) -> Key {
             .map(|key| (dnskey(KeyRole::Csk, key).public_key().to_vec(), key))
             .collect();
     }
-    NUMBERS.with(|all| all[key.key().dnskey().public_key()])
+    let own = key.key().dnskey();
+    let made = NUMBERS.with(|all| all.get(own.public_key()).copied());
+    made.unwrap_or_else(|| {
+        OWN.with_borrow_mut(|all| {
+            let at = all.iter().position(|one| one == own).unwrap_or_else(|| {
+                all.push(own.clone());
+                all.len() - 1
+            });
+            FIRST_OWN + Key::try_from(at).unwrap()
+        })
+    })
 }
 
 /// The version `serial` that `file` signs.
@@ -557,6 +577,12 @@ impl Truth {
                 None => *last = None,
             }
         }
+    }
+
+    /// The true time behind the wait `kind` at the last look: 0 for the DNSKEY sets, 1 for the
+    /// signatures and 2 for the DS.
+    pub fn proved(&self, kind: u8) -> Minutes {
+        self.truth.get(&kind).map_or(0, |(sum, _)| *sum)
     }
 
     /// Whether no rollover runs, by the key file alone.
