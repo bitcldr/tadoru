@@ -29,8 +29,43 @@ If the name or the password is wrong, the form shows the words of the server, an
 open. Type them again. After too many wrong passwords, the server refuses for some time, and its
 message says how long to wait.
 
+While the server works on a login, the button is off, and a second click sends nothing.
+
 If the server has no administrator yet, a note above the form says so. Click "Set up Tadoru", and
 make the first administrator as [Setting Up the First Administrator](setup.md) tells.
+
+## Log in with a code
+
+A second factor is a code of six digits that an app on your phone shows. This version of the server
+lets nobody turn one on yet. For an account that has one, the page asks for the code after the password.
+
+1. Log in with your name and password. The page then says "Enter your code".
+2. Open the app on your phone, and type its code in "Code". Or type one of your recovery codes. Spaces
+   in the code count for nothing.
+3. Click "Log in".
+
+Each code works once. "Back" returns to the name and the password. The console then forgets the
+password and the code, and you type the password again. It forgets them also when you leave the page.
+
+| Message under "Code"                                    | What to do                                                            |
+| ------------------------------------------------------- | --------------------------------------------------------------------- |
+| That code is wrong, or it was used before.              | Wait for the next code of the app, and type it                        |
+| A code has 6 digits. A recovery code has 16 characters. | Correct the code. The field keeps your text                           |
+| Too many wrong codes.                                   | Log in with a recovery code, or wait. The message says how long       |
+| The clock of the server is wrong                        | Log in with a recovery code, and then correct the clock of the server |
+
+If the server refuses the password in the meantime, for example after a change of it, the page returns to
+the name and the password. If the console cannot reach the server, the page stays at the code. The server
+can have used the code by then, so type the next one.
+
+### Wrong codes before your login
+
+After a login, a line at the top of each page can say: "Before this login, somebody entered 4 wrong codes
+with your password." The server asks for a code only after the right password. So if that was not you,
+somebody has your password. Click "change your password" in the line, and set a new one.
+
+The line stays on every page until you close it with the button at its end. A reload of the page and a new
+login remove it too.
 
 ## Log out
 

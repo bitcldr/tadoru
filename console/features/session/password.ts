@@ -23,24 +23,31 @@ export function passwordView(shown: boolean): PasswordView {
 }
 
 // The part of a field of the form that the rules below read.
-export type PasswordSpec<Name extends string> = { name: Name; type?: "text" | "password" }
+export type PasswordSpec<Name extends string> = { name: Name; type?: "text" | "password" | "code" }
 
-// The names of the password fields of a form, from its spec. The spec says
-// what a field is, so a password that shows as text still counts.
+// The names of the fields of a form that hold a password or a code, from its
+// spec. The spec says what a field is, so a password that shows as text still
+// counts.
 export function passwordNames<Name extends string>(fields: readonly PasswordSpec<Name>[]): Name[] {
-  return fields.filter((field) => field.type === "password").map((field) => field.name)
+  return fields.filter((field) => field.type === "password" || field.type === "code").map((field) => field.name)
 }
 
 // The inputs of a form by name, as form.elements gives them.
 export type NamedInputs = { namedItem: (name: string) => unknown }
 
-// After a refusal, the form clears each password field and keeps the rest.
+// After a refusal, the form clears each password and code and keeps the rest,
+// also the field `keeps`, such as a code with a letter too few.
 // It finds them by the names of the spec, not by the type of the input. Each
 // send hides the password before the answer comes, so a search by type would
 // find them too. The names are a second guard that does not hang on that
 // order.
-export function clearPasswords<Name extends string>(fields: readonly PasswordSpec<Name>[], inputs: NamedInputs): void {
+export function clearPasswords<Name extends string>(
+  fields: readonly PasswordSpec<Name>[],
+  inputs: NamedInputs,
+  keeps?: Name,
+): void {
   for (const name of passwordNames(fields)) {
+    if (name === keeps) continue
     const input = inputs.namedItem(name)
     if (typeof input === "object" && input !== null && "value" in input) input.value = ""
   }

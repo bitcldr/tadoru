@@ -1,5 +1,5 @@
 import { RiEyeLine, RiEyeOffLine, RiLoader4Line } from "@remixicon/react"
-import { type FormEvent, type KeyboardEvent, useEffect, useId, useRef, useState } from "react"
+import { type FormEvent, type KeyboardEvent, type ReactNode, useEffect, useId, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import { Failure } from "@/components/feedback/states"
@@ -19,9 +19,15 @@ export type FieldSpec<Name extends string> = {
   // The i18next keys of the name and the help text of the field.
   label: string
   help?: string
-  type?: "text" | "password"
+  type?: "text" | "password" | "code"
   autoComplete: string
+  // The text that the field opens with.
+  value?: string
 }
+
+// A refusal that the page has words for: the field that shows them and takes the focus, and whether
+// that field keeps its text.
+export type FieldRefusal<Name extends string> = { name: Name; error: Message; keeps: boolean }
 
 type SessionFormProps<Name extends string> = {
   fields: readonly FieldSpec<Name>[]
@@ -35,6 +41,14 @@ type SessionFormProps<Name extends string> = {
   send: (value: (name: Name) => string) => Promise<Result<unknown>>
   // Runs after the server accepts the form.
   onDone: () => void
+  // The problem that the form opens with, such as one that sent the user back to it.
+  first?: Problem | null
+  // Takes a refusal that opens another form in place of this one. This form then shows nothing.
+  takes?: (problem: Problem, value: (name: Name) => string) => boolean
+  // The words of the page for a refusal, or null where the words of the server show.
+  refusal?: (problem: Problem) => FieldRefusal<Name> | null
+  // What stands under the button. It works also while the server does, such as "Back".
+  children?: ReactNode
 }
 
 // The one-column form of the login and setup pages. The inputs and the
@@ -44,15 +58,35 @@ type SessionFormProps<Name extends string> = {
 // the form. The form keeps what the user typed, except the passwords. An
 // answer that comes after the page closed, or after a newer login or setup,
 // changes nothing and opens no page. When the page closes, it stops the
-// running request. Each send hides a password that shows.
-export function SessionForm<Name extends string>({ fields, submit, focus, send, onDone }: SessionFormProps<Name>) {
+// running request. Each send hides a password that shows. While a request
+// runs, the form sends no second one, because a code works once.
+export function SessionForm<Name extends string>({
+  fields,
+  submit,
+  focus,
+  send,
+  onDone,
+  first = null,
+  takes,
+  refusal,
+  children,
+}: SessionFormProps<Name>) {
   const { t } = useTranslation()
   const [busy, setBusy] = useState(false)
-  const [problem, setProblem] = useState<Problem | null>(null)
+  const [problem, setProblem] = useState<Problem | null>(first)
   const [shown, setShown] = useState<Name | null>(null)
   const [submits] = useState(latest)
   const formRef = useRef<HTMLFormElement>(null)
   const focused = useRef(false)
+  const sending = useRef(false)
+  // The field that takes the focus after a refusal, in a form with words of
+  // the page: the one that they are about, or else the first one. Its input
+  // is enabled again only after the answer, so an effect moves the focus.
+  const [refocus, setRefocus] = useState<{ name: Name } | null>(null)
+  useEffect(() => {
+    const input = refocus && formRef.current?.elements.namedItem(refocus.name)
+    if (input instanceof HTMLInputElement) input.focus()
+  }, [refocus])
   // When the page closes, the running request stops, so the browser drops
   // its answer and its cookie.
   useEffect(
@@ -71,10 +105,13 @@ export function SessionForm<Name extends string>({ fields, submit, focus, send, 
   }, [focus])
   // The field that the server refused, when the problem names one of the
   // form in setting. Otherwise the problem shows above the fields.
-  const refused = fields.find((field) => field.name === problem?.setting)?.name
+  const own = problem ? (refusal?.(problem) ?? null) : null
+  const refused = own?.name ?? fields.find((field) => field.name === problem?.setting)?.name
 
   async function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
+    if (sending.current) return
+    sending.current = true
     const form = event.currentTarget
     const data = new FormData(form)
     const value = (name: Name) => String(data.get(name) ?? "")
@@ -86,6 +123,7 @@ export function SessionForm<Name extends string>({ fields, submit, focus, send, 
     try {
       answer = await send(value)
     } finally {
+      sending.current = false
       if (isNewest()) setBusy(false)
     }
     if (!isNewest() || (!answer.ok && answer.problem.type === SUPERSEDED_PROBLEM_TYPE)) return
@@ -93,8 +131,12 @@ export function SessionForm<Name extends string>({ fields, submit, focus, send, 
       onDone()
       return
     }
+    if (takes?.(answer.problem, value)) return
     setProblem(answer.problem)
-    clearPasswords(fields, form.elements)
+    const taken = refusal?.(answer.problem) ?? null
+    clearPasswords(fields, form.elements, taken?.keeps ? taken.name : undefined)
+    const next = taken?.name ?? (refusal ? fields[0]?.name : undefined)
+    if (next !== undefined) setRefocus({ name: next })
   }
 
   return (
@@ -107,7 +149,7 @@ export function SessionForm<Name extends string>({ fields, submit, focus, send, 
             field={field}
             shown={shown === field.name}
             onToggle={() => setShown((current) => shownAfter(current, { kind: "toggle", name: field.name }))}
-            error={problem && refused === field.name ? problemMessage(problem, t) : undefined}
+            error={problem && refused === field.name ? (own?.error ?? problemMessage(problem, t)) : undefined}
           />
         ))}
         <Button type="submit" aria-busy={busy} className="h-11 w-full">
@@ -115,6 +157,7 @@ export function SessionForm<Name extends string>({ fields, submit, focus, send, 
           {t(submit)}
         </Button>
       </fieldset>
+      {children}
     </form>
   )
 }
@@ -143,6 +186,7 @@ function TextField<Name extends string>({ field, shown, onToggle, error }: TextF
     id,
     name: field.name,
     autoComplete: field.autoComplete,
+    defaultValue: field.value,
     required: true,
     "aria-invalid": error ? true : undefined,
     "aria-describedby": describedBy || undefined,
@@ -176,7 +220,16 @@ function TextField<Name extends string>({ field, shown, onToggle, error }: TextF
           </p>
         </div>
       ) : (
-        <Input {...inputProps} type={field.type ?? "text"} className="h-11 text-base md:text-base" />
+        // The keyboard of letters, because a recovery code has them. No text of the form is prose, so no
+        // spelling service gets it.
+        <Input
+          {...inputProps}
+          type="text"
+          inputMode="text"
+          autoCapitalize="none"
+          spellCheck={false}
+          className="h-11 text-base md:text-base"
+        />
       )}
       {field.help ? <FieldDescription id={helpId}>{t(field.help)}</FieldDescription> : null}
       {error ? (

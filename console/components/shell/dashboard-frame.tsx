@@ -1,6 +1,6 @@
 import { useQueryClient } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
-import { useEffect } from "react"
+import { useEffect, useRef } from "react"
 
 import { Loading } from "@/components/feedback/states"
 import { ContractLine } from "@/components/shell/contract-line"
@@ -9,6 +9,7 @@ import { ReleaseToast } from "@/components/shell/release-toast"
 import { SessionUnreachable } from "@/components/shell/session-unreachable"
 import { ShellSidebar } from "@/components/shell/sidebar"
 import { TopBar } from "@/components/shell/top-bar"
+import { WrongCodes } from "@/components/shell/wrong-codes"
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar"
 import { BlockingProvider } from "@/contexts/blocking"
 import { CrumbProvider } from "@/contexts/crumb"
@@ -40,6 +41,7 @@ export function DashboardFrame({ children }: Readonly<{ children: React.ReactNod
   const state = useSessionState()
   const navigate = useNavigate()
   const client = useQueryClient()
+  const pageRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
     if (state.kind !== "none") return
@@ -77,7 +79,8 @@ export function DashboardFrame({ children }: Readonly<{ children: React.ReactNod
               {/* The toast of a newer release reads GET /api/info, which is not open, so it
                   mounts only here, with a session. */}
               <ReleaseToast />
-              <div className="flex-1">
+              <WrongCodes count={state.session.wrongCodesBefore} onClosed={() => pageRef.current?.focus()} />
+              <div ref={pageRef} tabIndex={-1} className="flex-1 outline-none">
                 <PageGuard session={state.session}>{children}</PageGuard>
               </div>
             </CrumbProvider>

@@ -12,6 +12,8 @@ export type Problem = {
   line?: number
   file?: string
   current_revision?: number
+  // How many seconds to wait, from the header Retry-After and not from the body.
+  retry_after?: number
   // A refusal of a dry run (POST /api/server/check and /api/node/check)
   // carries true where the save tries an owed result of a zone first. The
   // save can then answer otherwise.
@@ -165,8 +167,16 @@ export async function toProblem(response: Response): Promise<Problem> {
 
 // The same rules for a body that the client of the SDK has parsed already.
 export function problemOf(body: unknown, response: Response): Problem {
-  const problem = isProblemDocument(response) ? readProblem(body) : undefined
-  return problem ?? { type: "about:blank", title: response.statusText, status: response.status }
+  const read = isProblemDocument(response) ? readProblem(body) : undefined
+  const problem = read ?? { type: "about:blank", title: response.statusText, status: response.status }
+  const wait = secondsToWait(response)
+  return wait === undefined ? problem : { ...problem, retry_after: wait }
+}
+
+// The seconds of Retry-After. The server sends no date there, so a date gives none.
+function secondsToWait(response: Response): number | undefined {
+  const value = response.headers.get("retry-after")
+  return value !== null && /^\d{1,9}$/.test(value) ? Number(value) : undefined
 }
 
 function isProblemDocument(response: Response): boolean {

@@ -758,3 +758,25 @@ test("readOwnRights reads each time, and an answer from before a change never re
   await readOwnRights(newer.send)
   assert.equal(newer.calls.length, 2)
 })
+
+test("a login keeps the count of wrong codes, also over a second read of the session, until it closes", async () => {
+  const { send } = stubFetch(() => json({ ...ADMIN, csrf: "token-1", wrong_codes_before: 4 }))
+  await logIn({ user: "alice", password: "a long enough passphrase", code: "123456" }, send)
+  assert.equal(session.get()?.wrongCodesBefore, 4)
+  // The read of the session has no count, and gives other rights.
+  const read = stubFetch(() => json({ ...ADMIN, csrf: "token-1", rights: { admin: true, sections: [], zones: [] } }))
+  await readOwnRights(read.send)
+  assert.equal(session.get()?.rights?.admin, true)
+  assert.equal(session.get()?.wrongCodesBefore, 4)
+  session.closeWrongCodes()
+  assert.equal(session.get()?.wrongCodesBefore, undefined)
+  assert.equal(session.get()?.csrf, "token-1")
+})
+
+test("a login with no count of wrong codes, or with 0 or a text, has none", async () => {
+  for (const extra of [{}, { wrong_codes_before: 0 }, { wrong_codes_before: "4" }]) {
+    const { send } = stubFetch(() => json({ ...ADMIN, ...extra }))
+    await logIn({ user: "alice", password: "a long enough passphrase" }, send)
+    assert.equal("wrongCodesBefore" in (session.get() ?? {}), false)
+  }
+})

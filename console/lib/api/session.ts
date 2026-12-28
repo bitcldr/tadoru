@@ -21,6 +21,8 @@ import {
 } from "./problem.ts"
 import type * as Gen from "./gen/types.gen.ts"
 
+export type Login = Gen.Login
+
 const ROLES: readonly string[] = ["admin", "operator", "viewer", "limited"] satisfies Role[]
 
 function isRole(role: string): role is Role {
@@ -196,7 +198,12 @@ async function rereadRights(generation: number, send: typeof fetch | undefined, 
   }
   // A login in another tab replaced the cookie, so this session is over.
   if (identity.data.id !== held.identity.id) return session.clear(generation)
-  const next = toSession(identity.data, answer.data)
+  // Only the answer of the login counts the wrong codes, so their notice stays.
+  const { wrongCodesBefore } = held
+  const next = {
+    ...toSession(identity.data, answer.data),
+    ...(wrongCodesBefore === undefined ? {} : { wrongCodesBefore }),
+  }
   if (JSON.stringify(next) === JSON.stringify(held)) return
   if (JSON.stringify([next.identity, next.rights]) !== JSON.stringify([held.identity, held.rights])) {
     explained.refusals.clear()
@@ -217,8 +224,18 @@ export async function logIn(login: Gen.Login, send?: typeof fetch): Promise<Resu
   if (!answer.ok) return answer
   const identity = toIdentity(answer.data)
   if (!identity.ok) return identity
-  session.set(toSession(identity.data, answer.data))
+  const wrongCodesBefore = wrongCodesOf(answer.data)
+  session.set({
+    ...toSession(identity.data, answer.data),
+    ...(wrongCodesBefore > 0 ? { wrongCodesBefore } : {}),
+  })
   return identity
+}
+
+// How many wrong codes came with the right password before this login, or 0.
+function wrongCodesOf(answer: unknown): number {
+  const { wrong_codes_before: count } = answer as { wrong_codes_before?: unknown }
+  return typeof count === "number" ? count : 0
 }
 
 // The session of an identity that the server answered. The rights, the forgery token

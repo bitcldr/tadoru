@@ -34,6 +34,9 @@ export type Session = {
   rights?: Rights
   csrf?: string
   expiresAt?: number
+  // How many wrong codes came with the right password before this login, where one did. Only the
+  // answer of the login says it. It stays until the user closes the notice (closeWrongCodes).
+  wrongCodesBefore?: number
 }
 
 // Whether the account is an admin, by its own role or by a group. No set of rights makes one. Without
@@ -103,6 +106,14 @@ export function set(session: Session): void {
 export function refresh(sentUnder: number, session: Session): void {
   if (sentUnder !== currentGeneration) return
   if (current.kind === "active" || current.kind === "leaving") change({ kind: current.kind, session })
+}
+
+// The user read the notice of the wrong codes before the login, and closed it.
+export function closeWrongCodes(): void {
+  if (current.kind !== "active" && current.kind !== "leaving") return
+  const session = { ...current.session }
+  delete session.wrongCodesBefore
+  change({ kind: current.kind, session })
 }
 
 // Ends the session. If the user asked to log out, the reason is "logout".

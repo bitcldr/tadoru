@@ -23,7 +23,27 @@
     "submit": "Log in",
     "setupLink": "First time here? Set up the first administrator",
     "noAdmin": "This server has no administrator yet. Make one with the setup token first.",
-    "setUpNow": "Set up Tadoru"
+    "setUpNow": "Set up Tadoru",
+    "codeTitle": "Enter your code",
+    "back": "Back"
+  },
+  "code": {
+    "label": "Code",
+    "help": "Open the app on your phone. Or enter a recovery code.",
+    "refused": {
+      "needed": "This account needs a code too.",
+      "wrong": "That code is wrong, or it was used before. Wait for the next one.",
+      "invalid": "A code has 6 digits. A recovery code has 16 characters.",
+      "tooMany": "Too many wrong codes. A recovery code still works.",
+      "tooManyMinutes_one": "Too many wrong codes. A recovery code still works. A code of your phone works again in {{count, number}} minute.",
+      "tooManyMinutes": "Too many wrong codes. A recovery code still works. A code of your phone works again in {{count, number}} minutes.",
+      "tooManyHours_one": "Too many wrong codes. A recovery code still works. A code of your phone works again in {{count, number}} hour.",
+      "tooManyHours": "Too many wrong codes. A recovery code still works. A code of your phone works again in {{count, number}} hours.",
+      "clock": "The clock of the server is wrong, so it cannot read a code. A recovery code works."
+    },
+    "wrongBefore_one": "Before this login, somebody entered {{count, number}} wrong code with your password. If that was not you, <account>change your password</account>.",
+    "wrongBefore": "Before this login, somebody entered {{count, number}} wrong codes with your password. If that was not you, <account>change your password</account>.",
+    "closeWrongBefore": "Close the notice of wrong codes"
   },
   "setup": {
     "title": "Set up Tadoru",
