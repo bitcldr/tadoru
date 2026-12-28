@@ -501,6 +501,19 @@ test("the help of console_url says which form of the address the server takes", 
   assert.ok(help.includes("https, the host in lower case and the port alone, with no / at the end and no :443"))
 })
 
+test("the help of console_url says who can change it through the API", () => {
+  const help = String(english("settingsFields.node.console_url.help"))
+  assert.ok(
+    help.includes("You can only read it here. To change it, write it in node.toml on the machine of the server."),
+  )
+  assert.ok(
+    help.includes(
+      "from a logged-in administrator alone, who sends the password again, and with a second factor also a code. An API token cannot change it.",
+    ),
+  )
+  assert.ok(!help.includes("no account can change it"))
+})
+
 test("audit.keep_days is days for an admin alone, with no restart, and the line under it gives its limits", () => {
   const field = fieldOf("audit.keep_days")
   assert.deepEqual([field.kind, field.unit, field.restart, field.adminOnly], ["whole", "days", false, true])

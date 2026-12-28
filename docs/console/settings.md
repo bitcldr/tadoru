@@ -1029,11 +1029,16 @@ console off. A build of the server without the console refuses an address in "Co
 
 You can also only read "Where people open the console". It is the address that a provider of logins, a
 service that checks who a person is, sends the browser back to, such as `https://dns1.lan:5343`. This
-version offers no login at a provider yet, so the setting changes nothing else. No account can change it
-through the API, also not an administrator. Write it in `node.toml` on the machine of the server, as
+version offers no login at a provider yet, so the setting changes nothing else. To change it, write it in
+`node.toml` on the machine of the server, as
 [the server manual](../server/configuration.md#the-address-of-the-console) says: `https`, the host in lower
 case and the port alone, with no `/` at the end and no `:443`. An older release refuses
 a file with this setting, so remove the line before you go back to one.
+
+The API takes a change of this address from a logged-in administrator alone, who sends
+[the password again](../server/accounts.md#your-password-again), and with a second factor also a code. An API
+token cannot change it. The console cannot send the password for this change yet. So the server also refuses a
+rollback on the Audit page that changes this address or the file `sign-in.toml`.
 
 ### Private addresses at a public address
 

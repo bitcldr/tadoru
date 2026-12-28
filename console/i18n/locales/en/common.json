@@ -1565,7 +1565,7 @@
       "console_url": {
         "label": "Where people open the console",
         "short": "The address that a provider of logins sends the browser back to.",
-        "help": "The address where people open this console, such as https://dns1.lan:5343. A provider is a service that checks who a person is, and after a login there it sends the browser back to this address. This version offers no login at a provider yet, so the setting changes nothing else. You can only read it here, because no account can change it through the API. Write it in node.toml on the machine of the server. Write https, the host in lower case and the port alone, with no / at the end and no :443. An older release refuses a file with this setting, so remove the line before you go back to one."
+        "help": "The address where people open this console, such as https://dns1.lan:5343. A provider is a service that checks who a person is, and after a login there it sends the browser back to this address. This version offers no login at a provider yet, so the setting changes nothing else. You can only read it here. To change it, write it in node.toml on the machine of the server. The API takes a change from a logged-in administrator alone, who sends the password again, and with a second factor also a code. An API token cannot change it. Write https, the host in lower case and the port alone, with no / at the end and no :443. An older release refuses a file with this setting, so remove the line before you go back to one."
       },
       "api_listen": {
         "label": "API address",

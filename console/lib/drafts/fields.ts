@@ -401,8 +401,9 @@ export const FIELDS: readonly Field[] = [
     // console can change it, because the doors over TCP stay as they
     // are.
     flag("console_http3"),
-    // Where a provider of logins sends the browser back to. The server takes a
-    // change of it from the file and from its socket, and from no account.
+    // Where a provider of logins sends the browser back to. The API takes a
+    // change of it from a logged-in administrator who sends the password
+    // again, and the form of the settings sends no password.
     { ...text("console_url"), readOnly: true },
     { ...list("api_listen"), readOnly: true },
     access("api_trust"),
