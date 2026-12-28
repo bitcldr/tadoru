@@ -339,12 +339,21 @@ fn a_downgrade_writes_no_seal_and_every_question_counts_once_after_the_upgrade()
     run.start(free());
     run.until_started();
     assert!(run.flow().health().rollups_stopped.is_some());
+    // The rows of an hour are on the disk before the next hour starts, as at a real clock, where a
+    // flush comes each minute. With the rollups off nothing splits a flush at an hour, so the rows
+    // of three hours could go in one frame. The upgrade then counts the first hour as a correction.
+    let mut rows = 2;
     for (n, count) in [(1, 3), (2, 2), (3, 2)] {
         send(&run, 10 * n as u64, count, NOW + n * HOUR_MS + 5 * 60_000);
         taken(&run);
-        step_shown(&run, ONE_HOUR);
+        step_shown(&run, FLUSH_EVERY);
+        rows += count;
+        run.flush_until("the rows on the disk", |_| {
+            run.ids_on_disk().len() as u64 == rows
+        });
+        run.step(ONE_HOUR);
     }
-    run.flush_until("the rows on the disk", |_| run.ids_on_disk().len() == 9);
+    assert_eq!(rows, 9);
     run.step(FLUSH_EVERY * 3);
     assert_eq!(std::fs::read(run.root.path().join(MONTH)).unwrap(), later);
     assert!(run.stop());
