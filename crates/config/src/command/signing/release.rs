@@ -71,6 +71,9 @@ pub(in crate::command) struct NewRelease<'a> {
     pub(super) rests: Option<Rests<'a>>,
 }
 
+/// Why the clock refuses an end of a hold that rests on a look.
+const NO_END: &str = "the clock of this server lets no wait end now, so the hold stands";
+
 /// The command, the actor, the apex and the way of an override.
 pub(super) type Asked<'a> = (&'a CommandId, &'a str, &'a Name<'a>, OverrideWay);
 
@@ -833,10 +836,11 @@ impl Locked<'_> {
         rests: Option<(Rests<'_>, &ZoneId, KeyFileId)>,
     ) -> Result<Result<(), StoreError>, End> {
         if let Some((_, id, judged)) = rests {
+            super::rollover::hooks::before_end();
             self.still_rests(id, judged)?;
         }
         let active = release.serve.judged_in.map(Revision::new);
-        self.told(clock, &[version.since()], |last| {
+        let write = |last: SigningTime| {
             if !version.times().hold_at(last.wall()) {
                 return refused(NotRenewed::NotMade(NotMade::Times));
             }
@@ -848,7 +852,22 @@ impl Locked<'_> {
                 Err(error) if wrote_nothing(&error) => refused(NotRenewed::Store(error)),
                 Err(error) => Ok(Err(error)),
             }
-        })
+        };
+        let since = [version.since()];
+        match (clock, rests) {
+            // A look ends the hold, as a wait ends: the clock has to let one end, under the same lock
+            // of the clock as the write.
+            (Told::By(clock), Some(_)) => {
+                self.signing_moment(clock, None, &since, |last, moment| {
+                    let may_end = moment.wait.end().is_ok();
+                    match super::rollover::hooks::lets_end(may_end) {
+                        true => write(last),
+                        false => Err(End::Waits(String::from(NO_END))),
+                    }
+                })
+            }
+            (clock, _) => self.told(clock, &since, write),
+        }
     }
 
     /// Delete the prepared file of `work`, whose hold stands. The one of the row stays.

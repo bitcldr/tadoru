@@ -4843,6 +4843,9 @@ The zone then serves signed, as with `tadoru zone signing override <apex> --serv
 of the parent gives no answer or another answer, the name stays held until the next look. A name of
 local use, such as a name under `.internal`, has no parent to ask, so its hold waits for a person.
 
+If an end fails, for example because the server cannot write, the name stays held and the audit has a row
+for the try. The server tries that name again one day later. A restart of the server tries it sooner.
+
 If the key file is the right one and the table `[signing]` asks for another algorithm or another `split_keys`,
 the zone goes on with its last signed version. The log and `tadoru zone signing show` name the difference, with
 the warning `other_policy`. The server then makes no new signed version, so put the table back before the

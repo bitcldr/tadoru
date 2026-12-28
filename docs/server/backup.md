@@ -1573,11 +1573,11 @@ a restore never replaces it. The restore merges the copy of the archive into it,
 - A whole-zone time whose deadline passed comes in from the archive while either side holds a row
   of its apex.
 
-The part also has tables for DNSSEC signing. No build signs a zone yet, so they are empty. The restore already has
-the rules for them:
+The part also has tables for DNSSEC signing. The restore has these rules for them:
 
-- An apex that either side served signed, or that either side held, is held. It answers SERVFAIL until a person or
-  a proof ends the hold.
+- An apex that either side served signed, or that either side held, is held. It answers SERVFAIL until a person
+  ends the hold, or until the server ends it because the parent shows the keys of this node, as
+  [Configuration](configuration.md) says.
 - A restore that stopped before its end can have put each key file here into its place. So the next run also holds
   each name whose key file is here, unless this node signed with that key. That can be a zone that was never signed.
   The way out works only in a build that can sign a zone. Start the server, and give the zone the table `[signing]`

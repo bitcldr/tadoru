@@ -149,6 +149,10 @@ pub(super) struct Stands {
 
 const WAYS: [OverrideWay; 3] = [OverrideWay::Serve, OverrideWay::Leave, OverrideWay::Delete];
 
+/// What a person reads above the DS records of the key file.
+const UNSEEN: &str = "This server did not see the DS records of the parent zone. Compare them with \
+                      the ones of this key file:";
+
 /// How often the records are read again where something moved during the read.
 const TRIES: usize = 3;
 
@@ -786,7 +790,12 @@ impl Stands {
 
     /// What stands, one fact in each line. No line has the identity of a key file, because an answer
     /// never shows one.
-    pub(super) fn lines(&self) -> Vec<String> {
+    fn lines(&self) -> Vec<String> {
+        self.lines_with(UNSEEN)
+    }
+
+    /// [`Self::lines`], with `before_own` above the DS records of the key file.
+    pub(super) fn lines_with(&self, before_own: &str) -> Vec<String> {
         let mut lines = vec![match &self.noted.hold {
             None => format!("{} is not held.", self.apex),
             Some(hold) => {
@@ -823,10 +832,7 @@ impl Stands {
                     _ => "Nothing says that this node signed with it.",
                 };
                 lines.push(format!("The key file at {place} reads. {last}"));
-                lines.push(String::from(
-                    "This server did not see the DS records of the parent zone. Compare them with \
-                     the ones of this key file:",
-                ));
+                lines.push(String::from(before_own));
                 let keys = keys.keys().iter().filter(|key| key.can_have_a_ds());
                 lines.extend(keys.map(|key| match key.key().ds(&self.apex) {
                     Ok(ds) => format!("{} IN DS {ds}", self.apex),

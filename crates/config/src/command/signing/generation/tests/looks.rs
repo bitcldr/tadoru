@@ -716,7 +716,7 @@ const PUBLIC_META: &str = "zones/example-org/zone.toml";
 const PUBLIC_RECORDS: &str = "zones/example-org/records.zone";
 const PUBLIC_PLAIN: &str = "name = \"example.org\"\nkind = \"primary\"\n";
 
-fn public_id() -> zone::ZoneId {
+pub(super) fn public_id() -> zone::ZoneId {
     zone::ZoneId::new("example-org").unwrap()
 }
 

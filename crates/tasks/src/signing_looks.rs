@@ -319,7 +319,8 @@ struct Memory {
 }
 
 impl Memory {
-    /// Take the held names that a read gave, and give those that are due now.
+    /// Take the held names that a read gave, and give those that are due now, those that waited
+    /// longest first.
     fn held(&mut self, found: &[Held], busy: &HashSet<ZoneId>) -> VecDeque<Held> {
         self.held
             .retain(|zone, _| found.iter().any(|(one, _)| one == zone));
@@ -328,7 +329,10 @@ impl Memory {
             let next = self.held.get(zone);
             !busy.contains(zone) && next.is_none_or(|&next| next <= now)
         };
-        found.iter().filter(is_due).cloned().collect()
+        let mut due: Vec<Held> = found.iter().filter(is_due).cloned().collect();
+        // A name with no look yet is first: `None` is before each time.
+        due.sort_by_key(|(zone, _)| self.held.get(zone).copied());
+        due.into()
     }
 
     /// Take what a read gave, and give the zones that are due now, those that waited longest first.
@@ -395,6 +399,9 @@ async fn run<N: Network, S: Store>(
     let mut held_looks = JoinSet::new();
     let mut held_looked: HashMap<Id, ZoneId> = HashMap::new();
     let mut looked: HashMap<Id, (ZoneId, KeyFileId)> = HashMap::new();
+    // The apex of each look that runs, of a signed zone or of a held name: one look of a name at a
+    // time, also where its hold ends during its look.
+    let mut running: HashMap<Id, Name<'static>> = HashMap::new();
     // The number of the ask that each running look answers.
     let mut answers: HashMap<ZoneId, u64> = HashMap::new();
     let mut tick = Instant::now() + SOON;
@@ -402,11 +409,17 @@ async fn run<N: Network, S: Store>(
     // Each look holds a sender while a write of it can run.
     let (writes, mut written) = mpsc::channel::<()>(1);
     loop {
-        // A held name answers nothing, so its look comes first.
-        while looks.len() + held_looks.len() < MOST_AT_ONCE
+        // A held name answers nothing, so its look comes first. One place stays for a signed zone
+        // that waits, so held names do not stop the waits of the others.
+        let most_held = MOST_AT_ONCE - usize::from(!waiting.is_empty());
+        while held_looks.len() < most_held
+            && looks.len() + held_looks.len() < MOST_AT_ONCE
             && let Some(one) = held_waiting.pop_front()
         {
-            let zone = one.0.clone();
+            let (zone, apex) = (one.0.clone(), one.1.clone());
+            if running.values().any(|one| *one == apex) {
+                continue;
+            }
             let look = held::look(
                 Arc::clone(&network),
                 Arc::clone(&store),
@@ -414,11 +427,18 @@ async fn run<N: Network, S: Store>(
                 one,
                 writes.clone(),
             );
-            held_looked.insert(held_looks.spawn(look).id(), zone);
+            let id = held_looks.spawn(look).id();
+            held_looked.insert(id, zone);
+            running.insert(id, apex);
         }
         while looks.len() + held_looks.len() < MOST_AT_ONCE
             && let Some(zone) = waiting.pop_front()
         {
+            // The next read gives it again.
+            if running.values().any(|one| *one == zone.apex) {
+                continue;
+            }
+            let apex = zone.apex.clone();
             let of = (zone.zone.clone(), zone.file.identity());
             let asked = store.asked_looks();
             if let Some((_, number)) = asked.into_iter().find(|(one, _)| *one == zone.zone) {
@@ -439,6 +459,7 @@ async fn run<N: Network, S: Store>(
             };
             let handle = looks.spawn(look::look(network, store, clock, zone, kept));
             looked.insert(handle.id(), of);
+            running.insert(handle.id(), apex);
         }
         tokio::select! {
             biased;
@@ -460,6 +481,7 @@ async fn run<N: Network, S: Store>(
                         (error.id(), None)
                     }
                 };
+                running.remove(&id);
                 let Some((zone, file)) = looked.remove(&id) else {
                     continue;
                 };
@@ -482,8 +504,8 @@ async fn run<N: Network, S: Store>(
                 }
             }
             Some(ended) = held_looks.join_next_with_id() => {
-                let id = match ended {
-                    Ok((id, ())) => id,
+                let (id, wait) = match ended {
+                    Ok(ended) => ended,
                     Err(error) => {
                         tracing::error!(
                             target: TARGET,
@@ -491,11 +513,12 @@ async fn run<N: Network, S: Store>(
                             "a look at the parent of a held name panicked, and the next one comes \
                              in an hour"
                         );
-                        error.id()
+                        (error.id(), HOUR)
                     }
                 };
+                running.remove(&id);
                 if let Some(zone) = held_looked.remove(&id) {
-                    memory.held.insert(zone, Instant::now() + HOUR);
+                    memory.held.insert(zone, Instant::now() + wait);
                 }
             }
             Some((ended, known)) = read_ended(&mut reading) => match ended {

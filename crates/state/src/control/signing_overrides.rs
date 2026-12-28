@@ -6,7 +6,9 @@
 //! The row goes in at `received` before any other write of the override, and it gets its end after
 //! them, by the receipt that the part `serials` holds. It is no row of `commands`: a start fails
 //! each one at `received` there, and the prune deletes the old ones. Nothing prunes a row here,
-//! because each is one act of a person.
+//! because each is one act of a person, or an end of a hold that the server takes by what the parent
+//! shows. After such an end that failed, the server waits one day before its next try. A restart
+//! forgets that wait, so each restart can add one row for each such name.
 //!
 //! The local state and the words that the person saw are written once. The result has a column of
 //! its own, so a later look at the parent never stands for what the person decided on.

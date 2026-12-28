@@ -9,7 +9,7 @@
 use std::time::Instant;
 
 use dns_proto::Name;
-use signer::{KeyFile, KeyFileId, ParentEvidence};
+use signer::{DsSet, KeyFile, KeyFileId, ParentEvidence};
 use state::{HoldWord, OverrideWay, ServedKey};
 use tadoru_core::{Acting, CommandId};
 use zone::ZoneId;
@@ -63,19 +63,9 @@ impl SigningHandle<'_> {
         let ParentEvidence::Names(set) = seen else {
             return Ok(false);
         };
-        let records: Vec<String> = (set.records().iter())
-            .map(|ds| {
-                let (algorithm, digest) = (ds.algorithm().value(), ds.digest_type().value());
-                format!(
-                    "key tag {} algorithm {algorithm} digest type {digest}",
-                    ds.key_tag()
-                )
-            })
-            .collect();
-        let shown = records.join(", ");
         let rests = Rests { seen, at };
         let kept = self.with_stands(apex, |stands, locked| {
-            keep_the_way(locked, &stands, rests, &shown)
+            keep_the_way(locked, &stands, rests, set)
         });
         let ask = match kept {
             Ok(Some(ask)) => ask,
@@ -105,7 +95,7 @@ fn keep_the_way(
     locked: &Locked<'_>,
     stands: &Stands,
     rests: Rests<'_>,
-    shown: &str,
+    set: &DsSet,
 ) -> Option<AskId> {
     let (hold, keys) = (stands.noted.hold.as_ref()?, stands.key.as_ref()?);
     let (_, named) = stands.named.as_ref()?;
@@ -115,9 +105,11 @@ fn keep_the_way(
     }
     // A way that is closed stays with the person, whose preview says why.
     stands.judge(OverrideWay::Serve).ok()?;
-    let mut lines = stands.lines();
-    // First, so no cut of a long text takes it.
-    lines.insert(0, format!("The parent shows these DS records: {shown}."));
+    // What the parent showed is first, each record in full, so no cut of a long text takes it.
+    let mut lines = vec![String::from("The parent shows these DS records:")];
+    let records = set.records().iter();
+    lines.extend(records.map(|ds| format!("{} IN DS {ds}", stands.apex)));
+    lines.extend(stands.lines_with("The DS records of this key file:"));
     let ask = stands.ask(ACTOR, OverrideWay::Serve, WORDS, &lines);
     Some(locked.override_asks().keep(ask, Instant::now()))
 }

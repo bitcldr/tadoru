@@ -14,8 +14,9 @@ mod tests;
 /// the hold, `served` is the key file with which the name was last served, and `zone` is what the files
 /// say of the zone there. One that is off answers nothing, so it waits for the save that turns it on.
 ///
-/// `true` ends nothing: that step still compares the version that it wants to serve with `seen`. The key
-/// file has to be the one of the served version, and each DS of the parent has to be one of its keys.
+/// `true` only admits a try: the release then judges the version that will serve. The key file has to
+/// be the one of the served version, and each DS of the parent has to be one of its keys. Each such key
+/// signs the DNSKEY set, so that version chains from every record of `seen`.
 /// No time is asked, because no hold ends only because it is old.
 pub(super) fn evidence_admits(
     word: HoldWord,

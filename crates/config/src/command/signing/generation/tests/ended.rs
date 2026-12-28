@@ -4,10 +4,10 @@ use dns_proto::Ds;
 use signer::{DsSet, ParentEvidence};
 use zone_store::zone_clock::{Ask, WaitLook};
 
-use super::looks::{PUBLIC, forward, looked_at, public, rows};
+use super::looks::{PUBLIC, forward, looked_at, public, public_id, rows};
 use super::*;
 use crate::command::signing::guard::tests::name;
-use crate::command::signing::rollover::hooks::OLD_AT;
+use crate::command::signing::rollover::hooks::{BEFORE_END, NO_END, OLD_AT};
 
 /// The public zone, held with the word of this node.
 struct Held {
@@ -81,10 +81,11 @@ fn a_parent_that_shows_the_keys_of_this_node_ends_the_hold() {
     };
     assert_eq!((actor.as_str(), state.as_str()), ("server", "applied"));
     let said = format!(
-        "The parent shows these DS records: key tag {} algorithm",
-        own.key_tag()
+        "The parent shows these DS records:\n{} IN DS {own}\n",
+        name(PUBLIC)
     );
     assert!(shown.starts_with(&said), "{shown}");
+    assert!(!shown.contains("did not see"), "{shown}");
     assert_eq!(end(&server, &shows(&own), at), Ok(false));
 }
 
@@ -126,5 +127,30 @@ fn a_look_that_gets_old_on_the_way_ends_no_hold() {
         assert!(ended.is_err(), "{question}: {ended:?}");
         assert_eq!(rows(&disk).holds.len(), 1, "{question}");
         assert_ne!(answers(&server.live, PUBLIC), "serves", "{question}");
+    }
+}
+
+/// What changes after the audit row and before the write stops the end: the clock that lets no wait
+/// end, and another key file in place. The hold stays, and the row says that the end failed.
+/// Breaks: the write does not ask the clock. It does not ask the key file.
+#[test]
+fn what_changes_right_before_the_write_stops_the_end() {
+    for case in ["clock", "key file"] {
+        let Held { disk, own, .. } = held();
+        let server = disk.start(T0);
+        let at = now(&server);
+        let keys = disk.keys.clone();
+        BEFORE_END.set(Some(Box::new(move || match case {
+            "clock" => NO_END.set(true),
+            _ => keys.put(&public_id(), &key(PUBLIC).0),
+        })));
+        let ended = end(&server, &shows(&own), at);
+        NO_END.set(false);
+        assert!(BEFORE_END.take().is_none(), "{case}");
+        assert!(ended.is_err(), "{case}: {ended:?}");
+        assert_eq!(rows(&disk).holds.len(), 1, "{case}");
+        let audits = audits(&server);
+        let states: Vec<&str> = audits.iter().map(|(.., state)| state.as_str()).collect();
+        assert_eq!(states, ["failed"], "{case}");
     }
 }

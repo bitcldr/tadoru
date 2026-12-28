@@ -22,7 +22,7 @@ use signer::{
 };
 use state::{DsTtlSeen, RunningWait, SigningServer, SigningWait, WaitKind};
 use tadoru_core::{
-    MOST_UNCONFIRMED, ServerDoubt, ServerOrigin, SigningLooks, SigningTask, UnixSeconds,
+    CommandId, MOST_UNCONFIRMED, ServerDoubt, ServerOrigin, SigningLooks, SigningTask, UnixSeconds,
 };
 use tokio::sync::{Notify, mpsc};
 use zone::{Zone, ZoneId};
@@ -234,6 +234,8 @@ struct Disk {
     held_names: Mutex<Vec<(ZoneId, Name<'static>)>>,
     /// Each end of a hold that was asked, with what the parent showed.
     ends: Mutex<Vec<ParentEvidence>>,
+    /// An end of a hold gives that it failed.
+    fails_end: AtomicBool,
 }
 
 impl Disk {
@@ -260,6 +262,7 @@ impl Disk {
             refuses_ttl: AtomicUsize::default(),
             held_names: Mutex::default(),
             ends: Mutex::default(),
+            fails_end: AtomicBool::default(),
         })
     }
 
@@ -370,7 +373,13 @@ impl Store for Disk {
         _: WaitLook,
     ) -> Result<bool, OverrideError> {
         self.ends.lock().unwrap().push(seen.clone());
-        Ok(true)
+        match self.fails_end.load(Ordering::SeqCst) {
+            true => Err(OverrideError::Failed {
+                command: CommandId::new("evidence-test").unwrap(),
+                problem: String::from("the write of the test"),
+            }),
+            false => Ok(true),
+        }
     }
 
     fn asked_looks(&self) -> Vec<(ZoneId, u64)> {
@@ -594,6 +603,8 @@ struct Net {
     /// Each server of the zone that was asked.
     asked_servers: Mutex<Vec<SocketAddr>>,
     asked: AtomicUsize,
+    /// The name of each question to the parent.
+    apexes: Mutex<Vec<Name<'static>>>,
     family: Mutex<Family>,
 }
 
@@ -633,6 +644,7 @@ impl Net {
             written_first: AtomicBool::new(false),
             hangs: AtomicBool::new(false),
             asked: AtomicUsize::new(0),
+            apexes: Mutex::default(),
         })
     }
 
@@ -709,12 +721,13 @@ impl Network for Net {
 
     async fn parent(
         &self,
-        _: Name<'static>,
+        apex: Name<'static>,
         _: LookBudget,
         _: std::time::Instant,
         replies: mpsc::Sender<ParentReply>,
     ) -> Result<ParentAsked, NoLook> {
         self.asked.fetch_add(1, Ordering::SeqCst);
+        self.apexes.lock().unwrap().push(apex);
         if self.parent_fails.load(Ordering::SeqCst) {
             return Err(NoLook::NoWalk);
         }
@@ -2441,4 +2454,107 @@ async fn a_held_name_gets_a_look_at_its_parent_each_hour() {
     pass(&host, HOUR).await;
     assert_eq!(ends(), 2);
     looking.stop().await;
+}
+
+/// The hold of a name ends while its parent is asked: no look of the signed zone starts beside that
+/// one.
+/// Break: each queue asks only its own looks.
+#[tokio::test(start_paused = true)]
+async fn one_look_of_a_name_runs_at_a_time_also_where_its_hold_ends() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::new();
+    let clock = host.clock(dir.path());
+    let file = csk();
+    let network = Net::new(&file, &[(1, Shows::Keys)]);
+    network.hangs.store(true, Ordering::SeqCst);
+    let store = Disk::new(Some(held(file)));
+    store.away.store(true, Ordering::SeqCst);
+    store.held_names.lock().unwrap().push(held_name());
+    let report = Arc::new(ArcSwap::<SigningLooks>::default());
+    let looking = started(Arc::clone(&network), Arc::clone(&store), clock, report);
+    pass(&host, MINUTE).await;
+    assert_eq!(network.asked.load(Ordering::SeqCst), 1);
+
+    store.held_names.lock().unwrap().clear();
+    store.away.store(false, Ordering::SeqCst);
+    pass(&host, TICK).await;
+    assert_eq!(network.asked.load(Ordering::SeqCst), 1);
+
+    network.hangs.store(false, Ordering::SeqCst);
+    network.released.notify_waiters();
+    pass(&host, TICK).await;
+    assert_eq!(network.asked.load(Ordering::SeqCst), 2);
+    looking.stop().await;
+}
+
+/// An end of a hold that failed is tried again after a day, not after an hour.
+/// Break: the next try comes with the next look of an hour.
+#[tokio::test(start_paused = true)]
+async fn an_end_that_failed_is_tried_again_after_a_day() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::new();
+    let clock = host.clock(dir.path());
+    let file = csk();
+    let network = Net::new(&file, &[(1, Shows::Keys)]);
+    network.parent.lock().unwrap()[0].ds = names_key(&file);
+    let store = Disk::new(None);
+    store.fails_end.store(true, Ordering::SeqCst);
+    store.held_names.lock().unwrap().push(held_name());
+    let report = Arc::new(ArcSwap::<SigningLooks>::default());
+    let looking = started(network, Arc::clone(&store), clock, report);
+    let ends = || store.ends.lock().unwrap().len();
+    pass(&host, MINUTE).await;
+    assert_eq!(ends(), 1);
+    pass(&host, 2 * HOUR).await;
+    assert_eq!(ends(), 1);
+    store.fails_end.store(false, Ordering::SeqCst);
+    pass(&host, 20 * HOUR).await;
+    assert_eq!(ends(), 1);
+    // A short time past the day: the store of the test keeps the name, so the next look of an hour
+    // would be a third end.
+    pass(&host, 2 * HOUR + 10 * MINUTE).await;
+    assert_eq!(ends(), 2);
+    looking.stop().await;
+}
+
+/// Held names take at most three of the four looks while a signed zone waits.
+/// Break: held names take each place.
+#[tokio::test(start_paused = true)]
+async fn held_names_leave_a_place_for_a_signed_zone() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::new();
+    let clock = host.clock(dir.path());
+    let file = csk();
+    let network = Net::new(&file, &[(1, Shows::Keys)]);
+    network.hangs.store(true, Ordering::SeqCst);
+    let store = Disk::new(Some(held(file)));
+    for one in 0..5 {
+        let zone = ZoneId::new(&format!("held{one}")).unwrap();
+        let apex = name(&format!("held{one}.test"));
+        store.held_names.lock().unwrap().push((zone, apex));
+    }
+    let report = Arc::new(ArcSwap::<SigningLooks>::default());
+    let looking = started(Arc::clone(&network), store, clock, report);
+    pass(&host, MINUTE).await;
+    let asked = network.apexes.lock().unwrap().clone();
+    assert_eq!(asked.len(), 4, "{asked:?}");
+    assert!(asked.contains(&name("example.test")), "{asked:?}");
+    looking.stop().await;
+}
+
+/// The held names that are due go by how long they waited, one with no look yet first.
+/// Break: they go in the order of the read.
+#[tokio::test(start_paused = true)]
+async fn the_held_name_that_waited_longest_goes_first() {
+    let of = |id: &str| (ZoneId::new(id).unwrap(), name(&format!("{id}.test")));
+    let mut memory = Memory::default();
+    let now = Instant::now();
+    for (id, after) in [("later", HOUR), ("sooner", MINUTE)] {
+        memory.held.insert(of(id).0, now + after);
+    }
+    tokio::time::advance(2 * HOUR).await;
+    let found = [of("later"), of("sooner"), of("new")];
+    let due = memory.held(&found, &HashSet::new());
+    let order: Vec<&str> = due.iter().map(|(zone, _)| zone.as_str()).collect();
+    assert_eq!(order, ["new", "sooner", "later"]);
 }
