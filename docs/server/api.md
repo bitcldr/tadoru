@@ -6420,7 +6420,7 @@ The body an operator accepted, named by its checksum.
 
 What one change of the account history did.
 
-One of `create`, `rename`, `role`, `display`, `password`, `delete`, `token`, `revoke-token`, `group-create`, `group-rename`, `group-role`, `group-delete`, `member-add`, `member-remove`, `right`, `group-right`, `disable`, `enable`, `unknown`.
+One of `create`, `rename`, `role`, `display`, `password`, `delete`, `token`, `revoke-token`, `group-create`, `group-rename`, `group-role`, `group-delete`, `member-add`, `member-remove`, `right`, `group-right`, `disable`, `enable`, `totp-off`, `unknown`.
 
 <a id="schema-accountchangerow"></a>
 
@@ -6431,7 +6431,7 @@ One account change, as a read answers it.
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `account` | string | yes | Which account it was done to, by identifier, or which group for an action of a group. |
-| `action` | [`AccountChangeAction`](#schema-accountchangeaction) | yes | What was done: `create`, `rename`, `role`, `display`, `password`, `disable` or `enable` for an account that went off or on, `delete`, `token` or `revoke-token`, and `right` for one right of the account. For a group of accounts: `group-create`, `group-rename`, `group-role`, `group-delete`, `group-right`, and `member-add` and `member-remove` for an account that came into a group or went. `unknown` for a change that this build cannot name, which a newer build wrote. |
+| `action` | [`AccountChangeAction`](#schema-accountchangeaction) | yes | What was done: `create`, `rename`, `role`, `display`, `password`, `disable` or `enable` for an account that went off or on, `totp-off` where the host took its second factor away, `delete`, `token` or `revoke-token`, and `right` for one right of the account. For a group of accounts: `group-create`, `group-rename`, `group-role`, `group-delete`, `group-right`, and `member-add` and `member-remove` for an account that came into a group or went. `unknown` for a change that this build cannot name, which a newer build wrote. |
 | `actor` | string | yes | Who did it, by identifier, or `setup` or `cli` for the ones nobody was logged in for. |
 | `actor_name` | string | yes | The name that actor had at the time, so a reader recognises who it was without looking up a row that can be gone. |
 | `at` | integer | yes | When it happened, in seconds since the Unix epoch. |

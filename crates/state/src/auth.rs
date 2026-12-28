@@ -607,11 +607,13 @@ pub enum AccountAction {
     /// The account was turned off: its sessions ended, and its tokens rest.
     Disable,
     Enable,
+    /// The second factor and the recovery codes of the account were taken away, and its sessions ended.
+    FactorOff,
 }
 
 impl AccountAction {
     /// Every action.
-    pub const ALL: [Self; 18] = [
+    pub const ALL: [Self; 19] = [
         Self::Create,
         Self::Rename,
         Self::Role,
@@ -630,6 +632,7 @@ impl AccountAction {
         Self::GroupRight,
         Self::Disable,
         Self::Enable,
+        Self::FactorOff,
     ];
 
     /// The word that the store holds for this action.
@@ -653,6 +656,7 @@ impl AccountAction {
             Self::GroupRight => "group-right",
             Self::Disable => "disable",
             Self::Enable => "enable",
+            Self::FactorOff => "totp-off",
         }
     }
 
@@ -2458,6 +2462,8 @@ pub(crate) mod second_factor;
 pub use second_factor::{
     FactorId, NoRandom, NotOpened, NotSealed, SealKey, SealedSeed, SealingKey, SecondFactor,
 };
+mod factor_off;
+pub use factor_off::{FactorRemoved, FactorsRemoved};
 mod sessions;
 mod token_ends;
 mod tokens_for;

@@ -481,7 +481,7 @@ fn unix_time() -> i64 {
 ///
 /// A test build tries again for a moment while another process holds the lock, because a child
 /// that another test forks holds a copy of every lock of the process until it runs its program.
-fn claim(roots: &Roots, way_out: &str) -> Result<Owner, String> {
+pub(crate) fn claim(roots: &Roots, way_out: &str) -> Result<Owner, String> {
     state::owner::refuse_older(&roots.state.path).map_err(|error| error.to_string())?;
     crate::accounts::made_by_a_start(roots)?;
     worded(take_existing(&roots.state.path), way_out)

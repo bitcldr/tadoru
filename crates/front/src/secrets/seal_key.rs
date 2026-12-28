@@ -371,6 +371,36 @@ impl Seal {
     }
 }
 
+/// Take the key file away, for a command that removed every second factor first. `true` where a key was there.
+///
+/// No server runs beside it, because `owner` holds the state root. The file goes by its name alone and nothing
+/// reads it, so one that gives no key goes too, and a link goes in place of the file that it names. The sync runs
+/// also where no file was there: an earlier run can have stopped between its removal and its sync.
+///
+/// # Errors
+///
+/// Where a directory above the file does not stand as the server makes it, or where a removal or its sync failed.
+/// The file can be there then.
+pub fn remove(owner: &state::owner::Owner) -> Result<bool, Failed> {
+    remove_of(&Files::pinned(owner)?)
+}
+
+fn remove_of(files: &Files) -> Result<bool, Failed> {
+    let Found::Walked(walk) = files.walk(Leaf::Accounts, false)? else {
+        return Ok(false);
+    };
+    files.remove_leftover(&walk, TEMPORARY)?;
+    files.before(Step::Remove)?;
+    let there = match rustix::fs::unlinkat(&walk.leaf, NAME, rustix::fs::AtFlags::empty()) {
+        Ok(()) => true,
+        Err(Errno::NOENT) => false,
+        Err(errno) => return Err(Failed::io(Step::Remove, &std::io::Error::from(errno))),
+    };
+    files.after(Step::Remove)?;
+    files.sync_chain(&walk)?;
+    Ok(there)
+}
+
 /// The key that the open file holds now, from its first octet.
 fn key_of(file: &File) -> Result<SealKey, SealFault> {
     // One octet more than a key, so a longer file shows itself.

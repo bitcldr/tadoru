@@ -741,3 +741,202 @@ fn the_line_of_a_switch_says_what_moved() {
         assert_eq!(turned(asked, account, switched), line);
     }
 }
+
+fn factor_off_of(name: &str) -> AccountCommand {
+    AccountCommand::TotpOff {
+        name: Some(name.to_string()),
+        all: false,
+    }
+}
+
+fn every_factor() -> AccountCommand {
+    AccountCommand::TotpOff {
+        name: None,
+        all: true,
+    }
+}
+
+/// The file of the key that seals the second factors, with 32 octets that open none of them.
+fn sealed_key(roots: &Roots) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let secrets = roots.state.path.join("secrets");
+    let directory = secrets.join("accounts");
+    std::fs::create_dir_all(&directory).unwrap();
+    let file = directory.join("seal.key");
+    std::fs::write(&file, [3; 32]).unwrap();
+    for (path, mode) in [(&secrets, 0o700), (&directory, 0o700), (&file, 0o600)] {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+    file
+}
+
+/// Alice and bob with a second factor each, the key file, and the lock file that a start makes.
+fn two_factors() -> (tempfile::TempDir, Roots, std::path::PathBuf) {
+    let (dir, roots, _) = two_accounts();
+    let store = AuthStore::open(&roots.state.path).unwrap();
+    for name in ["alice", "bob"] {
+        let account = store.account_named(name).unwrap().unwrap();
+        state::auth::testing::put_closed_factor(&store, &account.id, Some(UnixSeconds::new(100)))
+            .unwrap();
+    }
+    drop(state::owner::testing::take(&roots.state.path).unwrap());
+    let key = sealed_key(&roots);
+    (dir, roots, key)
+}
+
+fn holders_in(roots: &Roots) -> usize {
+    AuthStore::open(&roots.state.path)
+        .unwrap()
+        .factor_holders()
+        .unwrap()
+}
+
+/// `totp-off NAME` works beside a server that holds the state root and the store: the factor of that account goes
+/// and its session ends, and the other account and the key file stay. The last administrator is no exception. A
+/// second run is no error. Break: take the lock of the state root, or remove the key.
+#[test]
+fn the_factor_of_one_account_goes_beside_a_server() {
+    let (_dir, roots, key) = two_factors();
+    let _server = state::owner::testing::take(&roots.state.path).unwrap();
+    let server = AuthStore::open(&roots.state.path).unwrap();
+    let alice = server.account_named("alice").unwrap().unwrap();
+    let session = state::Session {
+        id: String::from("s-1"),
+        verifier: String::from("hashed"),
+        account: alice.id.clone(),
+        csrf: String::from("forgery-token"),
+        created_at: UnixSeconds::new(100),
+        expires_at: UnixSeconds::new(9_000),
+    };
+    // A password alone starts no session where the factor is on, so the factor of this one waits a moment.
+    state::auth::testing::put_closed_factor(&server, &alice.id, None).unwrap();
+    let started = server.start_session(&session, &alice.mark, None).unwrap();
+    assert!(started.is_done(), "{started:?}");
+    state::auth::testing::put_closed_factor(&server, &alice.id, Some(UnixSeconds::new(100)))
+        .unwrap();
+
+    for _ in 0..2 {
+        with_store(factor_off_of("alice"), &roots, 200).unwrap();
+        assert!(!server.factor_is_on(&alice.id).unwrap());
+        assert!(server.session_in_use("s-1").unwrap().is_none());
+        assert_eq!(server.factor_holders().unwrap(), 1, "bob keeps his");
+        assert!(key.exists());
+    }
+    let mut rows = server.account_changes(100).unwrap();
+    rows.retain(|row| row.action == Some(state::AccountAction::FactorOff));
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        (rows[0].name.as_str(), rows[0].actor.as_str()),
+        ("alice", AccountChange::CLI)
+    );
+    let refused = with_store(factor_off_of("carol"), &roots, 200).unwrap_err();
+    assert_eq!(refused, "carol has no account");
+}
+
+/// `--all` beside a server is refused and changes nothing. With the server stopped, the factors go and then the
+/// key, and a second run is no error. Break: leave out the lock of the state root.
+#[test]
+fn every_factor_goes_with_the_server_stopped_alone() {
+    let (_dir, roots, key) = two_factors();
+    let server = state::owner::testing::take(&roots.state.path).unwrap();
+    let refused = with_store(every_factor(), &roots, 200).unwrap_err();
+    assert!(refused.contains(FACTORS_WAY_OUT), "{refused}");
+    assert_eq!((holders_in(&roots), key.exists()), (2, true));
+    drop(server);
+
+    for _ in 0..2 {
+        with_store(every_factor(), &roots, 200).unwrap();
+        assert_eq!((holders_in(&roots), key.exists()), (0, false));
+    }
+}
+
+/// A stop between the rows and the key leaves no row and the key, and a second run takes the key though no row is
+/// left. Breaks: the key before the rows, or the key kept where no row was.
+#[test]
+fn a_stop_between_the_rows_and_the_key_ends_at_the_next_run() {
+    let (_dir, roots, key) = two_factors();
+    let stopped = {
+        let roots = roots.clone();
+        std::thread::spawn(move || {
+            HELD.with(|hook| {
+                *hook.borrow_mut() = Some(Box::new(|| panic!("the stop of the test")));
+            });
+            with_store(every_factor(), &roots, 200)
+        })
+    };
+    stopped.join().unwrap_err();
+    assert_eq!((holders_in(&roots), key.exists()), (0, true));
+    with_store(every_factor(), &roots, 300).unwrap();
+    assert!(!key.exists());
+}
+
+/// A factor that is there after the removal of all keeps the key, and the words say so. Break: remove the key with
+/// no second look.
+#[test]
+fn a_factor_that_is_left_keeps_the_key() {
+    let (_dir, roots, key) = two_factors();
+    let again = roots.clone();
+    HELD.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(move || {
+            let store = AuthStore::open(&again.state.path).unwrap();
+            let bob = store.account_named("bob").unwrap().unwrap();
+            state::auth::testing::put_closed_factor(&store, &bob.id, None).unwrap();
+        }));
+    });
+    let refused = with_store(every_factor(), &roots, 200).unwrap_err();
+    HELD.with(|hook| *hook.borrow_mut() = None);
+    assert_eq!(
+        refused,
+        "1 account has a second factor or a recovery code, so the key that seals them stays. Run this again"
+    );
+    assert!(key.exists());
+}
+
+/// A key file that cannot go fails the command after the factors went, and the words say what is done. Break: end
+/// with success.
+#[test]
+fn a_key_that_stays_is_said() {
+    let (_dir, roots, key) = two_factors();
+    std::fs::remove_file(&key).unwrap();
+    std::fs::create_dir(&key).unwrap();
+    let refused = with_store(every_factor(), &roots, 200).unwrap_err();
+    assert!(
+        refused.starts_with("no account has a second factor now, but the key"),
+        "{refused}"
+    );
+    assert_eq!((holders_in(&roots), key.exists()), (0, true));
+}
+
+/// `--all` waits for a backup that copies the state root, and changes nothing until that ends. Break: leave out
+/// the lock that a backup holds.
+#[test]
+fn every_factor_waits_for_a_backup() {
+    let (_dir, roots, key) = two_factors();
+    state::prune_lock::PruneLock::make(&roots.state.path).unwrap();
+    let backup = state::prune_lock::PruneLock::share(&roots.state.path)
+        .unwrap()
+        .expect("the lock of a backup");
+    let command = {
+        let roots = roots.clone();
+        std::thread::spawn(move || with_store(every_factor(), &roots, 200))
+    };
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    assert!(!command.is_finished());
+    assert_eq!((holders_in(&roots), key.exists()), (2, true));
+    drop(backup);
+    command.join().unwrap().unwrap();
+    assert_eq!((holders_in(&roots), key.exists()), (0, false));
+}
+
+/// The command takes a name or `--all`, and not both or none. Break: take none for all.
+#[test]
+fn totp_off_takes_a_name_or_all() {
+    use clap::Parser as _;
+
+    let read = |words: &[&str]| {
+        crate::Args::try_parse_from(["tadoru", "accounts", "totp-off"].iter().chain(words)).is_ok()
+    };
+    assert!(read(&["bob"]) && read(&["--all"]));
+    assert!(!read(&[]) && !read(&["bob", "--all"]));
+}

@@ -691,3 +691,76 @@ async fn two_asks_at_once_make_one_key() {
     drop(dropping);
     assert_eq!(reader.await.unwrap(), 1);
 }
+
+/// The removal takes the file by its name, whatever it holds: a key, a file of another length or mode, a file with
+/// a second name, and a link, whose target stays. It takes the temporary file too, and answers whether a key was
+/// there. The next start then makes another key. Breaks: read the file first, or follow the link.
+#[test]
+fn a_removal_takes_the_file_whatever_it_holds() {
+    for case in ["key", "short", "mode", "linked", "link", "none", "leftover"] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let kept = root.join("kept");
+        directories(root);
+        std::fs::write(&kept, [9; 32]).unwrap();
+        match case {
+            "key" => put(root, &[3; 32]),
+            "short" => put(root, &[3; 5]),
+            "mode" => {
+                put(root, &[3; 32]);
+                set_mode(&file(root), 0o644);
+            }
+            "linked" => std::fs::hard_link(&kept, file(root)).unwrap(),
+            "link" => symlink(&kept, file(root)).unwrap(),
+            "leftover" => std::fs::write(temporary(root), [3; 9]).unwrap(),
+            _ => {}
+        }
+        let was_there = !matches!(case, "none" | "leftover");
+        let owner = Owner::take(root).unwrap();
+        assert_eq!(remove(&owner).unwrap(), was_there, "{case}");
+        assert!(std::fs::symlink_metadata(file(root)).is_err(), "{case}");
+        assert!(!temporary(root).exists(), "{case}");
+        assert_eq!(std::fs::read(&kept).unwrap(), [9; 32], "{case}");
+        assert!(!remove(&owner).unwrap(), "{case}: a second run");
+
+        let seal = started(root);
+        let sealing = seal.sealing().unwrap();
+        assert_seals(root, &seal, &sealing);
+        assert_ne!(std::fs::read(file(root)).unwrap(), [3; 32], "{case}");
+    }
+    let empty = tempfile::tempdir().unwrap();
+    let owner = Owner::take(empty.path()).unwrap();
+    assert!(!remove(&owner).unwrap(), "no directory of secrets");
+}
+
+/// A directory at the name stays, and the removal fails. A removal that a step stopped fails too, and the next one
+/// ends it, with the sync also where the file went before. Break: leave the sync out where no file was there.
+#[test]
+fn a_removal_that_failed_ends_at_the_next_one() {
+    let dir = tempfile::tempdir().unwrap();
+    directories(dir.path());
+    std::fs::create_dir(file(dir.path())).unwrap();
+    let files = Files::new(dir.path().to_owned());
+    assert_eq!(remove_of(&files).unwrap_err().step, Step::Remove);
+    std::fs::remove_dir(file(dir.path())).unwrap();
+
+    for (step, when, there) in [
+        (Step::RemoveLeftover, When::Before, true),
+        (Step::Remove, When::Before, true),
+        (Step::Remove, When::After, false),
+        (Step::SyncAccounts, When::Before, false),
+        (Step::SyncRoot, When::Before, false),
+    ] {
+        put(dir.path(), &[3; 32]);
+        files.faults.fail(step, when);
+        remove_of(&files).unwrap_err();
+        assert_eq!(file(dir.path()).exists(), there, "{step:?} {when:?}");
+        files.faults.clear();
+        assert_eq!(remove_of(&files).unwrap(), there, "{step:?} {when:?}");
+        assert!(
+            files.faults.seen().contains(&Step::SyncAccounts),
+            "{step:?}"
+        );
+        files.faults.clear();
+    }
+}

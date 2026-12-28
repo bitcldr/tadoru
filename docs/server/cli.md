@@ -478,6 +478,9 @@ tadoru accounts remove alice
 # Turn an account off, and on again.
 tadoru accounts disable bob
 tadoru accounts enable bob
+
+# Take the second factor of an account away, for a person whose phone is lost.
+tadoru accounts totp-off bob
 ```
 
 | Command              | Argument | Options                                              |
@@ -488,6 +491,8 @@ tadoru accounts enable bob
 | `password <name>`    | A name   | `--password-file PATH`                               |
 | `disable <name>`     | A name   |                                                      |
 | `enable <name>`      | A name   |                                                      |
+| `totp-off <name>`    | A name   |                                                      |
+| `totp-off --all`     |          |                                                      |
 | `remove <name>`      | A name   |                                                      |
 
 `ROLE` is `admin`, `operator`, `viewer` or `limited`. The list shows the role of each account and, after `in`, each
@@ -498,7 +503,7 @@ A password comes from a file rather than an argument, because an argument is in 
 list and in the shell's history. `add` without one makes an account that cannot log in
 until somebody sets a password.
 
-Each of them works while the server runs. The API does the same over HTTP, for a browser or a
+Each of them works while the server runs, except `totp-off --all`. The API does the same over HTTP, for a browser or a
 script that has a token.
 
 `accounts password` sets a password without the one being replaced, which is what makes it
@@ -511,6 +516,13 @@ on again, and its tokens work again at once. The line of each command says how m
 how many tokens work again. If the account already is off or on, the line says so, nothing changes, and
 the exit code is 0. The last administrator who can log in cannot be turned off, and the exit code is then 1.
 [Turn an account off](accounts.md#turn-an-account-off) says what to do after a leak.
+
+`accounts totp-off <name>` takes the second factor and the recovery codes of the account away and ends its sessions.
+Its API tokens stay. If the account has no second factor, the line says so, nothing changes, and the exit code is 0.
+`accounts totp-off --all` does it for every account, and then removes the key that seals the second factors. It needs
+the server stopped, and it waits for a backup that runs. It first says how many accounts have a second factor or a
+recovery code. If a step fails, the exit code is 1, and a second run ends the work.
+[Take a second factor away](accounts.md#take-a-second-factor-away) says when to use each.
 
 ## `tadoru audit`
 

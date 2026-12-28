@@ -624,6 +624,35 @@ tadoru accounts enable bob
 
 A new password does not turn the account on.
 
+### Take a second factor away
+
+No page and no route of this build sets up a second factor yet. The command for the way back comes first.
+
+If a person lost the phone and the recovery codes, take the second factor away on the host of the server. The server can
+run:
+
+```bash
+tadoru accounts totp-off bob
+```
+
+The password alone opens the account after that. The command also removes the recovery codes and ends the sessions of the
+account. The API tokens, the role and the password stay. It needs no proof, because whoever runs it can write the file of
+the accounts. The history has a row `totp-off`.
+
+If the file `secrets/accounts/seal.key` leaked, somebody can compute the codes of every phone. Then take all second
+factors away and remove the key:
+
+1. Stop the server.
+2. Run `tadoru accounts totp-off --all`.
+3. Start the server, and have each person set up a second factor again.
+4. Look through the API tokens, because the command keeps them. Revoke each one that you do not know.
+
+The command removes the second factors first and the key last. If it stops in between, run it again. It keeps the key
+while a second factor is left. The next second factor that somebody sets up makes a new key.
+
+An archive from before the command holds the old second factors, and one with a passphrase can hold the old key. So run
+`tadoru accounts totp-off --all` again after a restore of such an archive.
+
 ## What a removal leaves in the file
 
 A removed account, a new password, a logout, a session that ran out and a revoked token remove

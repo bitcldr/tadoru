@@ -284,6 +284,7 @@ pub enum AccountChangeAction {
     GroupRight,
     Disable,
     Enable,
+    TotpOff,
     /// A word of a newer build, which this one does not know.
     Unknown,
 }
@@ -310,6 +311,7 @@ impl From<Option<state::AccountAction>> for AccountChangeAction {
             Some(Action::GroupRight) => Self::GroupRight,
             Some(Action::Disable) => Self::Disable,
             Some(Action::Enable) => Self::Enable,
+            Some(Action::FactorOff) => Self::TotpOff,
             None => Self::Unknown,
         }
     }
@@ -903,6 +905,7 @@ mod tests {
             (AccountAction::GroupRight, "group-right"),
             (AccountAction::Disable, "disable"),
             (AccountAction::Enable, "enable"),
+            (AccountAction::FactorOff, "totp-off"),
         ];
         assert_eq!(actions.map(|(action, _)| action), AccountAction::ALL);
         for (action, literal) in actions {

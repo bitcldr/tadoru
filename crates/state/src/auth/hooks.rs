@@ -121,11 +121,32 @@ pub fn put_second_factor(
     )
 }
 
+/// Store a second factor for `account` whose seal opens with no key. It is on where `confirmed` has a time, and
+/// else a seed that waits for its first code.
+///
+/// # Errors
+///
+/// The errors of the store.
+pub fn put_closed_factor(
+    store: &super::AuthStore,
+    account: &str,
+    confirmed: Option<tadoru_core::UnixSeconds>,
+) -> Result<(), crate::StoreError> {
+    let factor = super::SecondFactor {
+        id: super::FactorId([7; 16]),
+        sealed: super::SealedSeed([1; super::SealedSeed::LEN]),
+        confirmed_at: confirmed,
+        last_step: tadoru_core::totp::TotpStep::new(0),
+        created_at: tadoru_core::UnixSeconds::new(1),
+    };
+    put_second_factor(store, account, &factor)
+}
+
 /// What the tests of another crate need of the account store. Only the feature `test-support`
 /// builds it, and only in a build with debug assertions.
 #[cfg(all(debug_assertions, feature = "test-support"))]
 pub mod testing {
-    pub use super::put_second_factor;
+    pub use super::{put_closed_factor, put_second_factor};
     // The two that open the state file with a connection of their own are with the open of the
     // state file, the one module that names the file.
     pub use crate::state_file::testing::{WriteHeld, break_table, hold_writes};

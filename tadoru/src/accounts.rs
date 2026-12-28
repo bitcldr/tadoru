@@ -69,6 +69,18 @@ pub enum AccountCommand {
     Disable { name: String },
     /// Turn an account on again. Its API tokens work again at once.
     Enable { name: String },
+    /// Take the second factor away from an account, or from every account.
+    ///
+    /// This is the way back where a phone is lost. The recovery codes of the account go too, and its
+    /// sessions end. The password alone opens the account then. Its API tokens stay.
+    TotpOff {
+        #[arg(required_unless_present = "all")]
+        name: Option<String>,
+        /// Every account, and the key that seals the second factors. This is for after a leak of that
+        /// key, and it needs the server stopped.
+        #[arg(long, conflicts_with = "name")]
+        all: bool,
+    },
     /// Remove an account, its tokens and its sessions.
     Remove { name: String },
 }
@@ -130,30 +142,16 @@ pub(crate) fn with_store(command: AccountCommand, roots: &Roots, now: i64) -> Re
         AccountCommand::Enable { name } => {
             Box::new(move |store| turn(store, roots, &name, false, now))
         }
+        AccountCommand::TotpOff { name: None, .. } => return every_factor_off(roots, now),
+        AccountCommand::TotpOff {
+            name: Some(name), ..
+        } => Box::new(move |store| factor_off(store, &name, now)),
         AccountCommand::Remove { name } => Box::new(move |store| remove(store, &name, now)),
     };
 
     // Before any lock file is made: a state root that no start made gets no file from here.
     made_by_a_start(roots)?;
-
-    // The lock of the accounts, shared, before anything opens the state file, and held until the
-    // store has closed: `held` is declared before `store`, so it drops after it. A restore holds it
-    // exclusive from its claim on the state root to its end, and replaces the state file in between,
-    // so a command beside it would change a database that is about to go, or leave its write-ahead
-    // log beside the restored one. So this refuses at once rather than waiting for a restore that
-    // can take minutes, and refuses too where a restore waits for the commands that hold the lock
-    // (its gate). A read refuses too: its open makes the files of the write-ahead log, and can
-    // migrate. Nothing in this function starts another process, which would keep the
-    // lock past this one ([`state::auth_lock`]).
-    let _held = match shared_now(&roots.state.path).map_err(|error| error.to_string())? {
-        state::auth_lock::Shared::Held(held) => held,
-        state::auth_lock::Shared::Busy => return Err(restore_running(roots)),
-    };
-    // A restore that stopped half-way lets the lock go and leaves its mark. Under the shared lock no
-    // restore can write the mark or clear it, so this answer holds for the whole command.
-    if state::backup::unfinished(&roots.state.path) {
-        return Err(restore_unfinished(roots));
-    }
+    let _held = beside_no_restore(roots)?;
 
     // No lock of the state root, for a read or for a write. These commands work beside a running
     // server, which holds no lock of the accounts.
@@ -178,6 +176,29 @@ pub(crate) fn with_store(command: AccountCommand, roots: &Roots, now: i64) -> Re
     }
     held_for_tests();
     outcome
+}
+
+/// The lock of the accounts for one command, or the refusal beside a restore.
+fn beside_no_restore(roots: &Roots) -> Result<state::auth_lock::AuthLock, String> {
+    // The lock of the accounts, shared, before anything opens the state file, and held until the
+    // store has closed: the caller declares it before the store, so it drops after it. A restore holds it
+    // exclusive from its claim on the state root to its end, and replaces the state file in between,
+    // so a command beside it would change a database that is about to go, or leave its write-ahead
+    // log beside the restored one. So this refuses at once rather than waiting for a restore that
+    // can take minutes, and refuses too where a restore waits for the commands that hold the lock
+    // (its gate). A read refuses too: its open makes the files of the write-ahead log, and can
+    // migrate. No account command starts another process, which would keep the
+    // lock past this one ([`state::auth_lock`]).
+    let held = match shared_now(&roots.state.path).map_err(|error| error.to_string())? {
+        state::auth_lock::Shared::Held(held) => held,
+        state::auth_lock::Shared::Busy => return Err(restore_running(roots)),
+    };
+    // A restore that stopped half-way lets the lock go and leaves its mark. Under the shared lock no
+    // restore can write the mark or clear it, so this answer holds for the whole command.
+    if state::backup::unfinished(&roots.state.path) {
+        return Err(restore_unfinished(roots));
+    }
+    Ok(held)
 }
 
 /// The gate and the lock of the accounts, shared with no wait.
@@ -529,10 +550,7 @@ fn turn(store: &AuthStore, roots: &Roots, name: &str, off: bool, now: i64) -> Re
 /// name that it has now, and by `asked` too where a rename landed in between.
 fn turned(asked: &str, account: &state::Account, switched: Option<state::Switched>) -> String {
     let name = &account.name;
-    let who = match name == asked {
-        true => name.clone(),
-        false => format!("the account that was called {asked} is called {name} now, and it"),
-    };
+    let who = who(asked, account);
     match switched {
         None => {
             let state = match account.disabled_at {
@@ -542,11 +560,7 @@ fn turned(asked: &str, account: &state::Account, switched: Option<state::Switche
             format!("{who} is {state} already, so nothing changed")
         }
         Some(state::Switched::Off { sessions }) => {
-            let sessions = match sessions {
-                0 => String::from("No session was open"),
-                1 => String::from("1 session ended"),
-                many => format!("{many} sessions ended"),
-            };
+            let sessions = sessions_ended(sessions);
             format!(
                 "{who} is off now. {sessions}, and the API tokens of the account rest until \
                  `tadoru accounts enable {name}`"
@@ -570,6 +584,134 @@ fn turned(asked: &str, account: &state::Account, switched: Option<state::Switche
 /// What no command meets, because the host stands behind each write of one.
 fn unproved() -> String {
     String::from("the write asked for a proof of a person, so nothing was written")
+}
+
+/// Take the second factor of one account away. The key that seals the second factors stays, because the one of
+/// another account can need it.
+fn factor_off(store: &AuthStore, name: &str, now: i64) -> Result<(), String> {
+    let account = found(store, name)?;
+    let removed = store
+        .remove_factor(&account.id, &by_the_command_line(), UnixSeconds::new(now))
+        .map_err(|error| error.to_string())?;
+    match removed {
+        state::FactorRemoved::Missing => return Err(no_such_account(name)),
+        state::FactorRemoved::Nothing(account) => println!(
+            "{} has no second factor, so nothing changed",
+            who(name, &account)
+        ),
+        state::FactorRemoved::Applied { account, sessions } => println!(
+            "{} has no second factor now, and no recovery code. {}, and the API tokens stay. The password \
+             alone opens the account",
+            who(name, &account),
+            sessions_ended(sessions)
+        ),
+    }
+    Ok(())
+}
+
+/// The way out where a server holds the state root.
+const FACTORS_WAY_OUT: &str = "Stop the server, then run this command again. To take the second factor of one \
+                               account away, use `tadoru accounts totp-off NAME`, which works beside the server";
+
+/// Take the second factor of every account away, and then the key that seals them. The rows go first: a stop
+/// between the two leaves a key that seals nothing, and a second run removes it. The other order leaves factors
+/// that nothing opens.
+fn every_factor_off(roots: &Roots, now: i64) -> Result<(), String> {
+    // The locks of a restore, in its order. With the first one, no server runs and none starts.
+    let owner = crate::cli::claim(roots, FACTORS_WAY_OUT)?;
+    let _held = beside_no_restore(roots)?;
+    // A backup copies the accounts first and the key later, so this waits for one that copies.
+    let state_root = &roots.state.path;
+    let _backups = state::prune_lock::PruneLock::take_waiting(state_root, || {
+        eprintln!(
+            "tadoru accounts: a backup of this state root still copies it, and holds {}. This waits for the \
+             backup to finish",
+            state_root.join(state::prune_lock::FILE).display()
+        );
+    })
+    .map_err(|error| error.to_string())?;
+
+    let store = AuthStore::open(state_root).map_err(|error| error.to_string())?;
+    println!(
+        "{}",
+        holding(store.factor_holders().map_err(|error| error.to_string())?)
+    );
+    let removed = store
+        .remove_every_factor(&by_the_command_line(), UnixSeconds::new(now))
+        .map_err(|error| format!("{error}. Nothing changed, and the key stays"))?;
+    if removed.accounts > 0 {
+        println!(
+            "their second factors and recovery codes are gone. {}, and the API tokens stay",
+            sessions_ended(removed.sessions)
+        );
+    }
+    if let Some(line) = tasks::auth_log::pending_line(&store) {
+        eprintln!("tadoru accounts: {line}");
+    }
+    held_for_tests();
+    key_off(&store, &owner)?;
+    if removed.accounts > 0 {
+        println!(
+            "start the server, and have each person set up a second factor again. An archive from before this \
+             brings the old ones back, so run this again after a restore of one"
+        );
+    }
+    Ok(())
+}
+
+/// Take the key away that seals the second factors, once no row stands under it.
+fn key_off(store: &AuthStore, owner: &state::owner::Owner) -> Result<(), String> {
+    let left = store.factor_holders().map_err(|error| {
+        format!("whether a second factor is left could not be read, so the key stays: {error}")
+    })?;
+    if left > 0 {
+        return Err(format!(
+            "{}, so the key that seals them stays. Run this again",
+            holding(left)
+        ));
+    }
+    let key = front::secrets::seal_key::remove(owner).map_err(|failed| {
+        format!(
+            "no account has a second factor now, but the key that sealed them can still be there: {failed}. \
+             Correct that, then run this again"
+        )
+    })?;
+    println!(
+        "{}",
+        match key {
+            true =>
+                "the key that sealed the second factors is gone. The next one that somebody sets up makes a new key",
+            false => "no key that seals second factors was there",
+        }
+    );
+    Ok(())
+}
+
+/// How many accounts have something of a second factor.
+fn holding(accounts: usize) -> String {
+    match accounts {
+        0 => String::from("no account has a second factor or a recovery code"),
+        1 => String::from("1 account has a second factor or a recovery code"),
+        many => format!("{many} accounts have a second factor or a recovery code"),
+    }
+}
+
+/// How many sessions a change ended.
+fn sessions_ended(sessions: usize) -> String {
+    match sessions {
+        0 => String::from("No session was open"),
+        1 => String::from("1 session ended"),
+        many => format!("{many} sessions ended"),
+    }
+}
+
+/// The account by the name that it has now, and by `asked` too where a rename landed in between.
+fn who(asked: &str, account: &state::Account) -> String {
+    let name = &account.name;
+    match name == asked {
+        true => name.clone(),
+        false => format!("the account that was called {asked} is called {name} now, and it"),
+    }
 }
 
 fn set_password(store: &AuthStore, name: &str, verifier: &str, now: i64) -> Result<(), String> {
