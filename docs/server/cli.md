@@ -1398,7 +1398,8 @@ the lines of one.
 
 Before you take `--leave`, remove the DS record from the parent zone, and wait until each cache dropped
 it. While a resolver that checks signatures still has that record, it refuses the zone. An edit of
-`zone.toml` cannot end a signing, and the refusal of such an edit names this command.
+`zone.toml` ends a signing only after the server saw for the whole wait that the parent has no DS record. The
+refusal of an earlier edit says what is missing.
 
 The key file of a signing that ended signs nothing again, so `--serve` refuses it and says how to
 give the zone a new key.

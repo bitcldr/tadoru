@@ -38,7 +38,8 @@ To use a key of your own, import it first and then turn signing on:
 tadoru zone signing import home-arpa --key-file key.pem
 ```
 
-The server makes no RSA key, so a zone with RSA needs an import. [`tadoru zone`](cli.md#tadoru-zone) says
+For a key of Ed25519 or RSA, give `--algorithm ed25519` or `--algorithm rsasha256` to both commands. The
+server makes no RSA key, so a zone with RSA needs an import. [`tadoru zone`](cli.md#tadoru-zone) says
 what forms of a key the command takes, and what it does for each state of a zone.
 
 ## Add the DS record
@@ -49,9 +50,16 @@ wait is always 7 days. When the state is `add now`, add the record. The command 
 
 If you lowered a TTL of more than 4 days right before you signed the zone, wait until that old TTL is over too.
 
-A private name, such as `corp.lan` or a name below `home.arpa`, has no public parent. Give its DS record to
-the resolvers that check the zone, as a trust anchor. The server cannot see such an anchor. Before you end the
-signing or give the zone a new key, change each anchor yourself.
+A name at or below `internal`, `home.arpa`, `test` or `local`, and a reverse zone of private or link-local
+addresses, has no public parent. When the state is `add now`, give its DS record to the resolvers that check
+the zone, as a trust anchor.
+
+Another private name, such as `corp.lan`, stays in `wait`, because the server cannot know all servers of the
+zone. There, make sure that each server has the signed zone. Then wait 7 days, and give the record to the
+resolvers. The 7 days are the longest time that a resolver keeps an answer.
+
+The server cannot see a trust anchor. Before you end the signing or give the zone a new key, change each
+anchor yourself.
 
 ## Keep the zone signed
 
@@ -68,6 +76,9 @@ A backup takes the key of each signed zone, sealed with your passphrase
 passphrase file too. Exit code 3 means that it wrote no keys, so treat it as a failed backup. Make a backup
 after each new key, because an older archive holds the older key or none.
 
+A new key moves the key file of before to `keys.retired-<number>.toml`. No backup has that file. While the
+parent can still name its key, copy it to a safe place yourself.
+
 ## A held zone
 
 The server holds a name where nothing says which key the parent names. A held name answers SERVFAIL, and so
@@ -76,21 +87,30 @@ the signing lost. A hold never ends by time. The server ends it by itself only w
 [Signing: `[signing]`](configuration.md#signing-signing) has the whole rule.
 
 You can end a hold by hand. Start the server, and run the command below. It prints DS records. Compare them
-with the ones of the parent, and only then type the name:
+with the ones of the parent:
 
 ```bash
 tadoru zone signing override example.org --serve
 ```
 
+Go on only if the parent has a DS record of this key file, or no DS record. Then type the name. If the parent
+has only other DS records, type nothing. Put the right key file back, or give the zone a new key.
+
 With the server stopped, `--serve` works only for a zone that has a signed version on disk. The command has
 two more ways. `--leave` ends the signing. `--delete-zone` deletes a signed zone whose records do not read,
 with its files. Without a terminal, give the name in `--confirm`.
 
+Before `--delete-zone`, copy the files of the zone. If a backup has the journal of the zone, restore that file
+first, with the server stopped, because you can then possibly keep the zone. If you make the zone again, give
+it another ID.
+
 A key file from a backup can be older than the DS record of the parent. Resolvers then refuse the zone. Where
 the name has no key file, restore again with the passphrase. If the archive has no key, give the zone a new one
-with `tadoru zone signing import` or `tadoru zone signing on <zone-id> --new-key`, then run `--serve`. A new
-key needs a new DS record. [Troubleshooting](troubleshooting.md#a-zone-that-the-serial-witness-stops) gives the
-waits under `signing-held:`. Follow them, or resolvers refuse the zone.
+with `tadoru zone signing import` or `tadoru zone signing on <zone-id> --new-key`.
+
+For a new key, first delete the old DS record at the parent and wait. Follow the five steps below the table in
+[Troubleshooting](troubleshooting.md#a-zone-that-the-serial-witness-stops), in their order. The new DS record
+comes last.
 
 ## Restore on the same machine
 
@@ -119,21 +139,29 @@ A resolver that still has the DS record refuses an unsigned answer. So the DS re
 1. Remove each DS record of the zone at the parent, and each trust anchor.
 2. Set `enabled = false` in `[signing]`, with `tadoru config edit zones/<zone-id>/zone.toml`. The server
    refuses this while the parent can still have the record, and says what is missing. The wait is at least 7
-   days, and longer for a long TTL. When the server sees each server of the parent without the record, the
-   wait begins.
+   days, or 10 days where the server never saw the TTL of the DS record. It is longer for a long TTL. When the
+   server sees each server of the parent without the record, the wait begins.
 3. Send the change again after the wait. The server then serves the zone unsigned.
 
-For a private name, and where a `[[forward]]` or a stub covers the parent, the server cannot look at the
-parent. There, and to end the signing now, run `tadoru zone signing override <apex> --leave`. Resolvers that
-still have the DS record then refuse the zone. After `--leave` or `--delete-zone`, this version refuses to
-sign the same name again.
+For a name of local use, such as one below `home.arpa`, the server cannot look at the parent. Remove each
+trust anchor, and run `tadoru zone signing override <apex> --leave`. For another private name, such as
+`corp.lan`, the steps above work.
+
+Where a `[[forward]]` or a stub covers the name or its parent, the server cannot look at the parent either.
+There, the server counts no wait, so count it yourself. From the moment when no server of the parent has the
+record, wait 7 days, or the largest TTL that the record had and 3 days where that is longer. Then run
+`tadoru zone signing override <apex> --leave`. If you run it earlier, each resolver that still has the DS
+record refuses the zone.
+
+You can also run `--leave` to end the signing now. Resolvers that still have the DS record then refuse the
+zone. After `--leave` or `--delete-zone`, this version refuses to sign the same name again.
 
 `enabled = false` at the top of `zone.toml` turns off the whole zone, and each name answers SERVFAIL.
 
 ## Go back to an older build
 
-An older build refuses the state root and the archives of this build, and it refuses `[signing]`. So for each
-signed zone:
+Do not run an older build on the state root of this build. Some builds refuse it, and some start and serve old
+files. An older build also refuses `[signing]`. So for each signed zone:
 
 1. Turn signing off with this build, and remove the `[signing]` table from `zone.toml`.
 2. Ask each secondary for its SOA record and its DNSKEY records. When each one has the unsigned zone, go on.
