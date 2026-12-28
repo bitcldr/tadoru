@@ -9,14 +9,14 @@ use std::sync::Arc;
 use axum::http::StatusCode;
 
 use super::Held;
-use super::code::{self, Judge, Judged, Refused};
+use super::code::{self, Judge, Judged, Refused, Whence};
 use super::first_admin::Refusal;
 use super::login::{
-    busy_hashing, factor_refused, factor_unread, factor_unread_again, hooks, waiting_to_hash,
+    busy_hashing, factor_refused, factor_unread, factor_unread_again, waiting_to_hash,
 };
 use crate::ApiState;
 use crate::auth::{self, Caller, How, Reservation};
-use crate::guard::{Charge, Client};
+use crate::guard::Charge;
 use crate::problem::Problem;
 
 /// What you show again before a change that outlives your session: the current password of your own account. A
@@ -44,24 +44,25 @@ impl std::fmt::Debug for Proof {
 }
 
 /// A person who showed a right proof, before the write that it is for.
-pub(super) struct Person<'a> {
+pub(super) struct Person {
     /// What the write takes.
     pub(super) proved: state::PersonProved,
     /// The place of the try in the counts. The route settles it by what the write found, and drops it where
     /// nothing says, so a try that made nothing clears no failure of before.
-    pub(super) attempt: Attempt<'a>,
+    pub(super) attempt: Attempt,
 }
 
 /// The try of a person whose password was right, until the write says what became of it.
-pub(super) struct Attempt<'a> {
-    place: Reservation<'a>,
+pub(super) struct Attempt {
+    place: Reservation,
     /// The right code, where the account has a second factor.
     code: Option<code::Counted>,
+    whence: Whence,
     /// The id and the name of the account.
     account: (String, String),
 }
 
-impl Attempt<'_> {
+impl Attempt {
     /// The write is done.
     pub(super) fn succeeded(self) {
         self.place.succeeded();
@@ -74,7 +75,13 @@ impl Attempt<'_> {
     pub(super) fn code_used(self, state: &ApiState) -> Problem {
         let (id, name) = &self.account;
         match self.code {
-            Some(code) => refused(state, code.used_before(), self.place, (id, name)),
+            Some(code) => refused(
+                state,
+                code.used_before(),
+                self.place,
+                (id, name),
+                self.whence,
+            ),
             None => moved(),
         }
     }
@@ -89,13 +96,13 @@ impl Attempt<'_> {
 }
 
 /// The proof of a request that can come without one, on its way through the write.
-pub(super) struct Shown<'a> {
+pub(super) struct Shown {
     /// What the write takes. It goes to the thread of the write, and the try stays here.
     pub(super) proved: Option<state::PersonProved>,
-    attempt: Option<Attempt<'a>>,
+    attempt: Option<Attempt>,
 }
 
-impl Shown<'_> {
+impl Shown {
     /// The write is done.
     pub(super) fn succeeded(self) {
         if let Some(attempt) = self.attempt {
@@ -127,20 +134,20 @@ impl Shown<'_> {
 
 /// Check the proof of a request where one came. The write decides whether it needs one, so a wrong password is
 /// refused here in any case.
-pub(super) async fn shown<'a>(
-    state: &'a ApiState,
+pub(super) async fn shown(
+    state: &ApiState,
     caller: &Caller,
-    client: Client,
+    whence: Whence,
     charge: Option<axum::Extension<Arc<Charge>>>,
     proof: Option<Proof>,
-) -> Result<Shown<'a>, Problem> {
+) -> Result<Shown, Problem> {
     let Some(proof) = proof else {
         return Ok(Shown {
             proved: None,
             attempt: None,
         });
     };
-    let Person { proved, attempt } = self::proved(state, caller, client, charge, proof).await?;
+    let Person { proved, attempt } = self::proved(state, caller, whence, charge, proof).await?;
     Ok(Shown {
         proved: Some(proved),
         attempt: Some(attempt),
@@ -201,24 +208,24 @@ pub(super) fn session_alone(caller: &Caller) -> Result<(), Problem> {
 
 /// Check `proof` for the person behind `caller`. A wrong password counts as a failed login does, under
 /// the keys of a change of one's own password.
-pub(super) async fn proved<'a>(
-    state: &'a ApiState,
+pub(super) async fn proved(
+    state: &ApiState,
     caller: &Caller,
-    client: Client,
+    whence: Whence,
     charge: Option<axum::Extension<Arc<Charge>>>,
     proof: Proof,
-) -> Result<Person<'a>, Problem> {
+) -> Result<Person, Problem> {
     session_alone(caller)?;
     let Some(credential) = caller.credential() else {
         return Err(moved());
     };
-    let judge = Judge::new(state, code::read(proof.code)?);
+    let judge = Judge::new(state, code::read(proof.code, PROOF_FIELD)?);
     let password = tadoru_core::Secret::new(proof.password);
 
     // It checks before the wait for the hash and reserves after it, as a login does.
     let keys = auth::Key::of(
         auth::Class::Login,
-        client.0,
+        whence.client.0,
         &format!("account {}", caller.id),
     );
     state.attempts.check(&keys)?;
@@ -240,46 +247,65 @@ pub(super) async fn proved<'a>(
         return Err(busy_hashing());
     };
     let attempt = state.attempts.allow(&keys)?;
-    let (id, name) = (account.id.clone(), account.name.clone());
     let held = Held::of(charge);
-    let store = std::sync::Arc::clone(&state.auth);
-    let checked = tokio::task::spawn_blocking(move || {
-        let _permit = permit;
-        let _held = held.begin();
-        let checked = state::PasswordChecked::by_password(credential, &account, &password);
-        let late = factor_unread_again(&store, &account.id);
-        checked.map(|checked| {
-            let judged = with_code(checked?, unread || late, &judge, &account);
-            hooks::judged(&store, &account.id);
-            Some(judged)
-        })
-    })
-    .await;
-    match checked {
-        Ok(Ok(Some(WithCode::Unread))) => {
-            factor_refused(&name);
-            Err(wrong(state, attempt, (&id, &name)))
+    let state = state.clone();
+    let work = async move {
+        let checked = {
+            let (store, account) = (Arc::clone(&state.auth), account.clone());
+            tokio::task::spawn_blocking(move || {
+                let _permit = permit;
+                let _held = held.begin();
+                let checked = state::PasswordChecked::by_password(credential, &account, &password);
+                (checked, factor_unread_again(&store, &account.id))
+            })
+            .await
+        };
+        let who = (account.id.as_str(), account.name.as_str());
+        let (checked, late) = match checked {
+            Ok((Ok(Some(checked)), late)) => (checked, late),
+            Ok((Ok(None), _)) => return Err(wrong(&state, attempt, who)),
+            // A verifier this build cannot read is damage and not a wrong password, the same as it is at login.
+            Ok((Err(problem), _)) => {
+                return Err(Refusal::Damaged(problem.to_string()).into_problem());
+            }
+            Err(error) => {
+                return Err(Problem::storage(
+                    "The password could not be checked",
+                    crate::problem::ended(&error),
+                ));
+            }
+        };
+        match with_code(checked, unread || late, judge, &state, &account).await? {
+            WithCode::Unread => {
+                factor_refused(who.1);
+                Err(wrong(&state, attempt, who))
+            }
+            WithCode::Refused(why) => Err(refused(&state, why, attempt, who, whence)),
+            WithCode::Right(checked, code) => {
+                let proved = state::PersonProved::of(*checked).ok_or_else(moved)?;
+                Ok(Person {
+                    proved,
+                    attempt: Attempt {
+                        place: attempt,
+                        code,
+                        whence,
+                        account: (account.id, account.name),
+                    },
+                })
+            }
         }
-        Ok(Ok(Some(WithCode::Refused(why)))) => Err(refused(state, why, attempt, (&id, &name))),
-        Ok(Ok(Some(WithCode::Right(checked, code)))) => match state::PersonProved::of(*checked) {
-            Some(proved) => Ok(Person {
-                proved,
-                attempt: Attempt {
-                    place: attempt,
-                    code,
-                    account: (id, name),
-                },
-            }),
-            None => Err(moved()),
-        },
-        Ok(Ok(None)) => Err(wrong(state, attempt, (&id, &name))),
-        // A verifier this build cannot read is damage and not a wrong password, the same as it is at login.
-        Ok(Err(problem)) => Err(Refusal::Damaged(problem.to_string()).into_problem()),
-        Err(error) => Err(Problem::storage(
-            "The password could not be checked",
+    };
+    ended(auth::to_its_end(work).await)?
+}
+
+/// What a request did in its task ([`auth::to_its_end`]), or the answer to a task that did not end by itself.
+pub(super) fn ended<T>(ran: Result<T, tokio::task::JoinError>) -> Result<T, Problem> {
+    ran.map_err(|error| {
+        Problem::storage(
+            "The request did not come to its end",
             crate::problem::ended(&error),
-        )),
-    }
+        )
+    })
 }
 
 /// What a right password is worth, with the code that came beside it.
@@ -292,16 +318,17 @@ pub(super) enum WithCode {
 }
 
 /// Judge the code beside the right password `checked` of `account`. `unread` is what the asks for the factor said.
-pub(super) fn with_code(
+pub(super) async fn with_code(
     checked: state::PasswordChecked,
     unread: bool,
-    judge: &Judge,
+    judge: Judge,
+    state: &ApiState,
     account: &state::Account,
-) -> WithCode {
+) -> Result<WithCode, Problem> {
     if unread {
-        return WithCode::Unread;
+        return Ok(WithCode::Unread);
     }
-    match judge.judge(account) {
+    Ok(match judge.judged(state, account).await? {
         Judged::NoFactor => WithCode::Right(Box::new(checked), None),
         // A code of another account cannot come from this judge.
         Judged::Right(right) => match checked.with_code(right.checked) {
@@ -310,7 +337,7 @@ pub(super) fn with_code(
         },
         Judged::Refused(why) => WithCode::Refused(why),
         Judged::Unread => WithCode::Unread,
-    }
+    })
 }
 
 /// The refusal of the code beside a right password, which names the proof, so a form shows it there and the session
@@ -318,15 +345,16 @@ pub(super) fn with_code(
 pub(super) fn refused(
     state: &ApiState,
     why: Refused,
-    attempt: Reservation<'_>,
+    attempt: Reservation,
     account: (&str, &str),
+    whence: Whence,
 ) -> Problem {
-    why.answer(state, attempt, account, Some(PROOF_FIELD))
+    why.answer(state, attempt, account, whence, Some(PROOF_FIELD))
 }
 
 /// The refusal of a guess at the password of `account`, its id and its name. The count of the account reads it as a
 /// failed login.
-fn wrong(state: &ApiState, attempt: Reservation<'_>, account: (&str, &str)) -> Problem {
+fn wrong(state: &ApiState, attempt: Reservation, account: (&str, &str)) -> Problem {
     attempt.failed();
     auth::login_failed(state, Some(account));
     not_your_password()

@@ -37,7 +37,7 @@ mod reads;
 
 pub(crate) use guessed::Named;
 pub use reads::Reads;
-pub(crate) use reads::{read, with_budget};
+pub(crate) use reads::{read, to_its_end, with_budget};
 
 /// The session cookie of the socket.
 ///
@@ -1057,12 +1057,12 @@ fn unknown_token() -> Problem {
 
 /// The reservations of one try of a token or a session: those of the keys of its address, taken
 /// before the read of the store, and that of the key of its identifier, taken after it.
-struct Try<'a> {
-    origin: Reservation<'a>,
-    credential: Reservation<'a>,
+struct Try {
+    origin: Reservation,
+    credential: Reservation,
 }
 
-impl Try<'_> {
+impl Try {
     /// A wrong credential: a failure on every key.
     fn failed(self) {
         self.origin.failed();
@@ -1201,7 +1201,7 @@ async fn token_of(
 fn judge_token(
     token: Option<state::Token>,
     presented: &Presented,
-    attempt: Try<'_>,
+    attempt: Try,
     now: i64,
 ) -> Result<(String, Option<UnixSeconds>), Problem> {
     let refuse = unknown_token;
@@ -1261,7 +1261,7 @@ fn judge_session(
     session: Option<state::Session>,
     presented: &Presented,
     headers: &HeaderMap,
-    attempt: Try<'_>,
+    attempt: Try,
     now: i64,
     changes: Changes,
 ) -> Result<state::Session, Problem> {
@@ -1762,12 +1762,12 @@ impl Count {
 /// cancels leaks no reservation.
 #[derive(Debug)]
 #[must_use = "a reservation that is not settled counts nothing"]
-pub struct Reservation<'a> {
-    attempts: &'a Attempts,
+pub struct Reservation {
+    attempts: std::sync::Arc<Attempts>,
     keys: Vec<Key>,
 }
 
-impl Reservation<'_> {
+impl Reservation {
     /// A wrong credential: the reservation becomes a failure on each key.
     pub fn failed(mut self) {
         let keys = std::mem::take(&mut self.keys);
@@ -1807,7 +1807,7 @@ impl Reservation<'_> {
     }
 }
 
-impl Drop for Reservation<'_> {
+impl Drop for Reservation {
     fn drop(&mut self) {
         if self.keys.is_empty() {
             return;
@@ -1833,7 +1833,7 @@ impl Attempts {
     /// twice, or two keys that share a bucket, count once. It refuses with 429 as well where the
     /// tries in flight have no room for a new one, rather than grow past `TRACKED` or drop a key
     /// that matters.
-    pub fn allow(&self, keys: &[Key]) -> Result<Reservation<'_>, Problem> {
+    pub fn allow(self: &std::sync::Arc<Self>, keys: &[Key]) -> Result<Reservation, Problem> {
         let keys = normal(keys);
         let mut counted = self.locked();
         counted.retain(|_, count| count.reserved > 0 || count.since.elapsed() < WINDOW);
@@ -1850,7 +1850,7 @@ impl Attempts {
             count.reserved = count.reserved.saturating_add(1);
         }
         Ok(Reservation {
-            attempts: self,
+            attempts: std::sync::Arc::clone(self),
             keys,
         })
     }
@@ -1881,7 +1881,7 @@ impl Attempts {
     /// sends them reaches the limit of its keys as it would with wrong passwords. A failure on the
     /// count of the account would let refusals, which cost no hash, hold the account past it.
     pub(crate) fn account_open(
-        &self,
+        self: &std::sync::Arc<Self>,
         named: Named<'_>,
         address: Option<IpAddr>,
     ) -> Result<(), Problem> {
@@ -1949,7 +1949,7 @@ impl Attempts {
 
     /// [`Attempts::allow`] for identifiers on the socket, one key each, for a test.
     #[cfg(test)]
-    fn allow_ids(&self, whats: &[&str]) -> Result<Reservation<'_>, Problem> {
+    fn allow_ids(self: &std::sync::Arc<Self>, whats: &[&str]) -> Result<Reservation, Problem> {
         let keys: Vec<Key> = whats
             .iter()
             .flat_map(|what| Key::of(Class::Credential, None, what))
@@ -2524,7 +2524,7 @@ mod tests {
     }
 
     /// One wrong try: reserve, then fail.
-    fn fail(attempts: &Attempts, key: &str) {
+    fn fail(attempts: &std::sync::Arc<Attempts>, key: &str) {
         attempts.allow_ids(&[key]).expect("still allowed").failed();
     }
 
@@ -2532,7 +2532,7 @@ mod tests {
     /// when the identifier succeeds.
     #[test]
     fn too_many_failures_wait() {
-        let attempts = Attempts::default();
+        let attempts = std::sync::Arc::new(Attempts::default());
         for _ in 0..FAILURES {
             fail(&attempts, "t1");
         }
@@ -2547,7 +2547,7 @@ mod tests {
     /// reservation already took. The numbers are written out, so a change of `FAILURES` fails here.
     #[test]
     fn ten_wrong_tries_and_not_five_reach_the_limit() {
-        let attempts = Attempts::default();
+        let attempts = std::sync::Arc::new(Attempts::default());
         for _ in 0..9 {
             fail(&attempts, "alice");
         }
@@ -2560,7 +2560,7 @@ mod tests {
     /// A key twice in one attempt, or two long keys that share the bucket, count once.
     #[test]
     fn a_key_twice_counts_once() {
-        let attempts = Attempts::default();
+        let attempts = std::sync::Arc::new(Attempts::default());
         for _ in 0..9 {
             fail(&attempts, "x");
         }
@@ -2581,9 +2581,9 @@ mod tests {
     /// refused, and the map stays bounded.
     #[test]
     fn the_tries_in_flight_cannot_fill_the_map() {
-        let attempts = Attempts::default();
+        let attempts = std::sync::Arc::new(Attempts::default());
         let names: Vec<String> = (0..IN_FLIGHT).map(|n| format!("held{n}")).collect();
-        let held: Vec<Reservation<'_>> = names
+        let held: Vec<Reservation> = names
             .iter()
             .map(|name| attempts.allow_ids(&[name]).expect("room"))
             .collect();
@@ -2608,7 +2608,7 @@ mod tests {
     /// victim each cycle. Found by review.
     #[test]
     fn a_full_map_drops_the_oldest_key_at_the_limit_and_not_the_newest() {
-        let attempts = Attempts::default();
+        let attempts = std::sync::Arc::new(Attempts::default());
         for n in 0..(TRACKED - 1) {
             for _ in 0..10 {
                 fail(&attempts, &format!("t{n}"));
@@ -2637,7 +2637,7 @@ mod tests {
     /// the oldest of them. Found by review.
     #[test]
     fn a_full_map_drops_the_key_with_the_fewest_failures_first() {
-        let attempts = Attempts::default();
+        let attempts = std::sync::Arc::new(Attempts::default());
         for _ in 0..9 {
             fail(&attempts, "victim");
         }
@@ -2661,7 +2661,7 @@ mod tests {
     /// A refused attempt drops nothing from a full map.
     #[test]
     fn a_refusal_drops_nothing() {
-        let attempts = Attempts::default();
+        let attempts = std::sync::Arc::new(Attempts::default());
         for _ in 0..10 {
             fail(&attempts, "b");
         }
@@ -2749,7 +2749,7 @@ mod tests {
     #[test]
     fn the_first_refusal_of_a_window_logs() {
         let (kept, _logging) = crate::testing::capture();
-        let attempts = Attempts::default();
+        let attempts = std::sync::Arc::new(Attempts::default());
         let held: Vec<_> = (0..FAILURES)
             .map(|_| attempts.allow_ids(&["k"]).expect("room"))
             .collect();
@@ -2778,7 +2778,7 @@ mod tests {
 
     #[test]
     fn a_check_reserves_nothing() {
-        let attempts = Attempts::default();
+        let attempts = std::sync::Arc::new(Attempts::default());
         attempts.check_ids(&["alice"]).expect("nothing counted yet");
         assert!(attempts.locked().is_empty());
         for _ in 0..10 {
@@ -2792,7 +2792,7 @@ mod tests {
     /// twice and then right is not held up.
     #[test]
     fn a_success_forgets_the_failures() {
-        let attempts = Attempts::default();
+        let attempts = std::sync::Arc::new(Attempts::default());
         for _ in 0..(FAILURES - 1) {
             fail(&attempts, "t1");
         }
@@ -2808,8 +2808,8 @@ mod tests {
     /// tries still in flight, which then count as they settle.
     #[test]
     fn good_and_bad_tries_at_once_count_the_bad_ones() {
-        let attempts = Attempts::default();
-        let bad: Vec<Reservation<'_>> = (0..3)
+        let attempts = std::sync::Arc::new(Attempts::default());
+        let bad: Vec<Reservation> = (0..3)
             .map(|_| attempts.allow_ids(&["t1"]).expect("room"))
             .collect();
         let good = attempts.allow_ids(&["t1"]).expect("room");
@@ -2827,8 +2827,8 @@ mod tests {
     /// before one of them is counted.
     #[test]
     fn tries_in_flight_count_against_the_limit() {
-        let attempts = Attempts::default();
-        let held: Vec<Reservation<'_>> = (0..FAILURES)
+        let attempts = std::sync::Arc::new(Attempts::default());
+        let held: Vec<Reservation> = (0..FAILURES)
             .map(|_| attempts.allow_ids(&["t1"]).expect("room"))
             .collect();
         attempts
@@ -2847,7 +2847,7 @@ mod tests {
     /// the store, so a busy server locks nobody out.
     #[test]
     fn a_dropped_reservation_counts_nothing() {
-        let attempts = Attempts::default();
+        let attempts = std::sync::Arc::new(Attempts::default());
         for _ in 0..(FAILURES * 3) {
             drop(
                 attempts
@@ -2863,7 +2863,7 @@ mod tests {
     /// A refusal on a later key reserves nothing on the keys before it.
     #[test]
     fn a_refusal_on_one_key_reserves_nothing_on_the_others() {
-        let attempts = Attempts::default();
+        let attempts = std::sync::Arc::new(Attempts::default());
         for _ in 0..FAILURES {
             fail(&attempts, "full");
         }
@@ -2888,7 +2888,7 @@ mod tests {
     /// arrive before anything has authenticated the caller. Found by review.
     #[test]
     fn a_key_too_long_to_be_a_credential_shares_one_count() {
-        let attempts = Attempts::default();
+        let attempts = std::sync::Arc::new(Attempts::default());
         let long = |n: usize| format!("{}{n}", "a".repeat(KEY_LONGEST));
 
         for n in 0..FAILURES {
@@ -2987,7 +2987,7 @@ mod tests {
     /// names a prefix, or a name that names one, counts under its own key. Found by review.
     #[test]
     fn a_caller_cannot_spend_a_key_of_another_kind() {
-        let attempts = Attempts::default();
+        let attempts = std::sync::Arc::new(Attempts::default());
         let from = address("2001:db8:1:2::9");
         for id in [
             "2001:db8:1:2::/64",
@@ -3026,7 +3026,7 @@ mod tests {
     /// identifier at its limit of 10, though its count is higher.
     #[test]
     fn a_full_map_reads_the_limit_of_each_key() {
-        let attempts = Attempts::default();
+        let attempts = std::sync::Arc::new(Attempts::default());
         for n in 0..(TRACKED - 1) {
             for _ in 0..10 {
                 fail(&attempts, &format!("t{n}"));
@@ -3053,7 +3053,7 @@ mod tests {
     /// A console that polls with a good token from one address is never refused.
     #[test]
     fn a_hundred_good_tokens_from_one_address_all_answer() {
-        let attempts = Attempts::default();
+        let attempts = std::sync::Arc::new(Attempts::default());
         for _ in 0..100 {
             attempts
                 .allow(&Key::of(Class::Credential, address("192.0.2.7"), "tok"))
@@ -3067,7 +3067,7 @@ mod tests {
     /// though each token is new.
     #[test]
     fn thirty_one_bad_tokens_at_once_reach_the_limit_of_the_address() {
-        let attempts = Attempts::default();
+        let attempts = std::sync::Arc::new(Attempts::default());
         let names: Vec<String> = (0..31).map(|n| format!("tok{n}")).collect();
         let answers: Vec<_> = names
             .iter()
@@ -3090,7 +3090,7 @@ mod tests {
     /// clears the name but not the failures of its address.
     #[test]
     fn a_name_locked_from_one_address_is_open_from_another() {
-        let attempts = Attempts::default();
+        let attempts = std::sync::Arc::new(Attempts::default());
         let login = |from: &str| Key::of(Class::Login, address(from), "alice");
         for _ in 0..10 {
             attempts.allow(&login("198.51.100.9")).unwrap().failed();
@@ -3119,7 +3119,7 @@ mod tests {
     /// reaches its own.
     #[test]
     fn many_slash_64s_of_one_slash_48_reach_its_limit() {
-        let attempts = Attempts::default();
+        let attempts = std::sync::Arc::new(Attempts::default());
         let mut refused = 0;
         for n in 0..200u16 {
             let from = IpAddr::V6(Ipv6Addr::new(0x2001, 0xdb8, 7, n, 0, 0, 0, 1));
@@ -3135,7 +3135,7 @@ mod tests {
     /// Bad tokens spend the budget of credentials and leave the budget of a login whole.
     #[test]
     fn bad_tokens_leave_the_login_budget_whole() {
-        let attempts = Attempts::default();
+        let attempts = std::sync::Arc::new(Attempts::default());
         for n in 0..30 {
             attempts
                 .allow(&Key::of(
@@ -3165,7 +3165,7 @@ mod tests {
     /// flight survives it too.
     #[test]
     fn the_count_is_bounded_and_keeps_what_matters() {
-        let attempts = Attempts::default();
+        let attempts = std::sync::Arc::new(Attempts::default());
         for _ in 0..FAILURES {
             fail(&attempts, "victim");
         }

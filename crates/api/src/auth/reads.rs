@@ -161,6 +161,30 @@ pub(crate) async fn with_budget<F: std::future::Future>(budget: Duration, reques
     LEFT.scope(Cell::new(budget), request).await
 }
 
+/// Run `work` to its end in a task of its own, with what is left of the budget of this request. A request that ends
+/// first stops only the wait for it. So what `work` writes, counts and logs is one thing, and no request can end
+/// between the parts of it.
+///
+/// It is for the part of a request after its try holds its place: a login, a proof and a write behind a proof. The
+/// error is a panic of `work`.
+pub(crate) async fn to_its_end<T: Send + 'static>(
+    work: impl std::future::Future<Output = T> + Send + 'static,
+) -> Result<T, tokio::task::JoinError> {
+    let left = LEFT.try_with(Cell::get);
+    let task = async move {
+        let Ok(left) = left else {
+            return (work.await, None);
+        };
+        let whole = async { (work.await, Some(LEFT.with(Cell::get))) };
+        with_budget(left, whole).await
+    };
+    let (done, left) = tokio::spawn(task).await?;
+    if let Some(left) = left {
+        let _ = LEFT.try_with(|cell| cell.set(left));
+    }
+    Ok(done)
+}
+
 /// Where a read was when its request stopped waiting for it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Stage {

@@ -11,7 +11,7 @@ use axum::response::IntoResponse;
 use serde::Serialize;
 use tadoru_core::{Role, UnixSeconds};
 
-use super::code::{self, Judge};
+use super::code::{self, Judge, Whence};
 use super::first_admin::Refusal;
 use super::login::{
     Changed, busy_hashing, factor_refused, factor_unread, factor_unread_again, hooks,
@@ -90,7 +90,7 @@ pub(super) async fn read_accounts(
 pub(super) async fn create_account(
     State(state): State<ApiState>,
     headers: HeaderMap,
-    client: crate::guard::Client,
+    whence: Whence,
     charge: Option<axum::Extension<Arc<Charge>>>,
     // Optional, so the caller is authenticated before the body is read. A stranger
     // told that their content type is wrong has learned that the endpoint exists and
@@ -100,10 +100,11 @@ pub(super) async fn create_account(
     // Changing who exists is more than changing a setting, so it takes the role that
     // says so. An operator can point this server somewhere else; only an
     // administrator can decide who is allowed to.
-    let caller = match auth::writer(&state, &headers, client, Needs::Admin, now_seconds).await {
-        Ok(caller) => caller,
-        Err(problem) => return problem.into_response(),
-    };
+    let caller =
+        match auth::writer(&state, &headers, whence.client, Needs::Admin, now_seconds).await {
+            Ok(caller) => caller,
+            Err(problem) => return problem.into_response(),
+        };
     // Read after the caller is known, and refused with a problem document that says
     // which part of the body is wrong. It used to be an optional extractor, so every
     // reason read as "this needs a JSON body". Found by review.
@@ -135,7 +136,7 @@ pub(super) async fn create_account(
     {
         return weak_password().into_response();
     }
-    let mut shown = match proof::shown(&state, &caller, client, charge.clone(), asked.proof).await {
+    let mut shown = match proof::shown(&state, &caller, whence, charge.clone(), asked.proof).await {
         Ok(shown) => shown,
         Err(problem) => return problem.into_response(),
     };
@@ -160,53 +161,60 @@ pub(super) async fn create_account(
     // `state::open::BUSY_TIMEOUT`, and the command line is a second writer now.
     // A wait that long on a worker thread is a worker thread nobody else can
     // use. Found by review.
-    let auth = std::sync::Arc::clone(&state.auth);
-    let made = {
-        let name = name.clone();
-        let display = asked.display.clone();
-        let by = actor(&caller);
-        let held = Held::of(charge);
-        tokio::task::spawn_blocking(move || {
-            let _held = held.begin();
-            let verifier = password
-                .map(|password| tadoru_core::hash_password(&password))
-                .transpose()
-                .map_err(|error| Refusal::Hashing(error.to_string()))?;
-            drop(permit);
-            let clock = || UnixSeconds::new(now_seconds());
-            let vouch = proof::vouch(proved.as_ref(), &clock);
-            let made = auth.create_account(
-                &name,
-                role,
-                display.as_deref(),
-                verifier.as_deref(),
-                vouch,
-                &by,
-                clock(),
-            );
-            Ok::<_, Refusal>(made)
-        })
-        .await
+    // One task writes, settles the try and says so, also where the request ends first.
+    let work = async move {
+        let auth = std::sync::Arc::clone(&state.auth);
+        let made = {
+            let name = name.clone();
+            let display = asked.display.clone();
+            let by = actor(&caller);
+            let held = Held::of(charge);
+            tokio::task::spawn_blocking(move || {
+                let _held = held.begin();
+                let verifier = password
+                    .map(|password| tadoru_core::hash_password(&password))
+                    .transpose()
+                    .map_err(|error| Refusal::Hashing(error.to_string()))?;
+                drop(permit);
+                let clock = || UnixSeconds::new(now_seconds());
+                let vouch = proof::vouch(proved.as_ref(), &clock);
+                let made = auth.create_account(
+                    &name,
+                    role,
+                    display.as_deref(),
+                    verifier.as_deref(),
+                    vouch,
+                    &by,
+                    clock(),
+                );
+                Ok::<_, Refusal>(made)
+            })
+            .await
+        };
+        match made {
+            Ok(Ok(Ok(Ok(account)))) => {
+                shown.succeeded();
+                tracing::info!(target: "api::routes", by = %caller.name, user = %name, role = %role.label(), "an account was made");
+                (StatusCode::CREATED, Json(AccountRow::from(&account))).into_response()
+            }
+            Ok(Ok(Ok(Err(unproved)))) => shown.refused(&state, &caller, unproved).into_response(),
+            Ok(Err(refusal)) => refusal.into_problem().into_response(),
+            // A name another account holds arrives as a refusal from the store, which
+            // `Problem::store` answers as a conflict. This used to match on the text of the
+            // SQLite error here, and that branch is unreachable now. Found by review.
+            Ok(Ok(Err(error))) => {
+                Problem::store("The account could not be made", &error).into_response()
+            }
+            Err(error) => Problem::storage(
+                "The account could not be made",
+                crate::problem::ended(&error),
+            )
+            .into_response(),
+        }
     };
-    match made {
-        Ok(Ok(Ok(Ok(account)))) => {
-            shown.succeeded();
-            tracing::info!(target: "api::routes", by = %caller.name, user = %name, role = %role.label(), "an account was made");
-            (StatusCode::CREATED, Json(AccountRow::from(&account))).into_response()
-        }
-        Ok(Ok(Ok(Err(unproved)))) => shown.refused(&state, &caller, unproved).into_response(),
-        Ok(Err(refusal)) => refusal.into_problem().into_response(),
-        // A name another account holds arrives as a refusal from the store, which
-        // `Problem::store` answers as a conflict. This used to match on the text of the
-        // SQLite error here, and that branch is unreachable now. Found by review.
-        Ok(Ok(Err(error))) => {
-            Problem::store("The account could not be made", &error).into_response()
-        }
-        Err(error) => Problem::storage(
-            "The account could not be made",
-            crate::problem::ended(&error),
-        )
-        .into_response(),
+    match proof::ended(auth::to_its_end(work).await) {
+        Ok(answer) => answer,
+        Err(problem) => problem.into_response(),
     }
 }
 
@@ -243,14 +251,15 @@ pub(super) async fn patch_account(
     State(state): State<ApiState>,
     Path(id): Path<String>,
     headers: HeaderMap,
-    client: crate::guard::Client,
+    whence: Whence,
     charge: Option<axum::Extension<Arc<Charge>>>,
     body: axum::body::Bytes,
 ) -> axum::response::Response {
-    let caller = match auth::writer(&state, &headers, client, Needs::Admin, now_seconds).await {
-        Ok(caller) => caller,
-        Err(problem) => return problem.into_response(),
-    };
+    let caller =
+        match auth::writer(&state, &headers, whence.client, Needs::Admin, now_seconds).await {
+            Ok(caller) => caller,
+            Err(problem) => return problem.into_response(),
+        };
     let asked: ChangeAccount = match crate::problem::secret_json_of(&headers, &body) {
         Ok(asked) => asked,
         Err(problem) => return problem.into_response(),
@@ -291,68 +300,75 @@ pub(super) async fn patch_account(
         Ok(account) => account,
         Err(problem) => return problem.into_response(),
     };
-    let mut shown = match proof::shown(&state, &caller, client, charge.clone(), asked.proof).await {
+    let mut shown = match proof::shown(&state, &caller, whence, charge.clone(), asked.proof).await {
         Ok(shown) => shown,
         Err(problem) => return problem.into_response(),
     };
     let proved = shown.proved.take();
-    let auth = std::sync::Arc::clone(&state.auth);
-    let root = state.config.roots().state.path.clone();
-    let changed = {
-        let id = account.id.clone();
-        let by = actor(&caller);
-        let held = Held::of(charge);
-        tokio::task::spawn_blocking(move || {
-            let _held = held.begin();
-            let clock = || UnixSeconds::new(now_seconds());
-            let vouch = proof::vouch(proved.as_ref(), &clock);
-            let changed = auth.change_account(&id, &change, vouch, &by, clock());
-            if matches!(changed, Ok(state::Changed::Applied { .. })) {
-                settle_setup_token(&root, &auth);
-            }
-            changed
-        })
-        .await
-    };
-    match changed {
-        // The account the store read inside the transaction that changed it, rather
-        // than a second read afterwards. The second read answered 404 for a change
-        // that had happened, whenever somebody removed the account in between, and it
-        // could answer with another request's state. Found by review.
-        Ok(Ok(state::Changed::Applied {
-            account: changed,
-            switched,
-        })) => {
-            shown.succeeded();
-            tracing::info!(target: "api::routes", by = %caller.name, user = %changed.name, "an account changed");
-            let (sessions_ended, tokens_again) = match switched {
-                Some(state::Switched::Off { sessions }) => (Some(sessions), None),
-                Some(state::Switched::On { tokens }) => (None, Some(tokens)),
-                None => (None, None),
-            };
-            Json(ChangedAccount {
-                account: AccountRow::from(&changed),
-                sessions_ended,
-                tokens_again,
+    // One task writes, settles the try and says so, also where the request ends first.
+    let work = async move {
+        let auth = std::sync::Arc::clone(&state.auth);
+        let root = state.config.roots().state.path.clone();
+        let changed = {
+            let id = account.id.clone();
+            let by = actor(&caller);
+            let held = Held::of(charge);
+            tokio::task::spawn_blocking(move || {
+                let _held = held.begin();
+                let clock = || UnixSeconds::new(now_seconds());
+                let vouch = proof::vouch(proved.as_ref(), &clock);
+                let changed = auth.change_account(&id, &change, vouch, &by, clock());
+                if matches!(changed, Ok(state::Changed::Applied { .. })) {
+                    settle_setup_token(&root, &auth);
+                }
+                changed
             })
-            .into_response()
+            .await
+        };
+        match changed {
+            // The account the store read inside the transaction that changed it, rather
+            // than a second read afterwards. The second read answered 404 for a change
+            // that had happened, whenever somebody removed the account in between, and it
+            // could answer with another request's state. Found by review.
+            Ok(Ok(state::Changed::Applied {
+                account: changed,
+                switched,
+            })) => {
+                shown.succeeded();
+                tracing::info!(target: "api::routes", by = %caller.name, user = %changed.name, "an account changed");
+                let (sessions_ended, tokens_again) = match switched {
+                    Some(state::Switched::Off { sessions }) => (Some(sessions), None),
+                    Some(state::Switched::On { tokens }) => (None, Some(tokens)),
+                    None => (None, None),
+                };
+                Json(ChangedAccount {
+                    account: AccountRow::from(&changed),
+                    sessions_ended,
+                    tokens_again,
+                })
+                .into_response()
+            }
+            Ok(Ok(state::Changed::Unproved(unproved))) => {
+                shown.refused(&state, &caller, unproved).into_response()
+            }
+            Ok(Ok(state::Changed::Missing)) => no_such_account(&account.name).into_response(),
+            Ok(Ok(state::Changed::LastAdministrator)) => {
+                last_administrator(&account.name).into_response()
+            }
+            Ok(Ok(state::Changed::NameTaken)) => name_taken().into_response(),
+            Ok(Err(error)) => {
+                Problem::store("The account could not be changed", &error).into_response()
+            }
+            Err(error) => Problem::storage(
+                "The account could not be changed",
+                crate::problem::ended(&error),
+            )
+            .into_response(),
         }
-        Ok(Ok(state::Changed::Unproved(unproved))) => {
-            shown.refused(&state, &caller, unproved).into_response()
-        }
-        Ok(Ok(state::Changed::Missing)) => no_such_account(&account.name).into_response(),
-        Ok(Ok(state::Changed::LastAdministrator)) => {
-            last_administrator(&account.name).into_response()
-        }
-        Ok(Ok(state::Changed::NameTaken)) => name_taken().into_response(),
-        Ok(Err(error)) => {
-            Problem::store("The account could not be changed", &error).into_response()
-        }
-        Err(error) => Problem::storage(
-            "The account could not be changed",
-            crate::problem::ended(&error),
-        )
-        .into_response(),
+    };
+    match proof::ended(auth::to_its_end(work).await) {
+        Ok(answer) => answer,
+        Err(problem) => problem.into_response(),
     }
 }
 
@@ -891,12 +907,13 @@ impl std::fmt::Debug for NewPassword {
 pub(super) async fn set_password(
     State(state): State<ApiState>,
     Path(id): Path<String>,
-    client: crate::guard::Client,
+    whence: Whence,
     headers: HeaderMap,
     charge: Option<axum::Extension<Arc<Charge>>>,
     body: axum::body::Bytes,
 ) -> axum::response::Response {
-    let caller = match auth::writer(&state, &headers, client, Needs::Own, now_seconds).await {
+    let caller = match auth::writer(&state, &headers, whence.client, Needs::Own, now_seconds).await
+    {
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
     };
@@ -905,7 +922,7 @@ pub(super) async fn set_password(
         Ok(asked) => asked,
         Err(problem) => return problem.into_response(),
     };
-    let code = match code::read(asked.code) {
+    let code = match code::read(asked.code, "code") {
         Ok(code) => code,
         Err(problem) => return problem.into_response(),
     };
@@ -933,7 +950,7 @@ pub(super) async fn set_password(
         return weak_password().into_response();
     }
 
-    let mut shown = match proof::shown(&state, &caller, client, charge.clone(), asked.proof).await {
+    let mut shown = match proof::shown(&state, &caller, whence, charge.clone(), asked.proof).await {
         Ok(shown) => shown,
         Err(problem) => return problem.into_response(),
     };
@@ -950,7 +967,7 @@ pub(super) async fn set_password(
     // count, as a login does. It checks before the wait and reserves after it, as a login does.
     let keys = crate::auth::Key::of(
         crate::auth::Class::Login,
-        client.0,
+        whence.client.0,
         &format!("account {}", caller.id),
     );
     if own && let Err(problem) = state.attempts.check(&keys) {
@@ -988,159 +1005,175 @@ pub(super) async fn set_password(
     } else {
         None
     };
-    let held = Held::of(charge);
-    let changed = tokio::task::spawn_blocking(move || {
-        let _permit = permit;
-        let _held = held.begin();
-        // Changing your own password needs the one being replaced, always. Otherwise
-        // a borrowed session, or a token somebody left in a script, is enough to lock
-        // its owner out of their own account.
-        //
-        // An account with no verifier cannot reach this: nothing can authenticate as
-        // it, so its first password is an administrator's to set.
-        let mut counted = None;
-        let checked = if own {
-            // One that is off is changed by an administrator alone.
-            let usable = target.verifier.is_some() && target.disabled_at.is_none();
-            let (Some(credential), Some(current), true) = (credential, current, usable) else {
-                return Ok((Changed::NoCurrent, None));
-            };
-            // A verifier this build cannot read is damage and not a wrong password, the
-            // same as it is at login. Answering "that is not the password being replaced"
-            // for it sends somebody to check a password that was never the problem.
-            // Found by review.
-            let checked = state::PasswordChecked::by_password(credential, &target, &current);
-            let late = factor_unread_again(&auth, &target.id);
-            match checked {
-                Ok(Some(checked)) => {
-                    let judged = proof::with_code(checked, unread || late, &judge, &target);
-                    hooks::judged(&auth, &target.id);
-                    match judged {
-                        WithCode::Right(checked, code) => {
-                            counted = code;
-                            Some(checked)
-                        }
-                        WithCode::Refused(why) => return Ok((Changed::Code(why), None)),
-                        WithCode::Unread => return Ok((Changed::FactorUnread, None)),
+    // One task checks, judges, writes, settles the try and says so, also where the request ends first.
+    let work = async move {
+        let held = Held::of(charge);
+        let changed = async {
+            // Changing your own password needs the one being replaced, always. Otherwise
+            // a borrowed session, or a token somebody left in a script, is enough to lock
+            // its owner out of their own account.
+            //
+            // An account with no verifier cannot reach this: nothing can authenticate as
+            // it, so its first password is an administrator's to set.
+            let mut counted = None;
+            let mut hashing = permit;
+            let checked = if own {
+                // One that is off is changed by an administrator alone.
+                let usable = target.verifier.is_some() && target.disabled_at.is_none();
+                let (Some(credential), Some(current), true) = (credential, current, usable) else {
+                    return Ok((Changed::NoCurrent, None));
+                };
+                let (store, of) = (Arc::clone(&auth), target.clone());
+                let checked = tokio::task::spawn_blocking(move || {
+                    let checked = state::PasswordChecked::by_password(credential, &of, &current);
+                    (checked, factor_unread_again(&store, &of.id), hashing)
+                });
+                let (checked, late, permit) = checked.await.map_err(not_changed)?;
+                hashing = permit;
+                // A verifier this build cannot read is damage and not a wrong password, the
+                // same as it is at login. Answering "that is not the password being replaced"
+                // for it sends somebody to check a password that was never the problem.
+                // Found by review.
+                let checked = checked
+                    .map_err(|problem| Refusal::Damaged(problem.to_string()).into_problem())?;
+                let Some(checked) = checked else {
+                    return Ok((Changed::WrongCurrent, None));
+                };
+                match proof::with_code(checked, unread || late, judge, &state, &target).await? {
+                    WithCode::Right(checked, code) => {
+                        counted = code;
+                        Some(checked)
                     }
+                    WithCode::Refused(why) => return Ok((Changed::Code(why), None)),
+                    WithCode::Unread => return Ok((Changed::FactorUnread, None)),
                 }
-                Ok(None) => return Ok((Changed::WrongCurrent, None)),
-                Err(problem) => return Err(Refusal::Damaged(problem.to_string())),
-            }
-        } else {
-            None
-        };
-
-        hooks::hashes_a_new_password(&target.id);
-        let verifier = match tadoru_core::hash_password(&secret) {
-            Ok(verifier) => verifier,
-            Err(error) => return Err(Refusal::Hashing(error.to_string())),
-        };
-
-        // One transaction: the verifier, the sessions and the audit row. What the check
-        // of the current password stood on goes with it, so a change made while this was hashing
-        // is not overwritten by a decision taken before that change, and a caller whose session or token
-        // ended by then changes nothing. Both found by review.
-        let clock = || UnixSeconds::new(now_seconds());
-        let stood = checked
-            .as_ref()
-            .map(|checked| state::Stood::Checked(checked, &clock));
-        let replaced = auth.set_password(
-            &target.id,
-            &verifier,
-            stood,
-            proof::vouch(proved.as_ref(), &clock),
-            &by,
-            clock(),
-        )?;
-        let changed = match (replaced, counted) {
-            (state::Replaced::CodeUsed, Some(code)) => Changed::Code(code.used_before()),
-            (replaced, code) => {
-                if let (state::Replaced::Applied { .. }, Some(code)) = (&replaced, code) {
-                    code.done();
-                }
-                Changed::Stored(replaced)
-            }
-        };
-        Ok((changed, Some(verifier)))
-    })
-    .await;
-    // The new verifier, which a change of one's own password proved from the address of its client.
-    let (changed, new_verifier) = match changed {
-        Ok(Ok((changed, verifier))) => (Ok(Ok(changed)), verifier),
-        Ok(Err(refusal)) => (Ok(Err(refusal)), None),
-        Err(error) => (Err(error), None),
-    };
-
-    match changed {
-        Ok(Ok(Changed::Stored(state::Replaced::Applied { tokens_ended }))) => {
-            if let Some(attempt) = attempt {
-                attempt.succeeded();
-            }
-            shown.succeeded();
-            // A change of one's own password proves the new password from this address, as a login
-            // does, so the address keeps logging in past the count of the account with it.
-            if own && let Some(verifier) = new_verifier.as_deref() {
-                state
-                    .attempts
-                    .account_succeeded(&account.id, verifier, client.0);
-            }
-            tracing::info!(target: "api::routes", by = %caller.name, user = %account.name, tokens_ended, "a password was set");
-            Json(PasswordSet { tokens_ended }).into_response()
-        }
-        Ok(Ok(Changed::Stored(state::Replaced::Missing))) => {
-            no_such_account(&account.name).into_response()
-        }
-        Ok(Ok(Changed::Stored(state::Replaced::Unproved(unproved)))) => {
-            shown.refused(&state, &caller, unproved).into_response()
-        }
-        // The current password was right, so nothing was guessed and nothing counts.
-        Ok(Ok(Changed::Stored(state::Replaced::Moved))) => Problem::new(
-            StatusCode::UNAUTHORIZED,
-            "unauthenticated",
-            "Your account changed while the password was set",
-            "no password was set. Log in again and set it again",
-        )
-        .into_response(),
-        Ok(Ok(Changed::NoCurrent)) => {
-            if let Some(attempt) = attempt {
-                attempt.failed();
-            }
-            not_the_password_being_replaced().into_response()
-        }
-        // The current password was right. The answer names the field of the code, so the session stays.
-        Ok(Ok(Changed::Code(why))) => {
-            // Only a change of the own password judges a code here, and it reserves an attempt.
-            let Some(attempt) = attempt else {
-                return not_the_password_being_replaced().into_response();
+            } else {
+                None
             };
-            why.answer(&state, attempt, (&account.id, &account.name), Some("code"))
+            let written = tokio::task::spawn_blocking(move || {
+                let _permit = hashing;
+                let _held = held.begin();
+                hooks::hashes_a_new_password(&target.id);
+                let verifier = tadoru_core::hash_password(&secret)
+                    .map_err(|error| Refusal::Hashing(error.to_string()))?;
+
+                // One transaction: the verifier, the sessions and the audit row. What the check
+                // of the current password stood on goes with it, so a change made while this was hashing
+                // is not overwritten by a decision taken before that change, and a caller whose session or token
+                // ended by then changes nothing. Both found by review.
+                let clock = || UnixSeconds::new(now_seconds());
+                let stood = checked
+                    .as_deref()
+                    .map(|checked| state::Stood::Checked(checked, &clock));
+                let replaced = auth.set_password(
+                    &target.id,
+                    &verifier,
+                    stood,
+                    proof::vouch(proved.as_ref(), &clock),
+                    &by,
+                    clock(),
+                )?;
+                Ok::<_, Refusal>((replaced, verifier))
+            });
+            let written = written.await.map_err(not_changed)?;
+            let (replaced, verifier) = written.map_err(Refusal::into_problem)?;
+            let changed = match (replaced, counted) {
+                (state::Replaced::CodeUsed, Some(code)) => Changed::Code(code.used_before()),
+                (replaced, code) => {
+                    if let (state::Replaced::Applied { .. }, Some(code)) = (&replaced, code) {
+                        code.done();
+                    }
+                    Changed::Stored(replaced)
+                }
+            };
+            Ok::<_, Problem>((changed, Some(verifier)))
+        };
+        // The new verifier, which a change of one's own password proved from the address of its client.
+        let (changed, new_verifier) = match changed.await {
+            Ok(done) => done,
+            Err(problem) => return problem.into_response(),
+        };
+
+        match changed {
+            Changed::Stored(state::Replaced::Applied { tokens_ended }) => {
+                if let Some(attempt) = attempt {
+                    attempt.succeeded();
+                }
+                shown.succeeded();
+                // A change of one's own password proves the new password from this address, as a login
+                // does, so the address keeps logging in past the count of the account with it.
+                if own && let Some(verifier) = new_verifier.as_deref() {
+                    state
+                        .attempts
+                        .account_succeeded(&account.id, verifier, whence.client.0);
+                }
+                tracing::info!(target: "api::routes", by = %caller.name, user = %account.name, tokens_ended, "a password was set");
+                Json(PasswordSet { tokens_ended }).into_response()
+            }
+            Changed::Stored(state::Replaced::Missing) => {
+                no_such_account(&account.name).into_response()
+            }
+            Changed::Stored(state::Replaced::Unproved(unproved)) => {
+                shown.refused(&state, &caller, unproved).into_response()
+            }
+            // The current password was right, so nothing was guessed and nothing counts.
+            Changed::Stored(state::Replaced::Moved) => Problem::new(
+                StatusCode::UNAUTHORIZED,
+                "unauthenticated",
+                "Your account changed while the password was set",
+                "no password was set. Log in again and set it again",
+            )
+            .into_response(),
+            Changed::NoCurrent => {
+                if let Some(attempt) = attempt {
+                    attempt.failed();
+                }
+                not_the_password_being_replaced().into_response()
+            }
+            // The current password was right. The answer names the field of the code, so the session stays.
+            Changed::Code(why) => {
+                // Only a change of the own password judges a code here, and it reserves an attempt.
+                let Some(attempt) = attempt else {
+                    return not_the_password_being_replaced().into_response();
+                };
+                why.answer(
+                    &state,
+                    attempt,
+                    (&account.id, &account.name),
+                    whence,
+                    Some("code"),
+                )
                 .into_response()
-        }
-        // A guess at the password, which the count of the account reads as a failed login. A factor that is on
-        // gets the same answer and the same count, so neither says that the password was right.
-        Ok(Ok(
+            }
+            // A guess at the password, which the count of the account reads as a failed login. A factor that is on
+            // gets the same answer and the same count, so neither says that the password was right.
             refused @ (Changed::WrongCurrent
             | Changed::FactorUnread
-            | Changed::Stored(state::Replaced::FactorOn | state::Replaced::CodeUsed)),
-        )) => {
-            if !matches!(refused, Changed::WrongCurrent) {
-                factor_refused(&account.name);
+            | Changed::Stored(state::Replaced::FactorOn | state::Replaced::CodeUsed)) => {
+                if !matches!(refused, Changed::WrongCurrent) {
+                    factor_refused(&account.name);
+                }
+                if let Some(attempt) = attempt {
+                    attempt.failed();
+                }
+                let guessed = (account.id.as_str(), account.name.as_str());
+                crate::auth::login_failed(&state, Some(guessed));
+                not_the_password_being_replaced().into_response()
             }
-            if let Some(attempt) = attempt {
-                attempt.failed();
-            }
-            let guessed = (account.id.as_str(), account.name.as_str());
-            crate::auth::login_failed(&state, Some(guessed));
-            not_the_password_being_replaced().into_response()
         }
-        Ok(Err(refusal)) => refusal.into_problem().into_response(),
-        Err(error) => Problem::storage(
-            "The password could not be changed",
-            crate::problem::ended(&error),
-        )
-        .into_response(),
+    };
+    match proof::ended(auth::to_its_end(work).await) {
+        Ok(answer) => answer,
+        Err(problem) => problem.into_response(),
     }
+}
+
+/// The answer to a task of a new password that did not end by itself.
+fn not_changed(error: tokio::task::JoinError) -> Problem {
+    Problem::storage(
+        "The password could not be changed",
+        crate::problem::ended(&error),
+    )
 }
 
 #[cfg(test)]

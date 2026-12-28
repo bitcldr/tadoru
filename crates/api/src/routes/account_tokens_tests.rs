@@ -385,7 +385,8 @@ async fn a_role_taken_during_the_check_makes_no_token() {
 
     let before = reads(&one);
     one.token(&one.script, &right()).await;
-    let per_request = reads(&one) - before;
+    // The last read of a request, the judge of a code, comes after the hash.
+    let per_request = reads(&one) - before - 1;
     let held_tokens = one.tokens();
 
     let all = u32::try_from(one.state.hashing.available_permits()).unwrap();

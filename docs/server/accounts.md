@@ -410,6 +410,10 @@ account. Where no account has the name, the line says `an unknown name`. It neve
 password, or a name that no account has, because operators read the recent lines of the log, and
 such a name can be a password that went into the wrong field.
 
+A wrong code of a second factor writes another line in place of this one, at `WARN`:
+`a wrong code of a second factor came with the right password`. It has the name of the account, the
+door, the client and the uid too, and `kind`, which is `phone` or `recovery`. It never holds the code.
+
 The server also counts the failed logins of each account over every address and door together,
 in a sliding hour. A wrong current password on a change of your own password, and a wrong password
 in `proof`, count there too. This count bounds a guess that many addresses share, such as
@@ -457,10 +461,14 @@ each name, with a code or with none.
 
 | Answer | What it means | What it counts |
 | ------ | ------------- | -------------- |
+| 422 `invalid-code` | The text is no code. The server looked at no password and at no account | Nothing |
 | 401 `code-needed` | The password is right, and the account needs a code | Nothing |
 | 401 `code-wrong` | The code is wrong, or it was used before | A code of the phone counts as a wrong code of the account. A recovery code counts as a failed login |
 | 429 `too-many-codes` | The account had 10 wrong codes in the last 24 hours. `Retry-After` says when the next one is judged | Nothing |
 | 503 `clock-wrong` | The clock of the server is wrong, so it judges no code of a phone | Nothing |
+
+In a proof, each of these answers has `setting` set to `proof`. For a change of your own password, `setting` is
+`code`. A login has `setting` only with `invalid-code`, where it is `code`.
 
 The 10 wrong codes count over every address together, and a good login does not clear them. A recovery
 code works at any time, also past the 10. A new password ends the wait. The server keeps the count in
@@ -577,9 +585,13 @@ Where the proof does not stand, the server changes nothing and answers in one of
   again with it.
 - `403 proof-needed` with no `setting`: an API token asked. It cannot make this change, even with the right password.
   Log in, and use the session.
-- `401` with `setting` set to `proof`: the password is wrong. Your session goes on. All of these changes and a change of
+- `401 unauthenticated` with `setting` set to `proof`: the password is wrong. Your session goes on. All of these changes and a change of
   your own password have one count of a minute, and a login has another one. The count of your address and the count of
   an hour hold the logins and the changes together, as [Failed attempts](#failed-attempts) says.
+- `401 code-needed`, `401 code-wrong`, `422 invalid-code`, `429 too-many-codes` or `503 clock-wrong`, each with
+  `setting` set to `proof`: it is about the code of a second factor, as
+  [The code of a second factor](#the-code-of-a-second-factor) says. The password is right, but for `invalid-code`,
+  which comes before the server checks it. Your session goes on.
 - `401` with no `setting`: your account, your role or your session changed during the request. Log in again.
 
 A proof that comes is always checked and used, also where the change does not need it. So a wrong password in `proof`

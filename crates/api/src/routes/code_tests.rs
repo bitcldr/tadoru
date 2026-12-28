@@ -114,6 +114,13 @@ impl Coded {
         with_body(self.sessions.pop().unwrap(), "POST", "/api/tokens", &body)
     }
 
+    /// A new token of the account `account`, which the tester makes as an administrator.
+    fn token_for(&mut self, account: &str, code: Option<&str>) -> Request<Body> {
+        let body = json!({"proof": proof(PASSWORD, code)}).to_string();
+        let path = format!("/api/accounts/{account}/tokens");
+        with_body(self.sessions.pop().unwrap(), "POST", &path, &body)
+    }
+
     /// A new own password.
     fn own(&mut self, password: &str, code: Option<&str>) -> Request<Body> {
         let mut body = proof(password, code);
@@ -173,14 +180,45 @@ impl Coded {
         seen.remove(1)
     }
 
-    /// No wrong code of the tester counts: there is room for all of a day.
-    fn all_places_are_free(&self) {
+    /// How many wrong codes of a phone count for the tester now.
+    fn charged(&self) -> usize {
         let mark = self.mark();
         let codes = &self.state.attempts.codes;
-        let places: Vec<_> = (0..crate::auth::codes::WRONG_CODES)
-            .map(|_| codes.begin(&self.tester, &mark, Instant::now()).unwrap())
-            .collect();
-        places.into_iter().for_each(Place::given_back);
+        let free: Vec<_> =
+            std::iter::from_fn(|| codes.begin(&self.tester, &mark, Instant::now()).ok()).collect();
+        let charged = crate::auth::codes::WRONG_CODES - free.len();
+        free.into_iter().for_each(Place::given_back);
+        charged
+    }
+
+    /// The wrong codes since the last good one, for each account that has ten or more.
+    fn wrong_codes(&self) -> Vec<u32> {
+        let guessed = self.state.attempts.codes.guessed();
+        guessed.into_iter().map(|one| one.2).collect()
+    }
+
+    /// Ten wrong codes of a day before, so none of them counts in the last 24 hours, and all since the last good one.
+    fn ten_of_yesterday(&self) {
+        let (mark, then) = (self.mark(), Instant::now());
+        let codes = &self.state.attempts.codes;
+        for _ in 0..10 {
+            codes.begin(&self.tester, &mark, then).unwrap().wrong();
+        }
+        let now = then + crate::auth::codes::WINDOW;
+        codes.begin(&self.tester, &mark, now).unwrap().given_back();
+        assert_eq!((self.charged(), self.wrong_codes()), (0, vec![10]));
+    }
+
+    /// Run each read on a thread of its own, as the server does, with `budget` for those of one request.
+    fn reads_on_threads(&mut self, budget: Duration) {
+        self.state.auth_reads = Arc::new(crate::auth::Reads::new(4, budget));
+        self.router = crate::testing::router(self.state.clone(), crate::Door::Socket);
+    }
+
+    /// Send `request` in a task of its own, for a request that ends before its answer.
+    fn send(&self, request: Request<Body>) -> tokio::task::JoinHandle<(StatusCode, String)> {
+        let router = self.router.clone();
+        tokio::spawn(async move { call(&router, request).await })
     }
 
     /// The failed logins that the count of the account has.
@@ -246,24 +284,31 @@ async fn each_use_of_a_password_needs_the_code() {
 }
 
 /// Two requests with one code at once, both after their judge and before their write: one wins, and the other gets
-/// `code-wrong` and counts as a wrong code. For two logins, two proofs, and a login with a proof.
+/// `code-wrong` and counts as a wrong code. For two logins, two proofs, a login with a proof, and two tokens of
+/// another account.
 /// Break: the write does not ask whether the code was used.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn one_code_is_good_for_one_of_two_requests() {
-    for logins in 0..3 {
+    for logins in 0..4 {
         let mut of = Coded::new();
+        let bob = of.before.bob.clone();
         let text = code(0);
         let requests: Vec<_> = (0..2)
             .map(|n| match n < logins {
+                _ if logins == 3 => of.token_for(&bob, Some(&text)),
                 true => Coded::login(PASSWORD, Some(&text)),
                 false => of.token(PASSWORD, Some(&text)),
             })
             .collect();
-        let both = Arc::new(std::sync::Barrier::new(2));
+        let judged = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         for _ in 0..2 {
-            let both = Arc::clone(&both);
+            let judged = Arc::clone(&judged);
             hooks::after_the_judge(&of.tester, move |_| {
-                both.wait();
+                judged.fetch_add(1, Ordering::SeqCst);
+                let late = Instant::now() + Duration::from_secs(10);
+                while judged.load(Ordering::SeqCst) < 2 && Instant::now() < late {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
             });
         }
         let mut asked = tokio::task::JoinSet::new();
@@ -280,6 +325,218 @@ async fn one_code_is_good_for_one_of_two_requests() {
             .iter()
             .filter(|answer| is(answer, NOT_RIGHT.0, NOT_RIGHT.1));
         assert_eq!(used.count(), 1, "{logins}: {answers:?}");
+        assert_eq!(judged.load(Ordering::SeqCst), 2, "{logins}");
+        assert_eq!(
+            of.charged(),
+            1,
+            "{logins}: the used code counts as a wrong one"
+        );
+    }
+}
+
+/// A request that ends after its code was judged leaves the refusal: the tenth wrong code of the phone writes its row
+/// in the audit, and a wrong recovery code is a failed login. Break: the request writes the refusal.
+#[tokio::test]
+async fn a_refusal_counts_where_the_request_ended() {
+    let wrong_recovery = RecoveryCode::new([6; RecoveryCode::LEN]).text();
+    for typed in [wrong_code(), wrong_recovery.expose().to_string()] {
+        let mut of = Coded::new();
+        of.reads_on_threads(Duration::from_secs(30));
+        let is_phone = typed.len() == 6;
+        for _ in 0..9 {
+            let codes = &of.state.attempts.codes;
+            let place = codes.begin(&of.tester, &of.mark(), Instant::now());
+            place.unwrap().wrong();
+        }
+        let (judged, is_judged) = std::sync::mpsc::channel();
+        let (go, waiting) = std::sync::mpsc::channel::<()>();
+        hooks::after_the_judge(&of.tester, move |_| {
+            judged.send(()).unwrap();
+            let _ = waiting.recv_timeout(Duration::from_secs(10));
+        });
+        let request = of.token(PASSWORD, Some(&typed));
+        let asked = of.send(request);
+        let long = Duration::from_secs(10);
+        assert!(crate::testing::within(long, || is_judged.try_recv().is_ok()).await);
+        asked.abort();
+        assert!(asked.await.unwrap_err().is_cancelled());
+        go.send(()).unwrap();
+        let counted = crate::testing::within(long, || match is_phone {
+            true => {
+                let acts = of.state.auth.session_acts(100).unwrap();
+                acts.iter().any(|act| act.action == "codes-guessed")
+            }
+            false => of.failures() == 1,
+        });
+        assert!(counted.await, "phone: {is_phone}");
+    }
+}
+
+/// A request that ends while its write runs leaves the code settled: a good one clears the wrong ones since the last
+/// good one, and one that another request used first counts as a wrong one. Break: the request settles the code.
+#[tokio::test]
+async fn a_code_is_settled_where_the_request_ended() {
+    for (used, other) in [(false, false), (true, false), (false, true), (true, true)] {
+        let mut of = Coded::new();
+        let bob = of.before.bob.clone();
+        of.reads_on_threads(Duration::from_secs(30));
+        of.ten_of_yesterday();
+        let typed = code(0);
+        let root = of._dir.path().join("state");
+        let key = of.state.seal_key.as_ref().unwrap().get();
+        let (tester, mark, text) = (of.tester.clone(), of.mark(), typed.clone());
+        let (hold, held) = std::sync::mpsc::channel();
+        hooks::after_the_judge(&of.tester, move |store| {
+            if used {
+                let now = UnixSeconds::new(now_seconds());
+                let first = tadoru_core::totp::LoginCode::parse(&text).unwrap();
+                let first = store.check_code(&tester, &first, key.as_deref(), now);
+                let Some(state::CodeVerdict::Right(first)) = first.unwrap() else {
+                    panic!("the code is not right");
+                };
+                let session = state::Session {
+                    id: String::from("first"),
+                    verifier: String::from("first"),
+                    account: tester.clone(),
+                    csrf: String::from("first"),
+                    created_at: now,
+                    expires_at: UnixSeconds::new(now.value() + 100),
+                };
+                let stands = state::LoginStands::new(&mark, Some(&first));
+                let first = store.start_session(&session, stands, None);
+                assert!(first.unwrap().is_done());
+            }
+            let writes = state::auth::testing::hold_writes(&root).unwrap();
+            hold.send(writes).unwrap();
+        });
+        let request = match other {
+            true => of.token_for(&bob, Some(&typed)),
+            false => of.token(PASSWORD, Some(&typed)),
+        };
+        let asked = of.send(request);
+        let long = Duration::from_secs(10);
+        let writes = std::cell::RefCell::new(None);
+        let writes_held = crate::testing::within(long, || {
+            let mut writes = writes.borrow_mut();
+            *writes = writes.take().or_else(|| held.try_recv().ok());
+            writes.is_some()
+        });
+        assert!(writes_held.await);
+        // The write waits for the other writer with the lock of the store, which no read keeps this long.
+        let begun = crate::testing::within(long, || {
+            (0..20).all(|_| {
+                std::thread::sleep(Duration::from_millis(1));
+                state::auth::testing::busy(&of.state.auth)
+            })
+        });
+        assert!(begun.await, "the write did not begin");
+        asked.abort();
+        assert!(asked.await.unwrap_err().is_cancelled());
+        drop(writes);
+        let settled = crate::testing::within(long, || match used {
+            // A code that is not settled holds a place too, so the place alone does not say that it is wrong.
+            true => of.wrong_codes() == [11],
+            false => of.wrong_codes().is_empty(),
+        });
+        assert!(settled.await, "used: {used}, for another account: {other}");
+        assert_eq!(
+            of.charged(),
+            usize::from(used),
+            "for another account: {other}"
+        );
+        assert_eq!(
+            of.state.auth.tokens().unwrap().len(),
+            1 + usize::from(!used)
+        );
+    }
+}
+
+/// The read of the judge has the budget of the other reads of its request. One that comes too late answers
+/// `accounts-busy`, and no session, no token and no password is written after it. Break: the judge reads the store
+/// past the places of the reads.
+#[tokio::test]
+async fn a_judge_that_is_late_writes_nothing() {
+    for turn in 0..3 {
+        let mut of = Coded::new();
+        of.reads_on_threads(Duration::from_secs(1));
+        let reads = Arc::clone(&of.state.auth_reads);
+        // A login reads its rights between the hash and the judge.
+        let next = if turn == 0 { 2 } else { 1 };
+        let (stop, stopped) = std::sync::mpsc::channel();
+        hooks::after_the_second_ask(&of.tester, move |_| {
+            let started = reads.started.load(Ordering::SeqCst);
+            stop.send(reads.stop_at(started + next)).unwrap();
+        });
+        let (name, _, request) = of
+            .uses(PASSWORD, Some(&code(0)))
+            .into_iter()
+            .nth(turn)
+            .unwrap();
+        let before = of.all();
+        let answer = of.ask(request).await;
+        let busy = StatusCode::SERVICE_UNAVAILABLE;
+        assert!(is(&answer, busy, "accounts-busy"), "{name}: {answer:?}");
+        let (arrived, go) = stopped.recv().unwrap();
+        arrived.try_recv().expect("the judge did not read");
+        drop(go);
+        let free = || of.state.auth_reads.free() == 4;
+        assert!(crate::testing::within(Duration::from_secs(10), free).await);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(of.all(), before, "{name}");
+        assert_eq!(of.charged(), 0, "{name}");
+    }
+}
+
+/// The key that opens the seed can come while the password is hashed, as it does with the first factor of a server.
+/// Break: ask for the key before the hash.
+#[tokio::test]
+async fn a_key_that_comes_during_the_hash_opens_the_seed() {
+    for turn in 0..3 {
+        let mut of = Coded::new();
+        let key = of.state.seal_key.as_ref().unwrap().get();
+        let made = Arc::new(std::sync::Mutex::new(None));
+        let now = Arc::clone(&made);
+        of.state.seal_key = Some(crate::SealKeyNow::new(move || now.lock().unwrap().clone()));
+        of.router = crate::testing::router(of.state.clone(), crate::Door::Socket);
+        hooks::after_the_second_ask(&of.tester, move |_| *made.lock().unwrap() = key);
+        let (name, _, request) = of
+            .uses(PASSWORD, Some(&code(0)))
+            .into_iter()
+            .nth(turn)
+            .unwrap();
+        let answer = of.ask(request).await;
+        assert_eq!(answer.0, StatusCode::OK, "{name}: {answer:?}");
+    }
+}
+
+/// The line of a wrong code says where it came from, for a code of the phone and a recovery code, on each door. It has
+/// no text of the code. Break: a line with the account alone.
+#[tokio::test]
+async fn the_line_of_a_wrong_code_says_where_it_came_from() {
+    let mut of = Coded::new();
+    let (kept, _logging) = crate::testing::capture();
+    let network = crate::testing::router(of.state.clone(), crate::Door::Api);
+    let recovery = RecoveryCode::new([6; RecoveryCode::LEN]).text();
+    let recovery = recovery.expose().to_string();
+    let phone = wrong_code();
+    for typed in [&phone, &recovery] {
+        let answer = call(&network, Coded::login(PASSWORD, Some(typed))).await;
+        assert!(is(&answer, NOT_RIGHT.0, NOT_RIGHT.1), "{answer:?}");
+        for (_, _, request) in of.uses(PASSWORD, Some(typed)) {
+            of.ask(request).await;
+        }
+    }
+    let log = kept.text();
+    let lines: Vec<_> = log
+        .lines()
+        .filter(|line| line.contains("came with the right password"))
+        .collect();
+    assert_eq!(lines.len(), 8, "{log}");
+    let of_door = |door: &str| lines.iter().filter(|line| line.contains(door)).count();
+    assert_eq!(of_door("door=Api client=192.0.2.9 "), 2, "{log}");
+    assert_eq!(of_door("door=Socket "), 6, "{log}");
+    for typed in [&phone, &recovery] {
+        assert!(!log.contains(typed.as_str()), "{log}");
     }
 }
 
@@ -436,7 +693,7 @@ async fn a_wrong_password_tells_nothing_of_a_factor() {
     assert!(reads.iter().all(|count| *count == reads[0]), "{reads:?}");
     let log = kept.text();
     assert!(!log.contains("second factor"), "{log}");
-    of.all_places_are_free();
+    assert_eq!(of.charged(), 0);
 }
 
 /// A wrong `current` gets one answer, whatever code comes beside it, and no code is judged. Break: judge the code
@@ -462,7 +719,7 @@ async fn a_wrong_current_password_tells_nothing_of_a_code() {
         "{answers:?}"
     );
     assert_eq!(of.all(), before);
-    of.all_places_are_free();
+    assert_eq!(of.charged(), 0);
 }
 
 /// An account with no second factor that sends a code gets the answer of one with no code: the code is ignored.
@@ -494,7 +751,7 @@ async fn an_account_with_no_factor_ignores_a_code() {
 /// Break: read the code after the account.
 #[tokio::test]
 async fn a_text_that_is_no_code_says_nothing_of_the_account() {
-    let of = Coded::new();
+    let mut of = Coded::new();
     let mut answers = Vec::new();
     let before = of.state.auth_reads.started.load(Ordering::SeqCst);
     for (user, password) in [("tester", PASSWORD), ("tester", WRONG), ("nobody", WRONG)] {
@@ -509,6 +766,16 @@ async fn a_text_that_is_no_code_says_nothing_of_the_account() {
     assert_eq!(setting(&first.1).as_deref(), Some("code"));
     assert!(answers.iter().all(|answer| answer == first), "{answers:?}");
     assert_eq!(of.state.auth_reads.started.load(Ordering::SeqCst), before);
+    for (name, field, request) in of.uses(PASSWORD, Some("12345")) {
+        let answer = of.ask(request).await;
+        let unprocessable = StatusCode::UNPROCESSABLE_ENTITY;
+        assert!(
+            is(&answer, unprocessable, "invalid-code"),
+            "{name}: {answer:?}"
+        );
+        let field = field.unwrap_or("code");
+        assert_eq!(setting(&answer.1).as_deref(), Some(field), "{name}");
+    }
     assert_eq!(of.failures(), 0);
 }
 
@@ -553,10 +820,13 @@ async fn a_seed_that_does_not_open_leaves_the_recovery_code() {
     let free: Vec<_> = (0..7).map(|_| begin().unwrap()).collect();
     assert!(begin().is_err(), "the three codes count");
     free.into_iter().for_each(Place::given_back);
-    // On this thread, because the capture hears no other one.
     let (kept, _logging) = crate::testing::capture();
-    let typed = crate::routes::code::read(Some(code(0))).ok().unwrap();
-    crate::routes::code::Judge::new(&of.state, typed).judge(&tester);
+    let typed = crate::routes::code::read(Some(code(0)), "code")
+        .ok()
+        .unwrap();
+    let judge = crate::routes::code::Judge::new(&of.state, typed);
+    let judged = judge.judged(&of.state, &tester).await;
+    assert!(judged.is_ok());
     assert!(kept.text().contains("does not open"), "{}", kept.text());
     let answer = of.ask(Coded::login(PASSWORD, Some(&recovery_text()))).await;
     assert_eq!(answer.0, StatusCode::OK, "{answer:?}");
@@ -627,6 +897,35 @@ async fn a_refused_change_gives_the_code_back() {
             .begin(&of.tester, &tester.mark, Instant::now());
         place.unwrap().given_back();
     }
+}
+
+/// The token of another account takes the code of its maker. No code and a wrong one are refused by name. A refusal of
+/// the write gives the code back, so the same one is good for the corrected request, and it works once.
+/// Break: the refusal commits.
+#[tokio::test]
+async fn a_token_for_another_account_takes_the_code_of_its_maker() {
+    let mut of = Coded::new();
+    let (bob, text) = (of.before.bob.clone(), code(0));
+    for (typed, name) in [(None, NEEDED.1), (Some(wrong_code()), NOT_RIGHT.1)] {
+        let request = of.token_for(&bob, typed.as_deref());
+        let answer = of.ask(request).await;
+        assert!(is(&answer, StatusCode::UNAUTHORIZED, name), "{answer:?}");
+        assert_eq!(setting(&answer.1).as_deref(), Some("proof"));
+    }
+    assert_eq!(of.charged(), 1);
+    let tokens = of.state.auth.tokens().unwrap().len();
+    for (account, status) in [
+        ("0000000000000000", StatusCode::NOT_FOUND),
+        (bob.as_str(), StatusCode::OK),
+        (bob.as_str(), StatusCode::UNAUTHORIZED),
+    ] {
+        let request = of.token_for(account, Some(&text));
+        let answer = of.ask(request).await;
+        assert_eq!(answer.0, status, "{answer:?}");
+    }
+    // The used code of the last request is a wrong one.
+    assert_eq!(of.charged(), 2);
+    assert_eq!(of.state.auth.tokens().unwrap().len(), tokens + 1);
 }
 
 /// A factor that comes on while the right password waits for its hash asks for a code. Break: judge by the read of

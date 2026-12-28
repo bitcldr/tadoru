@@ -12,6 +12,7 @@ use tadoru_core::UnixSeconds;
 use zeroize::Zeroizing;
 
 use super::accounts::actor;
+use super::code::Whence;
 use super::proof::{self, Person, Proof};
 use super::{Held, LABEL_LENGTH, now_seconds};
 use crate::guard::{Charge, Wiped};
@@ -222,13 +223,14 @@ pub(super) async fn list_tokens(
 pub(super) async fn create_token(
     State(state): State<ApiState>,
     headers: HeaderMap,
-    client: crate::guard::Client,
+    whence: Whence,
     charge: Option<axum::Extension<Arc<Charge>>>,
     body: axum::body::Bytes,
 ) -> axum::response::Response {
     // A token that acts as you can do no more than you can, so making one is
     // self-service rather than a configuration change. A viewer's token reads.
-    let caller = match auth::writer(&state, &headers, client, Needs::Own, now_seconds).await {
+    let caller = match auth::writer(&state, &headers, whence.client, Needs::Own, now_seconds).await
+    {
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
     };
@@ -240,39 +242,52 @@ pub(super) async fn create_token(
         Err(answer) => return answer,
     };
     let Person { proved, attempt } =
-        match proof::proved(&state, &caller, client, charge.clone(), asked.proof).await {
+        match proof::proved(&state, &caller, whence, charge.clone(), asked.proof).await {
             Ok(person) => person,
             Err(problem) => return problem.into_response(),
         };
 
-    let auth = std::sync::Arc::clone(&state.auth);
-    let by = actor(&caller);
-    let held = Held::of(charge);
-    let (label, days) = (asked.label, asked.days);
-    let made = tokio::task::spawn_blocking(move || {
-        let _held = held.begin();
-        let (token, created) = new_token(label, proved.account().to_string(), days);
-        // Only while all that the proof stood on holds, so a token made with a password that changed
-        // during the hash, or for a session that ended, does not outlive the change.
-        let clock = || UnixSeconds::new(now_seconds());
-        let written = auth.put_api_token(&token, &proved, &by, clock)?;
-        Ok::<_, state::StoreError>((written, created))
-    })
-    .await;
+    // One task writes, settles the try and says so, also where the request ends first.
+    let work = async move {
+        let auth = std::sync::Arc::clone(&state.auth);
+        let by = actor(&caller);
+        let held = Held::of(charge);
+        let (label, days) = (asked.label, asked.days);
+        let made = tokio::task::spawn_blocking(move || {
+            let _held = held.begin();
+            let (token, created) = new_token(label, proved.account().to_string(), days);
+            // Only while all that the proof stood on holds, so a token made with a password that changed
+            // during the hash, or for a session that ended, does not outlive the change.
+            let clock = || UnixSeconds::new(now_seconds());
+            let written = auth.put_api_token(&token, &proved, &by, clock)?;
+            Ok::<_, state::StoreError>((written, created))
+        })
+        .await;
 
-    match made {
-        Ok(Ok((state::PasswordWrite::Done, created))) => {
-            attempt.succeeded();
-            tracing::info!(target: "api::routes", user = %caller.name, id = %created.id, "an API token was created");
-            shown_once(created)
+        match made {
+            Ok(Ok((state::PasswordWrite::Done, created))) => {
+                attempt.succeeded();
+                tracing::info!(target: "api::routes", user = %caller.name, id = %created.id, "an API token was created");
+                shown_once(created)
+            }
+            // The password was right for the verifier it was checked against, so this is no guess.
+            Ok(Ok((state::PasswordWrite::Moved, _))) => proof::moved().into_response(),
+            Ok(Ok((state::PasswordWrite::FactorOn, _))) => {
+                attempt.factor_on(&state).into_response()
+            }
+            Ok(Ok((state::PasswordWrite::CodeUsed, _))) => {
+                attempt.code_used(&state).into_response()
+            }
+            Ok(Err(error)) => Problem::store("Writing the token failed", &error).into_response(),
+            Err(error) => {
+                Problem::storage("Writing the token failed", crate::problem::ended(&error))
+                    .into_response()
+            }
         }
-        // The password was right for the verifier it was checked against, so this is no guess.
-        Ok(Ok((state::PasswordWrite::Moved, _))) => proof::moved().into_response(),
-        Ok(Ok((state::PasswordWrite::FactorOn, _))) => attempt.factor_on(&state).into_response(),
-        Ok(Ok((state::PasswordWrite::CodeUsed, _))) => attempt.code_used(&state).into_response(),
-        Ok(Err(error)) => Problem::store("Writing the token failed", &error).into_response(),
-        Err(error) => Problem::storage("Writing the token failed", crate::problem::ended(&error))
-            .into_response(),
+    };
+    match proof::ended(auth::to_its_end(work).await) {
+        Ok(answer) => answer,
+        Err(problem) => problem.into_response(),
     }
 }
 

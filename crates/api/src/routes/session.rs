@@ -8,10 +8,10 @@ use axum::response::{AppendHeaders, IntoResponse};
 use tadoru_core::UnixSeconds;
 
 use super::accounts::forgetting;
-use super::code::{self, Judge, Judged, Refused};
+use super::code::{self, Judge, Judged, Refused, Right, Whence};
 use super::login::{
     ABSENT_VERIFIER, FACTOR_UNREAD, busy_hashing, factor_refused, factor_unread,
-    factor_unread_again, failed_login, hooks, waiting_to_hash,
+    factor_unread_again, failed_login, waiting_to_hash,
 };
 use super::{AccountRole, Identity, now_seconds};
 use crate::problem::Problem;
@@ -74,15 +74,13 @@ enum Checked {
 )]
 pub(super) async fn log_in(
     State(state): State<ApiState>,
-    crate::FromDoor(door): crate::FromDoor,
-    crate::auth::FromPeer(from): crate::auth::FromPeer,
-    crate::guard::Client(address, _): crate::guard::Client,
+    whence: Whence,
     headers: HeaderMap,
     crate::problem::SecretBody(asked): crate::problem::SecretBody<Login>,
 ) -> axum::response::Response {
     let now = UnixSeconds::new(now_seconds());
     // Before anything else and for each name, so this refusal says nothing of an account.
-    let code = match code::read(asked.code) {
+    let code = match code::read(asked.code, "code") {
         Ok(code) => code,
         Err(problem) => return problem.into_response(),
     };
@@ -99,9 +97,10 @@ pub(super) async fn log_in(
     // A connection whose uid nothing could read shares one bucket per name, which is what every
     // caller did before. On a TCP door the client of `Remote` takes the place of the uid, with
     // the keys of its address as well.
-    let guessing = match (address, from) {
+    let address = whence.client.0;
+    let guessing = match (address, whence.uid) {
         (Some(_), _) => format!("user {name}"),
-        (None, Some(local)) => format!("uid:{} {name}", local.uid),
+        (None, Some(uid)) => format!("uid:{uid} {name}"),
         (None, None) => format!("unknown {name}"),
     };
     // A check before the wait, so a stranger past a limit costs no hash, and the reservation
@@ -165,234 +164,312 @@ pub(super) async fn log_in(
         Ok(attempt) => attempt,
         Err(problem) => return problem.into_response(),
     };
-    // The id and the name of the stored account, which the count of the account and the line of
-    // a failed login name. The typed name is text of the caller, so the line never holds it.
-    let stored = account
-        .as_ref()
-        .map(|found| (found.id.clone(), found.name.clone()));
-    // For the log alone. The answer and its time are those of a wrong password.
-    let off = account
-        .as_ref()
-        .is_some_and(|found| found.disabled_at.is_some());
-    // The permit comes back with the verdict, and the login holds it until the count of the
-    // account has the failure. So the logins at one account that pass the count are no more than
-    // the hashes that run at once. A request that ends while it hashes still holds it in the task.
-    let store = std::sync::Arc::clone(&state.auth);
-    let checked = tokio::task::spawn_blocking(move || {
-        let id = account
-            .as_ref()
-            .map_or_else(String::new, |account| account.id.clone());
-        let verdict = check_password(&password, account);
-        (verdict, factor_unread_again(&store, &id), permit)
-    })
-    .await;
-    let (checked, late, permit) = match checked {
-        Ok((verdict, late, permit)) => (Ok(verdict), late, Some(permit)),
-        Err(error) => (Err(error), true, None),
+    let agent = headers.get(header::USER_AGENT).cloned();
+    let work = Tried {
+        state,
+        whence,
+        agent,
+        name,
+        password,
+        code,
+        now,
+        account,
+        unread,
+        permit,
+        attempt,
     };
-
-    let account = match checked {
-        Ok(Ok(account)) => account,
-        // Logged here, answered below as a wrong password. The name is the stored row's, and the
-        // typed name is in no line.
-        Ok(Err(Checked::Damaged { account, problem })) => {
-            tracing::error!(
-                target: "api::routes",
-                %account,
-                %problem,
-                "a stored password verifier is not one this build can read"
-            );
-            None
-        }
+    match auth::to_its_end(work.answered()).await {
+        Ok(answer) => answer,
         Err(error) => {
-            tracing::error!(target: "api::routes", error = %crate::problem::ended(&error), "the account of a login could not be read");
-            return failed_login("The account could not be read").into_response();
+            tracing::error!(target: "api::routes", error = %crate::problem::ended(&error), "a login did not come to its end");
+            failed_login("The login could not be finished").into_response()
         }
-    };
-
-    // The one refusal of a login that proves nobody: the count, the line and the answer. The try stays open until
-    // the write of the session, because the write can still find a second factor that came on after the read.
-    let refuse = |attempt: auth::Reservation<'_>, reason: Option<&str>| {
-        attempt.failed();
-        let stored = stored
-            .as_ref()
-            .map(|(id, name)| (id.as_str(), name.as_str()));
-        crate::auth::login_failed(&state, stored);
-        if stored.is_none() {
-            state.attempts.name_failed(&name);
-        }
-        // The client on a TCP door, and the uid on the socket. Never the password, and never
-        // the typed name: the name of the stored account where the login found one, and "an
-        // unknown name" where it found none.
-        let uid = from.map(|local| local.uid);
-        tracing::info!(
-            target: "api::routes",
-            ?door,
-            client = address.map(tracing::field::display),
-            uid,
-            user = stored.map_or("an unknown name", |(_, name)| name),
-            reason,
-            "a login failed"
-        );
-        refused_login().into_response()
-    };
-    let Some(account) = account.filter(|account| account.can_log_in()) else {
-        let answer = refuse(attempt, off.then_some("the account is off"));
-        drop(permit);
-        return answer;
-    };
-    if unread || late {
-        factor_refused(&account.name);
-        let answer = refuse(attempt, Some(FACTOR_UNREAD));
-        drop(permit);
-        return answer;
     }
-    drop(permit);
+}
 
-    // Before the session is made, so rights that do not read leave no session that nobody holds.
-    let read = auth::read(&state, {
-        let id = account.id.clone();
-        move |store| {
-            let whole = store.account_rights(&id)?;
-            // The role of the same read, so the two never say different things.
-            Ok(whole
-                .filter(|whole| whole.account.disabled_at.is_none())
-                .map(|whole| {
-                    let sum = super::EffectiveRights::of(&whole.rights());
-                    (whole.account.role, sum)
-                }))
-        }
-    });
-    let (role, rights) = match read.await {
-        Ok(Ok(Some(found))) => found,
-        // The account went or was turned off since the password was checked.
-        Ok(Ok(None)) => return refused_login().into_response(),
-        Ok(Err(error)) => {
-            auth::rights_unread(&state, &account.id, &error);
-            return failed_login("The session could not be started").into_response();
-        }
-        // The 503 of a store that is busy says to come again. Any other failure is the server's own.
-        Err(problem) if problem.status == StatusCode::SERVICE_UNAVAILABLE.as_u16() => {
-            return problem.into_response();
-        }
-        Err(_) => {
-            tracing::error!(target: "api::routes", "the read of the rights of a login stopped before its answer");
-            return failed_login("The session could not be started").into_response();
-        }
-    };
+/// A login that holds a place of the hash and its place in the counts.
+struct Tried {
+    state: ApiState,
+    whence: Whence,
+    /// The `User-Agent` of the request.
+    agent: Option<axum::http::HeaderValue>,
+    name: String,
+    password: tadoru_core::Secret,
+    code: Option<tadoru_core::totp::LoginCode>,
+    now: UnixSeconds,
+    account: Option<state::Account>,
+    /// Whether the first look did not read if a second factor is on.
+    unread: bool,
+    permit: tokio::sync::OwnedSemaphorePermit,
+    attempt: auth::Reservation,
+}
 
-    let (presented, whole) = tadoru_core::Presented::generate();
-    let csrf = tadoru_core::Secret::generate(32);
-    let session = state::Session {
-        id: presented.id.clone(),
-        verifier: tadoru_core::hash_token(&presented.secret),
-        account: account.id.clone(),
-        csrf: csrf.expose().to_string(),
-        created_at: now,
-        expires_at: UnixSeconds::new(now.value().saturating_add(auth::SESSION_LIFETIME)),
-    };
-    // Only while the account is on and has the mark that this login read with the verifier. A
-    // password reset can land between the hash above and this write, and it deletes
-    // the sessions: without the check, this then writes one made with the password the
-    // reset replaced. Found by review.
-    let Some(verifier) = account.verifier.as_deref() else {
-        return refused_login().into_response();
-    };
-    let started = {
-        let auth = std::sync::Arc::clone(&state.auth);
-        let session = session.clone();
-        let owner = account.clone();
-        let judge = Judge::new(&state, code);
-        let agent = headers
-            .get(header::USER_AGENT)
-            .map(|value| value.as_bytes());
-        let came = state::LoginFrom::new(address, from.map(|local| local.uid), agent, || {
-            UnixSeconds::new(now_seconds())
-        });
-        // The judge and the write are on one thread, so a request that ends between them stops neither.
-        tokio::task::spawn_blocking(move || begun(&auth, &judge, &owner, &session, came)).await
-    };
-    let after;
-    match started {
-        // The prefix counts as one that logged in only once the session is there: a password
-        // changed meanwhile, or a store that failed, gives it nothing.
-        Ok(Ok(Begun::Done(codes))) => {
-            after = codes;
-            attempt.succeeded();
-            state
-                .attempts
-                .account_succeeded(&account.id, verifier, address);
-        }
-        Ok(Ok(Begun::Unread)) => {
-            factor_refused(&account.name);
-            return refuse(attempt, Some(FACTOR_UNREAD));
-        }
-        Ok(Ok(Begun::Refused(refused))) => {
-            return refused
-                .answer(&state, attempt, (&account.id, &account.name), None)
-                .into_response();
-        }
-        Ok(Ok(Begun::Moved)) => {
-            // One that is off answers as at the check of the password, so the answer tells nothing.
-            let id = account.id.clone();
-            let read = auth::read(&state, move |store| store.account(&id)).await;
-            if !matches!(read, Ok(Ok(Some(now))) if now.disabled_at.is_none()) {
-                return refused_login().into_response();
+impl Tried {
+    /// Check the password, judge the code and start the session. One task runs it to its end, so what it counts and
+    /// writes does not depend on whether the caller waits for the answer.
+    async fn answered(self) -> axum::response::Response {
+        let Self {
+            state,
+            whence,
+            agent,
+            name,
+            password,
+            code,
+            now,
+            account,
+            unread,
+            permit,
+            attempt,
+        } = self;
+        let Whence { client, door, uid } = whence;
+        let address = client.0;
+        // The id and the name of the stored account, which the count of the account and the line of
+        // a failed login name. The typed name is text of the caller, so the line never holds it.
+        let stored = account
+            .as_ref()
+            .map(|found| (found.id.clone(), found.name.clone()));
+        // For the log alone. The answer and its time are those of a wrong password.
+        let off = account
+            .as_ref()
+            .is_some_and(|found| found.disabled_at.is_some());
+        // The permit comes back with the verdict, and the login holds it until the count of the
+        // account has the failure. So the logins at one account that pass the count are no more than
+        // the hashes that run at once. A request that ends while it hashes still holds it in the task.
+        let store = std::sync::Arc::clone(&state.auth);
+        let checked = tokio::task::spawn_blocking(move || {
+            let id = account
+                .as_ref()
+                .map_or_else(String::new, |account| account.id.clone());
+            let verdict = check_password(&password, account);
+            (verdict, factor_unread_again(&store, &id), permit)
+        })
+        .await;
+        let (checked, late, permit) = match checked {
+            Ok((verdict, late, permit)) => (Ok(verdict), late, Some(permit)),
+            Err(error) => (Err(error), true, None),
+        };
+
+        let account = match checked {
+            Ok(Ok(account)) => account,
+            // Logged here, answered below as a wrong password. The name is the stored row's, and the
+            // typed name is in no line.
+            Ok(Err(Checked::Damaged { account, problem })) => {
+                tracing::error!(
+                    target: "api::routes",
+                    %account,
+                    %problem,
+                    "a stored password verifier is not one this build can read"
+                );
+                None
             }
-            return Problem::new(
-                StatusCode::UNAUTHORIZED,
-                "unauthenticated",
-                "That account was changed while you were logging in",
-                "log in again",
-            )
-            .into_response();
-        }
-        Ok(Err(error)) => {
-            tracing::error!(target: "api::routes", %error, "the session of a login could not be started");
-            return failed_login("The session could not be started").into_response();
-        }
-        Err(error) => {
-            tracing::error!(target: "api::routes", error = %crate::problem::ended(&error), "the task that starts the session of a login did not finish");
-            return failed_login("The session could not be started").into_response();
-        }
-    }
-    let (wrong_codes_before, recovery_codes_left) =
-        after.map_or((None, None), |codes| (Some(codes.wrong_before), codes.left));
-    // Housekeeping, not enforcement: the read refuses an expired session, and this
-    // keeps the table from growing for ever.
-    // The sessions that have run out, on the way past. Not worth its own request and
-    // not worth the request thread either.
-    {
-        let auth = std::sync::Arc::clone(&state.auth);
-        tokio::task::spawn_blocking(move || {
-            let _ = auth.prune_sessions(now);
-        });
-    }
+            Err(error) => {
+                tracing::error!(target: "api::routes", error = %crate::problem::ended(&error), "the account of a login could not be read");
+                return failed_login("The account could not be read").into_response();
+            }
+        };
 
-    // On a TCP door the cookie of an older release, `tadoru_session`, goes too: it counts for
-    // nothing there, and the browser would keep sending it.
-    let cookies = std::iter::once(auth::session_cookie(
-        door,
-        whole.expose(),
-        auth::SESSION_LIFETIME,
-    ))
-    .chain(auth::old_cookie_ended(door))
-    .map(|cookie| (header::SET_COOKIE, cookie));
-    (
-        AppendHeaders(cookies),
-        [(header::VARY, String::from("Cookie"))],
-        Json(Identity {
-            id: account.id,
-            user: account.name,
-            role: AccountRole::from(role),
-            rights: Some(rights),
-            csrf: Some(csrf.expose().to_string()),
-            expires_at: Some(session.expires_at),
-            wrong_codes_before,
-            recovery_codes_left,
-        }),
-    )
-        .into_response()
+        // The one refusal of a login that proves nobody: the count, the line and the answer. The try stays open until
+        // the write of the session, because the write can still find a second factor that came on after the read.
+        let refuse = |attempt: auth::Reservation, reason: Option<&str>| {
+            attempt.failed();
+            let stored = stored
+                .as_ref()
+                .map(|(id, name)| (id.as_str(), name.as_str()));
+            crate::auth::login_failed(&state, stored);
+            if stored.is_none() {
+                state.attempts.name_failed(&name);
+            }
+            // The client on a TCP door, and the uid on the socket. Never the password, and never
+            // the typed name: the name of the stored account where the login found one, and "an
+            // unknown name" where it found none.
+            tracing::info!(
+                target: "api::routes",
+                ?door,
+                client = address.map(tracing::field::display),
+                uid,
+                user = stored.map_or("an unknown name", |(_, name)| name),
+                reason,
+                "a login failed"
+            );
+            refused_login().into_response()
+        };
+        let Some(account) = account.filter(|account| account.can_log_in()) else {
+            let answer = refuse(attempt, off.then_some("the account is off"));
+            drop(permit);
+            return answer;
+        };
+        if unread || late {
+            factor_refused(&account.name);
+            let answer = refuse(attempt, Some(FACTOR_UNREAD));
+            drop(permit);
+            return answer;
+        }
+        drop(permit);
+
+        // Before the session is made, so rights that do not read leave no session that nobody holds.
+        let read = auth::read(&state, {
+            let id = account.id.clone();
+            move |store| {
+                let whole = store.account_rights(&id)?;
+                // The role of the same read, so the two never say different things.
+                Ok(whole
+                    .filter(|whole| whole.account.disabled_at.is_none())
+                    .map(|whole| {
+                        let sum = super::EffectiveRights::of(&whole.rights());
+                        (whole.account.role, sum)
+                    }))
+            }
+        });
+        let (role, rights) = match read.await {
+            Ok(Ok(Some(found))) => found,
+            // The account went or was turned off since the password was checked.
+            Ok(Ok(None)) => return refused_login().into_response(),
+            Ok(Err(error)) => {
+                auth::rights_unread(&state, &account.id, &error);
+                return failed_login("The session could not be started").into_response();
+            }
+            // The 503 of a store that is busy says to come again. Any other failure is the server's own.
+            Err(problem) if problem.status == StatusCode::SERVICE_UNAVAILABLE.as_u16() => {
+                return problem.into_response();
+            }
+            Err(_) => {
+                tracing::error!(target: "api::routes", "the read of the rights of a login stopped before its answer");
+                return failed_login("The session could not be started").into_response();
+            }
+        };
+
+        let (presented, whole) = tadoru_core::Presented::generate();
+        let csrf = tadoru_core::Secret::generate(32);
+        let session = state::Session {
+            id: presented.id.clone(),
+            verifier: tadoru_core::hash_token(&presented.secret),
+            account: account.id.clone(),
+            csrf: csrf.expose().to_string(),
+            created_at: now,
+            expires_at: UnixSeconds::new(now.value().saturating_add(auth::SESSION_LIFETIME)),
+        };
+        // Only while the account is on and has the mark that this login read with the verifier. A
+        // password reset can land between the hash above and this write, and it deletes
+        // the sessions: without the check, this then writes one made with the password the
+        // reset replaced. Found by review.
+        let Some(verifier) = account.verifier.as_deref() else {
+            return refused_login().into_response();
+        };
+        let judge = Judge::new(&state, code);
+        let judged = match judge.judged(&state, &account).await {
+            Ok(judged) => judged,
+            Err(problem) if problem.status == StatusCode::SERVICE_UNAVAILABLE.as_u16() => {
+                return problem.into_response();
+            }
+            Err(_) => {
+                tracing::error!(target: "api::routes", "the judge of the code of a login stopped before its verdict");
+                return failed_login("The session could not be started").into_response();
+            }
+        };
+        let right = match judged {
+            Judged::NoFactor => None,
+            Judged::Right(right) => Some(right),
+            Judged::Refused(why) => {
+                return why
+                    .answer(&state, attempt, (&account.id, &account.name), whence, None)
+                    .into_response();
+            }
+            Judged::Unread => {
+                factor_refused(&account.name);
+                return refuse(attempt, Some(FACTOR_UNREAD));
+            }
+        };
+        let started = {
+            let auth = std::sync::Arc::clone(&state.auth);
+            let session = session.clone();
+            let mark = account.mark.clone();
+            let agent = agent.as_ref().map(|value| value.as_bytes());
+            let came =
+                state::LoginFrom::new(address, uid, agent, || UnixSeconds::new(now_seconds()));
+            tokio::task::spawn_blocking(move || begun(&auth, &mark, right, &session, came)).await
+        };
+        let after;
+        match started {
+            // The prefix counts as one that logged in only once the session is there: a password
+            // changed meanwhile, or a store that failed, gives it nothing.
+            Ok(Ok(Begun::Done(codes))) => {
+                after = codes;
+                attempt.succeeded();
+                state
+                    .attempts
+                    .account_succeeded(&account.id, verifier, address);
+            }
+            Ok(Ok(Begun::Unread)) => {
+                factor_refused(&account.name);
+                return refuse(attempt, Some(FACTOR_UNREAD));
+            }
+            Ok(Ok(Begun::Refused(refused))) => {
+                return refused
+                    .answer(&state, attempt, (&account.id, &account.name), whence, None)
+                    .into_response();
+            }
+            Ok(Ok(Begun::Moved)) => {
+                // One that is off answers as at the check of the password, so the answer tells nothing.
+                let id = account.id.clone();
+                let read = auth::read(&state, move |store| store.account(&id)).await;
+                if !matches!(read, Ok(Ok(Some(now))) if now.disabled_at.is_none()) {
+                    return refused_login().into_response();
+                }
+                return Problem::new(
+                    StatusCode::UNAUTHORIZED,
+                    "unauthenticated",
+                    "That account was changed while you were logging in",
+                    "log in again",
+                )
+                .into_response();
+            }
+            Ok(Err(error)) => {
+                tracing::error!(target: "api::routes", %error, "the session of a login could not be started");
+                return failed_login("The session could not be started").into_response();
+            }
+            Err(error) => {
+                tracing::error!(target: "api::routes", error = %crate::problem::ended(&error), "the task that starts the session of a login did not finish");
+                return failed_login("The session could not be started").into_response();
+            }
+        }
+        let (wrong_codes_before, recovery_codes_left) =
+            after.map_or((None, None), |codes| (Some(codes.wrong_before), codes.left));
+        // Housekeeping, not enforcement: the read refuses an expired session, and this
+        // keeps the table from growing for ever.
+        // The sessions that have run out, on the way past. Not worth its own request and
+        // not worth the request thread either.
+        {
+            let auth = std::sync::Arc::clone(&state.auth);
+            tokio::task::spawn_blocking(move || {
+                let _ = auth.prune_sessions(now);
+            });
+        }
+
+        // On a TCP door the cookie of an older release, `tadoru_session`, goes too: it counts for
+        // nothing there, and the browser would keep sending it.
+        let cookies = std::iter::once(auth::session_cookie(
+            door,
+            whole.expose(),
+            auth::SESSION_LIFETIME,
+        ))
+        .chain(auth::old_cookie_ended(door))
+        .map(|cookie| (header::SET_COOKIE, cookie));
+        (
+            AppendHeaders(cookies),
+            [(header::VARY, String::from("Cookie"))],
+            Json(Identity {
+                id: account.id,
+                user: account.name,
+                role: AccountRole::from(role),
+                rights: Some(rights),
+                csrf: Some(csrf.expose().to_string()),
+                expires_at: Some(session.expires_at),
+                wrong_codes_before,
+                recovery_codes_left,
+            }),
+        )
+            .into_response()
+    }
 }
 
 /// What became of the session of a login whose password was right.
@@ -413,28 +490,21 @@ struct CodesAfter {
     left: Option<usize>,
 }
 
-/// Judge the code of a login and start its session, which uses the code up. The password was right for `owner`.
+/// Start the session of a login, which uses its right code up. The password was right under `mark`.
 fn begun(
     auth: &state::AuthStore,
-    judge: &Judge,
-    owner: &state::Account,
+    mark: &state::AccountMark,
+    right: Option<Right>,
     session: &state::Session,
     came: state::LoginFrom,
 ) -> Result<Begun, state::StoreError> {
-    let right = match judge.judge(owner) {
-        Judged::NoFactor => None,
-        Judged::Right(right) => Some(right),
-        Judged::Refused(refused) => return Ok(Begun::Refused(refused)),
-        Judged::Unread => return Ok(Begun::Unread),
-    };
-    hooks::judged(auth, &owner.id);
-    let stands = state::LoginStands::new(&owner.mark, right.as_ref().map(|right| &right.checked));
+    let stands = state::LoginStands::new(mark, right.as_ref().map(|right| &right.checked));
     let written = auth.start_session(session, stands, came)?;
     Ok(match (written, right) {
         (state::PasswordWrite::Done, right) => Begun::Done(right.map(|right| CodesAfter {
             wrong_before: right.counted.done(),
             left: auth
-                .recovery_codes_left(&owner.id)
+                .recovery_codes_left(&session.account)
                 .inspect_err(|error| {
                     tracing::error!(target: "api::routes", %error, "the recovery codes of an account could not be counted");
                 })

@@ -11,6 +11,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 
 use super::accounts::actor;
+use super::code::Whence;
 use super::proof::{self, Person};
 use super::tokens::{Asked, Created, asked, new_token, shown_once};
 use super::{Held, now_seconds};
@@ -64,15 +65,16 @@ pub(super) async fn create_account_token(
     State(state): State<ApiState>,
     Path(account): Path<String>,
     headers: HeaderMap,
-    client: crate::guard::Client,
+    whence: Whence,
     charge: Option<axum::Extension<Arc<Charge>>>,
     body: axum::body::Bytes,
 ) -> Response {
     // The right comes first, so a caller with no `admin` learns nothing of the account.
-    let caller = match auth::writer(&state, &headers, client, Needs::Admin, now_seconds).await {
-        Ok(caller) => caller,
-        Err(problem) => return problem.into_response(),
-    };
+    let caller =
+        match auth::writer(&state, &headers, whence.client, Needs::Admin, now_seconds).await {
+            Ok(caller) => caller,
+            Err(problem) => return problem.into_response(),
+        };
     if let Err(problem) = proof::session_alone(&caller) {
         return problem.into_response();
     }
@@ -81,55 +83,62 @@ pub(super) async fn create_account_token(
         Err(answer) => return answer,
     };
     let Person { proved, attempt } =
-        match proof::proved(&state, &caller, client, charge.clone(), proof).await {
+        match proof::proved(&state, &caller, whence, charge.clone(), proof).await {
             Ok(person) => person,
             Err(problem) => return problem.into_response(),
         };
 
-    let auth = Arc::clone(&state.auth);
-    let by = actor(&caller);
-    let held = Held::of(charge);
-    let made = tokio::task::spawn_blocking(move || {
-        let _held = held.begin();
-        let (token, created) = new_token(label, account, days);
-        let clock = || UnixSeconds::new(now_seconds());
-        let written = auth.put_token_for(&token, &proved, &by, clock)?;
-        Ok::<_, state::StoreError>((written, token.account, created))
-    })
-    .await;
+    // One task writes, settles the try and says so, also where the request ends first.
+    let work = async move {
+        let auth = Arc::clone(&state.auth);
+        let by = actor(&caller);
+        let held = Held::of(charge);
+        let made = tokio::task::spawn_blocking(move || {
+            let _held = held.begin();
+            let (token, created) = new_token(label, account, days);
+            let clock = || UnixSeconds::new(now_seconds());
+            let written = auth.put_token_for(&token, &proved, &by, clock)?;
+            Ok::<_, state::StoreError>((written, token.account, created))
+        })
+        .await;
 
-    let failed = "Writing the token failed";
-    match made {
-        Ok(Ok((state::TokenMade::Written, account, created))) => {
-            attempt.succeeded();
-            tracing::info!(
-                target: "api::routes",
-                user = caller.name.as_str(),
-                account = account.as_deref().unwrap_or_default(),
-                id = created.id.as_str(),
-                "an API token was created for an account"
-            );
-            shown_once(created)
+        let failed = "Writing the token failed";
+        match made {
+            Ok(Ok((state::TokenMade::Written, account, created))) => {
+                attempt.succeeded();
+                tracing::info!(
+                    target: "api::routes",
+                    user = caller.name.as_str(),
+                    account = account.as_deref().unwrap_or_default(),
+                    id = created.id.as_str(),
+                    "an API token was created for an account"
+                );
+                shown_once(created)
+            }
+            // The password was right, so neither of these is a guess, and nothing counts.
+            Ok(Ok((state::TokenMade::NotThere, ..))) => {
+                Problem::not_found("there is no such account").into_response()
+            }
+            Ok(Ok((state::TokenMade::Off, ..))) => Problem::new(
+                StatusCode::CONFLICT,
+                "account-off",
+                "That account is off",
+                "turn the account on, and then make the token",
+            )
+            .into_response(),
+            Ok(Ok((state::TokenMade::Refused(state::PasswordWrite::FactorOn), ..))) => {
+                attempt.factor_on(&state).into_response()
+            }
+            Ok(Ok((state::TokenMade::Refused(state::PasswordWrite::CodeUsed), ..))) => {
+                attempt.code_used(&state).into_response()
+            }
+            Ok(Ok((state::TokenMade::Refused(_), ..))) => proof::moved().into_response(),
+            Ok(Err(error)) => Problem::store(failed, &error).into_response(),
+            Err(error) => Problem::storage(failed, crate::problem::ended(&error)).into_response(),
         }
-        // The password was right, so neither of these is a guess, and nothing counts.
-        Ok(Ok((state::TokenMade::NotThere, ..))) => {
-            Problem::not_found("there is no such account").into_response()
-        }
-        Ok(Ok((state::TokenMade::Off, ..))) => Problem::new(
-            StatusCode::CONFLICT,
-            "account-off",
-            "That account is off",
-            "turn the account on, and then make the token",
-        )
-        .into_response(),
-        Ok(Ok((state::TokenMade::Refused(state::PasswordWrite::FactorOn), ..))) => {
-            attempt.factor_on(&state).into_response()
-        }
-        Ok(Ok((state::TokenMade::Refused(state::PasswordWrite::CodeUsed), ..))) => {
-            attempt.code_used(&state).into_response()
-        }
-        Ok(Ok((state::TokenMade::Refused(_), ..))) => proof::moved().into_response(),
-        Ok(Err(error)) => Problem::store(failed, &error).into_response(),
-        Err(error) => Problem::storage(failed, crate::problem::ended(&error)).into_response(),
+    };
+    match proof::ended(auth::to_its_end(work).await) {
+        Ok(answer) => answer,
+        Err(problem) => problem.into_response(),
     }
 }

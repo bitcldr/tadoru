@@ -8,27 +8,52 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
+use axum::extract::FromRequestParts;
 use axum::http::StatusCode;
-use state::{Account, AccountMark, AuthStore, CodeChecked, CodeVerdict, SealKey};
+use axum::http::request::Parts;
+use state::{Account, AccountMark, AuthStore, CodeChecked, CodeVerdict, StoreError};
 use tadoru_core::totp::LoginCode;
 use tadoru_core::{Clock, ClockGate, UnixSeconds};
 
-use super::now_seconds;
-use crate::ApiState;
+use super::login::hooks;
 use crate::auth::codes::{Codes, Place};
 use crate::auth::{self, Attempts, Reservation};
+use crate::guard::{Client, FromDoor};
 use crate::problem::Problem;
+use crate::{ApiState, SealKeyNow};
 
-/// The code in the field `code` of a body. A text that is no code is refused here, before anything is read, so
-/// the refusal says nothing of an account and counts nowhere.
-pub(super) fn read(text: Option<String>) -> Result<Option<LoginCode>, Problem> {
+/// Where a request with a password came from, for the line of a wrong code.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Whence {
+    pub(super) client: Client,
+    pub(super) door: crate::Door,
+    /// The uid on the other end of the socket.
+    pub(super) uid: Option<u32>,
+}
+
+impl<S: Send + Sync> FromRequestParts<S> for Whence {
+    type Rejection = Problem;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Problem> {
+        let client = Client::from_request_parts(parts, state).await?;
+        let FromDoor(door) = FromDoor::from_request_parts(parts, state).await?;
+        // It is there on the socket alone.
+        let uid = parts.extensions.get::<crate::Peer>().map(|peer| peer.uid);
+        Ok(Self { client, door, uid })
+    }
+}
+
+/// The code in the field `code` of a body, or of the proof in it. A text that is no code is refused here, before
+/// anything is read, so the refusal says nothing of an account and counts nowhere. It names `setting`, the field of
+/// the body that has the code.
+pub(super) fn read(text: Option<String>, setting: &str) -> Result<Option<LoginCode>, Problem> {
     let Some(text) = text.map(tadoru_core::Secret::new) else {
         return Ok(None);
     };
     LoginCode::parse(text.expose())
         .map(Some)
         .ok_or_else(|| Problem {
-            setting: Some(String::from("code")),
+            setting: Some(setting.to_owned()),
             ..Problem::new(
                 StatusCode::UNPROCESSABLE_ENTITY,
                 "invalid-code",
@@ -38,11 +63,11 @@ pub(super) fn read(text: Option<String>) -> Result<Option<LoginCode>, Problem> {
         })
 }
 
-/// What a code is judged with, on the thread of the hash or of the write.
+/// What a code is judged with.
 pub(super) struct Judge {
     attempts: Arc<Attempts>,
-    store: Arc<AuthStore>,
-    key: Option<Arc<SealKey>>,
+    /// Asked at the check, because a server makes the key with its first factor, which a request can overtake.
+    key: Option<SealKeyNow>,
     clock: Option<Arc<ClockGate>>,
     code: Option<LoginCode>,
 }
@@ -87,79 +112,85 @@ impl Judge {
     pub(super) fn new(state: &ApiState, code: Option<LoginCode>) -> Self {
         Self {
             attempts: Arc::clone(&state.attempts),
-            store: Arc::clone(&state.auth),
-            key: state.seal_key.as_ref().and_then(crate::SealKeyNow::get),
+            key: state.seal_key.clone(),
             clock: state.clock.clone(),
             code,
         }
     }
 
-    /// Judge the code for `account`, as it was when its password was checked. It reads the store, so it belongs on a
-    /// blocking thread. A code of the phone takes its place in the count before it is looked at.
-    pub(super) fn judge(&self, account: &Account) -> Judged {
-        let unread = |error| {
+    /// Judge the code for `account`, as it was when its password was checked, in one read of the store with a place
+    /// and the budget of the request. An error is the answer where that read came too late. The caller runs it to
+    /// its end ([`auth::to_its_end`]), with what becomes of the verdict.
+    pub(super) async fn judged(
+        self,
+        state: &ApiState,
+        account: &Account,
+    ) -> Result<Judged, Problem> {
+        let owner = account.clone();
+        let read = auth::read(state, move |store| {
+            let judged = self.judge(store, &owner);
+            hooks::judged(store, &owner.id);
+            judged
+        });
+        let judged = read.await?.unwrap_or_else(|error| {
             tracing::error!(target: "api::routes", user = account.name, %error, "the second factor of an account could not be read, so its code is refused");
             Judged::Unread
-        };
-        match self.store.factor_is_on(&account.id) {
-            Ok(true) => {}
-            Ok(false) => return Judged::NoFactor,
-            Err(error) => return unread(error),
+        });
+        if !matches!(judged, Judged::NoFactor) {
+            // A check that nothing settled can owe the alarm.
+            auth::codes_guessed(&state.attempts, &state.auth, (&account.id, &account.name));
         }
-        let named = (account.id.as_str(), account.name.as_str());
-        // A check that nothing settled can owe the alarm.
-        auth::codes_guessed(&self.attempts, &self.store, named);
+        Ok(judged)
+    }
+
+    /// The verdict, on the thread of the read. A code of the phone takes its place in the count before it is looked at.
+    fn judge(&self, store: &AuthStore, account: &Account) -> Result<Judged, StoreError> {
+        if !store.factor_is_on(&account.id)? {
+            return Ok(Judged::NoFactor);
+        }
         let Some(code) = &self.code else {
-            return Judged::Refused(Refused::NoCode);
+            return Ok(Judged::Refused(Refused::NoCode));
         };
+        // One look at the clock, for the gate and for the check.
+        let wall = SystemTime::now();
         let mut place = match code {
             LoginCode::Recovery(_) => None,
             LoginCode::Totp(_) => {
-                let wrong_clock = self.clock.as_ref().is_some_and(|gate| {
-                    gate.clock(SystemTime::now(), Instant::now()) == Clock::Wrong
-                });
+                let wrong_clock = self
+                    .clock
+                    .as_ref()
+                    .is_some_and(|gate| gate.clock(wall, Instant::now()) == Clock::Wrong);
                 if wrong_clock {
-                    return Judged::Refused(Refused::ClockWrong);
+                    return Ok(Judged::Refused(Refused::ClockWrong));
                 }
-                match self
-                    .attempts
-                    .codes
-                    .begin(&account.id, &account.mark, Instant::now())
-                {
+                let codes = &self.attempts.codes;
+                match codes.begin(&account.id, &account.mark, Instant::now()) {
                     Ok(place) => Some(place),
-                    Err(wait) => return Judged::Refused(Refused::TooMany(wait)),
+                    Err(wait) => return Ok(Judged::Refused(Refused::TooMany(wait))),
                 }
             }
         };
-        let now = UnixSeconds::new(now_seconds());
-        let verdict = self
-            .store
-            .check_code(&account.id, code, self.key.as_deref(), now);
+        let key = self.key.as_ref().and_then(SealKeyNow::get);
+        let verdict = store.check_code(&account.id, code, key.as_deref(), UnixSeconds::of(wall));
         let checked = match verdict {
             Ok(Some(CodeVerdict::Right(checked))) => checked,
-            Ok(Some(CodeVerdict::Wrong)) => return Judged::Refused(Refused::wrong(place)),
+            Ok(Some(CodeVerdict::Wrong)) => return Ok(Judged::Refused(Refused::wrong(place))),
             Ok(Some(CodeVerdict::NotOpened(why))) => {
                 tracing::error!(target: "api::routes", user = account.name, error = %why, "the seed of a second factor does not open, so no code of the phone is right. A recovery code still works");
-                return Judged::Refused(Refused::wrong(place));
+                return Ok(Judged::Refused(Refused::wrong(place)));
             }
             // Nothing says that the code was wrong.
-            Ok(None) => {
+            nothing @ (Ok(None) | Err(_)) => {
                 if let Some(place) = place {
                     place.given_back();
                 }
-                return Judged::NoFactor;
-            }
-            Err(error) => {
-                if let Some(place) = place {
-                    place.given_back();
-                }
-                return unread(error);
+                return nothing.map(|_| Judged::NoFactor);
             }
         };
         if let Some(place) = &mut place {
             place.found_right();
         }
-        Judged::Right(Right {
+        Ok(Judged::Right(Right {
             checked,
             counted: Counted {
                 place,
@@ -167,7 +198,7 @@ impl Judge {
                 account: account.id.clone(),
                 mark: account.mark.clone(),
             },
-        })
+        }))
     }
 }
 
@@ -203,8 +234,9 @@ impl Refused {
     pub(super) fn answer(
         self,
         state: &ApiState,
-        attempt: Reservation<'_>,
+        attempt: Reservation,
         (id, name): (&str, &str),
+        whence: Whence,
         setting: Option<&str>,
     ) -> Problem {
         let problem = match self {
@@ -224,12 +256,12 @@ impl Refused {
             ),
             Self::TooMany(wait) => too_many(wait),
             Self::WrongPhone => {
-                wrong_code(name, "phone");
+                wrong_code(name, "phone", whence);
                 auth::codes_guessed(&state.attempts, &state.auth, (id, name));
                 not_the_code()
             }
             Self::WrongRecovery => {
-                wrong_code(name, "recovery");
+                wrong_code(name, "recovery", whence);
                 attempt.failed();
                 auth::login_failed(state, Some((id, name)));
                 not_the_code()
@@ -242,9 +274,19 @@ impl Refused {
     }
 }
 
-/// The line of a wrong code. Somebody has the password of the account, so it is a warning.
-fn wrong_code(name: &str, kind: &str) {
-    tracing::warn!(target: "api::routes", user = name, kind, "a wrong code of a second factor came with the right password");
+/// The line of a wrong code, with where it came from, as the line of a failed login has it. Somebody has the password
+/// of the account, so it is a warning. The text of the code is in no line.
+fn wrong_code(name: &str, kind: &str, whence: Whence) {
+    let Whence { client, door, uid } = whence;
+    tracing::warn!(
+        target: "api::routes",
+        ?door,
+        client = client.0.map(tracing::field::display),
+        uid,
+        user = name,
+        kind,
+        "a wrong code of a second factor came with the right password"
+    );
 }
 
 /// The 401 of a wrong or a used code.

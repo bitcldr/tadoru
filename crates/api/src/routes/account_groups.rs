@@ -18,6 +18,7 @@ use tadoru_core::rights::{Level, Rights, Section};
 use tadoru_core::{Role, UnixSeconds};
 
 use super::accounts::actor;
+use super::code::Whence;
 use super::proof::{self, Proof};
 use super::{AccountRole, Held, now_seconds};
 use crate::guard::{Charge, Needs};
@@ -604,49 +605,55 @@ pub(super) async fn read_account_groups(
 pub(super) async fn create_account_group(
     State(state): State<ApiState>,
     headers: HeaderMap,
-    client: crate::guard::Client,
+    whence: Whence,
     charge: Option<axum::Extension<Arc<Charge>>>,
     body: axum::body::Bytes,
 ) -> Response {
     let made = async {
-        let caller = auth::writer(&state, &headers, client, Needs::Admin, now_seconds).await?;
+        let caller =
+            auth::writer(&state, &headers, whence.client, Needs::Admin, now_seconds).await?;
         let asked: NewAccountGroup = crate::problem::secret_json_of(&headers, &body)?;
         let (name, role) = (name_of(&asked.name)?, role_of(&asked.role)?);
-        let mut shown = proof::shown(&state, &caller, client, charge.clone(), asked.proof).await?;
+        let mut shown = proof::shown(&state, &caller, whence, charge.clone(), asked.proof).await?;
         let proved = shown.proved.take();
-        let by = actor(&caller);
-        let now = UnixSeconds::new(now_seconds());
-        let made = on_store(
-            &state,
-            charge,
-            "The group could not be made",
-            move |store| {
-                let clock = || UnixSeconds::new(now_seconds());
-                let vouch = proof::vouch(proved.as_ref(), &clock);
-                store.create_account_group(&name, role, vouch, &by, now)
-            },
-        );
-        match made.await? {
-            GroupMade::Applied(group) => {
-                shown.succeeded();
-                tracing::info!(target: "api::routes", by = caller.name.as_str(), group = group.name.as_str(), role = group.role.label(), "a group of accounts was made");
-                Ok(AccountGroup::from(state::WholeGroup {
-                    group,
-                    grants: Grants::default(),
-                    members: Vec::new(),
-                }))
+        // One task writes, settles the try and says so, also where the request ends first.
+        let state = state.clone();
+        let work = async move {
+            let by = actor(&caller);
+            let now = UnixSeconds::new(now_seconds());
+            let made = on_store(
+                &state,
+                charge,
+                "The group could not be made",
+                move |store| {
+                    let clock = || UnixSeconds::new(now_seconds());
+                    let vouch = proof::vouch(proved.as_ref(), &clock);
+                    store.create_account_group(&name, role, vouch, &by, now)
+                },
+            );
+            match made.await? {
+                GroupMade::Applied(group) => {
+                    shown.succeeded();
+                    tracing::info!(target: "api::routes", by = caller.name.as_str(), group = group.name.as_str(), role = group.role.label(), "a group of accounts was made");
+                    Ok(AccountGroup::from(state::WholeGroup {
+                        group,
+                        grants: Grants::default(),
+                        members: Vec::new(),
+                    }))
+                }
+                GroupMade::Unproved(unproved) => Err(shown.refused(&state, &caller, unproved)),
+                GroupMade::NameTaken => Err(group_name_taken()),
+                GroupMade::TooMany => Err(full(
+                    "too-many-groups",
+                    "There are too many groups",
+                    format!(
+                        "the server holds {} groups of accounts at most",
+                        state::MAX_GROUPS
+                    ),
+                )),
             }
-            GroupMade::Unproved(unproved) => Err(shown.refused(&state, &caller, unproved)),
-            GroupMade::NameTaken => Err(group_name_taken()),
-            GroupMade::TooMany => Err(full(
-                "too-many-groups",
-                "There are too many groups",
-                format!(
-                    "the server holds {} groups of accounts at most",
-                    state::MAX_GROUPS
-                ),
-            )),
-        }
+        };
+        proof::ended(auth::to_its_end(work).await)?
     };
     match made.await {
         Ok(group) => (StatusCode::CREATED, Json(group)).into_response(),
@@ -684,12 +691,13 @@ pub(super) async fn patch_account_group(
     State(state): State<ApiState>,
     path: Result<Path<String>, PathRejection>,
     headers: HeaderMap,
-    client: crate::guard::Client,
+    whence: Whence,
     charge: Option<axum::Extension<Arc<Charge>>>,
     body: axum::body::Bytes,
 ) -> Response {
     let changed = async {
-        let caller = auth::writer(&state, &headers, client, Needs::Admin, now_seconds).await?;
+        let caller =
+            auth::writer(&state, &headers, whence.client, Needs::Admin, now_seconds).await?;
         // A path that is no text names no group.
         let Ok(Path(id)) = path else {
             return Err(no_group());
@@ -697,30 +705,35 @@ pub(super) async fn patch_account_group(
         let asked: ChangeAccountGroup = crate::problem::secret_json_of(&headers, &body)?;
         let name = asked.name.as_deref().map(name_of).transpose()?;
         let role = asked.role.as_deref().map(role_of).transpose()?;
-        let mut shown = proof::shown(&state, &caller, client, charge.clone(), asked.proof).await?;
+        let mut shown = proof::shown(&state, &caller, whence, charge.clone(), asked.proof).await?;
         let proved = shown.proved.take();
-        let by = actor(&caller);
-        let now = UnixSeconds::new(now_seconds());
-        let changed = on_store(
-            &state,
-            charge,
-            "The group could not be changed",
-            move |store| {
-                let clock = || UnixSeconds::new(now_seconds());
-                let vouch = proof::vouch(proved.as_ref(), &clock);
-                store.change_account_group(&id, name.as_deref(), role, vouch, &by, now)
-            },
-        );
-        match changed.await? {
-            GroupChanged::Applied(whole) => {
-                shown.succeeded();
-                tracing::info!(target: "api::routes", by = caller.name.as_str(), group = whole.group.name.as_str(), role = whole.group.role.label(), "a group of accounts changed");
-                Ok(AccountGroup::from(*whole))
+        // One task writes, settles the try and says so, also where the request ends first.
+        let state = state.clone();
+        let work = async move {
+            let by = actor(&caller);
+            let now = UnixSeconds::new(now_seconds());
+            let changed = on_store(
+                &state,
+                charge,
+                "The group could not be changed",
+                move |store| {
+                    let clock = || UnixSeconds::new(now_seconds());
+                    let vouch = proof::vouch(proved.as_ref(), &clock);
+                    store.change_account_group(&id, name.as_deref(), role, vouch, &by, now)
+                },
+            );
+            match changed.await? {
+                GroupChanged::Applied(whole) => {
+                    shown.succeeded();
+                    tracing::info!(target: "api::routes", by = caller.name.as_str(), group = whole.group.name.as_str(), role = whole.group.role.label(), "a group of accounts changed");
+                    Ok(AccountGroup::from(*whole))
+                }
+                GroupChanged::Missing => Err(no_group()),
+                GroupChanged::Unproved(unproved) => Err(shown.refused(&state, &caller, unproved)),
+                GroupChanged::NameTaken => Err(group_name_taken()),
             }
-            GroupChanged::Missing => Err(no_group()),
-            GroupChanged::Unproved(unproved) => Err(shown.refused(&state, &caller, unproved)),
-            GroupChanged::NameTaken => Err(group_name_taken()),
-        }
+        };
+        proof::ended(auth::to_its_end(work).await)?
     };
     match changed.await {
         Ok(group) => Json(group).into_response(),
@@ -811,12 +824,13 @@ pub(super) async fn add_group_member(
     State(state): State<ApiState>,
     path: Result<Path<(String, String)>, PathRejection>,
     headers: HeaderMap,
-    client: crate::guard::Client,
+    whence: Whence,
     charge: Option<axum::Extension<Arc<Charge>>>,
     body: axum::body::Bytes,
 ) -> Response {
     let added = async {
-        let caller = auth::writer(&state, &headers, client, Needs::Admin, now_seconds).await?;
+        let caller =
+            auth::writer(&state, &headers, whence.client, Needs::Admin, now_seconds).await?;
         let Ok(Path((group, account))) = path else {
             return Err(no_group());
         };
@@ -825,49 +839,54 @@ pub(super) async fn add_group_member(
             true => NewGroupMember::default(),
             false => crate::problem::secret_json_of(&headers, &body)?,
         };
-        let mut shown = proof::shown(&state, &caller, client, charge.clone(), asked.proof).await?;
+        let mut shown = proof::shown(&state, &caller, whence, charge.clone(), asked.proof).await?;
         let proved = shown.proved.take();
-        let by = actor(&caller);
-        let now = UnixSeconds::new(now_seconds());
-        let added = on_store(&state, charge, "The member could not be added", {
-            let (group, account) = (group.clone(), account.clone());
-            move |store| {
-                let clock = || UnixSeconds::new(now_seconds());
-                let vouch = proof::vouch(proved.as_ref(), &clock);
-                store.add_group_member(&group, &account, vouch, &by, now)
-            }
-        });
-        match added.await? {
-            MemberAdded::Applied => {
-                shown.succeeded();
-                tracing::info!(target: "api::routes", by = caller.name.as_str(), group = group.as_str(), account = account.as_str(), "an account came into a group");
-                Ok(())
-            }
-            MemberAdded::Already => {
-                shown.succeeded();
-                Ok(())
-            }
-            MemberAdded::Unproved(unproved) => Err(shown.refused(&state, &caller, unproved)),
-            MemberAdded::MissingGroup => Err(no_group()),
-            MemberAdded::MissingAccount => Err(no_account()),
-            MemberAdded::TooMany => Err(full(
-                "too-many-groups",
-                "The account is in too many groups",
-                format!(
-                    "an account is in {} groups at most",
-                    state::MAX_GROUPS_OF_ACCOUNT
-                ),
-            )),
-            MemberAdded::Unread => Err(full(
-                "group-unread",
-                "The rights of the group do not read",
-                String::from(
-                    "this build does not know the role or a right of the group, and each request of a \
+        // One task writes, settles the try and says so, also where the request ends first.
+        let state = state.clone();
+        let work = async move {
+            let by = actor(&caller);
+            let now = UnixSeconds::new(now_seconds());
+            let added = on_store(&state, charge, "The member could not be added", {
+                let (group, account) = (group.clone(), account.clone());
+                move |store| {
+                    let clock = || UnixSeconds::new(now_seconds());
+                    let vouch = proof::vouch(proved.as_ref(), &clock);
+                    store.add_group_member(&group, &account, vouch, &by, now)
+                }
+            });
+            match added.await? {
+                MemberAdded::Applied => {
+                    shown.succeeded();
+                    tracing::info!(target: "api::routes", by = caller.name.as_str(), group = group.as_str(), account = account.as_str(), "an account came into a group");
+                    Ok(())
+                }
+                MemberAdded::Already => {
+                    shown.succeeded();
+                    Ok(())
+                }
+                MemberAdded::Unproved(unproved) => Err(shown.refused(&state, &caller, unproved)),
+                MemberAdded::MissingGroup => Err(no_group()),
+                MemberAdded::MissingAccount => Err(no_account()),
+                MemberAdded::TooMany => Err(full(
+                    "too-many-groups",
+                    "The account is in too many groups",
+                    format!(
+                        "an account is in {} groups at most",
+                        state::MAX_GROUPS_OF_ACCOUNT
+                    ),
+                )),
+                MemberAdded::Unread => Err(full(
+                    "group-unread",
+                    "The rights of the group do not read",
+                    String::from(
+                        "this build does not know the role or a right of the group, and each request of a \
                      member would be refused for that. A newer build wrote it, or the file is damaged. \
                      Delete the group, or use the newer build",
-                ),
-            )),
-        }
+                    ),
+                )),
+            }
+        };
+        proof::ended(auth::to_its_end(work).await)?
     };
     match added.await {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),

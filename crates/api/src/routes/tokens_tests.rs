@@ -364,7 +364,8 @@ async fn a_password_changed_during_a_mint_makes_no_token() {
             .load(std::sync::atomic::Ordering::SeqCst)
     };
 
-    // How many reads a mint makes before it waits for the hash.
+    // How many reads a mint makes before it waits for the hash. The last one of a mint, the judge of a code, comes
+    // after it.
     let before = reads();
     let (status, answer) = call(
         &router,
@@ -375,7 +376,7 @@ async fn a_password_changed_during_a_mint_makes_no_token() {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{answer}");
-    let per_mint = reads() - before;
+    let per_mint = reads() - before - 1;
     let made = api_tokens(&state);
 
     let all = u32::try_from(state.hashing.available_permits()).unwrap();
