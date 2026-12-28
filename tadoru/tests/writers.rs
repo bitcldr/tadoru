@@ -362,6 +362,10 @@ const WRITES: &[Write] = &[
                 "tadoru/src/cli/tests/restore_notes.rs",
                 "a fixture: a clock for the tests of a restore",
             ),
+            (
+                "tadoru/tests/whole_server/signing_health.rs",
+                "a fixture: a clock in the past, in a directory of its own",
+            ),
         ],
     ),
     (

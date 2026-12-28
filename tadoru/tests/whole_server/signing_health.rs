@@ -19,9 +19,10 @@ use crate::server::{Root, Whole};
 
 const DAY: u64 = 24 * 60 * 60;
 /// How long a look waits for what the task of the server reports.
-const LIMIT: Duration = Duration::from_secs(20);
+const LIMIT: Duration = Duration::from_secs(60);
 
 /// What a server says of one zone at one moment.
+#[derive(Debug)]
 struct Said {
     /// The entry of the zone in the health.
     health: Option<Value>,
@@ -40,14 +41,29 @@ struct Asked<'r> {
 
 impl Asked<'_> {
     fn of(&self, zone: &str) -> Said {
-        let health = self.server.read("/api/health", self.admin);
-        let zones = health["zones"].as_array().cloned().unwrap_or_default();
+        // The health is read last, so it is as new as the route at least.
         let path = format!("/api/zones/{zone}/signing");
         let signing = self.server.read(&path, self.admin);
+        let health = self.server.read("/api/health", self.admin);
+        let zones = health["zones"].as_array().cloned().unwrap_or_default();
         Said {
             health: zones.into_iter().find(|entry| entry["zone"] == zone),
             end: signing["signatures_end"].as_u64().unwrap_or_default(),
             fault: signing["renewal"]["fault"].clone(),
+        }
+    }
+
+    /// What the server says of `zone` once that `holds`. The task sets its metrics before it publishes
+    /// the report that the routes read, so a page that is read after this has the same state.
+    fn once(&self, zone: &str, holds: impl Fn(&Said) -> bool) -> Said {
+        let began = Instant::now();
+        loop {
+            let said = self.of(zone);
+            if holds(&said) {
+                return said;
+            }
+            assert!(began.elapsed() < LIMIT, "{zone}: {said:?}");
+            std::thread::sleep(Duration::from_millis(100));
         }
     }
 
@@ -202,8 +218,8 @@ fn a_zone_whose_key_file_is_gone_is_in_the_health_until_the_file_is_back() {
     asked.page_with(&[("unserved", 1)]);
     let (done, said) = signing(&root, &["on", "own-test", "--new-key"], Stdio::null());
     assert!(done, "{said}");
+    let healthy = asked.once("own-test", |said| said.end > 0);
     let page = asked.page_with(&[("unserved", 1), ("fresh", 1)]);
-    let healthy = asked.of("own-test");
     assert!(healthy.health.is_none(), "{:?}", healthy.health);
     assert!(healthy.fault.is_null(), "{}", healthy.fault);
     let now = SystemTime::now();
@@ -223,13 +239,12 @@ fn a_zone_whose_key_file_is_gone_is_in_the_health_until_the_file_is_back() {
         admin: &admin,
         metrics,
     };
+    let failing = asked.once("example-test", |said| said.fault == "no_key");
     let page = asked.page_with(&[("failing", 1), ("fresh", 1)]);
-    let failing = asked.of("example-test");
     let entry = failing.health.as_ref().expect("an entry in the health");
     assert_eq!(entry["state"], "renewal_failing", "{entry}");
     let reason = entry["reason"].as_str().expect("a reason");
     assert!(reason.contains("the zone has no key file"), "{reason}");
-    assert_eq!(failing.fault, "no_key");
     let left = failing.end.saturating_sub(seconds(now));
     assert!((DAY..3 * DAY).contains(&left), "{left}");
     assert_eq!(page.metric(first_end), Some(failing.end as f64));
@@ -249,8 +264,8 @@ fn a_zone_whose_key_file_is_gone_is_in_the_health_until_the_file_is_back() {
         admin: &admin,
         metrics,
     };
+    let fresh = asked.once("example-test", |said| said.end > failing.end);
     let page = asked.page_with(&[("fresh", 2)]);
-    let fresh = asked.of("example-test");
     assert!(fresh.health.is_none(), "{:?}", fresh.health);
     assert!(fresh.fault.is_null(), "{}", fresh.fault);
     assert!(fresh.end > seconds(now) + 28 * DAY, "{}", fresh.end);
