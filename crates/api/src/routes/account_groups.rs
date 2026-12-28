@@ -871,7 +871,8 @@ pub(super) async fn add_group_member(
                     "too-many-groups",
                     "The account is in too many groups",
                     format!(
-                        "an account is in {} groups at most",
+                        "an account is in {} groups at most, with the groups that each link to a login provider \
+                         gave. The removal of an old link makes room",
                         state::MAX_GROUPS_OF_ACCOUNT
                     ),
                 )),
@@ -1220,7 +1221,7 @@ pub(super) async fn read_account_rights(
     let read = auth::read(&state, {
         let id = id.clone();
         move |store| {
-            let rights = store.account_rights(&id)?;
+            let rights = store.account_rights(&id, UnixSeconds::new(now_seconds()))?;
             Ok(rights
                 .as_ref()
                 .map(|rights| json_of(&AccountRights::from(rights))))

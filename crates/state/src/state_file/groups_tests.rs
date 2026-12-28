@@ -128,7 +128,7 @@ fn assert_the_group(root: &Path) {
     assert_eq!(groups[0].members.len(), 1);
     let store = command_store(root).unwrap();
     let whole = store
-        .account_rights(&groups[0].members[0].id)
+        .account_rights(&groups[0].members[0].id, NOW)
         .unwrap()
         .unwrap();
     assert_eq!(whole.account.name, "alice");

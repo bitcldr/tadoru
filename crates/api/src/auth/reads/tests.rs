@@ -1101,3 +1101,37 @@ async fn a_slow_proof_and_body_leave_room_for_the_change() {
     assert_eq!(status, 503, "{text}");
     assert!(text.contains("/problems/still-writing"), "{text}");
 }
+
+/// Each request judges the login at a provider by the time of now: the group counts at one request and not at the next
+/// one, with no change of the store in between. Break: a time that does not move, or none at all.
+#[cfg(debug_assertions)]
+#[tokio::test]
+async fn a_request_loses_the_groups_of_a_login_that_ran_out() {
+    use state::auth::testing::{
+        count_outside, put_outside_group, put_outside_identity, put_sign_in_state,
+    };
+    use tadoru_core::{Role, UnixSeconds};
+    let (_dir, state, _manager, token) = crate::testing::served_as(Role::Limited);
+    let host = tadoru_core::Acting::cli("root", "uid 0");
+    let at = UnixSeconds::new(1000);
+    let account = state.auth.account_named("tester").unwrap().unwrap();
+    let made =
+        state
+            .auth
+            .create_account_group("chiefs", Role::Admin, state::Vouch::Host, &host, at);
+    let state::GroupMade::Applied(group) = made.unwrap() else {
+        panic!("the group is not there");
+    };
+    let issuer = "https://login.home.example";
+    put_sign_in_state(&state.auth, Some(issuer), Some([7; 16]), 30).unwrap();
+    put_outside_identity(&state.auth, "link", &account.id, issuer, Some(at)).unwrap();
+    put_outside_group(&state.auth, "link", &group.id).unwrap();
+    count_outside(&state.auth, true).unwrap();
+    for (now, is_admin) in [(1000 + 30 * 86_400 - 1, true), (1000 + 30 * 86_400, false)] {
+        let asked = headers(&[("authorization", &format!("Bearer {token}"))]);
+        let proved =
+            crate::auth::prove(&state, &asked, None, || now, crate::auth::Changes::No).await;
+        let (caller, _) = proved.unwrap();
+        assert_eq!(caller.rights.is_admin(), is_admin, "{now}");
+    }
+}

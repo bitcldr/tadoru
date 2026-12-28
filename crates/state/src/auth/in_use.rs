@@ -7,6 +7,7 @@
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use tadoru_core::UnixSeconds;
 
+use super::outside::live::session_counts;
 use super::{
     Account, AuthStore, CodeChecked, Session, Token, read_session, read_token, second_factor,
 };
@@ -97,8 +98,8 @@ impl AuthStore {
             .transpose()
     }
 
-    /// The session `id`, but only while its account is on. The caller decides about the end. A session of a login
-    /// provider is never one of these: this build cannot judge whether its login still counts, so it proves nobody.
+    /// The session `id`, but only while its account is on and the login behind it counts. The caller decides about
+    /// the end.
     ///
     /// # Errors
     ///
@@ -106,9 +107,12 @@ impl AuthStore {
     pub fn session_in_use(&self, id: &str) -> Result<Option<Session>, StoreError> {
         self.locked()
             .query_row(
-                "SELECT id, verifier, account, csrf, created_at, expires_at
-                 FROM sessions WHERE id = ?1 AND through IS NULL
-                   AND account IN (SELECT id FROM accounts WHERE disabled_at IS NULL)",
+                &format!(
+                    "SELECT id, verifier, account, csrf, created_at, expires_at
+                     FROM sessions WHERE id = ?1 AND {}
+                       AND account IN (SELECT id FROM accounts WHERE disabled_at IS NULL)",
+                    session_counts("sessions")
+                ),
                 params![id],
                 read_session,
             )
@@ -117,22 +121,22 @@ impl AuthStore {
     }
 }
 
-/// Whether `credential` is still a credential of `account`, and the account is on. A session of a login provider is
-/// none, as in [`AuthStore::session_in_use`].
+/// Whether `credential` is still a credential of `account`, and the account is on. The login behind a session must
+/// count too.
 pub(super) fn stands(
     connection: &Connection,
     account: &str,
     credential: &AccountCredential,
 ) -> Result<bool, StoreError> {
-    let (table, id, own) = match credential {
-        AccountCredential::Token(id) => ("tokens", id, ""),
-        AccountCredential::Session(id) => ("sessions", id, "AND sessions.through IS NULL"),
+    let (table, id, counts) = match credential {
+        AccountCredential::Token(id) => ("tokens", id, String::from("TRUE")),
+        AccountCredential::Session(id) => ("sessions", id, session_counts("sessions")),
     };
     connection
         .query_row(
             &format!(
                 "SELECT EXISTS (SELECT 1 FROM {table} JOIN accounts ON accounts.id = {table}.account
-                 WHERE {table}.id = ?1 AND accounts.id = ?2 AND accounts.disabled_at IS NULL {own})"
+                 WHERE {table}.id = ?1 AND accounts.id = ?2 AND accounts.disabled_at IS NULL AND {counts})"
             ),
             params![id, account],
             |row| row.get(0),
@@ -279,8 +283,9 @@ impl PasswordChecked {
     }
 
     /// Whether all of it still holds at `now`, in the transaction of the write: the credential is there and did
-    /// not end, its account is on and has the same mark. A second factor that is on needs the code of this check,
-    /// and the code is used up here as the last look, so a check that does not hold leaves it.
+    /// not end, the login behind a session counts, and its account is on and has the same mark. A second factor that
+    /// is on needs the code of this check, and the code is used up here as the last look, so a check that does not
+    /// hold leaves it.
     pub(super) fn still(
         &self,
         transaction: &Transaction<'_>,
@@ -294,8 +299,8 @@ impl PasswordChecked {
             AccountCredential::Session(id) => ("sessions AS held", id),
         };
         let usable = match &self.credential {
-            AccountCredential::Token(_) => "AND held.spent_at IS NULL",
-            AccountCredential::Session(_) => "AND held.through IS NULL",
+            AccountCredential::Token(_) => String::from("held.spent_at IS NULL"),
+            AccountCredential::Session(_) => session_counts("held"),
         };
         let holds: bool = transaction
             .query_row(
@@ -303,7 +308,7 @@ impl PasswordChecked {
                     "SELECT EXISTS (SELECT 1 FROM {from} JOIN accounts ON accounts.id = held.account
                      WHERE held.id = ?1 AND accounts.id = ?2 AND accounts.mark = ?3
                        AND accounts.disabled_at IS NULL
-                       AND (held.expires_at IS NULL OR held.expires_at > ?4) {usable})"
+                       AND (held.expires_at IS NULL OR held.expires_at > ?4) AND {usable})"
                 ),
                 params![id, self.account, self.mark.bytes(), now.value()],
                 |row| row.get(0),

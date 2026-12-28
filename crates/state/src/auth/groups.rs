@@ -18,6 +18,7 @@ use tadoru_core::rights::{Level, Rights, Section};
 use tadoru_core::{Acting, Role, UnixSeconds};
 
 use super::in_use::ProvedBy;
+use super::outside::live;
 use super::second_factor::Factor;
 use super::vouch::{Unproved, Vouch};
 use super::{
@@ -357,7 +358,7 @@ impl AuthStore {
                 if let Err(unproved) = vouch.stands(transaction, role == Role::Admin)? {
                     return Ok(GroupMade::Unproved(unproved));
                 }
-                let groups = count(transaction, "SELECT count(*) FROM account_groups", None)?;
+                let groups = count(transaction, "SELECT count(*) FROM account_groups", [])?;
                 if groups >= MAX_GROUPS {
                     return Ok(GroupMade::TooMany);
                 }
@@ -444,13 +445,13 @@ impl AuthStore {
                 let members = count(
                     transaction,
                     "SELECT count(*) FROM group_members WHERE account_group = ?1",
-                    Some(id),
+                    [id],
                 )?;
                 let rights = count(
                     transaction,
                     "SELECT (SELECT count(*) FROM section_rights WHERE account_group = ?1)
                           + (SELECT count(*) FROM zone_rights WHERE account_group = ?1)",
-                    Some(id),
+                    [id],
                 )?;
                 transaction
                     .execute("DELETE FROM account_groups WHERE id = ?1", params![id])
@@ -570,16 +571,20 @@ impl AuthStore {
         }
     }
 
-    /// An account with everything that gives it a right, in one read. `None` is an account that is not
-    /// there.
+    /// An account with everything that gives it a right at `now`, in one read. `None` is an account that is
+    /// not there. A group of a login provider is in it only while the last login there counts.
     ///
     /// # Errors
     ///
     /// [`StoreError::Unreadable`] for a role, a section, a level or a zone that this build does not
     /// know, of the account or of a group that it is in, and for a set past its bounds. Then nothing
     /// of the rest is given.
-    pub fn account_rights(&self, id: &str) -> Result<Option<AccountRights>, StoreError> {
-        self.account_rights_with(id, || {})
+    pub fn account_rights(
+        &self,
+        id: &str,
+        now: UnixSeconds,
+    ) -> Result<Option<AccountRights>, StoreError> {
+        self.account_rights_with(id, now, || {})
     }
 
     /// The rights and the second factor of the account `id` for a request that `proved` proves. It reads the
@@ -591,8 +596,13 @@ impl AuthStore {
     ///
     /// Those of [`AuthStore::account_rights`]. A second factor that does not read is none: [`Factor::Unread`] has
     /// it, because not every caller needs the factor.
-    pub fn rights_behind(&self, id: &str, proved: &ProvedBy) -> Result<Option<Behind>, StoreError> {
-        self.rights_behind_with(id, proved, || {})
+    pub fn rights_behind(
+        &self,
+        id: &str,
+        proved: &ProvedBy,
+        now: UnixSeconds,
+    ) -> Result<Option<Behind>, StoreError> {
+        self.rights_behind_with(id, proved, now, || {})
     }
 
     /// [`AuthStore::rights_behind`], with a call between the read of the rights and that of the factor.
@@ -600,6 +610,7 @@ impl AuthStore {
         &self,
         id: &str,
         proved: &ProvedBy,
+        now: UnixSeconds,
         between: impl FnOnce(),
     ) -> Result<Option<Behind>, StoreError> {
         let connection = self.locked();
@@ -607,7 +618,7 @@ impl AuthStore {
         if !proved.stands(&snapshot, id)? {
             return Ok(None);
         }
-        let Some(rights) = rights_in(&snapshot, id, || {})? else {
+        let Some(rights) = rights_in(&snapshot, id, now, || {})? else {
             return Ok(None);
         };
         between();
@@ -619,11 +630,12 @@ impl AuthStore {
     fn account_rights_with(
         &self,
         id: &str,
+        now: UnixSeconds,
         between: impl FnOnce(),
     ) -> Result<Option<AccountRights>, StoreError> {
         let connection = self.locked();
         let snapshot = snapshot(&connection)?;
-        rights_in(&snapshot, id, between)
+        rights_in(&snapshot, id, now, between)
     }
 
     /// Every account by name, each with the names of its groups, in one read. It judges no group, so a list
@@ -681,7 +693,7 @@ impl AuthStore {
     pub fn account_groups(&self) -> Result<Vec<WholeGroup>, StoreError> {
         let connection = self.locked();
         let snapshot = snapshot(&connection)?;
-        let groups = groups_where(&snapshot, "", None)?;
+        let groups = groups_where(&snapshot, "", [])?;
         if groups.len() > MAX_GROUPS {
             return Err(StoreError::unreadable(
                 "account_groups",
@@ -723,10 +735,11 @@ fn whole(connection: &Connection, group: AccountGroup) -> Result<WholeGroup, Sto
 }
 
 /// [`AuthStore::account_rights`] on `connection`, which holds one transaction, so the reads are of one
-/// moment. `between` runs after the read of the account.
+/// moment. `now` says which logins from outside still count. `between` runs after the read of the account.
 pub(super) fn rights_in(
     connection: &Connection,
     id: &str,
+    now: UnixSeconds,
     between: impl FnOnce(),
 ) -> Result<Option<AccountRights>, StoreError> {
     let account = connection
@@ -743,22 +756,26 @@ pub(super) fn rights_in(
     let Some(account) = account else {
         return Ok(None);
     };
+    let refused = |problem| Err(StoreError::unreadable("group_members", id, problem));
+    // Those of an old link too, so a provider that comes on again never brings an account past the bound.
+    let held = groups_held(connection, id, None)?;
+    if held > MAX_GROUPS_OF_ACCOUNT {
+        return refused(format!(
+            "{held} groups with those of each link to a login provider, and {MAX_GROUPS_OF_ACCOUNT} is the most for \
+             an account. Remove a link that is not in use any more, or take the account out of a group"
+        ));
+    }
+    let counted = live::live_groups();
     let groups = groups_where(
         connection,
-        "WHERE id IN (SELECT account_group FROM group_members WHERE account = ?1)",
-        Some(id),
+        &format!("WHERE id IN ({counted})"),
+        params![id, now.value()],
     )?;
     let memberships = count(
         connection,
-        "SELECT count(*) FROM group_members WHERE account = ?1",
-        Some(id),
+        &format!("SELECT count(*) FROM ({counted})"),
+        params![id, now.value()],
     )?;
-    let refused = |problem| Err(StoreError::unreadable("group_members", id, problem));
-    if memberships > MAX_GROUPS_OF_ACCOUNT {
-        return refused(format!(
-            "{memberships} groups, and {MAX_GROUPS_OF_ACCOUNT} is the most for an account"
-        ));
-    }
     // The foreign keys hold this for each write. A damaged file can still hold a member of a group
     // that is not there, and an answer without that group is a part of the rights.
     if memberships != groups.len() {
@@ -785,10 +802,28 @@ fn snapshot(connection: &Connection) -> Result<Transaction<'_>, StoreError> {
         .map_err(|error| StoreError::failed("reading the rights", &error))
 }
 
-/// The number that `query` counts, for `id` where it names one.
-fn count(connection: &Connection, query: &str, id: Option<&str>) -> Result<usize, StoreError> {
+/// How many groups the account `id` has besides the group `besides`, by hand or from outside, live or not. The bound
+/// of an account counts these, at each write and at each read.
+fn groups_held(
+    connection: &Connection,
+    id: &str,
+    besides: Option<&str>,
+) -> Result<usize, StoreError> {
+    let query = format!(
+        "SELECT count(*) FROM ({}) WHERE account = ?1 AND account_group IS NOT ?2",
+        live::held_groups("main")
+    );
+    count(connection, &query, params![id, besides])
+}
+
+/// The number that `query` counts for `values`.
+fn count(
+    connection: &Connection,
+    query: &str,
+    values: impl rusqlite::Params,
+) -> Result<usize, StoreError> {
     connection
-        .query_row(query, rusqlite::params_from_iter(id), |row| row.get(0))
+        .query_row(query, values, |row| row.get(0))
         .map_err(|error| StoreError::failed("counting the groups and the rights", &error))
 }
 
@@ -815,7 +850,7 @@ fn unused<'a>(
             connection,
             "SELECT (SELECT count(*) FROM account_groups WHERE id = ?1)
                   + (SELECT count(*) FROM account_changes WHERE account = ?1)",
-            Some(id),
+            [id],
         )?;
         if taken == 0 {
             return Ok(Some(id));
@@ -841,7 +876,7 @@ fn name_of(connection: &Connection, holder: Holder<'_>) -> Result<Option<String>
 fn groups_where(
     connection: &Connection,
     filter: &str,
-    id: Option<&str>,
+    values: impl rusqlite::Params,
 ) -> Result<Vec<AccountGroup>, StoreError> {
     let failed = |error| StoreError::failed("reading the groups", &error);
     let mut statement = connection
@@ -852,7 +887,7 @@ fn groups_where(
         ))
         .map_err(failed)?;
     let rows = statement
-        .query_map(rusqlite::params_from_iter(id), |row| {
+        .query_map(values, |row| {
             Ok((
                 row.get::<_, String>(0)?,
                 row.get::<_, String>(1)?,
@@ -980,7 +1015,7 @@ fn group_changed(
     by: &Acting,
     now: UnixSeconds,
 ) -> Result<GroupChanged, StoreError> {
-    let Some(mut group) = groups_where(transaction, "WHERE id = ?1", Some(id))?.pop() else {
+    let Some(mut group) = groups_where(transaction, "WHERE id = ?1", [id])?.pop() else {
         return Ok(GroupChanged::Missing);
     };
     // A group with no member too: an account that comes in later is an administrator then.
@@ -1042,11 +1077,15 @@ fn gives_admin(connection: &Connection, id: &str) -> Result<bool, StoreError> {
     admin_among(connection, "id = ?1", id)
 }
 
-/// Whether a group of the account `id` makes it an administrator, by the rule of [`gives_admin`].
+/// Whether a group of the account `id` makes it an administrator, by the rule of [`gives_admin`]. A group of a login
+/// provider counts here also while the login does not, because the next login makes it count.
 pub(super) fn one_gives_admin(connection: &Connection, id: &str) -> Result<bool, StoreError> {
     admin_among(
         connection,
-        "id IN (SELECT account_group FROM group_members WHERE account = ?1)",
+        &format!(
+            "id IN (SELECT account_group FROM ({}) WHERE account = ?1)",
+            live::held_groups("main")
+        ),
         id,
     )
 }
@@ -1100,16 +1139,11 @@ fn member_added(
     if there {
         return Ok(MemberAdded::Already);
     }
-    let groups = count(
-        transaction,
-        "SELECT count(*) FROM group_members WHERE account = ?1",
-        Some(account),
-    )?;
-    if groups >= MAX_GROUPS_OF_ACCOUNT {
+    if groups_held(transaction, account, Some(group))? >= MAX_GROUPS_OF_ACCOUNT {
         return Ok(MemberAdded::TooMany);
     }
     // The account reads its rights with each request, and a group that does not read refuses them all.
-    let read = groups_where(transaction, "WHERE id = ?1", Some(group))
+    let read = groups_where(transaction, "WHERE id = ?1", [group])
         .and_then(|_| grants_of(transaction, Holder::Group(group)));
     match read {
         Ok(_) => {}
@@ -1156,7 +1190,7 @@ fn rights_set(
     }
     // Only a set that grows is refused, so a server past the bound can come back below it.
     if new.zones.len() > old.zones.len() {
-        let all = count(transaction, "SELECT count(*) FROM zone_rights", None)?;
+        let all = count(transaction, "SELECT count(*) FROM zone_rights", [])?;
         if all.saturating_sub(old.zones.len()) + new.zones.len() > MAX_ZONE_RIGHTS {
             return Ok(RightsSet::TooMany);
         }

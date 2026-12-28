@@ -29,7 +29,7 @@ impl PersonProved {
         if spent != PasswordWrite::Done {
             return Ok(spent);
         }
-        let whole = groups::rights_in(transaction, self.account(), || {})?;
+        let whole = groups::rights_in(transaction, self.account(), now, || {})?;
         Ok(match whole.is_some_and(|whole| whole.rights().is_admin()) {
             true => PasswordWrite::Done,
             false => PasswordWrite::Moved,
@@ -61,13 +61,14 @@ impl AuthStore {
         let read = std::time::Instant::now();
         self.write_proved(
             |transaction| {
-                match proved.spend(transaction, clock())? {
+                let now = clock();
+                match proved.spend(transaction, now)? {
                     PasswordWrite::Done => {}
                     PasswordWrite::Moved => return Ok(Err(Unproved::Moved)),
                     PasswordWrite::FactorOn => return Ok(Err(Unproved::FactorOn)),
                     PasswordWrite::CodeUsed => return Ok(Err(Unproved::CodeUsed)),
                 }
-                let whole = groups::rights_in(transaction, proved.account(), || {})?;
+                let whole = groups::rights_in(transaction, proved.account(), now, || {})?;
                 Ok(match whole.map(|whole| whole.rights()) {
                     Some(rights) if rights.is_admin() || !began_as_admin => {
                         Ok(Authority::Account {

@@ -211,9 +211,15 @@ fn a_new_administrator_reads_where_a_group_does_not() {
     };
     with_store(add, &roots, 200).unwrap();
     let store = AuthStore::open(&roots.state.path).unwrap();
-    store.account_rights(&alice.id).unwrap_err();
+    store
+        .account_rights(&alice.id, UnixSeconds::new(1_000))
+        .unwrap_err();
     let carol = store.account_named("carol").unwrap().unwrap();
-    let rights = store.account_rights(&carol.id).unwrap().unwrap().rights();
+    let rights = store
+        .account_rights(&carol.id, UnixSeconds::new(1_000))
+        .unwrap()
+        .unwrap()
+        .rights();
     assert_eq!(
         rights,
         tadoru_core::rights::Rights::of_role(tadoru_core::Role::Admin)
@@ -658,6 +664,30 @@ fn an_admin_that_is_on_again_ends_the_setup_token() {
     assert!(!token.exists());
 }
 
+/// The command counts no login from outside, so it does not know whether an administrator of a login provider can log
+/// in, and the token stays for the server to settle. Break: take the token away where the answer is "not known".
+#[cfg(debug_assertions)]
+#[test]
+fn a_command_leaves_the_token_where_only_a_provider_has_an_administrator() {
+    let (_dir, roots, _) = two_accounts();
+    let store = AuthStore::open(&roots.state.path).unwrap();
+    let alice = store.account_named("alice").unwrap().unwrap();
+    let issuer = "https://login.home.example";
+    let at = Some(UnixSeconds::new(200));
+    state::auth::testing::put_outside_identity(&store, "link", &alice.id, issuer, at).unwrap();
+    rusqlite::Connection::open(roots.state.path.join(state::publish::FILE))
+        .unwrap()
+        .execute_batch("UPDATE accounts SET verifier = NULL")
+        .unwrap();
+    let answer = store.administrator_login(UnixSeconds::new(300)).unwrap();
+    assert_eq!(answer, state::AdministratorLogin::NotKnown);
+    let token = api::setup::path(&roots.state.path);
+    std::fs::write(&token, "a token that a start left").unwrap();
+    with_store(turn_off("bob"), &roots, 300).unwrap();
+    with_store(turn_on("bob"), &roots, 300).unwrap();
+    assert!(token.exists());
+}
+
 /// Each line of the two commands, whole: it holds the name of the account and a count, and nothing that
 /// proves the account. Break: leave a count out, or say of an account that did not move that it moved.
 #[test]
@@ -1030,7 +1060,7 @@ fn a_state_root_that_moved_loses_nothing() {
 #[test]
 fn the_key_stays_until_the_log_is_cut() {
     let (_dir, roots, key) = two_factors();
-    let file = roots.state.path.join(state::STATE_FILE);
+    let file = roots.state.path.join(state::publish::FILE);
     let reader = rusqlite::Connection::open(&file).unwrap();
     reader.execute_batch("BEGIN").unwrap();
     let _: i64 = reader

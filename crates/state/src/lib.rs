@@ -66,15 +66,15 @@ pub use auth::groups::{
     MemberAdded, RightsSet, WholeGroup,
 };
 pub use auth::{
-    Account, AccountAction, AccountChange, AccountCredential, AccountMark, Asker, AuthStore,
-    Change, Changed, CodeChecked, CodeVerdict, CodesRenewed, Confirming, Factor, FactorBegun,
-    FactorConfirmed, FactorId, FactorOn, FactorRemoved, FactorTaken, FactorsRemoved, ListedSession,
-    ListedToken, LogCut, LoginFrom, LoginStands, NewFactor, NoRandom, NoSeed, NotOpened, NotSealed,
-    PasswordChecked, PasswordWrite, PersonProved, ProvedBy, RecoveryCodes, Removed, Replaced,
-    SESSION_ACTS_OF_AN_ACCOUNT, SESSIONS_OF_AN_ACCOUNT, SealKey, SealedSeed, SealingKey,
-    SecondFactor, SeedChecked, SeedWaiting, Session, SessionAct, SessionAction, SessionsEnded,
-    SetUp, Stood, Switched, Token, TokenKind, TokenMade, Unproved, Vouch, WaitingSeed,
-    recovery_verifier,
+    Account, AccountAction, AccountChange, AccountCredential, AccountMark, AdministratorLogin,
+    Asker, AuthStore, Change, Changed, CodeChecked, CodeVerdict, CodesRenewed, Confirming, Factor,
+    FactorBegun, FactorConfirmed, FactorId, FactorOn, FactorRemoved, FactorTaken, FactorsRemoved,
+    ListedSession, ListedToken, LogCut, LoginFrom, LoginStands, NewFactor, NoRandom, NoSeed,
+    NotOpened, NotRedeemed, NotSealed, PasswordChecked, PasswordWrite, PersonProved, ProvedBy,
+    RecoveryCodes, Removed, Replaced, SESSION_ACTS_OF_AN_ACCOUNT, SESSIONS_OF_AN_ACCOUNT, SealKey,
+    SealedSeed, SealingKey, SecondFactor, SeedChecked, SeedWaiting, Session, SessionAct,
+    SessionAction, SessionsEnded, SetUp, Stood, Switched, Token, TokenKind, TokenMade, Unproved,
+    Vouch, WaitingSeed, recovery_verifier,
 };
 /// The guards of the hooks of a test build that damage the ledger.
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]

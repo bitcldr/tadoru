@@ -321,7 +321,7 @@ fn the_setup_mend_leaves_no_old_verifier() {
         )
         .unwrap()
         .unwrap();
-    assert!(!store.administrator_can_log_in().unwrap());
+    assert!(!super::tests::can_log_in(&store));
     let mut markers = of_session(&session(&store, "older", &admin, 9_000));
     markers.push(damaged);
     markers.push(token(&store, "older-token", TokenKind::Api, Some(&admin)).verifier);
@@ -333,7 +333,7 @@ fn the_setup_mend_leaves_no_old_verifier() {
             UnixSeconds::new(200)
         })
         .unwrap();
-    assert!(matches!(mended, Some(SetUp::Mended(_))));
+    assert!(matches!(mended, Ok(SetUp::Mended(_))));
     assert_eq!(left(dir.path(), &markers), []);
 }
 

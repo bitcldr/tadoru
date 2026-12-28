@@ -129,6 +129,11 @@ pub(crate) fn verifier() -> &'static str {
 }
 
 /// An account, with whatever this test needs about it.
+/// Whether an administrator can log in, by the question of the setup token.
+pub(super) fn can_log_in(store: &AuthStore) -> bool {
+    store.administrator_login(UnixSeconds::new(1_000)).unwrap() == AdministratorLogin::Can
+}
+
 pub(super) fn made(store: &AuthStore, name: &str, role: Role, verifier: Option<&str>) -> Account {
     store
         .create_account(
@@ -831,7 +836,7 @@ fn redeeming_is_refused_once_an_administrator_can_log_in() {
                 UnixSeconds::new(200)
             })
             .unwrap()
-            .is_none(),
+            .is_err(),
         "a second administrator was made"
     );
     assert_eq!(store.account_named("mallory").unwrap(), None);
@@ -1024,13 +1029,13 @@ fn a_damaged_verifier_is_not_a_way_in() {
         let damaged = made(&store, "alice", Role::Admin, Some(unread));
         assert!(!damaged.can_log_in());
         assert!(
-            !store.administrator_can_log_in().unwrap(),
+            !can_log_in(&store),
             "a damaged verifier counted as a way in"
         );
 
         // So the account that really can log in is the last one, and it stays.
         let working = made(&store, "keeper", Role::Admin, Some(verifier()));
-        assert!(store.administrator_can_log_in().unwrap());
+        assert!(can_log_in(&store));
         assert_eq!(
             store
                 .remove_account(&working.id, &by(), UnixSeconds::new(300))
@@ -1058,7 +1063,7 @@ fn a_setup_token_mends_an_administrator_nobody_can_log_in_as() {
     let (_dir, store) = store();
     let unread = verifier().replace("v=19", "v=20");
     let damaged = made(&store, "dfisenko", Role::Admin, Some(&unread));
-    assert!(!store.administrator_can_log_in().unwrap());
+    assert!(!can_log_in(&store));
     // Open before the verifier stopped working, which is the order that leaves
     // one behind. Setting a password takes the sessions it was opened with.
     open_session(&store, "older", &damaged, 9_000);
@@ -1104,7 +1109,7 @@ fn a_setup_token_mends_an_administrator_nobody_can_log_in_as() {
     assert_eq!(mended.created_at, damaged.created_at);
     assert_eq!(mended.updated_at, UnixSeconds::new(200));
     assert_eq!(store.accounts().unwrap().len(), 1);
-    assert!(store.administrator_can_log_in().unwrap());
+    assert!(can_log_in(&store));
     assert_eq!(
         store.account(&damaged.id).unwrap().unwrap().verifier,
         Some(verifier().to_string())
@@ -1194,7 +1199,7 @@ fn a_spent_token_makes_nothing_even_where_nobody_can_administer() {
                 200
             ))
             .unwrap()
-            .is_none(),
+            .is_err(),
         "a spent token was redeemed"
     );
     assert_eq!(store.accounts().unwrap().len(), 0);
@@ -1224,7 +1229,7 @@ fn a_setup_token_is_redeemed_once_and_makes_the_first_account() {
         store
             .redeem_setup_token("setup", "somebody", "other", None, || UnixSeconds::new(300))
             .unwrap()
-            .is_none(),
+            .is_err(),
         "it was redeemed twice"
     );
     assert_eq!(
@@ -1259,7 +1264,7 @@ fn only_an_unexpired_setup_token_is_redeemable() {
                 300
             ))
             .unwrap()
-            .is_none(),
+            .is_err(),
         "an expired token was redeemed"
     );
     assert!(
@@ -1268,7 +1273,7 @@ fn only_an_unexpired_setup_token_is_redeemable() {
                 300
             ))
             .unwrap()
-            .is_none(),
+            .is_err(),
         "an API token was redeemed as a setup token"
     );
     assert_eq!(store.account_named("somebody").unwrap(), None);
@@ -1366,11 +1371,11 @@ fn pruning_takes_the_sessions_that_are_over() {
 #[test]
 fn a_state_root_with_nobody_who_can_administer_says_so() {
     let (_dir, store) = store();
-    assert!(!store.administrator_can_log_in().unwrap());
+    assert!(!can_log_in(&store));
 
     // The role and no password.
     let alice = made(&store, "alice", Role::Admin, None);
-    assert!(!store.administrator_can_log_in().unwrap());
+    assert!(!can_log_in(&store));
 
     // A password as well.
     store
@@ -1383,7 +1388,7 @@ fn a_state_root_with_nobody_who_can_administer_says_so() {
             UnixSeconds::new(100),
         )
         .unwrap();
-    assert!(store.administrator_can_log_in().unwrap());
+    assert!(can_log_in(&store));
 
     // A password and not the role. One of two steps down, and the other cannot:
     // the guard is what makes "nobody can administer" unreachable from here, so a
@@ -1393,13 +1398,13 @@ fn a_state_root_with_nobody_who_can_administer_says_so() {
         set_role(&store, &alice.id, Role::Operator, 200),
         Changed::Applied { .. }
     ));
-    assert!(store.administrator_can_log_in().unwrap());
+    assert!(can_log_in(&store));
     assert_eq!(
         forget(&store, &keeper.id, 200),
         Removed::LastAdministrator,
         "the last administrator was removed"
     );
-    assert!(store.administrator_can_log_in().unwrap());
+    assert!(can_log_in(&store));
 }
 
 /// A revoked token stops working at once, because the row is gone.
@@ -2030,7 +2035,7 @@ fn the_setup_token_records_itself_and_the_address() {
     let set_up = store
         .redeem_setup_token("setup-1", "alice", verifier(), Some(client), || at)
         .unwrap();
-    assert!(matches!(set_up, Some(SetUp::Mended(_))));
+    assert!(matches!(set_up, Ok(SetUp::Mended(_))));
     let rows = store.account_changes(2).unwrap();
     let actions: Vec<_> = rows.iter().map(|row| row.action.unwrap()).collect();
     assert_eq!(

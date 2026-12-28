@@ -313,7 +313,7 @@ impl Tried {
         let read = auth::read(&state, {
             let id = account.id.clone();
             move |store| {
-                let whole = store.account_rights(&id)?;
+                let whole = store.account_rights(&id, UnixSeconds::new(now_seconds()))?;
                 // The role of the same read, so the two never say different things.
                 Ok(whole
                     .filter(|whole| whole.account.disabled_at.is_none())

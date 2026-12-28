@@ -560,3 +560,37 @@ async fn a_spent_token_cannot_make_a_second_administrator() {
         Some(Revision::new(1))
     );
 }
+
+/// The right setup token makes nobody an administrator while one can be there who logs in through a login provider.
+/// The answer says so in words of its own, and a wrong token never reads them. Break: the answer of a wrong token.
+#[cfg(debug_assertions)]
+#[tokio::test]
+async fn the_setup_token_waits_for_an_administrator_of_a_provider() {
+    use state::auth::testing::{count_outside, put_outside_identity, put_sign_in_state};
+    let (_dir, state, _manager, token) = crate::testing::fresh();
+    let auth = std::sync::Arc::clone(&state.auth);
+    let router = crate::testing::router(state, crate::Door::Socket);
+    let by = tadoru_core::Acting::cli("root", "uid 0");
+    let now = UnixSeconds::new(now_seconds());
+    let role = tadoru_core::Role::Admin;
+    let made = auth.create_account("ada", role, None, None, state::Vouch::Host, &by, now);
+    let ada = made.unwrap().unwrap();
+    let issuer = "https://login.home.example";
+    put_outside_identity(&auth, "link", &ada.id, issuer, Some(now)).unwrap();
+
+    let (status, body) = call(&router, redeem_as(&token, "alice")).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+    assert!(body.contains("logs in through a login provider"), "{body}");
+    assert!(body.contains("tadoru accounts password"), "{body}");
+    let forged = tadoru_core::Secret::new(String::from("aa.not-the-secret"));
+    let (status, body) = call(&router, redeem_as(&forged, "alice")).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+    assert!(!body.contains("provider"), "{body}");
+    assert_eq!(auth.accounts().unwrap().len(), 1);
+
+    // The server knows the provider now, and it is off. So nobody can administer, and the token works.
+    put_sign_in_state(&auth, None, Some([7; 16]), 30).unwrap();
+    count_outside(&auth, true).unwrap();
+    let (status, body) = call(&router, redeem_as(&token, "alice")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}

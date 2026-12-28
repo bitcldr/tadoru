@@ -565,6 +565,16 @@ impl SetUp {
     }
 }
 
+/// Why a setup token made no administrator. Nothing is written, and the token is not spent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NotRedeemed {
+    /// The token does not exist, it is no setup token, it is spent, or it ran out. Or an administrator can log in.
+    Unusable,
+    /// [`AdministratorLogin::NotKnown`]: the token of somebody else must not take over a server that has an
+    /// administrator.
+    NotKnown,
+}
+
 /// What `set_password` did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Replaced {
@@ -841,6 +851,8 @@ impl AuthStore {
         // holds is the check that catches it at the door. Every table, not only the accounts.
         // Found by review, twice.
         tables_stand(&connection, &path)?;
+        outside::live::count_on(&connection, false)
+            .map_err(|error| StoreError::unopenable(&path, &error))?;
         Ok(Self {
             connection: PartLock::new(Part::Auth, connection),
             path,
@@ -1452,8 +1464,7 @@ impl AuthStore {
     ///
     /// `client` is the address of the caller, for the history.
     ///
-    /// `None` means the token was not usable: it does not exist, it is not a setup
-    /// token, it is spent, or it has expired.
+    /// [`NotRedeemed`] says why the token did nothing.
     pub fn redeem_setup_token(
         &self,
         id: &str,
@@ -1461,7 +1472,7 @@ impl AuthStore {
         verifier: &str,
         client: Option<IpAddr>,
         clock: impl Fn() -> UnixSeconds,
-    ) -> Result<Option<SetUp>, StoreError> {
+    ) -> Result<Result<SetUp, NotRedeemed>, StoreError> {
         // Nobody is logged in to do this, so each row of it has the token as its actor.
         let by = Acting::setup(id, client);
         allowed_name(name)?;
@@ -1499,8 +1510,10 @@ impl AuthStore {
                 // it because somebody was there. Deleting the file of the accounts was the only way out
                 // and no message said so. Found by review. One function answers the question
                 // for both callers now.
-                if administrator_can_log_in_on(transaction)? {
-                    return Ok(None);
+                match administrator_login_on(transaction, now)? {
+                    AdministratorLogin::Cannot => {}
+                    AdministratorLogin::Can => return Ok(Err(NotRedeemed::Unusable)),
+                    AdministratorLogin::NotKnown => return Ok(Err(NotRedeemed::NotKnown)),
                 }
 
                 let spent = transaction
@@ -1514,7 +1527,7 @@ impl AuthStore {
                     )
                     .map_err(|error| StoreError::failed("spending a setup token", &error))?;
                 if spent == 0 {
-                    return Ok(None);
+                    return Ok(Err(NotRedeemed::Unusable));
                 }
 
                 // The row this name already holds, where that row can manage accounts. The
@@ -1641,10 +1654,10 @@ impl AuthStore {
                     detail.as_deref(),
                 )?;
 
-                Ok(Some(set_up))
+                Ok(Ok(set_up))
             },
             // A mend replaces a verifier and ends the sessions of the account.
-            |set_up| matches!(set_up, Some(SetUp::Mended(_))),
+            |set_up| matches!(set_up, Ok(SetUp::Mended(_))),
         )
     }
 
@@ -1682,14 +1695,14 @@ impl AuthStore {
         Ok(tokens)
     }
 
-    /// Whether anybody who can change who exists can log in.
+    /// Whether anybody who can change who exists can log in at `now`.
     ///
     /// The question the setup token flow asks. `redeem_setup_token` asks
     /// it again inside its own transaction, so the two share one implementation:
     /// two copies of this question drifted apart once, and the start then wrote a
     /// token that the redemption refused.
-    pub fn administrator_can_log_in(&self) -> Result<bool, StoreError> {
-        administrator_can_log_in_on(&self.locked())
+    pub fn administrator_login(&self, now: UnixSeconds) -> Result<AdministratorLogin, StoreError> {
+        administrator_login_on(&self.locked(), now)
     }
 
     /// End every session in this database, and say how many went.
@@ -2392,8 +2405,16 @@ fn placeholders(count: usize, from: usize) -> String {
 ///
 /// A transaction derefs to a connection, so the redemption asks this inside its
 /// own transaction and the start asks it outside one.
-fn administrator_can_log_in_on(connection: &Connection) -> Result<bool, StoreError> {
-    administrator_on(connection, None)
+///
+/// A password comes first, because it counts whatever a login provider does.
+fn administrator_login_on(
+    connection: &Connection,
+    now: UnixSeconds,
+) -> Result<AdministratorLogin, StoreError> {
+    match administrator_on(connection, None)? {
+        true => Ok(AdministratorLogin::Can),
+        false => outside::live::administrator_from_outside(connection, now),
+    }
 }
 
 /// Whether an account that is on has the own role of an administrator and a password that one can be checked
@@ -2532,6 +2553,7 @@ pub use in_use::{
 };
 pub use vouch::{Unproved, Vouch};
 pub(crate) mod outside;
+pub use outside::live::AdministratorLogin;
 pub(crate) mod second_factor;
 pub use second_factor::code::{CodeChecked, CodeVerdict, LoginStands, NoSeed, recovery_verifier};
 pub use second_factor::enroll::{

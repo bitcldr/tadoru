@@ -249,6 +249,11 @@ A server holds 256 groups at most. An account is in 64 groups at most. One accou
 zones at most, and all of them together on 10,000. A right on the section `zones` holds for each zone and counts for
 none of these.
 
+The 64 groups of an account are those by hand and those that a login provider gave, each group once. A group of an old
+login counts too, also when that login gives no right any more. If an account is full, an old link to a provider can be
+the cause. Remove the link, or take the account out of a group. If a damaged file gives an account
+more than 64 groups, each request of the account answers 500, and the log names the account.
+
 ## The first administrator
 
 A start with no account writes a one-time setup token, because nobody can use the API yet.
@@ -863,3 +868,27 @@ warning that names it. The start makes the part `auth` empty and writes a setup 
 account again with `tadoru accounts add`, then delete the old file and each file beside it whose
 name begins with `auth.sqlite.`. Those are copies that a rewrite by the older build left, and a
 copy can stay without the old file, so no later warning names it.
+
+### An administrator of a login provider
+
+This version has no login through a provider yet. The rules are here because the server already follows them for a state
+file that has such a login.
+
+An account can have the role `admin` of its own and no password, because the person logs in through a provider. While the
+login of that person counts, the server writes no setup token. A role `admin` that comes from a group does not count for
+this.
+
+Sometimes the server cannot judge such a login: before it compared the settings of the provider after a start, or when
+its clock is more than 5 minutes behind the last login. Then it writes no setup token and removes none. A setup token
+that is there answers 401 with the reason, and the log says the same.
+
+If the provider breaks, no token helps you, because the server still counts that administrator. Set a password on the
+host with `tadoru accounts password <name> --password-file ./passphrase`.
+
+A login counts for a number of days. After the last one ran out, a start writes a setup token again. A change of an
+account through the API does the same.
+
+The last administrator with a password stays, whatever a provider does. A provider can be down tomorrow.
+
+The days follow the clock of the server. If the clock goes back by days, a login that ran out can count again until the
+clock reaches its end once more. If you do not want to wait, turn the account off.

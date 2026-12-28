@@ -967,7 +967,7 @@ fn the_setup_token_takes_the_factor_of_an_administrator_away() {
             .store
             .redeem_setup_token("setup", "alice", verifier(), None, || NOW)
             .unwrap();
-        assert!(matches!(mended, Some(SetUp::Mended(_))), "{was_on}");
+        assert!(matches!(mended, Ok(SetUp::Mended(_))), "{was_on}");
         assert_eq!(of.count("SELECT count(*) FROM second_factors"), 0);
         assert_eq!(of.count("SELECT count(*) FROM recovery_codes"), 0);
         let login =
@@ -1164,31 +1164,44 @@ fn codes_stand_only_beside_a_factor_that_is_on() {
     assert!(met.iter().all(|count| *count > 3), "{met:?}");
 }
 
-/// A session of a login provider turns no factor on, and nothing is written. Break: leave the condition out of the
-/// update.
+/// A session of a login provider confirms a factor only while its login counts: the provider went off between the
+/// code and the write, and nothing is written. Break: leave the rule out of the update.
 #[test]
-fn a_session_of_a_provider_confirms_nothing() {
-    let fixture = Fixture::new();
-    let bob = &fixture.bob;
-    let begun = fixture.begin(bob);
-    let checked = fixture.checked(bob, &begun);
-    let codes = RecoveryCodes::generate().unwrap();
-    fixture.sql("UPDATE sessions SET through = zeroblob(16) WHERE id = 's-bob'");
-    let before = fixture.rows();
-    let confirmed = fixture.confirm_at(bob, &checked, &codes, NOW);
-    assert_eq!(confirmed, FactorConfirmed::Moved);
-    assert_eq!(fixture.rows(), before);
-    fixture.sql("UPDATE sessions SET through = NULL WHERE id = 's-bob'");
-    let confirmed = fixture.confirm_at(bob, &checked, &codes, NOW);
-    assert!(
-        matches!(confirmed, FactorConfirmed::On { .. }),
-        "{confirmed:?}"
-    );
+fn a_session_whose_provider_went_off_confirms_nothing() {
+    use crate::auth::hooks::{count_outside, put_outside_identity, put_sign_in_state};
+    for counts in [true, false] {
+        let fixture = Fixture::new();
+        let bob = &fixture.bob;
+        let issuer = "https://login.home.example";
+        put_sign_in_state(&fixture.store, Some(issuer), Some([7; 16]), 30).unwrap();
+        put_outside_identity(&fixture.store, "link", &bob.id, issuer, Some(NOW)).unwrap();
+        fixture.sql(
+            "UPDATE sessions SET through = x'07070707070707070707070707070707', identity = 'link'
+             WHERE id = 's-bob'",
+        );
+        count_outside(&fixture.store, true).unwrap();
+        let begun = fixture.begin(bob);
+        let checked = fixture.checked(bob, &begun);
+        let codes = RecoveryCodes::generate().unwrap();
+        count_outside(&fixture.store, counts).unwrap();
+        let before = fixture.rows();
+        let confirmed = fixture.confirm_at(bob, &checked, &codes, NOW);
+        match counts {
+            true => assert!(
+                matches!(confirmed, FactorConfirmed::On { .. }),
+                "{confirmed:?}"
+            ),
+            false => {
+                assert_eq!(confirmed, FactorConfirmed::Moved);
+                assert_eq!(fixture.rows(), before);
+            }
+        }
+    }
 }
 
 impl Fixture {
     fn behind(&self, account: &Account, proved: &ProvedBy) -> Option<Behind> {
-        self.store.rights_behind(&account.id, proved).unwrap()
+        self.store.rights_behind(&account.id, proved, NOW).unwrap()
     }
 
     fn proved_by_session(&self, id: &str) -> ProvedBy {
@@ -1233,7 +1246,7 @@ fn the_rights_and_the_factor_are_of_one_moment() {
     let token = ProvedBy::token("t-bob");
     let during = of
         .store
-        .rights_behind_with(&of.bob.id, &token, || {
+        .rights_behind_with(&of.bob.id, &token, NOW, || {
             // A thread of its own, as another request has: one thread holds one copy of the part.
             std::thread::scope(|scope| {
                 scope.spawn(|| {

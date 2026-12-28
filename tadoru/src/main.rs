@@ -2143,7 +2143,7 @@ fn ready_api(
                 }
                 Ok(())
             }
-            Ok(api::setup::Setup::NotNeeded) => Ok(()),
+            Ok(api::setup::Setup::NotNeeded | api::setup::Setup::NotKnown) => Ok(()),
         };
     set_up.and_then(|()| {
         let api_socket = runtime

@@ -14,7 +14,7 @@
 use std::path::{Path, PathBuf};
 
 use settings::ConfigError;
-use state::{AuthStore, StoreError, Token, TokenKind};
+use state::{AdministratorLogin, AuthStore, StoreError, Token, TokenKind};
 use tadoru_core::{Presented, Secret, UnixSeconds, hash_token};
 
 /// Why the setup token could not be settled.
@@ -49,6 +49,9 @@ pub enum Setup {
     /// Somebody can already log in, so there is no token and any leftover one was
     /// removed.
     NotNeeded,
+    /// An administrator logs in through a login provider, and this server cannot say whether that works now.
+    /// Nothing was written and nothing was removed.
+    NotKnown,
     /// A token was written. This is the only copy that will ever exist, and it is
     /// in the file as well.
     Written(Secret),
@@ -63,6 +66,10 @@ pub enum Setup {
 /// keeps a usable one rather than replacing it, and removes one when somebody can:
 /// a token left behind after the first administrator exists is a second way in that
 /// nothing closes.
+///
+/// Where the server does not know whether an administrator can log in through a login provider, it
+/// writes nothing at all, so a store that takes no write does not stop a start. The log then names the
+/// way back.
 ///
 /// The question is whether an **administrator** can log in, and it takes both
 /// halves to answer: the role, and a password. Asking only whether any account
@@ -92,9 +99,20 @@ pub enum Setup {
 /// }
 /// ```
 pub fn ensure(state_root: &Path, auth: &AuthStore, now: UnixSeconds) -> Result<Setup, SetupError> {
-    if auth.administrator_can_log_in()? {
-        forget(state_root, auth)?;
-        return Ok(Setup::NotNeeded);
+    match auth.administrator_login(now)? {
+        AdministratorLogin::Can => {
+            forget(state_root, auth)?;
+            return Ok(Setup::NotNeeded);
+        }
+        AdministratorLogin::NotKnown => {
+            tracing::warn!(
+                "no administrator has a password, and one logs in through a login provider that this server cannot \
+                 judge now, so it writes no setup token. If nobody can log in, set a password on the host with \
+                 `tadoru accounts password`"
+            );
+            return Ok(Setup::NotKnown);
+        }
+        AdministratorLogin::Cannot => {}
     }
     if usable(state_root, auth, now)? {
         return Ok(Setup::Kept);
@@ -182,15 +200,15 @@ pub fn status(
     auth: &AuthStore,
     now: UnixSeconds,
 ) -> Result<SetupState, StoreError> {
-    if auth.administrator_can_log_in()? {
-        return Ok(SetupState {
+    Ok(match auth.administrator_login(now)? {
+        AdministratorLogin::Can | AdministratorLogin::NotKnown => SetupState {
             needed: false,
             token_usable: None,
-        });
-    }
-    Ok(SetupState {
-        needed: true,
-        token_usable: Some(usable(state_root, auth, now)?),
+        },
+        AdministratorLogin::Cannot => SetupState {
+            needed: true,
+            token_usable: Some(usable(state_root, auth, now)?),
+        },
     })
 }
 
@@ -935,6 +953,64 @@ mod tests {
             ensure(dir.path(), &auth, UnixSeconds::new(400)).unwrap(),
             Setup::NotNeeded
         ));
+    }
+
+    /// Make an administrator with no password, whom the provider let in at 1,000, and count that login or not.
+    #[cfg(debug_assertions)]
+    fn from_a_provider(auth: &AuthStore, counts: bool) {
+        use state::auth::testing::{count_outside, put_outside_identity, put_sign_in_state};
+        let by = tadoru_core::Acting::cli("root", "uid 0");
+        let now = UnixSeconds::new(1000);
+        let role = tadoru_core::Role::Admin;
+        let made = auth.create_account("ada", role, None, None, state::Vouch::Host, &by, now);
+        let ada = made.unwrap().unwrap();
+        let issuer = "https://login.home.example";
+        put_sign_in_state(auth, Some(issuer), Some([7; 16]), 30).unwrap();
+        put_outside_identity(auth, "link", &ada.id, issuer, Some(now)).unwrap();
+        count_outside(auth, counts).unwrap();
+    }
+
+    /// The three answers about an administrator of a login provider. With a live login the token goes. Where the server
+    /// does not know, the token and its file stay as they are and no new one comes, also in a store that takes no
+    /// write. After the days ran out a token comes. Breaks: "not known" writes, removes, or says that setup is needed.
+    #[cfg(debug_assertions)]
+    #[test]
+    fn an_administrator_of_a_provider_decides_about_the_token() {
+        let at = UnixSeconds::new(1000);
+        let late = UnixSeconds::new(1000 + 30 * 86_400);
+        let needed = |dir: &tempfile::TempDir, auth: &AuthStore, now| {
+            status(dir.path(), auth, now).unwrap().needed
+        };
+        let settled =
+            |dir: &tempfile::TempDir, auth: &AuthStore, now| ensure(dir.path(), auth, now).unwrap();
+
+        let (dir, auth) = store();
+        assert!(matches!(settled(&dir, &auth, at), Setup::Written(_)));
+        let written = std::fs::read(path(dir.path())).unwrap();
+        from_a_provider(&auth, false);
+        assert!(matches!(settled(&dir, &auth, at), Setup::NotKnown));
+        assert_eq!(std::fs::read(path(dir.path())).unwrap(), written);
+        assert_eq!(auth.tokens().unwrap().len(), 1);
+        assert!(!needed(&dir, &auth, at));
+
+        state::auth::testing::count_outside(&auth, true).unwrap();
+        assert!(matches!(settled(&dir, &auth, at), Setup::NotNeeded));
+        assert!(!path(dir.path()).exists());
+        assert!(auth.tokens().unwrap().is_empty());
+        assert!(!needed(&dir, &auth, at));
+
+        assert!(needed(&dir, &auth, late));
+        assert!(matches!(settled(&dir, &auth, late), Setup::Written(_)));
+
+        // No token is there, and the store takes no write of one.
+        let (dir, auth) = store();
+        from_a_provider(&auth, false);
+        state::auth::testing::break_table(dir.path(), "tokens").unwrap();
+        assert!(matches!(settled(&dir, &auth, at), Setup::NotKnown));
+        assert!(!needed(&dir, &auth, at));
+        assert!(!path(dir.path()).exists());
+        state::auth::testing::count_outside(&auth, true).unwrap();
+        ensure(dir.path(), &auth, late).unwrap_err();
     }
 }
 

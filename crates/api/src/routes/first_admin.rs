@@ -211,13 +211,13 @@ pub(super) async fn setup(
         // The check above is repeated here, because another request can have spent the token while this
         // one waited for its turn to hash. The write asks again whether it is spent and whether it ended.
         let Some(row) = auth.token(&token.id)? else {
-            return Ok(None);
+            return Ok(Err(state::NotRedeemed::Unusable));
         };
         if row.kind != state::TokenKind::Setup
             || !row.usable_at(UnixSeconds::new(now_seconds()))
             || !tadoru_core::token_matches(&token.secret, &row.verifier)
         {
-            return Ok(None);
+            return Ok(Err(state::NotRedeemed::Unusable));
         }
         let verifier = match tadoru_core::hash_password(&secret) {
             Ok(verifier) => verifier,
@@ -228,7 +228,7 @@ pub(super) async fn setup(
             .map_err(Refusal::from)?;
         // The file goes with the row, so the state root does not keep a secret that no longer
         // works. In the step that spent the token, so a client that goes away does not leave it.
-        if redeemed.is_some()
+        if redeemed.is_ok()
             && let Err(error) = setup_token::forget(&root, &auth)
         {
             tracing::warn!(target: "api::routes", %error, "the setup token was redeemed and its file stayed");
@@ -238,7 +238,7 @@ pub(super) async fn setup(
     .await;
 
     match redeemed {
-        Ok(Ok(Some(set_up))) => {
+        Ok(Ok(Ok(set_up))) => {
             // Which of the two it was. A token redeemed under the name of an
             // administrator nobody could log in as sets a password on that account,
             // and reporting a creation for it says something untrue. Found by
@@ -270,9 +270,13 @@ pub(super) async fn setup(
             })
             .into_response()
         }
-        Ok(Ok(None)) => {
+        Ok(Ok(Err(why))) => {
             attempt.failed();
-            refuse_setup().into_response()
+            match why {
+                state::NotRedeemed::Unusable => refuse_setup(),
+                state::NotRedeemed::NotKnown => refuse_not_known(),
+            }
+            .into_response()
         }
         Ok(Err(refusal)) => unwritten_setup(refusal).into_response(),
         Err(error) => {
@@ -373,6 +377,18 @@ fn refuse_setup() -> Problem {
         "This server does not know that token",
         "the setup token is the one in the state root, it works once, and it lasts \
          a day",
+    )
+}
+
+/// The refusal of a token that is the right one, while an administrator can be there who logs in through a login
+/// provider. Only somebody who holds the token reads it.
+fn refuse_not_known() -> Problem {
+    Problem::new(
+        StatusCode::UNAUTHORIZED,
+        "unauthenticated",
+        "This server does not take the setup token now",
+        "an administrator logs in through a login provider, and this server cannot judge that login now. If nobody can \
+         log in, set a password on the host with `tadoru accounts password`",
     )
 }
 

@@ -1012,7 +1012,9 @@ pub(crate) async fn prove(
     let asked = id.clone();
     let proved = proof.proved_by();
     let before = std::time::Instant::now();
-    let account = match read(state, move |store| store.rights_behind(&asked, &proved)).await? {
+    // The time that a login from outside is judged by. The read waits a few seconds at most, and the login counts for days.
+    let at = UnixSeconds::new(now());
+    let account = match read(state, move |store| store.rights_behind(&asked, &proved, at)).await? {
         Ok(behind) => behind.map(|behind| behind.rights),
         Err(error) => return Err(rights_unread(state, &id, &error)),
     };
@@ -1054,7 +1056,8 @@ pub(crate) fn rights_unread(state: &ApiState, account: &str, error: &state::Stor
             table,
             row,
             left_out,
-            "the rights of an account do not read, so its request is refused"
+            "the rights of an account do not read, so its request is refused. If it is in too many groups, an old link \
+             to a login provider can be the cause, and the removal of the link is the way out"
         );
     }
     Problem::new(

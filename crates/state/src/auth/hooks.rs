@@ -166,11 +166,122 @@ pub fn put_closed_factor(
     put_second_factor(store, account, &factor)
 }
 
+/// Count the logins from outside in `store`, or stop, as the start of a server does after it compared the settings of
+/// the provider.
+///
+/// # Errors
+///
+/// Where a statement of the store runs.
+pub fn count_outside(store: &super::AuthStore, counts: bool) -> Result<(), crate::StoreError> {
+    super::outside::live::count_on(&store.locked(), counts)
+        .map_err(|error| crate::StoreError::failed("turning the logins of a test on", &error))
+}
+
+/// Store the settings of the login provider that counts: its `issuer`, the `mark` of now, and how many days a login
+/// gives rights.
+///
+/// # Errors
+///
+/// The errors of the store.
+pub fn put_sign_in_state(
+    store: &super::AuthStore,
+    issuer: Option<&str>,
+    mark: Option<[u8; 16]>,
+    days: u32,
+) -> Result<(), crate::StoreError> {
+    store.write(
+        |transaction| {
+            transaction
+                .execute(
+                    "INSERT OR REPLACE INTO sign_in_state (one, mark, settings, issuer, login_days)
+                     VALUES (1, ?1, zeroblob(32), ?2, ?3)",
+                    rusqlite::params![mark, issuer, days],
+                )
+                .map(drop)
+                .map_err(|error| {
+                    crate::StoreError::failed("writing the settings of a test", &error)
+                })
+        },
+        |()| false,
+    )
+}
+
+/// Store the person of `issuer` that `account` is, with the time of the last login there. The link has the id
+/// `link`, and a second call changes it.
+///
+/// # Errors
+///
+/// The errors of the store.
+pub fn put_outside_identity(
+    store: &super::AuthStore,
+    link: &str,
+    account: &str,
+    issuer: &str,
+    login_at: Option<tadoru_core::UnixSeconds>,
+) -> Result<(), crate::StoreError> {
+    store.write(
+        |transaction| {
+            transaction
+                .execute(
+                    "INSERT INTO outside_identities
+                         (id, source, issuer, subject, account, login_at, answer)
+                     VALUES (?1, 'oidc', ?2, ?1, ?3, ?4, 0)
+                     ON CONFLICT (id) DO UPDATE SET
+                         issuer = excluded.issuer, account = excluded.account, login_at = excluded.login_at",
+                    rusqlite::params![
+                        link,
+                        issuer,
+                        account,
+                        login_at.map(tadoru_core::UnixSeconds::value)
+                    ],
+                )
+                .map(drop)
+                .map_err(|error| crate::StoreError::failed("writing a link of a test", &error))
+        },
+        |()| false,
+    )
+}
+
+/// Give the person of the link `link` the group `group`, as a login does whose provider has a line of the map for it.
+///
+/// # Errors
+///
+/// The errors of the store.
+pub fn put_outside_group(
+    store: &super::AuthStore,
+    link: &str,
+    group: &str,
+) -> Result<(), crate::StoreError> {
+    let failed = |error| crate::StoreError::failed("writing a group of a test", &error);
+    store.write(
+        |transaction| {
+            transaction
+                .execute(
+                    "INSERT INTO group_map (source, issuer, remote, account_group)
+                     SELECT source, issuer, ?2, ?2 FROM outside_identities WHERE id = ?1",
+                    [link, group],
+                )
+                .map_err(failed)?;
+            transaction
+                .execute(
+                    "INSERT INTO outside_members VALUES (?1, last_insert_rowid())",
+                    [link],
+                )
+                .map(drop)
+                .map_err(failed)
+        },
+        |()| false,
+    )
+}
+
 /// What the tests of another crate need of the account store. Only the feature `test-support`
 /// builds it, and only in a build with debug assertions.
 #[cfg(all(debug_assertions, feature = "test-support"))]
 pub mod testing {
-    pub use super::{put_closed_factor, put_recovery_code, put_second_factor};
+    pub use super::{
+        count_outside, put_closed_factor, put_outside_group, put_outside_identity,
+        put_recovery_code, put_second_factor, put_sign_in_state,
+    };
     // The two that open the state file with a connection of their own are with the open of the
     // state file, the one module that names the file.
     pub use crate::state_file::testing::{WriteHeld, break_table, hold_writes, mend_table};

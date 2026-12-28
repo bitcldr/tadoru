@@ -11,6 +11,7 @@ use rusqlite::{OptionalExtension, Transaction, params};
 use tadoru_core::rights::{Touched, Word};
 use tadoru_core::{Acting, UnixSeconds};
 
+use super::outside::live::session_counts;
 use super::session_acts::{SessionAction, write_act};
 use super::{AccountCredential, AuthStore, Session, groups, in_use};
 use crate::error::StoreError;
@@ -198,7 +199,7 @@ fn administers(
     {
         return Ok(None);
     }
-    let whole = groups::rights_in(transaction, &asker.account, || {})?;
+    let whole = groups::rights_in(transaction, &asker.account, now, || {})?;
     Ok(whole.map(|whole| {
         whole
             .rights()
@@ -207,7 +208,8 @@ fn administers(
 }
 
 impl AuthStore {
-    /// The sessions that count at `now`, of the account `of` or of all, newest first.
+    /// The sessions that count at `now`, of the account `of` or of all, newest first. One whose login from outside
+    /// does not count is not in it, so nobody sees a session that no request can use.
     ///
     /// # Errors
     ///
@@ -220,13 +222,14 @@ impl AuthStore {
         let failed = |error| StoreError::failed("reading the sessions", &error);
         let connection = self.locked();
         let mut statement = connection
-            .prepare(
+            .prepare(&format!(
                 "SELECT id, account, created_at, expires_at, last_used_at, client, agent
                  FROM sessions
-                 WHERE expires_at > ?1 AND (?2 IS NULL OR account = ?2)
+                 WHERE expires_at > ?1 AND (?2 IS NULL OR account = ?2) AND {}
                    AND account IN (SELECT id FROM accounts WHERE disabled_at IS NULL)
                  ORDER BY created_at DESC, rowid DESC",
-            )
+                session_counts("sessions")
+            ))
             .map_err(failed)?;
         let rows = statement
             .query_map(params![now.value(), of], |row| {
@@ -274,7 +277,10 @@ impl AuthStore {
                 };
                 let owner: Option<String> = transaction
                     .query_row(
-                        "SELECT account FROM sessions WHERE id = ?1 AND expires_at > ?2",
+                        &format!(
+                            "SELECT account FROM sessions WHERE id = ?1 AND expires_at > ?2 AND {}",
+                            session_counts("sessions")
+                        ),
                         params![id, now.value()],
                         |row| row.get(0),
                     )

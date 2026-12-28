@@ -6,6 +6,7 @@ use tadoru_core::{Acting, Role, UnixSeconds};
 
 use super::{AccountCredential, AccountMark, PasswordChecked, PersonProved, ProvedBy, Stood};
 use crate::Vouch;
+use crate::auth::tests::can_log_in;
 use crate::auth::{
     Account, AuthStore, Change, Changed, CodeChecked, Removed, Replaced, Session, SetUp, Switched,
     Token, TokenKind,
@@ -276,7 +277,10 @@ fn a_credential_that_ended_in_between_has_no_rights() {
         ProvedBy::token("t-1"),
     );
     let has = |account: &Account, proved: &ProvedBy| {
-        store.rights_behind(&account.id, proved).unwrap().is_some()
+        store
+            .rights_behind(&account.id, proved, NOW)
+            .unwrap()
+            .is_some()
     };
     assert!(has(&alice, &cookie) && has(&alice, &key));
     assert!(
@@ -287,7 +291,7 @@ fn a_credential_that_ended_in_between_has_no_rights() {
     off(&store, &alice, true);
     assert!(!has(&alice, &cookie) && !has(&alice, &key));
     assert!(
-        store.account_rights(&alice.id).unwrap().is_some(),
+        store.account_rights(&alice.id, NOW).unwrap().is_some(),
         "an admin still sees what the account can do"
     );
     off(&store, &alice, false);
@@ -297,11 +301,11 @@ fn a_credential_that_ended_in_between_has_no_rights() {
     assert!(!has(&alice, &key), "the token was revoked");
 }
 
-/// A session of a login provider proves nobody, with the mark of now, with an empty mark and with no settings: not at
-/// a request, not at the read of its rights, and not at a write that a password proved. A session of a password does.
-/// Break: leave the condition out of one of the reads.
+/// In a store that just opened, a session of a login provider proves nobody, with the mark of now, with an empty mark
+/// and with no settings: not at a request, not at the read of its rights, and not at a write that a password proved. A
+/// session of a password does. Break: leave the rule out of one of the reads.
 #[test]
-fn a_session_of_a_provider_proves_nobody() {
+fn a_session_of_a_provider_proves_nobody_in_a_new_store() {
     let mark = "x'07070707070707070707070707070707'";
     for (through, settings, proves) in [
         ("NULL", None, true),
@@ -332,7 +336,8 @@ fn a_session_of_a_provider_proves_nobody() {
             proves,
             "{place}"
         );
-        let rights = store.rights_behind(&alice.id, &held).unwrap();
+        let proved = ProvedBy::session(&session("s-1", &alice));
+        let rights = store.rights_behind(&alice.id, &proved, NOW).unwrap();
         assert_eq!(rights.is_some(), proves, "{place}");
         let checked = given(held, &now(&store, &alice));
         let stood = Some(Stood::Checked(&checked, &|| NOW));
@@ -465,7 +470,7 @@ fn the_last_administrator_stays_on() {
         .unwrap();
     assert!(
         store
-            .account_rights(&member.id)
+            .account_rights(&member.id, NOW)
             .unwrap()
             .unwrap()
             .rights()
@@ -499,7 +504,7 @@ fn the_last_administrator_stays_on() {
         );
     }
     assert_eq!(now(&store, &root), root, "a refusal changes nothing");
-    assert!(store.administrator_can_log_in().unwrap());
+    assert!(can_log_in(&store));
 
     // Two of them that turn each other off: the second one is refused.
     off(&store, &second, false);
@@ -581,7 +586,7 @@ fn a_slow_change_does_not_outlive_off_and_on() {
 }
 
 /// What the right password of `account` gives to `credential`.
-fn given(credential: AccountCredential, account: &Account) -> PasswordChecked {
+pub(in crate::auth) fn given(credential: AccountCredential, account: &Account) -> PasswordChecked {
     PasswordChecked {
         credential,
         account: account.id.clone(),
@@ -817,7 +822,7 @@ fn the_setup_token_turns_an_admin_on() {
     store
         .set_password(&root.id, "damaged", None, Vouch::Host, &by(), NOW)
         .unwrap();
-    assert!(!store.administrator_can_log_in().unwrap());
+    assert!(!can_log_in(&store));
     setup_token(&store, 2_000);
 
     let redeem = |name: &str| {
@@ -828,7 +833,7 @@ fn the_setup_token_turns_an_admin_on() {
         "no admin"
     );
     let before = now(&store, &alice).mark;
-    let Some(SetUp::Mended(mended)) = redeem("alice").unwrap() else {
+    let Ok(SetUp::Mended(mended)) = redeem("alice").unwrap() else {
         panic!("it mends the account");
     };
     assert_eq!(mended, now(&store, &alice), "the answer is the row");
@@ -844,7 +849,7 @@ fn the_setup_token_turns_an_admin_on() {
             said("password", None),
         ]
     );
-    assert!(redeem("alice").unwrap().is_none(), "it works once");
+    assert!(redeem("alice").unwrap().is_err(), "it works once");
 }
 
 /// The end of the setup token is judged when it is spent: the store asks for the time while it holds the
@@ -865,7 +870,7 @@ fn a_setup_token_that_ends_during_the_wait_is_refused() {
             UnixSeconds::new(2_000)
         })
         .unwrap();
-    assert!(refused.is_none() && store.accounts().unwrap().is_empty());
+    assert!(refused.is_err() && store.accounts().unwrap().is_empty());
     assert_eq!(store.token("setup").unwrap().unwrap().spent_at, None);
     assert!(store.account_changes(10).unwrap().is_empty());
     assert_eq!(asked.get(), 1, "the store asks for the time itself");

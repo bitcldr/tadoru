@@ -6,7 +6,7 @@ use std::path::Path;
 use tadoru_core::rights::{Touched, Word};
 
 use super::*;
-use crate::auth::tests::{by, made, verifier};
+use crate::auth::tests::{by, can_log_in, made, verifier};
 use crate::auth::{Change, Changed, Removed};
 use crate::state_file::testing::command_store;
 
@@ -51,7 +51,7 @@ fn give(store: &AuthStore, holder: Holder<'_>, new: &Grants) -> usize {
 
 fn own(store: &AuthStore, holder: Holder<'_>) -> Grants {
     match holder {
-        Holder::Account(id) => store.account_rights(id).unwrap().unwrap().own,
+        Holder::Account(id) => store.account_rights(id, NOW).unwrap().unwrap().own,
         Holder::Group(id) => {
             let mut groups = store.account_groups().unwrap().into_iter();
             groups.find(|whole| whole.group.id == id).unwrap().grants
@@ -122,18 +122,26 @@ fn an_account_has_the_sum_of_its_givers() {
     let zone = Touched::Zone(apex("home.lan"), Level::Modify);
     let cache = Touched::Section(Section::Cache, Level::Modify);
     let lists = Touched::Section(Section::Blocking, Level::Modify);
-    let whole = store.account_rights(&ada.id).unwrap().unwrap();
+    let whole = store.account_rights(&ada.id, NOW).unwrap().unwrap();
     assert_eq!(whole.account.name, "ada");
     assert_eq!(whole.groups.len(), 1);
     let rights = whole.rights();
     assert!(rights.allows(&zone) && rights.allows(&cache) && !rights.allows(&lists));
-    let rights = store.account_rights(&bob.id).unwrap().unwrap().rights();
+    let rights = store
+        .account_rights(&bob.id, NOW)
+        .unwrap()
+        .unwrap()
+        .rights();
     assert_eq!(rights, Rights::of_role(Role::Viewer));
 
     join(&store, &operators.id, &ada.id);
-    let rights = store.account_rights(&ada.id).unwrap().unwrap().rights();
+    let rights = store
+        .account_rights(&ada.id, NOW)
+        .unwrap()
+        .unwrap()
+        .rights();
     assert!(rights.allows(&lists));
-    assert_eq!(store.account_rights("nobody").unwrap(), None);
+    assert_eq!(store.account_rights("nobody", NOW).unwrap(), None);
 }
 
 /// A value that this build does not know, in a group or in its rights, refuses each member and
@@ -170,20 +178,30 @@ fn a_value_that_is_not_known_refuses_each_member() {
         join(&store, &broken.id, &ada.id);
         plant(dir.path(), fault);
 
-        let refused = store.account_rights(&ada.id).unwrap_err();
+        let refused = store.account_rights(&ada.id, NOW).unwrap_err();
         assert!(
             matches!(&refused, StoreError::Unreadable { table: named, .. } if *named == table),
             "{fault}: {refused:?}"
         );
         assert!(store.account_groups().is_err(), "{fault}");
-        assert!(store.account_rights(&bob.id).unwrap().is_some(), "{fault}");
+        assert!(
+            store.account_rights(&bob.id, NOW).unwrap().is_some(),
+            "{fault}"
+        );
 
         // The way back on the host: an administrator with no group.
         let second = made(&store, "second", Role::Admin, Some(verifier()));
-        let rights = store.account_rights(&second.id).unwrap().unwrap().rights();
+        let rights = store
+            .account_rights(&second.id, NOW)
+            .unwrap()
+            .unwrap()
+            .rights();
         assert_eq!(rights, Rights::of_role(Role::Admin), "{fault}");
         assert!(store.remove_account_group(&broken.id, &by(), NOW).unwrap());
-        assert!(store.account_rights(&ada.id).unwrap().is_some(), "{fault}");
+        assert!(
+            store.account_rights(&ada.id, NOW).unwrap().is_some(),
+            "{fault}"
+        );
     }
 }
 
@@ -210,12 +228,19 @@ fn a_row_that_the_tables_refuse_is_never_half_an_answer() {
         join(&store, &dns.id, &cy.id);
         let off = "PRAGMA foreign_keys = OFF; PRAGMA ignore_check_constraints = ON;";
         plant(dir.path(), &format!("{off} {fault}"));
-        let unreadable =
-            |id: &str| matches!(store.account_rights(id), Err(StoreError::Unreadable { .. }));
+        let unreadable = |id: &str| {
+            matches!(
+                store.account_rights(id, NOW),
+                Err(StoreError::Unreadable { .. })
+            )
+        };
         assert!(unreadable(&ada.id), "{fault}");
         // The group of the row is cy's.
         assert_eq!(unreadable(&cy.id), !fault.contains("'gone'"), "{fault}");
-        assert!(store.account_rights(&bob.id).unwrap().is_some(), "{fault}");
+        assert!(
+            store.account_rights(&bob.id, NOW).unwrap().is_some(),
+            "{fault}"
+        );
     }
 }
 
@@ -229,7 +254,11 @@ fn a_group_never_makes_the_last_administrator() {
     let bob = made(&store, "bob", Role::Viewer, Some(verifier()));
     let admins = group(&store, "admins", Role::Admin);
     join(&store, &admins.id, &bob.id);
-    let rights = store.account_rights(&bob.id).unwrap().unwrap().rights();
+    let rights = store
+        .account_rights(&bob.id, NOW)
+        .unwrap()
+        .unwrap()
+        .rights();
     assert!(rights.allows(&Touched::AdminOnly { needs: Word::Role }));
 
     let demoted = Change {
@@ -252,7 +281,7 @@ fn a_group_never_makes_the_last_administrator() {
     let bob = made(&store, "bob", Role::Viewer, Some(verifier()));
     let admins = group(&store, "admins", Role::Admin);
     join(&store, &admins.id, &bob.id);
-    assert!(!store.administrator_can_log_in().unwrap());
+    assert!(!can_log_in(&store));
 }
 
 /// Two administrators who demote each other: the second write starts while the first one holds the
@@ -287,7 +316,7 @@ fn two_administrators_cannot_demote_each_other() {
         .unwrap();
     assert!(waited.get(), "the second write never waited");
     assert_eq!(second, Changed::LastAdministrator);
-    assert!(store.administrator_can_log_in().unwrap());
+    assert!(can_log_in(&store));
 }
 
 /// One read gives one moment: a write of another connection that commits in the middle of it shows
@@ -298,9 +327,9 @@ fn a_read_never_mixes_two_moments() {
     let other = command_store(dir.path()).unwrap();
     let ada = made(&store, "ada", Role::Operator, None);
     let zones = group(&store, "zones", Role::Limited);
-    let before = store.account_rights(&ada.id).unwrap().unwrap();
+    let before = store.account_rights(&ada.id, NOW).unwrap().unwrap();
     let during = store
-        .account_rights_with(&ada.id, || {
+        .account_rights_with(&ada.id, NOW, || {
             // A thread of its own, as another request has: one thread holds one copy of the part.
             std::thread::scope(|scope| {
                 scope.spawn(|| {
@@ -320,7 +349,7 @@ fn a_read_never_mixes_two_moments() {
         .unwrap()
         .unwrap();
     assert_eq!(during, before);
-    let after = store.account_rights(&ada.id).unwrap().unwrap();
+    let after = store.account_rights(&ada.id, NOW).unwrap().unwrap();
     assert_eq!(after.account.role, Role::Viewer);
     assert_eq!((after.groups.len(), after.own.sections().count()), (1, 1));
 }
@@ -477,7 +506,11 @@ fn nothing_outlives_its_holder() {
         (whole[0].members.len(), &whole[0].grants),
         (0, &Grants::default())
     );
-    let rights = store.account_rights(&ada.id).unwrap().unwrap().rights();
+    let rights = store
+        .account_rights(&ada.id, NOW)
+        .unwrap()
+        .unwrap()
+        .rights();
     assert_eq!(rights, Rights::of_role(Role::Viewer));
 
     give(&store, Holder::Account(&bob.id), &set);
@@ -488,7 +521,7 @@ fn nothing_outlives_its_holder() {
     ));
     let connection = Connection::open(dir.path().join(sqlite_base::part::FILE)).unwrap();
     for table in ["group_members", "section_rights", "zone_rights"] {
-        let left = count(&connection, &format!("SELECT count(*) FROM {table}"), None).unwrap();
+        let left = count(&connection, &format!("SELECT count(*) FROM {table}"), []).unwrap();
         assert_eq!(left, 0, "{table}");
     }
 }
@@ -545,7 +578,7 @@ fn the_bounds_hold_at_their_edges() {
     };
     assert_eq!(added(&groups[MAX_GROUPS_OF_ACCOUNT]), MemberAdded::TooMany);
     assert_eq!(added(&groups[0]), MemberAdded::Already);
-    let whole = store.account_rights(&ada.id).unwrap().unwrap();
+    let whole = store.account_rights(&ada.id, NOW).unwrap().unwrap();
     assert_eq!(whole.groups.len(), MAX_GROUPS_OF_ACCOUNT);
     // A file that another hand wrote past a bound does not read.
     plant(
@@ -555,7 +588,7 @@ fn the_bounds_hold_at_their_edges() {
             groups[MAX_GROUPS_OF_ACCOUNT], ada.id
         ),
     );
-    store.account_rights(&ada.id).unwrap_err();
+    store.account_rights(&ada.id, NOW).unwrap_err();
     store.account_groups().unwrap();
     plant(
         dir.path(),
@@ -642,7 +675,7 @@ fn a_text_with_a_quote_is_a_value() {
     let (_dir, store) = store();
     let ada = made(&store, "ada", Role::Viewer, None);
     let quote = "' OR '1'='1";
-    assert_eq!(store.account_rights(quote).unwrap(), None);
+    assert_eq!(store.account_rights(quote, NOW).unwrap(), None);
     assert!(!store.remove_account_group(quote, &by(), NOW).unwrap());
     let set = grants(&[], &[("o'x.lan", Level::View)]);
     give(&store, Holder::Account(&ada.id), &set);
@@ -722,14 +755,14 @@ fn a_group_that_does_not_read_takes_no_member() {
             MemberAdded::Unread,
             "{damage}"
         );
-        assert!(store.account_rights(&bob.id).is_ok());
+        assert!(store.account_rights(&bob.id, NOW).is_ok());
         let none = store.own_rights(Holder::Group(&good)).unwrap().unwrap();
         let some = grants(&[(Section::Cache, Level::View)], &[]);
         let set = store.set_own_rights(Holder::Group(&good), &some, &none, &by(), NOW);
         assert_eq!(set.unwrap(), RightsSet::Applied { changed: 1 });
         assert_eq!(store.own_rights(Holder::Group(&good)).unwrap(), Some(some));
         assert!(store.remove_group_member(&id, &ada.id, &by(), NOW).unwrap());
-        assert!(store.account_rights(&ada.id).is_ok());
+        assert!(store.account_rights(&ada.id, NOW).is_ok());
         assert!(store.remove_account_group(&id, &by(), NOW).unwrap());
     }
     let (_dir, store) = store();

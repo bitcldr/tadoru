@@ -116,6 +116,7 @@ pub(crate) fn with_store(command: AccountCommand, roots: &Roots, now: i64) -> Re
                 settle(
                     store,
                     roots,
+                    now,
                     add(
                         store,
                         &name,
@@ -128,14 +129,21 @@ pub(crate) fn with_store(command: AccountCommand, roots: &Roots, now: i64) -> Re
             })
         }
         AccountCommand::Role { name, role } => {
-            Box::new(move |store| settle(store, roots, change_role(store, &name, &role, now)))
+            Box::new(move |store| settle(store, roots, now, change_role(store, &name, &role, now)))
         }
         AccountCommand::Password {
             name,
             password_file,
         } => {
             let verifier = hashed(&password_file)?;
-            Box::new(move |store| settle(store, roots, set_password(store, &name, &verifier, now)))
+            Box::new(move |store| {
+                settle(
+                    store,
+                    roots,
+                    now,
+                    set_password(store, &name, &verifier, now),
+                )
+            })
         }
         AccountCommand::Disable { name } => {
             Box::new(move |store| turn(store, roots, &name, true, now))
@@ -273,9 +281,14 @@ pub(crate) fn made_by_a_start(roots: &Roots) -> Result<(), String> {
 type Job<'a> = Box<dyn FnOnce(&AuthStore) -> Result<(), String> + 'a>;
 
 /// The token goes when somebody can administer, whichever command got them there.
-fn settle(store: &AuthStore, roots: &Roots, outcome: Result<(), String>) -> Result<(), String> {
+fn settle(
+    store: &AuthStore,
+    roots: &Roots,
+    now: i64,
+    outcome: Result<(), String>,
+) -> Result<(), String> {
     outcome?;
-    settle_setup_token(store, roots);
+    settle_setup_token(store, roots, now);
     Ok(())
 }
 
@@ -455,9 +468,13 @@ fn add(
 /// It became reachable when these commands stopped needing the server stopped: the token
 /// a start wrote could sit in the state root, still redeemable, after somebody made an
 /// administrator beside the running server. Found by review.
-fn settle_setup_token(store: &AuthStore, roots: &Roots) {
-    // The question that the start asks, so the two never disagree.
-    if !store.administrator_can_log_in().unwrap_or(false) {
+fn settle_setup_token(store: &AuthStore, roots: &Roots, now: i64) {
+    // The question that the start asks, so the two never disagree. This process counts no login from outside, so an
+    // administrator of a login provider is "not known" here, and the token stays for the server to settle.
+    if !matches!(
+        store.administrator_login(UnixSeconds::new(now)),
+        Ok(state::AdministratorLogin::Can)
+    ) {
         return;
     }
     if let Err(error) = api::setup::forget(&roots.state.path, store) {
@@ -536,7 +553,7 @@ fn turn(store: &AuthStore, roots: &Roots, name: &str, off: bool, now: i64) -> Re
         state::Changed::Applied { account, switched } => {
             // An admin that is on again can be the one that the setup token waits for.
             if matches!(switched, Some(state::Switched::On { .. })) {
-                settle_setup_token(store, roots);
+                settle_setup_token(store, roots, now);
             }
             println!("{}", turned(name, &account, switched));
             Ok(())

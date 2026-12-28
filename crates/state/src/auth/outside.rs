@@ -1,8 +1,7 @@
 //! What a login from outside leaves in the part `auth`: the mark of the settings of the provider, who a person of a
 //! provider is here, which group of a provider gives which group of this server, and who came with which group.
 //!
-//! These rows give rights only through a later rule that asks for the mark and for the time of the last login.
-//! Nothing in this build reads them for a right.
+//! These rows give rights only through the rules of [`live`], and nothing in this build writes one.
 //!
 //! A group that a person has by hand is a row of `group_members`, and one that a provider gave is a row of
 //! `outside_members`. So a login that takes the groups of a provider away never takes one that somebody gave
@@ -11,6 +10,8 @@
 use rusqlite::{Connection, OptionalExtension as _};
 
 use super::groups::MAX_GROUPS_OF_ACCOUNT;
+
+pub(super) mod live;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
@@ -143,14 +144,9 @@ pub(crate) fn not_of_this_store(
             "groups of one account",
             MAX_GROUPS_OF_ACCOUNT,
             format!(
-                "SELECT coalesce(max(held), 0) FROM (SELECT count(*) AS held FROM (
-                     SELECT account, account_group FROM \"{schema}\".group_members
-                     UNION
-                     SELECT person.account, line.account_group
-                     FROM \"{schema}\".outside_members AS held
-                     JOIN \"{schema}\".outside_identities AS person ON person.id = held.identity
-                     JOIN \"{schema}\".group_map AS line ON line.id = held.map_line
-                 ) GROUP BY account)"
+                "SELECT coalesce(max(held), 0)
+                 FROM (SELECT count(*) AS held FROM ({}) GROUP BY account)",
+                live::held_groups(schema)
             ),
         ),
     ] {

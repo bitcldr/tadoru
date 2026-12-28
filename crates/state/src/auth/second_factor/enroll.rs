@@ -18,6 +18,7 @@ use super::{
     FactorId, MAX_RECOVERY_CODES, NoRandom, NotSealed, SealKey, SealedSeed, SealingKey,
     SecondFactor, is_on,
 };
+use crate::auth::outside::live::session_counts;
 use crate::auth::{
     AccountAction, AccountMark, AuthStore, PasswordWrite, PersonProved, Session, one_account,
     session_acts, short_enough, write_change,
@@ -378,11 +379,13 @@ impl AuthStore {
                 // The old verifier is the one that the request proved, so of two confirmations one goes on.
                 let stands = transaction
                     .execute(
-                        "UPDATE sessions SET verifier = ?1, csrf = ?2
-                         WHERE id = ?3 AND account = ?4 AND verifier = ?5 AND expires_at > ?6
-                           AND through IS NULL
-                           AND EXISTS (SELECT 1 FROM accounts
-                                       WHERE id = ?4 AND mark = ?7 AND disabled_at IS NULL)",
+                        &format!(
+                            "UPDATE sessions SET verifier = ?1, csrf = ?2
+                             WHERE id = ?3 AND account = ?4 AND verifier = ?5 AND expires_at > ?6 AND {}
+                               AND EXISTS (SELECT 1 FROM accounts
+                                           WHERE id = ?4 AND mark = ?7 AND disabled_at IS NULL)",
+                            session_counts("sessions")
+                        ),
                         params![
                             verifier,
                             csrf,
