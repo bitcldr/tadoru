@@ -96,7 +96,10 @@ fn live_on(
     let live = read(&roots, held, log_text, &mut StandIns::default());
     LOCK_PID.with(|held| held.set(None));
     ended.store(true, Ordering::SeqCst);
-    drop(UnixStream::connect(&socket).unwrap());
+    // The server can take a connection of `read` only now and end with it, so a refused connection is a good end.
+    if let Err(error) = UnixStream::connect(&socket) {
+        assert_eq!(error.kind(), std::io::ErrorKind::ConnectionRefused);
+    }
     server.join().unwrap();
     let heads = heads.lock().unwrap();
     let asked = heads.iter().map(|head| {
