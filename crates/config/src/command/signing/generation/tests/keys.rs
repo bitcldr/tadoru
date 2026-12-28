@@ -28,6 +28,7 @@ mod doubts;
 mod firsts;
 mod imports;
 mod keeps;
+mod kinds;
 pub(super) mod leaves;
 mod offline;
 mod old_ds;

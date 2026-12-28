@@ -110,8 +110,8 @@ pub(super) enum Grounds {
     Look { look: WaitLook, marks: u64 },
     /// A step of an earlier run. Nobody looked at the servers since, and nothing says how long that is.
     Gone,
-    /// The start of the rollover of a ZSK by an earlier run. They stand for the one of a person and are gone
-    /// for the one of the server, and [`Locked::grounds_by_origin`] reads the ledger for that.
+    /// A change of an earlier run whose id looks like the one of a step. They stand for the change of a person
+    /// and are gone for the one of the server, and [`Locked::grounds_by_origin`] reads the ledger for that.
     ByOrigin,
 }
 
@@ -128,19 +128,18 @@ impl Grounds {
         }
     }
 
-    /// Those of the change `decision`, which an earlier run decided. The start of a person takes no key
-    /// away. The person chose its id, which can look like one of a step. The server starts the rollover of
-    /// a ZSK too, so the origin of its row says whose change it is.
+    /// Those of the change `decision`, which an earlier run decided. No change of a person rests on a look:
+    /// an import, a new key and a start. The person chose its id, which can look like one of a step. So the
+    /// origin of the row says whose change it is. The server never starts a rollover of the key that the
+    /// parent names, so that one needs no row.
     pub(super) fn left(decision: &SigningDecision) -> Self {
         let command = decision.head.command.as_str();
         let does = |step| (decision.targets.iter()).any(|on| on.target.rollover == Some(step));
         let has_step_name = (STEP_NAMES.iter()).any(|name| command.starts_with(name));
         if !has_step_name || does(TargetRollover::Start) {
             Self::Stand
-        } else if does(TargetRollover::StartZsk) {
-            Self::ByOrigin
         } else {
-            Self::Gone
+            Self::ByOrigin
         }
     }
 
