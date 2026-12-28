@@ -628,11 +628,10 @@ impl ParentSeen {
         })
     }
 
-    /// The edits that take `gone` away, in its order. A digest type that this server cannot compute goes as
-    /// a whole, where its last record of `gone` stands. The second value says that such an edit is left
-    /// out, because a server of the parent can have a record of the type that this look did not see.
-    fn edits(&self, gone: Vec<Ds<'static>>) -> (Vec<Vec<Ds<'static>>>, bool) {
-        let is_known = self.now.is_whole()
+    /// Whether the list of the servers of the parent is whole and this look judged the DS records of each one.
+    /// Where not, a server can have a record that no [`Notice`] names.
+    pub fn is_judged(&self) -> bool {
+        self.now.is_whole()
             && (self.now.servers.iter()).all(|(_, seen)| match seen {
                 ParentServerSeen::Names(_)
                 | ParentServerSeen::Absent
@@ -640,7 +639,14 @@ impl ParentSeen {
                 ParentServerSeen::Silent
                 | ParentServerSeen::Unjudged
                 | ParentServerSeen::TooMany => false,
-            });
+            })
+    }
+
+    /// The edits that take `gone` away, in its order. A digest type that this server cannot compute goes as
+    /// a whole, where its last record of `gone` stands. The second value says that such an edit is left
+    /// out, because a server of the parent can have a record of the type that this look did not see.
+    fn edits(&self, gone: Vec<Ds<'static>>) -> (Vec<Vec<Ds<'static>>>, bool) {
+        let is_known = self.is_judged();
         let (mut edits, mut is_left_out) = (Vec::new(), false);
         for (at, ds) in gone.iter().enumerate() {
             let of_type = |other: &&Ds<'static>| other.digest_type() == ds.digest_type();

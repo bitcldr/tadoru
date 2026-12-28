@@ -261,6 +261,7 @@ struct OfRollover {
     frozen: Option<zone::journal::Frozen>,
     /// When the key file came into the zone.
     brought_at: Option<UnixSeconds>,
+    is_new_zsk_unused: bool,
     /// The ZSK whose age a look kept.
     ages: Vec<[u8; 32]>,
     asked: Vec<Asked>,
@@ -347,6 +348,7 @@ impl Disk {
             goal: of.goal.clone(),
             facts: of.facts.clone(),
             brought_at: of.brought_at,
+            is_new_zsk_unused: of.is_new_zsk_unused,
             ..zone
         }
     }
@@ -665,6 +667,12 @@ enum Shows {
     NotEnded,
     /// Nothing, because this host has no route to the server.
     NoRoute,
+    /// Nothing, because the time of the look ended before the first question.
+    NotAsked,
+    /// SERVFAIL to each question.
+    Fails,
+    /// The keys of the file without the one that signs the records, and nothing else.
+    OldSet,
 }
 
 /// The keys of `file` that sign the records of the zone.
@@ -678,6 +686,8 @@ fn signers_of(file: &KeyFile) -> Vec<Dnskey<'static>> {
 struct Net {
     parent: Mutex<Vec<ParentReply>>,
     parent_delivery: Delivery,
+    /// The parent zone. The root has no names of servers, as the root hints have none.
+    parent_zone: Mutex<Name<'static>>,
     /// What the list of the servers of the parent lacks.
     parent_lacks: Mutex<Vec<ParentMissing>>,
     /// The servers of the zone by their address, with what each one shows.
@@ -723,6 +733,7 @@ impl Net {
         Arc::new(Self {
             parent: Mutex::new(vec![parent]),
             parent_delivery: Delivery::Whole,
+            parent_zone: Mutex::new(name("test")),
             parent_lacks: Mutex::default(),
             family: Mutex::default(),
             released: Notify::new(),
@@ -779,6 +790,19 @@ impl Net {
                     ..Net::silence(server)
                 };
             }
+            Shows::NotAsked => {
+                return ServerReply {
+                    heard: Heard::NotAsked,
+                    all_asked: false,
+                    ..Net::silence(server)
+                };
+            }
+            Shows::Fails => {
+                return ServerReply {
+                    heard: Heard::Other,
+                    ..Net::silence(server)
+                };
+            }
             _ => SERIAL,
         };
         let soa = Some(SignedBy {
@@ -794,7 +818,21 @@ impl Net {
                 ended: true,
             }),
             Shows::NoKeys => KeysReply::NoSet,
-            Shows::Silent | Shows::NoRoute => unreachable!("such a server has no set"),
+            Shows::OldSet => {
+                let old = keys.iter().filter(|key| !signers.contains(key));
+                return ServerReply {
+                    heard: Heard::Authority,
+                    keys: KeysReply::Set(SignedBy {
+                        what: old.cloned().collect(),
+                        keys: of_the_set.cloned().collect(),
+                        ended: true,
+                    }),
+                    ..Net::silence(server)
+                };
+            }
+            Shows::Silent | Shows::NoRoute | Shows::NotAsked | Shows::Fails => {
+                unreachable!("such a server has no set")
+            }
         };
         ServerReply {
             server,
@@ -844,11 +882,12 @@ impl Network for Net {
         if self.hangs_after.load(Ordering::SeqCst) {
             self.released.notified().await;
         }
+        let zone = self.parent_zone.lock().unwrap().clone();
         Ok(ParentAsked {
             servers: ParentServers {
-                zone: name("test"),
+                zone: zone.clone(),
                 servers: vec![ListedServer {
-                    name: name("a.test"),
+                    name: if zone.is_root() { zone } else { name("a.test") },
                     delegated: true,
                     at_apex: true,
                     addresses: vec![ip(100)],

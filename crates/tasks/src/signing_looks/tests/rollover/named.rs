@@ -39,7 +39,7 @@ impl Lab {
         lab
     }
 
-    fn choose(&self, choice: GoalChoice, number: u64) {
+    pub(super) fn choose(&self, choice: GoalChoice, number: u64) {
         let goal = SigningRollover {
             goal: number,
             ..goal(choice)

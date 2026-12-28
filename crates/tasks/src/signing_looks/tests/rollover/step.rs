@@ -6,7 +6,7 @@ use dns_proto::{Algorithm, DigestType, Ds};
 use signer::{Missing, Notice};
 use tadoru_core::{
     MOST_MISSING, ParentEdit, ParentEdits, StepDoubt, StepLook, StepMissing, StepServer,
-    StepWaitKind,
+    StepWaitKind, ZoneServer,
 };
 
 use super::super::super::report::{edits_of, step_missing};
@@ -55,6 +55,11 @@ fn ds_of(lab: &Lab, state: RolloverState) -> Ds<'static> {
     key.unwrap().key().ds(file.apex()).unwrap()
 }
 
+/// The addresses of the servers that a person can speak for.
+fn addresses(step: &StepLook) -> Vec<SocketAddr> {
+    step.can_be_stated.iter().map(|one| one.server).collect()
+}
+
 fn names(lab: &Lab, states: &[RolloverState]) -> DsAnswer {
     DsAnswer::Names(states.iter().map(|state| ds_of(lab, *state)).collect())
 }
@@ -67,7 +72,7 @@ fn names(lab: &Lab, states: &[RolloverState]) -> DsAnswer {
 #[tokio::test]
 async fn a_person_speaks_for_a_server_that_was_silent() {
     let lab = Lab::new(rolling(), &[(1, Shows::Keys), (2, Shows::Silent)]);
-    let can = async || lab.step().await.can_be_stated;
+    let can = async || addresses(&lab.step().await);
     assert_eq!(can().await, [at(2)]);
     lab.show(1, Shows::Keys);
     assert_eq!(can().await, [at(2)], "it answers well");
@@ -85,6 +90,120 @@ async fn a_person_speaks_for_a_server_that_was_silent() {
     assert_eq!(can().await, [at(2)]);
 }
 
+/// A server that gave a wrong answer stays wrong until it gives a right one. An answer that nobody can judge is
+/// not a right one, and one that came with no wrong answer before takes nothing away.
+/// Breaks: each answer clears the mark. A look that did not end does.
+#[tokio::test]
+async fn only_a_right_answer_makes_a_wrong_server_good() {
+    let lab = Lab::new(rolling(), &[(1, Shows::Keys), (2, Shows::Silent)]);
+    let can = async |shows| {
+        lab.show(1, shows);
+        addresses(&lab.step().await)
+    };
+    assert_eq!(can(Shows::Silent).await, [at(2)]);
+    assert_eq!(can(Shows::Fails).await, [at(2)]);
+    for unclear in [Shows::Fails, Shows::NotEnded, Shows::NotAsked] {
+        assert_eq!(can(Shows::Behind(1)).await, []);
+        assert_eq!(can(unclear).await, [], "{unclear:?}");
+        assert_eq!(can(Shows::Silent).await, [], "{unclear:?}");
+        assert_eq!(can(Shows::Keys).await, [at(2)]);
+    }
+}
+
+/// In the wait for the signatures a server that has the key set of before is wrong, though that wait compares
+/// no key set.
+/// Break: the needs of the step alone say what is wrong.
+#[tokio::test]
+async fn an_old_key_set_is_wrong_in_each_wait() {
+    let lab = Lab::new(replaced(), &[(1, Shows::Keys), (2, Shows::Silent)]);
+    let kinds = lab.step().await.waits;
+    assert!(
+        kinds
+            .iter()
+            .all(|wait| wait.kind == StepWaitKind::Signature)
+    );
+    for shows in [Shows::OldSet, Shows::Silent] {
+        lab.show(1, shows);
+        assert_eq!(addresses(&lab.step().await), [], "{shows:?}");
+    }
+    lab.show(1, Shows::Keys);
+    assert_eq!(addresses(&lab.step().await), [at(2)]);
+}
+
+/// The time of the look ended before the second server had a question. Nobody can speak for it, and a server
+/// that this host has no route to is one that a person can speak for.
+/// Break: a server with no question is silent.
+#[tokio::test]
+async fn a_server_with_no_question_is_not_silent() {
+    let lab = Lab::new(rolling(), &[(1, Shows::Keys), (2, Shows::NotAsked)]);
+    assert_eq!(addresses(&lab.step().await), []);
+    lab.show(1, Shows::Keys);
+    assert_eq!(addresses(&lab.step().await), []);
+    lab.show(1, Shows::NoRoute);
+    assert_eq!(addresses(&lab.step().await), [at(2)]);
+}
+
+/// Each server that a person can speak for has the source of its address, also where it answers well now and so
+/// is not in the list of those that are missing.
+/// Break: each one is of the delegation.
+#[tokio::test]
+async fn each_server_that_can_be_stated_has_its_source() {
+    let lab = Lab::new(rolling(), &[(1, Shows::Silent), (2, Shows::Silent)]);
+    *lab.network.names_at.lock().unwrap() = Some(vec![ip(1)]);
+    lab.store.held.lock().unwrap().as_mut().unwrap().targets = vec![at(2)];
+    lab.step().await;
+    lab.show(0, Shows::Keys);
+    lab.show(1, Shows::Keys);
+    let step = lab.step().await;
+    assert_eq!(step.missing, []);
+    let of = |last, origin| ZoneServer {
+        server: at(last),
+        origin,
+        from_settings: false,
+    };
+    assert_eq!(
+        step.can_be_stated,
+        [
+            of(1, ServerOrigin::Delegation),
+            of(2, ServerOrigin::NotifyTarget)
+        ]
+    );
+}
+
+/// A root server that the settings name and that has the zone too keeps the mark of the settings as a server of
+/// the zone.
+/// Breaks: the mark is lost in the list of those that are missing. It is lost in the other one.
+#[tokio::test]
+async fn a_root_server_of_the_settings_keeps_its_mark() {
+    let lab = Lab::new(rolling(), &[(1, Shows::Silent), (100, Shows::Silent)]);
+    *lab.network.names_at.lock().unwrap() = Some(vec![ip(1)]);
+    {
+        let mut parent = lab.network.parent.lock().unwrap();
+        let serves = ParentReply {
+            delegated: Delegated::ServesZone,
+            ..parent[0].clone()
+        };
+        parent[0].address = ip(101);
+        parent.push(serves);
+    }
+    *lab.network.parent_zone.lock().unwrap() = Name::root();
+    let step = lab.step().await;
+    let of = |last, from_settings| ZoneServer {
+        server: at(last),
+        origin: ServerOrigin::Delegation,
+        from_settings,
+    };
+    let expected = [of(1, false), of(100, true)];
+    assert_eq!(step.can_be_stated, expected);
+    let mut silent = Vec::new();
+    for one in &step.missing {
+        if let Some(StepServer::OfZone(server)) = one.server {
+            silent.push(server);
+        }
+    }
+    assert_eq!(silent, expected);
+}
+
 /// The next step knows nothing of what the servers showed in this one, and a step that waits for the parent
 /// alone takes no word about a server of the zone.
 /// Breaks: the servers of an earlier step stay. A cancel offers its silent servers.
@@ -100,7 +219,7 @@ async fn a_step_begins_with_no_word_about_a_server() {
     };
     choose(GoalChoice::Finish, 4);
     let first = lab.step().await;
-    assert_eq!(first.can_be_stated, [at(1)]);
+    assert_eq!(addresses(&first), [at(1)]);
     lab.show(0, Shows::Keys);
     choose(GoalChoice::Finish, 6);
     let second = lab.step().await;
@@ -156,7 +275,7 @@ fn a_server_past_the_bound_cannot_be_stated() {
     let mut of_step = OfStep::default();
     let last = seen.servers.servers[MOST].0;
     for _ in 0..2 {
-        let can = of_step.take(&seen.servers, judged.needs());
+        let can = of_step.take(&file, &seen, judged.needs());
         assert_eq!((can.len(), can.contains(&last)), (MOST, false));
     }
 }
@@ -179,15 +298,16 @@ fn the_report_names_the_worst_first_and_counts_the_rest() {
         Missing::Servers,
         Missing::Servers,
     ]);
-    let origin = |_| ServerOrigin::NsSet;
-    let (named, more) = step_missing(&missing, origin, &BTreeSet::from([at(119)]));
+    let of = |server| ZoneServer {
+        server,
+        origin: ServerOrigin::NsSet,
+        from_settings: false,
+    };
+    let (named, more) = step_missing(&missing, of, &BTreeSet::from([at(119)]));
     assert_eq!((named.len(), more), (MOST_MISSING, 24 - MOST_MISSING));
     let of_zone = |doubt, last| StepMissing {
         doubt,
-        server: Some(StepServer::OfZone {
-            server: at(last),
-            origin: ServerOrigin::NsSet,
-        }),
+        server: Some(StepServer::OfZone(of(at(last)))),
     };
     let of_parent = |doubt, last, from_settings| StepMissing {
         doubt,
@@ -211,7 +331,7 @@ fn the_report_names_the_worst_first_and_counts_the_rest() {
             of_parent(StepDoubt::ParentSilent, 100, false),
         ]
     );
-    assert_eq!(step_missing(&[], origin, &BTreeSet::new()), (Vec::new(), 0));
+    assert_eq!(step_missing(&[], of, &BTreeSet::new()), (Vec::new(), 0));
 }
 
 /// The edits keep the order of the notice, and each group stays one edit.
@@ -224,16 +344,18 @@ fn the_edits_keep_their_order() {
         Ds::new(tag, Algorithm::new(15), digest_type, vec![7; 32])
     };
     let groups = [vec![ds(9, 2)], vec![ds(8, 5), ds(3, 5)], vec![ds(1, 2)]];
-    let edits = edits_of(Notice {
+    let notice = Notice {
         add: Some(ds(5, 2)),
         withdraw: groups.to_vec(),
         first: Some(ds(5, 2)),
         look_at_types: true,
         unseen: true,
-    });
+    };
+    let edits = edits_of(notice, false);
     let withdraw = groups.map(ParentEdit::Withdraw);
     let expected = ParentEdits {
         parent_seen: false,
+        parent_judged: false,
         edits: [ParentEdit::Add(ds(5, 2))]
             .into_iter()
             .chain(withdraw)
@@ -247,6 +369,7 @@ fn the_edits_keep_their_order() {
 /// In a cancel the person takes the DS of the new key out, once the parent shows the one of the old key. The
 /// report says so until it is done. The parent that nobody saw is said apart.
 /// Breaks: the report has no edits. The edits stay once they are done. `parent_seen` is turned around.
+/// One server that was judged stands for all.
 #[tokio::test]
 async fn the_report_says_what_to_change_at_the_parent() {
     let lab = Lab::cancel();
@@ -257,7 +380,12 @@ async fn the_report_says_what_to_change_at_the_parent() {
         [ParentEdit::Withdraw(vec![ds_of(&lab, Incoming)])]
     );
     assert_eq!(edits.only_after, Some(ds_of(&lab, Active)));
-    assert!(edits.parent_seen && !edits.look_at_types);
+    assert!(edits.parent_seen && edits.parent_judged && !edits.look_at_types);
+    for unclear in [DsAnswer::Silent, DsAnswer::Unjudged] {
+        lab.parent_shows(vec![names(&lab, &[Active, Incoming]), unclear]);
+        let edits = lab.step().await.edits.unwrap();
+        assert!(edits.parent_seen && !edits.parent_judged);
+    }
     lab.parent_shows(vec![DsAnswer::Silent]);
     assert!(!lab.step().await.edits.unwrap().parent_seen);
     lab.parent_shows(vec![names(&lab, &[Active])]);
@@ -265,11 +393,15 @@ async fn the_report_says_what_to_change_at_the_parent() {
 }
 
 /// A server of the parent that says nothing leaves the list of the parent whole, and the one of the zone not. A
-/// list of the parent that lacks a server is not known. A silent server of the zone is about neither.
-/// Breaks: one mark says both. A silent server of the parent says that the list is not known.
+/// list of the parent that lacks a server is not known. A silent server of the zone is about neither. In a cancel
+/// no wait needs the servers of the zone, so nobody is asked about their list.
+/// Breaks: one mark says both. A silent server of the parent says that the list is not known. A cancel asks for
+/// the list of the zone.
 #[tokio::test]
 async fn the_two_lists_are_said_apart() {
     let lab = Lab::cancel();
+    let choose = |choice| lab.store.rollover.lock().unwrap().goal = Some(goal(choice));
+    choose(GoalChoice::Finish);
     let marks = async || {
         let step = lab.step().await;
         (step.lacks_parent_servers, step.lacks_servers_by_parent)
@@ -279,6 +411,8 @@ async fn the_two_lists_are_said_apart() {
     assert_eq!(marks().await, (false, false));
     lab.parent_shows(vec![names(&lab, &[Active]), DsAnswer::Silent]);
     assert_eq!(marks().await, (false, true));
+    choose(GoalChoice::Cancel);
+    assert_eq!(marks().await, (false, false));
     lab.parent_shows(vec![names(&lab, &[Active])]);
     lab.network
         .parent_lacks

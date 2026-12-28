@@ -14,7 +14,7 @@ use resolver::look::{
 };
 use signer::{FirstDs, first_ds_key};
 use state::{DsTtlSeen, WaitKind};
-use tadoru_core::{LookSources, RolloverWait, ServerOrigin, UnixSeconds, ZoneLook};
+use tadoru_core::{LookSources, RolloverWait, ServerOrigin, UnixSeconds, ZoneLook, ZoneServer};
 use tokio::sync::mpsc;
 use zone::signed_file::Denial;
 use zone_store::zone_clock::SharedClock;
@@ -282,6 +282,7 @@ pub(super) async fn look<N: Network, S: Store>(
         missing: of_rollover,
         is_long,
         mut step,
+        can_be_stated,
         of_step,
     } = rolled.unwrap_or_default();
     // In a cancel the person waits for the first DS wait of the old key too.
@@ -301,8 +302,15 @@ pub(super) async fn look<N: Network, S: Store>(
     }
     missing.extend(of_rollover);
     if let Some(step) = &mut step {
-        let named = step_missing(&of_step_missing, &origin, &settings);
+        // A root server that the settings name can have the zone too.
+        let of_zone = |server| ZoneServer {
+            server,
+            origin: origin(server),
+            from_settings: settings.contains(&server),
+        };
+        let named = step_missing(&of_step_missing, of_zone, &settings);
         (step.missing, step.more_missing) = named;
+        step.can_be_stated = can_be_stated.into_iter().map(of_zone).collect();
     }
     let (unconfirmed, cut) = unconfirmed(&missing, origin);
     Looked {

@@ -664,6 +664,7 @@ fn only_a_whole_look_confirms() {
     }
     let seen = list(false).seen(vec![], &file);
     assert_eq!(seen.servers.servers, [(at(1), ZoneAnswers::default())]);
+    assert_eq!(seen.not_ended, [at(1)]);
     assert_eq!(words(&seen, &file), SILENT);
     let parts: [fn(&mut ServerList); 2] =
         [|list| list.is_listed = false, |list| list.is_ended = false];

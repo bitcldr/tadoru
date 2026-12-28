@@ -5,15 +5,15 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use arc_swap::ArcSwap;
-use signer::{KeyFileId, Missing, Notice};
+use signer::{Missing, Notice};
 use tadoru_core::{
     MOST_MISSING, MOST_UNCONFIRMED, ParentEdit, ParentEdits, RolloverWait, ServerDoubt,
     ServerOrigin, SigningLooks, SigningTask, StepDoubt, StepMissing, StepServer, UnconfirmedServer,
-    ZoneLook,
+    ZoneLook, ZoneServer,
 };
 use zone::ZoneId;
 
-use super::steps::Stepped;
+use super::steps::{Stepped, Tried};
 
 /// Why a rollover does not go on: what its last step gave, `of_step`, and else that it is long, as the
 /// look says.
@@ -55,17 +55,22 @@ impl Watch {
         self.report.store(Arc::new(report));
     }
 
-    /// Say what the last step of the rollover of `zone` gave, with the key file that it began with. A step
-    /// that worked leaves another key file, and the next look comes soon.
-    pub(super) fn stepped(&mut self, zone: &ZoneId, file: KeyFileId, stepped: Stepped) {
+    /// Say what the last step of the rollover of `zone` gave, which was `of`. A step that worked leaves
+    /// another key file, and the next look comes soon. One that failed says nothing of the step with a goal
+    /// that came meanwhile.
+    pub(super) fn stepped(&mut self, zone: &ZoneId, of: &Tried, stepped: Stepped) {
         let mut report = SigningLooks::clone(&self.report.load());
         let look = report.zones.get_mut(zone.as_str());
-        let Some(look) = look.filter(|look| look.key_file == *file.octets()) else {
+        let Some(look) = look.filter(|look| look.key_file == *of.file.octets()) else {
             return;
         };
         match stepped {
             Stepped::Done => (look.rollover, look.step) = (None, None),
-            Stepped::Refused(why) => say_step(look, why),
+            Stepped::Refused(why) => {
+                if look.step.as_ref().map(|step| &step.seen) == of.step.as_ref() {
+                    say_step(look, why);
+                }
+            }
         }
         self.report.store(Arc::new(report));
     }
@@ -206,7 +211,7 @@ fn is_of_parent(doubt: StepDoubt) -> bool {
 /// list is bounded, and the second value is how many more there are.
 pub(super) fn step_missing(
     missing: &[Missing],
-    origin: impl Fn(SocketAddr) -> ServerOrigin,
+    of_zone: impl Fn(SocketAddr) -> ZoneServer,
     from_settings: &BTreeSet<SocketAddr>,
 ) -> (Vec<StepMissing>, usize) {
     let mut lists = BTreeSet::new();
@@ -222,10 +227,7 @@ pub(super) fn step_missing(
                 server,
                 from_settings: from_settings.contains(&server),
             },
-            Some(server) => StepServer::OfZone {
-                server,
-                origin: origin(server),
-            },
+            Some(server) => StepServer::OfZone(of_zone(server)),
         };
         let worst = of_server.entry(server).or_insert(doubt);
         *worst = (*worst).max(doubt);
@@ -245,8 +247,8 @@ pub(super) fn step_missing(
     (all, more)
 }
 
-/// The edits of `notice`, in its order.
-pub(super) fn edits_of(notice: Notice) -> ParentEdits {
+/// The edits of `notice`, in its order. `parent_judged` is [`signer::ParentSeen::is_judged`].
+pub(super) fn edits_of(notice: Notice, parent_judged: bool) -> ParentEdits {
     let Notice {
         add,
         withdraw,
@@ -257,6 +259,7 @@ pub(super) fn edits_of(notice: Notice) -> ParentEdits {
     let withdraw = withdraw.into_iter().map(ParentEdit::Withdraw);
     ParentEdits {
         parent_seen: !unseen,
+        parent_judged,
         edits: add
             .map(ParentEdit::Add)
             .into_iter()

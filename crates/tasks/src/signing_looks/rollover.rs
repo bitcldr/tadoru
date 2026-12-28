@@ -62,6 +62,8 @@ pub(super) struct Rolled {
     pub(super) is_long: bool,
     /// The step that runs, with no server in it yet. The look says where each one came from.
     pub(super) step: Option<StepLook>,
+    /// Each server of the zone that a person can speak for.
+    pub(super) can_be_stated: Vec<SocketAddr>,
     pub(super) of_step: OfStep,
 }
 
@@ -196,7 +198,8 @@ impl<S: Store> Writer<S> {
         }
         let stage = judged.stage();
         let mut of_step = shown.of_step.at(self.zone.step_mark());
-        let can_be_stated = of_step.take(&shown.zone.servers, judged.needs());
+        let can_be_stated = of_step.take(file, &shown.zone, judged.needs());
+        let needs_servers = (judged.needs().iter()).any(|need| need.kind() != signer::WaitKind::Ds);
         let mut of_needs: Vec<StepWait> = judged
             .needs()
             .iter()
@@ -234,9 +237,9 @@ impl<S: Store> Writer<S> {
             more_missing: 0,
             lacks_parent_servers: !shown.parent.now.is_listed
                 || shown.parent.now.servers.is_empty(),
-            lacks_servers_by_parent: shown.zone.lacks_parent_alone,
-            can_be_stated,
-            edits: notice.map(edits_of),
+            lacks_servers_by_parent: needs_servers && shown.zone.lacks_parent_alone,
+            can_be_stated: Vec::new(),
+            edits: notice.map(|notice| edits_of(notice, shown.parent.is_judged())),
         });
         let next = match (next_step, look) {
             (NextStep::Idle, Some(_)) if zsk.is_some() => Next::Start,
@@ -257,6 +260,7 @@ impl<S: Store> Writer<S> {
             missing,
             is_long,
             step,
+            can_be_stated,
             of_step,
         }
     }

@@ -131,7 +131,7 @@ pub use signatures::{Report, Signatures};
 pub use signing_looks::{
     LookSources, MOST_MISSING, MOST_UNCONFIRMED, ParentEdit, ParentEdits, ParentShowed,
     RolloverWait, ServerDoubt, ServerOrigin, SigningLooks, StepDoubt, StepLook, StepMissing,
-    StepServer, StepWait, StepWaitKind, UnconfirmedServer, ZoneLook,
+    StepServer, StepWait, StepWaitKind, UnconfirmedServer, ZoneLook, ZoneServer,
 };
 pub use signing_report::{
     RenewalFault, SigningReport, SigningTask, SigningTrouble, ZoneSigningReport,

@@ -2,10 +2,15 @@
 
 use tadoru_core::RolloverWait;
 
-use super::super::super::steps::Stepped;
+use super::super::super::steps::{Stepped, Tried};
 use super::*;
 
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// A start with the key file `file`.
+fn start(file: KeyFileId) -> Tried {
+    Tried { file, step: None }
+}
 
 /// What one start with the key file `file` leaves, where it gives `gives`.
 async fn tried(steps: &mut Steps, file: KeyFileId, gives: Result<KeyFile, NotRolled>) -> Stepped {
@@ -16,7 +21,7 @@ async fn tried(steps: &mut Steps, file: KeyFileId, gives: Result<KeyFile, NotRol
     steps.add(Work::Start(own(), file));
     steps.begin(&store, &writes);
     let (zone, of, stepped) = steps.ended().await;
-    assert_eq!((zone, of), (own(), file));
+    assert_eq!((zone, of), (own(), start(file)));
     stepped
 }
 
@@ -51,15 +56,15 @@ async fn the_reason_follows_the_last_tries() {
         let said = format!("{gives:?}");
         let stepped = tried(&mut steps, file, Err(gives)).await;
         assert_eq!(stepped, refused(expected), "{said}");
-        assert_eq!(steps.why(&own(), file), expected, "{said}");
-        assert_eq!(steps.why(&own(), other), None, "{said}");
+        assert_eq!(steps.why(&own(), &start(file)), expected, "{said}");
+        assert_eq!(steps.why(&own(), &start(other)), None, "{said}");
     }
     assert_eq!(tried(&mut steps, file, Ok(rolling())).await, Stepped::Done);
-    assert_eq!(steps.why(&own(), file), None);
+    assert_eq!(steps.why(&own(), &start(file)), None);
 
     tried(&mut steps, file, Err(NotRolled::Rsa)).await;
     steps.keep(|_| false);
-    assert_eq!(steps.why(&own(), file), None);
+    assert_eq!(steps.why(&own(), &start(file)), None);
 }
 
 /// A step that stands for more than 14 days is long, by the time that its key file came. A zone whose
@@ -221,4 +226,99 @@ async fn the_log_has_the_cause_of_each_failure_that_the_report_names() {
         assert_eq!(warnings(), expected, "{}", kept.text());
     }
     assert!(kept.text().contains("cause B") && kept.text().contains("did not end"));
+}
+
+impl Lab {
+    /// A new ZSK that signed nothing yet, and each of whose steps fails.
+    fn failing() -> Self {
+        let lab = Self::new(rolling(), &[(1, Shows::Keys)]);
+        lab.choose(GoalChoice::Finish, 4);
+        {
+            let mut of = lab.store.rollover.lock().unwrap();
+            of.is_new_zsk_unused = true;
+            of.gives = (0..100).map(|_| Err(no_step())).collect();
+        }
+        lab
+    }
+
+    /// Let the time pass until `is_there`, a week at most. A step that is held stops the clock of the runtime,
+    /// so the time goes on by hand.
+    async fn until(&self, is_there: impl Fn() -> bool) {
+        for _ in 0..7 * 24 * 60 {
+            if is_there() {
+                return;
+            }
+            self.host.pass(MINUTE);
+            tokio::time::advance(MINUTE).await;
+            for _ in 0..4 {
+                tokio::task::spawn_blocking(|| {}).await.unwrap();
+            }
+        }
+        panic!("not in a week");
+    }
+
+    /// Hold the next step until the sender says so.
+    fn hold(&self) -> std::sync::mpsc::Sender<()> {
+        let (release, barrier) = std::sync::mpsc::channel();
+        *self.store.step_barrier.lock().unwrap() = Some(barrier);
+        release
+    }
+
+    fn reports(&self) -> (SigningLooking, Arc<ArcSwap<SigningLooks>>) {
+        let report = Arc::new(ArcSwap::<SigningLooks>::default());
+        let (network, store) = (Arc::clone(&self.network), Arc::clone(&self.store));
+        let clock = Arc::clone(&self.clock);
+        (started(network, store, clock, Arc::clone(&report)), report)
+    }
+}
+
+fn step_of(report: &ArcSwap<SigningLooks>) -> Option<tadoru_core::StepLook> {
+    report.load().zones.get("own")?.step.clone()
+}
+
+/// Two tries of a finish failed, and then the person cancels. The cancel has the same key file, and its first
+/// try comes with the next look and not after the pause of the finish.
+/// Break: the failures are those of the key file.
+#[tokio::test(start_paused = true)]
+async fn a_new_goal_has_no_failures() {
+    let lab = Lab::failing();
+    let (looking, report) = lab.reports();
+    let is_failing = || step_of(&report).is_some_and(|step| step.failing);
+    let tries = || lab.store.asked().len();
+    for _ in 0..7 * 24 * 60 {
+        if is_failing() {
+            break;
+        }
+        pass(&lab.host, MINUTE).await;
+    }
+    assert_eq!((tries(), is_failing()), (2, true));
+    lab.choose(GoalChoice::Cancel, 5);
+    // The pause after two failures is 2 hours, and a look comes each hour.
+    pass(&lab.host, HOUR + MINUTE).await;
+    assert_eq!(tries(), 3);
+    assert!(!is_failing());
+    looking.stop().await;
+}
+
+/// The person cancels while a try of the finish runs, and that try is the second one that fails. It says nothing
+/// of the cancel.
+/// Break: the end of a try counts for each step of its key file.
+#[tokio::test(start_paused = true)]
+async fn a_failure_of_the_goal_before_is_not_one_of_the_new_goal() {
+    let lab = Lab::failing();
+    let (looking, report) = lab.reports();
+    let tries = |number| lab.store.asked().len() == number;
+    lab.until(|| tries(1)).await;
+    let of_finish = lab.hold();
+    lab.until(|| tries(2)).await;
+    let finish = step_of(&report).unwrap().seen;
+    lab.choose(GoalChoice::Cancel, 5);
+    lab.until(|| step_of(&report).unwrap().seen != finish).await;
+    let of_cancel = lab.hold();
+    of_finish.send(()).unwrap();
+    // The report has the end of the finish before the next step begins.
+    lab.until(|| tries(3)).await;
+    assert!(!step_of(&report).unwrap().failing);
+    of_cancel.send(()).unwrap();
+    looking.stop().await;
 }

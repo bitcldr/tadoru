@@ -145,7 +145,7 @@ impl World {
         let mut words = Vec::new();
         for (number, server) in self.truth.servers.iter().enumerate() {
             let is_current = server.serves == self.truth.current && server.second.is_none();
-            let can = step.can_be_stated.contains(&truth::at(2, number));
+            let can = (step.can_be_stated.iter()).any(|one| one.server == truth::at(2, number));
             if can && server.is_silent && !server.is_unknown && is_current {
                 words.push(RolloverWord::ServerIsCurrent {
                     at: truth::at(2, number),

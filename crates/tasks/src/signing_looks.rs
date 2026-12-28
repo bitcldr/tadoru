@@ -532,14 +532,15 @@ async fn run<N: Network, S: Store>(
                         memory.confirmed_waits.insert(zone.clone(), found.confirmed_waits);
                         memory.of_steps.insert(zone.clone(), found.of_step);
                         // With no step to try, what the last one said is no cause any more.
-                        let of_step = match found.next {
+                        let work = match found.next {
                             Next::Nothing => None,
-                            Next::Start | Next::Step(_) => steps.why(&zone, file),
+                            Next::Start => Some(Work::Start(zone.clone(), file)),
+                            Next::Step(ready) => Some(Work::Step(ready)),
                         };
-                        match found.next {
-                            Next::Nothing => {}
-                            Next::Start => steps.add(Work::Start(zone.clone(), file)),
-                            Next::Step(ready) => steps.add(Work::Step(ready)),
+                        let of_step =
+                            (work.as_ref()).and_then(|work| steps.why(&zone, &work.tried()));
+                        if let Some(work) = work {
+                            steps.add(work);
                         }
                         let mut report = found.report;
                         say_step(&mut report, of_step);
@@ -570,7 +571,7 @@ async fn run<N: Network, S: Store>(
                     memory.held.insert(zone, Instant::now() + wait);
                 }
             }
-            (zone, file, stepped) = steps.ended() => watch.stepped(&zone, file, stepped),
+            (zone, of, stepped) = steps.ended() => watch.stepped(&zone, &of, stepped),
             Some((ended, known)) = read_ended(&mut reading) => match ended {
                 Ok(found) => {
                     let busy = looked.values().map(|(zone, _)| zone.clone()).collect();

@@ -53,10 +53,23 @@ pub(super) enum Work {
 }
 
 impl Work {
-    fn of(&self) -> (&ZoneId, KeyFileId) {
+    pub(super) fn zone(&self) -> &ZoneId {
         match self {
-            Self::Start(zone, file) => (zone, *file),
-            Self::Step(ready) => (&ready.zone.zone, ready.zone.file.identity()),
+            Self::Start(zone, _) => zone,
+            Self::Step(ready) => &ready.zone.zone,
+        }
+    }
+
+    pub(super) fn tried(&self) -> Tried {
+        match self {
+            Self::Start(_, file) => Tried {
+                file: *file,
+                step: None,
+            },
+            Self::Step(ready) => Tried {
+                file: ready.zone.file.identity(),
+                step: Some(ready.zone.step_mark()),
+            },
         }
     }
 
@@ -68,10 +81,19 @@ impl Work {
     }
 }
 
-/// The failures of one zone in a row, with one key file.
+/// What a try is about. A new goal makes another step of the same key file, so the failures of the step
+/// before are not its own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Tried {
+    pub(super) file: KeyFileId,
+    /// The mark of the step, `None` for a start.
+    pub(super) step: Option<String>,
+}
+
+/// The failures of one zone in a row, of one start or step.
 #[derive(Debug)]
 struct Failed {
-    file: KeyFileId,
+    of: Tried,
     failures: u32,
     next: Instant,
     /// The causes that [`Steps::fails_again`] warned of.
@@ -90,7 +112,7 @@ pub(super) enum Stepped {
 /// The one that runs.
 struct Running {
     zone: ZoneId,
-    file: KeyFileId,
+    of: Tried,
     /// Where the step begins, for the log.
     stage: &'static str,
     run: JoinHandle<Result<KeyFileId, NotRolled>>,
@@ -109,21 +131,21 @@ pub(super) struct Steps {
 impl Steps {
     /// Take what waits for `zone` out of the queue, because a new look at it begins.
     pub(super) fn drop_waiting(&mut self, zone: &ZoneId) {
-        self.waiting.retain(|work| work.of().0 != zone);
+        self.waiting.retain(|work| work.zone() != zone);
     }
 
     /// Forget each zone that `is_there` does not name.
     pub(super) fn keep(&mut self, is_there: impl Fn(&ZoneId) -> bool) {
-        self.waiting.retain(|work| is_there(work.of().0));
+        self.waiting.retain(|work| is_there(work.zone()));
         self.failed.retain(|zone, _| is_there(zone));
         self.needs.retain(|zone, _| is_there(zone));
     }
 
-    /// Why `zone` with the key file `file` does not roll, as its last tries said. The first failure says
-    /// nothing, because it can be one look that came in between.
-    pub(super) fn why(&self, zone: &ZoneId, file: KeyFileId) -> Option<RolloverWait> {
-        let needs = self.needs.get(zone).filter(|(of, _)| *of == file);
-        let failed = self.failed.get(zone).filter(|failed| failed.file == file);
+    /// Why the start or the step `tried` of `zone` does not go on, as its last tries said. The first failure
+    /// says nothing, because it can be one look that came in between.
+    pub(super) fn why(&self, zone: &ZoneId, tried: &Tried) -> Option<RolloverWait> {
+        let needs = self.needs.get(zone).filter(|(of, _)| *of == tried.file);
+        let failed = self.failed.get(zone).filter(|failed| failed.of == *tried);
         let fails = failed.is_some_and(|failed| failed.failures > 1);
         needs
             .map(|(_, why)| *why)
@@ -133,8 +155,8 @@ impl Steps {
     /// Put `work` at the end of the queue, unless the last tries of the same step failed and its next
     /// one is later.
     pub(super) fn add(&mut self, work: Work) {
-        let (zone, file) = work.of();
-        let failed = self.failed.get(zone).filter(|failed| failed.file == file);
+        let (zone, tried) = (work.zone(), work.tried());
+        let failed = self.failed.get(zone).filter(|failed| failed.of == tried);
         if failed.is_some_and(|failed| Instant::now() < failed.next) {
             return;
         }
@@ -151,8 +173,7 @@ impl Steps {
         let Some(work) = self.waiting.pop_front() else {
             return;
         };
-        let (zone, file) = work.of();
-        let zone = zone.clone();
+        let (zone, of) = (work.zone().clone(), work.tried());
         let stage = match &work {
             Work::Start(..) => "start",
             Work::Step(ready) => stage_word(ready.stage),
@@ -165,16 +186,16 @@ impl Steps {
         });
         self.running = Some(Running {
             zone,
-            file,
+            of,
             stage,
             run,
         });
     }
 
     /// Wait for the end of the one that runs, keep what it says, and give it for the report with its zone
-    /// and the key file that it began with. It never ends where none runs. A caller that drops the future
+    /// and what it was about. It never ends where none runs. A caller that drops the future
     /// loses nothing.
-    pub(super) async fn ended(&mut self) -> (ZoneId, KeyFileId, Stepped) {
+    pub(super) async fn ended(&mut self) -> (ZoneId, Tried, Stepped) {
         let ran = match self.running.as_mut() {
             Some(running) => (&mut running.run).await,
             None => std::future::pending().await,
@@ -182,14 +203,14 @@ impl Steps {
         let Some(running) = self.running.take() else {
             return std::future::pending().await;
         };
-        let (zone, file) = (running.zone.clone(), running.file);
+        let (zone, of) = (running.zone.clone(), running.of.clone());
         let is_done = matches!(ran, Ok(Ok(_)));
         self.took(running, ran);
         let stepped = match is_done {
             true => Stepped::Done,
-            false => Stepped::Refused(self.why(&zone, file)),
+            false => Stepped::Refused(self.why(&zone, &of)),
         };
-        (zone, file, stepped)
+        (zone, of, stepped)
     }
 
     fn took(&mut self, of: Running, ran: Result<Result<KeyFileId, NotRolled>, JoinError>) {
@@ -215,7 +236,7 @@ impl Steps {
                     error = &crate::ended(&error) as &(dyn std::error::Error + 'static),
                     "a step of the rollover of a key of a signed zone panicked"
                 );
-                return self.fails(of.zone, of.file);
+                return self.fails(of.zone, of.of);
             }
         };
         match refused {
@@ -223,7 +244,8 @@ impl Steps {
             NotRolled::NotFree => {}
             NotRolled::Runs => drop(self.needs.remove(&of.zone)),
             NotRolled::DsNotReady => {
-                self.needs.insert(of.zone, (of.file, RolloverWait::FirstDs));
+                self.needs
+                    .insert(of.zone, (of.of.file, RolloverWait::FirstDs));
             }
             // The failures of before were about a step that nobody needs now, so they are not in a row
             // with a later one.
@@ -235,10 +257,10 @@ impl Steps {
             // the same one.
             NotRolled::Keys(CommandError::NotSettled { .. }) => {
                 let why = "an earlier change of signed zones did not end, so no other one starts";
-                self.fails_again(of.zone, of.file, String::from(why));
+                self.fails_again(of.zone, of.of, String::from(why));
             }
             NotRolled::Rsa => {
-                let needs = (of.file, RolloverWait::NoRsaKey);
+                let needs = (of.of.file, RolloverWait::NoRsaKey);
                 if self.needs.insert(of.zone.clone(), needs) != Some(needs) {
                     tracing::warn!(
                         target: TARGET,
@@ -256,7 +278,7 @@ impl Steps {
                     stage = of.stage,
                     "a step of the rollover of a key needs another look at the servers"
                 );
-                self.fails_again(of.zone, of.file, why);
+                self.fails_again(of.zone, of.of, why);
             }
             NotRolled::Keys(error) => {
                 tracing::warn!(
@@ -267,15 +289,15 @@ impl Steps {
                     "a step of the rollover of a key of a signed zone failed. The zone keeps its \
                      keys, and a later look tries again"
                 );
-                self.fails(of.zone, of.file);
+                self.fails(of.zone, of.of);
             }
         }
     }
 
-    fn fails(&mut self, zone: ZoneId, file: KeyFileId) {
+    fn fails(&mut self, zone: ZoneId, of: Tried) {
         self.needs.remove(&zone);
         let before = self.failed.remove(&zone);
-        let before = before.filter(|failed| failed.file == file);
+        let before = before.filter(|failed| failed.of == of);
         let (failures, said) =
             before.map_or_else(Default::default, |failed| (failed.failures, failed.said));
         let failures = failures.saturating_add(1);
@@ -283,7 +305,7 @@ impl Steps {
         self.failed.insert(
             zone,
             Failed {
-                file,
+                of,
                 failures,
                 next,
                 said,
@@ -293,8 +315,8 @@ impl Steps {
 
     /// A failure that can end with the next try, so the first one gives no warning. From the second one
     /// in a row the report sends a person to the log, which then has each cause once.
-    fn fails_again(&mut self, zone: ZoneId, file: KeyFileId, why: String) {
-        self.fails(zone.clone(), file);
+    fn fails_again(&mut self, zone: ZoneId, of: Tried, why: String) {
+        self.fails(zone.clone(), of);
         let Some(failed) = self.failed.get_mut(&zone) else {
             return;
         };

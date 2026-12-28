@@ -310,6 +310,7 @@ impl ServerList {
         for (&server, &only_history) in &self.servers {
             let Some(reply) = of_server.remove(&server) else {
                 seen.servers.is_ended = false;
+                seen.not_ended.push(server);
                 seen.servers.servers.push((server, ZoneAnswers::default()));
                 continue;
             };

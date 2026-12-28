@@ -2,10 +2,12 @@
 //!
 //! It is in memory alone. After a start of the server nobody can speak for a server before the first look.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
 
-use signer::{Missing, Need, SeenServers, ZoneAnswers};
+use signer::{KeyFile, Missing, Need, WaitKind, ZoneSeen};
+
+use super::report::server_of;
 
 /// The most servers that one step keeps. One that finds no place is one that nobody can speak for.
 pub(super) const MOST: usize = 1024;
@@ -22,9 +24,9 @@ pub(super) struct OfStep {
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct Said {
-    /// It said nothing at all in a look.
+    /// It said nothing at all in a look that asked it, or this host has no way to ask it.
     was_silent: bool,
-    /// Its last answer was one of another version, or of other keys.
+    /// It gave an answer of another version or of other keys, and no right answer after it.
     is_wrong: bool,
 }
 
@@ -40,41 +42,48 @@ impl OfStep {
         }
     }
 
-    /// Take what the servers `asked` said, as `needs` judged it, and give each of them that a person can
-    /// speak for.
+    /// Take what the servers of `seen` said, as `needs` and the keys of `file` judge it, and give each of them
+    /// that a person can speak for.
     pub(super) fn take(
         &mut self,
-        asked: &SeenServers<ZoneAnswers>,
+        file: &KeyFile,
+        seen: &ZoneSeen,
         needs: &[Need],
     ) -> Vec<SocketAddr> {
-        let needs = needs
-            .iter()
-            .filter(|need| need.kind() != signer::WaitKind::Ds);
-        let mut needs = needs.peekable();
+        let mut needs = needs.iter().filter(|need| need.kind() != WaitKind::Ds);
         // Where the step waits for no server of the zone, no word about one changes anything.
-        if needs.peek().is_none() {
+        let Some(first) = needs.next() else {
             return Vec::new();
-        }
-        let wrong: Vec<SocketAddr> = needs
-            .flat_map(Need::missing)
-            .filter_map(|missing| match *missing {
-                Missing::Behind(server)
-                | Missing::OtherKeys(server)
-                | Missing::OtherSigner(server) => Some(server),
-                _ => None,
-            })
+        };
+        // The wait for the signatures does not compare the keys, and a server with other keys is wrong in it.
+        let keys = (seen.servers).shows_keys(file, first.about().brought, &[]);
+        let missing: Vec<Missing> = (first.missing().iter())
+            .chain(needs.flat_map(Need::missing))
+            .chain(&keys.missing)
+            .copied()
             .collect();
+        let is_wrong = |one: &&Missing| {
+            use Missing::{Behind, OtherKeys, OtherSigner};
+            matches!(one, Behind(_) | OtherKeys(_) | OtherSigner(_))
+        };
+        let wrong: BTreeSet<SocketAddr> = (missing.iter().filter(is_wrong).filter_map(server_of))
+            .chain(seen.without_key.iter().copied())
+            .collect();
+        let open: BTreeSet<SocketAddr> = seen.not_ended.iter().copied().collect();
+        let unclear: BTreeSet<SocketAddr> = missing.iter().filter_map(server_of).collect();
         let mut can = Vec::new();
-        for (server, answers) in &asked.servers {
+        for (server, answers) in &seen.servers.servers {
             if self.servers.len() >= MOST && !self.servers.contains_key(server) {
                 continue;
             }
             let said = self.servers.entry(*server).or_default();
-            match answers.is_silent() {
-                true => said.was_silent = true,
-                false => said.is_wrong = false,
+            // A look that ended before its question says nothing about the server.
+            said.was_silent |= answers.is_silent() && !open.contains(server);
+            if wrong.contains(server) {
+                said.is_wrong = true;
+            } else if !unclear.contains(server) && !open.contains(server) {
+                said.is_wrong = false;
             }
-            said.is_wrong |= wrong.contains(server);
             if said.was_silent && !said.is_wrong {
                 can.push(*server);
             }

@@ -83,12 +83,13 @@ pub struct StepLook {
     pub more_missing: usize,
     /// The list of the servers of the parent is not known.
     pub lacks_parent_servers: bool,
-    /// The list of the servers of the zone is not whole, for a reason of the parent alone.
+    /// The list of the servers of the zone is not whole, for a reason of the parent alone, and a wait of the
+    /// step needs that list.
     pub lacks_servers_by_parent: bool,
-    /// Each server that a fact of a person can be about: it said nothing in a look of this step, this look
-    /// asked it, and its last answer in this step was not a wrong one. It has servers of a NOTIFY list, and
-    /// it has no bound, so it stays in this process.
-    pub can_be_stated: Vec<SocketAddr>,
+    /// Each server that a fact of a person can be about: this look has it, it said nothing in a look of this
+    /// step, and it gave no wrong answer after its last right one. It has servers of a NOTIFY list, and no
+    /// page bounds it, so it stays in this process.
+    pub can_be_stated: Vec<ZoneServer>,
     /// What the person changes at the parent now, `None` where nothing is to do or it is too early.
     pub edits: Option<ParentEdits>,
 }
@@ -125,15 +126,22 @@ pub struct StepMissing {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum StepServer {
-    OfZone {
-        server: SocketAddr,
-        origin: ServerOrigin,
-    },
+    OfZone(ZoneServer),
     OfParent {
         server: SocketAddr,
         /// The address is a root hint of the settings, so only a person who can see them sees it.
         from_settings: bool,
     },
+}
+
+/// A server of the zone in a step, with what says who can see its address.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ZoneServer {
+    pub server: SocketAddr,
+    pub origin: ServerOrigin,
+    /// The address is a root hint of the settings too, and that server has the zone. Only a person who can
+    /// see the settings sees it, whatever its origin says.
+    pub from_settings: bool,
 }
 
 /// Why something does not confirm a step. A later one of the same server says more than an earlier one.
@@ -178,6 +186,10 @@ pub enum StepDoubt {
 pub struct ParentEdits {
     /// `false` where no server of the parent answered: the parent can be right already.
     pub parent_seen: bool,
+    /// The list of the servers of the parent is whole, and the look judged the DS records of each one. Where
+    /// `false`, one of them can have a record of neither key that no edit names, and it can be the one that a
+    /// resolver takes once the others go.
+    pub parent_judged: bool,
     pub edits: Vec<ParentEdit>,
     /// The record that each server of the parent has to show before one goes.
     pub only_after: Option<Ds<'static>>,
