@@ -77,8 +77,9 @@ no backup, do these steps:
 
 1. Stop the server.
 2. Move `pki/acme/` to a private directory outside the state root. The key of the ACME account goes with it.
-3. If the moved directory has the file `challenges.toml`, delete by hand each DNS record that it names.
-4. Start the server. It makes a new account and orders a new certificate.
+3. Start the server. It makes a new account and orders a new certificate.
+4. If the moved directory has the file `challenges.toml`, delete each DNS record that it names, with
+   `tadoru zone change`.
 
 Until the order ends, no listener that uses this certificate works, and this console is one of them where
 it uses TLS. The authority limits how many certificates it issues for the same names
