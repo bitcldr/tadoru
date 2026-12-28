@@ -10,7 +10,7 @@ import {
   type QueryKey,
 } from "@tanstack/query-core"
 
-import { unwrap } from "../../lib/api/client.ts"
+import { type Result, unwrap } from "../../lib/api/client.ts"
 import type { Problem } from "../../lib/api/problem.ts"
 import { type Change, keys, startChange } from "../../lib/api/keys.ts"
 import {
@@ -30,9 +30,14 @@ import {
   readZone,
 } from "../../lib/api/zones.ts"
 import {
+  checkOverride,
+  type OverrideAsked,
+  type OverrideDone,
+  type OverrideShown,
   readZoneSigning,
   type SigningAsked,
   signingRetryMs,
+  takeOverride,
   type SigningTurnedOn,
   turnSigningOn,
   type ZoneSigning,
@@ -204,6 +209,50 @@ export function signChange(id: string, send?: typeof fetch) {
     ) => {
       if (outcome.kind === "aborted") return
       if (settle(outcome) && apply) void apply({ kind: "zone", id })
+    },
+  }
+}
+
+// The preview of a decision about a held or signed name, or null for a form that closed. It waits once where the
+// server is busy. It stays out of the cache of the queries, because each `ask` in it is good for one request.
+export async function readOverride(
+  apex: string,
+  signal: AbortSignal,
+  send?: typeof fetch,
+): Promise<Result<OverrideShown> | null> {
+  for (let tries = 0; ; tries += 1) {
+    const result = await checkOverride(apex, signal, send)
+    if (signal.aborted) return null
+    const wait = result.ok ? null : signingRetryMs(result.problem, tries)
+    if (wait === null) return result
+    await new Promise((done) => setTimeout(done, wait))
+    if (signal.aborted) return null
+  }
+}
+
+// One decision about a held or signed name: its body, the signal of the page, and the step that puts the
+// outcome into the form and names what the server changed, or null for nothing.
+export type DecideSend = {
+  body: OverrideAsked
+  signal?: AbortSignal
+  settle: (outcome: SentOutcome<OverrideDone>) => Change | null
+}
+
+// The decision, with the resends of a save, so it never throws. The `ask` of the body is its key.
+export function decideChange(send?: typeof fetch) {
+  return {
+    mutationFn: ({ body, signal }: DecideSend) =>
+      sendKeyed((guard) => takeOverride(body, guard.signal, send), undefined, body.ask, { signal }),
+    gcTime: 0,
+    onMutate: (_send: DecideSend, { client }: MutationFunctionContext) => startChange(client),
+    onSuccess: (
+      outcome: SentOutcome<OverrideDone>,
+      { settle }: DecideSend,
+      apply: ReturnType<typeof startChange> | undefined,
+    ) => {
+      if (outcome.kind === "aborted") return
+      const change = settle(outcome)
+      if (change !== null && apply) void apply(change)
     },
   }
 }

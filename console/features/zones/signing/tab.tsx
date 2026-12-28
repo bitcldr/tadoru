@@ -7,6 +7,8 @@ import { Button } from "@/components/ui/button"
 import { useUnsaved } from "@/contexts/unsaved"
 import { PanelWord } from "@/features/zones/panel-parts"
 import type { SigningRead } from "@/features/zones/reads"
+import { canDecide, type HeldDecision } from "@/features/zones/signing/decide"
+import { DecideDrawer } from "@/features/zones/signing/decide-drawer"
 import { DsRecord } from "@/features/zones/signing/ds-record"
 import { signingDs } from "@/features/zones/signing/ds"
 import { KeysTable } from "@/features/zones/signing/keys-table"
@@ -15,12 +17,23 @@ import { signOffer } from "@/features/zones/signing/sign"
 import { type HeldSend, SignDrawer } from "@/features/zones/signing/sign-drawer"
 import { isStoppable } from "@/features/zones/signing/stop"
 import { StopDrawer } from "@/features/zones/signing/stop-drawer"
-import { signingKeys, signingLines, signingSerials, signingWarnings, signingWord } from "@/features/zones/signing/view"
+import {
+  type SigningLine,
+  signingKeys,
+  signingLines,
+  signingSerials,
+  signingWarnings,
+  signingWord,
+} from "@/features/zones/signing/view"
 import type { Problem } from "@/lib/api/problem"
 import { textOf } from "@/lib/phrase"
 
 // The question before a move away while nobody knows what became of the last send.
 const UNKNOWN_WORDS = { title: "unsaved.title", text: "zones.signing.sign.leaveText" }
+
+const DECIDE_WORDS = { title: "unsaved.title", text: "zones.signing.decide.leaveText" }
+
+const CLOSED = { open: false, intro: [] }
 
 type SigningTabProps = {
   // The last read that worked, or null before the first one.
@@ -64,7 +77,12 @@ export function SigningTab({
   const [stops, setStops] = useState(false)
   // The last send of "Sign zone", while nobody knows what became of it.
   const [held, setHeld] = useState<HeldSend | null>(null)
-  useUnsaved(held === null ? 0 : 1, UNKNOWN_WORDS)
+  // The decision of an administrator: what stands over it, the one that waits for "Stop signing" to slide out, and
+  // the last send while nobody knows what became of it.
+  const [decision, setDecision] = useState<{ open: boolean; intro: readonly SigningLine[] }>(CLOSED)
+  const [next, setNext] = useState<readonly SigningLine[] | null>(null)
+  const [unsure, setUnsure] = useState<HeldDecision | null>(null)
+  useUnsaved(held === null && unsure === null ? 0 : 1, unsure === null ? UNKNOWN_WORDS : DECIDE_WORDS)
   if (read === null) {
     return problem !== null && !busy ? (
       <Failure problem={problem} onRetry={onRetry} busy={busy} />
@@ -86,7 +104,15 @@ export function SigningTab({
   }
   const action =
     changes && isStoppable(signing) ? (
-      <Button type="button" variant="outline" className="self-start" onClick={() => setStops(true)}>
+      <Button
+        type="button"
+        variant="outline"
+        className="self-start"
+        onClick={() => {
+          setNext(null)
+          setStops(true)
+        }}
+      >
         {t("zones.signing.stopSigning.open")}
       </Button>
     ) : offer === "sign" ? (
@@ -96,6 +122,22 @@ export function SigningTab({
     ) : offer === null ? null : (
       <p className="text-sm">{t(`zones.signing.sign.${offer}`)}</p>
     )
+  // An unknown outcome keeps the way back to its request in each state, because the state alone does not say
+  // what the server did.
+  const decide =
+    unsure !== null || canDecide(signing, { decides, enabled }) ? (
+      <div className="flex flex-col gap-2 text-sm">
+        {unsure === null ? null : <p className="text-crimson">{t("zones.signing.decide.unsureClosed", { name })}</p>}
+        <Button
+          type="button"
+          variant="outline"
+          className="self-start"
+          onClick={() => setDecision({ open: true, intro: [] })}
+        >
+          {t("zones.signing.decide.open")}
+        </Button>
+      </div>
+    ) : null
   return (
     <>
       <StaleProblem problem={problem} />
@@ -103,6 +145,7 @@ export function SigningTab({
         <>
           <Empty title={t("zones.signing.emptyTitle")} description={t("zones.signing.emptyHelp")} action={action} />
           <Lines lines={lines} />
+          {decide}
         </>
       ) : (
         <PanelSection title={<PanelWord word={signingWord(signing.state, enabled)} />} className="gap-3 text-sm">
@@ -118,6 +161,7 @@ export function SigningTab({
             </div>
           )}
           {action}
+          {decide}
         </PanelSection>
       )}
       {warnings.length === 0 ? null : (
@@ -154,6 +198,25 @@ export function SigningTab({
         problem={problem}
         reading={busy}
         onRead={onRetry}
+        decides={decides}
+        onDecide={(intro) => {
+          setStops(false)
+          setNext(intro)
+        }}
+        onClosed={() => {
+          if (next === null) return
+          setNext(null)
+          setDecision({ open: true, intro: next })
+        }}
+      />
+      <DecideDrawer
+        open={decision.open}
+        onClose={() => setDecision((old) => ({ ...old, open: false }))}
+        name={name}
+        zone={zone}
+        intro={decision.intro}
+        held={unsure}
+        onHold={setUnsure}
       />
     </>
   )

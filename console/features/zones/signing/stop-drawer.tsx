@@ -8,6 +8,7 @@ import { Checkbox } from "@/components/ui/checkbox"
 import { Field, FieldLabel } from "@/components/ui/field"
 import type { SigningRead } from "@/features/zones/reads"
 import { Lines } from "@/features/zones/signing/lines"
+import type { SigningLine } from "@/features/zones/signing/view"
 import {
   isStoppable,
   STOP_BODY,
@@ -35,6 +36,12 @@ type StopDrawerProps = {
   problem: Problem | null
   reading: boolean
   onRead: () => void
+  // Whether the account is an administrator, who alone can end the signing with no wait. `onDecide` opens that
+  // decision, with what to know first.
+  decides: boolean
+  onDecide: (intro: readonly SigningLine[]) => void
+  // The drawer slid out.
+  onClosed: () => void
 }
 
 // "Stop signing" in the form drawer: the steps in their order, and the red button as the last one, where the
@@ -42,13 +49,19 @@ type StopDrawerProps = {
 export function StopDrawer(props: StopDrawerProps) {
   const { t } = useTranslation()
   return (
-    <FormDrawer open={props.open} title={t("zones.signing.stopSigning.open")} onClose={props.onClose}>
+    <FormDrawer
+      open={props.open}
+      title={t("zones.signing.stopSigning.open")}
+      onClose={props.onClose}
+      onClosed={props.onClosed}
+    >
       <StopSigning {...props} />
     </FormDrawer>
   )
 }
 
-function StopSigning({ open, onClose, zone, name, tag, read, problem, reading, onRead }: StopDrawerProps) {
+function StopSigning(props: StopDrawerProps) {
+  const { open, onClose, zone, name, tag, read, problem, reading, onRead, decides, onDecide } = props
   const { t, i18n } = useTranslation()
   const id = useId()
   // While the drawer slides out, it keeps the read that it had.
@@ -111,9 +124,33 @@ function StopSigning({ open, onClose, zone, name, tag, read, problem, reading, o
                 <StaleProblem problem={problem} />
               </>
             }
+            stopNow={
+              decides && plan.now === "button" ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="self-start"
+                  disabled={saving}
+                  onClick={() => onDecide(plan.intro)}
+                >
+                  {t("zones.signing.stopSigning.now")}
+                </Button>
+              ) : null
+            }
           />
         )}
         <Notice id={`${id}-notice`} notice={notice} />
+        {decides && plan?.now === "link" ? (
+          <Button
+            type="button"
+            variant="link"
+            className="self-start px-0"
+            disabled={saving}
+            onClick={() => onDecide(plan.intro)}
+          >
+            {t("zones.signing.stopSigning.nowNoWait")}
+          </Button>
+        ) : null}
       </FormDrawerBody>
       <FormDrawerFooter edited={false} sending={saving} destructive>
         {plan?.canAsk === true ? (
@@ -138,10 +175,12 @@ type StepsProps = {
   disabled: boolean
   onCheckedChange: (checked: boolean) => void
   readAgain: React.ReactNode
+  // The button of the last step where only an administrator ends the signing.
+  stopNow: React.ReactNode
 }
 
 // The numbered steps. Their order matters, so the box and what it does are the last one.
-function Steps({ plan, boxId, checked, disabled, onCheckedChange, readAgain }: StepsProps) {
+function Steps({ plan, boxId, checked, disabled, onCheckedChange, readAgain, stopNow }: StepsProps) {
   const { t } = useTranslation()
   return (
     <ol className="flex list-decimal flex-col gap-4 pl-5 text-sm">
@@ -150,6 +189,7 @@ function Steps({ plan, boxId, checked, disabled, onCheckedChange, readAgain }: S
           <div className="flex flex-col gap-2 wrap-anywhere">
             <Lines lines={part.lines} />
             {part.reads ? readAgain : null}
+            {part.id === "decide" ? stopNow : null}
           </div>
         </li>
       ))}

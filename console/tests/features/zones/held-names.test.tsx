@@ -50,10 +50,10 @@ const items = async () =>
     .map((item) => item.textContent)
 const textOf = (reason: string, step: string) => words(`zones.held.why.${reason}`) + words(`zones.held.step.${step}`)
 
-test("a name with no zone has the command, and a zone that is turned off has its link and no command", async () => {
+test("a name with no zone has the decision, and a zone that is turned off has its link alone", async () => {
   mount()
   assert.deepEqual(await items(), [
-    `gone.example${textOf("signed_before", "decide")}${words("zones.held.giveUp")}tadoru zone signing override gone.example --leave`,
+    `gone.example${textOf("signed_before", "decide")}${words("zones.held.giveUp")}Decide`,
     `off.example${textOf("signed_before", "off")}`,
   ])
   const links = within(await block()).getAllByRole("link")
@@ -61,7 +61,11 @@ test("a name with no zone has the command, and a zone that is turned off has its
     links.map((link) => [link.textContent, link.getAttribute("href")]),
     [["off.example", "/zones/off/"]],
   )
-  assert.equal(within(await block()).queryByRole("button") === null, true)
+  const buttons = within(await block()).getAllByRole("button")
+  assert.deepEqual(
+    buttons.map((button) => button.getAttribute("aria-label")),
+    ["Decide about gone.example"],
+  )
 })
 
 test("the block shows over an empty list, after the last zone is gone", async () => {
@@ -76,6 +80,7 @@ test("a list that does not read gives the names and their reason alone", async (
     `gone.example${words("zones.held.why.signed_before")}`,
     `off.example${words("zones.held.why.signed_before")}`,
   ])
+  assert.equal(within(await block()).queryAllByRole("button").length, 0)
 })
 
 test("no held name gives no block", async () => {
@@ -91,7 +96,7 @@ test("a health that does not read says so, and the list stays", async () => {
   assert.equal(noBlock(), true)
 })
 
-test("a health that fails after a good read gives no name and no command from the old answer", async () => {
+test("a health that fails after a good read gives no name and no decision from the old answer", async () => {
   let works = true
   mount({ health: () => (works ? json({ ...HEALTH, withheld_names: NAMES }) : failed()) })
   assert.equal((await items()).length, 2)
@@ -99,12 +104,12 @@ test("a health that fails after a good read gives no name and no command from th
   await userEvent.setup().click(screen.getByRole("button", { name: words("zones.readAgain") }))
   await screen.findByText(words("zones.held.unread"))
   assert.equal(noBlock(), true)
-  assert.equal(screen.queryByText(/--leave/) === null, true)
+  assert.equal(screen.queryAllByRole("button", { name: /^Decide/ }).length, 0)
 })
 
-test("a stub with the name gives its own words, with no command and no link", async () => {
+test("a stub with the name gives its own words and the decision, with no link", async () => {
   mount({ names: NAMES.slice(0, 1), list: () => json([{ ...zone("st", "gone.example."), kind: "stub" }]) })
-  assert.deepEqual(await items(), [`gone.example${textOf("signed_before", "stub")}`])
+  assert.deepEqual(await items(), [`gone.example${textOf("signed_before", "stub")}Decide`])
   assert.equal(within(await block()).queryByRole("link") === null, true)
 })
 

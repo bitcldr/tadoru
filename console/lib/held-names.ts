@@ -62,9 +62,6 @@ export function heldNames(names: readonly WithheldName[], zones: readonly ZoneRo
   })
 }
 
-// The command that ends the signing of a name with no zone. A name can hold a character that a shell
-// reads, such as "$", so such a name goes in quotes.
-export function leaveCommand(name: string): string {
-  const word = /^[\w.-]+$/.test(name) ? name : `'${name.replaceAll("'", `'\\''`)}'`
-  return `tadoru zone signing override ${word} --leave`
-}
+// Whether an administrator decides about the name: where no zone that is signed can bring it back. A name whose
+// step of the signing did not end has no decision, because the server tries that step again.
+export const isDecidable = ({ step }: HeldName) => step === "decide" || step === "stub" || step === "localRoot"

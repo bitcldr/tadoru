@@ -42,7 +42,7 @@ export const ZONES_WORDS: readonly (readonly [string, string])[] = [
   ],
   [
     "zones.held.giveUp",
-    "To give the name up, first delete its DS record, the one that names its key, at the parent zone, and each trust anchor for it in your resolvers. A private name has only the trust anchors. From the moment when no server of the parent zone has the record, wait 7 days, or its longest TTL and 3 days where that is longer. Then run this command on the host of the server. It shows what stands, and changes nothing until somebody types the name. After it, this version of the server does not sign the name again.",
+    'To give the name up, first delete its DS record, the one that names its key, at the parent zone, and each trust anchor for it in your resolvers. A private name has only the trust anchors. From the moment when no server of the parent zone has the record, wait 7 days, or its longest TTL and 3 days where that is longer. Then an administrator uses "Decide". It shows what stands, and changes nothing until somebody types the name.',
   ],
   [
     "zones.held.step.retries",

@@ -1,7 +1,7 @@
 // The route of the signing of one zone. The answer has the public part of each key alone.
 // The client sends the forgery token. Tests give their own fetch as the last parameter.
 import { call, type Result } from "./client.ts"
-import { show, turnSigningOn as turnOn } from "./gen/sdk.gen.ts"
+import { checkSigningOverride, decideSigningOverride, show, turnSigningOn as turnOn } from "./gen/sdk.gen.ts"
 import type * as Gen from "./gen/types.gen.ts"
 import type { Problem } from "./problem.ts"
 import type { KeyGuard } from "./settings.ts"
@@ -23,6 +23,11 @@ export type RenewalFaultCode = Gen.RenewalFaultCode
 export type KeyFaultCode = Gen.KeyFaultCode
 
 export type SigningAsked = Gen.SigningAsked
+export type OverrideAction = Gen.OverrideAction
+export type OverrideAsked = Gen.OverrideAsked
+export type OverrideDone = Gen.OverrideDone
+export type OverrideShown = Gen.OverrideShown
+export type OverrideWayShown = Gen.OverrideWayShown
 export type SigningTurnedOn = Gen.SigningTurnedOn
 export type SigningKeyOutcome = Gen.SigningKeyOutcome
 
@@ -41,6 +46,22 @@ export function turnSigningOn(
   send?: typeof fetch,
 ): Promise<Result<SigningTurnedOn>> {
   return call(turnOn({ path: { id }, body, headers: { "idempotency-key": idempotencyKey }, signal, fetch: send }))
+}
+
+// What stands at a held or signed name, and each way that an administrator can take. It changes nothing. Each
+// open way has an `ask`, which is good for one request of the same account.
+export function checkOverride(apex: string, signal?: AbortSignal, send?: typeof fetch): Promise<Result<OverrideShown>> {
+  return call(checkSigningOverride({ body: { apex }, signal, fetch: send }))
+}
+
+// Takes one way of the preview. The `ask` names the command, so the request has no Idempotency-Key: the same
+// request again gets the first answer and acts once.
+export function takeOverride(
+  body: OverrideAsked,
+  signal?: AbortSignal,
+  send?: typeof fetch,
+): Promise<Result<OverrideDone>> {
+  return call(decideSigningOverride({ body, signal, fetch: send }))
 }
 
 // The server gives this answer while a change holds the zones, with the seconds to wait in Retry-After.

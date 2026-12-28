@@ -17,7 +17,7 @@ import { healthQuery } from "@/lib/api/health"
 import { NO_HEALTH_PROBLEM_TYPE } from "@/lib/api/problem"
 import { zonesQuery } from "@/lib/api/zones"
 import { heldNames } from "@/lib/held-names"
-import { can, canSomeZone } from "@/lib/session/rights"
+import { can, canSomeZone, rightsOf } from "@/lib/session/rights"
 import { ROOT_NAME, type ZonePending } from "@/features/zones/add"
 import { zoneRows } from "@/features/zones/view"
 
@@ -100,7 +100,7 @@ export function Zones() {
           {t("zones.held.unread")}
         </p>
       ) : null}
-      <HeldNames names={held} />
+      <HeldNames names={held} decides={rightsOf(session).admin} />
       {body}
       {/* The drawer needs no right of its own, so it still shows a refusal that says that the right is gone. */}
       <AddZoneDialog

@@ -2728,7 +2728,7 @@
         "held": {
           "off": "A zone with this name is turned off. The link opens it. Turn it on. If the name still gives no answer, the page of the zone says why.",
           "on": "A zone with this name is on. The link opens it.",
-          "decide": "No zone has this name. A resolver that checks DNSSEC signatures refuses an answer with no signature, so the server gives none. An administrator decides: bring the zone back, or give the name up. Zones has the steps and the command.",
+          "decide": "No zone has this name. A resolver that checks DNSSEC signatures refuses an answer with no signature, so the server gives none. An administrator decides: bring the zone back, or give the name up. Zones has the steps.",
           "retries": "The server tries the step again by itself. If this line stays, read the log of the server, and restart the server.",
           "log": "Read the log of the server. It says why.",
           "unread": "The name was signed with DNSSEC, or can have been. Zones lists the name.",
@@ -4358,7 +4358,7 @@
       "off": "The zone is turned off, so it gives no answer.",
       "keyReady": "The key of this zone is in place, and the zone asks for no signature.",
       "held": "The server does not know which key the parent zone names, so this name gives no answer.",
-      "heldYou": "You decide what happens to the name, with the command tadoru zone signing override on the server.",
+      "heldYou": "You decide what happens to the name.",
       "heldAdmin": "An administrator decides what happens to the name.",
       "ends": "The first signature ends on {{at}}. The server makes new ones before that.",
       "endsOnly": "The first signature ends on {{at}}.",
@@ -4629,14 +4629,60 @@
         "absent": "The server does not say now how far the wait is. Read again in a moment. If this stays, read the log of the server.",
         "other": "The server cannot say how far the wait is. It gives this reason: {{word}}. Read the log of the server.",
         "frozen": "Thaw the zone first.",
-        "decideLocal": "Only then, an administrator ends the signing with this command on the server: tadoru zone signing override {{apex}} --leave. If a resolver still has the trust anchor, it refuses the zone.",
-        "decideRouted": "Only then, an administrator ends the signing with this command on the server: tadoru zone signing override {{apex}} --leave. If they run it earlier, each resolver that still has the record refuses the zone.",
+        "decideLocal": "Only then, an administrator uses \"Stop now\". If a resolver still has the trust anchor, it refuses the zone.",
+        "decideRouted": "Only then, an administrator uses \"Stop now\". If they use it earlier, each resolver that still has the record refuses the zone.",
         "box": "The parent zone has no DS record of this zone now, and nobody added one today",
         "atOnce": "This stops the signing at once. If somebody added a DS record, each resolver that checks signatures then refuses the zone. A resolver that still has the trust anchor refuses it too.",
         "moved": "Another change of the server came first, so the signing did not stop. Read the steps again, and then try again.",
         "sent": "It is not known yet if the signing stopped. The steps show what the server says now. If the zone is still signed, try again. A second try does no harm.",
         "gone": "The state of the signing changed, so there is nothing to stop here now. The tab says what stands.",
-        "stopped": "Stopped the signing of {{name}}"
+        "stopped": "Stopped the signing of {{name}}",
+        "now": "Stop now",
+        "nowNoWait": "Stop now, without the wait",
+        "nowPublic": "This is the way without the wait. The server does not make sure that the DS record is gone. \"Stop signing\" does, and it is the safe way."
+      },
+      "decide": {
+        "open": "Decide",
+        "openFor": "Decide about {{name}}",
+        "title": "Decide about {{name}}",
+        "stands": "What stands now",
+        "compare": "Compare the DS records with the ones at the parent zone.",
+        "ways": "What happens to the name",
+        "way": {
+          "serve": "Answer again, signed with the key in place",
+          "leave": "Answer with no signature",
+          "delete": "Delete the zone with its files"
+        },
+        "otherWay": "The server has a way that this console does not know: {{word}}",
+        "closedNoReason": "The server does not offer this way now, and it gives no reason.",
+        "rule": {
+          "serve": "Choose this only if the parent zone has a DS record with this key tag and this digest, or no DS record at all. If it has only other records, change nothing here. Put the right key file back.",
+          "leave": "Choose this only after the DS record is gone from the parent zone and from each cache, and each trust anchor is gone from your resolvers. A private name has only the trust anchors. If you still want the zone signed, change nothing here. Bring its [signing] table and its key file back.",
+          "delete": "Choose this only after the DS record is gone from the parent zone and from each cache, and each trust anchor is gone from your resolvers. The records of the zone go too."
+        },
+        "refuses": "Each resolver that still has the DS record or a trust anchor refuses this name. Before somebody signs the name again, an administrator has to say that the old DS records are gone.",
+        "type": "Type {{name}} to go on",
+        "typeHelp": "Upper case and the last dot do not matter.",
+        "button": {
+          "serve": "End the hold",
+          "leave": "Stop signing now",
+          "delete": "Delete the zone"
+        },
+        "sending": "Sending",
+        "done": {
+          "serve": "Ended the hold of {{name}}",
+          "leave": "Stopped the signing of {{name}}",
+          "delete": "Deleted the zone {{name}}"
+        },
+        "gone": "The server has nothing to decide about {{name}} now. The page says what stands.",
+        "notSettled": "A change of this name is not at its end. Read again in a moment.",
+        "forbidden": "Only an administrator decides about this name.",
+        "changed": "Something changed since you read this, so the server did nothing. Below is what stands now.",
+        "notTaken": "The server did not take this decision. Below is what stands now.",
+        "lost": "A restore of the server ended this decision, and nobody knows if it was done. Below is what stands now.",
+        "unsure": "It is not known yet if this was done. The red button sends the same decision again, and the server does not act twice.",
+        "unsureClosed": "It is not known yet if your decision about {{name}} was done. Open \"Decide\" to ask the server again.",
+        "leaveText": "It is not known yet if your decision about a name was done. If you leave, the console can no longer send the same decision again. The Audit page then says what became of it."
       }
     },
     "find": {
@@ -5717,7 +5763,7 @@
         "stub": "A stub zone has this name, but the server still holds the name back. An administrator decides.",
         "localRoot": "The local root has this name, but the server still holds the name back. An administrator decides."
       },
-      "giveUp": "To give the name up, first delete its DS record, the one that names its key, at the parent zone, and each trust anchor for it in your resolvers. A private name has only the trust anchors. From the moment when no server of the parent zone has the record, wait 7 days, or its longest TTL and 3 days where that is longer. Then run this command on the host of the server. It shows what stands, and changes nothing until somebody types the name. After it, this version of the server does not sign the name again."
+      "giveUp": "To give the name up, first delete its DS record, the one that names its key, at the parent zone, and each trust anchor for it in your resolvers. A private name has only the trust anchors. From the moment when no server of the parent zone has the record, wait 7 days, or its longest TTL and 3 days where that is longer. Then an administrator uses \"Decide\". It shows what stands, and changes nothing until somebody types the name."
     }
   },
   "sharedKeys": {

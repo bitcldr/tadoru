@@ -376,7 +376,7 @@ test("a read that shows another state takes the steps away", async () => {
   assert.deepEqual(toasts, [])
 })
 
-test("a zone whose parent the server cannot see has the steps of a person, the command, and no box", async () => {
+test("a zone whose parent the server cannot see has the steps of a person, the way of an administrator, and no box", async () => {
   const user = userEvent.setup()
   for (const [parent_kind, first] of [
     ["routed", /^Delete the DS record of this zone at the parent zone\./],
@@ -386,7 +386,7 @@ test("a zone whose parent the server cannot see has the steps of a person, the c
       const page = open([], { reads: [{ ...OVER, parent_kind }], account })
       await openForm(user)
       assert.equal(await says(first), 1)
-      assert.equal(await says(/tadoru zone signing override home\.example --leave/), 1)
+      assert.equal(await says(/^Only then, an administrator uses "Stop now"/), 1)
       assert.equal(says0(/^From the moment|wait 7 days yourself/), parent_kind === "routed" ? 1 : 0)
       assert.deepEqual([boxes(), sendButtons()], [0, 0])
       page.unmount()

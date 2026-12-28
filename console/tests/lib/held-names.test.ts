@@ -3,7 +3,7 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 
 import type { ZoneRow } from "../../lib/api/zones.ts"
-import { heldNames, leaveCommand, type WithheldName } from "../../lib/held-names.ts"
+import { heldNames, isDecidable, type WithheldName } from "../../lib/held-names.ts"
 import { english, laterWord, readFixture } from "../helpers.ts"
 
 const zone = (id: string, name: string, enabled: boolean, kind: ZoneRow["kind"] = "primary") =>
@@ -106,9 +106,14 @@ test("the root zone keeps its dot", () => {
   assert.deepEqual([root?.name, root?.zone], [".", "root"])
 })
 
-test("the command quotes a name that a shell can read as more than a name", () => {
-  assert.equal(leaveCommand("example.org"), "tadoru zone signing override example.org --leave")
-  assert.equal(leaveCommand("a$(x).org"), "tadoru zone signing override 'a$(x).org' --leave")
-  assert.equal(leaveCommand("a'b.org"), "tadoru zone signing override 'a'\\''b.org' --leave")
-  assert.equal(leaveCommand("a\\032b.org"), "tadoru zone signing override 'a\\032b.org' --leave")
+test("an administrator decides only where no zone can bring the name back", () => {
+  const steps = (reason: WithheldName["reason"], zones: ZoneRow[] | null) =>
+    heldNames([held(reason)], zones).map((name) => isDecidable(name))[0]
+  assert.equal(steps("signed_before", []), true)
+  assert.equal(steps("signing_held", [zone("st", "example.org.", true, "stub")]), true)
+  for (const enabled of [true, false])
+    assert.equal(steps("signed_before", [zone("ex", "example.org.", enabled)]), false)
+  assert.equal(steps("signed_before", null), false)
+  assert.equal(steps("signing_owed", []), false)
+  assert.equal(steps(laterWord("moon"), []), false)
 })

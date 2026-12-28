@@ -59,7 +59,7 @@ export const OVERVIEW_WORDS: readonly (readonly [string, string])[] = [
   ],
   [
     "overview.health.help.held.decide",
-    "No zone has this name. A resolver that checks DNSSEC signatures refuses an answer with no signature, so the server gives none. An administrator decides: bring the zone back, or give the name up. Zones has the steps and the command.",
+    "No zone has this name. A resolver that checks DNSSEC signatures refuses an answer with no signature, so the server gives none. An administrator decides: bring the zone back, or give the name up. Zones has the steps.",
   ],
   [
     "overview.health.help.held.retries",

@@ -136,7 +136,14 @@ test("each kind of a parent has its own steps, in the order in which a person do
     "record removeLocal",
     "decide frozen ochre decideLocal",
   ])
-  assert.deepEqual(linesOf("decide", { parent_kind: "routed" }).at(-1)?.values, { apex: "example.org" })
+  // The way of an administrator with no wait, and what stands over it.
+  const now = (parts: Partial<ZoneSigning>) => [
+    plan(parts).now,
+    plan(parts).intro.map(({ key }) => key.slice(WORDS.length)),
+  ]
+  assert.deepEqual(now({ parent_kind: "routed" }), ["button", ["remove", "waitYourself"]])
+  assert.deepEqual(now({ parent_kind: "local_use" }), ["button", ["removeLocal"]])
+  assert.deepEqual(now({ parent_kind: "public" }), ["link", ["nowPublic"]])
   for (const parent_kind of [undefined, laterWord<NonNullable<ZoneSigning["parent_kind"]>>("moon")]) {
     const parts = plan({ parent_kind, ...waits("over", 7) })
     assert.deepEqual([parts.parts.map(({ id }) => id), parts.canAsk], [["record", "wait"], true])

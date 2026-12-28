@@ -10,7 +10,6 @@ import type { Notice } from "../../../lib/feedback/toast.ts"
 import { formatHourOfDate } from "../../../lib/format.ts"
 import { SECOND_MS } from "../../../lib/hours.ts"
 import type { Phrase } from "../../../lib/phrase.ts"
-import { withoutFinalDot } from "../../../lib/record-line.ts"
 import { progress } from "./ds.ts"
 import { line, type SigningLine } from "./view.ts"
 
@@ -25,8 +24,10 @@ export const isStoppable = ({ state }: ZoneSigning) => state === "signed"
 // One step of the list. `reads` puts "Read again" under it.
 export type StopPart = { id: "record" | "wait" | "decide"; lines: SigningLine[]; reads: boolean }
 
-// `parts` are the steps to read. `canAsk` adds the last step, which has the box and the red button.
-export type StopPlan = { parts: StopPart[]; canAsk: boolean }
+// `parts` are the steps to read. `canAsk` adds the last step, which has the box and the red button. `now` is how an
+// administrator ends the signing with no wait of the server: a link beside the steps, or the last step itself.
+// `intro` is what they have to know first.
+export type StopPlan = { parts: StopPart[]; canAsk: boolean; now: "link" | "button"; intro: SigningLine[] }
 
 const phrase = (key: string, values: Phrase["values"] = {}): Phrase => ({
   key: `zones.signing.stopSigning.${key}`,
@@ -73,12 +74,14 @@ export function stopPlan(signing: ZoneSigning, lang: string): StopPlan {
         { id: "wait", lines: waitLines(signing, lang), reads: true },
       ],
       canAsk: signing.stop_wait !== undefined && WHOLE.includes(signing.stop_wait.reason),
+      now: "link",
+      intro: [line(phrase("nowPublic"), "ochre")],
     }
   }
-  // The server judges no wait here, so only a command of an administrator ends the signing.
+  // The server judges no wait here, so only a decision of an administrator ends the signing.
   const thaw = signing.stop_wait?.reason === "frozen" ? [line(phrase("frozen"), "ochre")] : []
-  const command = phrase(parent === "routed" ? "decideRouted" : "decideLocal", { apex: withoutFinalDot(signing.name) })
-  const decide: StopPart = { id: "decide", lines: [...thaw, line(command)], reads: false }
+  const last = phrase(parent === "routed" ? "decideRouted" : "decideLocal")
+  const decide: StopPart = { id: "decide", lines: [...thaw, line(last)], reads: false }
   const before: StopPart[] =
     parent === "routed"
       ? [
@@ -86,7 +89,9 @@ export function stopPlan(signing: ZoneSigning, lang: string): StopPlan {
           { id: "wait", lines: [line(phrase("waitYourself"))], reads: false },
         ]
       : [{ id: "record", lines: [line(phrase("removeLocal"))], reads: false }]
-  return { parts: [...before, decide], canAsk: false }
+  const intro =
+    parent === "routed" ? [...remove.slice(0, 1), line(phrase("waitYourself"))] : [line(phrase("removeLocal"))]
+  return { parts: [...before, decide], canAsk: false, now: "button", intro }
 }
 
 // What the parent showed at the last look. The look can be a day old, so the line has its time.

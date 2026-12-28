@@ -66,10 +66,10 @@ record then. If the name still gives no answer after that, the page of the zone 
 To give the name up, first delete its DS record at the parent zone, and each trust anchor for it in your
 resolvers. A private name, such as one below `home.arpa`, has only the trust anchors. From the moment when no
 server of the parent has the DS record, wait 7 days, or its longest TTL and 3 days where that is longer. If
-you do not wait, each resolver that still has the record refuses the name. Then run the command of the box on
-the host of the server. It is `tadoru zone signing override` with `--leave`, because the console has no button
-for it. The command shows what stands, and changes nothing until you type the name. After it, this version of
-the server does not sign the name again. [Signed zones](../server/signing.md#a-held-zone) has more about it.
+you do not wait, each resolver that still has the record refuses the name. Then an administrator clicks "Decide"
+on the line of the name. [Decide about a held name](#decide-about-a-held-name) describes the form. If it is not
+known if a decision was done, its line stays in the box and says so, with "Decide" to ask again.
+[Signed zones](../server/signing.md#a-held-zone) has more about a held name.
 
 The box needs `view` on `node` and on `zones`. "Read again" reads it too. If the list of the zones does not
 load, the box shows each name with its reason alone, because the page cannot say if a zone has the name. If
@@ -1485,8 +1485,8 @@ No release can sign zones yet, so the tab is not there. This section says what i
 can.
 
 The page reads the signing when you open the tab, and on "Read again". Each account that can view the zone
-sees the whole tab. Two buttons change the zone, "Sign zone" and "Stop signing". Each needs the right `modify`
-on `zones`.
+sees the whole tab. "Sign zone" and "Stop signing" need the right `modify` on `zones`. Only an administrator has
+"Decide" and "Stop now".
 
 The first line is the state:
 
@@ -1505,8 +1505,8 @@ says why, and the server tries again by itself. If the first signature ended, th
 that checks signatures then refuses the answers. If the server cannot read the key file of the zone, a line
 says so.
 
-An administrator decides about a held name, with the command `tadoru zone signing override` on the server.
-[Command Line](../server/cli.md) describes it.
+An administrator decides about a held name with "Decide", which
+[Decide about a held name](#decide-about-a-held-name) describes.
 
 "Clients see 2026122501. Your records have 2026122500." gives two serials. The signed zone has a serial of
 its own. It also grows when the server makes new signatures and no record changed.
@@ -1610,10 +1610,46 @@ key file stays on the server under another name.
 
 For a name of local use, such as one below `home.arpa`, the server cannot see a trust anchor. Where a forwarder
 or a stub zone covers the parent zone, the server cannot see a DS record. It counts no wait for the two, so the
-form has no box. It says what to remove and how long to wait by hand. After that, an administrator ends the
-signing with `tadoru zone signing override <apex> --leave` on the server. If they run it earlier, each resolver
-that still has the DS record or the trust anchor refuses the zone. [Signed zones](../server/signing.md)
-describes both.
+form has no box. It says what to remove and how long to wait by hand. After that, an administrator clicks "Stop
+now" in the last step, and the form of [Decide about a held name](#decide-about-a-held-name) opens. If they use
+it earlier, each resolver that still has the DS record or the trust anchor refuses the zone.
+[Signed zones](../server/signing.md) describes both.
+
+For every other name, an administrator has the link "Stop now, without the wait". The server does not make sure
+that the DS record is gone then, so the wait of "Stop signing" is the safe way.
+
+### Decide about a held name
+
+A held name gives no answer, because the server does not know which key the parent zone names. An administrator
+says what happens to it. "Decide" is on the tab of a zone that is held or stopped, and in the box
+[Held names](#held-names) for a name with no zone. A zone that is turned off has no "Decide": turn it on first.
+A wrong decision makes the name fail for each resolver that checks signatures, so look at the parent zone first.
+
+1. Click "Decide". The form shows what stands at the name. It changes nothing.
+2. Compare the DS records in the form with the ones at the parent zone.
+3. Choose what happens to the name. Under each way, the server says what the risk is.
+4. Type the name, then click the red button.
+
+| The way                                      | When to choose it                                                                                               |
+| -------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| "Answer again, signed with the key in place" | The parent zone has a DS record of this key, or no DS record at all                                             |
+| "Answer with no signature"                   | The DS record is gone from the parent zone and from each cache, and no resolver has a trust anchor for the name |
+| "Delete the zone with its files"             | The same, for a signed zone whose records do not read. The records of the zone go too                           |
+
+A way that the server does not offer now is gray, with its reason. After the second and the third way, an
+administrator has to say that the old DS records are gone before somebody signs the name again.
+
+What the form shows is good for one decision and for 30 minutes. If something changed since then, the server does
+nothing. The form then says so and shows what stands now, and you choose again.
+
+If all of it worked, a message says what was done, and the form closes. If the form says "It is not known yet if
+this was done", click the red button again. The console sends the same decision, and the server does not act twice.
+You cannot change the choice or the name until the server gives an answer. If you close the form, the page keeps a
+red line with "Decide", which opens the form in this state. If you leave the page, the console asks first, because
+it then forgets the decision. The [Audit](audit.md) page says what became of it.
+
+The form gives a name no new key. That stays a command on the server, which the end of
+[Make a new key](#make-a-new-key) names.
 
 ### The DS record
 

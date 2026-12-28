@@ -165,7 +165,7 @@ that the serial witness stops](../server/troubleshooting.md#a-zone-that-the-seri
 signing, and that no zone that is on has this name. The part fails. Two gray lines say why and what to do.
 If a zone with this name is turned off, the link opens that zone. Turn the zone on. If no zone has the
 name, an administrator brings the zone back or gives the name up. The link then opens the
-[Zones](zones.md#held-names) page, which has the steps and the command. An account that cannot see every zone does not get this problem.
+[Zones](zones.md#held-names) page, which has the steps. An account that cannot see every zone does not get this problem.
 
 "The signing of zones waits for somebody to confirm the clock" means that no
 [time client](../server/install.md#the-time-client) set the clock of the host. The zones answer as before.
