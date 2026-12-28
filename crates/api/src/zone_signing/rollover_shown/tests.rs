@@ -17,14 +17,14 @@ use super::super::tests::bare;
 use super::*;
 use crate::guard::zone_tests::on;
 
-const NOW: i64 = 1_790_000_000;
-const STEP: &str = "00112233445566778899aabbccddeeff";
+pub(in crate::zone_signing) const NOW: i64 = 1_790_000_000;
+pub(in crate::zone_signing) const STEP: &str = "00112233445566778899aabbccddeeff";
 const HOUR: Duration = Duration::from_secs(3_600);
 /// A server of the zone that said nothing.
-const SILENT: &str = "192.0.2.1:53";
+pub(in crate::zone_signing) const SILENT: &str = "192.0.2.1:53";
 const FINISH: Option<GoalChoice> = Some(GoalChoice::Finish);
 
-fn id() -> zone::ZoneId {
+pub(in crate::zone_signing) fn id() -> zone::ZoneId {
     zone::ZoneId::new("static-zone").unwrap()
 }
 
@@ -50,7 +50,7 @@ fn data(tag: u16, digest: u8) -> String {
 }
 
 /// A signed zone whose key of the role `role` changes, at the step [`STEP`]. The old key is the first one.
-fn rolls(role: KeyRole, goal: Option<GoalChoice>) -> SigningShown {
+pub(in crate::zone_signing) fn rolls(role: KeyRole, goal: Option<GoalChoice>) -> SigningShown {
     let mut shown = bare("static.test", ShownState::Signed);
     shown.serials = Some((Serial::new(9), Serial::new(7)));
     shown.key_file = Some([7; 32]);
@@ -88,7 +88,7 @@ fn tags(shown: &SigningShown) -> [u16; 2] {
 }
 
 /// What a look saw of the step [`STEP`]: a silent server and an edit.
-fn step() -> StepLook {
+pub(in crate::zone_signing) fn step() -> StepLook {
     StepLook {
         seen: String::from(STEP),
         is_of_parent: true,
@@ -116,7 +116,11 @@ fn step() -> StepLook {
     }
 }
 
-fn of_zone(doubt: StepDoubt, server: &str, origin: ServerOrigin) -> StepMissing {
+pub(in crate::zone_signing) fn of_zone(
+    doubt: StepDoubt,
+    server: &str,
+    origin: ServerOrigin,
+) -> StepMissing {
     StepMissing {
         doubt,
         server: Some(StepServer::OfZone(at(server, origin))),
@@ -124,7 +128,7 @@ fn of_zone(doubt: StepDoubt, server: &str, origin: ServerOrigin) -> StepMissing 
 }
 
 /// The server of the zone at `server`, which is no root hint of the settings.
-fn at(server: &str, origin: ServerOrigin) -> ZoneServer {
+pub(in crate::zone_signing) fn at(server: &str, origin: ServerOrigin) -> ZoneServer {
     ZoneServer {
         server: server.parse().unwrap(),
         origin,
@@ -143,7 +147,7 @@ fn of_parent(doubt: StepDoubt, server: &str, from_settings: bool) -> StepMissing
     }
 }
 
-fn of_none(doubt: StepDoubt) -> StepMissing {
+pub(in crate::zone_signing) fn of_none(doubt: StepDoubt) -> StepMissing {
     StepMissing {
         doubt,
         server: None,
@@ -152,7 +156,7 @@ fn of_none(doubt: StepDoubt) -> StepMissing {
 
 impl Place {
     /// One look at the zone, a minute ago, of the servers of now, with `step`.
-    fn looks(&self, step: StepLook) -> SigningLooks {
+    pub(in crate::zone_signing) fn looks(&self, step: StepLook) -> SigningLooks {
         let zones = self.state.config.zones();
         let look = ZoneLook {
             apex: String::from("static.test."),

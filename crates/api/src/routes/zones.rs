@@ -17,6 +17,10 @@ pub(super) const PATHS: &[&str] = &[
     "/api/zones/{id}/export",
     "/api/zones/{id}/signing",
     "/api/zones/{id}/signing/keys/import",
+    "/api/zones/{id}/signing/rollover",
+    "/api/zones/{id}/signing/rollover/finish",
+    "/api/zones/{id}/signing/rollover/cancel",
+    "/api/zones/{id}/signing/rollover/confirm",
     "/api/zones/{id}/import",
     "/api/zones/{id}/freeze",
     "/api/zones/{id}/thaw",
@@ -53,6 +57,22 @@ pub(super) fn mount(router: Router<ApiState>) -> Router<ApiState> {
         .route(
             "/zones/{id}/signing",
             get(crate::zone_signing::show).put(crate::zone_signing::change::turn_on),
+        )
+        .route(
+            "/zones/{id}/signing/rollover",
+            post(crate::zone_signing::rollover::start),
+        )
+        .route(
+            "/zones/{id}/signing/rollover/finish",
+            post(crate::zone_signing::rollover::finish),
+        )
+        .route(
+            "/zones/{id}/signing/rollover/cancel",
+            post(crate::zone_signing::rollover::cancel),
+        )
+        .route(
+            "/zones/{id}/signing/rollover/confirm",
+            post(crate::zone_signing::rollover::confirm),
         )
         // One master file, which no other route takes.
         .route(
@@ -97,6 +117,10 @@ pub(super) fn mount(router: Router<ApiState>) -> Router<ApiState> {
         crate::zone_signing::show,
         crate::zone_signing::change::turn_on,
         crate::zone_signing::import::import,
+        crate::zone_signing::rollover::start,
+        crate::zone_signing::rollover::finish,
+        crate::zone_signing::rollover::cancel,
+        crate::zone_signing::rollover::confirm,
         crate::zone_freeze::freeze,
         crate::zone_freeze::thaw,
         crate::zone_checkpoint::checkpoint,
@@ -114,6 +138,14 @@ pub(super) fn mount(router: Router<ApiState>) -> Router<ApiState> {
         crate::zone_signing::change::SigningTurnedOn,
         crate::zone_signing::change::SigningKeyDone,
         crate::zone_signing::change::SigningKeyOutcome,
+        crate::zone_signing::rollover::RolloverStartAsked,
+        crate::zone_signing::rollover::AskedRole,
+        crate::zone_signing::rollover::RolloverStartedRow,
+        crate::zone_signing::rollover::StartedDsRow,
+        crate::zone_signing::rollover::RolloverChoiceAsked,
+        crate::zone_signing::rollover::RolloverConfirmAsked,
+        crate::zone_signing::rollover::AskedFact,
+        crate::zone_signing::rollover::RolloverSaidRow,
         crate::zone_signing::SigningState,
         crate::zone_signing::SigningStopCode,
         crate::zone_signing::KeyFaultCode,

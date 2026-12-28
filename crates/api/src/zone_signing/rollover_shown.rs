@@ -14,8 +14,8 @@ use dns_proto::Ds;
 use serde::Serialize;
 use state::SaidFact;
 use tadoru_core::{
-    ParentEdit, ParentEdits, SigningTask, StepDoubt, StepLook, StepMissing, StepServer, StepWait,
-    StepWaitKind, UnixSeconds, ZoneLook,
+    LookSources, ParentEdit, ParentEdits, SigningTask, StepDoubt, StepLook, StepMissing,
+    StepServer, StepWait, StepWaitKind, UnixSeconds, ZoneLook,
 };
 
 use super::ZoneSigning;
@@ -353,6 +353,60 @@ fn is_of_now(
         && (0..=OF_NOW).contains(&age)
         && mark == Some(look.sources.mark)
         && (!saw_parent || shown.parent_kind == Some(ParentKind::Public))
+}
+
+/// The last look at the rollover of a zone, as one account can use it for a statement.
+pub(super) struct LookedAt {
+    pub(super) step: StepLook,
+    pub(super) sources: LookSources,
+    /// Whether a person can act on it ([`is_of_now`]).
+    pub(super) is_of_now: bool,
+    sight: SeenTargets,
+}
+
+/// The last look at a step of the zone `id`, for `caller` at `now`. `None` where none has one.
+///
+/// # Errors
+///
+/// The refusal of the zone, where the caller cannot view it any more.
+pub(super) fn looked_at(
+    state: &ApiState,
+    caller: &Caller,
+    (id, shown): (&zone::ZoneId, &SigningShown),
+    now: UnixSeconds,
+) -> Result<Option<LookedAt>, Problem> {
+    let looks = state.signing_looks.as_ref().map(|looks| looks.load());
+    let found = looks.as_ref().and_then(|looks| {
+        let look = looks.zones.get(id.as_str())?;
+        Some((looks.task, look, look.step.as_ref()?))
+    });
+    let Some((task, look, step)) = found else {
+        return Ok(None);
+    };
+    let zones = state.config.zones();
+    let mark = zones.signing().sources_mark(id, &look.sources.named);
+    Ok(Some(LookedAt {
+        step: step.clone(),
+        sources: look.sources.clone(),
+        is_of_now: is_of_now(task, look, shown, mark, now),
+        sight: SeenTargets::of(state, caller, id)?,
+    }))
+}
+
+impl LookedAt {
+    /// Whether a statement about `server` counts: a look of this step can take one about it, and the account can
+    /// see it. Nobody hears the answer.
+    pub(super) fn can_state(&self, server: SocketAddr) -> bool {
+        let server = SocketAddr::new(server.ip().to_canonical(), server.port());
+        let mut can = self.step.can_be_stated.iter();
+        can.any(|one| one.server == server && self.sight.shows(one))
+    }
+
+    /// Whether the statement about the parent that the read asks for is also about its name servers. `None`
+    /// where it asks for none.
+    pub(super) fn asks_for_parent(&self) -> Option<bool> {
+        can_state_parent(&self.step).then_some(self.step.lacks_servers_by_parent)
+    }
 }
 
 /// The two keys of a rollover that the parent can name.
@@ -723,4 +777,4 @@ impl ZoneSigning {
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
-mod tests;
+pub(super) mod tests;

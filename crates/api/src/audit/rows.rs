@@ -93,7 +93,9 @@ pub struct AuditRow {
     /// What was done. In the ledger `configuration`: `change` for a revision, `records` for a change
     /// of the records of a zone, and `keys` for a change of the keys of a signed zone. In the ledger
     /// `overrides`: `serve` for the end of a hold, `leave` for the end of the signing of a name,
-    /// `delete` for the same with its zone, and `resume` for a zone that is signed again.
+    /// `delete` for the same with its zone, and `resume` for a zone that is signed again. For the change of a
+    /// key: `finish` and `cancel-rollover` for the choice of the key that stays, and `state-server` and
+    /// `state-parent` for what a person stated. A later server can add a value.
     pub action: String,
     /// What it was done to: an account, a group, a list, a zone, the name of a secret or of a key.
     #[serde(skip_serializing_if = "Option::is_none")]

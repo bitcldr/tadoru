@@ -46,7 +46,7 @@ pub(crate) fn limited_with(state: &ApiState, grants: &Grants) -> (String, String
 pub(super) fn token_of(state: &ApiState, role: Role, grants: &Grants) -> (String, String) {
     let by = tadoru_core::Acting::cli("test", "test");
     let now = UnixSeconds::new(100);
-    let (presented, whole) = tadoru_core::Presented::generate();
+    let (presented, _) = tadoru_core::Presented::generate();
     let made = state
         .auth
         .create_account(
@@ -72,21 +72,25 @@ pub(super) fn token_of(state: &ApiState, role: Role, grants: &Grants) -> (String
         )
         .unwrap();
     assert!(matches!(set, RightsSet::Applied { .. }), "{set:?}");
+    (new_token(state, &made.id, None), made.id)
+}
+
+/// A new API token of `account`, which ends at `ends`.
+pub(crate) fn new_token(state: &ApiState, account: &str, ends: Option<UnixSeconds>) -> String {
+    let (presented, whole) = tadoru_core::Presented::generate();
     let row = state::Token {
         id: presented.id.clone(),
         verifier: hash_token(&presented.secret),
         kind: state::TokenKind::Api,
         label: None,
-        account: Some(made.id.clone()),
-        created_at: now,
-        expires_at: None,
+        account: Some(account.to_owned()),
+        created_at: UnixSeconds::new(100),
+        expires_at: ends,
         spent_at: None,
     };
-    state
-        .auth
-        .put_token(&row, &tadoru_core::Acting::cli("test", "test"), now)
-        .unwrap();
-    (whole.expose().to_string(), made.id)
+    let by = tadoru_core::Acting::cli("test", "test");
+    state.auth.put_token(&row, &by, row.created_at).unwrap();
+    whole.expose().to_string()
 }
 
 /// The headers of a new session of the account of the test server: its cookie and its forgery token.

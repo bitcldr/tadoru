@@ -4048,6 +4048,223 @@ curl -s -X POST --unix-socket $S \
 }
 ```
 
+### POST /api/zones/{id}/signing/rollover
+
+Start the change of a key: the server makes a new key beside the old one, and no key goes.
+
+For a KSK and a CSK, both keys sign from the first new version on. The zone goes on to the new key, and a
+person changes the DS records at the parent zone once `GET` on the signing of the zone says that it is time.
+The new record is in the answer, and it must not go to the parent zone yet. For a ZSK the server does the
+rest on its own.
+
+Send an `Idempotency-Key`: a repeat gets the answer of the first request. A repeat with no key makes no
+second key either, because the change runs then (`rollover-runs`), or `key_file` is the mark of an earlier key
+file (`signing-changed`). This route takes no `If-Match`.
+
+This version cannot sign zones yet, so it refuses each request with `signing-refused`.
+
+Role: `operator` or `admin`, or the right `modify` on `zones`, or the server's own uid or root on the socket.
+A KSK and a CSK need an `admin`, or the socket.
+
+| In | Name | Type | Required | Description |
+| --- | --- | --- | --- | --- |
+| path | `id` | string | yes | The id of the zone, the name of its directory under `zones/` |
+| header | `idempotency-key` | string | no | Names this change, so sending it again answers what the first one did |
+| header | `x-csrf-token` | string | no | The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token |
+| body | `key_file` | string | yes | The mark `key_file` of `GET` on the signing of the zone. If the zone has another key file by now, nothing starts. |
+| body | `role` | [`AskedRole`](#schema-askedrole) | yes |  |
+
+| Answer | Body | Means |
+| --- | --- | --- |
+| 200 | [`RolloverStartedRow`](#schema-rolloverstartedrow) as `application/json` | The new key is in its place. A key that does not apply is absent, never null. Carries `cache-control`. |
+| 400 | [`Problem`](#schema-problem) as `application/problem+json` | The id is not the id of a zone, a body that is not JSON, the request sends `If-Match`, or an `Idempotency-Key` that does not read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 403 | [`Problem`](#schema-problem) as `application/problem+json` | The account lacks the right that the route needs, or it is no admin and the key is a KSK or a CSK (`forbidden`, or `not-permitted` with what is missing), or a session cookie came without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
+| 404 | [`Problem`](#schema-problem) as `application/problem+json` | The running revision holds no zone of an operator with this id. A zone that the account cannot view answers the same |
+| 408 | [`Problem`](#schema-problem) as `application/problem+json` | The body was not whole 10 seconds after the head (`body-too-slow`). |
+| 409 | [`Problem`](#schema-problem) as `application/problem+json` | A key of the zone changes already (`rollover-runs`). Or `key_file` is not the mark of the key file of now (`signing-changed`), so read the zone again. Or the zone cannot start (`signing-refused`), and the detail says why: this version cannot sign it, the zone is held, stopped, frozen or not served signed, the first DS wait of its key is not over, it has no key of this role, it has RSA keys, or it has too many records for two keys. Or an earlier change is not at its end, or this one is recorded and goes on (`not-settled`, and the detail says which). Or this change failed (`already-refused`), or nothing says how it ended because the key file does not read (`signing-unknown`): read `GET` on the signing of the zone before you send another one. Or other changes sign zones now (`signing-busy`) |
+| 413 | [`Problem`](#schema-problem) as `application/problem+json` | The body passes the limit of this route, 16 KiB (`body-too-large`). |
+| 415 | [`Problem`](#schema-problem) as `application/problem+json` | The body is not `application/json` |
+| 422 | [`Problem`](#schema-problem) as `application/problem+json` | The body is JSON and not one that this route can use (`unreadable-body`) |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 500 | [`Problem`](#schema-problem) as `application/problem+json` | The store of the state failed, or reading the credential failed. After a failed store it is not known if the change came, so read `GET` on the signing of the zone |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The zones are not published yet, too many changes wait, the change did not settle inside the write timeout and goes on (`still-writing`), or the server is stopping. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
+
+```bash
+curl -s -X POST --unix-socket $S -H "$A" \
+  -H 'content-type: application/json' \
+  -d '{"key_file":"0123456789abcdef0123456789abcdef","role":"csk"}' \
+  http://localhost/api/zones/{id}/signing/rollover
+```
+
+```json
+{
+  "algorithm": "ecdsap256sha256",
+  "ds": {
+    "record": "4711 13 2 D4B7D520E7BB5F0F67674A0CCEB1E3E0614B93C4F9E99B8383F6A1E4469DA50A",
+    "state": "wait"
+  },
+  "serial": 2026122502,
+  "tag": 4711,
+  "words": "do not give this DS record to the parent yet. The server waits until each server of the zone showed the new key for 73 hours. It says when it is time. If a resolver has the old key as a trust anchor, give it the new key before the last step"
+}
+```
+
+### POST /api/zones/{id}/signing/rollover/cancel
+
+Choose that the old key stays, and that the new one goes again.
+
+The server takes the new key away once no resolver needs it. If the parent zone has a DS record of the new key,
+`GET` on the signing of the zone says what to change there, and when. A person can choose again until the last
+step. Each other word is as for the choice of the new key.
+
+Role: `operator` or `admin`, or the right `modify` on `zones`, or the server's own uid or root on the socket.
+The change of a KSK or a CSK needs an `admin`, or the socket.
+
+| In | Name | Type | Required | Description |
+| --- | --- | --- | --- | --- |
+| path | `id` | string | yes | The id of the zone, the name of its directory under `zones/` |
+| header | `idempotency-key` | string | no | Names this choice, so sending it again answers what the first one did |
+| header | `x-csrf-token` | string | no | The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token |
+| body | `again` | boolean | no | Where this is the choice already, start each wait of the step again and take away what was stated about it. Without it, such a request changes nothing. |
+| body | `seen` | string | yes | The mark `rollover.seen` of the step that the person saw. |
+
+| Answer | Body | Means |
+| --- | --- | --- |
+| 200 | [`RolloverSaidRow`](#schema-rolloversaidrow) as `application/json` | The choice is kept, or it was made already, and `said` says which. Carries `cache-control`. |
+| 400 | [`Problem`](#schema-problem) as `application/problem+json` | The id is not the id of a zone, a body that is not JSON, the request sends `If-Match`, or an `Idempotency-Key` that does not read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 403 | [`Problem`](#schema-problem) as `application/problem+json` | The account lacks the right that the route needs, or it is no admin and the key is a KSK or a CSK (`forbidden`, or `not-permitted` with what is missing), or a session cookie came without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
+| 404 | [`Problem`](#schema-problem) as `application/problem+json` | The running revision holds no zone of an operator with this id. A zone that the account cannot view answers the same |
+| 408 | [`Problem`](#schema-problem) as `application/problem+json` | The body was not whole 10 seconds after the head (`body-too-slow`). |
+| 409 | [`Problem`](#schema-problem) as `application/problem+json` | As for the choice of the new key: `no-rollover`, `signing-changed`, `signing-refused`, `not-settled` or `signing-unknown`, and the detail says why. The limit of 200 choices stops only a `cancel` that is chosen already |
+| 413 | [`Problem`](#schema-problem) as `application/problem+json` | The body passes the limit of this route, 16 KiB (`body-too-large`). |
+| 415 | [`Problem`](#schema-problem) as `application/problem+json` | The body is not `application/json` |
+| 422 | [`Problem`](#schema-problem) as `application/problem+json` | The body is JSON and not one that this route can use (`unreadable-body`) |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 500 | [`Problem`](#schema-problem) as `application/problem+json` | The store of the state failed, or reading the credential failed |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The zones are not published yet, too many changes wait, the choice did not settle inside the write timeout and goes on (`still-writing`), or the server is stopping. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
+
+```bash
+curl -s -X POST --unix-socket $S -H "$A" \
+  -H 'content-type: application/json' \
+  -d '{"seen":"0123456789abcdef0123456789abcdef"}' \
+  http://localhost/api/zones/{id}/signing/rollover/cancel
+```
+
+```json
+{
+  "said": "This goal is chosen already, so nothing changed."
+}
+```
+
+### POST /api/zones/{id}/signing/rollover/confirm
+
+State what the last look could not see: a silent server has the zone with both keys, or the parent zone names
+the key that stays and no other one.
+
+Show the person the words of `rollover.facts` first, and let the person type the apex. The statement holds for
+the step `seen` alone. It ends no wait that a server speaks against.
+
+A statement about a server counts only for one that was silent in a look of this step, that the server still
+asks, and that the account can view. The answer is the same for each address, so it does not say whether the
+statement counts. The next look shows what is still missing. A statement needs a look of now. If the servers of
+the zone are other ones by now, if the server started again, or if the parent statement has another
+`names_servers` than `rollover.facts` asks for now, the answer is `signing-changed`.
+
+Role: `operator` or `admin`, or the right `modify` on `zones`, or the server's own uid or root on the socket.
+The change of a KSK or a CSK, and each statement about the parent zone, need an `admin`, or the socket.
+
+| In | Name | Type | Required | Description |
+| --- | --- | --- | --- | --- |
+| path | `id` | string | yes | The id of the zone, the name of its directory under `zones/` |
+| header | `idempotency-key` | string | no | Names this statement, so sending it again answers what the first one did |
+| header | `x-csrf-token` | string | no | The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token |
+| body | `confirm` | string | yes | The apex of the zone, as the person typed it. |
+| body | `fact` | [`AskedFact`](#schema-askedfact) | yes |  |
+| body | `names_servers` | boolean | no | The person also looked at the name servers that the parent names, as `rollover.facts` asked. For `parent_names_staying_key` alone, and needed there. |
+| body | `seen` | string | yes | The mark `rollover.seen` of the step that the person saw. |
+| body | `server` | string | no | The address and the port of the server, as in `rollover.facts`. For `server_is_current` alone. |
+
+| Answer | Body | Means |
+| --- | --- | --- |
+| 200 | [`RolloverSaidRow`](#schema-rolloversaidrow) as `application/json` | The statement is in the audit. It does not say that the statement counts. Carries `cache-control`. |
+| 400 | [`Problem`](#schema-problem) as `application/problem+json` | The id is not the id of a zone, a body that is not JSON, `confirm` is not the apex, `server` or `names_servers` is missing or is there with the other fact, the port is 0, the address is of one link alone, the request sends `If-Match`, or an `Idempotency-Key` that does not read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 403 | [`Problem`](#schema-problem) as `application/problem+json` | The account lacks the right that the route needs, or it is no admin and the statement needs one (`forbidden`, or `not-permitted` with what is missing), or a session cookie came without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
+| 404 | [`Problem`](#schema-problem) as `application/problem+json` | The running revision holds no zone of an operator with this id. A zone that the account cannot view answers the same |
+| 408 | [`Problem`](#schema-problem) as `application/problem+json` | The body was not whole 10 seconds after the head (`body-too-slow`). |
+| 409 | [`Problem`](#schema-problem) as `application/problem+json` | No key of the zone changes (`no-rollover`). Or this is not what stands now (`signing-changed`): `seen` is of an earlier step, the servers can be other ones, or there is no look of now. Read the zone again, and look at its servers again. Or nothing can be stated (`signing-refused`), and the detail says why: this version cannot sign zones, no goal is chosen yet, no version has the new keys, the change is one of a ZSK and the statement is about the parent zone, the zone is held or not served signed, or the account made 200 choices and statements for this zone in 24 hours, and the detail says when the next one is possible. Or a change of the name is not at its end (`not-settled`). Or a restore ended this statement, and nothing says if it was kept (`signing-unknown`) |
+| 413 | [`Problem`](#schema-problem) as `application/problem+json` | The body passes the limit of this route, 16 KiB (`body-too-large`). |
+| 415 | [`Problem`](#schema-problem) as `application/problem+json` | The body is not `application/json` |
+| 422 | [`Problem`](#schema-problem) as `application/problem+json` | The body is JSON and not one that this route can use (`unreadable-body`) |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 500 | [`Problem`](#schema-problem) as `application/problem+json` | The store of the state failed, the signing of the zone was not read (`signing-unread`), or reading the credential failed |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The zones are not published yet, too many changes wait, a change holds the zones (`signing-busy`), the statement did not settle inside the write timeout and goes on (`still-writing`), or the server is stopping. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
+
+```bash
+curl -s -X POST --unix-socket $S -H "$A" \
+  -H 'content-type: application/json' \
+  -d '{"confirm":"example.org.","fact":"server_is_current","seen":"0123456789abcdef0123456789abcdef","server":"192.0.2.53:53"}' \
+  http://localhost/api/zones/{id}/signing/rollover/confirm
+```
+
+```json
+{
+  "said": "The person stated that the server 192.0.2.53:53 has the version of this step."
+}
+```
+
+### POST /api/zones/{id}/signing/rollover/finish
+
+Choose that the new key stays, and that the change goes on to its end.
+
+After a cancel each wait starts again, and what was stated about the step before goes. Where this is the
+choice already, nothing changes and the audit gets no row, unless `again` asks for new waits.
+
+`seen` is the mark of the step that the person saw. A request with the mark of an earlier step is refused with
+`signing-changed`, so a second click never starts the waits again.
+
+Role: `operator` or `admin`, or the right `modify` on `zones`, or the server's own uid or root on the socket.
+The change of a KSK or a CSK needs an `admin`, or the socket.
+
+| In | Name | Type | Required | Description |
+| --- | --- | --- | --- | --- |
+| path | `id` | string | yes | The id of the zone, the name of its directory under `zones/` |
+| header | `idempotency-key` | string | no | Names this choice, so sending it again answers what the first one did |
+| header | `x-csrf-token` | string | no | The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token |
+| body | `again` | boolean | no | Where this is the choice already, start each wait of the step again and take away what was stated about it. Without it, such a request changes nothing. |
+| body | `seen` | string | yes | The mark `rollover.seen` of the step that the person saw. |
+
+| Answer | Body | Means |
+| --- | --- | --- |
+| 200 | [`RolloverSaidRow`](#schema-rolloversaidrow) as `application/json` | The choice is kept, or it was made already, and `said` says which. Carries `cache-control`. |
+| 400 | [`Problem`](#schema-problem) as `application/problem+json` | The id is not the id of a zone, a body that is not JSON, the request sends `If-Match`, or an `Idempotency-Key` that does not read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 403 | [`Problem`](#schema-problem) as `application/problem+json` | The account lacks the right that the route needs, or it is no admin and the key is a KSK or a CSK (`forbidden`, or `not-permitted` with what is missing), or a session cookie came without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
+| 404 | [`Problem`](#schema-problem) as `application/problem+json` | The running revision holds no zone of an operator with this id. A zone that the account cannot view answers the same |
+| 408 | [`Problem`](#schema-problem) as `application/problem+json` | The body was not whole 10 seconds after the head (`body-too-slow`). |
+| 409 | [`Problem`](#schema-problem) as `application/problem+json` | No key of the zone changes (`no-rollover`). Or `seen` is not the mark of the step of now (`signing-changed`), so read the zone again. Or the choice cannot be made (`signing-refused`), and the detail says why: this version cannot sign zones, the new ZSK signs already, the zone is held or not served signed, or the account made 200 choices and statements for this zone in 24 hours, and the detail says when the next one is possible. Or a change of the name is not at its end (`not-settled`). Or a restore ended this choice, and nothing says if it was kept (`signing-unknown`) |
+| 413 | [`Problem`](#schema-problem) as `application/problem+json` | The body passes the limit of this route, 16 KiB (`body-too-large`). |
+| 415 | [`Problem`](#schema-problem) as `application/problem+json` | The body is not `application/json` |
+| 422 | [`Problem`](#schema-problem) as `application/problem+json` | The body is JSON and not one that this route can use (`unreadable-body`) |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 500 | [`Problem`](#schema-problem) as `application/problem+json` | The store of the state failed, or reading the credential failed |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The zones are not published yet, too many changes wait, the choice did not settle inside the write timeout and goes on (`still-writing`), or the server is stopping. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
+
+```bash
+curl -s -X POST --unix-socket $S -H "$A" \
+  -H 'content-type: application/json' \
+  -d '{"seen":"0123456789abcdef0123456789abcdef"}' \
+  http://localhost/api/zones/{id}/signing/rollover/finish
+```
+
+```json
+{
+  "said": "This goal is chosen already, so nothing changed."
+}
+```
+
 ### POST /api/zones/{id}/thaw
 
 Thaw a zone: read its files from the configuration root, check them, and serve them as a new
@@ -6994,6 +7211,22 @@ How a zone proves that a name is not there.
 
 One of `nsec`, `nsec3`.
 
+<a id="schema-askedfact"></a>
+
+### AskedFact
+
+What a person can state, with the words of `rollover.facts` in the read.
+
+One of `server_is_current`, `parent_names_staying_key`.
+
+<a id="schema-askedrole"></a>
+
+### AskedRole
+
+The role of a key.
+
+One of `ksk`, `csk`, `zsk`.
+
 <a id="schema-attemptstate"></a>
 
 ### AttemptState
@@ -7036,7 +7269,7 @@ One row of the audit with its values.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `action` | string | yes | What was done. In the ledger `configuration`: `change` for a revision, `records` for a change of the records of a zone, and `keys` for a change of the keys of a signed zone. In the ledger `overrides`: `serve` for the end of a hold, `leave` for the end of the signing of a name, `delete` for the same with its zone, and `resume` for a zone that is signed again. |
+| `action` | string | yes | What was done. In the ledger `configuration`: `change` for a revision, `records` for a change of the records of a zone, and `keys` for a change of the keys of a signed zone. In the ledger `overrides`: `serve` for the end of a hold, `leave` for the end of the signing of a name, `delete` for the same with its zone, and `resume` for a zone that is signed again. For the change of a key: `finish` and `cancel-rollover` for the choice of the key that stays, and `state-server` and `state-parent` for what a person stated. A later server can add a value. |
 | `actor` | string | no | Who did it, by identifier. An admin alone gets it. |
 | `actor_name` | string | no | The name of who did it, at that time. |
 | `at` | integer | yes | When it was written, in seconds since the Unix epoch. |
@@ -7094,7 +7327,7 @@ One row of the audit: who did what, when, from where, and how it ended.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `action` | string | yes | What was done. In the ledger `configuration`: `change` for a revision, `records` for a change of the records of a zone, and `keys` for a change of the keys of a signed zone. In the ledger `overrides`: `serve` for the end of a hold, `leave` for the end of the signing of a name, `delete` for the same with its zone, and `resume` for a zone that is signed again. |
+| `action` | string | yes | What was done. In the ledger `configuration`: `change` for a revision, `records` for a change of the records of a zone, and `keys` for a change of the keys of a signed zone. In the ledger `overrides`: `serve` for the end of a hold, `leave` for the end of the signing of a name, `delete` for the same with its zone, and `resume` for a zone that is signed again. For the change of a key: `finish` and `cancel-rollover` for the choice of the key that stays, and `state-server` and `state-parent` for what a person stated. A later server can add a value. |
 | `actor` | string | no | Who did it, by identifier. An admin alone gets it. |
 | `actor_name` | string | no | The name of who did it, at that time. |
 | `at` | integer | yes | When it was written, in seconds since the Unix epoch. |
@@ -11153,6 +11386,31 @@ know.
 
 One of `finish`, `cancel`, `confirm_server`, `confirm_parent`.
 
+<a id="schema-rolloverchoiceasked"></a>
+
+### RolloverChoiceAsked
+
+The choice of the key that stays.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `again` | boolean | no | Where this is the choice already, start each wait of the step again and take away what was stated about it. Without it, such a request changes nothing. |
+| `seen` | string | yes | The mark `rollover.seen` of the step that the person saw. |
+
+<a id="schema-rolloverconfirmasked"></a>
+
+### RolloverConfirmAsked
+
+What a person states about the step of a key change.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `confirm` | string | yes | The apex of the zone, as the person typed it. |
+| `fact` | [`AskedFact`](#schema-askedfact) | yes |  |
+| `names_servers` | boolean | no | The person also looked at the name servers that the parent names, as `rollover.facts` asked. For `parent_names_staying_key` alone, and needed there. |
+| `seen` | string | yes | The mark `rollover.seen` of the step that the person saw. |
+| `server` | string | no | The address and the port of the server, as in `rollover.facts`. For `server_is_current` alone. |
+
 <a id="schema-rolloverfactcode"></a>
 
 ### RolloverFactCode
@@ -11250,6 +11508,16 @@ first one. `facts` and `parent_edits` are there with `look` `now` alone.
 | `stage` | [`RolloverStageCode`](#schema-rolloverstagecode) | yes |  |
 | `waits` | array of [`RolloverWaitRow`](#schema-rolloverwaitrow) | no | The waits of the step. Absent where none is known. |
 
+<a id="schema-rolloversaidrow"></a>
+
+### RolloverSaidRow
+
+What the audit keeps of the word of a person.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `said` | string | yes | The sentence, for a person. Where the choice was made already, it says so, and the audit has no row. |
+
 <a id="schema-rolloversidecode"></a>
 
 ### RolloverSideCode
@@ -11265,6 +11533,33 @@ One of `zone`, `parent`.
 How far a rollover is. A later server can add a value, so a client accepts one that it does not know.
 
 One of `published`, `replaced`, `doubled`.
+
+<a id="schema-rolloverstartasked"></a>
+
+### RolloverStartAsked
+
+Which key changes.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `key_file` | string | yes | The mark `key_file` of `GET` on the signing of the zone. If the zone has another key file by now, nothing starts. |
+| `role` | [`AskedRole`](#schema-askedrole) | yes |  |
+
+<a id="schema-rolloverstartedrow"></a>
+
+### RolloverStartedRow
+
+What a start did. A repeat with the same `Idempotency-Key` gets the same, but for `ds` once the zone has
+another key file.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `algorithm` | string | yes | The algorithm of the new key, as in `keys` of the read. |
+| `ds` | [`StartedDsRow`](#schema-starteddsrow) | no | The DS record of the new key. Absent for a ZSK, which has none, and where the zone has another key file now. |
+| `problem` | string | no | Why there is no version yet, for a person. |
+| `serial` | integer | no | The serial of the first version with the new key. Absent where that version was lost. The keys are in their place then, and the next renewal makes a version with both. |
+| `tag` | integer | yes | The key tag of the new key. |
+| `words` | string | yes | What comes next, for a person. |
 
 <a id="schema-rolloverwaitcode"></a>
 
@@ -12171,6 +12466,17 @@ record proves absent.
 | `bytes` | integer | yes |  |
 | `older` | integer | yes | Zones of an older configuration, or of an older trust epoch of a stub zone, which no lookup reaches. They stay until the bound of the store removes them. |
 | `zones` | integer | yes | Zones of the configuration running now that hold ranges. A zone counts once for each route that proved its ranges: the ordinary upstreams or the walk, and each `[[forward]]` entry. With `aggressive_nsec` off, a lookup that was in flight at the change can still leave one zone here. No answer reads it. |
+
+<a id="schema-starteddsrow"></a>
+
+### StartedDsRow
+
+The DS record of a new key.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `record` | string | yes | The data of the record, as `ds` of the read has it. |
+| `state` | [`DsStateCode`](#schema-dsstatecode) | yes | Always `wait` right after a start: the parent zone must not have the record yet. |
 
 <a id="schema-stillstored"></a>
 

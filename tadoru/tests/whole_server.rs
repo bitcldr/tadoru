@@ -43,6 +43,9 @@ mod resign;
 #[cfg(debug_assertions)]
 #[path = "whole_server/restored.rs"]
 mod restored;
+#[cfg(debug_assertions)]
+#[path = "whole_server/rollover.rs"]
+mod rollover;
 // The scratch root of the tests of the binary in process.
 #[cfg(debug_assertions)]
 #[allow(dead_code, clippy::unwrap_used)]

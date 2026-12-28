@@ -18561,6 +18561,789 @@
         }
       }
     },
+    "/api/zones/{id}/signing/rollover": {
+      "post": {
+        "tags": ["zones"],
+        "summary": "Start the change of a key: the server makes a new key beside the old one, and no key goes.",
+        "description": "For a KSK and a CSK, both keys sign from the first new version on. The zone goes on to the new key, and a\nperson changes the DS records at the parent zone once `GET` on the signing of the zone says that it is time.\nThe new record is in the answer, and it must not go to the parent zone yet. For a ZSK the server does the\nrest on its own.\n\nSend an `Idempotency-Key`: a repeat gets the answer of the first request. A repeat with no key makes no\nsecond key either, because the change runs then (`rollover-runs`), or `key_file` is the mark of an earlier key\nfile (`signing-changed`). This route takes no `If-Match`.\n\nThis version cannot sign zones yet, so it refuses each request with `signing-refused`.\n\nRole: `operator` or `admin`, or the right `modify` on `zones`, or the server's own uid or root on the socket.\nA KSK and a CSK need an `admin`, or the socket.",
+        "operationId": "start_rollover",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The id of the zone, the name of its directory under `zones/`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "idempotency-key",
+            "in": "header",
+            "description": "Names this change, so sending it again answers what the first one did",
+            "required": false,
+            "schema": {
+              "type": ["string", "null"]
+            }
+          },
+          {
+            "name": "x-csrf-token",
+            "in": "header",
+            "description": "The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token",
+            "required": false,
+            "schema": {
+              "type": ["string", "null"]
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RolloverStartAsked"
+              },
+              "example": {
+                "key_file": "0123456789abcdef0123456789abcdef",
+                "role": "csk"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The new key is in its place. A key that does not apply is absent, never null",
+            "headers": {
+              "cache-control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "`no-store`"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RolloverStartedRow"
+                },
+                "example": {
+                  "algorithm": "ecdsap256sha256",
+                  "ds": {
+                    "record": "4711 13 2 D4B7D520E7BB5F0F67674A0CCEB1E3E0614B93C4F9E99B8383F6A1E4469DA50A",
+                    "state": "wait"
+                  },
+                  "serial": 2026122502,
+                  "tag": 4711,
+                  "words": "do not give this DS record to the parent yet. The server waits until each server of the zone showed the new key for 73 hours. It says when it is time. If a resolver has the old key as a trust anchor, give it the new key before the last step"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The id is not the id of a zone, a body that is not JSON, the request sends `If-Match`, or an `Idempotency-Key` that does not read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The account lacks the right that the route needs, or it is no admin and the key is a KSK or a CSK (`forbidden`, or `not-permitted` with what is missing), or a session cookie came without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The running revision holds no zone of an operator with this id. A zone that the account cannot view answers the same",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "The body was not whole 10 seconds after the head (`body-too-slow`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "A key of the zone changes already (`rollover-runs`). Or `key_file` is not the mark of the key file of now (`signing-changed`), so read the zone again. Or the zone cannot start (`signing-refused`), and the detail says why: this version cannot sign it, the zone is held, stopped, frozen or not served signed, the first DS wait of its key is not over, it has no key of this role, it has RSA keys, or it has too many records for two keys. Or an earlier change is not at its end, or this one is recorded and goes on (`not-settled`, and the detail says which). Or this change failed (`already-refused`), or nothing says how it ended because the key file does not read (`signing-unknown`): read `GET` on the signing of the zone before you send another one. Or other changes sign zones now (`signing-busy`)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body passes the limit of this route, 16 KiB (`body-too-large`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "The body is not `application/json`",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The body is JSON and not one that this route can use (`unreadable-body`)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The store of the state failed, or reading the credential failed. After a failed store it is not known if the change came, so read `GET` on the signing of the zone",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The zones are not published yet, too many changes wait, the change did not settle inside the write timeout and goes on (`still-writing`), or the server is stopping. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/zones/{id}/signing/rollover/cancel": {
+      "post": {
+        "tags": ["zones"],
+        "summary": "Choose that the old key stays, and that the new one goes again.",
+        "description": "The server takes the new key away once no resolver needs it. If the parent zone has a DS record of the new key,\n`GET` on the signing of the zone says what to change there, and when. A person can choose again until the last\nstep. Each other word is as for the choice of the new key.\n\nRole: `operator` or `admin`, or the right `modify` on `zones`, or the server's own uid or root on the socket.\nThe change of a KSK or a CSK needs an `admin`, or the socket.",
+        "operationId": "cancel_rollover",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The id of the zone, the name of its directory under `zones/`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "idempotency-key",
+            "in": "header",
+            "description": "Names this choice, so sending it again answers what the first one did",
+            "required": false,
+            "schema": {
+              "type": ["string", "null"]
+            }
+          },
+          {
+            "name": "x-csrf-token",
+            "in": "header",
+            "description": "The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token",
+            "required": false,
+            "schema": {
+              "type": ["string", "null"]
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RolloverChoiceAsked"
+              },
+              "example": {
+                "seen": "0123456789abcdef0123456789abcdef"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The choice is kept, or it was made already, and `said` says which",
+            "headers": {
+              "cache-control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "`no-store`"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RolloverSaidRow"
+                },
+                "example": {
+                  "said": "This goal is chosen already, so nothing changed."
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The id is not the id of a zone, a body that is not JSON, the request sends `If-Match`, or an `Idempotency-Key` that does not read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The account lacks the right that the route needs, or it is no admin and the key is a KSK or a CSK (`forbidden`, or `not-permitted` with what is missing), or a session cookie came without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The running revision holds no zone of an operator with this id. A zone that the account cannot view answers the same",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "The body was not whole 10 seconds after the head (`body-too-slow`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "As for the choice of the new key: `no-rollover`, `signing-changed`, `signing-refused`, `not-settled` or `signing-unknown`, and the detail says why. The limit of 200 choices stops only a `cancel` that is chosen already",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body passes the limit of this route, 16 KiB (`body-too-large`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "The body is not `application/json`",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The body is JSON and not one that this route can use (`unreadable-body`)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The store of the state failed, or reading the credential failed",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The zones are not published yet, too many changes wait, the choice did not settle inside the write timeout and goes on (`still-writing`), or the server is stopping. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/zones/{id}/signing/rollover/confirm": {
+      "post": {
+        "tags": ["zones"],
+        "summary": "State what the last look could not see: a silent server has the zone with both keys, or the parent zone names\nthe key that stays and no other one.",
+        "description": "Show the person the words of `rollover.facts` first, and let the person type the apex. The statement holds for\nthe step `seen` alone. It ends no wait that a server speaks against.\n\nA statement about a server counts only for one that was silent in a look of this step, that the server still\nasks, and that the account can view. The answer is the same for each address, so it does not say whether the\nstatement counts. The next look shows what is still missing. A statement needs a look of now. If the servers of\nthe zone are other ones by now, if the server started again, or if the parent statement has another\n`names_servers` than `rollover.facts` asks for now, the answer is `signing-changed`.\n\nRole: `operator` or `admin`, or the right `modify` on `zones`, or the server's own uid or root on the socket.\nThe change of a KSK or a CSK, and each statement about the parent zone, need an `admin`, or the socket.",
+        "operationId": "confirm_rollover",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The id of the zone, the name of its directory under `zones/`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "idempotency-key",
+            "in": "header",
+            "description": "Names this statement, so sending it again answers what the first one did",
+            "required": false,
+            "schema": {
+              "type": ["string", "null"]
+            }
+          },
+          {
+            "name": "x-csrf-token",
+            "in": "header",
+            "description": "The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token",
+            "required": false,
+            "schema": {
+              "type": ["string", "null"]
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RolloverConfirmAsked"
+              },
+              "example": {
+                "confirm": "example.org.",
+                "fact": "server_is_current",
+                "seen": "0123456789abcdef0123456789abcdef",
+                "server": "192.0.2.53:53"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The statement is in the audit. It does not say that the statement counts",
+            "headers": {
+              "cache-control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "`no-store`"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RolloverSaidRow"
+                },
+                "example": {
+                  "said": "The person stated that the server 192.0.2.53:53 has the version of this step."
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The id is not the id of a zone, a body that is not JSON, `confirm` is not the apex, `server` or `names_servers` is missing or is there with the other fact, the port is 0, the address is of one link alone, the request sends `If-Match`, or an `Idempotency-Key` that does not read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The account lacks the right that the route needs, or it is no admin and the statement needs one (`forbidden`, or `not-permitted` with what is missing), or a session cookie came without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The running revision holds no zone of an operator with this id. A zone that the account cannot view answers the same",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "The body was not whole 10 seconds after the head (`body-too-slow`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "No key of the zone changes (`no-rollover`). Or this is not what stands now (`signing-changed`): `seen` is of an earlier step, the servers can be other ones, or there is no look of now. Read the zone again, and look at its servers again. Or nothing can be stated (`signing-refused`), and the detail says why: this version cannot sign zones, no goal is chosen yet, no version has the new keys, the change is one of a ZSK and the statement is about the parent zone, the zone is held or not served signed, or the account made 200 choices and statements for this zone in 24 hours, and the detail says when the next one is possible. Or a change of the name is not at its end (`not-settled`). Or a restore ended this statement, and nothing says if it was kept (`signing-unknown`)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body passes the limit of this route, 16 KiB (`body-too-large`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "The body is not `application/json`",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The body is JSON and not one that this route can use (`unreadable-body`)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The store of the state failed, the signing of the zone was not read (`signing-unread`), or reading the credential failed",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The zones are not published yet, too many changes wait, a change holds the zones (`signing-busy`), the statement did not settle inside the write timeout and goes on (`still-writing`), or the server is stopping. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/zones/{id}/signing/rollover/finish": {
+      "post": {
+        "tags": ["zones"],
+        "summary": "Choose that the new key stays, and that the change goes on to its end.",
+        "description": "After a cancel each wait starts again, and what was stated about the step before goes. Where this is the\nchoice already, nothing changes and the audit gets no row, unless `again` asks for new waits.\n\n`seen` is the mark of the step that the person saw. A request with the mark of an earlier step is refused with\n`signing-changed`, so a second click never starts the waits again.\n\nRole: `operator` or `admin`, or the right `modify` on `zones`, or the server's own uid or root on the socket.\nThe change of a KSK or a CSK needs an `admin`, or the socket.",
+        "operationId": "finish_rollover",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The id of the zone, the name of its directory under `zones/`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "idempotency-key",
+            "in": "header",
+            "description": "Names this choice, so sending it again answers what the first one did",
+            "required": false,
+            "schema": {
+              "type": ["string", "null"]
+            }
+          },
+          {
+            "name": "x-csrf-token",
+            "in": "header",
+            "description": "The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token",
+            "required": false,
+            "schema": {
+              "type": ["string", "null"]
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RolloverChoiceAsked"
+              },
+              "example": {
+                "seen": "0123456789abcdef0123456789abcdef"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The choice is kept, or it was made already, and `said` says which",
+            "headers": {
+              "cache-control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "`no-store`"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RolloverSaidRow"
+                },
+                "example": {
+                  "said": "This goal is chosen already, so nothing changed."
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The id is not the id of a zone, a body that is not JSON, the request sends `If-Match`, or an `Idempotency-Key` that does not read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The account lacks the right that the route needs, or it is no admin and the key is a KSK or a CSK (`forbidden`, or `not-permitted` with what is missing), or a session cookie came without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The running revision holds no zone of an operator with this id. A zone that the account cannot view answers the same",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "The body was not whole 10 seconds after the head (`body-too-slow`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "No key of the zone changes (`no-rollover`). Or `seen` is not the mark of the step of now (`signing-changed`), so read the zone again. Or the choice cannot be made (`signing-refused`), and the detail says why: this version cannot sign zones, the new ZSK signs already, the zone is held or not served signed, or the account made 200 choices and statements for this zone in 24 hours, and the detail says when the next one is possible. Or a change of the name is not at its end (`not-settled`). Or a restore ended this choice, and nothing says if it was kept (`signing-unknown`)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body passes the limit of this route, 16 KiB (`body-too-large`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "The body is not `application/json`",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The body is JSON and not one that this route can use (`unreadable-body`)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The store of the state failed, or reading the credential failed",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The zones are not published yet, too many changes wait, the choice did not settle inside the write timeout and goes on (`still-writing`), or the server is stopping. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/zones/{id}/thaw": {
       "post": {
         "tags": ["zones"],
@@ -19139,6 +19922,16 @@
         "description": "How a zone proves that a name is not there.",
         "enum": ["nsec", "nsec3"]
       },
+      "AskedFact": {
+        "type": "string",
+        "description": "What a person can state, with the words of `rollover.facts` in the read.",
+        "enum": ["server_is_current", "parent_names_staying_key"]
+      },
+      "AskedRole": {
+        "type": "string",
+        "description": "The role of a key.",
+        "enum": ["ksk", "csk", "zsk"]
+      },
       "AttemptState": {
         "type": "string",
         "description": "What the last pass over one blocklist source ended as.",
@@ -19282,7 +20075,7 @@
         "properties": {
           "action": {
             "type": "string",
-            "description": "What was done. In the ledger `configuration`: `change` for a revision, `records` for a change\nof the records of a zone, and `keys` for a change of the keys of a signed zone. In the ledger\n`overrides`: `serve` for the end of a hold, `leave` for the end of the signing of a name,\n`delete` for the same with its zone, and `resume` for a zone that is signed again."
+            "description": "What was done. In the ledger `configuration`: `change` for a revision, `records` for a change\nof the records of a zone, and `keys` for a change of the keys of a signed zone. In the ledger\n`overrides`: `serve` for the end of a hold, `leave` for the end of the signing of a name,\n`delete` for the same with its zone, and `resume` for a zone that is signed again. For the change of a\nkey: `finish` and `cancel-rollover` for the choice of the key that stays, and `state-server` and\n`state-parent` for what a person stated. A later server can add a value."
           },
           "actor": {
             "type": ["string", "null"],
@@ -28373,6 +29166,50 @@
         "description": "What a person can do at a step. A later server can add a value, so a client accepts one that it does not\nknow.",
         "enum": ["finish", "cancel", "confirm_server", "confirm_parent"]
       },
+      "RolloverChoiceAsked": {
+        "type": "object",
+        "description": "The choice of the key that stays.",
+        "required": ["seen"],
+        "properties": {
+          "again": {
+            "type": "boolean",
+            "description": "Where this is the choice already, start each wait of the step again and take away what was stated about\nit. Without it, such a request changes nothing."
+          },
+          "seen": {
+            "type": "string",
+            "description": "The mark `rollover.seen` of the step that the person saw."
+          }
+        },
+        "additionalProperties": false
+      },
+      "RolloverConfirmAsked": {
+        "type": "object",
+        "description": "What a person states about the step of a key change.",
+        "required": ["seen", "fact", "confirm"],
+        "properties": {
+          "confirm": {
+            "type": "string",
+            "description": "The apex of the zone, as the person typed it."
+          },
+          "fact": {
+            "$ref": "#/components/schemas/AskedFact"
+          },
+          "names_servers": {
+            "type": "boolean",
+            "description": "The person also looked at the name servers that the parent names, as `rollover.facts` asked. For\n`parent_names_staying_key` alone, and needed there."
+          },
+          "seen": {
+            "type": "string",
+            "description": "The mark `rollover.seen` of the step that the person saw."
+          },
+          "server": {
+            "type": "string",
+            "description": "The address and the port of the server, as in `rollover.facts`. For `server_is_current` alone.",
+            "example": "192.0.2.53:53"
+          }
+        },
+        "additionalProperties": false
+      },
       "RolloverFactCode": {
         "type": "string",
         "description": "What a fact says. A later server can add a value, and a client leaves out one that it does not know.",
@@ -28545,6 +29382,17 @@
           }
         }
       },
+      "RolloverSaidRow": {
+        "type": "object",
+        "description": "What the audit keeps of the word of a person.",
+        "required": ["said"],
+        "properties": {
+          "said": {
+            "type": "string",
+            "description": "The sentence, for a person. Where the choice was made already, it says so, and the audit has no row."
+          }
+        }
+      },
       "RolloverSideCode": {
         "type": "string",
         "description": "Whose servers a reason is about.",
@@ -28554,6 +29402,57 @@
         "type": "string",
         "description": "How far a rollover is. A later server can add a value, so a client accepts one that it does not know.",
         "enum": ["published", "replaced", "doubled"]
+      },
+      "RolloverStartAsked": {
+        "type": "object",
+        "description": "Which key changes.",
+        "required": ["role", "key_file"],
+        "properties": {
+          "key_file": {
+            "type": "string",
+            "description": "The mark `key_file` of `GET` on the signing of the zone. If the zone has another key file by now, nothing\nstarts."
+          },
+          "role": {
+            "$ref": "#/components/schemas/AskedRole"
+          }
+        },
+        "additionalProperties": false
+      },
+      "RolloverStartedRow": {
+        "type": "object",
+        "description": "What a start did. A repeat with the same `Idempotency-Key` gets the same, but for `ds` once the zone has\nanother key file.",
+        "required": ["tag", "algorithm", "words"],
+        "properties": {
+          "algorithm": {
+            "type": "string",
+            "description": "The algorithm of the new key, as in `keys` of the read.",
+            "example": "ecdsap256sha256"
+          },
+          "ds": {
+            "$ref": "#/components/schemas/StartedDsRow",
+            "description": "The DS record of the new key. Absent for a ZSK, which has none, and where the zone has another key file\nnow."
+          },
+          "problem": {
+            "type": "string",
+            "description": "Why there is no version yet, for a person."
+          },
+          "serial": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The serial of the first version with the new key. Absent where that version was lost. The keys are in\ntheir place then, and the next renewal makes a version with both.",
+            "minimum": 0
+          },
+          "tag": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The key tag of the new key.",
+            "minimum": 0
+          },
+          "words": {
+            "type": "string",
+            "description": "What comes next, for a person."
+          }
+        }
       },
       "RolloverWaitCode": {
         "type": "string",
@@ -30817,6 +31716,21 @@
             "type": "integer",
             "description": "Zones of the configuration running now that hold ranges. A zone counts once for each route\nthat proved its ranges: the ordinary upstreams or the walk, and each `[[forward]]` entry.\nWith `aggressive_nsec` off, a lookup that was in flight at the change can still leave one\nzone here. No answer reads it.",
             "minimum": 0
+          }
+        }
+      },
+      "StartedDsRow": {
+        "type": "object",
+        "description": "The DS record of a new key.",
+        "required": ["record", "state"],
+        "properties": {
+          "record": {
+            "type": "string",
+            "description": "The data of the record, as `ds` of the read has it."
+          },
+          "state": {
+            "$ref": "#/components/schemas/DsStateCode",
+            "description": "Always `wait` right after a start: the parent zone must not have the record yet."
           }
         }
       },

@@ -2,7 +2,7 @@
 
 import { client } from './client.gen.ts';
 import type { Client, ClientMeta, Options as Options2, RequestResult, TDataShape } from './client/index.ts';
-import type { AcceptBlocklistSourceData, AcceptBlocklistSourceErrors, AcceptBlocklistSourceResponses, AccountHistoryData, AccountHistoryErrors, AccountHistoryResponses, AddGroupMemberData, AddGroupMemberErrors, AddGroupMemberResponses, AddTsigKeyData, AddTsigKeyErrors, AddTsigKeyResponses, AskServerData, AskServerErrors, AskServerResponses, AuditData, AuditErrors, AuditResponses, BeginFactorData, BeginFactorErrors, BeginFactorResponses, BlockingSourcesData, BlockingSourcesErrors, BlockingSourcesResponses, BlockingStateData, BlockingStateErrors, BlockingStateResponses, BrowseData, BrowseErrors, BrowseResponses, ChangeData, ChangeErrors, ChangeNodePkcs12Data, ChangeNodePkcs12Errors, ChangeNodePkcs12Responses, ChangeResponses, ChangesData, ChangesErrors, ChangesResponses, CheckBlockingData, CheckBlockingErrors, CheckBlockingResponses, CheckClientsData, CheckClientsErrors, CheckClientsResponses, CheckData, CheckErrors, CheckNodeData, CheckNodeErrors, CheckNodeResponses, CheckpointData, CheckpointErrors, CheckpointResponses, CheckResponses, CheckServerData, CheckServerErrors, CheckServerResponses, CheckSigningOverrideData, CheckSigningOverrideErrors, CheckSigningOverrideResponses, CheckZoneData, CheckZoneErrors, CheckZoneResponses, ClearNodeSecretData, ClearNodeSecretErrors, ClearNodeSecretResponses, ClearSecretData, ClearSecretErrors, ClearSecretResponses, ClientsData, ClientsErrors, ClientsResponses, ConfirmFactorData, ConfirmFactorErrors, ConfirmFactorResponses, ConvertData, ConvertErrors, ConvertResponses, CreateAccountData, CreateAccountErrors, CreateAccountGroupData, CreateAccountGroupErrors, CreateAccountGroupResponses, CreateAccountResponses, CreateAccountTokenData, CreateAccountTokenErrors, CreateAccountTokenResponses, CreateData, CreateErrors, CreateResponses, CreateTokenData, CreateTokenErrors, CreateTokenResponses, DebugReportData, DebugReportErrors, DebugReportResponses, DecideSigningOverrideData, DecideSigningOverrideErrors, DecideSigningOverrideResponses, DeleteAccountData, DeleteAccountErrors, DeleteAccountGroupData, DeleteAccountGroupErrors, DeleteAccountGroupResponses, DeleteAccountResponses, DeleteData, DeleteErrors, DeleteListFileData, DeleteListFileErrors, DeleteListFileResponses, DeleteResponses, DifferenceData, DifferenceErrors, DifferenceResponses, EndAccountSessionsData, EndAccountSessionsErrors, EndAccountSessionsResponses, EndSessionData, EndSessionErrors, EndSessionResponses, EntryData, EntryErrors, EntryResponses, ExportData, ExportEntriesData, ExportEntriesErrors, ExportEntriesResponses, ExportErrors, ExportResponses, FindData, FindErrors, FindResponses, FlushData, FlushErrors, FlushResponses, FreezeData, FreezeErrors, FreezeResponses, HealthData, HealthErrors, HealthResponses, HourlyData, HourlyErrors, HourlyResponses, ImportData, ImportEntriesData, ImportEntriesErrors, ImportEntriesResponses, ImportErrors, ImportResponses, ImportSigningKeyData, ImportSigningKeyErrors, ImportSigningKeyResponses, LatencyData, LatencyErrors, LatencyResponses, ListData, ListErrors, ListResponses, ListTokensData, ListTokensErrors, ListTokensResponses, LogInData, LogInErrors, LogInResponses, LogOutData, LogOutErrors, LogOutResponses, LogsData, LogsErrors, LogsResponses, MakeTransferIdentityData, MakeTransferIdentityErrors, MakeTransferIdentityResponses, MergeData, MergeErrors, MergeResponses, OneData, OneErrors, OneResponses, OpenapiData, OpenapiErrors, OpenapiResponses, PatchAccountData, PatchAccountErrors, PatchAccountGroupData, PatchAccountGroupErrors, PatchAccountGroupResponses, PatchAccountResponses, PatchBlockingData, PatchBlockingErrors, PatchBlockingResponses, PatchClientsData, PatchClientsErrors, PatchClientsResponses, PatchData, PatchErrors, PatchNodeData, PatchNodeErrors, PatchNodeResponses, PatchResponses, PatchServerData, PatchServerErrors, PatchServerResponses, PatchSignInSettingsData, PatchSignInSettingsErrors, PatchSignInSettingsResponses, QueriesData, QueriesErrors, QueriesResponses, ReadAccountGroupsData, ReadAccountGroupsErrors, ReadAccountGroupsResponses, ReadAccountRightsData, ReadAccountRightsErrors, ReadAccountRightsResponses, ReadAccountsData, ReadAccountsErrors, ReadAccountsResponses, ReadBlockingData, ReadBlockingErrors, ReadBlockingResponses, ReadCatalogData, ReadCatalogErrors, ReadCatalogResponses, ReadData, ReadErrors, ReadForwarderCatalogData, ReadForwarderCatalogErrors, ReadForwarderCatalogResponses, ReadListFileData, ReadListFileErrors, ReadListFileResponses, ReadNodeData, ReadNodeErrors, ReadNodeResponses, ReadNodeSecretsData, ReadNodeSecretsErrors, ReadNodeSecretsResponses, ReadResponses, ReadSecretsData, ReadSecretsErrors, ReadSecretsResponses, ReadServerData, ReadServerErrors, ReadServerResponses, ReadSessionData, ReadSessionErrors, ReadSessionResponses, ReadSessionsData, ReadSessionsErrors, ReadSessionsResponses, ReadSignInSettingsData, ReadSignInSettingsErrors, ReadSignInSettingsResponses, ReadTransferIdentityData, ReadTransferIdentityErrors, ReadTransferIdentityResponses, ReadTsigKeysData, ReadTsigKeysErrors, ReadTsigKeysResponses, RecordsData, RecordsErrors, RecordsResponses, RedactData, RedactErrors, RedactResponses, RefreshAllData, RefreshAllErrors, RefreshAllResponses, RefreshBlocklistSourceData, RefreshBlocklistSourceErrors, RefreshBlocklistSourceResponses, RefreshData, RefreshErrors, RefreshResponses, ReleaseData, ReleaseErrors, ReleaseResponses, RemoveGroupMemberData, RemoveGroupMemberErrors, RemoveGroupMemberResponses, RemoveTsigKeyData, RemoveTsigKeyErrors, RemoveTsigKeyResponses, RenewRecoveryCodesData, RenewRecoveryCodesErrors, RenewRecoveryCodesResponses, ReplaceBlockingData, ReplaceBlockingErrors, ReplaceBlockingResponses, ReplaceClientsData, ReplaceClientsErrors, ReplaceClientsResponses, ReplaceNodeData, ReplaceNodeErrors, ReplaceNodeResponses, ReplaceServerData, ReplaceServerErrors, ReplaceServerResponses, ResumeData, ResumeErrors, ResumeResponses, RevisionsData, RevisionsErrors, RevisionsResponses, RevokeTokenData, RevokeTokenErrors, RevokeTokenResponses, RollbackData, RollbackErrors, RollbackResponses, SearchData, SearchErrors, SearchResponses, SetAccountRightsData, SetAccountRightsErrors, SetAccountRightsResponses, SetBlockingStateData, SetBlockingStateErrors, SetBlockingStateResponses, SetGroupRightsData, SetGroupRightsErrors, SetGroupRightsResponses, SetPasswordData, SetPasswordErrors, SetPasswordResponses, SetupData, SetupErrors, SetupResponses, SetupStateData, SetupStateErrors, SetupStateResponses, ShowData, ShowErrors, ShowResponses, TakeFactorData, TakeFactorErrors, TakeFactorResponses, ThawData, ThawErrors, ThawResponses, TopBlockedData, TopBlockedErrors, TopBlockedResponses, TopData, TopErrors, TopResponses, TurnSigningOnData, TurnSigningOnErrors, TurnSigningOnResponses, UploadData, UploadErrors, UploadResponses, UpstreamsData, UpstreamsErrors, UpstreamsResponses, WriteNodeSecretData, WriteNodeSecretErrors, WriteNodeSecretResponses, WriteSecretData, WriteSecretErrors, WriteSecretResponses } from './types.gen.ts';
+import type { AcceptBlocklistSourceData, AcceptBlocklistSourceErrors, AcceptBlocklistSourceResponses, AccountHistoryData, AccountHistoryErrors, AccountHistoryResponses, AddGroupMemberData, AddGroupMemberErrors, AddGroupMemberResponses, AddTsigKeyData, AddTsigKeyErrors, AddTsigKeyResponses, AskServerData, AskServerErrors, AskServerResponses, AuditData, AuditErrors, AuditResponses, BeginFactorData, BeginFactorErrors, BeginFactorResponses, BlockingSourcesData, BlockingSourcesErrors, BlockingSourcesResponses, BlockingStateData, BlockingStateErrors, BlockingStateResponses, BrowseData, BrowseErrors, BrowseResponses, CancelRolloverData, CancelRolloverErrors, CancelRolloverResponses, ChangeData, ChangeErrors, ChangeNodePkcs12Data, ChangeNodePkcs12Errors, ChangeNodePkcs12Responses, ChangeResponses, ChangesData, ChangesErrors, ChangesResponses, CheckBlockingData, CheckBlockingErrors, CheckBlockingResponses, CheckClientsData, CheckClientsErrors, CheckClientsResponses, CheckData, CheckErrors, CheckNodeData, CheckNodeErrors, CheckNodeResponses, CheckResponses, CheckServerData, CheckServerErrors, CheckServerResponses, CheckSigningOverrideData, CheckSigningOverrideErrors, CheckSigningOverrideResponses, CheckZoneData, CheckZoneErrors, CheckZoneResponses, CheckpointData, CheckpointErrors, CheckpointResponses, ClearNodeSecretData, ClearNodeSecretErrors, ClearNodeSecretResponses, ClearSecretData, ClearSecretErrors, ClearSecretResponses, ClientsData, ClientsErrors, ClientsResponses, ConfirmFactorData, ConfirmFactorErrors, ConfirmFactorResponses, ConfirmRolloverData, ConfirmRolloverErrors, ConfirmRolloverResponses, ConvertData, ConvertErrors, ConvertResponses, CreateAccountData, CreateAccountErrors, CreateAccountGroupData, CreateAccountGroupErrors, CreateAccountGroupResponses, CreateAccountResponses, CreateAccountTokenData, CreateAccountTokenErrors, CreateAccountTokenResponses, CreateData, CreateErrors, CreateResponses, CreateTokenData, CreateTokenErrors, CreateTokenResponses, DebugReportData, DebugReportErrors, DebugReportResponses, DecideSigningOverrideData, DecideSigningOverrideErrors, DecideSigningOverrideResponses, DeleteAccountData, DeleteAccountErrors, DeleteAccountGroupData, DeleteAccountGroupErrors, DeleteAccountGroupResponses, DeleteAccountResponses, DeleteData, DeleteErrors, DeleteListFileData, DeleteListFileErrors, DeleteListFileResponses, DeleteResponses, DifferenceData, DifferenceErrors, DifferenceResponses, EndAccountSessionsData, EndAccountSessionsErrors, EndAccountSessionsResponses, EndSessionData, EndSessionErrors, EndSessionResponses, EntryData, EntryErrors, EntryResponses, ExportData, ExportEntriesData, ExportEntriesErrors, ExportEntriesResponses, ExportErrors, ExportResponses, FindData, FindErrors, FindResponses, FinishRolloverData, FinishRolloverErrors, FinishRolloverResponses, FlushData, FlushErrors, FlushResponses, FreezeData, FreezeErrors, FreezeResponses, HealthData, HealthErrors, HealthResponses, HourlyData, HourlyErrors, HourlyResponses, ImportData, ImportEntriesData, ImportEntriesErrors, ImportEntriesResponses, ImportErrors, ImportResponses, ImportSigningKeyData, ImportSigningKeyErrors, ImportSigningKeyResponses, LatencyData, LatencyErrors, LatencyResponses, ListData, ListErrors, ListResponses, ListTokensData, ListTokensErrors, ListTokensResponses, LogInData, LogInErrors, LogInResponses, LogOutData, LogOutErrors, LogOutResponses, LogsData, LogsErrors, LogsResponses, MakeTransferIdentityData, MakeTransferIdentityErrors, MakeTransferIdentityResponses, MergeData, MergeErrors, MergeResponses, OneData, OneErrors, OneResponses, OpenapiData, OpenapiErrors, OpenapiResponses, PatchAccountData, PatchAccountErrors, PatchAccountGroupData, PatchAccountGroupErrors, PatchAccountGroupResponses, PatchAccountResponses, PatchBlockingData, PatchBlockingErrors, PatchBlockingResponses, PatchClientsData, PatchClientsErrors, PatchClientsResponses, PatchData, PatchErrors, PatchNodeData, PatchNodeErrors, PatchNodeResponses, PatchResponses, PatchServerData, PatchServerErrors, PatchServerResponses, PatchSignInSettingsData, PatchSignInSettingsErrors, PatchSignInSettingsResponses, QueriesData, QueriesErrors, QueriesResponses, ReadAccountGroupsData, ReadAccountGroupsErrors, ReadAccountGroupsResponses, ReadAccountRightsData, ReadAccountRightsErrors, ReadAccountRightsResponses, ReadAccountsData, ReadAccountsErrors, ReadAccountsResponses, ReadBlockingData, ReadBlockingErrors, ReadBlockingResponses, ReadCatalogData, ReadCatalogErrors, ReadCatalogResponses, ReadData, ReadErrors, ReadForwarderCatalogData, ReadForwarderCatalogErrors, ReadForwarderCatalogResponses, ReadListFileData, ReadListFileErrors, ReadListFileResponses, ReadNodeData, ReadNodeErrors, ReadNodeResponses, ReadNodeSecretsData, ReadNodeSecretsErrors, ReadNodeSecretsResponses, ReadResponses, ReadSecretsData, ReadSecretsErrors, ReadSecretsResponses, ReadServerData, ReadServerErrors, ReadServerResponses, ReadSessionData, ReadSessionErrors, ReadSessionResponses, ReadSessionsData, ReadSessionsErrors, ReadSessionsResponses, ReadSignInSettingsData, ReadSignInSettingsErrors, ReadSignInSettingsResponses, ReadTransferIdentityData, ReadTransferIdentityErrors, ReadTransferIdentityResponses, ReadTsigKeysData, ReadTsigKeysErrors, ReadTsigKeysResponses, RecordsData, RecordsErrors, RecordsResponses, RedactData, RedactErrors, RedactResponses, RefreshAllData, RefreshAllErrors, RefreshAllResponses, RefreshBlocklistSourceData, RefreshBlocklistSourceErrors, RefreshBlocklistSourceResponses, RefreshData, RefreshErrors, RefreshResponses, ReleaseData, ReleaseErrors, ReleaseResponses, RemoveGroupMemberData, RemoveGroupMemberErrors, RemoveGroupMemberResponses, RemoveTsigKeyData, RemoveTsigKeyErrors, RemoveTsigKeyResponses, RenewRecoveryCodesData, RenewRecoveryCodesErrors, RenewRecoveryCodesResponses, ReplaceBlockingData, ReplaceBlockingErrors, ReplaceBlockingResponses, ReplaceClientsData, ReplaceClientsErrors, ReplaceClientsResponses, ReplaceNodeData, ReplaceNodeErrors, ReplaceNodeResponses, ReplaceServerData, ReplaceServerErrors, ReplaceServerResponses, ResumeData, ResumeErrors, ResumeResponses, RevisionsData, RevisionsErrors, RevisionsResponses, RevokeTokenData, RevokeTokenErrors, RevokeTokenResponses, RollbackData, RollbackErrors, RollbackResponses, SearchData, SearchErrors, SearchResponses, SetAccountRightsData, SetAccountRightsErrors, SetAccountRightsResponses, SetBlockingStateData, SetBlockingStateErrors, SetBlockingStateResponses, SetGroupRightsData, SetGroupRightsErrors, SetGroupRightsResponses, SetPasswordData, SetPasswordErrors, SetPasswordResponses, SetupData, SetupErrors, SetupResponses, SetupStateData, SetupStateErrors, SetupStateResponses, ShowData, ShowErrors, ShowResponses, StartRolloverData, StartRolloverErrors, StartRolloverResponses, TakeFactorData, TakeFactorErrors, TakeFactorResponses, ThawData, ThawErrors, ThawResponses, TopBlockedData, TopBlockedErrors, TopBlockedResponses, TopData, TopErrors, TopResponses, TurnSigningOnData, TurnSigningOnErrors, TurnSigningOnResponses, UploadData, UploadErrors, UploadResponses, UpstreamsData, UpstreamsErrors, UpstreamsResponses, WriteNodeSecretData, WriteNodeSecretErrors, WriteNodeSecretResponses, WriteSecretData, WriteSecretErrors, WriteSecretResponses } from './types.gen.ts';
 
 export type Options<TData extends TDataShape = TDataShape, ThrowOnError extends boolean = boolean, TResponse = unknown> = Options2<TData, ThrowOnError, TResponse> & {
     /**
@@ -2554,6 +2554,117 @@ export const importSigningKey = <ThrowOnError extends boolean = false>(options: 
     ...options,
     headers: {
         'Content-Type': 'application/octet-stream',
+        ...options.headers
+    }
+});
+
+/**
+ * Start the change of a key: the server makes a new key beside the old one, and no key goes.
+ *
+ * For a KSK and a CSK, both keys sign from the first new version on. The zone goes on to the new key, and a
+ * person changes the DS records at the parent zone once `GET` on the signing of the zone says that it is time.
+ * The new record is in the answer, and it must not go to the parent zone yet. For a ZSK the server does the
+ * rest on its own.
+ *
+ * Send an `Idempotency-Key`: a repeat gets the answer of the first request. A repeat with no key makes no
+ * second key either, because the change runs then (`rollover-runs`), or `key_file` is the mark of an earlier key
+ * file (`signing-changed`). This route takes no `If-Match`.
+ *
+ * This version cannot sign zones yet, so it refuses each request with `signing-refused`.
+ *
+ * Role: `operator` or `admin`, or the right `modify` on `zones`, or the server's own uid or root on the socket.
+ * A KSK and a CSK need an `admin`, or the socket.
+ */
+export const startRollover = <ThrowOnError extends boolean = false>(options: Options<StartRolloverData, ThrowOnError>): RequestResult<StartRolloverResponses, StartRolloverErrors, ThrowOnError> => (options.client ?? client).post<StartRolloverResponses, StartRolloverErrors, ThrowOnError>({
+    security: [{ scheme: 'bearer', type: 'http' }, {
+            in: 'cookie',
+            name: '__Host-tadoru_session',
+            type: 'apiKey'
+        }],
+    url: '/api/zones/{id}/signing/rollover',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+/**
+ * Choose that the old key stays, and that the new one goes again.
+ *
+ * The server takes the new key away once no resolver needs it. If the parent zone has a DS record of the new key,
+ * `GET` on the signing of the zone says what to change there, and when. A person can choose again until the last
+ * step. Each other word is as for the choice of the new key.
+ *
+ * Role: `operator` or `admin`, or the right `modify` on `zones`, or the server's own uid or root on the socket.
+ * The change of a KSK or a CSK needs an `admin`, or the socket.
+ */
+export const cancelRollover = <ThrowOnError extends boolean = false>(options: Options<CancelRolloverData, ThrowOnError>): RequestResult<CancelRolloverResponses, CancelRolloverErrors, ThrowOnError> => (options.client ?? client).post<CancelRolloverResponses, CancelRolloverErrors, ThrowOnError>({
+    security: [{ scheme: 'bearer', type: 'http' }, {
+            in: 'cookie',
+            name: '__Host-tadoru_session',
+            type: 'apiKey'
+        }],
+    url: '/api/zones/{id}/signing/rollover/cancel',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+/**
+ * State what the last look could not see: a silent server has the zone with both keys, or the parent zone names
+ * the key that stays and no other one.
+ *
+ * Show the person the words of `rollover.facts` first, and let the person type the apex. The statement holds for
+ * the step `seen` alone. It ends no wait that a server speaks against.
+ *
+ * A statement about a server counts only for one that was silent in a look of this step, that the server still
+ * asks, and that the account can view. The answer is the same for each address, so it does not say whether the
+ * statement counts. The next look shows what is still missing. A statement needs a look of now. If the servers of
+ * the zone are other ones by now, if the server started again, or if the parent statement has another
+ * `names_servers` than `rollover.facts` asks for now, the answer is `signing-changed`.
+ *
+ * Role: `operator` or `admin`, or the right `modify` on `zones`, or the server's own uid or root on the socket.
+ * The change of a KSK or a CSK, and each statement about the parent zone, need an `admin`, or the socket.
+ */
+export const confirmRollover = <ThrowOnError extends boolean = false>(options: Options<ConfirmRolloverData, ThrowOnError>): RequestResult<ConfirmRolloverResponses, ConfirmRolloverErrors, ThrowOnError> => (options.client ?? client).post<ConfirmRolloverResponses, ConfirmRolloverErrors, ThrowOnError>({
+    security: [{ scheme: 'bearer', type: 'http' }, {
+            in: 'cookie',
+            name: '__Host-tadoru_session',
+            type: 'apiKey'
+        }],
+    url: '/api/zones/{id}/signing/rollover/confirm',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+/**
+ * Choose that the new key stays, and that the change goes on to its end.
+ *
+ * After a cancel each wait starts again, and what was stated about the step before goes. Where this is the
+ * choice already, nothing changes and the audit gets no row, unless `again` asks for new waits.
+ *
+ * `seen` is the mark of the step that the person saw. A request with the mark of an earlier step is refused with
+ * `signing-changed`, so a second click never starts the waits again.
+ *
+ * Role: `operator` or `admin`, or the right `modify` on `zones`, or the server's own uid or root on the socket.
+ * The change of a KSK or a CSK needs an `admin`, or the socket.
+ */
+export const finishRollover = <ThrowOnError extends boolean = false>(options: Options<FinishRolloverData, ThrowOnError>): RequestResult<FinishRolloverResponses, FinishRolloverErrors, ThrowOnError> => (options.client ?? client).post<FinishRolloverResponses, FinishRolloverErrors, ThrowOnError>({
+    security: [{ scheme: 'bearer', type: 'http' }, {
+            in: 'cookie',
+            name: '__Host-tadoru_session',
+            type: 'apiKey'
+        }],
+    url: '/api/zones/{id}/signing/rollover/finish',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
         ...options.headers
     }
 });

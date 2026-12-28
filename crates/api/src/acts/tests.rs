@@ -651,7 +651,27 @@ async fn an_accept_says_why_it_failed_and_not_what_was_sent() {
 /// The routes that change something and that the walk below does not call, each with why. The tests of
 /// each route hold its row: no change of the configuration lands outside of a command, and a command
 /// takes who gives it.
-const NOT_WALKED: [(&str, &str, &str); 28] = [
+const NOT_WALKED: [(&str, &str, &str); 32] = [
+    (
+        "POST",
+        "/api/zones/{id}/signing/rollover",
+        "a build that signs: a test of the whole server reads its row",
+    ),
+    (
+        "POST",
+        "/api/zones/{id}/signing/rollover/finish",
+        "it needs a key that changes: a test of the whole server reads its row",
+    ),
+    (
+        "POST",
+        "/api/zones/{id}/signing/rollover/cancel",
+        "it needs a key that changes: a test of the whole server reads its row",
+    ),
+    (
+        "POST",
+        "/api/zones/{id}/signing/rollover/confirm",
+        "it needs a look at the servers: the tests of the config manager read its row",
+    ),
     (
         "POST",
         crate::zone_signing::import::PATH,

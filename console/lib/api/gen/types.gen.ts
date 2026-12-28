@@ -341,6 +341,16 @@ export type AskedAlgorithm = 'ecdsap256sha256' | 'ed25519' | 'rsasha256';
 export type AskedDenial = 'nsec' | 'nsec3';
 
 /**
+ * What a person can state, with the words of `rollover.facts` in the read.
+ */
+export type AskedFact = 'server_is_current' | 'parent_names_staying_key';
+
+/**
+ * The role of a key.
+ */
+export type AskedRole = 'ksk' | 'csk' | 'zsk';
+
+/**
  * What the last pass over one blocklist source ended as.
  */
 export type AttemptState = 'read' | 'unchanged' | 'recompiled' | 'refused' | 'unreachable' | 'failed';
@@ -452,7 +462,9 @@ export type AuditRow = {
      * What was done. In the ledger `configuration`: `change` for a revision, `records` for a change
      * of the records of a zone, and `keys` for a change of the keys of a signed zone. In the ledger
      * `overrides`: `serve` for the end of a hold, `leave` for the end of the signing of a name,
-     * `delete` for the same with its zone, and `resume` for a zone that is signed again.
+     * `delete` for the same with its zone, and `resume` for a zone that is signed again. For the change of a
+     * key: `finish` and `cancel-rollover` for the choice of the key that stays, and `state-server` and
+     * `state-parent` for what a person stated. A later server can add a value.
      */
     action: string;
     /**
@@ -8335,6 +8347,45 @@ export type RightsList = {
 export type RolloverActionCode = 'finish' | 'cancel' | 'confirm_server' | 'confirm_parent';
 
 /**
+ * The choice of the key that stays.
+ */
+export type RolloverChoiceAsked = {
+    /**
+     * Where this is the choice already, start each wait of the step again and take away what was stated about
+     * it. Without it, such a request changes nothing.
+     */
+    again?: boolean;
+    /**
+     * The mark `rollover.seen` of the step that the person saw.
+     */
+    seen: string;
+};
+
+/**
+ * What a person states about the step of a key change.
+ */
+export type RolloverConfirmAsked = {
+    /**
+     * The apex of the zone, as the person typed it.
+     */
+    confirm: string;
+    fact: AskedFact;
+    /**
+     * The person also looked at the name servers that the parent names, as `rollover.facts` asked. For
+     * `parent_names_staying_key` alone, and needed there.
+     */
+    names_servers?: boolean;
+    /**
+     * The mark `rollover.seen` of the step that the person saw.
+     */
+    seen: string;
+    /**
+     * The address and the port of the server, as in `rollover.facts`. For `server_is_current` alone.
+     */
+    server?: string;
+};
+
+/**
  * What a fact says. A later server can add a value, and a client leaves out one that it does not know.
  */
 export type RolloverFactCode = 'server_is_current' | 'parent_names_staying_key';
@@ -8478,6 +8529,16 @@ export type RolloverRow = {
 };
 
 /**
+ * What the audit keeps of the word of a person.
+ */
+export type RolloverSaidRow = {
+    /**
+     * The sentence, for a person. Where the choice was made already, it says so, and the audit has no row.
+     */
+    said: string;
+};
+
+/**
  * Whose servers a reason is about.
  */
 export type RolloverSideCode = 'zone' | 'parent';
@@ -8486,6 +8547,51 @@ export type RolloverSideCode = 'zone' | 'parent';
  * How far a rollover is. A later server can add a value, so a client accepts one that it does not know.
  */
 export type RolloverStageCode = 'published' | 'replaced' | 'doubled';
+
+/**
+ * Which key changes.
+ */
+export type RolloverStartAsked = {
+    /**
+     * The mark `key_file` of `GET` on the signing of the zone. If the zone has another key file by now, nothing
+     * starts.
+     */
+    key_file: string;
+    role: AskedRole;
+};
+
+/**
+ * What a start did. A repeat with the same `Idempotency-Key` gets the same, but for `ds` once the zone has
+ * another key file.
+ */
+export type RolloverStartedRow = {
+    /**
+     * The algorithm of the new key, as in `keys` of the read.
+     */
+    algorithm: string;
+    /**
+     * The DS record of the new key. Absent for a ZSK, which has none, and where the zone has another key file
+     * now.
+     */
+    ds?: StartedDsRow;
+    /**
+     * Why there is no version yet, for a person.
+     */
+    problem?: string;
+    /**
+     * The serial of the first version with the new key. Absent where that version was lost. The keys are in
+     * their place then, and the next renewal makes a version with both.
+     */
+    serial?: number;
+    /**
+     * The key tag of the new key.
+     */
+    tag: number;
+    /**
+     * What comes next, for a person.
+     */
+    words: string;
+};
 
 /**
  * What a wait waits for. A later server can add a value, so a client accepts one that it does not know.
@@ -10589,6 +10695,20 @@ export type SpanTotals = {
      * zone here. No answer reads it.
      */
     zones: number;
+};
+
+/**
+ * The DS record of a new key.
+ */
+export type StartedDsRow = {
+    /**
+     * The data of the record, as `ds` of the read has it.
+     */
+    record: string;
+    /**
+     * Always `wait` right after a start: the parent zone must not have the record yet.
+     */
+    state: DsStateCode;
 };
 
 /**
@@ -21152,6 +21272,342 @@ export type ImportSigningKeyResponses = {
 };
 
 export type ImportSigningKeyResponse = ImportSigningKeyResponses[keyof ImportSigningKeyResponses];
+
+export type StartRolloverData = {
+    body: RolloverStartAsked;
+    headers?: {
+        /**
+         * Names this change, so sending it again answers what the first one did
+         */
+        'idempotency-key'?: string | null;
+        /**
+         * The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token
+         */
+        'x-csrf-token'?: string | null;
+    };
+    path: {
+        /**
+         * The id of the zone, the name of its directory under `zones/`
+         */
+        id: string;
+    };
+    query?: never;
+    url: '/api/zones/{id}/signing/rollover';
+};
+
+export type StartRolloverErrors = {
+    /**
+     * The id is not the id of a zone, a body that is not JSON, the request sends `If-Match`, or an `Idempotency-Key` that does not read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.
+     */
+    400: Problem;
+    /**
+     * No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    401: Problem;
+    /**
+     * The account lacks the right that the route needs, or it is no admin and the key is a KSK or a CSK (`forbidden`, or `not-permitted` with what is missing), or a session cookie came without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     */
+    403: Problem;
+    /**
+     * The running revision holds no zone of an operator with this id. A zone that the account cannot view answers the same
+     */
+    404: Problem;
+    /**
+     * The body was not whole 10 seconds after the head (`body-too-slow`).
+     */
+    408: Problem;
+    /**
+     * A key of the zone changes already (`rollover-runs`). Or `key_file` is not the mark of the key file of now (`signing-changed`), so read the zone again. Or the zone cannot start (`signing-refused`), and the detail says why: this version cannot sign it, the zone is held, stopped, frozen or not served signed, the first DS wait of its key is not over, it has no key of this role, it has RSA keys, or it has too many records for two keys. Or an earlier change is not at its end, or this one is recorded and goes on (`not-settled`, and the detail says which). Or this change failed (`already-refused`), or nothing says how it ended because the key file does not read (`signing-unknown`): read `GET` on the signing of the zone before you send another one. Or other changes sign zones now (`signing-busy`)
+     */
+    409: Problem;
+    /**
+     * The body passes the limit of this route, 16 KiB (`body-too-large`).
+     */
+    413: Problem;
+    /**
+     * The body is not `application/json`
+     */
+    415: Problem;
+    /**
+     * The body is JSON and not one that this route can use (`unreadable-body`)
+     */
+    422: Problem;
+    /**
+     * Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    429: Problem;
+    /**
+     * The store of the state failed, or reading the credential failed. After a failed store it is not known if the change came, so read `GET` on the signing of the zone
+     */
+    500: Problem;
+    /**
+     * The zones are not published yet, too many changes wait, the change did not settle inside the write timeout and goes on (`still-writing`), or the server is stopping. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
+     */
+    503: Problem;
+};
+
+export type StartRolloverError = StartRolloverErrors[keyof StartRolloverErrors];
+
+export type StartRolloverResponses = {
+    /**
+     * The new key is in its place. A key that does not apply is absent, never null
+     */
+    200: RolloverStartedRow;
+};
+
+export type StartRolloverResponse = StartRolloverResponses[keyof StartRolloverResponses];
+
+export type CancelRolloverData = {
+    body: RolloverChoiceAsked;
+    headers?: {
+        /**
+         * Names this choice, so sending it again answers what the first one did
+         */
+        'idempotency-key'?: string | null;
+        /**
+         * The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token
+         */
+        'x-csrf-token'?: string | null;
+    };
+    path: {
+        /**
+         * The id of the zone, the name of its directory under `zones/`
+         */
+        id: string;
+    };
+    query?: never;
+    url: '/api/zones/{id}/signing/rollover/cancel';
+};
+
+export type CancelRolloverErrors = {
+    /**
+     * The id is not the id of a zone, a body that is not JSON, the request sends `If-Match`, or an `Idempotency-Key` that does not read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.
+     */
+    400: Problem;
+    /**
+     * No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    401: Problem;
+    /**
+     * The account lacks the right that the route needs, or it is no admin and the key is a KSK or a CSK (`forbidden`, or `not-permitted` with what is missing), or a session cookie came without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     */
+    403: Problem;
+    /**
+     * The running revision holds no zone of an operator with this id. A zone that the account cannot view answers the same
+     */
+    404: Problem;
+    /**
+     * The body was not whole 10 seconds after the head (`body-too-slow`).
+     */
+    408: Problem;
+    /**
+     * As for the choice of the new key: `no-rollover`, `signing-changed`, `signing-refused`, `not-settled` or `signing-unknown`, and the detail says why. The limit of 200 choices stops only a `cancel` that is chosen already
+     */
+    409: Problem;
+    /**
+     * The body passes the limit of this route, 16 KiB (`body-too-large`).
+     */
+    413: Problem;
+    /**
+     * The body is not `application/json`
+     */
+    415: Problem;
+    /**
+     * The body is JSON and not one that this route can use (`unreadable-body`)
+     */
+    422: Problem;
+    /**
+     * Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    429: Problem;
+    /**
+     * The store of the state failed, or reading the credential failed
+     */
+    500: Problem;
+    /**
+     * The zones are not published yet, too many changes wait, the choice did not settle inside the write timeout and goes on (`still-writing`), or the server is stopping. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
+     */
+    503: Problem;
+};
+
+export type CancelRolloverError = CancelRolloverErrors[keyof CancelRolloverErrors];
+
+export type CancelRolloverResponses = {
+    /**
+     * The choice is kept, or it was made already, and `said` says which
+     */
+    200: RolloverSaidRow;
+};
+
+export type CancelRolloverResponse = CancelRolloverResponses[keyof CancelRolloverResponses];
+
+export type ConfirmRolloverData = {
+    body: RolloverConfirmAsked;
+    headers?: {
+        /**
+         * Names this statement, so sending it again answers what the first one did
+         */
+        'idempotency-key'?: string | null;
+        /**
+         * The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token
+         */
+        'x-csrf-token'?: string | null;
+    };
+    path: {
+        /**
+         * The id of the zone, the name of its directory under `zones/`
+         */
+        id: string;
+    };
+    query?: never;
+    url: '/api/zones/{id}/signing/rollover/confirm';
+};
+
+export type ConfirmRolloverErrors = {
+    /**
+     * The id is not the id of a zone, a body that is not JSON, `confirm` is not the apex, `server` or `names_servers` is missing or is there with the other fact, the port is 0, the address is of one link alone, the request sends `If-Match`, or an `Idempotency-Key` that does not read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.
+     */
+    400: Problem;
+    /**
+     * No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    401: Problem;
+    /**
+     * The account lacks the right that the route needs, or it is no admin and the statement needs one (`forbidden`, or `not-permitted` with what is missing), or a session cookie came without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     */
+    403: Problem;
+    /**
+     * The running revision holds no zone of an operator with this id. A zone that the account cannot view answers the same
+     */
+    404: Problem;
+    /**
+     * The body was not whole 10 seconds after the head (`body-too-slow`).
+     */
+    408: Problem;
+    /**
+     * No key of the zone changes (`no-rollover`). Or this is not what stands now (`signing-changed`): `seen` is of an earlier step, the servers can be other ones, or there is no look of now. Read the zone again, and look at its servers again. Or nothing can be stated (`signing-refused`), and the detail says why: this version cannot sign zones, no goal is chosen yet, no version has the new keys, the change is one of a ZSK and the statement is about the parent zone, the zone is held or not served signed, or the account made 200 choices and statements for this zone in 24 hours, and the detail says when the next one is possible. Or a change of the name is not at its end (`not-settled`). Or a restore ended this statement, and nothing says if it was kept (`signing-unknown`)
+     */
+    409: Problem;
+    /**
+     * The body passes the limit of this route, 16 KiB (`body-too-large`).
+     */
+    413: Problem;
+    /**
+     * The body is not `application/json`
+     */
+    415: Problem;
+    /**
+     * The body is JSON and not one that this route can use (`unreadable-body`)
+     */
+    422: Problem;
+    /**
+     * Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    429: Problem;
+    /**
+     * The store of the state failed, the signing of the zone was not read (`signing-unread`), or reading the credential failed
+     */
+    500: Problem;
+    /**
+     * The zones are not published yet, too many changes wait, a change holds the zones (`signing-busy`), the statement did not settle inside the write timeout and goes on (`still-writing`), or the server is stopping. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
+     */
+    503: Problem;
+};
+
+export type ConfirmRolloverError = ConfirmRolloverErrors[keyof ConfirmRolloverErrors];
+
+export type ConfirmRolloverResponses = {
+    /**
+     * The statement is in the audit. It does not say that the statement counts
+     */
+    200: RolloverSaidRow;
+};
+
+export type ConfirmRolloverResponse = ConfirmRolloverResponses[keyof ConfirmRolloverResponses];
+
+export type FinishRolloverData = {
+    body: RolloverChoiceAsked;
+    headers?: {
+        /**
+         * Names this choice, so sending it again answers what the first one did
+         */
+        'idempotency-key'?: string | null;
+        /**
+         * The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token
+         */
+        'x-csrf-token'?: string | null;
+    };
+    path: {
+        /**
+         * The id of the zone, the name of its directory under `zones/`
+         */
+        id: string;
+    };
+    query?: never;
+    url: '/api/zones/{id}/signing/rollover/finish';
+};
+
+export type FinishRolloverErrors = {
+    /**
+     * The id is not the id of a zone, a body that is not JSON, the request sends `If-Match`, or an `Idempotency-Key` that does not read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.
+     */
+    400: Problem;
+    /**
+     * No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    401: Problem;
+    /**
+     * The account lacks the right that the route needs, or it is no admin and the key is a KSK or a CSK (`forbidden`, or `not-permitted` with what is missing), or a session cookie came without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     */
+    403: Problem;
+    /**
+     * The running revision holds no zone of an operator with this id. A zone that the account cannot view answers the same
+     */
+    404: Problem;
+    /**
+     * The body was not whole 10 seconds after the head (`body-too-slow`).
+     */
+    408: Problem;
+    /**
+     * No key of the zone changes (`no-rollover`). Or `seen` is not the mark of the step of now (`signing-changed`), so read the zone again. Or the choice cannot be made (`signing-refused`), and the detail says why: this version cannot sign zones, the new ZSK signs already, the zone is held or not served signed, or the account made 200 choices and statements for this zone in 24 hours, and the detail says when the next one is possible. Or a change of the name is not at its end (`not-settled`). Or a restore ended this choice, and nothing says if it was kept (`signing-unknown`)
+     */
+    409: Problem;
+    /**
+     * The body passes the limit of this route, 16 KiB (`body-too-large`).
+     */
+    413: Problem;
+    /**
+     * The body is not `application/json`
+     */
+    415: Problem;
+    /**
+     * The body is JSON and not one that this route can use (`unreadable-body`)
+     */
+    422: Problem;
+    /**
+     * Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    429: Problem;
+    /**
+     * The store of the state failed, or reading the credential failed
+     */
+    500: Problem;
+    /**
+     * The zones are not published yet, too many changes wait, the choice did not settle inside the write timeout and goes on (`still-writing`), or the server is stopping. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
+     */
+    503: Problem;
+};
+
+export type FinishRolloverError = FinishRolloverErrors[keyof FinishRolloverErrors];
+
+export type FinishRolloverResponses = {
+    /**
+     * The choice is kept, or it was made already, and `said` says which
+     */
+    200: RolloverSaidRow;
+};
+
+export type FinishRolloverResponse = FinishRolloverResponses[keyof FinishRolloverResponses];
 
 export type ThawData = {
     /**

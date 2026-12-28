@@ -913,6 +913,39 @@ pub const ROUTES: &[Route] = &[
         SMALL_BODY,
         Ledger::Commands,
     ),
+    // An admin where the parent zone names the key, which the config manager asks for under its lock.
+    change(
+        Method::POST,
+        "/api/zones/{id}/signing/rollover",
+        Needs::OfZone(Level::Modify),
+        true,
+        SMALL_BODY,
+        Ledger::Commands,
+    ),
+    change(
+        Method::POST,
+        "/api/zones/{id}/signing/rollover/finish",
+        Needs::OfZone(Level::Modify),
+        true,
+        SMALL_BODY,
+        Ledger::Overrides,
+    ),
+    change(
+        Method::POST,
+        "/api/zones/{id}/signing/rollover/cancel",
+        Needs::OfZone(Level::Modify),
+        true,
+        SMALL_BODY,
+        Ledger::Overrides,
+    ),
+    change(
+        Method::POST,
+        "/api/zones/{id}/signing/rollover/confirm",
+        Needs::OfZone(Level::Modify),
+        true,
+        SMALL_BODY,
+        Ledger::Overrides,
+    ),
     // The body is a private key. The word of the kernel serves it, and the handler takes no other
     // caller.
     Route {
