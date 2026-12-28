@@ -1442,6 +1442,10 @@ export const clearSecret = <ThrowOnError extends boolean = false>(options: Optio
  * Write a secret that all nodes share. The server stores the value and does not try it, so the
  * answer says `reload: none`. No route returns the value.
  *
+ * The client secret is stored for the provider that `issuer` and `client_id` of `sign-in.toml`
+ * name now, and goes to no other. The answer says so in `bound`. With `bound: false` the settings
+ * name no provider, and the value is sent nowhere until it is written again.
+ *
  * The checks come in this order: the caller, the size of the body, the name, the content type, the
  * body, the value, and whether another change runs. The audit has a row for a change that passed
  * them all. The answer can come a moment before that row has its end.

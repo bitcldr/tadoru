@@ -8360,6 +8360,15 @@ export type SecondaryState = 'unloaded' | 'fresh' | 'due' | 'retrying' | 'expire
  * What a change that is in place and durable answers.
  */
 export type SecretChanged = {
+    /**
+     * Present after a write of the client secret alone: whether the value is set for the provider
+     * that `sign-in.toml` names now. The server sends it to that provider and to no other.
+     */
+    bound?: boolean | null;
+    /**
+     * Present with `bound: false` alone: what to do next.
+     */
+    note?: string | null;
     reason?: SecretReloadReason | null;
     reload: SecretReload;
 };
