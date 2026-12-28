@@ -68,12 +68,17 @@ pub struct LookSources {
     pub mark: [u8; 32],
 }
 
-/// The step of a rollover at one look. The role, the stage and the goal are in the key file and the store,
-/// so a reader takes them from there, and this only where its mark is the one of now.
+/// The step of a rollover at one look. The role, the stage and the goal are in the key file and the store.
+/// A reader of the zone takes them from there, and this only where its mark is the one of now. The health
+/// reads no store, so what it needs of them is here too, as the look found it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StepLook {
     /// The mark of the step, which a person sends back with what they say.
     pub seen: String,
+    /// The parent names the key that changes: it is a KSK or a CSK, and no ZSK.
+    pub is_of_parent: bool,
+    /// When a person chose the goal, `None` where nobody did.
+    pub chosen_at: Option<UnixSeconds>,
     /// The step is due, and its last tries failed, at least two in a row.
     pub failing: bool,
     pub waits: Vec<StepWait>,
@@ -100,6 +105,10 @@ pub struct StepWait {
     pub kind: StepWaitKind,
     pub proved: Duration,
     pub needed: Duration,
+    /// The time of this wait counts now. It stands still where it is over, where a server did not confirm at
+    /// the last look, and where that look had no time. In a freeze the wait for the old key alone counts. A
+    /// clock that is in doubt stops no wait, but it lets none end.
+    pub is_running: bool,
     pub is_over: bool,
 }
 

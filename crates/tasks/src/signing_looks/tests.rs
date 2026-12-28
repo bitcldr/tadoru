@@ -102,9 +102,9 @@ fn key_file(keys: &[(KeyRole, RolloverState)]) -> KeyFile {
     let key = |(role, state): &(KeyRole, RolloverState)| {
         StoredKey::generate(algorithm, *role, *state).unwrap()
     };
-    let mode = match keys.len() {
-        1 => KeyMode::Csk,
-        _ => KeyMode::KskZsk,
+    let mode = match keys.iter().all(|(role, _)| *role == KeyRole::Csk) {
+        true => KeyMode::Csk,
+        false => KeyMode::KskZsk,
     };
     let keys = keys.iter().map(key).collect();
     let apex = name("example.test");
@@ -665,6 +665,8 @@ enum Shows {
     Behind(u32),
     /// Nothing comes back to any question.
     Silent,
+    /// The keys of the file, and an SOA record with the signature of the first one alone.
+    OldSignature,
     /// The keys of the file, where the time ended before each signature over the SOA was tried.
     NotEnded,
     /// Nothing, because this host has no route to the server.
@@ -814,16 +816,22 @@ impl Net {
         };
         let soa = Some(SignedBy {
             ended: shows != Shows::NotEnded,
+            keys: match shows {
+                Shows::OldSignature => signers[..1].to_vec(),
+                _ => signers.to_vec(),
+            },
             ..by(Serial::new(serial))
         });
         // The set of the keys has the signature of the KSK or the CSK alone, as a server gives it.
         let of_the_set = keys.iter().filter(|key| key.flags().secure_entry_point());
         let set = match shows {
-            Shows::Keys | Shows::Behind(_) | Shows::NotEnded => KeysReply::Set(SignedBy {
-                what: keys.to_vec(),
-                keys: of_the_set.cloned().collect(),
-                ended: true,
-            }),
+            Shows::Keys | Shows::Behind(_) | Shows::NotEnded | Shows::OldSignature => {
+                KeysReply::Set(SignedBy {
+                    what: keys.to_vec(),
+                    keys: of_the_set.cloned().collect(),
+                    ended: true,
+                })
+            }
             Shows::NoKeys => KeysReply::NoSet,
             #[cfg(debug_assertions)]
             Shows::OldSet => {

@@ -12,7 +12,7 @@ use resolver::look::{
     ApexDenial, Delivery, Heard, LOOK_SENDS, LookBudget, Missing, ParentMissing, ParentReply,
     ServerQuestion, ServerReply, Unasked, ZoneAddresses,
 };
-use signer::{FirstDs, first_ds_key};
+use signer::{FirstDs, Word, first_ds_key};
 use state::{DsTtlSeen, WaitKind};
 use tadoru_core::{LookSources, RolloverWait, ServerOrigin, UnixSeconds, ZoneLook, ZoneServer};
 use tokio::sync::mpsc;
@@ -251,6 +251,8 @@ pub(super) async fn look<N: Network, S: Store>(
     if taken().any(|server| !kept.confirmed.contains(&server)) {
         blocking(&writer, &mut rows, |writer, rows| writer.cut_first(rows)).await;
     }
+    let confirms_first =
+        matches!(&judged, Ok(FirstDs::Waits(wait)) if wait.word() == Word::Confirms);
     if let Ok(judged) = judged {
         blocking(&writer, &mut rows, move |writer, rows| {
             writer.conclude(rows, &judged, answered, now);
@@ -268,6 +270,7 @@ pub(super) async fn look<N: Network, S: Store>(
         parent: writer.parent_after(&parent),
         zone: seen,
         look: answered,
+        confirms_first,
         wall: wall.map(UnixSeconds::of),
         confirmed: kept.confirmed_waits,
         of_step: kept.of_step,

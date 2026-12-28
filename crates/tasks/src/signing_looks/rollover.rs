@@ -42,6 +42,8 @@ pub(super) struct Shown {
     pub(super) parent: ParentSeen,
     /// The clock right after the last answer.
     pub(super) look: Option<WaitLook>,
+    /// Each server of the zone confirms the wait for the first DS at this look.
+    pub(super) confirms_first: bool,
     /// The time of the host, where its clock could be read.
     pub(super) wall: Option<UnixSeconds>,
     /// What confirmed at the look before.
@@ -212,6 +214,7 @@ impl<S: Store> Writer<S> {
         };
         for wait in &mut of_needs {
             wait.is_over = !left.iter().any(|need| step_kind(need.kind()) == wait.kind);
+            wait.is_running &= !wait.is_over;
         }
         if next_step == NextStep::AskGoal && !std::mem::replace(&mut of_step.asked_for_goal, true) {
             tracing::warn!(
@@ -228,10 +231,12 @@ impl<S: Store> Writer<S> {
         };
         let step = (stage != RolloverStage::Idle).then(|| StepLook {
             seen: self.zone.step_mark(),
+            is_of_parent: matches!(stage, RolloverStage::KskDoubled | RolloverStage::CskDoubled),
+            chosen_at: self.zone.goal.as_ref().map(|goal| goal.since),
             failing: false,
             waits: of_needs
                 .into_iter()
-                .chain(self.old_key_wait(rows))
+                .chain(self.old_key_wait(rows, shown.confirms_first))
                 .collect(),
             missing: Vec::new(),
             more_missing: 0,
@@ -266,7 +271,9 @@ impl<S: Store> Writer<S> {
     }
 
     /// In a cancel, the wait after which the DS of the old key can go to the parent, `None` where it is over.
-    fn old_key_wait(&self, rows: &Rows) -> Option<StepWait> {
+    /// `confirms` says that this look confirms it. A look that could not judge it leaves its row as it was. It
+    /// counts in a freeze too, because it is no step.
+    fn old_key_wait(&self, rows: &Rows, confirms: bool) -> Option<StepWait> {
         self.first_goal()?;
         let is_ready = rows.ready.is_some() && rows.ready == first_ds_key(&self.zone.file).ok();
         let mut waits = rows.waits.iter();
@@ -275,6 +282,7 @@ impl<S: Store> Writer<S> {
             kind: StepWaitKind::OldKey,
             proved: Duration::from_millis(row.map_or(0, |row| row.proved_ms)),
             needed: FIRST_DS_WAIT,
+            is_running: confirms && row.is_some_and(runs),
             is_over: false,
         })
     }
@@ -373,6 +381,12 @@ fn step_kind(kind: signer::WaitKind) -> StepWaitKind {
     }
 }
 
+/// Whether the time of the wait `row` counts. A look that confirms the wait and has a time writes its boot, and
+/// each other one takes the boot away.
+fn runs(row: &SigningWait) -> bool {
+    row.boot_id != [0; 16]
+}
+
 /// The wait of `need` with the time that its row in `rows` has. One with no row has none.
 fn step_wait(need: &Need, rows: &[SigningWait]) -> StepWait {
     let row = rows.iter().find(|row| row.kind == row_kind(need.kind()));
@@ -380,6 +394,7 @@ fn step_wait(need: &Need, rows: &[SigningWait]) -> StepWait {
         kind: step_kind(need.kind()),
         proved: Duration::from_millis(row.map_or(0, |row| row.proved_ms)),
         needed: row.map_or(need.length(), |row| Duration::from_millis(row.needed_ms)),
+        is_running: row.is_some_and(runs),
         is_over: false,
     }
 }

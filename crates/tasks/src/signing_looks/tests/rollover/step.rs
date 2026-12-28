@@ -539,3 +539,106 @@ async fn the_report_has_the_marks_of_what_it_saw() {
         assert_eq!(report.sources.mark, zone.sources_mark());
     }
 }
+
+/// The report says whether the parent names the key that changes, and when a person chose the goal.
+/// Breaks: a ZSK is one of the parent. Each step is. A step with no goal has a time.
+#[tokio::test]
+async fn the_report_says_whose_key_changes_and_since_when() {
+    for (file, is_of_parent) in [(rolling(), false), (doubled(), true)] {
+        let lab = Lab::new(file, &[(1, Shows::Keys)]);
+        lab.store.rollover.lock().unwrap().goal = None;
+        let step = lab.step().await;
+        assert_eq!((step.is_of_parent, step.chosen_at), (is_of_parent, None));
+        let since = UnixSeconds::new(1_790_000_123);
+        let chosen = SigningRollover {
+            since,
+            ..goal(GoalChoice::Finish)
+        };
+        lab.store.rollover.lock().unwrap().goal = Some(chosen);
+        let step = lab.step().await;
+        assert_eq!(
+            (step.is_of_parent, step.chosen_at),
+            (is_of_parent, Some(since))
+        );
+    }
+}
+
+/// The time of a wait counts after a look that confirms it, and it stands still after one that does not, each
+/// wait by its own word. It also stands still once the wait is over, and where the look has no time. A freeze
+/// stops each one but the wait for the old key, whose time the first DS needs and no step.
+/// Breaks: each wait counts. The wait of the old key never does, or it goes by its row alone. A wait that is over
+/// runs. The freeze is not asked.
+#[tokio::test]
+async fn the_report_says_whether_a_wait_runs() {
+    let waits = async |lab: &Lab| -> Vec<_> {
+        let waits = lab.step().await.waits.into_iter();
+        waits.map(|wait| (wait.kind, wait.is_running)).collect()
+    };
+    let runs = async |lab: &Lab| -> Vec<bool> {
+        waits(lab).await.into_iter().map(|(_, runs)| runs).collect()
+    };
+    let freeze = |lab: &Lab| {
+        lab.store.rollover.lock().unwrap().frozen = Some(zone::journal::Frozen {
+            sequence: 1,
+            serial: Serial::new(SERIAL),
+            since: 1,
+        });
+    };
+    // A host whose boot does not read times no look.
+    let hide_the_boot = |lab: &mut Lab| lab.clock = lab.host.whole_clock(lab._dir.path(), 0);
+    let lab = Lab::new(rolling(), &[(1, Shows::Keys)]);
+    lab.step().await;
+    assert_eq!(runs(&lab).await, [true]);
+    lab.show(0, Shows::Silent);
+    assert_eq!(runs(&lab).await, [false]);
+    lab.show(0, Shows::Keys);
+    lab.step().await;
+    assert_eq!(runs(&lab).await, [true]);
+    let mut step = lab.look(100 * HOUR).await.report.step.unwrap();
+    let is_over = step.waits.remove(0);
+    assert!(is_over.is_over && !is_over.is_running, "{is_over:?}");
+
+    // The servers have the key set, and one has a signature of the old key alone.
+    let lab = Lab::new(
+        key_file(&[(KeyRole::Csk, Active), (KeyRole::Csk, Incoming)]),
+        &[(1, Shows::Keys), (2, Shows::Keys)],
+    );
+    lab.store.rollover.lock().unwrap().goal = Some(goal(GoalChoice::Finish));
+    let (dnskey, signature) = (StepWaitKind::Dnskey, StepWaitKind::Signature);
+    let of_zone = async |lab: &Lab| {
+        let mut waits = waits(lab).await;
+        waits.retain(|(kind, _)| *kind != StepWaitKind::Ds);
+        waits
+    };
+    assert_eq!(of_zone(&lab).await, [(dnskey, true), (signature, true)]);
+    lab.show(1, Shows::OldSignature);
+    assert_eq!(of_zone(&lab).await, [(dnskey, true), (signature, false)]);
+
+    let lab = Lab::new(rolling(), &[(1, Shows::Keys)]);
+    assert_eq!(runs(&lab).await, [true]);
+    freeze(&lab);
+    assert_eq!(runs(&lab).await, [false]);
+    let mut lab = Lab::new(rolling(), &[(1, Shows::Keys)]);
+    assert_eq!(runs(&lab).await, [true]);
+    hide_the_boot(&mut lab);
+    assert_eq!(runs(&lab).await, [false]);
+
+    let lab = Lab::cancel();
+    lab.store.held.lock().unwrap().as_mut().unwrap().ready = None;
+    lab.step().await;
+    assert_eq!(runs(&lab).await, [true, true]);
+    lab.show(0, Shows::Silent);
+    // The row keeps what an earlier look wrote, and it is no word of this one.
+    *lab.store.refuses.lock().unwrap() = Refuses::All;
+    assert_eq!(runs(&lab).await, [false, false]);
+    *lab.store.refuses.lock().unwrap() = Refuses::Nothing;
+    lab.step().await;
+    assert_eq!(runs(&lab).await, [true, false]);
+    lab.show(0, Shows::Keys);
+    freeze(&lab);
+    let old_key = async |lab: &Lab| waits(lab).await.pop().unwrap();
+    assert_eq!(old_key(&lab).await, (StepWaitKind::OldKey, true));
+    let mut lab = lab;
+    hide_the_boot(&mut lab);
+    assert_eq!(old_key(&lab).await, (StepWaitKind::OldKey, false));
+}
