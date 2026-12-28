@@ -2231,6 +2231,8 @@
       "ofAdmins": "The address, and the session or token, show to an administrator only.",
       "gone": "The audit no longer has this row.",
       "refused": "The server did not make this change, so no value changed.",
+      "shown": "What the person saw",
+      "said": "What the server said",
       "actions": "Filter by this row",
       "byWho": "Show only rows with the recorded name {{who}}",
       "byAction": "Show only this action: {{action}}",

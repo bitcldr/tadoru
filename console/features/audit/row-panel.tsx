@@ -42,7 +42,7 @@ type RowPanelProps = {
 }
 
 // One row of the audit in full, in the drawer of one item: who, how they came in, from where, on what, how
-// it ended, and the values of a change of the settings.
+// it ended, the values of a change of the settings, and what the person of an override read.
 export function RowPanel({ row, names, filters, admin, onFilter, onClose, finalFocus }: RowPanelProps) {
   const { t } = useTranslation()
   // The panel keeps its last row while it closes, so its text does not go away during the animation.
@@ -77,9 +77,11 @@ function RowBody({ row, names, admin }: { row: AuditRow; names: Names; admin: bo
   const now = read.data ?? row
   // The words of the server for a change of the settings, of records or of keys.
   const summary = now.ledger === "configuration" ? now.detail : undefined
+  // A change of the settings and an override have more than the list gives, so the panel waits for it.
+  const hasMore = now.revision != null || now.ledger === "overrides"
   let changes: ReactNode = null
   if (read.data === undefined) {
-    if (read.error === null) changes = now.revision == null ? null : <Loading rows={3} className="h-8" />
+    if (read.error === null) changes = hasMore ? <Loading rows={3} className="h-8" /> : null
     else if (read.error.status === 404) changes = <p className="text-muted-foreground">{t("audit.panel.gone")}</p>
     else changes = <PanelFailure problem={read.error} onRetry={() => void read.refetch()} busy={read.isFetching} />
   } else if (now.revision != null) changes = <Changes entry={read.data} />
@@ -93,6 +95,8 @@ function RowBody({ row, names, admin }: { row: AuditRow; names: Names; admin: bo
       ) : (
         <Part title={t("revisions.panel.changes")}>{changes}</Part>
       )}
+      <ServerText title={t("audit.panel.shown")} text={read.data?.shown} />
+      <ServerText title={t("audit.panel.said")} text={read.data?.said} />
       {summary ? (
         <Part title={t("revisions.panel.serverWords")}>
           <p className="text-muted-foreground wrap-anywhere">{summary}</p>
@@ -108,6 +112,17 @@ function Part({ title, children }: { title: string; children: ReactNode }) {
       <h3 className="text-base font-semibold">{title}</h3>
       {children}
     </section>
+  )
+}
+
+// A text of the server as the person of an override read it: plain text that keeps its lines. A DS record
+// has no space to break at, so a line breaks anywhere. A row with no such text shows no heading.
+function ServerText({ title, text }: { title: string; text: string | undefined }) {
+  if (!text) return null
+  return (
+    <Part title={title}>
+      <p className="wrap-anywhere whitespace-pre-wrap">{text}</p>
+    </Part>
   )
 }
 

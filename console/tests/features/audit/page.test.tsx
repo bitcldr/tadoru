@@ -3,7 +3,7 @@
 // revisions.test.tsx, and the pure rules theirs. Each assert compares a text, a number or a boolean.
 import assert from "node:assert/strict"
 
-import { screen, waitFor, within } from "@testing-library/react"
+import { cleanup, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { test } from "vitest"
 
@@ -383,6 +383,97 @@ test("a row opens with the keyboard and shows its values, and the focus goes bac
   await user.keyboard("{Escape}")
   await waitFor(() => assert.equal(screen.queryByRole("dialog") === null, true))
   assert.equal(document.activeElement === button, true)
+})
+
+// The forms of the server: one fact in each line, and the risk of the way in one line.
+const SAW = [
+  "example.org is held since 2026-12-27T08:10:00Z: the key file came from a backup or was here then.",
+  "The zone example-org asks for a signature.",
+  "",
+  `example.org IN DS 34505 13 2 ${"9F".repeat(32)}`,
+].join("\n")
+const RISK = "Validating clients refuse the zone while the parent or a cache has a DS record of it."
+
+// Opens the panel of an override whose entry has these fields.
+async function openOverride(fields: { shown?: string; said?: string }, parts: Partial<AuditRow> = {}) {
+  const row = auditRow({ row: "c-1", ledger: "overrides", action: "leave", object: "example.org", ...parts })
+  playServer({ list: () => json({ rows: [row] }), entry: () => json({ ...row, ...fields }) })
+  open()
+  await userEvent.setup().click(within(await findTable()).getByRole("button", { name: /Stopped the signing/ }))
+  const panel = await screen.findByRole("dialog", { name: words("audit.action.leave") })
+  await waitFor(() => assert.equal(panel.querySelectorAll('[data-slot="skeleton"]').length, 0))
+  return panel
+}
+
+const headingsOf = (panel: HTMLElement) =>
+  within(panel)
+    .queryAllByRole("heading", { level: 3 })
+    .map((heading) => heading.textContent)
+
+const textUnder = (panel: HTMLElement, title: string) =>
+  within(panel).getByRole("heading", { level: 3, name: title }).nextElementSibling
+
+test("an override shows what the person saw and what the server said, each with its lines", async () => {
+  const panel = await openOverride({ shown: SAW, said: RISK })
+  assert.deepEqual(headingsOf(panel), ["What the person saw", "What the server said"])
+  assert.equal(textUnder(panel, "What the person saw")?.textContent, SAW)
+  assert.equal(textUnder(panel, "What the server said")?.textContent, RISK)
+  for (const title of headingsOf(panel)) {
+    const classes = textUnder(panel, title)?.className.split(" ") ?? []
+    assert.equal(classes.includes("whitespace-pre-wrap") && classes.includes("wrap-anywhere"), true, title)
+  }
+})
+
+test("an override with one of the two texts, an empty one or none shows no heading for the rest", async () => {
+  for (const [fields, titles] of [
+    [{ shown: SAW }, ["What the person saw"]],
+    [{ said: RISK }, ["What the server said"]],
+    [{ shown: "", said: RISK }, ["What the server said"]],
+    [{}, []],
+  ] as const) {
+    const panel = await openOverride(fields)
+    assert.deepEqual(headingsOf(panel), titles)
+    cleanup()
+  }
+})
+
+test("a text of the server that looks like HTML stays text", async () => {
+  const html = '<img src=x onerror="alert(1)">\n<b>bold</b> &amp; {{name}}'
+  const panel = await openOverride({ shown: html, said: html })
+  assert.deepEqual(headingsOf(panel), ["What the person saw", "What the server said"])
+  for (const title of headingsOf(panel)) {
+    const text = textUnder(panel, title)
+    assert.equal(text?.textContent, html)
+    assert.equal(text?.childElementCount, 0)
+  }
+  assert.equal(panel.querySelectorAll("img, b").length, 0)
+})
+
+test("an override that a restore ended says that nobody knows if it was done, with both texts", async () => {
+  const panel = await openOverride({ shown: SAW, said: RISK }, { outcome: "unknown" })
+  assert.equal(within(panel).getAllByText("Not known if it was done").length, 1)
+  assert.deepEqual(headingsOf(panel), ["What the person saw", "What the server said"])
+})
+
+test("the panel of an override waits for its texts, and that of an action does not", async () => {
+  for (const [ledger, action, waits] of [
+    ["overrides", "leave", true],
+    ["acts", "cache-flush", false],
+  ] as const) {
+    const row = auditRow({ row: "c-1", ledger, action })
+    serve((_, path) => {
+      if (path === "/api/audit") return json({ rows: [row] })
+      if (path.startsWith("/api/audit/")) return new Promise<Response>(() => undefined)
+      return path === "/api/accounts" ? json([]) : undefined
+    })
+    open()
+    await userEvent
+      .setup()
+      .click(within(await findTable()).getByRole("button", { name: new RegExp(words(`audit.action.${action}`)) }))
+    const panel = await screen.findByRole("dialog")
+    assert.equal(panel.querySelectorAll('[data-slot="skeleton"]').length > 0, waits, ledger)
+    cleanup()
+  }
 })
 
 test("a row that is gone says so, and one that the server cannot read offers a retry", async () => {

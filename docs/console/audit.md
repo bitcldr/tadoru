@@ -83,6 +83,16 @@ each setting with its value before and after:
 - A very large change, and a row of an older Tadoru server, show the names of what changed, or only the words
   of the server.
 
+An override of signing has two more parts:
+
+- "What the person saw": what the server knew about the name when the person decided. Each fact has its own line,
+  such as the state of the zone and its DS records.
+- "What the server said": the risk that the server named for the way that the person took, or what it asked
+  the person to make sure of first.
+
+Both are the words of the server at that time, so they do not change later. If the result is "Not known if it was
+done", they still say what the person read before.
+
 "Revision 43" in the panel is a link to that revision in the tab "Revisions", where you can roll back to it.
 
 "Filter by this row" at the end of the panel shows only the rows with the same recorded name, of the same

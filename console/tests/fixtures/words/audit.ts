@@ -309,6 +309,8 @@ export const AUDIT_WORDS: readonly (readonly [string, string])[] = [
   ["audit.panel.ofAdmins", "The address, and the session or token, show to an administrator only."],
   ["audit.panel.gone", "The audit no longer has this row."],
   ["audit.panel.refused", "The server did not make this change, so no value changed."],
+  ["audit.panel.shown", "What the person saw"],
+  ["audit.panel.said", "What the server said"],
   ["audit.panel.actions", "Filter by this row"],
   ["audit.panel.byWho", "Show only rows with the recorded name {{who}}"],
   ["audit.panel.byAction", "Show only this action: {{action}}"],
