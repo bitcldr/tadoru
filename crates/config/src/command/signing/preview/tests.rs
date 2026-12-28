@@ -114,6 +114,27 @@ fn aside(dir: &tempfile::TempDir, at: &std::path::Path) -> std::path::PathBuf {
     aside
 }
 
+/// Wait until the file system gives a later time than the last change of `at`. Its clock moves in steps,
+/// of 10 ms on some kernels, and two changes in one step leave the same mark.
+fn past_the_mark_of(dir: &std::path::Path, at: &std::path::Path) {
+    use std::os::unix::fs::MetadataExt as _;
+    let changed = |path: &std::path::Path| {
+        let at = std::fs::symlink_metadata(path).unwrap();
+        (at.ctime(), at.ctime_nsec())
+    };
+    let (mark, probe) = (changed(at), dir.join("clock"));
+    let asked = Instant::now();
+    loop {
+        std::fs::write(&probe, "now").unwrap();
+        if changed(&probe) > mark {
+            return;
+        }
+        let waited = asked.elapsed();
+        assert!(waited < Duration::from_secs(30), "the clock stands still");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
 fn damage(dir: &tempfile::TempDir) {
     let mut octets = std::fs::read(journal(dir)).unwrap();
     let at = octets.len() - 40;
@@ -911,7 +932,9 @@ fn a_change_during_the_read_reads_again() {
         assert!(says(&shown, DELETE).is_err(), "{shown:?}");
         assert_eq!(reads, 2, "{place:?} comes back");
         let away = fixture.dir.path().join("away");
+        let root = fixture.dir.path().to_path_buf();
         let there_and_back: Rc<dyn Fn(usize)> = Rc::new(move |_| {
+            past_the_mark_of(&root, &at);
             std::fs::rename(&at, &away).unwrap();
             std::fs::rename(&away, &at).unwrap();
         });
@@ -928,7 +951,9 @@ fn a_change_during_the_read_reads_again() {
     assert_eq!(run(1, move_head).1, 2);
     manager.set_head(&id(), head);
 
+    let root = fixture.dir.path().to_path_buf();
     let touch: Rc<dyn Fn(usize)> = Rc::new(move |_| {
+        past_the_mark_of(&root, &path);
         let octets = std::fs::read(&path).unwrap();
         std::fs::remove_file(&path).unwrap();
         std::fs::write(&path, octets).unwrap();
