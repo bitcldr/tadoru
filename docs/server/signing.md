@@ -154,9 +154,24 @@ record, wait 7 days, or the largest TTL that the record had and 3 days where tha
 record refuses the zone.
 
 You can also run `--leave` to end the signing now. Resolvers that still have the DS record then refuse the
-zone. After `--leave` or `--delete-zone`, this version refuses to sign the same name again.
+zone.
 
 `enabled = false` at the top of `zone.toml` turns off the whole zone, and each name answers SERVFAIL.
+
+### Sign the name again
+
+After `--leave` or `--delete-zone`, the server does not sign the same name again at once. An administrator
+must first say that the old DS records are gone. With an old DS record at the parent or in a cache,
+resolvers that check signatures refuse the zone with its new key.
+
+1. If you removed the zone, add it again.
+2. Make sure that no server of the parent zone has the DS record of an old key.
+3. From the moment when the last server dropped it, wait 7 days. If the TTL of that record and 3 days are
+   longer, wait that time.
+4. Run `tadoru zone signing on <zone-id>`. The server refuses it, and the refusal gives a mark.
+5. Run `tadoru zone signing on <zone-id> --old-ds-is-gone <mark>`.
+
+[`tadoru zone`](cli.md#tadoru-zone) says more about the mark.
 
 ## Go back to an older build
 
