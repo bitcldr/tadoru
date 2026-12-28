@@ -251,12 +251,85 @@ pub(crate) mod hooks {
     /// such a test starts as a first start, with no part and no mark, as before any start of the
     /// witness.
     ///
+    /// A root that holds no file gets a copy of the files that this makes in an empty root, which one
+    /// make in a process gives: every step of every part takes most of the time of a short test. The
+    /// copy shares nothing with another root: its rows are the versions of the parts and three counters
+    /// at their start, so no identity and no time, and each file is new. A root that holds any file
+    /// gets its state file by the make itself, whose answer can depend on what stands there.
+    ///
     /// # Errors
     ///
     /// The errors of [`state_file`] and of [`witness_dropped`], each as a [`StoreError`].
     pub fn state_file_where_none(state_root: &Path) -> Result<(), StoreError> {
+        if holds_no_file(state_root)? {
+            return copied_into(state_root);
+        }
         if state_file_made(state_root)? {
             witness_dropped(state_root)?;
+        }
+        Ok(())
+    }
+
+    /// Whether `state_root` stands and holds nothing but directories, as before its first start, and no
+    /// generation that a start left.
+    pub(super) fn holds_no_file(state_root: &Path) -> Result<bool, StoreError> {
+        let failed = |error| StoreError::failed("looking at a state root", &error);
+        if !state_root.is_dir() || !crate::state_file::shows_a_first_start(state_root)? {
+            return Ok(false);
+        }
+        for entry in std::fs::read_dir(state_root).map_err(failed)? {
+            let kind = entry.and_then(|entry| entry.file_type()).map_err(failed)?;
+            if !kind.is_dir() {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// A file of a state root: its name, its mode and its bytes.
+    struct Made {
+        name: std::ffi::OsString,
+        mode: std::fs::Permissions,
+        bytes: Vec<u8>,
+    }
+
+    /// The files that [`state_file_made`] and [`witness_dropped`] leave in an empty state root.
+    fn made() -> Result<Vec<Made>, StoreError> {
+        let failed = |error| StoreError::failed("reading a state root of a test", &error);
+        let root = tempfile::tempdir().map_err(failed)?;
+        state_file_made(root.path())?;
+        witness_dropped(root.path())?;
+        let mut files = Vec::new();
+        for entry in std::fs::read_dir(root.path()).map_err(failed)? {
+            let entry = entry.map_err(failed)?;
+            files.push(Made {
+                name: entry.file_name(),
+                mode: entry.metadata().map_err(failed)?.permissions(),
+                bytes: std::fs::read(entry.path()).map_err(failed)?,
+            });
+        }
+        Ok(files)
+    }
+
+    /// Write the files of [`made`] into `state_root`, each as a new file.
+    fn copied_into(state_root: &Path) -> Result<(), StoreError> {
+        use std::io::Write as _;
+        static MADE: std::sync::OnceLock<Vec<Made>> = std::sync::OnceLock::new();
+        let files = match MADE.get() {
+            Some(files) => files,
+            None => {
+                let files = made()?;
+                MADE.get_or_init(|| files)
+            }
+        };
+        for made in files {
+            let path = state_root.join(&made.name);
+            std::fs::File::create_new(&path)
+                .and_then(|mut file| {
+                    file.set_permissions(made.mode.clone())?;
+                    file.write_all(&made.bytes)
+                })
+                .map_err(|error| StoreError::failed("copying a state root of a test", &error))?;
         }
         Ok(())
     }
@@ -868,3 +941,7 @@ pub use hooks::{
 };
 #[cfg(test)]
 pub(crate) use hooks::{ledger_through, witness_part_at};
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests;
