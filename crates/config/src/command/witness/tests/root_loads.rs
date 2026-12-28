@@ -354,8 +354,8 @@ fn crowded(live: &Live) -> usize {
         .filter(|zone| zone.origin() == zone::Origin::Operator)
         .cloned()
         .collect();
-    zones.extend(big_zones().iter().cloned());
-    let held: usize = zones.iter().map(|zone| zone.holds().count()).sum();
+    zones.extend(big_zones());
+    let held: usize = zones.iter().map(zone::Zone::records).sum();
     let room = zone::MAX_SET_RECORDS - held;
     assert!(room > 6 && room < 20, "room for {room}");
     let forged = zone::Zones::new(zones, zone::Served::Locally)
@@ -446,8 +446,8 @@ fn a_load_counts_the_held_zones_with_the_root() {
     let crate::command::journal::updates::Head::At { place, .. } = held_at else {
         panic!("the update left no head at its journal: {held_at:?}");
     };
-    zones.extend(big_zones().iter().cloned());
-    let held: usize = zones.iter().map(|zone| zone.holds().count()).sum();
+    zones.extend(big_zones());
+    let held: usize = zones.iter().map(zone::Zone::records).sum();
     let room = zone::MAX_SET_RECORDS - held;
     live.publish_zones(
         Arc::new(
@@ -516,7 +516,7 @@ fn crowd_of(live: &Live, extra: usize, big: &[zone::Zone]) -> Vec<zone::Zone> {
 
 /// The count of the records of `zones`.
 fn records_of(zones: &[zone::Zone]) -> usize {
-    zones.iter().map(|zone| zone.holds().count()).sum()
+    zones.iter().map(zone::Zone::records).sum()
 }
 
 /// Publish `zones` by hand with the cell of the process.
@@ -553,11 +553,11 @@ fn a_load_counts_the_published_set_where_a_held_replay_shrinks_it() {
         .submit_update(command("h1", add("h1", 9)), UnixSeconds::new(NOW + 160))
         .unwrap();
     let big = big_zones();
-    let room = zone::MAX_SET_RECORDS - records_of(&crowd_of(&live, 0, big));
+    let room = zone::MAX_SET_RECORDS - records_of(&crowd_of(&live, 0, &big));
     assert!(room > 6, "room for {room}");
     // The published `example.test` holds `room` hosts more than its files, so the published set is
     // at the bound, and the replay of the held zone, at its files with `h1`, is `room - 1` smaller.
-    publish_crowd(&live, crowd_of(&live, room, big));
+    publish_crowd(&live, crowd_of(&live, room, &big));
     hold_example(&manager);
     let before = root_standing(&manager, &live);
     let refused = load_root(
@@ -587,7 +587,7 @@ fn a_load_counts_the_published_set_where_a_held_replay_shrinks_it() {
 fn a_load_counts_the_held_set_without_the_copy_before() {
     let (_dir, manager, live) = rooted();
     let big = big_zones();
-    let room = zone::MAX_SET_RECORDS - records_of(&crowd_of(&live, 0, big));
+    let room = zone::MAX_SET_RECORDS - records_of(&crowd_of(&live, 0, &big));
     assert!(room > 6, "room for {room}");
     load_root(
         &manager,
@@ -601,7 +601,7 @@ fn a_load_counts_the_held_set_without_the_copy_before() {
         .zones()
         .submit_update(command("h1", add("h1", 9)), UnixSeconds::new(NOW + 160))
         .unwrap();
-    publish_crowd(&live, crowd_of(&live, 0, big));
+    publish_crowd(&live, crowd_of(&live, 0, &big));
     hold_example(&manager);
     let before = root_standing(&manager, &live);
     let refused = load_root(
@@ -630,7 +630,7 @@ fn a_load_counts_the_held_set_without_the_copy_before() {
 fn a_load_beside_a_held_replay_past_the_bound_on_its_own_counts_the_published_set() {
     let (_dir, manager, live) = rooted();
     let big = big_zones();
-    let room = zone::MAX_SET_RECORDS - records_of(&crowd_of(&live, 0, big));
+    let room = zone::MAX_SET_RECORDS - records_of(&crowd_of(&live, 0, &big));
     assert!(room > 6, "room for {room}");
     // `room + 1` updates, each of one record, so the replay of `example.test` at its files passes
     // the bound beside a published set at `room` below it.
@@ -644,7 +644,7 @@ fn a_load_beside_a_held_replay_past_the_bound_on_its_own_counts_the_published_se
             )
             .unwrap();
     }
-    publish_crowd(&live, crowd_of(&live, 0, big));
+    publish_crowd(&live, crowd_of(&live, 0, &big));
     hold_example(&manager);
     let loaded = load_root(
         &manager,

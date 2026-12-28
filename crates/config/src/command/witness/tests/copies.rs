@@ -565,7 +565,8 @@ fn a_copy_past_the_records_of_the_set_writes_nothing() {
         .filter(|zone| zone.origin() == zone::Origin::Operator)
         .cloned()
         .collect();
-    zones.extend(big_zones().iter().cloned());
+    // The one test of the bound that reads the million records.
+    zones.extend(read_big_zones());
     let held: usize = zones.iter().map(|zone| zone.holds().count()).sum();
     let room = zone::MAX_SET_RECORDS - held;
     assert!(room > 4 && room < 20, "room for {room}");
@@ -895,16 +896,29 @@ fn a_copy_that_the_zone_serves_raises_the_expire_of_the_row() {
     assert_eq!(row_of_disk(&dir).unwrap().max_expire, Some(WEEK));
 }
 
-/// Ten zones of 99,999 records each, `big0.test` to `big9.test`, which bring a set near
-/// `zone::MAX_SET_RECORDS`. A process reads them once, because the read of a million lines takes most of
-/// the time of a test, and nothing changes a zone after its read.
-pub(super) fn big_zones() -> &'static [zone::Zone] {
-    static READ: std::sync::OnceLock<Vec<zone::Zone>> = std::sync::OnceLock::new();
-    READ.get_or_init(read_big_zones)
+/// The records of each zone of [`big_zones`] and [`read_big_zones`].
+const BIG: usize = 99_999;
+
+/// Ten zones that count 99,999 records each, `big0.test` to `big9.test`, which bring a set near
+/// `zone::MAX_SET_RECORDS`. Each holds three records and states the others, because the read of a
+/// million lines takes most of the time of a test, and the budget reads the count alone.
+pub(super) fn big_zones() -> Vec<zone::Zone> {
+    (0..10)
+        .map(|at| counting(&format!("big{at}"), BIG))
+        .collect()
 }
 
+/// A zone `label.test` that holds its SOA, its NS and the address of its server, and counts
+/// `records` records.
+pub(super) fn counting(label: &str, records: usize) -> zone::Zone {
+    let zone = small_zone(label, "");
+    let held = zone.records();
+    zone::testing::with_stated_records(zone, records - held)
+}
+
+/// The zones of [`big_zones`] with every record read.
 fn read_big_zones() -> Vec<zone::Zone> {
-    let hosts: String = (0..99_996)
+    let hosts: String = (0..BIG - 3)
         .map(|host| {
             format!(
                 "h{host} IN A 10.{}.{}.{}\n",
@@ -915,16 +929,18 @@ fn read_big_zones() -> Vec<zone::Zone> {
         })
         .collect();
     (0..10)
-        .map(|at| {
-            let apex = format!("big{at}.test");
-            let text = format!(
-                "$TTL 300\n@ IN SOA ns admin 1 3600 600 604800 300\n@ IN NS ns\nns IN A 192.0.2.1\n\
-                 {hosts}"
-            );
-            let id = zone::ZoneId::new(&format!("big{at}-test")).unwrap();
-            zone::Zone::read(id, dns_proto::Name::from_text(&apex).unwrap(), &text).unwrap()
-        })
+        .map(|at| small_zone(&format!("big{at}"), &hosts))
         .collect()
+}
+
+/// A zone `label.test` with its SOA, its NS, the address of its server and `lines`.
+fn small_zone(label: &str, lines: &str) -> zone::Zone {
+    let text = format!(
+        "$TTL 300\n@ IN SOA ns admin 1 3600 600 604800 300\n@ IN NS ns\nns IN A 192.0.2.1\n{lines}"
+    );
+    let id = zone::ZoneId::new(&format!("{label}-test")).unwrap();
+    let apex = dns_proto::Name::from_text(&format!("{label}.test")).unwrap();
+    zone::Zone::read(id, apex, &text).unwrap()
 }
 
 /// Make the next write of the witness of `manager` fail before its commit.
@@ -1058,8 +1074,8 @@ fn a_held_zone_counts_with_its_replay_for_a_secondary_turned_off() {
     let crate::command::journal::updates::Head::At { place, .. } = at else {
         panic!("the update left no head at its journal: {at:?}");
     };
-    zones.extend(big_zones().iter().cloned());
-    let held: usize = zones.iter().map(|zone| zone.holds().count()).sum();
+    zones.extend(big_zones());
+    let held: usize = zones.iter().map(zone::Zone::records).sum();
     let room = zone::MAX_SET_RECORDS - held;
     assert!(room > 4 && room < 20, "room for {room}");
     live.publish_zones(

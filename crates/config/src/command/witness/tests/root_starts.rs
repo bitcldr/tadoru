@@ -493,25 +493,6 @@ fn a_start_with_larger_clamps_raises_the_row() {
     assert_eq!((raised.serial, raised.digest), (row.serial, row.digest));
 }
 
-/// A zone `fill.test` of `hosts` addresses beside its SOA, its NS and the address of its server.
-fn filler(hosts: usize) -> zone::Zone {
-    let lines: String = (0..hosts)
-        .map(|host| {
-            format!(
-                "h{host} IN A 10.{}.{}.{}\n",
-                host >> 16,
-                (host >> 8) & 255,
-                host & 255
-            )
-        })
-        .collect();
-    let text = format!(
-        "$TTL 300\n@ IN SOA ns admin 1 3600 600 604800 300\n@ IN NS ns\nns IN A 192.0.2.1\n{lines}"
-    );
-    let id = zone::ZoneId::new("fill-test").unwrap();
-    zone::Zone::read(id, Name::from_text("fill.test").unwrap(), &text).unwrap()
-}
-
 /// A start over `dir` at `now` of a build that takes a local root, with `between` given the
 /// snapshot of the running revision once it is built, before the replay of the start reads it.
 fn start_root_between(
@@ -563,9 +544,9 @@ fn a_start_past_the_combined_budget_takes_no_copy_and_keeps_the_witness() {
             .filter(|zone| zone.origin() == zone::Origin::Operator)
             .cloned()
             .collect();
-        zones.extend(big_zones().iter().take(9).cloned());
-        let held: usize = zones.iter().map(|zone| zone.holds().count()).sum();
-        zones.push(filler(zone::MAX_SET_RECORDS - held - ROOM - 3));
+        zones.extend(big_zones().into_iter().take(9));
+        let held: usize = zones.iter().map(zone::Zone::records).sum();
+        zones.push(counting("fill", zone::MAX_SET_RECORDS - held - ROOM));
         snapshot.zones = zone::Zones::unchecked(zones, zone::Served::Locally).unwrap();
         let root = verified_root(5, &root_lines(ROOM - 8));
         assert_eq!(root.received_len(), ROOM);
