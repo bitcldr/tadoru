@@ -21,6 +21,9 @@ pub(in crate::command) struct GenerationReplay {
     /// The zones whose journal was read and is proven wrong, those held stopped included. A later
     /// reading of the same octets gives the same.
     pub(super) damaged: Vec<ZoneId>,
+    /// The zones that the reading stopped for their journal, those held stopped before included. It
+    /// does not say whether one of them is frozen.
+    pub(super) unread: Vec<ZoneId>,
     /// The zones whose journal ends in a freeze that stands, with the freeze, published frozen.
     pub(super) frozen: Vec<(ZoneId, zone::journal::Frozen)>,
     /// The zones that the generation serves at their files: the reading replayed no journal of

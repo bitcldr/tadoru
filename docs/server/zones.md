@@ -852,18 +852,20 @@ a hand edit is then refused until its checkpoint, five minutes after it. An edit
 records and keeps the serial, or writes a serial behind one that the zone served, is taken. Its
 serial moves past the serial that the zone served, as [The serial](#the-serial) says.
 
-The server can stop a frozen zone, for example where the zone breaks a rule of the configuration. The
-log then says that the files wait until the stop ends and a thaw takes them. Your edits stay in the
-configuration root, and the server takes none of them. A save of another file does not touch them. A
-command that changes a file of the zone is refused, and the refusal says why the zone is stopped. End
-the stop first, then thaw the zone.
+The server can stop a frozen zone, for example where the zone breaks a rule of the configuration, or
+where its journal does not read. The log then says that the files wait until the stop ends and a thaw
+takes them. Your edits stay in the configuration root, and the server takes none of them. A save of
+another file does not touch them. A command that changes a file of the zone is refused, and the refusal
+says why the zone is stopped. End the stop first, then thaw the zone.
 
-`tadoru zone delete` and the console delete a frozen zone that is stopped, because it takes no thaw.
-The freeze goes with the zone. Each edit of its files that waited for the thaw goes too, and the answer
-gives the serial of the freeze. The server keeps a copy of each edited file in the directory
-`overwritten` of the state root. If you remove the directory of a frozen zone by hand, the zone is not
-deleted, also while it is stopped. Put the directory back. If the zone is stopped and you want it gone,
-run `tadoru zone delete`.
+`tadoru zone delete` and the console delete a frozen zone that is stopped, because it takes no thaw. So
+does the override of the signing of a name, where you choose to delete the zone. The freeze goes with
+the zone. Each edit of its files that waited for the thaw goes too. `tadoru zone delete` and the answer
+of `DELETE /api/zones/{id}` give the serial of the freeze. A rollback to a revision without the zone
+deletes it too, and only the log then gives the serial. The server keeps a copy of each edited file in
+the directory `overwritten` of the state root. If you remove the directory of a frozen zone by hand,
+the zone is not deleted, also while it is stopped. Put the directory back. If the zone is stopped and
+you want it gone, run `tadoru zone delete`.
 
 Do not rename the directory of a frozen zone. While its directory is gone, every new zone directory
 waits and a command that makes a zone is refused. The thaw names the new directory and asks you to

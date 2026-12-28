@@ -504,7 +504,7 @@ fn a_frozen_zone_that_the_start_stops_is_not_kept_frozen() {
     let back = on_another("back", Payload::Rollback { to: made });
     assert!(back.contains("takes no rollback of its files"), "{back}");
     let refused = on_another("whole", edit);
-    assert!(refused.contains("ends in a freeze"), "{refused}");
+    assert!(refused.contains("it was frozen before"), "{refused}");
     drop(manager);
     let manager = stopped(&dir);
     let cut = manager.stopped().decide_cut(&example_test(), None);

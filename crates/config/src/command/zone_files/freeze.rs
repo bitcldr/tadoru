@@ -962,9 +962,10 @@ pub(crate) enum Held {
     /// its stop and its way out. Its files wait for a statement of the operator and a
     /// start, because the journal can have lost a freeze.
     Doubted(String),
-    /// The journal of the zone ends in this freeze, and this process stops the zone, for whatever
-    /// cause. Its files wait as those of a frozen zone, but it takes no thaw while it is stopped. Only
-    /// its deletion passes, because a stop that comes back at each start leaves no other way.
+    /// The journal of the zone ended in this freeze at its last whole reading, and this process stops
+    /// the zone, for whatever cause. Its files wait as those of a frozen zone, but it takes no thaw
+    /// while it is stopped. Only its deletion passes, because a stop that comes back at each start
+    /// leaves no other way.
     Stopped(Frozen),
 }
 
@@ -977,14 +978,22 @@ pub(in crate::command) struct Freezes {
 }
 
 impl Freezes {
-    /// Take `all`, the freezes that the journals say, in the place of the ones before.
+    /// Take `all`, the freezes that the journals say, in the place of the ones before. The reading
+    /// stopped each zone of `unread` for a journal that did not read. It says nothing of a thaw, so the
+    /// freeze known before stays.
     pub(in crate::command) fn replace(
         &mut self,
         all: &[(zone::ZoneId, Frozen)],
-        is_stopped: impl Fn(&zone::ZoneId) -> bool,
+        unread: &[zone::ZoneId],
+        stopped: &std::collections::HashMap<zone::ZoneId, std::sync::Arc<str>>,
     ) {
+        let known = |zone| self.standing.get(zone).or_else(|| self.stopped.get(zone));
+        let kept = unread.iter().map(|zone| (zone, known(zone)));
+        let kept = kept.filter_map(|(zone, frozen)| Some((zone.clone(), *frozen?)));
+        let kept: Vec<_> = kept.collect();
         let all = all.iter().cloned();
-        (self.stopped, self.standing) = all.partition(|(zone, _)| is_stopped(zone));
+        (self.stopped, self.standing) = all.partition(|(zone, _)| stopped.contains_key(zone));
+        self.stopped.extend(kept);
     }
 
     /// Whether the files of `zone` wait for a freeze here.

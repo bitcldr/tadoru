@@ -2393,6 +2393,7 @@ impl crate::command::Locked<'_> {
         out.copies = self.kept_copies(&unserved);
         // A zone whose journal this reading does not know can break a rule by its stop alone.
         let known = journal_stops.len() == out.damaged.len();
+        out.unread = journal_stops.iter().map(|(id, _)| id.clone()).collect();
         let broken = |error: CommandError| match known {
             true => Unreplayed::Refused(error),
             false => Unreplayed::Unread(error),
@@ -2448,12 +2449,11 @@ impl crate::command::Locked<'_> {
             |stopped| {
                 self.zone_book()
                     .differing_extend(replay.differing.iter().cloned());
-                // The freezes as the journals of this generation say, which every operator's zone
-                // of it was read for. The ones of zones that this process holds stopped stay apart.
+                // As the journals of this generation say, and as known before where one did not read.
                 self.frozen
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .replace(&replay.frozen, |id| stopped.contains_key(id));
+                    .replace(&replay.frozen, &replay.unread, stopped);
                 self.frozen_read
                     .store(true, std::sync::atomic::Ordering::Release);
             },
@@ -2789,7 +2789,7 @@ impl crate::command::Locked<'_> {
             self.frozen
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .replace(&replayed.frozen, |id| stopped.contains_key(id));
+                .replace(&replayed.frozen, &[], stopped);
             self.frozen_read
                 .store(true, std::sync::atomic::Ordering::Release);
         });

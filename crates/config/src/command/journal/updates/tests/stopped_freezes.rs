@@ -1,14 +1,15 @@
-//! A frozen zone that this process stops for another cause than its journal: its files wait as they
+//! A frozen zone that this process stops, for its journal or for another cause: its files wait as they
 //! waited before the stop, and only a deletion passes.
 
 use super::*;
+use crate::command::journal::hooks::updates::NO_ROOM_FOR;
 use crate::command::zone_files::freeze::Held;
 use crate::watcher::{Reconciled, Reconciler};
 
 const META: &str = "zones/example-test/zone.toml";
 const RECORDS: &str = "zones/example-test/records.zone";
 /// What the hold says of the freeze, whatever the command.
-const HOLD: &str = "is stopped (a test) and its journal ends in a freeze";
+const HOLD: &str = "is stopped (a test) and it was frozen before";
 
 /// A frozen zone that its process stopped, after a save of another file passed. Gives the serial of
 /// its freeze.
@@ -150,7 +151,9 @@ fn a_command_changes_no_stopped_frozen_zone() {
         content: "name = \"moved.test.\"\n".into(),
     };
     let refused = refused_edit(&manager, "new", new);
-    assert!(refused.contains("zones/example-test/"), "{refused}");
+    let gone = "zone example-test, which is stopped and frozen, is gone";
+    assert!(refused.contains(gone), "{refused}");
+    assert!(refused.contains(HOLD), "{refused}");
 }
 
 /// The deletion passes, the log says what goes with the zone, and nothing of the freeze stays in the
@@ -213,4 +216,120 @@ fn a_rollback_of_another_file_keeps_the_hold_of_a_stopped_zone() {
         manager.files_held(&example_test()),
         Held::Stopped(_)
     ));
+}
+
+/// How the journal of the frozen zone does not read.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Unread {
+    /// Octets of no frame stand after the freeze.
+    Damaged,
+    /// The file is whole, and each read of it fails.
+    Fails,
+    /// The file is not there.
+    Gone,
+}
+
+impl Unread {
+    fn begins(self, dir: &tempfile::TempDir) {
+        match self {
+            Self::Damaged => {
+                let mut bytes = std::fs::read(journal(dir)).unwrap();
+                bytes.extend_from_slice(&[0xff; 64]);
+                std::fs::write(journal(dir), bytes).unwrap();
+            }
+            Self::Fails => NO_ROOM_FOR.set(Some("example-test/updates.jnl".into())),
+            Self::Gone => std::fs::remove_file(journal(dir)).unwrap(),
+        }
+    }
+}
+
+fn save_of_another_file(manager: &ConfigManager, name: &str, at: i64) {
+    let other = Payload::CreateFile {
+        path: format!("notes/{name}.md").into(),
+        content: "y\n".into(),
+    };
+    generation(manager, name, other, at);
+}
+
+/// The save that finds the journal unread stops the zone, and keeps the freeze that the process knew.
+/// So no save after it writes over an edit, no pass takes one, and a removed directory deletes nothing.
+/// Break: a generation keeps only the freezes that it read.
+#[test]
+fn a_save_that_cannot_read_the_journal_keeps_the_hold_of_its_freeze() {
+    for unread in [Unread::Damaged, Unread::Fails, Unread::Gone] {
+        let (dir, manager, live, frozen) = frozen_serving();
+        let manager = Arc::new(manager);
+        let edits = [META, RECORDS].map(|path| (path, edited_by_hand(&dir, path)));
+        unread.begins(&dir);
+        for (name, at) in [("first", 310), ("second", 320)] {
+            save_of_another_file(&manager, name, at);
+            assert!(example_served(&live).stopped().is_some(), "{unread:?}");
+            let held = manager.files_held(&example_test());
+            assert_eq!(held, Held::Stopped(frozen), "{unread:?} {name}");
+            for (path, text) in &edits {
+                assert_eq!(
+                    on_disk(&dir, path).as_ref(),
+                    Some(text),
+                    "{unread:?} {name}"
+                );
+            }
+            assert_eq!(copies(&dir), [""; 0], "{unread:?} {name}");
+        }
+        let running = manager.generations.current().unwrap();
+        let done = pass(&manager);
+        assert_eq!(done.waiting, [example_test()], "{unread:?}: {done:?}");
+        std::fs::remove_dir_all(dir.path().join("config/zones/example-test")).unwrap();
+        let done = pass(&manager);
+        assert_eq!(done.waiting, [example_test()], "{unread:?}: {done:?}");
+        assert_eq!(
+            manager.generations.current().unwrap(),
+            running,
+            "{unread:?}"
+        );
+        NO_ROOM_FOR.set(None);
+    }
+}
+
+/// The same for a zone that this process stopped before for another cause, whose journal does not
+/// read from then on.
+#[test]
+fn a_stopped_zone_whose_journal_does_not_read_later_keeps_its_hold() {
+    for unread in [Unread::Damaged, Unread::Fails] {
+        let (dir, manager, _serial) = stopped_while_frozen();
+        let held = manager.files_held(&example_test());
+        let text = edited_by_hand(&dir, META);
+        unread.begins(&dir);
+        save_of_another_file(&manager, "first", 310);
+        assert_eq!(manager.files_held(&example_test()), held, "{unread:?}");
+        NO_ROOM_FOR.set(None);
+        // One read that failed is no end of the freeze, and one that works finds it again.
+        save_of_another_file(&manager, "second", 320);
+        assert_eq!(manager.files_held(&example_test()), held, "{unread:?}");
+        assert_eq!(on_disk(&dir, META), Some(text), "{unread:?}");
+        generation(&manager, "delete", whole_deletion(), 330);
+        assert_eq!(
+            manager.files_held(&example_test()),
+            Held::Free,
+            "{unread:?}"
+        );
+    }
+}
+
+/// A reading that works and gives no freeze ends the hold, also of a stopped zone. One that did not
+/// work gives no hold to a zone that had none.
+#[test]
+fn only_a_reading_that_works_ends_the_hold() {
+    let (_dir, manager, _serial) = stopped_while_frozen();
+    let held = manager.files_held(&example_test());
+    let settled = |unread: &[ZoneId]| {
+        let mut freezes = manager.frozen.lock().unwrap();
+        let stopped = [(example_test(), Arc::from("a test"))].into();
+        freezes.replace(&[], unread, &stopped);
+    };
+    settled(&[example_test()]);
+    assert_eq!(manager.files_held(&example_test()), held);
+    settled(&[]);
+    assert_eq!(manager.files_held(&example_test()), Held::Free);
+    settled(&[example_test()]);
+    assert_eq!(manager.files_held(&example_test()), Held::Free);
 }

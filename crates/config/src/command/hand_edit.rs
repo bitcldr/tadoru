@@ -525,17 +525,16 @@ impl ConfigManager {
             .filter(|id| Some(id) != leaves);
         for id in frozen {
             let held = self.files_held(&id);
-            let doubted = match &held {
-                Held::Frozen(_) => None,
-                Held::Doubted(way_out) => Some(way_out.clone()),
-                Held::Stopped(_) => Some(self.says_stopped_in_freeze(&id, "waits")),
-                // Before the replay, a zone with a journal can still be frozen.
-                Held::Unread(why) if self.holds_witness() => Some(format!(
-                    "Nothing of it is taken before the replay of the start reads its journal \
-                     ({why}): make the zone again once the start has replayed the journals"
-                )),
-                Held::Unread(_) | Held::Free => continue,
+            // Before the replay of a process with a serial witness, a zone with a journal can still be
+            // frozen.
+            let waits = match &held {
+                Held::Frozen(_) | Held::Doubted(_) | Held::Stopped(_) => true,
+                Held::Unread(_) => self.holds_witness(),
+                Held::Free => false,
             };
+            if !waits {
+                continue;
+            }
             let there = super::zone_files::freeze::directory_there(root, &id).map_err(|error| {
                 refusal(
                     self,
@@ -548,16 +547,31 @@ impl ConfigManager {
                 )
             })?;
             if !there {
-                let problem = match doubted {
-                    None => format!(
+                let gone = |which: &str, way_out: &str| {
+                    format!(
+                        "zone {new} is new while the directory of zone {id}, {which}, is gone from \
+                         the configuration root, so it can be that zone moved. Move the directory \
+                         back to zones/{id}/ first. {way_out}"
+                    )
+                };
+                let uncertain = "whose freeze state is not certain";
+                let problem = match &held {
+                    Held::Frozen(_) | Held::Free => format!(
                         "zone {new} is new while the directory of frozen zone {id} is gone from \
                          the configuration root, so it can be that zone moved. Move the directory \
                          back to zones/{id}/ and thaw it first with tadoru zone thaw {id}"
                     ),
-                    Some(way_out) => format!(
-                        "zone {new} is new while the directory of zone {id}, whose freeze state is \
-                         not certain, is gone from the configuration root, so it can be that zone \
-                         moved. Move the directory back to zones/{id}/ first. {way_out}"
+                    Held::Doubted(way_out) => gone(uncertain, way_out),
+                    Held::Stopped(_) => gone(
+                        "which is stopped and frozen",
+                        &self.says_stopped_in_freeze(&id, "waits"),
+                    ),
+                    Held::Unread(why) => gone(
+                        uncertain,
+                        &format!(
+                            "Nothing of it is taken before the replay of the start reads its journal \
+                             ({why}): make the zone again once the start has replayed the journals"
+                        ),
                     ),
                 };
                 return Err(refusal(self, &id, &problem));
@@ -1363,11 +1377,10 @@ pub(super) fn doubted(id: &zone::ZoneId, what: &str, way_out: &str) -> String {
     format!("zone {id} {what} while its freeze state is not certain: {way_out}")
 }
 
-/// The words of a refusal of zone `id`, which is stopped for `reason` and whose journal ends in a freeze:
+/// The words of a refusal of zone `id`, which is stopped for `reason` and was frozen before:
 /// `what` it takes not, then what `cut` says of the way back to the freeze.
 fn stopped_in_freeze(id: &zone::ZoneId, reason: &str, cut: &FreezeCut, what: &str) -> String {
-    let stands =
-        format!("zone {id} is stopped ({reason}) and its journal ends in a freeze, so it {what}");
+    let stands = format!("zone {id} is stopped ({reason}) and it was frozen before, so it {what}");
     match cut {
         FreezeCut::Keeps => format!(
             "{stands}. With the server stopped, cut the journal back to the freeze with tadoru zone \

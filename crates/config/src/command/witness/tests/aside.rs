@@ -59,7 +59,7 @@ fn a_stop_of_the_witness_leaves_a_whole_frozen_journal_in_its_place() {
     let stop = stop_in(&live, "lab-test").unwrap().unwrap();
     assert!(stop.starts_with("witness-fenced"), "{stop}");
     let edit = refused_edit(&dir, &manager, NOW + 210);
-    assert!(edit.contains("ends in a freeze"), "{edit}");
+    assert!(edit.contains("it was frozen before"), "{edit}");
     drop((manager, live));
     keeps_the_journal(refused_commands(&dir));
     keeps_the_journal([edit]);

@@ -95,7 +95,7 @@ async fn a_deletion_of_a_stopped_frozen_zone_names_its_freeze() {
     let patch = send("PATCH", "/api/zones/frozen-zone", &json, off);
     let (status, _, body) = call(&router, patch).await;
     assert_ne!(status, StatusCode::OK, "{body}");
-    assert!(body.contains("ends in a freeze"), "{body}");
+    assert!(body.contains("it was frozen before"), "{body}");
 
     let keyed = [("idempotency-key", "delete-frozen")];
     let delete = || send("DELETE", "/api/zones/frozen-zone", &keyed, "");
