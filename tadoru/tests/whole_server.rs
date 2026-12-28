@@ -50,6 +50,9 @@ mod scratch;
 mod server;
 #[path = "whole_server/signed.rs"]
 mod signed;
+#[cfg(debug_assertions)]
+#[path = "whole_server/signing_health.rs"]
+mod signing_health;
 #[path = "whole_server/transports.rs"]
 mod transports;
 #[path = "whole_server/upstream.rs"]

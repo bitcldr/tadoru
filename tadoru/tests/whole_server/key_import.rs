@@ -60,7 +60,7 @@ impl Own {
 }
 
 /// What `tadoru zone signing` with `words` says on both outputs, and whether it succeeded.
-fn signing(root: &Root, words: &[&str], input: Stdio) -> (bool, String) {
+pub fn signing(root: &Root, words: &[&str], input: Stdio) -> (bool, String) {
     let temporary = root.node.dir.join("temporary");
     std::fs::create_dir_all(&temporary).expect("a directory");
     let output = Command::new(NEW)
