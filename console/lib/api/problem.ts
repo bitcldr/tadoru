@@ -49,6 +49,9 @@ export type Problem = {
   // A 409 catalog-moved of a release of a secondary catalog carries the plan
   // that waits now, or null where none waits.
   held?: HeldPlan | null
+  // A refusal to turn on the signing of a name whose signing ended before
+  // (PUT /api/zones/{id}/signing) names each earlier end.
+  old_ds_ends?: OldDsEnds
 }
 
 // One list of a 403 needs-admin: its id, and the reach that the change gives
@@ -71,6 +74,15 @@ export type HeldPlan = {
   changes: number
   members: number
 }
+
+// One earlier end of the signing of a name: what ended it, `leave` or
+// `delete`, and when, in seconds since 1970. A newer server can name another
+// way, so `action` stays a string.
+export type OldDsEnd = { action: string; at: number; command: string }
+
+// The first ends, how many more there are, and the mark of all of them. The
+// server gives the mark to an administrator alone.
+export type OldDsEnds = { ends: readonly OldDsEnd[]; more: number; mark?: string }
 
 const PROBLEM_CONTENT_TYPE = "application/problem+json"
 
@@ -223,6 +235,8 @@ function readProblem(value: unknown): Problem | undefined {
   if (uses.length > 0) problem.used_by = uses
   const held = heldPlan(fields.held)
   if (held !== undefined) problem.held = held
+  const ends = oldDsEnds(fields.old_ds_ends)
+  if (ends !== undefined) problem.old_ds_ends = ends
   const { counts } = fields
   if (typeof counts === "object" && counts !== null && !Array.isArray(counts)) {
     problem.counts = counts as Record<string, unknown>
@@ -265,3 +279,26 @@ function heldPlan(value: unknown): HeldPlan | null | undefined {
   if (typeof adds !== "number" || typeof removes !== "number" || typeof changes !== "number") return undefined
   return { reason, serial, digest, adds, removes, changes, members }
 }
+
+const ENDS_MARK = /^[0-9a-f]{32}$/
+
+// The earlier ends of a signing. A person answers for each one of them, so a
+// part that does not read drops the whole, and the words of the server, which
+// name the same ends, show in its place.
+function oldDsEnds(value: unknown): OldDsEnds | undefined {
+  if (typeof value !== "object" || value === null) return undefined
+  const { ends, more, mark } = value as Record<string, unknown>
+  if (!Array.isArray(ends) || ends.length === 0 || !isCount(more)) return undefined
+  const read = ends.flatMap((item: unknown) => {
+    if (typeof item !== "object" || item === null) return []
+    const { action, at, command } = item as Record<string, unknown>
+    if (typeof action !== "string" || !isCount(at) || typeof command !== "string") return []
+    return [{ action, at, command }]
+  })
+  if (read.length !== ends.length) return undefined
+  if (mark === undefined) return { ends: read, more }
+  return typeof mark === "string" && ENDS_MARK.test(mark) ? { ends: read, more, mark } : undefined
+}
+
+const isCount = (value: unknown): value is number =>
+  typeof value === "number" && Number.isSafeInteger(value) && value >= 0

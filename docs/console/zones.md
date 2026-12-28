@@ -1485,7 +1485,7 @@ No release can sign zones yet, so the tab is not there. This section says what i
 can.
 
 The page reads the signing when you open the tab, and on "Read again". Each account that can view the zone
-sees the whole tab. The tab changes nothing.
+sees the whole tab. One button changes the zone, "Sign zone". It needs the right `modify` on `zones`.
 
 The first line is the state:
 
@@ -1512,6 +1512,41 @@ its own. It also grows when the server makes new signatures and no record change
 
 A warning is a line in yellow-brown that says what to do. For example, a backup needs a passphrase once the
 server has a key of a zone, and an EXPIRE of the SOA record can be too long for the signatures.
+
+### Sign a zone
+
+"Sign zone" is there for a zone that is not signed, for one that has a key and asks for no signature, and for
+one that waits for its first signatures. If the zone is frozen or turned off, a line says what comes first.
+
+1. Click "Sign zone". The form says what happens.
+2. To change a setting, open "Advanced". The form starts with the values of `zone.toml`, or with the defaults.
+3. Read "Before you go on". If the parent zone has a DS record for the name already, do not make a new key.
+4. Click "Sign zone" in the form.
+
+| Setting                            | What it does                                                                                                                                          |
+| ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| "Algorithm"                        | The kind of the key. Each resolver knows ECDSA P-256, the default. The server makes no RSA key, so an RSA key comes from `tadoru zone signing import` |
+| "Proof that a name does not exist" | With NSEC, the default, anybody can list the names of the zone. NSEC3 makes that harder, and the answers get larger                                   |
+| "Days that a signature lasts"      | From 14 to 90, and 30 is the default. The server makes new signatures before they end                                                                 |
+
+The first two cannot change while the zone is signed.
+
+If all of it worked, a message says "Signed" with the name of the zone, and the form closes. In every other case
+the form stays open and says what happened:
+
+- The server refuses the change: the form shows its words. Nothing changed.
+- "It is not known yet if the change came.": click "Sign zone" again. The console sends the same request, and it
+  cannot apply twice. The fields are off until the server gives an answer. If you close the form, it opens again
+  in this state.
+- "The server did not do all of this.": the line under it has the reason. The key can be in place with no
+  signature, so look at the state of the tab.
+
+If the signing of the name ended before, the parent zone or a cache can still have a DS record of an old key.
+Resolvers that check signatures then refuse the zone with its new key. The form lists each earlier end, and an
+administrator has to answer. Look at each server of the parent zone. Select the box only when none of them has
+an old DS record, and 7 days went by since the last one dropped it. If the TTL of that record and 3 days are
+longer, wait that time. The server cannot see what a cache still has, so it cannot make sure of this for you. If
+the list changes, the box is off again. Another account sees the list and no box.
 
 ### The DS record
 

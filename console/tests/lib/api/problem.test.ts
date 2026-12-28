@@ -268,3 +268,38 @@ test("the outcome is unknown with no answer, a body that does not read and a fai
     false,
   ])
 })
+
+test("the earlier ends of a signing read whole or not at all", async () => {
+  const end = { action: "leave", at: 1_766_900_000, command: "c1" }
+  const mark = "0123456789abcdef0123456789abcdef"
+  const read = async (old_ds_ends: unknown) =>
+    toProblem(
+      answer(
+        JSON.stringify({ type: "/problems/signing-refused", title: "T", old_ds_ends, status: 409 }),
+        409,
+        PROBLEM_JSON,
+      ),
+    )
+  assert.deepEqual((await read({ ends: [{ ...end, newer: 1 }], more: 2, mark })).old_ds_ends, {
+    ends: [end],
+    more: 2,
+    mark,
+  })
+  assert.deepEqual((await read({ ends: [end], more: 0 })).old_ds_ends, { ends: [end], more: 0 })
+  for (const broken of [
+    undefined,
+    null,
+    "ends",
+    { ends: [], more: 0, mark },
+    { ends: [end], mark },
+    { ends: [end], more: -1, mark },
+    { ends: [end, { ...end, at: "soon" }], more: 0, mark },
+    { ends: [end, { ...end, action: undefined }], more: 0, mark },
+    { ends: [end, { ...end, command: 7 }], more: 0, mark },
+    { ends: [end], more: 0, mark: "short" },
+    { ends: [end], more: 0, mark: mark.toUpperCase() },
+    { ends: [end], more: 0, mark: null },
+  ]) {
+    assert.equal(Object.hasOwn(await read(broken), "old_ds_ends"), false, JSON.stringify(broken))
+  }
+})

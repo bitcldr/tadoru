@@ -473,6 +473,10 @@ function ZoneBody({ id }: { id: string }) {
         onRetry={() => void signing.refetch()}
         decides={rightsOf(session).admin}
         enabled={zone.data.enabled}
+        changes={rights.settings}
+        frozen={zone.data.state === "frozen"}
+        zone={id}
+        name={header.name}
       />
     ),
   }

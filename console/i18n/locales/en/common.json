@@ -4531,7 +4531,64 @@
         "incoming": "Comes",
         "outgoing": "Goes"
       },
-      "keyStateOther": "{{word}}"
+      "keyStateOther": "{{word}}",
+      "sign": {
+        "open": "Sign zone",
+        "title": "Sign zone",
+        "sending": "Signing",
+        "thaw": "Thaw the zone first.",
+        "turnOn": "Turn on the zone first.",
+        "makes": "The server makes a key and signs each record of the zone.",
+        "uses": "The server signs each record of the zone with the key that is in place.",
+        "asBefore": "The zone answers as before, with signatures.",
+        "dsLater": "After about 7 days, the tab \"Signing\" shows a DS record for the parent zone.",
+        "keyInPlace": "The zone uses the key {{tag}}, which is in place.",
+        "advanced": "Advanced",
+        "algorithm": "Algorithm",
+        "algorithmHelp": "The server makes no RSA key. For a key of your own, run tadoru zone signing import on the server.",
+        "algorithms": {
+          "ecdsap256sha256": "ECDSA P-256, which each resolver knows",
+          "ed25519": "Ed25519",
+          "rsasha256": "RSA, from zone.toml"
+        },
+        "importFirst": "This needs a key of your own. Run tadoru zone signing import on the server first.",
+        "denial": "Proof that a name does not exist",
+        "denialHelp": "With NSEC, anybody can list the names of the zone. NSEC3 makes that harder, and the answers get larger.",
+        "denials": {
+          "nsec": "NSEC",
+          "nsec3": "NSEC3"
+        },
+        "otherValue": "{{word}}, from zone.toml",
+        "days": "Days that a signature lasts",
+        "daysHelp": "From 14 to 90. The server makes new signatures before they end.",
+        "daysWrong": "Type a whole number from 14 to 90.",
+        "fixed": "While the zone is signed, the algorithm and the proof cannot change.",
+        "before": "Before you go on",
+        "passphrase": "Each backup of this server needs a passphrase from now on.",
+        "clock": "The host needs a time client, a program that sets the clock from the internet.",
+        "dsThere": "If the parent zone has a DS record for this name already, do not make a new key. Import the old key with tadoru zone signing import, or delete that record and wait first.",
+        "unknown": "It is not known yet if the change came.",
+        "unknownHelp": "\"Sign zone\" sends the same request again, and it cannot apply twice.",
+        "busy": "The server signs other zones now. Try again.",
+        "partly": "The server did not do all of this.",
+        "partlyOther": "The server gives this result: {{word}}.",
+        "signed": "Signed {{name}}",
+        "wasThere": "{{name}} had these settings and a key already. The tab says how far the signing is."
+      },
+      "oldDs": {
+        "title": "The signing of this name ended before",
+        "about": "The parent zone or a cache can still have a DS record of an old key. If one has it, resolvers that check signatures refuse the zone.",
+        "end": {
+          "leave": "{{at}}: the signing ended, and the zone stayed.",
+          "delete": "{{at}}: the signing ended, and the zone was deleted."
+        },
+        "endOther": "{{at}}: the signing ended. The server gives this way: {{word}}.",
+        "more_one": "The server knows {{count, number}} more end. The answer counts for it too.",
+        "more": "The server knows {{count, number}} more ends. The answer counts for them too.",
+        "wait": "Select the box only when no server of the parent zone has the DS record of an old key, and 7 days went by since the last one dropped it. If the TTL of that record and 3 days are longer, wait that time. This server cannot see what a cache still has.",
+        "box": "Each old DS record left the parent zone and each cache",
+        "admin": "An administrator has to answer that each old DS record left the parent zone and each cache. Ask one to sign the zone here."
+      }
     },
     "find": {
       "label": "Find a record",

@@ -123,7 +123,7 @@ const RIGHTS: readonly [string, Opened][] = [
   ["administrator", { role: "admin" }],
 ]
 for (const [name, account] of RIGHTS) {
-  test(`an account with ${name} sees the whole tab, with no button that changes the zone`, async () => {
+  test(`an account with ${name} sees the whole tab of a signed zone, with no button that changes it`, async () => {
     const page = open([answer(SIGNED)], account)
     const tab = within(await panel())
     await tab.findByRole("heading", { name: words("zones.signing.state.signed") })
@@ -146,10 +146,15 @@ for (const [name, account] of RIGHTS) {
   })
 }
 
-test("a zone that is not signed says so, with no button and no state line", async () => {
+test("a zone that is not signed says so, with Sign zone and no state line", async () => {
   open([answer({ ...HELD, state: "not_signed", keys: [], ds: [], warnings: [] })])
   assert.equal(await shows("zones.signing.emptyTitle"), 1)
-  assert.equal(within(await panel()).queryAllByRole("button").length, 0)
+  assert.deepEqual(
+    within(await panel())
+      .queryAllByRole("button")
+      .map((button) => button.textContent),
+    ["Sign zone"],
+  )
 })
 
 test("a zone that is turned off says that, and not that it waits for signatures", async () => {

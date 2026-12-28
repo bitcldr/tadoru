@@ -3,7 +3,7 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 
 import type { Problem } from "../../../lib/api/problem.ts"
-import { readZoneSigning, signingRetryMs } from "../../../lib/api/zone-signing.ts"
+import { readZoneSigning, signingRetryMs, turnSigningOn } from "../../../lib/api/zone-signing.ts"
 import { json, stubFetch } from "../../helpers.ts"
 
 const BUSY: Problem = { type: "/problems/signing-busy", title: "Busy", status: 503, retry_after: 3 }
@@ -22,4 +22,17 @@ test("only the first signing-busy waits for one more read, for the time of the s
   assert.equal(signingRetryMs(BUSY, 1), null)
   assert.equal(signingRetryMs({ ...BUSY, type: "/problems/accounts-busy" }, 0), null)
   assert.equal(signingRetryMs({ ...BUSY, status: 409 }, 0), null)
+})
+
+test("Sign zone sends the body and the key to the route of the zone, and no If-Match", async () => {
+  const { calls, send } = stubFetch(() => json({ key: { outcome: "made" } }))
+  const body = { enabled: true, algorithm: "ed25519", denial: "nsec3", signature_days: 40 } as const
+  const result = await turnSigningOn("home", body, { idempotencyKey: "k1" }, send)
+  assert.equal(result.ok, true)
+  assert.equal(calls[0]?.url, "/api/zones/home/signing")
+  const headers = new Headers(calls[0]?.init?.headers)
+  assert.equal(calls[0]?.init?.method, "PUT")
+  assert.equal(headers.get("idempotency-key"), "k1")
+  assert.equal(headers.has("if-match"), false)
+  assert.deepEqual(JSON.parse(String(calls[0]?.init?.body)), body)
 })

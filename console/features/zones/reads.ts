@@ -29,7 +29,14 @@ import {
   readRecords,
   readZone,
 } from "../../lib/api/zones.ts"
-import { readZoneSigning, signingRetryMs, type ZoneSigning } from "../../lib/api/zone-signing.ts"
+import {
+  readZoneSigning,
+  type SigningAsked,
+  signingRetryMs,
+  type SigningTurnedOn,
+  turnSigningOn,
+  type ZoneSigning,
+} from "../../lib/api/zone-signing.ts"
 import { sendKeyed, type SentOutcome } from "../../lib/drafts/save.ts"
 import type { ReadZone } from "./change.ts"
 import { convertReads } from "./convert/convert.ts"
@@ -169,6 +176,34 @@ export function recordsChange(id: string, send?: typeof fetch) {
     ) => {
       if (outcome.kind === "aborted") return
       if (settle(outcome) && apply) void apply({ kind: "records", id })
+    },
+  }
+}
+
+// One send of "Sign zone": the body and the key of the pending send, the signal of the page, and the step
+// that puts the outcome into the page. The step says whether the zone and its signing read again.
+export type SignSend = {
+  body: SigningAsked
+  key: string
+  signal?: AbortSignal
+  settle: (outcome: SentOutcome<SigningTurnedOn>) => boolean
+}
+
+// "Sign zone", with the resends of a save and no If-Match, so it never throws. The page takes the outcome
+// first, as after a save of the records.
+export function signChange(id: string, send?: typeof fetch) {
+  return {
+    mutationFn: ({ body, key, signal }: SignSend) =>
+      sendKeyed((guard) => turnSigningOn(id, body, guard, send), undefined, key, { signal }),
+    gcTime: 0,
+    onMutate: (_send: SignSend, { client }: MutationFunctionContext) => startChange(client),
+    onSuccess: (
+      outcome: SentOutcome<SigningTurnedOn>,
+      { settle }: SignSend,
+      apply: ReturnType<typeof startChange> | undefined,
+    ) => {
+      if (outcome.kind === "aborted") return
+      if (settle(outcome) && apply) void apply({ kind: "zone", id })
     },
   }
 }

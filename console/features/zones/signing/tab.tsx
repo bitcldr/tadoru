@@ -1,13 +1,17 @@
+import { useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import { Empty, Failure, Loading, PanelSection, StaleProblem } from "@/components/feedback/states"
 import { HelpTip } from "@/components/forms/help-tip"
+import { Button } from "@/components/ui/button"
 import { PanelWord } from "@/features/zones/panel-parts"
 import type { SigningRead } from "@/features/zones/reads"
 import { DsRecord } from "@/features/zones/signing/ds-record"
 import { signingDs } from "@/features/zones/signing/ds"
 import { KeysTable } from "@/features/zones/signing/keys-table"
 import { Lines } from "@/features/zones/signing/lines"
+import { signOffer } from "@/features/zones/signing/sign"
+import { type HeldSend, SignDrawer } from "@/features/zones/signing/sign-drawer"
 import { signingKeys, signingLines, signingSerials, signingWarnings, signingWord } from "@/features/zones/signing/view"
 import type { Problem } from "@/lib/api/problem"
 import { textOf } from "@/lib/phrase"
@@ -22,12 +26,34 @@ type SigningTabProps = {
   decides: boolean
   // Whether the zone is turned on.
   enabled: boolean
+  // Whether the account can change the settings of the zone, and so sign it.
+  changes: boolean
+  // Whether the zone is frozen, so it takes no change.
+  frozen: boolean
+  // The id of the zone, and its name as the page shows it.
+  zone: string
+  name: string
 }
 
 // The tab "Signing" of a primary zone: how far its signing is, what needs a look, its serials, its DS
-// records and its keys. It is the same for each account that can view the zone. The page reads it when the tab opens.
-export function SigningTab({ read, problem, busy, onRetry, decides, enabled }: SigningTabProps) {
+// records and its keys. Each account that can view the zone sees all of it, and "Sign zone" is there for one
+// that can change the zone. The page reads it when the tab opens.
+export function SigningTab({
+  read,
+  problem,
+  busy,
+  onRetry,
+  decides,
+  enabled,
+  changes,
+  frozen,
+  zone,
+  name,
+}: SigningTabProps) {
   const { t, i18n } = useTranslation()
+  const [signs, setSigns] = useState(false)
+  // The last send of "Sign zone", while nobody knows what became of it.
+  const [held, setHeld] = useState<HeldSend | null>(null)
   if (read === null) {
     return problem !== null && !busy ? (
       <Failure problem={problem} onRetry={onRetry} busy={busy} />
@@ -41,12 +67,25 @@ export function SigningTab({ read, problem, busy, onRetry, decides, enabled }: S
   const serials = signingSerials(signing)
   const records = signingDs(signing, at, i18n.language)
   const keys = signingKeys(signing, at)
+  const offer = signOffer(signing, { changes, frozen, enabled })
+  // The server shows what became of the send: the zone is past its start. A later "Sign zone" is a new change.
+  if (held !== null && !signs && signOffer(signing, { changes: true, frozen: false, enabled: true }) === null) {
+    setHeld(null)
+  }
+  const action =
+    offer === "sign" ? (
+      <Button type="button" className="self-start" onClick={() => setSigns(true)}>
+        {t("zones.signing.sign.open")}
+      </Button>
+    ) : offer === null ? null : (
+      <p className="text-sm">{t(`zones.signing.sign.${offer}`)}</p>
+    )
   return (
     <>
       <StaleProblem problem={problem} />
       {signing.state === "not_signed" ? (
         <>
-          <Empty title={t("zones.signing.emptyTitle")} description={t("zones.signing.emptyHelp")} />
+          <Empty title={t("zones.signing.emptyTitle")} description={t("zones.signing.emptyHelp")} action={action} />
           <Lines lines={lines} />
         </>
       ) : (
@@ -62,6 +101,7 @@ export function SigningTab({ read, problem, busy, onRetry, decides, enabled }: S
               />
             </div>
           )}
+          {action}
         </PanelSection>
       )}
       {warnings.length === 0 ? null : (
@@ -77,6 +117,16 @@ export function SigningTab({ read, problem, busy, onRetry, decides, enabled }: S
         <DsRecord key={record.id} record={record} one={records.length === 1} />
       ))}
       {keys.length === 0 ? null : <KeysTable rows={keys} />}
+      <SignDrawer
+        open={signs}
+        onClose={() => setSigns(false)}
+        zone={zone}
+        name={name}
+        signing={signing}
+        reading={busy}
+        held={held}
+        onHold={setHeld}
+      />
     </>
   )
 }
