@@ -17,11 +17,12 @@ use std::path::Path;
 
 /// The commands, as the step of `ci.yml` runs them: the release tests of the three crates together,
 /// with the feature `test-support` on, then of each alone, with it off, then of the binary,
-/// then of `settings` with the feature off and on.
+/// then of `settings` with the feature off and on. The tests of `config` run one after another, because
+/// they share the one write queue of their process.
 const COMMANDS: [&str; 7] = [
     "cargo test --release -p config -p state -p zone-store --features config/test-support \
-     --test release_paths",
-    "cargo test --release -p config --test release_paths",
+     --test release_paths -- --test-threads=1",
+    "cargo test --release -p config --test release_paths -- --test-threads=1",
     "cargo test --release -p state --test release_paths",
     "cargo test --release -p zone-store --test release_paths",
     "cargo test --release -p tadoru --test release_hooks",
@@ -64,7 +65,7 @@ fn ci_runs_the_release_tests_of_the_fallbacks() {
     }
     for command in COMMANDS
         .iter()
-        .filter(|command| command.ends_with("release_paths"))
+        .filter(|command| command.contains("--test release_paths"))
     {
         for name in crates_of(command) {
             let test = root
@@ -88,7 +89,9 @@ fn ci_runs_the_release_tests_of_the_fallbacks() {
     for name in crates_of(COMMANDS[0]) {
         let alone = format!("cargo test --release -p {name} --test release_paths");
         assert!(
-            COMMANDS.contains(&alone.as_str()),
+            COMMANDS
+                .iter()
+                .any(|command| command.trim_end_matches(" -- --test-threads=1") == alone),
             "{name} has no release run of its own, so its fallbacks never run with the feature \
              test-support off"
         );

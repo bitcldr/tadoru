@@ -484,11 +484,12 @@ jobs:
       # run of each crate alone has it off.
       # `settings` runs alone twice, with the feature off and on, because no dev-dependency of the joint
       # run turns it on in a run of `settings` itself.
+      # `config` takes one thread: its process has one write queue, and an ask waits 5 seconds for a slow disk.
       # `tadoru/tests/ci_release_steps.rs` fails where this step stops naming them.
       - name: cargo test --release of the fallbacks of the test hooks
         run: |
-          cargo test --release -p config -p state -p zone-store --features config/test-support --test release_paths
-          cargo test --release -p config --test release_paths
+          cargo test --release -p config -p state -p zone-store --features config/test-support --test release_paths -- --test-threads=1
+          cargo test --release -p config --test release_paths -- --test-threads=1
           cargo test --release -p state --test release_paths
           cargo test --release -p zone-store --test release_paths
           cargo test --release -p tadoru --test release_hooks
