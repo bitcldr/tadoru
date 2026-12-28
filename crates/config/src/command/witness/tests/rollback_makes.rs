@@ -478,39 +478,44 @@ fn a_thaw_takes_the_files_of_the_revision_where_no_zone_can_have_moved() {
 fn a_thaw_refuses_where_a_person_can_have_touched_the_files() {
     type Change = fn(&std::path::Path, &std::path::Path);
     let record = crate::projected::FILE;
-    let cases: [(&str, Change); 6] = [
-        ("the record names a file", |_, state| {
+    let thaw = "takes no thaw";
+    let cases: [(&str, &str, Change); 6] = [
+        ("the record names a file", thaw, |_, state| {
             let read = crate::projected::Record::read(state).usable();
             let mut names = read.unwrap();
             names.set(std::path::Path::new("zones/new-test/hosts.zone"), b"x");
             names.write(state).unwrap();
         }),
-        ("no record", |_, state| {
+        ("no record", thaw, |_, state| {
             std::fs::remove_file(state.join(crate::projected::FILE)).unwrap();
         }),
-        ("a damaged record", |_, state| {
+        ("a damaged record", thaw, |_, state| {
             std::fs::write(state.join(crate::projected::FILE), "files = 7\n").unwrap();
         }),
-        ("a hidden name", |zones, _| {
+        ("a hidden name", thaw, |zones, _| {
             std::fs::create_dir_all(zones.join("new-test")).unwrap();
             std::fs::write(zones.join("new-test/.swp"), "").unwrap();
         }),
-        ("an empty directory in it", |zones, _| {
-            std::fs::create_dir_all(zones.join("new-test/old")).unwrap();
-        }),
-        ("a directory that looks moved", |zones, _| {
+        (
+            "an empty directory in it",
+            "is a directory inside a zone",
+            |zones, _| {
+                std::fs::create_dir_all(zones.join("new-test/old")).unwrap();
+            },
+        ),
+        ("a directory that looks moved", thaw, |zones, _| {
             std::fs::create_dir_all(zones.join("moved")).unwrap();
             std::fs::write(zones.join("moved/zone.toml"), "name = \"moved.test\"\n").unwrap();
         }),
     ];
-    for (case, change) in cases {
+    for (case, says, change) in cases {
         let (dir, manager, _live) = frozen_inside_the_bound();
         let (zones, state) = (dir.path().join("config/zones"), state_root(&dir));
         let kept = std::fs::read(state.join(record)).unwrap();
         change(&zones, &state);
         let refused = super::thaws::thaw(&manager, "new-test", NOW + 50, true);
         let refused = refused.unwrap_err().to_string();
-        assert!(refused.contains("takes no thaw"), "{case}: {refused}");
+        assert!(refused.contains(says), "{case}: {refused}");
         let id = zone::ZoneId::new("new-test").unwrap();
         let held = manager.files_held(&id);
         assert!(matches!(held, Held::Frozen(_)), "{case}: {held:?}");
