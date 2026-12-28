@@ -6,8 +6,8 @@ use tadoru_core::{CommandId, Revision, UnixSeconds};
 use zone::Zone;
 
 use super::{
-    Conflict, KeyStep, Moved, NoSource, Proof, Waits, keys_alone, owed, put_back, swap_keys, waits,
-    with_keys, zone_of,
+    Conflict, KeyStep, Moved, NoSource, Proof, Waits, keys_alone, owed, put_back, swap_keys_while,
+    waits, with_keys, zone_of,
 };
 use crate::command::signing::owed::failed_with;
 use crate::command::signing::renew::shared;
@@ -72,21 +72,27 @@ impl Locked<'_> {
             Proof::Fits(step) => step,
         };
         let clock = self.signing_clock.get().map(|clock| &**clock);
+        // The look can get too old between two tries or while the old file gets its retired name, and
+        // another look can see the old keys.
+        let stands = || grounds.still_stand(clock, &self.renewal_marks.old_seen, &target.apex);
+        let fell = |moved| {
+            fails(Conflict {
+                moved,
+                ..Conflict::new(
+                    format!("zone {}: {OLD_LOOK}", target.zone_or_empty()),
+                    KeyStood::NotAfter,
+                )
+            })
+        };
         let mut tries = 0;
         while step != KeyStep::None {
-            // The look can get too old between two tries, and another look can see the old keys.
-            if !grounds.still_stand(clock, &self.renewal_marks.old_seen, &target.apex) {
-                return fails(Conflict {
-                    moved: step == KeyStep::Moved,
-                    ..Conflict::new(
-                        format!("zone {}: {OLD_LOOK}", target.zone_or_empty()),
-                        KeyStood::NotAfter,
-                    )
-                });
+            if !stands() {
+                return fell(step == KeyStep::Moved);
             }
             tries += 1;
-            step = match swap_keys(keys, target) {
-                Ok(()) => KeyStep::None,
+            step = match swap_keys_while(keys, target, &stands) {
+                Ok(true) => KeyStep::None,
+                Ok(false) => return fell(true),
                 Err(failed) if tries == TRIES => return Err(failed),
                 Err(_) => match keys_alone(target, keys) {
                     Proof::Unknown(problem) => return waits(problem),

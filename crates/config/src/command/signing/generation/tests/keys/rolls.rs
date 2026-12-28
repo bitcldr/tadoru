@@ -254,8 +254,17 @@ impl Server {
         self.look_on(file, Some(wait))
     }
 
-    /// The zone as a look reads it.
+    /// The zone as a look has it once it knows the names of the servers. The parent alone gives the name
+    /// `ns2` in the zone.
     fn read_for_a_look(&self) -> SignedZone {
+        let zone = self.read_with_no_names();
+        let names = ["ns", "ns2"].map(|name| Name::from_text(&format!("{name}.{APEX}")).unwrap());
+        zone.named.set(names.into()).unwrap();
+        zone
+    }
+
+    /// The zone as a look reads it first.
+    fn read_with_no_names(&self) -> SignedZone {
         let read = self.manager.zones().signing().zones_to_look_at().unwrap();
         let mut zones = read.zones.into_iter();
         zones.find(|zone| zone.zone == id()).unwrap()
@@ -880,22 +889,74 @@ fn a_later_try_of_a_step_asks_for_a_look_that_saw_the_old_keys() {
 
 /// The first try to name the key file fails, and the look gets too old before the second one. The step
 /// fails in the same call, and the old file has its name again.
-/// Breaks: the age is asked before the first try alone. The old file keeps its retired name.
+/// Breaks: the age is asked at the first try alone. The old file keeps its retired name.
 #[test]
 fn a_look_that_gets_too_old_between_two_tries_ends_the_step() {
-    // The judge asks the age once, the decision twice and the first try once. Then the second try does.
-    const SECOND_TRY: usize = 5;
-    for cut in ["retire", "retired", "commit"] {
+    // The judge asks the age once, the decision twice and the first try once, and once more right before
+    // the new file moves. Then the second try does.
+    for (cut, second_try) in [("retire", 5), ("retired", 5), ("commit", 6)] {
         let (zone, server) = before_a_step(true);
         let before = stands(&zone, &server);
         let look = server.look(&zone.file());
         zone.keys.fail(cut, STEP, 1);
-        OLD_AT.set(SECOND_TRY);
+        OLD_AT.set(second_try);
         let refused = server.step(&look).unwrap_err();
         assert_eq!(OLD_AT.replace(0), 0, "{cut}");
         let is_open = matches!(refused, NotRolled::Keys(CommandError::NotSettled { .. }));
         assert!(!is_open, "{cut}: {refused:?}");
         failed(&zone, &server, &before);
+    }
+}
+
+/// A look sees the old keys while the old key file gets its retired name, or gets too old in that time.
+/// The new file does not move then: the step fails in the same call, and the old file has its name again.
+/// Breaks: the last question comes before the old file moves. The old file keeps its retired name.
+#[test]
+fn a_look_that_falls_behind_the_old_file_keeps_the_old_key() {
+    for (of_zsk, case) in [true, false]
+        .into_iter()
+        .flat_map(|of_zsk| ["mark", "age"].map(|case| (of_zsk, case)))
+    {
+        let name = format!("{of_zsk}, {case}");
+        let (zone, server) = match of_zsk {
+            true => before_a_step(true),
+            false => Zoned::doubled(KeyMode::Csk, state::GoalChoice::Finish),
+        };
+        let server = Arc::new(server);
+        let look = |server: &Server| match of_zsk {
+            true => server.look_again(&zone.file(), &server.waits()[0]),
+            false => server.whole_look(&zone.file()),
+        };
+        let first = match of_zsk {
+            true => server.look(&zone.file()),
+            false => look(&server),
+        };
+        let before = (stands(&zone, &server), server.waits());
+        let (own, wait) = (Arc::clone(&server), first.waits[0].clone());
+        let (keys, old) = (zone.keys.clone(), zone.file().identity());
+        zone.keys.before("retired", move || {
+            assert_eq!(keys.identity(CURRENT), None, "the old file has its name");
+            assert!(keys.names().len() == 2 && keys.identity(NEXT) != Some(old));
+            match case {
+                "mark" => drop(own.manager.zones().signing().saw_old(&wait)),
+                _ => OLD_AT.set(1),
+            }
+        });
+        let refused = server.step(&first).unwrap_err();
+        assert_eq!(OLD_AT.replace(0), 0, "{name}");
+        let is_failed = matches!(refused, NotRolled::Keys(CommandError::AlreadyFailed { .. }));
+        assert!(is_failed, "{name}: {refused:?}");
+        assert_eq!((stands(&zone, &server), server.waits()), before, "{name}");
+        zone.is_clean(&name);
+        let (command, _) = zone.steps().pop().unwrap();
+        assert_eq!(server.state(&command), CommandState::Failed, "{name}");
+
+        let signing = server.manager.zones().signing();
+        for mark in signing.old_marks(&wire(APEX), &server.waits()) {
+            signing.old_written(&mark);
+        }
+        server.step(&look(&server)).unwrap();
+        assert_eq!(zone.stage(), RolloverStage::Idle, "{name}");
     }
 }
 

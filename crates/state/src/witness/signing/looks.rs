@@ -380,8 +380,9 @@ impl SerialWitness {
     /// # Errors
     ///
     /// As the method of the same name of the write. Also [`StoreError::SigningStale`] where the
-    /// apex is served signed since another time than the read gave, or is held and `seen` asks that
-    /// it is not. Each writes nothing.
+    /// apex is served signed since another time than the read gave, is held and `seen` asks that it is
+    /// not, or where somebody chose a goal or stated a fact for its rollover since the read and `seen`
+    /// asks for that. Each writes nothing.
     pub fn look_write(
         &self,
         basis: &SigningBasis,

@@ -343,7 +343,8 @@ fn a_swap_goes_on_from_each_half() {
         for how in [Fail::Before, Fail::After] {
             let disk = Disk::of(&[(KEYS, FROM), (NEXT, TO)]);
             disk.fail(&[(call, how)]);
-            assert_eq!(swap_keys(&disk, &zone(), &change()), Err(DISK));
+            let swap = || swap_keys(&disk, &zone(), &change(), &|| true);
+            assert_eq!(swap(), Err(DISK));
             let expected: &[&str] = match call {
                 "retire" => &["retire"],
                 _ => &["retire", "commit"],
@@ -356,12 +357,35 @@ fn a_swap_goes_on_from_each_half() {
             match seen(&disk) {
                 KeyLook::There => {}
                 KeyLook::Fits | KeyLook::Moved => {
-                    assert_eq!(swap_keys(&disk, &zone(), &change()), Ok(()));
+                    assert_eq!(swap(), Ok(true));
                 }
                 other => panic!("{other:?}"),
             }
             assert_eq!(disk.names(), ended);
         }
+    }
+}
+
+/// A change that stands no more once the old file has its retired name moves no new file, and the put
+/// back gives the old file its place. One that retires nothing leaves the old file where it is.
+/// Break: the change is asked before the retirement alone.
+#[test]
+fn a_change_that_stands_no_more_moves_no_new_file() {
+    for retires in [true, false] {
+        let change = KeyChange {
+            retires: change().retires.filter(|_| retires),
+            ..change()
+        };
+        let disk = Disk::of(&[(KEYS, FROM), (NEXT, TO)]);
+        let before = disk.names();
+        let stands = || {
+            assert_eq!(disk.names().contains_key(KEYS), !retires);
+            false
+        };
+        assert_eq!(swap_keys(&disk, &zone(), &change, &stands), Ok(false));
+        assert!(!disk.calls().contains(&"commit"));
+        assert_eq!(put_back(&disk, &zone(), &change), Ok(()));
+        assert_eq!(disk.names(), before);
     }
 }
 
@@ -374,7 +398,7 @@ fn a_change_that_retires_nothing_has_one_rename() {
     };
     let disk = Disk::of(&[(KEYS, FROM), (NEXT, TO)]);
     assert_eq!(put_back(&disk, &zone(), &change), Ok(()));
-    assert_eq!(swap_keys(&disk, &zone(), &change), Ok(()));
+    assert_eq!(swap_keys(&disk, &zone(), &change, &|| true), Ok(true));
     assert_eq!(disk.calls(), ["commit"]);
     assert_eq!(disk.names(), BTreeMap::from([(KEYS.to_owned(), TO)]));
 }

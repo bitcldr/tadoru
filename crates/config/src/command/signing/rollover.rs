@@ -71,8 +71,8 @@ pub enum NotRolled {
 /// One step after the start of a rollover, with the look and the waits that it was judged on.
 #[derive(Debug, Clone, Copy)]
 pub struct StepAsk<'a> {
-    /// The zone as the look read it before it asked a server. A goal or a statement of later needs
-    /// another look.
+    /// The zone as the look read it before it asked a server, with the names that the look then set in
+    /// it. A goal or a statement of later needs another look, and so does a zone that is read again.
     pub zone_seen: &'a SignedZone,
     pub step: &'a RolloverStep,
     pub seen: &'a ZoneSeen,
@@ -489,6 +489,10 @@ impl ConfigManager {
         let again = |why: &str| Err(NotRolled::LookAgain(String::from(why)));
         if ask.zone_seen.file.identity() != file.identity() {
             return again("the key file is another one");
+        }
+        // With no names, nothing says which addresses in the zone the look asked.
+        if ask.zone_seen.named.get().is_none() {
+            return again("the look has no names of the servers");
         }
         let zone = self.free_zone(&ask.zone_seen.zone)?;
         let published = self.live.as_ref().map(|live| live.snapshot());

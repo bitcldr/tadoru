@@ -1080,7 +1080,19 @@ fn is_version(header: &Header, command: &CommandId, target: &SigningTarget) -> b
 /// Put the prepared key file of `target` in its place. After an error the next walk looks again and
 /// takes what it finds.
 fn swap_keys(keys: Option<&dyn KeyFiles>, target: &SigningTarget) -> Result<(), Waits> {
-    on_keys(keys, target, key_swap::swap_keys)
+    swap_keys_while(keys, target, &|| true).map(drop)
+}
+
+/// The same where `stands` still says so right before the new file moves. `false` says that the file
+/// did not move.
+fn swap_keys_while(
+    keys: Option<&dyn KeyFiles>,
+    target: &SigningTarget,
+    stands: &dyn Fn() -> bool,
+) -> Result<bool, Waits> {
+    on_keys(keys, target, |files, id, change| {
+        key_swap::swap_keys(files, id, change, stands)
+    })
 }
 
 /// Give the old key file of `target` its place again, because the change fails.
@@ -1088,11 +1100,11 @@ fn put_back(keys: Option<&dyn KeyFiles>, target: &SigningTarget) -> Result<(), W
     on_keys(keys, target, key_swap::put_back)
 }
 
-fn on_keys(
+fn on_keys<T>(
     keys: Option<&dyn KeyFiles>,
     target: &SigningTarget,
-    step: impl FnOnce(&dyn KeyFiles, &ZoneId, &KeyChange) -> Result<(), KeyFileFault>,
-) -> Result<(), Waits> {
+    step: impl FnOnce(&dyn KeyFiles, &ZoneId, &KeyChange) -> Result<T, KeyFileFault>,
+) -> Result<T, Waits> {
     let (Some(keys), Ok(Some(change))) = (keys, KeyChange::of(target)) else {
         return waits("the key files are not open");
     };

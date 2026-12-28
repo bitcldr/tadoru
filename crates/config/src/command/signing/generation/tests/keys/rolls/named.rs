@@ -21,7 +21,7 @@ fn address(last: u8) -> SocketAddr {
 
 impl Zoned {
     /// A zone in the middle of a rollover of the key that the parent names, which `choice` ends.
-    fn doubled(mode: KeyMode, choice: GoalChoice) -> (Self, Server) {
+    pub(super) fn doubled(mode: KeyMode, choice: GoalChoice) -> (Self, Server) {
         let algorithm = NewKeyAlgorithm::EcdsaP256Sha256;
         let key = |role, state| StoredKey::generate(algorithm, role, state).unwrap();
         let (active, incoming) = (RolloverState::Active, RolloverState::Incoming);
@@ -308,7 +308,11 @@ fn each_wait_of_the_last_step_counts() {
                         _ => drop(own.put(&wait, Some(&wait))),
                     });
                     let before = stands(&zone, &server);
+                    IN_WRITE.set(Some(Box::new(|| {})));
                     let refused = server.step(&look).unwrap_err();
+                    // The rename asks for the marks too, so only the write tells who refused it.
+                    let is_unwritten = IN_WRITE.take().is_some();
+                    assert!(case == "late row" || is_unwritten, "{name}: decided");
                     assert!(matches!(refused, NotRolled::Keys(_)), "{name}: {refused:?}");
                     assert_eq!(stands(&zone, &server), before, "{name}");
                     zone.is_clean(&name);
@@ -499,26 +503,38 @@ fn a_look_over_a_word_of_a_person_adds_nothing() {
     }
 }
 
-/// A look that asked the servers of another list gives no step.
-/// Break: the sources of the list are not compared.
+/// A look that asked the servers of another list gives no step, also where only the parent names the
+/// server whose address in the zone is another one. A zone that is read again after the look has no
+/// names, and gives none either.
+/// Breaks: the sources of the list are not compared. The addresses of the names of the look are not. A
+/// zone with no names passes.
 #[test]
 fn a_step_needs_a_look_at_the_servers_of_now() {
     let targets = format!(
         "{PLAIN}notify = [\"192.0.2.77\"]\n[signing]\nenabled = true\nsignature_days = 14\n"
     );
-    for case in ["target", "name", "address"] {
+    for case in ["target", "name", "address", "parent-name"] {
         let (zone, server) = Zoned::doubled(KeyMode::Csk, GoalChoice::Finish);
-        let look = server.whole_look(&zone.file());
         let serial = zone.serial + 100;
+        let with_ns2 = |serial, last| {
+            let records = records_at(APEX, serial, 1);
+            replace(RECORDS, &format!("{records}ns2 IN A 192.0.2.{last}\n"))
+        };
+        server.save("ns2", with_ns2(serial - 50, 8)).unwrap();
+        let look = server.whole_look(&zone.file());
         let named = format!("{}@ IN NS ns.example.net.\n", records_at(APEX, serial, 1));
         let payload = match case {
             "target" => replace(META, &targets),
             "name" => replace(RECORDS, &named),
+            "parent-name" => with_ns2(serial, 9),
             _ => replace(RECORDS, &records_at(APEX, serial, 9)),
         };
         server.save(case, payload).unwrap();
         needs_another(&zone, &server, &look, case);
-        let again = server.whole_look(&zone.file());
+        let mut again = server.whole_look(&zone.file());
+        let named = std::mem::replace(&mut again.of, server.read_with_no_names());
+        needs_another(&zone, &server, &again, "no names");
+        again.of = named;
         server.step(&again).unwrap();
         assert_eq!(zone.stage(), RolloverStage::Idle, "{case}");
     }

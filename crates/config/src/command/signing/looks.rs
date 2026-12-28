@@ -3,8 +3,9 @@
 //! The task of the looks asks the network with no lock of this crate. So each write compares what
 //! its read gave: the zone at the apex, the key file, the last restore, the row that says since when
 //! the apex is served signed, and the revision of a wait. A write that adds time to a wait, begins
-//! one or ends one also asks that the zone serves, that no hold stands on it, and that the same
-//! servers are named for it. A write that takes time away does not ask that: what a server showed
+//! one or ends one also asks that the zone serves, that no hold stands on it, that the same servers
+//! are named for it, and that nobody chose a goal or stated a fact for its rollover since the read. A
+//! write that takes time away does not ask that: what a server showed
 //! stays true. A save that keeps all of this does not make what the servers showed false, so the
 //! version can be another one.
 

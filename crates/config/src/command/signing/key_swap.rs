@@ -66,6 +66,10 @@ impl KeyChange {
 /// Put the prepared key file of `change` in its place, after the old one has its retired name where
 /// the change retires it. The caller looked at the three files under the same lock.
 ///
+/// The retirement can wait for the disk. So `stands` says right before the new file moves whether the
+/// change still stands. `false` is one that does not: the new file is not in place, and the old one has
+/// its retired name where the change retires it.
+///
 /// # Errors
 ///
 /// Each step whose end is not known, or that found something else than the look did. The caller looks
@@ -74,7 +78,8 @@ pub(super) fn swap_keys(
     files: &dyn KeyFiles,
     id: &ZoneId,
     change: &KeyChange,
-) -> Result<(), KeyFileFault> {
+    stands: &dyn Fn() -> bool,
+) -> Result<bool, KeyFileFault> {
     let from = match change.leaves() {
         None => change.from,
         Some((from, name)) => {
@@ -89,8 +94,11 @@ pub(super) fn swap_keys(
             None
         }
     };
+    if !stands() {
+        return Ok(false);
+    }
     match files.commit(id, from, change.to) {
-        KeyCommit::Written => Ok(()),
+        KeyCommit::Written => Ok(true),
         KeyCommit::NotWritten(fault) | KeyCommit::Unknown(fault) => Err(fault),
     }
 }
