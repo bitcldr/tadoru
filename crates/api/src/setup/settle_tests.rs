@@ -91,15 +91,22 @@ async fn a_refused_change_settles_nothing() {
     assert_eq!(gate.reached.load(Ordering::SeqCst), 1);
 }
 
-/// A client that goes away while its removal waits for the write lock does not skip the settle.
-/// Another connection holds the write lock, as a `tadoru accounts` command does, so the removal
-/// waits inside its step. The request is dropped there, the lock is given back, and the removal
-/// and its settle both happen. Break: the settle back in the handler, after the wait for the step.
-/// The dropped request then never settles.
-#[cfg(debug_assertions)]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_change_whose_client_left_still_settles() {
-    let (_dir, state, _manager, _token) = crate::testing::served();
+/// A client that goes away before its removal is done does not skip the settle. The runtime has one
+/// thread for blocking work, and the test keeps it, so the step of the removal waits for that thread
+/// and holds nothing that another test needs. The request is dropped there, the thread comes free,
+/// and the removal and its settle both happen. Break: the settle back in the handler, after the wait
+/// for the step. The dropped request then never settles.
+#[test]
+fn a_change_whose_client_left_still_settles() {
+    let mut builder = tokio::runtime::Builder::new_current_thread();
+    let runtime = builder.enable_all().max_blocking_threads(1).build();
+    runtime.unwrap().block_on(client_leaves());
+}
+
+async fn client_leaves() {
+    let (_dir, mut state, _manager, _token) = crate::testing::served();
+    // The reads of the request need no thread for blocking work then.
+    state.auth_reads = std::sync::Arc::new(crate::auth::Reads::inline());
     let root = state.config.roots().state.path.clone();
     let shut = gate::shut(&root);
     let gate = &shut.gate;
@@ -108,23 +115,23 @@ async fn a_change_whose_client_left_still_settles() {
     let router = crate::testing::router(state.clone(), crate::Door::Socket);
     let uri = format!("/api/accounts/{}", keeper.id);
 
-    let held = state::auth::testing::hold_writes(&root).unwrap();
+    let (free, freed) = std::sync::mpsc::channel::<()>();
+    let kept = tokio::task::spawn_blocking(move || {
+        let _ = freed.recv_timeout(Duration::from_secs(10));
+    });
     let answer = tokio::spawn(status(router, asked("DELETE", &uri, None)));
-    // The removal holds the lock of the store while it waits for the write lock. A read holds it
-    // for a moment too, so the lock has to stay held for 100 ms in a row.
-    let deadline = Instant::now() + Duration::from_secs(4);
-    loop {
-        assert!(Instant::now() < deadline, "the removal never waited");
-        if state::auth::testing::busy(&state.auth) {
-            tokio::time::sleep(ms(100)).await;
-            if state::auth::testing::busy(&state.auth) {
-                break;
-            }
-        }
-        tokio::time::sleep(ms(5)).await;
+    // Nothing but the step makes the request wait, so after these turns the step is asked for.
+    for _ in 0..100 {
+        tokio::task::yield_now().await;
     }
+    let reads = &state.auth_reads.started;
+    assert!(reads.load(Ordering::SeqCst) > 0, "the request did not run");
+    assert!(!answer.is_finished(), "the removal did not wait");
+    assert!(state.auth.account_named("keeper").unwrap().is_some());
     answer.abort();
-    drop(held);
+    assert!(answer.await.unwrap_err().is_cancelled());
+    drop(free);
+    kept.await.unwrap();
 
     until("the settle went through", || {
         gate.passed.load(Ordering::SeqCst) == 1

@@ -374,6 +374,22 @@ async fn a_refusal_counts_where_the_request_ended() {
     }
 }
 
+/// Hold the lock of `store` on a thread of its own, until the sender that this gives is dropped. A write takes that
+/// lock before its place in the write queue of the process, so it stops this server alone. A held lock of the
+/// state file would keep that place, and every other test of the process would wait for it.
+fn store_held(store: &Arc<state::AuthStore>) -> std::sync::mpsc::Sender<()> {
+    let store = Arc::clone(store);
+    let (free, freed) = std::sync::mpsc::channel::<()>();
+    let (holds, is_held) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _held = state::auth::testing::hold(&store);
+        holds.send(()).unwrap();
+        let _ = freed.recv_timeout(Duration::from_secs(10));
+    });
+    is_held.recv_timeout(Duration::from_secs(10)).unwrap();
+    free
+}
+
 /// A request that ends while its write runs leaves the code settled: a good one clears the wrong ones since the last
 /// good one, and one that another request used first counts as a wrong one and raises the alarm of the tenth.
 /// Breaks, each alone: the request settles the code. The refusal of the write raises no alarm.
@@ -386,10 +402,10 @@ async fn a_code_is_settled_where_the_request_ended() {
         // One more wrong code is the tenth then. A good one clears ten.
         of.wrong_yesterday(if used { 9 } else { 10 });
         let typed = code(0);
-        let root = of._dir.path().join("state");
         let key = of.state.seal_key.as_ref().unwrap().get();
         let (tester, mark, text) = (of.tester.clone(), of.mark(), typed.clone());
-        let (hold, held) = std::sync::mpsc::channel();
+        let (judged, is_judged) = std::sync::mpsc::channel();
+        let (go, waiting) = std::sync::mpsc::channel::<()>();
         hooks::after_the_judge(&of.tester, move |store| {
             if used {
                 let now = UnixSeconds::new(now_seconds());
@@ -410,8 +426,8 @@ async fn a_code_is_settled_where_the_request_ended() {
                 let first = store.start_session(&session, stands, None);
                 assert!(first.unwrap().is_done());
             }
-            let writes = state::auth::testing::hold_writes(&root).unwrap();
-            hold.send(writes).unwrap();
+            judged.send(()).unwrap();
+            let _ = waiting.recv_timeout(Duration::from_secs(10));
         });
         let request = match other {
             true => of.token_for(&bob, Some(&typed)),
@@ -419,24 +435,15 @@ async fn a_code_is_settled_where_the_request_ended() {
         };
         let asked = of.send(request);
         let long = Duration::from_secs(10);
-        let writes = std::cell::RefCell::new(None);
-        let writes_held = crate::testing::within(long, || {
-            let mut writes = writes.borrow_mut();
-            *writes = writes.take().or_else(|| held.try_recv().ok());
-            writes.is_some()
-        });
-        assert!(writes_held.await);
-        // The write waits for the other writer with the lock of the store, which no read keeps this long.
-        let begun = crate::testing::within(long, || {
-            (0..20).all(|_| {
-                std::thread::sleep(Duration::from_millis(1));
-                state::auth::testing::busy(&of.state.auth)
-            })
-        });
-        assert!(begun.await, "the write did not begin");
+        assert!(crate::testing::within(long, || is_judged.try_recv().is_ok()).await);
+        let held = store_held(&of.state.auth);
+        go.send(()).unwrap();
+        // The write comes to the lock in this time. No write can end before the lock is free, so the request ends
+        // first in each case.
+        tokio::time::sleep(Duration::from_millis(100)).await;
         asked.abort();
         assert!(asked.await.unwrap_err().is_cancelled());
-        drop(writes);
+        drop(held);
         let settled = crate::testing::within(long, || match used {
             // A code that is not settled holds a place too, so the place alone does not say that it is wrong.
             true => of.wrong_codes() == [10],
