@@ -21,7 +21,8 @@ pub(crate) async fn call(
         .headers()
         .get(header::ETAG)
         .map(|tag| tag.to_str().unwrap().to_owned());
-    let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+    // The document of the API is over 1 MiB.
+    let bytes = axum::body::to_bytes(response.into_body(), 1 << 22)
         .await
         .unwrap();
     (status, tag, String::from_utf8_lossy(&bytes).into_owned())

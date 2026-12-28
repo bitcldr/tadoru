@@ -90,7 +90,8 @@ pub(crate) fn person_on_tcp(auth: &state::AuthStore) -> axum::http::request::Bui
 pub(super) async fn call(router: &Router, request: Request<Body>) -> (StatusCode, String) {
     let response = router.clone().oneshot(request).await.unwrap();
     let status = response.status();
-    let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+    // The document of the API is over 1 MiB.
+    let bytes = axum::body::to_bytes(response.into_body(), 1 << 22)
         .await
         .unwrap();
     (status, String::from_utf8_lossy(&bytes).into_owned())
