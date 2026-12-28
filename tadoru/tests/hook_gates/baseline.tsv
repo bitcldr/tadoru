@@ -151,6 +151,7 @@ finding	b	crates/cache/src/lib.rs	with_shards	a statement under cfg(test): pause
 finding	b	crates/cert-files/src/pkcs12.rs	derive	a statement under cfg(not(test)): let _
 finding	b	crates/cert-files/src/pkcs12.rs	derive	a statement under cfg(test): tests::trace::record
 finding	b	crates/cert-files/src/pkcs12.rs	pbkdf2	a statement under cfg(test): tests::trace::record
+finding	b	crates/config/src/command.rs	recorded_with_bytes	a statement under cfg(test): recorded_file::RECORD_READS.with
 finding	b	crates/config/src/command/escapes.rs	check_newly_read	a statement under cfg(test): if ESCAPES_UNCHECKED.with
 finding	b	crates/config/src/command/escapes.rs	escapes_before	a statement under cfg(test): PARENT_READS.with
 finding	b	crates/config/src/command/escapes.rs	refuse_escapes	a statement under cfg(test): if ESCAPES_UNCHECKED.with
@@ -1123,6 +1124,7 @@ finding	c	crates/config/src/command/escapes.rs	-	thread_local!
 finding	c	crates/config/src/command/escapes.rs	-	thread_local!
 finding	c	crates/config/src/command/hand_edit.rs	-	thread_local!
 finding	c	crates/config/src/command/record_times.rs	-	thread_local!
+finding	c	crates/config/src/command/recorded_file.rs	-	thread_local!
 finding	c	crates/config/src/command/rollback.rs	-	thread_local!
 finding	c	crates/config/src/command/row_changes.rs	-	thread_local!
 finding	c	crates/config/src/command/view.rs	-	thread_local!
