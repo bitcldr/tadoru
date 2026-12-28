@@ -563,7 +563,7 @@ fn a_start_past_the_combined_budget_takes_no_copy_and_keeps_the_witness() {
             .filter(|zone| zone.origin() == zone::Origin::Operator)
             .cloned()
             .collect();
-        zones.extend(big_zones().into_iter().take(9));
+        zones.extend(big_zones().iter().take(9).cloned());
         let held: usize = zones.iter().map(|zone| zone.holds().count()).sum();
         zones.push(filler(zone::MAX_SET_RECORDS - held - ROOM - 3));
         snapshot.zones = zone::Zones::unchecked(zones, zone::Served::Locally).unwrap();

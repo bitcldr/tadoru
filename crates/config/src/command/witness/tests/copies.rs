@@ -565,7 +565,7 @@ fn a_copy_past_the_records_of_the_set_writes_nothing() {
         .filter(|zone| zone.origin() == zone::Origin::Operator)
         .cloned()
         .collect();
-    zones.extend(big_zones());
+    zones.extend(big_zones().iter().cloned());
     let held: usize = zones.iter().map(|zone| zone.holds().count()).sum();
     let room = zone::MAX_SET_RECORDS - held;
     assert!(room > 4 && room < 20, "room for {room}");
@@ -896,8 +896,14 @@ fn a_copy_that_the_zone_serves_raises_the_expire_of_the_row() {
 }
 
 /// Ten zones of 99,999 records each, `big0.test` to `big9.test`, which bring a set near
-/// `zone::MAX_SET_RECORDS`.
-pub(super) fn big_zones() -> Vec<zone::Zone> {
+/// `zone::MAX_SET_RECORDS`. A process reads them once, because the read of a million lines takes most of
+/// the time of a test, and nothing changes a zone after its read.
+pub(super) fn big_zones() -> &'static [zone::Zone] {
+    static READ: std::sync::OnceLock<Vec<zone::Zone>> = std::sync::OnceLock::new();
+    READ.get_or_init(read_big_zones)
+}
+
+fn read_big_zones() -> Vec<zone::Zone> {
     let hosts: String = (0..99_996)
         .map(|host| {
             format!(
@@ -1052,7 +1058,7 @@ fn a_held_zone_counts_with_its_replay_for_a_secondary_turned_off() {
     let crate::command::journal::updates::Head::At { place, .. } = at else {
         panic!("the update left no head at its journal: {at:?}");
     };
-    zones.extend(big_zones());
+    zones.extend(big_zones().iter().cloned());
     let held: usize = zones.iter().map(|zone| zone.holds().count()).sum();
     let room = zone::MAX_SET_RECORDS - held;
     assert!(room > 4 && room < 20, "room for {room}");
