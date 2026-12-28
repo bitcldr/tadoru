@@ -394,3 +394,47 @@ async fn a_change_during_a_login_starts_no_session() {
         assert_eq!(body == refused, wrong_password, "{what}: {body}");
     }
 }
+
+/// A credential that the proof refuses has no last use: a token of an account that is off, also where the
+/// account goes off between the read of the token and the read of its account, and a session whose change
+/// has no forgery token. Break: note the use before the account is read.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refused_credential_has_no_last_use() {
+    let (_dir, state, _manager, _) = crate::testing::served_as(Role::Viewer);
+    let router = crate::testing::router(state.clone(), crate::Door::Socket);
+    let bearer = format!("Bearer {}", crate::testing::TOKEN);
+    let (id, _) = crate::testing::TOKEN.split_once('.').unwrap();
+    let token = state::AccountCredential::Token(id.to_owned());
+    let cookie = logged_in(&router).await;
+    let (_, value) = cookie.split_once('=').unwrap();
+    let (id, _) = value.split_once('.').unwrap();
+    let session = state::AccountCredential::Session(id.to_owned());
+
+    let unforged = Request::builder()
+        .method("DELETE")
+        .uri("/api/session")
+        .header("cookie", &cookie)
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(answered(&router, unforged).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(state.auth.unwritten_use(&session), None);
+
+    let started = state.auth_reads.started.load(Ordering::SeqCst);
+    let (arrived, go) = state.auth_reads.stop_at(started + 2);
+    let waiting = {
+        let (router, request) = (router.clone(), read_with("authorization", &bearer));
+        tokio::spawn(async move { answered(&router, request).await.0 })
+    };
+    tokio::task::spawn_blocking(move || arrived.recv_timeout(std::time::Duration::from_secs(30)))
+        .await
+        .unwrap()
+        .expect("the read of the account reached its gate");
+    turn(&state, true);
+    go.send(()).unwrap();
+    assert_eq!(waiting.await.unwrap(), StatusCode::UNAUTHORIZED);
+    assert_eq!(state.auth.unwritten_use(&token), None);
+
+    let (status, _, _) = answered(&router, read_with("authorization", &bearer)).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(state.auth.unwritten_use(&token), None);
+}
