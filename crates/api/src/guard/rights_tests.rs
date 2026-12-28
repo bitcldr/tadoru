@@ -111,6 +111,7 @@ const TABLE: &[Row] = &[
     ("POST", "/api/zones/{id}/records", Old::Operator, Some((Section::Zones, Level::Modify)), true),
     ("POST", "/api/zones/{id}/records/import", Old::Operator, Some((Section::Zones, Level::Modify)), true),
     ("PUT", "/api/zones/{id}/signing", Old::Operator, Some((Section::Zones, Level::Modify)), true),
+    ("POST", "/api/zones/{id}/signing/keys/import", Old::Admin, None, true),
     ("POST", "/api/zones/{id}/freeze", Old::Operator, Some((Section::Zones, Level::Modify)), true),
     ("POST", "/api/zones/{id}/thaw", Old::Operator, Some((Section::Zones, Level::Modify)), true),
     ("POST", "/api/zones/{id}/checkpoint", Old::Operator, Some((Section::Zones, Level::Modify)), true),

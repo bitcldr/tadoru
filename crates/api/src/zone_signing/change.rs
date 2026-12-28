@@ -124,6 +124,18 @@ pub struct SigningTurnedOn {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub problem: Option<String>,
+    /// What the change means for the care of the server, for a program. Absent where there is none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[schema(required = false)]
+    pub warnings: Vec<SigningKeyWarning>,
+}
+
+/// A later server can add a value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub enum SigningKeyWarning {
+    /// The server holds a key file from now on, so a backup needs a passphrase.
+    #[serde(rename = "backup-needs-passphrase")]
+    BackupNeedsPassphrase,
 }
 
 /// What the change did with the key of the zone.
@@ -162,7 +174,7 @@ pub enum SigningKeyOutcome {
 
 impl SigningKeyOutcome {
     /// The word of the answer, for the log.
-    const fn word(self) -> &'static str {
+    pub(super) const fn word(self) -> &'static str {
         match self {
             Self::Made => "made",
             Self::InPlaceBefore => "in_place_before",
@@ -175,7 +187,7 @@ impl SigningKeyOutcome {
 impl SigningTurnedOn {
     /// The answer for `done`, where `told` gives a reason in the words that the caller can read. The text
     /// of a problem starts with what did not happen.
-    fn of(done: TurnedOn, told: impl FnOnce(&str) -> String) -> Self {
+    pub(super) fn of(done: TurnedOn, told: impl FnOnce(&str) -> String) -> Self {
         let (outcome, lead) = match &done.key {
             KeyOutcome::Made { .. } => (SigningKeyOutcome::Made, "not all of the change came"),
             KeyOutcome::InPlaceBefore => (
@@ -219,6 +231,7 @@ impl SigningTurnedOn {
             revision: done.revision,
             key,
             problem,
+            warnings: Vec::new(),
         }
     }
 }
@@ -353,11 +366,7 @@ fn read(
             "`new_key` asks for a key, and `enabled` is false. Send one of the two",
         ));
     }
-    let view = crate::zones::seen_by(state, caller, id)?;
-    let mut zones = view.snapshot.zones.iter();
-    if !zones.any(|zone| zone.origin() == zone::Origin::Operator && zone.id() == id) {
-        return Err(crate::zones::no_zone(&view.snapshot, id));
-    }
+    operator_zone(state, caller, id)?;
     if !asked.enabled {
         return Err(refused(
             "this version cannot turn the signing of a zone off, so nothing changed",
@@ -377,6 +386,20 @@ fn read(
     })
 }
 
+/// A zone of an operator that the running revision holds and `caller` can view, or the 404.
+pub(super) fn operator_zone(
+    state: &ApiState,
+    caller: &auth::Caller,
+    id: &ZoneId,
+) -> Result<(), Problem> {
+    let view = crate::zones::seen_by(state, caller, id)?;
+    let mut zones = view.snapshot.zones.iter();
+    match zones.any(|zone| zone.origin() == zone::Origin::Operator && zone.id() == id) {
+        true => Ok(()),
+        false => Err(crate::zones::no_zone(&view.snapshot, id)),
+    }
+}
+
 fn refused(detail: impl Into<String>) -> Problem {
     Problem::new(
         StatusCode::CONFLICT,
@@ -389,7 +412,7 @@ fn refused(detail: impl Into<String>) -> Problem {
 /// The free text `words`, such as a reason of the ledger, or fixed words where it names a file of the keys.
 /// Then the log has it: `GET` on this path names no such file either. A refusal with words of its own does
 /// not come here, because an apex can have the name of a file.
-fn without_key_files(id: &ZoneId, words: String) -> String {
+pub(super) fn without_key_files(id: &ZoneId, words: String) -> String {
     let names = ["secrets/", "keys.toml", "keys.retired"];
     if !names.iter().any(|name| words.contains(name)) {
         return words;
@@ -431,7 +454,7 @@ fn goes_on(again: SentAgain) -> Problem {
 
 /// The answer of `error` for `caller` to the command `own`. The words of a stop can name another zone and
 /// its files.
-fn refusal(
+pub(super) fn refusal(
     state: &ApiState,
     caller: &auth::Caller,
     (id, (own, again)): (&ZoneId, (&config::CommandId, SentAgain)),

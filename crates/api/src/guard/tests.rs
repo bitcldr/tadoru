@@ -1297,8 +1297,8 @@ fn a_read_takes_no_body_and_a_change_has_a_limit() {
     }
 }
 
-/// The socket's word counts for a route that needs a right, and for the eleven rows of an admin: the
-/// five that change a secret of the node or a TSIG key, the three of the shared secrets, the make of
+/// The socket's word counts for a route that needs a right, and for the twelve rows of an admin: the
+/// import of a signing key, the five that change a secret of the node or a TSIG key, the three of the shared secrets, the make of
 /// the client identity of transfers, and the two of the override of the signing. Never for another
 /// row of an admin, an open route or one of an account's own credentials. Break: give
 /// `POST /api/accounts` the socket, or take it from a row of the TSIG keys, or take it from the
@@ -1319,6 +1319,7 @@ fn the_socket_counts_for_the_rows_of_a_right_and_the_secret_changes() {
     assert_eq!(
         admin,
         [
+            (Method::POST, "/api/zones/{id}/signing/keys/import"),
             (Method::POST, "/api/zone-signing/override/check"),
             (Method::POST, "/api/zone-signing/override"),
             (Method::PUT, "/api/node/secrets/{name}"),
@@ -1334,21 +1335,23 @@ fn the_socket_counts_for_the_rows_of_a_right_and_the_secret_changes() {
     );
 }
 
-/// The two routes of the override of the signing alone have the rule of their own for the kernel's word,
-/// and both need an admin otherwise. Break: another row of an admin gets the rule.
+/// The two routes of the override of the signing and the import of a signing key alone count the word of
+/// the kernel by the rule of no credential, and each needs an admin otherwise. Break: another row of an
+/// admin gets the rule.
 #[test]
-fn the_rule_of_the_override_is_on_its_two_rows_alone() {
+fn the_rule_of_the_override_is_on_its_rows_alone() {
     let rows: Vec<_> = ROUTES
         .iter()
         .filter(|route| route.socket == SocketWord::Override)
         .map(|route| (&route.method, route.path, route.needs, route.socket_alone))
         .collect();
-    let row = |path| (&Method::POST, path, Needs::Admin, false);
+    let row = |path, alone| (&Method::POST, path, Needs::Admin, alone);
     assert_eq!(
         rows,
         [
-            row("/api/zone-signing/override/check"),
-            row("/api/zone-signing/override"),
+            row("/api/zones/{id}/signing/keys/import", true),
+            row("/api/zone-signing/override/check", false),
+            row("/api/zone-signing/override", false),
         ]
     );
 }
@@ -1397,10 +1400,10 @@ async fn a_credential_decides_at_the_routes_of_the_override() {
     }
 }
 
-/// One route is on the socket alone, and the word of the kernel counts for it. Break: the field set on
-/// another row.
+/// Two routes are on the socket alone, and the word of the kernel counts for them. Break: the field
+/// set on another row.
 #[test]
-fn the_debug_report_alone_is_on_the_socket_alone() {
+fn the_debug_report_and_the_key_import_alone_are_on_the_socket_alone() {
     let alone: Vec<_> = ROUTES
         .iter()
         .filter(|route| route.socket_alone)
@@ -1415,20 +1418,28 @@ fn the_debug_report_alone_is_on_the_socket_alone() {
         .collect();
     assert_eq!(
         alone,
-        [(
-            &Method::GET,
-            "/api/debug-report",
-            Needs::view(Section::Logs),
-            true
-        )]
+        [
+            (
+                &Method::GET,
+                "/api/debug-report",
+                Needs::view(Section::Logs),
+                true
+            ),
+            (
+                &Method::POST,
+                "/api/zones/{id}/signing/keys/import",
+                Needs::Admin,
+                true
+            ),
+        ]
     );
 }
 
-/// The bodies of three rows alone go through the wiped path, because they hold a secret: the change
-/// of the PKCS #12 file and its password, and the write of a shared secret, at 16 KiB each, and the
-/// `POST` of a TSIG key, at 4 KiB. Break: set `wiped` on another row, or take it from one of these.
+/// The bodies of four rows alone go through the wiped path, because they hold a secret: the change
+/// of the PKCS #12 file and its password, and the write of a shared secret, at 16 KiB each, the
+/// `POST` of a TSIG key, at 4 KiB, and the import of a signing key, at 8 KiB. Break: set `wiped` on another row, or take it from one of these.
 #[test]
-fn only_the_bodies_of_three_changes_are_wiped() {
+fn only_the_bodies_of_four_changes_are_wiped() {
     let wiped: Vec<_> = ROUTES
         .iter()
         .filter(|route| route.wiped)
@@ -1437,6 +1448,11 @@ fn only_the_bodies_of_three_changes_are_wiped() {
     assert_eq!(
         wiped,
         [
+            (
+                Method::POST,
+                "/api/zones/{id}/signing/keys/import",
+                config::KeyImport::MAX_OCTETS
+            ),
             (Method::PUT, "/api/node/pkcs12", SMALL_BODY),
             (Method::PUT, "/api/secrets/{name}", SMALL_BODY),
             (Method::POST, "/api/tsig-keys", KEY_BODY),

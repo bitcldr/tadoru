@@ -88,6 +88,28 @@ pub(super) fn token_of(state: &ApiState, role: Role, grants: &Grants) -> (String
     (whole.expose().to_string(), made.id)
 }
 
+/// The headers of a new session of the account of the test server: its cookie and its forgery token.
+#[cfg(debug_assertions)]
+pub(crate) fn tester_session(state: &ApiState) -> [(&'static str, String); 2] {
+    let now = crate::routes::now_seconds();
+    let (presented, whole) = tadoru_core::Presented::generate();
+    let tester = state.auth.account_named("tester").unwrap().unwrap();
+    let row = state::Session {
+        id: presented.id.clone(),
+        verifier: hash_token(&presented.secret),
+        account: tester.id.clone(),
+        csrf: String::from("the-forgery-token"),
+        created_at: UnixSeconds::new(now),
+        expires_at: UnixSeconds::new(now + 600),
+    };
+    let started = state.auth.start_session(&row, &tester.mark, None).unwrap();
+    assert!(started.is_done());
+    [
+        ("cookie", format!("tadoru_session={}", whole.expose())),
+        ("x-csrf-token", String::from("the-forgery-token")),
+    ]
+}
+
 /// The answer of `router` to the holder of `token`.
 pub(crate) async fn send(
     router: &axum::Router,
@@ -166,7 +188,8 @@ fn rename(manager: &config::ConfigManager, id: &str, apex: &str, more: &str) {
 fn routes_of_one_zone() -> impl Iterator<Item = &'static Route> {
     ROUTES
         .iter()
-        .filter(|route| route.path.starts_with("/api/zones/{id}"))
+        // A route of the socket alone takes no right: it has tests of its own.
+        .filter(|route| route.path.starts_with("/api/zones/{id}") && !route.socket_alone)
 }
 
 /// Hold each route of one zone to one answer for each of `hidden` and for an id of the same length that is

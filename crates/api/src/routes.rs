@@ -135,7 +135,12 @@ pub use vocabulary::{
 /// serves.
 pub(crate) fn router_of(door: crate::Door) -> Router<ApiState> {
     match door {
-        crate::Door::Socket => router().route("/debug-report", get(crate::debug_report::read)),
+        crate::Door::Socket => router()
+            .route("/debug-report", get(crate::debug_report::read))
+            .route(
+                "/zones/{id}/signing/keys/import",
+                post(crate::zone_signing::import::import),
+            ),
         crate::Door::Api | crate::Door::Console => router(),
     }
 }

@@ -67,6 +67,7 @@ crates/api/src/zone_records/answer.rs	%zone	2
 crates/api/src/zone_records/import.rs	%error	1
 crates/api/src/zone_records/import.rs	%zone	1
 crates/api/src/zone_refresh.rs	%zone	1
+crates/api/src/zone_signing/import.rs	%error	1
 crates/api/src/zone_update.rs	%zone	2
 crates/blocklist-sources/src/refresh.rs	%checksum	1
 crates/blocklist-sources/src/refresh.rs	%reason	13

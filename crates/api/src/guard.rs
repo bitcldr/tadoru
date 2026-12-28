@@ -819,6 +819,18 @@ pub const ROUTES: &[Route] = &[
         SMALL_BODY,
         Ledger::Commands,
     ),
+    // The body is a private key. The word of the kernel serves it, and the handler takes no other
+    // caller.
+    Route {
+        method: Method::POST,
+        path: crate::zone_signing::import::PATH,
+        needs: Needs::Admin,
+        socket: SocketWord::Override,
+        socket_alone: true,
+        body: config::KeyImport::MAX_OCTETS,
+        wiped: true,
+        ledger: Ledger::Commands,
+    },
     change(
         Method::POST,
         "/api/zones/{id}/freeze",
@@ -1317,8 +1329,8 @@ fn admit(request: &axum::extract::Request) -> Result<Admission, Problem> {
         // The kernel's word stands for an operator, who has each right, so it serves each row that
         // needs one. It serves a row of an admin only for the two changes of a secret of the node,
         // the change of the PKCS #12 file, the two changes of a TSIG key, the make of the client
-        // identity of transfers and the two requests of the override of the signing, which a test
-        // holds the table to. Never a row of one's own credentials, which has no account behind the
+        // identity of transfers, the two requests of the override of the signing and the import of a
+        // signing key, which a test holds the table to. Never a row of one's own credentials, which has no account behind the
         // word.
         return Ok(Admission::Open);
     }
@@ -1383,6 +1395,8 @@ pub struct Budgets {
     open: std::sync::Arc<tokio::sync::Semaphore>,
     protected: std::sync::Arc<tokio::sync::Semaphore>,
     large: std::sync::Arc<tokio::sync::Semaphore>,
+    /// The place of the import of a signing key, of which one runs at a time.
+    imports: std::sync::Arc<tokio::sync::Semaphore>,
 }
 
 impl Default for Budgets {
@@ -1391,11 +1405,20 @@ impl Default for Budgets {
             open: std::sync::Arc::new(tokio::sync::Semaphore::new(OPEN_BUDGET)),
             protected: std::sync::Arc::new(tokio::sync::Semaphore::new(PROTECTED_BUDGET)),
             large: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
+            imports: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
         }
     }
 }
 
 impl Budgets {
+    /// The place of an import of a signing key, or `None` where one runs. It bounds the load of RSA
+    /// keys, which makes a signature each.
+    pub(crate) fn import_place(&self) -> Option<tokio::sync::OwnedSemaphorePermit> {
+        std::sync::Arc::clone(&self.imports)
+            .try_acquire_owned()
+            .ok()
+    }
+
     /// The bytes of the protected budget that the bodies in flight hold now, with those that a task
     /// still holds past its answer ([`Charge`]).
     pub fn protected_in_flight(&self) -> usize {

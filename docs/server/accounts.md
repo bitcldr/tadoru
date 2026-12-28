@@ -114,6 +114,13 @@ server do both with no account, because they can move the key file on the disk a
 session on the socket is judged by its role. No answer, log line or row of the audit has a part of a private
 key. This version cannot sign zones yet, so it refuses each request.
 
+`POST /api/zones/{id}/signing/keys/import` gives a zone a private key that you bring. It answers on the
+management socket alone, to root and the user of the server, in a request with no credential. No account
+can use it, also not an admin, and `api_listen` and `console_listen` have no such route. No answer, log line
+or row of the audit has a part of the key. A bridge or a proxy in front of `api.sock` can carry the key over
+a network with no encryption, and the server cannot see that. Import with a request on the machine itself.
+This version cannot sign zones yet, so it refuses each request.
+
 Three changes let the fetch of a list reach the network of the house, and only an admin makes
 them: `private = true` on a source, a `url` outside the catalog of known lists that the outbound
 proxy carries, and fetches of a `url` source through a proxy that no list fetch of the running

@@ -3806,6 +3806,69 @@ curl -s -X PUT --unix-socket $S -H "$A" \
 }
 ```
 
+### POST /api/zones/{id}/signing/keys/import
+
+Give a zone a signing key that you bring, in the running server.
+
+The body is one private key of PKCS #8 with no encryption, in PEM or DER, 8 KiB at most. The key
+signs everything in the zone. The server never gives it back, and it logs no part of it. Keep your
+key file until the import is done.
+
+A zone that asks for signing is signed with the key, and the answer comes once it serves its
+signed version. A zone that asks for none, and a zone whose name is held, get the key file alone. A
+key file that is in place stays under another name. A zone that is signed takes no key.
+
+Send an `Idempotency-Key`. A repeat with the same key and the same key file gets the answer of the
+first request, and another key file with it is refused. The change shows in the audit, and makes
+no revision.
+
+This version cannot sign zones yet, so it refuses each request with `signing-refused`.
+
+Role: the server's own uid or root on the socket, with no credential. The doors of the network
+have no such route.
+
+| In | Name | Type | Required | Description |
+| --- | --- | --- | --- | --- |
+| path | `id` | string | yes | The id of the zone, the name of its directory under `zones/` |
+| query | `algorithm` | [`AskedAlgorithm`](#schema-askedalgorithm) | no | The algorithm of the key. Where it is absent, the one that the zone asks for, and `ecdsap256sha256` for a zone that asks for no signing. |
+| header | `idempotency-key` | string | no | Names this change, so sending it again answers what the first one did |
+| body | `application/octet-stream` | string | yes | The key file, PEM or DER, 8 KiB at most |
+
+| Answer | Body | Means |
+| --- | --- | --- |
+| 200 | [`SigningTurnedOn`](#schema-signingturnedon) as `application/json` | The change ran, and it has no `revision`. `made` says that the key came into its place, and `in_place_before` that it was there already. With `not_in_place` and `not_known` the change is no success, and `problem` says what did not happen. Carries `cache-control`. |
+| 400 | [`Problem`](#schema-problem) as `application/problem+json` | The id is not the id of a zone, or the query or the `Idempotency-Key` does not read |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 403 | [`Problem`](#schema-problem) as `application/problem+json` | The request sends a credential, which this route does not take, also not one of an admin (`forbidden`). An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
+| 404 | [`Problem`](#schema-problem) as `application/problem+json` | The running revision holds no zone of an operator with this id. A door of the network answers the same for each request |
+| 408 | [`Problem`](#schema-problem) as `application/problem+json` | The body was not whole 10 seconds after the head (`body-too-slow`). |
+| 409 | [`Problem`](#schema-problem) as `application/problem+json` | The zone cannot take this key as it stands, or this version cannot sign it (`signing-refused`), and the detail says why and what to do. Nothing of this request changed then. Or an earlier change is not at its end (`not-settled`). Or this change is recorded and not at its end (`not-settled`, and the detail says so). Or other changes sign zones now (`signing-busy`). Or this change failed (`already-refused`) |
+| 413 | [`Problem`](#schema-problem) as `application/problem+json` | The body passes the limit of this route, 8 KiB (`body-too-large`). |
+| 422 | [`Problem`](#schema-problem) as `application/problem+json` | The body gives no key that the zone can take (`invalid-key`), and the detail says why. Or the command id names another command |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Another import runs (`busy`). Send the request again after `Retry-After`. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
+| 500 | [`Problem`](#schema-problem) as `application/problem+json` | The store of the state failed. It is not known if the change came, so read `GET` on the signing of the zone |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The zones are not published yet, too many changes wait, the change did not settle inside the write timeout and goes on (`still-writing`), or the server is stopping. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
+
+```bash
+curl -s -X POST --unix-socket $S -H "$A" \
+  -H 'content-type: application/octet-stream' \
+  -d '"-----BEGIN PRIVATE KEY-----\n...\n-----END PRIVATE KEY-----\n"' \
+  http://localhost/api/zones/{id}/signing/keys/import
+```
+
+```json
+{
+  "key": {
+    "algorithm": "ecdsap256sha256",
+    "outcome": "made",
+    "tag": 60485
+  },
+  "warnings": [
+    "backup-needs-passphrase"
+  ]
+}
+```
+
 ### POST /api/zones/{id}/thaw
 
 Thaw a zone: read its files from the configuration root, check them, and serve them as a new
@@ -11124,6 +11187,14 @@ know as `not_known`.
 
 One of `made`, `in_place_before`, `not_in_place`, `not_known`.
 
+<a id="schema-signingkeywarning"></a>
+
+### SigningKeyWarning
+
+A later server can add a value.
+
+One of `backup-needs-passphrase`.
+
 <a id="schema-signingstate"></a>
 
 ### SigningState
@@ -11153,6 +11224,7 @@ What the change did. A repeat with the same `Idempotency-Key` gets the same.
 | `key` | [`SigningKeyDone`](#schema-signingkeydone) | yes |  |
 | `problem` | string | no | What of the change did not come, for a person. The new settings can be in force all the same. |
 | `revision` | integer | no | The revision with the new settings. Absent where they were there already. |
+| `warnings` | array of [`SigningKeyWarning`](#schema-signingkeywarning) | no | What the change means for the care of the server, for a program. Absent where there is none. |
 
 <a id="schema-signingwarningcode"></a>
 

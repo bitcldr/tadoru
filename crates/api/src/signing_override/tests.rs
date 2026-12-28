@@ -214,6 +214,26 @@ async fn an_answer_that_comes_late_names_the_command() {
     assert!(text.contains("Send the same request again"), "{text}");
 }
 
+/// A request whose time is over starts no write, so it can say that nothing changed. A write that
+/// started goes on, and its request says `still-writing`. Break: the work is spawned before the look
+/// at the deadline.
+#[tokio::test]
+async fn a_request_whose_time_is_over_starts_no_write() {
+    let (_dir, state, _manager, _) = crate::testing::served();
+    let started = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let flag = std::sync::Arc::clone(&started);
+    let work = move |_: &config::ConfigManager| {
+        flag.store(true, std::sync::atomic::Ordering::SeqCst);
+    };
+    let deadline = tokio::time::Instant::now();
+    let late = crate::zone_freeze::run_as(&state, deadline, None, work).await;
+    assert_eq!(late.unwrap_err().status(), StatusCode::SERVICE_UNAVAILABLE);
+    let all = u32::try_from(crate::WRITING_AT_ONCE).unwrap();
+    let places = state.writing.try_acquire_many(all);
+    assert!(places.is_ok(), "no work holds a place");
+    assert!(!started.load(std::sync::atomic::Ordering::SeqCst));
+}
+
 /// A closed way shows why and gives no `ask`, and each open one keeps its own.
 /// Break: the end of a signing or the deletion of a zone shows as closed.
 #[test]
