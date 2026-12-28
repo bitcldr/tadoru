@@ -2,7 +2,9 @@
 //! cut leaves.
 
 use signer::RolloverChoice;
-use state::{AuditState, GoalChoice, NewOverride, OverrideRow, OverrideWay, SaidFact, SigningFact};
+use state::{
+    AuditState, GoalChoice, NewOverride, OverrideRow, OverrideWay, SaidFact, SaidStep, SigningFact,
+};
 use tadoru_core::Role;
 use tadoru_core::rights::{Authority, Rights};
 
@@ -64,6 +66,22 @@ impl Server {
 
     fn facts(&self) -> Vec<SigningFact> {
         self.on_basis(|store, _| store.read_all()).signing.facts
+    }
+
+    /// End the hold of the zone with the version that it served before, as a person does.
+    fn release_the_hold(&self) {
+        use crate::command::signing::guard::tests::name;
+        use crate::command::signing::preview::OfferedWay;
+        let (signing, apex) = (self.manager.zones().signing(), name(APEX));
+        let shown = signing.preview_override("a", &apex).unwrap();
+        let mut ways = shown.ways.iter();
+        let serve = ways.find(|(way, _)| *way == OverrideWay::Serve);
+        let Some((_, OfferedWay::Open { ask, .. })) = serve else {
+            panic!("the hold can end: {:?}", shown.ways);
+        };
+        let by = ("a", &tadoru_core::Acting::socket("a"));
+        let release = CommandId::new("release").unwrap();
+        signing.release_hold(&release, by, &apex, ask).unwrap();
     }
 
     fn has_receipt(&self) -> bool {
@@ -250,7 +268,77 @@ fn a_start_settles_the_row_of_a_restored_receipt() {
         assert_eq!(row.state, AuditState::Applied, "{word:?}: {:?}", row.result);
         assert!(!server.has_receipt(), "{word:?}");
         assert_eq!(server.goal(), None, "{word:?}");
+        // The restore took away what the word did, so the row says only what was kept.
+        let says = row.result.unwrap();
+        for promise in ["goes on", "next look", "counts as", "does not stop"] {
+            assert!(!says.contains(promise), "{word:?}: {says}");
+        }
     }
+}
+
+/// A restore takes the goal of a rollover away, and both keys stay after the hold ends. The next goal takes
+/// each statement away, so none is taken before it. A ZSK needs no goal.
+/// Break: the goal is not asked.
+#[test]
+fn nothing_is_stated_before_a_goal_is_chosen() {
+    let [_, _, stated, parent] = words().map(|(word, _)| word);
+    for mode in MODES {
+        let (zone, server) = Zoned::doubled(mode, GoalChoice::Finish);
+        drop(server);
+        hold(&zone.disk.dir, APEX);
+        zone.disk.outside("DELETE FROM signing_rollovers");
+        let server = zone.start();
+        server.release_the_hold();
+        assert_eq!(server.goal(), None, "{mode:?}");
+        assert!(server.served().brought.is_some(), "{mode:?}");
+        for word in [stated, parent] {
+            let refused = server.say("k", word);
+            assert!(
+                matches!(refused, Err(SayRefused::NoGoal(_))),
+                "{mode:?}, {word:?}: {refused:?}"
+            );
+            assert!(server.override_row("k").is_none(), "{mode:?}, {word:?}");
+            assert_eq!(server.facts(), [], "{mode:?}, {word:?}");
+        }
+        server.say("goal", RolloverWord::Finish).unwrap();
+        server.say("k", parent).unwrap();
+        assert!(server.has(parent), "{mode:?}");
+    }
+    let (_zone, server) = begun();
+    assert_eq!(server.goal(), None);
+    server.say("k", stated).unwrap();
+}
+
+/// The store refuses a word before it writes anything. The row then has the end and the reason at once.
+/// Break: a refusal of the store counts as a write with no known end.
+#[test]
+fn a_refusal_of_the_store_is_the_reason_of_the_row() {
+    let (_zone, server) = Zoned::doubled(KeyMode::Csk, GoalChoice::Finish);
+    // The store has a decision of this id, and the ledger has no row of it.
+    let command = CommandId::new("k").unwrap();
+    let (served, goal) = (server.served(), server.goal().unwrap());
+    let zone_id = id();
+    let step = SaidStep {
+        command: &command,
+        audit: [1; 16],
+        apex: &served.apex,
+        zone_id: zone_id.as_str(),
+        key_identity: served.key.unwrap(),
+        serial: served.brought.map(|brought| brought.serial),
+        goal: goal.number,
+    };
+    server.on_basis(|store, basis| store.choose_goal(&step, GoalChoice::Finish, basis, at(1)));
+    let goal = server.goal();
+    let refused = server.say("k", RolloverWord::Cancel).unwrap_err();
+    assert!(!matches!(
+        refused,
+        SayRefused::Override(OverrideError::NotSettled(_))
+    ));
+    let row = server.override_row("k").unwrap();
+    assert_eq!(row.state, AuditState::Failed);
+    let says = row.result.unwrap();
+    assert!(says.contains("a decision of this command"), "{says}");
+    assert_eq!(server.goal(), goal);
 }
 
 /// A word about a step that is over is refused, and nothing is written. The mark tells each part of a step
@@ -396,6 +484,12 @@ fn what_is_in_the_way_of_a_word_is_named() {
     refuses(&server, &[no_port], "no port", |refused| {
         matches!(refused, SayRefused::NoPort)
     });
+    // The NOTIFY target `[fe80::53%2]:53` has its link, and a statement has no place for that.
+    let of_link = |text: &str| RolloverWord::ServerIsCurrent(text.parse().unwrap());
+    let links = ["[fe80::53%2]:53", "[fe80::53]:53", "[2001:db8::53%2]:53"].map(of_link);
+    refuses(&server, &links, "of one link", |refused| {
+        matches!(refused, SayRefused::OfOneLink(_))
+    });
     zone.keys.fail("read", STEP, usize::MAX);
     refuses(&server, &all, "the key file", |refused| {
         matches!(refused, SayRefused::NotRead { .. })
@@ -439,8 +533,8 @@ fn what_is_in_the_way_of_a_word_is_named() {
 }
 
 /// Both keys are in place and no version has them. A person can choose, because that needs no server, and
-/// nobody can say that a server shows them.
-/// Break: the statement goes to the store, and its row fails there.
+/// nobody can state something about them.
+/// Break: a statement goes to the store, and its row fails there.
 #[test]
 fn a_server_has_no_version_that_was_lost() {
     let zone = Zoned::with(KeyRole::Csk);
@@ -452,10 +546,12 @@ fn a_server_has_no_version_that_was_lost() {
     zone.keys.heal();
     assert!(server.settle().is_empty());
     assert_eq!(server.served().brought, None);
-    let stated = RolloverWord::ServerIsCurrent(address(AT_ZONE[3]));
-    let refused = server.say("k", stated).unwrap_err();
-    assert!(matches!(refused, SayRefused::NoVersion(_)), "{refused:?}");
-    assert!(server.override_row("k").is_none());
+    let [_, _, stated, parent] = words().map(|(word, _)| word);
+    for word in [stated, parent] {
+        let refused = server.say("k", word).unwrap_err();
+        assert!(matches!(refused, SayRefused::NoVersion(_)), "{refused:?}");
+        assert!(server.override_row("k").is_none(), "{word:?}");
+    }
     server.say("k", RolloverWord::Cancel).unwrap();
     assert!(server.has(RolloverWord::Cancel));
 }

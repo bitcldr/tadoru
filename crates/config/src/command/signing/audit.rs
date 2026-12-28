@@ -59,24 +59,23 @@ enum Verdict {
     Failed(String),
 }
 
-/// The answer of an override that says something about a rollover, or `None` for each other one. The
-/// words are kept with their receipt, so they hold also where the rollover moved on since.
+/// The answer of an override that says something about a rollover, or `None` for each other one. It says
+/// what the store kept at that time and promises nothing of later: a restore can have taken it away.
 fn said_answer(way: OverrideWay) -> Option<&'static str> {
     Some(match way {
         OverrideWay::Finish => {
-            "the rollover goes on to its end with the new key. Each wait starts again, and what was stated \
-             before does not count any more"
+            "the goal was set to finish with the new key. Each wait started again, and each earlier \
+             statement went"
         }
         OverrideWay::CancelRollover => {
-            "the old key stays, and both keys are there until the new one can go. Each wait starts again, \
-             and what was stated before does not count any more. Where the new key is a ZSK, the count of \
-             zsk_days starts again once it goes"
+            "the goal was set to cancel and keep the old key. Each wait started again, and each earlier \
+             statement went"
         }
         OverrideWay::StateServer => {
-            "the server counts as current in this step, from the next look on. It ends no wait"
+            "the statement about the server was kept for the step of that time. It ended no wait"
         }
         OverrideWay::StateParent => {
-            "a silent server of the parent does not stop this step, from the next look on. It ends no wait"
+            "the statement about the parent was kept for the step of that time. It ended no wait"
         }
         OverrideWay::Serve | OverrideWay::Leave | OverrideWay::Delete | OverrideWay::Resume => {
             return None;

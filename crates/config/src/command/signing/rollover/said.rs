@@ -62,8 +62,20 @@ pub enum SayRefused {
     TooLate(ZoneId),
     #[error("the rollover of the zone {0} is one of a ZSK, so it waits for nothing of the parent")]
     NotOfTheParent(ZoneId),
-    #[error("no version of the zone {0} has the new keys yet, so no server can show one")]
+    #[error(
+        "no version of the zone {0} has the new keys yet, so nothing can be stated about this step"
+    )]
     NoVersion(ZoneId),
+    #[error(
+        "nobody chose yet which key of the zone {0} stays. Choose that first, because the choice takes \
+         away what was stated before it"
+    )]
+    NoGoal(ZoneId),
+    #[error(
+        "the address of the server {0} is of one link alone, and a statement does not keep the link. Give \
+         the server another address"
+    )]
+    OfOneLink(SocketAddr),
     #[error("the port of a server is not 0")]
     NoPort,
     #[error("the zone {0} is held, or it is not served signed")]
@@ -128,6 +140,12 @@ impl RolloverWord {
         };
         store.state_fact(step, fact, basis, now)
     }
+}
+
+/// Whether `at` is an address of one link alone. A statement has no place for the number of the link, so
+/// it would name no server that a look asks.
+fn is_of_one_link(at: SocketAddr) -> bool {
+    matches!(at, SocketAddr::V6(at) if at.scope_id() != 0 || at.ip().is_unicast_link_local())
 }
 
 /// What tells one step of a rollover from another: the key file, the serial of the version that brought
@@ -222,6 +240,11 @@ impl Locked<'_> {
         let (zone, word) = (&ask.zone, ask.word.canonical());
         in_time(&by.1)?;
         self.ask_person(by, zone, false)?;
+        if let RolloverWord::ServerIsCurrent(at) = ask.word
+            && is_of_one_link(at)
+        {
+            return Err(SayRefused::OfOneLink(at));
+        }
         let published = self.live.as_ref().map(|live| live.snapshot());
         let at = (published.as_ref()).and_then(|published| shared(published, zone));
         let at = at.ok_or_else(|| SayRefused::NotFree(zone.clone()))?;
@@ -252,9 +275,6 @@ impl Locked<'_> {
         if step.mark(&apex) != ask.seen {
             return Err(SayRefused::LookAgain(zone.clone()));
         }
-        if matches!(ask.word, RolloverWord::ServerIsCurrent(_)) && step.brought.is_none() {
-            return Err(SayRefused::NoVersion(zone.clone()));
-        }
 
         let now = UnixSeconds::new(self.wall_now());
         let shown = step.shown();
@@ -280,7 +300,9 @@ impl Locked<'_> {
             goal: step.goal_number(),
         };
         match self.on_store(active, |store, basis| word.write(&step, store, basis, now)) {
-            Err(error) if wrote_nothing(&error) => {
+            Err(error)
+                if wrote_nothing(&error) || matches!(error, StoreError::SigningRefused { .. }) =>
+            {
                 return Err(self.fails(&row, error.to_string(), now).into());
             }
             Err(error) => tracing::error!(
@@ -331,9 +353,16 @@ impl Locked<'_> {
         if rows.served.key != Some(*file.identity().octets()) {
             return Err(not_free());
         }
+        let brought = rows.served.brought.map(|brought| brought.serial);
+        if !is_goal && is_of_parent && rows.goal.is_none() {
+            return Err(SayRefused::NoGoal(id.clone()));
+        }
+        if !is_goal && brought.is_none() {
+            return Err(SayRefused::NoVersion(id.clone()));
+        }
         Ok(Step {
             file: file.identity(),
-            brought: rows.served.brought.map(|brought| brought.serial),
+            brought,
             goal: rows.goal,
         })
     }
