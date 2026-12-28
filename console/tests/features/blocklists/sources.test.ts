@@ -411,14 +411,12 @@ test("a list that moves to a file of the config root takes no private", () => {
 })
 
 test("privateField gives the switch to an admin, disabled in place for a path, and the value as text to every other role", () => {
-  assert.equal(privateField("admin", "url"), "switch")
-  assert.equal(privateField("admin", "path"), "disabled")
-  for (const role of ["operator", "viewer"] as const) {
-    assert.equal(privateField(role, "url"), "text")
-    assert.equal(privateField(role, "path"), "text")
-  }
+  assert.equal(privateField(true, "url"), "switch")
+  assert.equal(privateField(true, "path"), "disabled")
+  assert.equal(privateField(false, "url"), "text")
+  assert.equal(privateField(false, "path"), "text")
   // A file from this computer opens the form of an upload, which has no such field.
-  for (const role of ["admin", "operator", "viewer"] as const) assert.equal(privateField(role, "upload"), null)
+  for (const admin of [true, false]) assert.equal(privateField(admin, "upload"), null)
 })
 
 test("an edit of another member of a marked list keeps its private", () => {

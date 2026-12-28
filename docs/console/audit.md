@@ -321,7 +321,7 @@ before. If the server no longer keeps the revision, it refuses the rollback with
   answer. The outcome of the rollback is not known yet. Click "Read again" to see the list. Is the
   rollback not in the list? Then click "Roll back to this" on the same row again. The console
   sends the same request again, so the server never applies the rollback twice.
-- Another message with the words of the server, for example that your role cannot do this or that
+- Another message with the words of the server, for example that this account cannot do this or that
   the server is busy: the settings did not change. Wait a moment, then try again, or ask an
   administrator.
 

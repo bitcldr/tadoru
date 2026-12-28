@@ -249,7 +249,7 @@ export const ZONES_WORDS: readonly (readonly [string, string])[] = [
   ["zones.edit.unknownShort", "The server did not say whether it saved these changes."],
   ["zones.edit.waitsFrozen", "These changes wait. Thaw the zone to save them."],
   ["zones.edit.waitsOff", "These changes wait. Turn the zone on to save them."],
-  ["zones.edit.waitsRole", "Your role can no longer change records. Ask an operator."],
+  ["zones.edit.waitsRole", "This account can no longer change these records."],
   ["zones.edit.droppedOff", "Another change turned this record off, so its edit is dropped:"],
   ["zones.edit.newTtlsTitle", "New TTLs"],
   ["zones.edit.undoTtlLabel", "Undo the TTL of {{set}}"],
@@ -268,7 +268,7 @@ export const ZONES_WORDS: readonly (readonly [string, string])[] = [
   ],
   [
     "zones.edit.handoff.role",
-    "The records from the DNS client did not go into your changes, because your role cannot change records.",
+    "The records from the DNS client did not go into your changes, because this account cannot change these records.",
   ],
   [
     "zones.edit.handoff.frozen",

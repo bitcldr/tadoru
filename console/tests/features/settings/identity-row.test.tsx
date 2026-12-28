@@ -17,7 +17,7 @@ import { IdentityRow } from "@/features/settings/identity-row"
 import { makeQueryClient } from "@/lib/api/query-client"
 import type { Role } from "@/lib/session/store"
 
-import { english, json, problem } from "../../helpers.ts"
+import { english, json, problem, sessionOf } from "../../helpers.ts"
 import { callsTo, serve } from "../../render-page.tsx"
 
 const words = (key: string) => String(english(`settings.transferIdentity.${key}`))
@@ -106,7 +106,7 @@ function shown(role: Role, reads: Answer[], makes: Answer[] = [took(true)]) {
   const client = makeQueryClient()
   render(
     <QueryClientProvider client={client}>
-      <IdentityRow role={role} />
+      <IdentityRow session={sessionOf(role)} />
     </QueryClientProvider>,
   )
   return { calls, client }

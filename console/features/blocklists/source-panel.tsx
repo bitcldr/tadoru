@@ -22,12 +22,11 @@ import { useKept } from "@/hooks/use-kept"
 import type { SourceReport } from "@/lib/api/blocklists"
 import { formatBytes, formatCount } from "@/lib/format"
 import type { Phrase } from "@/lib/phrase"
-import type { Role } from "@/lib/session/store"
 
 type SourcePanelProps = {
   // The list of the open panel, or null while it is closed.
   row: JoinedRow | null
-  role: Role
+  admin: boolean
   // The items of the menu of the row.
   itemsOf: (row: JoinedRow) => readonly MenuItem[]
   // Closes the panel for an item that opens a form or a question, or that changes the draft. The focus
@@ -40,7 +39,7 @@ type SourcePanelProps = {
 
 // One list in full, in the drawer of one item: what it does now and why, where it is, when the server
 // reads it, and the counts of its copy. The menu of the row is at the bottom.
-export function SourcePanel({ row, role, itemsOf, onLeave, onClose, finalFocus }: SourcePanelProps) {
+export function SourcePanel({ row, admin, itemsOf, onLeave, onClose, finalFocus }: SourcePanelProps) {
   const { t } = useTranslation()
   // The panel keeps its last list while it closes, so its text does not go away during the animation.
   const shown = useKept(row)
@@ -74,7 +73,7 @@ export function SourcePanel({ row, role, itemsOf, onLeave, onClose, finalFocus }
     >
       {shown === null ? null : (
         <>
-          <Facts row={shown} role={role} />
+          <Facts row={shown} admin={admin} />
           {shown.report?.serving ? <Copy serving={shown.report.serving} /> : null}
         </>
       )}
@@ -91,7 +90,7 @@ function Fact({ label, children }: { label: string; children: ReactNode }) {
   )
 }
 
-function Facts({ row, role }: { row: JoinedRow; role: Role }) {
+function Facts({ row, admin }: { row: JoinedRow; admin: boolean }) {
   const { t, i18n } = useTranslation()
   const lang = i18n.language
   const { report } = row
@@ -100,7 +99,7 @@ function Facts({ row, role }: { row: JoinedRow; role: Role }) {
   const info = report === null || word === null ? null : stateInfoKey(word, report.action)
   const interval = intervalPhrase(report?.interval_minutes)
   const last = report?.last_attempt
-  const lines = report === null ? [] : troubleLines(report, role)
+  const lines = report === null ? [] : troubleLines(report, admin)
   return (
     <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-6 gap-y-2 text-sm">
       <Fact label={t("blocklists.state")}>

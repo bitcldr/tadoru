@@ -1,12 +1,11 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query"
-import { useNavigate } from "@tanstack/react-router"
 import { useState } from "react"
 import { useTranslation } from "react-i18next"
 
+import { useAuditAction } from "@/hooks/use-audit-action"
 import { startChange } from "@/lib/api/keys"
 import { FIRST_PAGE, readRevisions } from "@/lib/api/revisions"
 import type { ListImported } from "@/lib/api/rules"
-import { revisionHref } from "@/lib/drafts/form"
 import type { SentOutcome } from "@/lib/drafts/save"
 import { type CommandCheck, checkCommand, nextPending, nextSend, settled } from "@/lib/drafts/write"
 import { info, saved } from "@/lib/feedback/toast"
@@ -32,7 +31,7 @@ export type Imports = {
 // A file that adds nothing gives the info toast.
 export function useImport(etag: string | undefined): Imports {
   const { t } = useTranslation()
-  const navigate = useNavigate()
+  const inAudit = useAuditAction()
   const client = useQueryClient()
   const [pending, setPending] = useState<PendingImport | null>(null)
   const { mutateAsync, isPending } = useMutation(importChange())
@@ -52,7 +51,7 @@ export function useImport(etag: string | undefined): Imports {
     const more = words.description ? t(words.description.key, words.description.values) : undefined
     if (words.toast === "info") info(t(words.key, words.values))
     else {
-      const action = { label: t("settings.showInAudit"), onClick: () => void navigate(revisionHref(answer.revision)) }
+      const action = inAudit(answer.revision)
       saved(t(words.key, words.values), action, more)
     }
   }

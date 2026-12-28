@@ -1,6 +1,5 @@
 import { RiShieldCrossLine } from "@remixicon/react"
 import { useQuery } from "@tanstack/react-query"
-import { useNavigate } from "@tanstack/react-router"
 import { useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
@@ -21,6 +20,7 @@ import { ConflictLine, EntryMenu, ListsReview, type MenuItem, RefusalLines } fro
 import { SaveBar } from "@/components/forms/save-bar"
 import { Button } from "@/components/ui/button"
 import { useSession } from "@/contexts/session"
+import { useAuditAction } from "@/hooks/use-audit-action"
 import { useEntryDialog } from "@/hooks/use-entry-dialog"
 import { MENU, useFocusTarget } from "@/hooks/use-focus-target"
 import { useListsEdit } from "@/hooks/use-lists-edit"
@@ -51,8 +51,8 @@ import { problemMessage } from "@/lib/feedback/problem-message"
 import { stopped } from "@/lib/feedback/toast"
 import { formatBytes } from "@/lib/format"
 import { takesDone } from "@/lib/form-close"
-import { canWrite } from "@/lib/session/store"
-import { revisionHref } from "@/lib/drafts/form"
+import { can } from "@/lib/session/rights"
+import { isAdmin } from "@/lib/session/store"
 import type { Entry } from "@/lib/drafts/list-changes"
 import { draftOf, entryChanges, refusalAbove, rowsOf } from "@/lib/drafts/lists-draft"
 import { BLOCKING_LISTS } from "@/lib/drafts/lists-save"
@@ -86,8 +86,9 @@ const DRAWERS = ["source"] as const
 // role its items (rowMenu), so a viewer gets "Download the file" alone.
 export function Blocklists() {
   const { t } = useTranslation()
-  const navigate = useNavigate()
+  const inAudit = useAuditAction()
   const session = useSession()
+  const admin = isAdmin(session)
   // A failed read keeps the sources that the page had, with its problem.
   const query = useQuery(sourcesQuery())
   const reading = query.isFetching
@@ -110,7 +111,7 @@ export function Blocklists() {
   const [allRunning, setAllRunning] = useState(false)
   const [rowRunning, setRowRunning] = useState<string | null>(null)
   const passing = allRunning || rowRunning !== null
-  const pass = useRowPass(session?.identity.role ?? "viewer", setRowRunning)
+  const pass = useRowPass(admin, setRowRunning)
   // The key of the list whose panel is open, and whether an item of its menu closed it.
   const [openList, setOpenList] = useState<string | null>(null)
   const movedOn = useRef(false)
@@ -135,7 +136,7 @@ export function Blocklists() {
   // after a close with no delete.
   const deleteRow = useRef<string | null>(null)
 
-  const writer = session !== null && canWrite(session.identity.role)
+  const writer = can(session, "blocking", "modify")
   const { state } = edit
   const draft = draftOf(state, "source")
   // The form of a source, and the question before a removal, with the focus
@@ -202,7 +203,7 @@ export function Blocklists() {
     const items = rowMenu(
       readEntry(state, row.key) ?? null,
       { up: place > 0, down: place < draft.list.length - 1 },
-      session.identity.role,
+      writer,
       reportOf(row),
     )
     const form = { list: "source", key: row.key, entry: row.entry } as const
@@ -346,7 +347,7 @@ export function Blocklists() {
       {above !== null ? (
         <div className="flex flex-col gap-2">
           <RefusalLines problem={above.problem} />
-          {aboutDevices(above) ? (
+          {aboutDevices(above) && can(session, "clients", "view") ? (
             <NavLink to="/devices/" className="text-sm underline underline-offset-4">
               {t("blocklists.toDevices")}
             </NavLink>
@@ -354,20 +355,22 @@ export function Blocklists() {
         </div>
       ) : null}
       {body}
-      {writer && edit.count > 0 ? (
+      {edit.count > 0 ? (
         <SaveBar
           count={edit.count}
           waiting={0}
           onDiscard={edit.discard}
           line={
-            draft.theirs !== null
-              ? { text: t("blocklists.pickFirst"), tone: "ochre" }
-              : allRunning
-                ? { text: t("blocklists.saveWaits"), tone: "ochre" }
-                : undefined
+            !writer
+              ? undefined
+              : draft.theirs !== null
+                ? { text: t("blocklists.pickFirst"), tone: "ochre" }
+                : allRunning
+                  ? { text: t("blocklists.saveWaits"), tone: "ochre" }
+                  : undefined
           }
           review={
-            allRunning ? (
+            !writer ? null : allRunning ? (
               <Button disabled>{t("settings.review")}</Button>
             ) : (
               <ListsReview
@@ -391,12 +394,7 @@ export function Blocklists() {
                   afterReview.current = null
                   return key === null ? true : (focus.control(key, [MENU]) ?? true)
                 }}
-                onSave={() =>
-                  edit.save((revision) => ({
-                    label: t("settings.showInAudit"),
-                    onClick: () => void navigate(revisionHref(revision)),
-                  }))
-                }
+                onSave={() => edit.save(inAudit)}
               />
             )
           }
@@ -420,7 +418,7 @@ export function Blocklists() {
       )}
       <SourcePanel
         row={opened}
-        role={session?.identity.role ?? "viewer"}
+        admin={admin}
         itemsOf={itemsOf}
         onLeave={() => {
           movedOn.current = true

@@ -53,7 +53,7 @@ export type SettingsForm = {
   saving: boolean
   // Sends the changes. The page gives the action of the toast after a save,
   // "Show in Audit", because lib/ cannot use the router.
-  save: (show: (revision: number) => ToastAction) => Promise<void>
+  save: (show: (revision: number) => ToastAction | undefined) => Promise<void>
   refusal: Refusal | null
   // The last save gave no outcome, and its key waits on the draft.
   unknown: boolean
@@ -189,7 +189,7 @@ export function useSettingsForm(file: SettingsFile, scope?: readonly string[]): 
   // lands on the draft of the save. `show` is the action of the toast after a
   // save, which the page gives.
   const save = useCallback(
-    async (show: (revision: number) => ToastAction): Promise<void> => {
+    async (show: (revision: number) => ToastAction | undefined): Promise<void> => {
       const request = saveRequest(latest.current.draft, latest.current.conflicts)
       step({ kind: "save", request })
       if (request === null) return

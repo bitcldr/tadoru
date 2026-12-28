@@ -64,7 +64,9 @@ it, and does not ask. The text of an entry names its transport. An entry with a 
 "Transport" to that transport, and keeps your choice under the lock. An entry with no scheme, an
 address of UDP, sets "Transport" to "From the server". You can change the text after the pick, or
 type any other server. The open list covers "Type" and "Ask",
-so a click there picks an entry. Press Escape, or click outside the list, to close it first.
+so a click there picks an entry. Press Escape, or click outside the list, to close it first. "This server" is in
+the list only for an account that can see the settings of the node. "Add to a zone" shows only for an account that can
+change a zone.
 
 | Provider   | Services                                                                                                 | Transports                               |
 | ---------- | -------------------------------------------------------------------------------------------------------- | ---------------------------------------- |

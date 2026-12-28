@@ -23,6 +23,7 @@ import { devicesQuery } from "@/lib/api/devices"
 import type { SearchAsk } from "@/lib/api/search"
 import type { Phrase } from "@/lib/phrase"
 import { askOf, type FieldErrors, type SearchFields } from "@/features/search-lists/ask"
+import { useCan } from "@/hooks/use-can"
 
 // The name of clients.toml for every other device.
 const DEFAULT = "default"
@@ -150,7 +151,8 @@ function ErrorLine({ id, error }: { id: string; error: Phrase | undefined }) {
 // a typed text. A key that the user types drops the pick.
 type DeviceText = { text: string; picked: string | null }
 
-type Devices = { names: string[] | null; failed: boolean }
+// closed is an account that cannot see the devices.
+type Devices = { names: string[] | null; failed: boolean; closed: boolean }
 
 type DeviceFieldProps = {
   id: string
@@ -211,7 +213,11 @@ function DeviceField({ id, value, onChange, devices, error, describedBy }: Devic
           </InputGroupAddon>
         </ComboboxInput>
         <ComboboxContent>
-          <ComboboxEmpty>{t(devices.failed ? "search.devices.unread" : "search.devices.none")}</ComboboxEmpty>
+          <ComboboxEmpty>
+            {t(
+              devices.closed ? "feedback.closedList" : devices.failed ? "search.devices.unread" : "search.devices.none",
+            )}
+          </ComboboxEmpty>
           <ComboboxList>
             {(group: { value: string; items: string[] }) => (
               <ComboboxGroup key={group.value} items={group.items}>
@@ -237,11 +243,12 @@ function DeviceField({ id, value, onChange, devices, error, describedBy }: Devic
 // The names of the devices of GET /api/clients, with `default` last, or null while they read and
 // after a failed read. Then the field takes an address only.
 function useDevices(): Devices {
-  const query = useQuery(devicesQuery())
+  const seesDevices = useCan("clients", "view")
+  const query = useQuery({ ...devicesQuery(), enabled: seesDevices })
   const names = useMemo(() => {
     if (query.data === undefined) return null
     const own = query.data.clients.map((client) => client.name).filter((name) => name !== DEFAULT)
     return [...own, DEFAULT]
   }, [query.data])
-  return { names, failed: query.isError && names === null }
+  return { names, failed: query.isError && names === null, closed: !seesDevices }
 }

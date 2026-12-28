@@ -9,6 +9,7 @@ import { tsigKeysQuery } from "@/lib/api/tsig-keys"
 import { problemText } from "@/lib/feedback/problem-message"
 import { SHARED_KEYS_PATH } from "@/lib/navigation"
 import { cn } from "@/lib/utils"
+import { useCan } from "@/hooks/use-can"
 
 type SharedKeyFieldProps = {
   id: string
@@ -22,13 +23,14 @@ type SharedKeyFieldProps = {
 }
 
 // The input of a setting that names a shared key: "No key", then the keys that
-// the server holds. Only a user who can change the setting gets this input, and
-// that user can also read the keys. Where the read fails all the same, such as
-// after a change of the role, the list keeps the key of the file and the pick,
+// the server holds. Only a user who can change the setting gets this input. The keys
+// need the right to change the node, and a user without it sees a line in their place. Where the read
+// fails, or without that right, the list keeps the key of the file and the pick,
 // and the words of the problem stand under it with "Try again".
 export function SharedKeyField({ id, value, input, onInput, ...aria }: SharedKeyFieldProps) {
   const { t } = useTranslation()
-  const read = useQuery(tsigKeysQuery())
+  const seesKeys = useCan("node", "modify")
+  const read = useQuery({ ...tsigKeysQuery(), enabled: seesKeys })
   const note = read.data === undefined ? null : keyNote(read.data, input)
   const failed = read.data === undefined && read.error !== null
   const noteId = `${id}-keys`
@@ -47,7 +49,9 @@ export function SharedKeyField({ id, value, input, onInput, ...aria }: SharedKey
         onValueChange={onInput}
       />
       <div id={noteId} className="flex flex-col items-start gap-2 text-sm empty:hidden">
-        {failed ? (
+        {!seesKeys ? (
+          <p className="text-muted-foreground">{t("feedback.closedList")}</p>
+        ) : failed ? (
           <>
             <p className="text-crimson">{t("settings.sharedKey.unread")}</p>
             <p className="text-muted-foreground break-words">{problemText(read.error, t)}</p>

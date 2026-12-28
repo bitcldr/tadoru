@@ -2,9 +2,7 @@
 // with its frame. The server is a stub that refuses each read as the table of the real server does.
 import assert from "node:assert/strict"
 
-import { QueryClientProvider } from "@tanstack/react-query"
-import { createMemoryHistory, RouterProvider } from "@tanstack/react-router"
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react"
+import { cleanup, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterEach, test, vi } from "vitest"
 
@@ -14,8 +12,9 @@ import { canOpen, navigation } from "@/lib/navigation"
 import { LEVELS, type Section } from "@/lib/session/rights"
 import * as session from "@/lib/session/store"
 
-import { english, json, readFixture, serverTag, sessionOf } from "../helpers.ts"
-import { type Answer, callsTo, documentAnswer, serve } from "../render-page.tsx"
+import { english, json, serverTag, sessionOf } from "../helpers.ts"
+import { exampleOf, open } from "../open-console.tsx"
+import { callsTo, documentAnswer } from "../render-page.tsx"
 import { forbidden, READS, serves } from "../server-needs.ts"
 
 const words = (key: string) => String(english(key))
@@ -30,38 +29,6 @@ afterEach(() => {
   session.clear()
   vi.unstubAllGlobals()
 })
-
-// Draws the console at the address for the account. now gives what the server answers as the session of
-// the account, and answer takes a request before the table of the server judges it. refused holds the
-// path of each request that the server refused.
-function open(at: string, account: session.Session, { now = () => account, answer }: Play = {}) {
-  const refused: string[] = []
-  const net = serve((request, path) => {
-    const own = answer?.(request, path)
-    if (own !== undefined) return own
-    if (path === "/api/session") return json({ ...now().identity, rights: now().rights, csrf: "t" })
-    if (path === "/api/openapi.json" || serves(now(), path)) return undefined
-    refused.push(path)
-    return forbidden()
-  })
-  session.set({ ...account, csrf: "t" })
-  const queryClient = makeQueryClient()
-  const router = makeRouter(queryClient)
-  router.update({ ...router.options, history: createMemoryHistory({ initialEntries: [at] }) })
-  render(
-    <QueryClientProvider client={queryClient}>
-      <RouterProvider router={router} />
-    </QueryClientProvider>,
-  )
-  const settled = async () => {
-    for (let round = 0; round < 2; round += 1) {
-      await waitFor(() => assert.equal(queryClient.isFetching(), 0))
-      await new Promise((done) => setTimeout(done, 20))
-    }
-  }
-  return { ...net, refused, router, settled }
-}
-type Play = { now?: () => session.Session; answer?: Answer }
 
 const sidebar = () => document.querySelector('[data-slot="sidebar-content"]') as HTMLElement
 const title = () => screen.getByRole("heading", { level: 1 }).textContent
@@ -177,12 +144,6 @@ test("every page of the frame is in the sidebar, but Your account and an address
   )
 })
 
-// The example that the API document gives for the answer of a read, or undefined.
-const DOCUMENT = readFixture() as unknown as {
-  paths: Record<string, { get?: { responses: { 200?: { content?: { "application/json"?: { example?: object } } } } } }>
-}
-const exampleOf = (path: string) => DOCUMENT.paths[path]?.get?.responses[200]?.content?.["application/json"]?.example
-
 const readNow = () => screen.getByRole<HTMLButtonElement>("button", { name: words("poll.now") })
 
 test("a poll that the server refuses each time reads the session once", async () => {
@@ -244,28 +205,40 @@ test("a right that goes away takes its page, its cards and its link away at the 
 })
 
 const button = (key: string) => screen.queryByRole("button", { name: words(key) })
-const BLOCKING = exampleOf("/api/blocking")
+type User = ReturnType<typeof userEvent.setup>
+
+// Removes the entry of the row with the menu of its page, and answers the question.
+const removes = (menu: string, item: string) => async (user: User) => {
+  await user.click(await screen.findByRole("button", { name: menu }))
+  await user.click(await screen.findByRole("menuitem", { name: words(item) }))
+  const question = await screen.findByRole("alertdialog")
+  await user.click(within(question).getByRole("button", { name: words(item) }))
+}
 
 // The page stays, because a viewer reads it, and its changes can no longer be saved. The person drops them
 // with "Discard", and leaves with no question.
-for (const [page, path, change] of [
+for (const [page, path, file, change] of [
   [
     "Settings",
     "/settings/blocking/",
-    async (user: ReturnType<typeof userEvent.setup>) => {
+    "/api/blocking",
+    async (user: User) => {
       await user.click(await screen.findByRole("switch", { name: words("settingsFields.blocking.enabled.label") }))
     },
   ],
   [
     "Rules",
     "/rules/",
-    async (user: ReturnType<typeof userEvent.setup>) => {
+    "/api/blocking",
+    async (user: User) => {
       await user.click(await screen.findByRole("button", { name: words("rules.addBlock") }))
       const form = await screen.findByRole("dialog")
       await user.type(within(form).getByRole("textbox", { name: words("rules.dialog.name") }), "tracker.example")
       await user.click(within(form).getByRole("button", { name: words("settings.table.done") }))
     },
   ],
+  ["Blocklists", "/blocklists/", "/api/blocking", removes("Actions of hagezi-pro", "blocklists.remove")],
+  ["Devices", "/devices/", "/api/clients", removes("Actions of kids-tablet", "devices.remove")],
 ] as const) {
   test(`${page}: a save that is refused because the role went away leaves "Discard", and no question after it`, async () => {
     const user = userEvent.setup()
@@ -274,11 +247,12 @@ for (const [page, path, change] of [
       now: () => account,
       answer: (request, at) => {
         if (at === "/api/openapi.json") return documentAnswer("loaded")
-        if (at === "/api/blocking/check") {
+        if (at === `${file}/check`) {
           return json({ results_owed: false, revision: 41, unchanged: false, waits_for_restart: [] })
         }
-        if (at !== "/api/blocking") return undefined
-        if (request.method === "GET") return json(BLOCKING, 200, { etag: serverTag(41) })
+        if (at === "/api/blocking/sources") return json(exampleOf(at) ?? {})
+        if (at !== file) return undefined
+        if (request.method === "GET") return json(exampleOf(file) ?? {}, 200, { etag: serverTag(41) })
         account = sessionOf("viewer")
         return forbidden()
       },

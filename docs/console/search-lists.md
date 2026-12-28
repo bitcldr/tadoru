@@ -14,6 +14,7 @@ An administrator, an operator and a viewer can search, and so can each account w
 2. In "Device", type the IP address of the device, or click the arrow and pick a device by its name.
    "Every other device" is the device `default` of `clients.toml`, which gets each query that no
    other device takes.
+   The list of the devices is there only for an account with the right `view` on `clients`.
 3. Optional: in "Type", type a record type, such as `AAAA` or `HTTPS`, or its number. An empty
    field means `A`. A pattern can apply to some types only.
 4. Click "Search", or press Enter.

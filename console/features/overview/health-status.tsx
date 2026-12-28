@@ -31,6 +31,7 @@ import {
 import { runningPhrase } from "@/features/overview/info"
 import { UpdatePart } from "@/features/overview/update-part"
 import { failureLines } from "@/lib/blocking/unreached"
+import { can } from "@/lib/session/rights"
 import { isAdmin, type Session } from "@/lib/session/store"
 import type { Translate } from "@/lib/feedback/problem-message"
 import type { Panel } from "@/lib/polling/panel"
@@ -167,7 +168,7 @@ function EmptyLists({ lists, session }: { lists: NonNullable<HealthProblem["list
       {lists.map((list) => (
         <li key={list.id} className="break-words">
           <span className="block font-mono">{list.id}</span>
-          {failureLines(list, isAdmin(session) ? "admin" : null).map((line, index) =>
+          {failureLines(list, isAdmin(session)).map((line, index) =>
             typeof line === "string" ? (
               <ServerWords key={index} text={line} />
             ) : (
@@ -194,7 +195,7 @@ function ProblemText({ problem, session }: { problem: HealthProblem; session: Se
   const text = t(problem.key, problem.values)
   const href = problemLink(problem, session)
   const look = "underline underline-offset-4"
-  if (problem.zone !== undefined) {
+  if (problem.zone !== undefined && (session === null || can(session, "zones", "view"))) {
     return (
       <NavLink to="/zones/$id/" params={{ id: problem.zone }} className={look}>
         {text}

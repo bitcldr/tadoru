@@ -44,6 +44,7 @@
     "back": "Back",
     "tryAgain": "Try again",
     "loading": "Loading",
+    "closedList": "This account cannot see this list.",
     "close": "Close",
     "discardChanges": "Discard changes",
     "discardAgain": "Click again to close without your changes."
@@ -64,7 +65,7 @@
     "status": {
       "400": "The server cannot read this request.",
       "401": "Your session ended. Log in again.",
-      "403": "Your role cannot do this.",
+      "403": "This account cannot do this.",
       "404": "The server cannot find this.",
       "409": "Another change came first. Read the page again.",
       "429": "Too many attempts. Wait, then try again.",
@@ -80,7 +81,7 @@
     },
     "network": "The console cannot reach the server.",
     "unknownRole": "The server named a role that this console does not know. Update the console.",
-    "noHealth": "Your account cannot read the state of the server. Ask an administrator for the role \"viewer\".",
+    "noHealth": "This account cannot read the state of the server. An administrator can give you rights.",
     "badBody": "The server sent an answer that the console cannot read.",
     "superseded": "A newer request replaced this one.",
     "commandRefused": "The Audit page shows that the server refused this change."
@@ -4609,7 +4610,7 @@
       "unknownShort": "The server did not say whether it saved these changes.",
       "waitsFrozen": "These changes wait. Thaw the zone to save them.",
       "waitsOff": "These changes wait. Turn the zone on to save them.",
-      "waitsRole": "Your role can no longer change records. Ask an operator.",
+      "waitsRole": "This account can no longer change these records.",
       "droppedOff": "Another change turned this record off, so its edit is dropped:",
       "newTtlsTitle": "New TTLs",
       "undoTtlLabel": "Undo the TTL of {{set}}",
@@ -4624,7 +4625,7 @@
       "reviewHelpNotes": "Save changes sends them as one change of the zone. A comment and an expiry time do not move the serial.",
       "handoff": {
         "kind": "The records from the DNS client did not go into your changes, because this kind of zone takes no change of records.",
-        "role": "The records from the DNS client did not go into your changes, because your role cannot change records.",
+        "role": "The records from the DNS client did not go into your changes, because this account cannot change these records.",
         "frozen": "The records from the DNS client did not go into your changes, because the zone is frozen. Thaw it, then add them again.",
         "off": "The records from the DNS client did not go into your changes, because the zone is off. Turn it on, then add them again."
       }

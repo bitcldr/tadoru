@@ -81,17 +81,17 @@ test("a row whose name or address privacy hides gives no search", () => {
 
 test("nameTargetOf gives the address of a device with no name, to a role that can write", () => {
   const unnamed = row({ client: "192.168.1.77", client_name: "default" })
-  assert.equal(nameTargetOf(unnamed, DEVICES, "admin"), "192.168.1.77")
-  assert.equal(nameTargetOf(unnamed, DEVICES, "operator"), "192.168.1.77")
-  assert.equal(nameTargetOf(unnamed, DEVICES, "viewer"), null)
-  assert.equal(nameTargetOf(unnamed, DEVICES, null), null)
-  assert.equal(nameTargetOf(unnamed, null, "admin"), null)
-  assert.equal(nameTargetOf(row({ client: null }), DEVICES, "admin"), null)
+  assert.equal(nameTargetOf(unnamed, DEVICES, true), "192.168.1.77")
+  assert.equal(nameTargetOf(unnamed, DEVICES, true), "192.168.1.77")
+  assert.equal(nameTargetOf(unnamed, DEVICES, false), null)
+  assert.equal(nameTargetOf(unnamed, DEVICES, false), null)
+  assert.equal(nameTargetOf(unnamed, null, true), null)
+  assert.equal(nameTargetOf(row({ client: null }), DEVICES, true), null)
 })
 
 test("nameTargetOf gives none where a device has the address", () => {
-  assert.equal(nameTargetOf(row(), DEVICES, "admin"), null)
-  assert.equal(nameTargetOf(row({ client: "192.168.20.9", client_name: "default" }), DEVICES, "admin"), null)
+  assert.equal(nameTargetOf(row(), DEVICES, true), null)
+  assert.equal(nameTargetOf(row({ client: "192.168.20.9", client_name: "default" }), DEVICES, true), null)
   // The listening address named the row. An address of its own wins over it, so the device can take one.
-  assert.equal(nameTargetOf(row({ client: "10.0.9.9", client_name: "iot" }), DEVICES, "admin"), "10.0.9.9")
+  assert.equal(nameTargetOf(row({ client: "10.0.9.9", client_name: "iot" }), DEVICES, true), "10.0.9.9")
 })

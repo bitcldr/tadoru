@@ -16,7 +16,7 @@ import { makeQueryClient } from "@/lib/api/query-client"
 import { SECRETS } from "@/lib/drafts/fields"
 import type { Role } from "@/lib/session/store"
 
-import { english, json } from "../../helpers.ts"
+import { english, json, sessionOf } from "../../helpers.ts"
 import { callsTo, serve } from "../../render-page.tsx"
 
 const words = (key: string) => String(english(key))
@@ -36,7 +36,7 @@ function shown(role: Role) {
   const client = makeQueryClient()
   render(
     <QueryClientProvider client={client}>
-      <SecretRow secret={SECRET} role={role} />
+      <SecretRow secret={SECRET} session={sessionOf(role)} />
     </QueryClientProvider>,
   )
   return { calls, client, label: words(`settingsFields.node.${SECRET.name}.label`) }

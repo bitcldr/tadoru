@@ -1,5 +1,5 @@
 // The row "Transfer identity" of This node, as pure functions, so a test holds each state: what the
-// row shows by role and by the read of GET /api/node/transfer-identity, and what the page does with
+// row shows by the rights and by the read of GET /api/node/transfer-identity, and what the page does with
 // the answer of a make or a replace. The read takes an operator or an admin, and the make an admin.
 // No answer holds the key, so the row shows the pin alone.
 
@@ -16,7 +16,8 @@ import {
   type TransferIdentityMade,
 } from "../../lib/api/transfer-identity.ts"
 import type { Notice } from "../../lib/feedback/toast.ts"
-import type { Role } from "../../lib/session/store.ts"
+import { can } from "../../lib/session/rights.ts"
+import { isAdmin, type Session } from "../../lib/session/store.ts"
 
 // Where the row stands: in the section of the encrypted listeners of This node, right after the
 // PKCS #12 file and its password. `key` is the key of ?setting= that opens it, as for a setting.
@@ -69,15 +70,15 @@ export type IdentityRow =
       adminOnly: boolean
     }
 
-// A viewer sends no read: the route refuses the role.
-export function readsIdentity(role: Role): boolean {
-  return role === "admin" || role === "operator"
+// The route takes the right to change the node. Who can only view it sends no read.
+export function readsIdentity(session: Session | null): boolean {
+  return can(session, "node", "modify")
 }
 
-export function identityRow(role: Role, read: IdentityRead): IdentityRow {
-  if (!readsIdentity(role)) return { kind: "viewer" }
+export function identityRow(session: Session | null, read: IdentityRead): IdentityRow {
+  if (!readsIdentity(session)) return { kind: "viewer" }
   if (read.kind === "loading") return { kind: "loading" }
-  const admin = role === "admin"
+  const admin = isAdmin(session)
   const shown = (
     state: "made" | "absent" | "unreadable",
     identity: TransferIdentity | null,

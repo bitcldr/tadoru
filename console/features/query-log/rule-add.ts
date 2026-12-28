@@ -25,7 +25,6 @@ import type { Notice } from "../../lib/feedback/toast.ts"
 import { takesDone } from "../../lib/form-close.ts"
 import type { Phrase } from "../../lib/phrase.ts"
 import { present } from "../../lib/query-rows.ts"
-import { canWrite, type Role } from "../../lib/session/store.ts"
 
 export type RuleList = "block" | "allow"
 
@@ -39,8 +38,8 @@ const SPECS: readonly ListSpec[] = (["block", "allow"] as const).map((name) => (
   moves: false,
 }))
 
-// The rule that a row offers to the role of the session, or none. Only a
-// role that may write gets one. A blocked row offers to allow the
+// The rule that a row offers, or none. Only an account that can change blocking
+// (`writes`) gets one. A blocked row offers to allow the
 // name that matched. In an alias chain, the dialog takes the name that
 // matched, because allowing the name that was asked for does not clear a
 // block further along the chain. A built-in answer of the server, such as the
@@ -48,8 +47,8 @@ const SPECS: readonly ListSpec[] = (["block", "allow"] as const).map((name) => (
 // offers to block its name. An update, a row with no name, the root name, and
 // a query that blocking skipped (bypassed, disabled or group-off) offer
 // nothing.
-export function ruleActionOf(row: Query, role: Role | null): RuleAction | null {
-  if (role === null || !canWrite(role) || row.kind === "update" || !named(row.name)) return null
+export function ruleActionOf(row: Query, writes: boolean): RuleAction | null {
+  if (!writes || row.kind === "update" || !named(row.name)) return null
   if (row.source !== "blocked") return SKIPPED.has(row.policy) ? null : { list: "block", name: row.name }
   if (row.block_origin === "canary" || row.block_origin === "private-relay") return null
   const name = present(row.block_name) ? row.block_name : row.name

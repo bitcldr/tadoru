@@ -7,23 +7,22 @@ import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import { Field, FieldLabel } from "@/components/ui/field"
-import { useSession } from "@/contexts/session"
 import type { ClearColumn } from "@/lib/api/queries"
 import { failed, failedPhrase, info, saved } from "@/lib/feedback/toast"
 import { clearedPhrases, clearWords, isStillClearing } from "@/features/query-log/clear"
 import { clearChange } from "@/features/query-log/reads"
-import { canWrite } from "@/lib/session/store"
+import { useCan } from "@/hooks/use-can"
 
 const COLUMNS: readonly ClearColumn[] = ["name", "client"]
 
 // "Clear": a menu with "Clear the names" and "Clear the devices". Only an
-// operator and an admin see it, because the server refuses a viewer. Each
+// account with `delete` on `queries` sees it. Each
 // item asks first, with a box that also clears the top lists of the
 // overview. After the clear, a toast counts the rows, and the page reads the
 // rows again (clearChange).
 export function ClearLog() {
   const { t } = useTranslation()
-  const session = useSession()
+  const allowed = useCan("queries", "delete")
   const [asked, setAsked] = useState<ClearColumn | null>(null)
   // The column of the last question, kept while the dialog closes, so its
   // words do not go blank during the close animation.
@@ -45,7 +44,7 @@ export function ClearLog() {
   )
   const purgeId = useId()
 
-  if (!session || !canWrite(session.identity.role)) return null
+  if (!allowed) return null
 
   const ask = (column: ClearColumn) => {
     setShown(column)

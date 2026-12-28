@@ -18,7 +18,7 @@ type RevisionPanelProps = {
   row: RevisionRow | null
   // The server keeps the files of the revision, so it can have the values.
   kept: boolean
-  // "Roll back to this", or null for a role or a revision without it.
+  // "Roll back to this", or null for an account or a revision without it.
   onRollBack: (() => void) | null
   busy: boolean
   onClose: () => void

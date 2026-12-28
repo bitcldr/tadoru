@@ -30,24 +30,22 @@ test("unreachedPhrase has words for each kind of the schema, and other for a kin
   assert.equal(unreachedPhrase(undefined), null)
 })
 
-test("failureLines gives the kind to every role, and the text of the server under it to an admin alone", () => {
-  assert.deepEqual(failureLines(INSIDE, "operator"), [KIND])
-  assert.deepEqual(failureLines(INSIDE, "viewer"), [KIND])
-  assert.deepEqual(failureLines(INSIDE, "admin"), [KIND, INSIDE.problem])
-  // Before the session is known, the role reads as one that is not an admin.
-  assert.deepEqual(failureLines(INSIDE, null), [KIND])
+test("failureLines gives the kind to everybody, and the text of the server under it to an admin alone", () => {
+  assert.deepEqual(failureLines(INSIDE, false), [KIND])
+  assert.deepEqual(failureLines(INSIDE, true), [KIND, INSIDE.problem])
+  assert.deepEqual(failureLines(INSIDE, false), [KIND])
   // A kind with no text, which no server sends now, gives the kind alone to an admin.
-  assert.deepEqual(failureLines({ ...INSIDE, problem: null }, "admin"), [KIND])
+  assert.deepEqual(failureLines({ ...INSIDE, problem: null }, true), [KIND])
 })
 
-test("a list with no kind gives the text of the server to every role, and a list with no text gives nothing", () => {
+test("a list with no kind gives the text of the server to everybody, and a list with no text gives nothing", () => {
   const refused: EmptyList = { id: "tiny", state: "refused", problem: "3 rules" }
-  for (const role of ["admin", "operator", "viewer", null] as const) {
-    assert.deepEqual(failureLines(refused, role), ["3 rules"])
+  for (const admin of [true, false]) {
+    assert.deepEqual(failureLines(refused, admin), ["3 rules"])
     // A list that no pass has read yet, and one whose last pass worked but holds nothing.
     const fresh: EmptyList = { id: "new" }
     const blank: EmptyList = { id: "blank", state: "read", problem: "" }
-    assert.deepEqual(failureLines(fresh, role), [])
-    assert.deepEqual(failureLines(blank, role), [])
+    assert.deepEqual(failureLines(fresh, admin), [])
+    assert.deepEqual(failureLines(blank, admin), [])
   }
 })

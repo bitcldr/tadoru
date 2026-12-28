@@ -31,7 +31,7 @@ import type { Result } from "../../../lib/api/client.ts"
 import { keys } from "../../../lib/api/keys.ts"
 import { BAD_BODY_PROBLEM_TYPE, NETWORK_PROBLEM_TYPE, type Problem } from "../../../lib/api/problem.ts"
 import type { TransferIdentityMade } from "../../../lib/api/transfer-identity.ts"
-import { json, problem, stubFetch } from "../../helpers.ts"
+import { json, problem, sessionOf, stubFetch } from "../../helpers.ts"
 
 const IDENTITY = {
   certificate: "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n",
@@ -49,16 +49,16 @@ const failed = (status: number, type: string, detail?: string): Problem => ({
 })
 
 test("a viewer reads nothing, and an operator and an admin read the identity", () => {
-  assert.equal(readsIdentity("viewer"), false)
-  assert.equal(readsIdentity("operator"), true)
-  assert.equal(readsIdentity("admin"), true)
-  assert.deepEqual(identityRow("viewer", { kind: "ready", answer: { kind: "absent" } }), { kind: "viewer" })
-  assert.deepEqual(identityRow("admin", { kind: "loading" }), { kind: "loading" })
+  assert.equal(readsIdentity(sessionOf("viewer")), false)
+  assert.equal(readsIdentity(sessionOf("operator")), true)
+  assert.equal(readsIdentity(sessionOf("admin")), true)
+  assert.deepEqual(identityRow(sessionOf("viewer"), { kind: "ready", answer: { kind: "absent" } }), { kind: "viewer" })
+  assert.deepEqual(identityRow(sessionOf("admin"), { kind: "loading" }), { kind: "loading" })
 })
 
 test("the identity in force gives its facts, Replace to an admin, and the admin line to an operator", () => {
   const read = { kind: "ready", answer: { kind: "made", identity: IDENTITY } } as const
-  assert.deepEqual(identityRow("admin", read), {
+  assert.deepEqual(identityRow(sessionOf("admin"), read), {
     kind: "state",
     state: "made",
     identity: IDENTITY,
@@ -66,7 +66,7 @@ test("the identity in force gives its facts, Replace to an admin, and the admin 
     actions: ["replace"],
     adminOnly: false,
   })
-  assert.deepEqual(identityRow("operator", read), {
+  assert.deepEqual(identityRow(sessionOf("operator"), read), {
     kind: "state",
     state: "made",
     identity: IDENTITY,
@@ -78,8 +78,8 @@ test("the identity in force gives its facts, Replace to an admin, and the admin 
 
 test("a node with no identity gives Make to an admin alone", () => {
   const read = { kind: "ready", answer: { kind: "absent" } } as const
-  const admin = identityRow("admin", read)
-  const operator = identityRow("operator", read)
+  const admin = identityRow(sessionOf("admin"), read)
+  const operator = identityRow(sessionOf("operator"), read)
   assert.ok(admin.kind === "state" && operator.kind === "state")
   assert.equal(admin.state, "absent")
   assert.deepEqual(admin.actions, ["make"])
@@ -89,7 +89,7 @@ test("a node with no identity gives Make to an admin alone", () => {
 
 test("an identity that does not read keeps its problem and gives Replace to an admin", () => {
   const unreadable = failed(503, "transfer-identity-unreadable", "the key of pki/transfer-client/2 does not match")
-  const row = identityRow("admin", { kind: "failed", problem: unreadable })
+  const row = identityRow(sessionOf("admin"), { kind: "failed", problem: unreadable })
   assert.deepEqual(row, {
     kind: "state",
     state: "unreadable",
@@ -102,13 +102,24 @@ test("an identity that does not read keeps its problem and gives Replace to an a
 
 test("a store that did not open, a busy store, a server without the route and any other failure", () => {
   const unopened = failed(503, "transfer-identity-unopened", "pki/transfer-client/ has the mode 0755")
-  assert.deepEqual(identityRow("admin", { kind: "failed", problem: unopened }), { kind: "unopened", problem: unopened })
-  assert.deepEqual(identityRow("operator", { kind: "failed", problem: failed(503, "transfer-identity-busy") }), {
-    kind: "busy",
+  assert.deepEqual(identityRow(sessionOf("admin"), { kind: "failed", problem: unopened }), {
+    kind: "unopened",
+    problem: unopened,
   })
-  assert.deepEqual(identityRow("admin", { kind: "failed", problem: failed(404, "not-found") }), { kind: "hidden" })
+  assert.deepEqual(
+    identityRow(sessionOf("operator"), { kind: "failed", problem: failed(503, "transfer-identity-busy") }),
+    {
+      kind: "busy",
+    },
+  )
+  assert.deepEqual(identityRow(sessionOf("admin"), { kind: "failed", problem: failed(404, "not-found") }), {
+    kind: "hidden",
+  })
   const other = failed(500, "internal")
-  assert.deepEqual(identityRow("admin", { kind: "failed", problem: other }), { kind: "failed", problem: other })
+  assert.deepEqual(identityRow(sessionOf("admin"), { kind: "failed", problem: other }), {
+    kind: "failed",
+    problem: other,
+  })
 })
 
 test("the read takes a 404 absent for a state and throws each other problem", async () => {

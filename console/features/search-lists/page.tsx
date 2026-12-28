@@ -17,6 +17,7 @@ import { SearchForm } from "@/features/search-lists/form"
 import { Matches } from "@/features/search-lists/matches"
 import { SearchedPath } from "@/features/search-lists/path"
 import { searchFailure, searchQuery } from "@/features/search-lists/reads"
+import { useCan } from "@/hooks/use-can"
 
 // The ask of a disabled query, while the address holds no search. It never goes to the server.
 const NO_ASK: SearchAsk = { name: "", client: "" }
@@ -166,6 +167,6 @@ function useOpenTab() {
 // The names of the devices of GET /api/clients, which the check of a typed device reads, or null
 // while they read and after a failed read.
 function useDeviceNames(): string[] | null {
-  const { data } = useQuery(devicesQuery())
+  const { data } = useQuery({ ...devicesQuery(), enabled: useCan("clients", "view") })
   return data === undefined ? null : data.clients.map((client) => client.name)
 }

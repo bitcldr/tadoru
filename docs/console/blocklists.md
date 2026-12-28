@@ -9,7 +9,8 @@ cause. To open the page, click "Blocklists" in the sidebar.
 The page reads the lists when you open the page, when you click "Read again", after you save a
 change, and after each refresh or accept. It does not read again by itself.
 
-An `operator` and an `admin` can add, change, move and remove a list.
+An operator, an administrator, and each account with the right `modify` on `blocking` can
+add, change, move and remove a list. This page calls each of them a person who can change the lists.
 [Change the lists](#change-the-lists) says how.
 
 ## The header line
@@ -20,7 +21,7 @@ and no size. If a list allows names, the line counts the two kinds of rules apar
 "224,572 block rules" and "1,240 allow rules".
 
 On the right is "Read again". Click it to read the lists again, for example after you changed
-`blocking.toml` on the server. Next to it, an `operator` and an `admin` see "Refresh all", "Add a
+`blocking.toml` on the server. Next to it, a person who can change the lists sees "Refresh all", "Add a
 known list" and "Add a list".
 
 ## When the setting turns blocking off
@@ -93,7 +94,7 @@ Only a list with a problem has lines under its row, in small text:
   and the fewest this source is allowed is 10".
 - Why the last read reached no list, in plain words. An example is "The server did not find the
   address of the host of the list.". An `admin` also reads the words of the server under it, with
-  the address and the port. An `operator` and a `viewer` do not see them, because those words show
+  the address and the port. Another person does not see them, because those words show
   which machines of your network answer. The message after "Refresh" gives the same lines.
 - "The server did not read all of this copy, so it cannot be accepted.": see
   [Accept a refused copy](#accept-a-refused-copy).
@@ -142,7 +143,7 @@ The panel shows only the counts that are above 0:
 
 ## Refresh a list
 
-Only an `operator` and an `admin` see the actions of this section. A `viewer` sees the lists,
+Only a person who can change the lists sees the actions of this section. Another person sees the lists,
 but no action that changes them.
 
 - "Refresh" is in the menu of each row, the button with three dots. Click it to make the server read that list now. The row is gray
@@ -195,7 +196,7 @@ its address, then click "Refresh".
 
 ## Change the lists
 
-Only an `operator` and an `admin` can change the lists. A change stays on the page until you save
+A person who can change the lists sees the buttons of this section. A change stays on the page until you save
 it, so you can make several changes and save them together.
 
 - "Add a list": opens a panel for a new list at the right side of the page, beside the table. On a
@@ -234,7 +235,7 @@ it, so you can make several changes and save them together.
   machine of your network, such as a NAS, or on this server. The server can then connect to an
   address inside your network, at the host and the port of the web address. A redirect to another
   host still goes only to a public address. Only an `admin` sees a switch. Only an admin can change
-  the setting, so an `operator` sees "On" or "Off". An operator can still edit the other fields of
+  the setting, so another person sees "On" or "Off", and can still edit the other fields of
   such a list. A new web address for it needs an admin, as
   [When a change needs an admin](#when-a-change-needs-an-admin) says.
 - "Checks of a new copy" in the panel holds the six checks of the server for this one list. An empty
@@ -384,8 +385,8 @@ the words of the server. Click "Upload and save" to try again.
 
 ### The file of a list
 
-A list in a file of the config root has "Download the file" in the menu of its row. Each role sees
-it, so a `viewer` sees a menu with this item alone. A list that the server reads from a web address
+A list in a file of the config root has "Download the file" in the menu of its row. Each person who opens the page sees it, so a
+person who cannot change the lists sees a menu with this item alone. A list that the server reads from a web address
 has no such item, and neither does a list that your changes added and that you did not save.
 
 - "Download the file" saves the file that the server runs now, byte for byte, as the name of the list
@@ -394,7 +395,7 @@ has no such item, and neither does a list that your changes added and that you d
   server. If the server no longer has the file, or the list now reads a web address, the page reads
   the lists again too.
 
-An uploaded list also has "Upload a new version", for an `operator` and an `admin`. It opens the
+An uploaded list also has "Upload a new version", for a person who can change the lists. It opens the
 panel of the upload, titled "Upload a new version", with the name of the list as text and its action
 picked. Choose the new file and, if you want, another "What the list does", then click "Review and
 save". The review says "Change ours: file", with "action" where the action changes. Then click
@@ -404,7 +405,7 @@ that another list has does not apply. It also waits while the page holds changes
 save, and then says "Save or discard the changes of the list first.". If another change deleted the
 list, the panel says "ours is gone already.", and "Upload and save" is off.
 
-An uploaded list has "Delete", for an `operator` and an `admin`. It removes the list and its file at
+An uploaded list has "Delete", for a person who can change the lists. It removes the list and its file at
 once, as a new revision, which the Audit page lists and can roll back. It does not wait for "Save
 changes".
 
@@ -438,7 +439,7 @@ no change, the delete did not land, and the review shows the words of the server
 
 A file of the place of an upload that no list reads blocks nothing, and the page does not list it.
 Such a file stays after a removal through "Save changes". To remove it, send
-`DELETE /api/blocking/sources/ours/list` with `curl` and the token of an `operator` or an `admin`,
+`DELETE /api/blocking/sources/ours/list` with `curl` and the token of an account that can change the lists,
 as the API reference of the server says.
 
 ### Save the changes
@@ -508,8 +509,8 @@ of a problem come after that. The panel of a list rises from the bottom.
 - "This server keeps no blocklists.", above the table: blocking does not run on this server, so the
   page cannot show the state of the lists. The words of the server follow. You can still change the
   lists.
-- "No blocklists yet.": `blocking.toml` names no list. An `operator` and an `admin` click "Add a
-  known list" or "Add a list". A `viewer` sees "An operator can add a list."
+- "No blocklists yet.": `blocking.toml` names no list. A person who can change the lists clicks
+  "Add a known list" or "Add a list". Another person sees "An operator can add a list."
 
 ## Errors
 
@@ -542,5 +543,5 @@ the server, and the page reads the lists again:
   before you accept a copy.
 - Nothing is refused: the server serves the list already, or it refused nothing.
 - No list with this name: someone removed the list from `blocking.toml`.
-- Your role cannot do this: only `operator` and `admin` can refresh or accept a list.
+- This account cannot do this: only a person who can change the lists can refresh or accept a list.
 - The read failed: the server did not finish the read. The words of the server say why.

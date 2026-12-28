@@ -15,6 +15,7 @@ import { nameAt } from "@/lib/device-names"
 import type { Translate } from "@/lib/feedback/problem-message"
 import { textOf } from "@/lib/phrase"
 import { LOG_POLICIES, LOG_RANGES, type LogFilters, logHref, nameOf } from "@/lib/polling/log-filters"
+import { useCan } from "@/hooks/use-can"
 
 type FiltersProps = {
   filters: LogFilters
@@ -96,7 +97,7 @@ function NameField({ filters, invalid, errorId }: { filters: LogFilters; invalid
 function ChoiceFilters({ filters }: { filters: LogFilters }) {
   const { t } = useTranslation()
   const navigate = useNavigate()
-  const { data: policy = null } = useQuery(devicesQuery())
+  const { data: policy = null } = useQuery({ ...devicesQuery(), enabled: useCan("clients", "view") })
   const apply = (next: Partial<LogFilters>) =>
     void navigate({ ...logHref({ ...filters, ...next }), resetScroll: false })
   return (
@@ -128,7 +129,7 @@ function ChoiceFilters({ filters }: { filters: LogFilters }) {
 function ActiveFilters({ filters, onRemoved }: { filters: LogFilters; onRemoved: () => void }) {
   const { t } = useTranslation()
   const navigate = useNavigate()
-  const { data: policy = null } = useQuery(devicesQuery())
+  const { data: policy = null } = useQuery({ ...devicesQuery(), enabled: useCan("clients", "view") })
   const deviceName = filters.device === null || policy === null ? null : nameAt(filters.device, policy.clients)
   const on = activeFilters(filters, deviceName)
   if (on.length === 0) return null

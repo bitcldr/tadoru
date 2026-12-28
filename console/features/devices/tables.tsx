@@ -82,8 +82,8 @@ function DeviceName({ device }: { device: Named }) {
 // take a line of their own under the row, after the words "Picked by". A
 // changed row has a mark at its left edge, and the row that a refusal names
 // shows the words of the server under it. `actions` gives the menu or the
-// "Undo" of a device. An operator and an admin can change a device, and
-// every role can search the lists for it, Every other device too.
+// "Undo" of a device. An account that can change the devices has the changes, and
+// one that can see the lists can search them for it, Every other device too.
 export function DeviceTable({ rows, actions, onOpen, rowRef }: DeviceTableProps) {
   const { t } = useTranslation()
   const hasActions = actions !== undefined

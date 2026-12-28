@@ -1,5 +1,4 @@
 import { useQuery } from "@tanstack/react-query"
-import { useNavigate } from "@tanstack/react-router"
 import { useState } from "react"
 import { useTranslation } from "react-i18next"
 
@@ -7,10 +6,10 @@ import { Ask } from "@/components/feedback/ask"
 import type { MenuItem } from "@/components/forms/list-parts"
 import { type WriteNotice, type WriteRefusal, WriteReview } from "@/components/forms/write-review"
 import { NavLink } from "@/components/nav/link"
+import { useAuditAction } from "@/hooks/use-audit-action"
 import { useKept } from "@/hooks/use-kept"
 import { devicesQuery } from "@/lib/api/devices"
 import type { Problem } from "@/lib/api/problem"
-import { revisionHref } from "@/lib/drafts/form"
 import type { Entry } from "@/lib/drafts/list-changes"
 import type { Translate } from "@/lib/feedback/problem-message"
 import { info, saved } from "@/lib/feedback/toast"
@@ -19,6 +18,7 @@ import { aboutDevices } from "@/features/blocklists/edits"
 import { type Action, actionWords, shownGroups } from "@/features/blocklists/sources"
 import type { Deletes } from "@/features/blocklists/use-delete"
 import { deleteAnswer, deletedAnswer, deleteReview, type RowItem } from "@/features/blocklists/view"
+import { useCan } from "@/hooks/use-can"
 
 const ITEM_WORDS: Readonly<Record<RowItem, string>> = {
   refresh: "blocklists.refresh",
@@ -74,7 +74,8 @@ export function RemoveQuestion({ id, action, onClose, onRemove, finalFocus }: Re
   // do not change during the animation.
   const shown = useKept(id === null ? null : { id, action }, sameRemoval) ?? { id: "", action }
   // Each open reads the groups again (shownGroups).
-  const devices = useQuery({ ...devicesQuery(), enabled: id !== null })
+  const reads = useCan("clients", "view")
+  const devices = useQuery({ ...devicesQuery(), enabled: id !== null && reads })
   const groups = shownGroups(id, devices)
   return (
     <Ask
@@ -120,7 +121,7 @@ type DeleteSent = { kind: "notice"; phrase: Phrase; readAgain: boolean } | { kin
 // the user typed. A refusal of clients.toml links to the Devices page.
 export function DeleteReview({ entry, deletes, waits, onReadAgain, onClose, onGone, finalFocus }: DeleteProps) {
   const { t } = useTranslation()
-  const navigate = useNavigate()
+  const inAudit = useAuditAction()
   // The review keeps its last list while it closes, and each open starts
   // with no answer.
   const open = entry !== null
@@ -139,7 +140,8 @@ export function DeleteReview({ entry, deletes, waits, onReadAgain, onClose, onGo
   const shown = entry ?? last
   const id = String(shown.id ?? "")
   // Each open reads the groups again (shownGroups).
-  const devices = useQuery({ ...devicesQuery(), enabled: open })
+  const reads = useCan("clients", "view")
+  const devices = useQuery({ ...devicesQuery(), enabled: open && reads })
   const review = deleteReview(shown, shownGroups(open ? id : null, devices))
 
   async function send() {
@@ -163,10 +165,7 @@ export function DeleteReview({ entry, deletes, waits, onReadAgain, onClose, onGo
   }
 
   function deleted(answer: ReturnType<typeof deletedAnswer>) {
-    saved(t(answer.phrase.key, answer.phrase.values), {
-      label: t("settings.showInAudit"),
-      onClick: () => void navigate(revisionHref(answer.revision)),
-    })
+    saved(t(answer.phrase.key, answer.phrase.values), inAudit(answer.revision))
   }
 
   // "Read again" reads the page again, and looks for the command of the
@@ -197,11 +196,12 @@ export function DeleteReview({ entry, deletes, waits, onReadAgain, onClose, onGo
           problem: sent.problem,
           field: false,
           phrase: null,
-          action: aboutDevices({ problem: sent.problem, key: null }) ? (
-            <NavLink to="/devices/" className="text-sm underline underline-offset-4">
-              {t("blocklists.toDevices")}
-            </NavLink>
-          ) : undefined,
+          action:
+            reads && aboutDevices({ problem: sent.problem, key: null }) ? (
+              <NavLink to="/devices/" className="text-sm underline underline-offset-4">
+                {t("blocklists.toDevices")}
+              </NavLink>
+            ) : undefined,
         }
   return (
     <WriteReview

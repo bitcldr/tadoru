@@ -7,9 +7,10 @@ this page to see your own rules first. To open the page, click "Rules" in the si
 
 When you open the page, it reads `blocking.toml`. It does not read again by itself.
 
-An `operator` and an `admin` can add, change and remove a blocked name, an allowed name and a pattern.
+An operator, an administrator, and each account with the right `modify` on `blocking` can
+add, change and remove a blocked name, an allowed name and a pattern.
 [Change the names](#change-the-names) and [Change the patterns](#change-the-patterns) say how. They can
-also import a file of names or of patterns. A `viewer` reads the lists. Each person who can open the page
+also import a file of names or of patterns. Another person reads the lists. Each person who can open the page
 can export the names as a file.
 
 Import and export show only on a server that has their routes.
@@ -155,7 +156,7 @@ after another change.
    - "Types": the query types, one on each line, such as `A` or `AAAA`. Leave it empty for every
      type.
    - "Groups": a check box for each group of the Devices page. Leave all of them empty for every
-     group.
+     group. An account that cannot see the devices reads "This account cannot see this list." there.
    - "Note": why you add the pattern.
 4. To remove a pattern, click the button with three dots, then "Remove". The page asks first. Then
    the row stays, struck out, with "Undo", until the save.

@@ -186,9 +186,10 @@ the page goes back to the first page and reads it again.
 
 ## Clear names or devices
 
-An operator or an administrator can clear the names or the devices from every row of the log.
-If somebody asks for their data to be gone, or you turn off a privacy setting, use it. A viewer
-does not see "Clear".
+An operator, an administrator, and each account with the right `delete` on `queries` can clear the names
+or the devices from every row of the log.
+If somebody asks for their data to be gone, or you turn off a privacy setting, use it. Another person does
+not see "Clear".
 
 1. Click "Clear" at the right of the title.
 2. Click "Clear the names" or "Clear the devices".
@@ -280,7 +281,8 @@ next time that you open the panel, the console tries to read the devices again.
 
 The menu "Actions" at the bottom of the panel holds what you can do with the name and with the device.
 
-If no device of the Devices page has the address, an `operator` and an `admin` see "Name this device" there.
+If no device of the Devices page has the address, a person who can change the devices sees "Name this device"
+there.
 Click it to open the form of a new device with this address
 ([Addresses without a name](devices.md#addresses-without-a-name)).
 
@@ -297,7 +299,8 @@ privacy setting hid the name or the address, the menu does not show this action.
 
 ### Allow or block the name
 
-An operator or an admin sees one more action at the top of the menu. A viewer does not.
+A person who can change the rules sees one more action at the top of the menu. This takes the right
+`modify` on `blocking`.
 
 - A blocked query has "Allow this name". In an alias chain, the form takes the name that
   matched. Allowing the name that was asked for does not clear a block further along the chain.

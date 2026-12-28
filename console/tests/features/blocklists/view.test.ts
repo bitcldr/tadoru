@@ -260,7 +260,7 @@ test("troubleLines gives the problem and then the unsaved list, and nothing that
       interval_minutes: 480,
       last_attempt: { state: "failed", at: AT, problem: "The body is not text", same_body_as: "light", stored: false },
     }),
-    "operator",
+    false,
   )
   assert.deepEqual(lines, [
     { kind: "server", text: "The body is not text" },
@@ -269,10 +269,10 @@ test("troubleLines gives the problem and then the unsaved list, and nothing that
 })
 
 test("troubleLines leaves out each line that does not apply", () => {
-  assert.deepEqual(troubleLines(source(), "operator"), [])
-  assert.deepEqual(troubleLines(source({ last_attempt: { state: "read", at: AT, stored: true } }), "operator"), [])
+  assert.deepEqual(troubleLines(source(), false), [])
+  assert.deepEqual(troubleLines(source({ last_attempt: { state: "read", at: AT, stored: true } }), false), [])
   assert.deepEqual(
-    troubleLines(source({ last_attempt: { state: "read", at: AT, problem: "", same_body_as: null } }), "operator"),
+    troubleLines(source({ last_attempt: { state: "read", at: AT, problem: "", same_body_as: null } }), false),
     [],
   )
 })
@@ -382,7 +382,7 @@ test("acceptQuestion gives the description without a problem when the server nam
 
 test("passPhrase of a done answer that serves gives the saved toast with the rules", () => {
   const answer = { kind: "done", source: source({ id: "tiny", serving: serving(3, 40) }) } as const
-  assert.deepEqual(passPhrase("tiny", answer, "operator"), {
+  assert.deepEqual(passPhrase("tiny", answer, false), {
     key: "blocklists.serves",
     values: { id: "tiny", count: 3 },
     toast: "saved",
@@ -392,14 +392,14 @@ test("passPhrase of a done answer that serves gives the saved toast with the rul
 })
 
 test("passPhrase of a done answer that serves nothing gives the info toast with the problem", () => {
-  assert.deepEqual(passPhrase("tiny", { kind: "done", source: REFUSED }, "operator"), {
+  assert.deepEqual(passPhrase("tiny", { kind: "done", source: REFUSED }, false), {
     key: "blocklists.servesNone",
     values: { id: "tiny" },
     toast: "info",
     problem: null,
     detail: ["It holds 3 block rules, and the fewest this source is allowed is 10"],
   })
-  assert.deepEqual(passPhrase("far", { kind: "done", source: source({ id: "far", state: "empty" }) }, "operator"), {
+  assert.deepEqual(passPhrase("far", { kind: "done", source: source({ id: "far", state: "empty" }) }, false), {
     key: "blocklists.servesNone",
     values: { id: "far" },
     toast: "info",
@@ -418,7 +418,7 @@ test("passPhrase of a serving source whose last pass did not work gives the info
       serving: serving(12, 40),
       last_attempt: { state, at: AT, problem: "It holds 3 block rules" },
     })
-    assert.deepEqual(passPhrase("tiny", { kind: "done", source: report }, "operator"), {
+    assert.deepEqual(passPhrase("tiny", { kind: "done", source: report }, false), {
       key: "blocklists.keepsOld",
       values: { id: "tiny" },
       toast: "info",
@@ -431,17 +431,17 @@ test("passPhrase of a serving source whose last pass did not work gives the info
 test("passPhrase of a serving source whose last pass worked gives the saved toast", () => {
   for (const state of ["read", "unchanged", "recompiled"] as const) {
     const report = source({ id: "tiny", serving: serving(12, 40), last_attempt: { state, at: AT } })
-    assert.equal(passPhrase("tiny", { kind: "done", source: report }, "operator").toast, "saved")
+    assert.equal(passPhrase("tiny", { kind: "done", source: report }, false).toast, "saved")
   }
 })
 
 test("passPhrase of a done answer takes the id of the report", () => {
   const answer = { kind: "done", source: source({ id: "hagezi-pro", serving: serving(5, 40) }) } as const
-  assert.equal(passPhrase("other", answer, "operator").values.id, "hagezi-pro")
+  assert.equal(passPhrase("other", answer, false).values.id, "hagezi-pro")
 })
 
 test("passPhrase of a running answer gives the info toast", () => {
-  assert.deepEqual(passPhrase("tiny", { kind: "running" }, "operator"), {
+  assert.deepEqual(passPhrase("tiny", { kind: "running" }, false), {
     key: "blocklists.running",
     values: { id: "tiny" },
     toast: "info",
@@ -581,30 +581,23 @@ const AT_URL = { id: "pro", url: "https://cdn.example/pro.txt" }
 const MIDDLE = { up: true, down: true }
 
 test("rowMenu of an uploaded row has Download the file, Upload a new version and Delete, and no Remove", () => {
-  for (const role of ["operator", "admin"] as const) {
-    assert.deepEqual(rowMenu(UPLOADED, MIDDLE, role), ["edit", "moveUp", "moveDown", "download", "uploadNew", "delete"])
-  }
-  assert.deepEqual(rowMenu(UPLOADED, MIDDLE, "viewer"), ["download"])
+  assert.deepEqual(rowMenu(UPLOADED, MIDDLE, true), ["edit", "moveUp", "moveDown", "download", "uploadNew", "delete"])
+  assert.deepEqual(rowMenu(UPLOADED, MIDDLE, false), ["download"])
 })
 
 test("rowMenu of a row with another path has Download the file and Remove", () => {
-  assert.deepEqual(rowMenu(OTHER_PATH, { up: false, down: true }, "operator"), [
-    "edit",
-    "moveDown",
-    "download",
-    "remove",
-  ])
-  assert.deepEqual(rowMenu(OTHER_PATH, MIDDLE, "viewer"), ["download"])
+  assert.deepEqual(rowMenu(OTHER_PATH, { up: false, down: true }, true), ["edit", "moveDown", "download", "remove"])
+  assert.deepEqual(rowMenu(OTHER_PATH, MIDDLE, false), ["download"])
 })
 
 test("rowMenu of a row at a web address has no item of the list file", () => {
-  assert.deepEqual(rowMenu(AT_URL, { up: true, down: false }, "operator"), ["edit", "moveUp", "remove"])
-  assert.deepEqual(rowMenu(AT_URL, MIDDLE, "viewer"), [])
+  assert.deepEqual(rowMenu(AT_URL, { up: true, down: false }, true), ["edit", "moveUp", "remove"])
+  assert.deepEqual(rowMenu(AT_URL, MIDDLE, false), [])
 })
 
 test("rowMenu of a row that the draft added has no item of the list file, also at the place of an upload", () => {
-  assert.deepEqual(rowMenu(null, MIDDLE, "operator"), ["edit", "moveUp", "moveDown", "remove"])
-  assert.deepEqual(rowMenu(null, MIDDLE, "viewer"), [])
+  assert.deepEqual(rowMenu(null, MIDDLE, true), ["edit", "moveUp", "moveDown", "remove"])
+  assert.deepEqual(rowMenu(null, MIDDLE, false), [])
 })
 
 test("downloadProblem names the list, and reads again after a 404 or a 409 no-list-file", () => {
@@ -728,16 +721,16 @@ const INSIDE = {
 test("troubleLines gives the words of the kind to every role, and the text of the server to an admin alone", () => {
   const report = source({ state: "empty", last_attempt: INSIDE })
   const kind = { kind: "phrase", key: "blocklists.unreached.inside", values: { kind: "inside" }, color: null }
-  assert.deepEqual(troubleLines(report, "operator"), [kind])
-  assert.deepEqual(troubleLines(report, "viewer"), [kind])
-  assert.deepEqual(troubleLines(report, "admin"), [kind, { kind: "server", text: INSIDE.problem }])
+  assert.deepEqual(troubleLines(report, false), [kind])
+  assert.deepEqual(troubleLines(report, false), [kind])
+  assert.deepEqual(troubleLines(report, true), [kind, { kind: "server", text: INSIDE.problem }])
 })
 
 test("a pass with no kind, such as a refusal of a gate or a record of an older server, gives the text of the server", () => {
-  for (const role of ["admin", "operator", "viewer"] as const) {
+  for (const admin of [true, false]) {
     const refused = source({ state: "refused", last_attempt: { state: "refused", at: AT, problem: "3 rules" } })
     // The server gave no checksum, so a line says that the copy cannot be accepted.
-    assert.deepEqual(troubleLines(refused, role), [
+    assert.deepEqual(troubleLines(refused, admin), [
       { kind: "server", text: "3 rules" },
       { kind: "phrase", key: "blocklists.noChecksum", values: {}, color: null },
     ])
@@ -747,17 +740,17 @@ test("a pass with no kind, such as a refusal of a gate or a record of an older s
 test("the toast of a pass gives the kind to every role, and the text of the server under it to an admin", () => {
   const kind = { key: "blocklists.unreached.inside", values: { kind: "inside" } }
   const empty = source({ state: "empty", last_attempt: INSIDE })
-  assert.deepEqual(passPhrase("hagezi-pro", { kind: "done", source: empty }, "operator").detail, [kind])
-  assert.deepEqual(passPhrase("hagezi-pro", { kind: "done", source: empty }, "admin").detail, [kind, INSIDE.problem])
+  assert.deepEqual(passPhrase("hagezi-pro", { kind: "done", source: empty }, false).detail, [kind])
+  assert.deepEqual(passPhrase("hagezi-pro", { kind: "done", source: empty }, true).detail, [kind, INSIDE.problem])
   const kept = source({ last_attempt: INSIDE })
-  assert.deepEqual(passPhrase("hagezi-pro", { kind: "done", source: kept }, "operator"), {
+  assert.deepEqual(passPhrase("hagezi-pro", { kind: "done", source: kept }, false), {
     key: "blocklists.keepsOld",
     values: { id: "hagezi-pro" },
     toast: "info",
     problem: null,
     detail: [kind],
   })
-  assert.equal(passPhrase("hagezi-pro", { kind: "done", source: source() }, "admin").detail, null)
+  assert.equal(passPhrase("hagezi-pro", { kind: "done", source: source() }, true).detail, null)
 })
 
 test("a list whose last read failed serves its old copy, and says so", () => {
@@ -793,15 +786,15 @@ test("the lists that need a look come first, and each part keeps the order of th
 
 test("the menu starts with Refresh for a list that the server reported", () => {
   const place = { up: false, down: false }
-  assert.deepEqual(rowMenu({ id: "a", url: "https://a.example/" }, place, "admin", source()), [
+  assert.deepEqual(rowMenu({ id: "a", url: "https://a.example/" }, place, true, source()), [
     "refresh",
     "edit",
     "remove",
   ])
   const refused = source({ last_attempt: { state: "refused", at: AT, refused: "c".repeat(64) } })
-  assert.deepEqual(rowMenu({ id: "a", url: "https://a.example/" }, place, "admin", refused).slice(0, 2), [
+  assert.deepEqual(rowMenu({ id: "a", url: "https://a.example/" }, place, true, refused).slice(0, 2), [
     "refresh",
     "accept",
   ])
-  assert.deepEqual(rowMenu({ id: "a", url: "https://a.example/" }, place, "viewer", source()), [])
+  assert.deepEqual(rowMenu({ id: "a", url: "https://a.example/" }, place, false, source()), [])
 })

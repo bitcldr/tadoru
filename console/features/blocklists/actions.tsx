@@ -13,7 +13,6 @@ import { acceptOf, acceptQuestion, type PassToast, passPhrase } from "@/features
 import type { Translate } from "@/lib/feedback/problem-message"
 import type { Phrase } from "@/lib/phrase"
 import { failed, info, saved, stopped } from "@/lib/feedback/toast"
-import type { Role } from "@/lib/session/store"
 
 type RefreshAllProps = {
   // The sources of the page, whose last passes the run compares.
@@ -104,12 +103,12 @@ export function AcceptQuestion({ source, onClose, onAccept, finalFocus }: Accept
 // the words of the server for a failure. A done answer replaces its row, and the page reads the list
 // again (passChange). The pass runs to its end after the page closed, and its toast still says what the
 // server did. `onRunning` gets the id of the source, and null at the end.
-export function useRowPass(role: Role, onRunning: (id: string | null) => void): (pass: Pass) => void {
+export function useRowPass(admin: boolean, onRunning: (id: string | null) => void): (pass: Pass) => void {
   const { t } = useTranslation()
   const { mutate } = useMutation(
     passChange(
       (result, pass) => {
-        if (result.ok) showToast(passPhrase(pass.id, result.data, role), t)
+        if (result.ok) showToast(passPhrase(pass.id, result.data, admin), t)
         else failed(result.problem, t)
       },
       () => onRunning(null),

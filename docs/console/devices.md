@@ -10,7 +10,8 @@ sidebar.
 The page reads the devices at two times: on open, and after a click on "Read again". It does not
 read again by itself.
 
-An `operator` and an `admin` can add, change and remove the devices and the groups on this page. A
+An operator, an administrator, and each account with the right `modify` on `clients` can
+add, change and remove the devices and the groups on this page. A
 change goes to `clients.toml` on the server when you save it.
 
 ## The header
@@ -35,7 +36,7 @@ out of sight. A screen reader reads the mark as "Has changes", "Has an error" or
 
 ## The devices table
 
-The tab "Devices" shows a search field, "Add a device" for an `operator` and an `admin`, and the
+The tab "Devices" shows a search field, "Add a device" for a person who can change the devices, and the
 devices table. The table has one row for each device that `clients.toml` names, in the order of the
 file. After "Done" of a new device, the page opens the page of the new device and moves the focus
 to its menu.
@@ -92,7 +93,10 @@ The tab "Without a name" lists each address that asked this server in the last 7
 of the page has, the busiest first. "Queries" says how many queries it sent. Click an address to see its
 queries in the query log. They often tell what the device is.
 
-To name a device, an `operator` or an `admin` clicks "Name this device". The form of a new device opens
+The addresses come from the query log. If the account cannot see the query log, the page has no tab
+"Without a name".
+
+To name a device, a person who can change the devices clicks "Name this device". The form of a new device opens
 with the address. Type a name, pick a group, and click "Done". The address leaves the list, and the button
 of the next address takes the focus, so you can name one device after the other. Then click "Review and
 save" once for all of them.
@@ -106,7 +110,7 @@ The query log has "Name this device" too, in the panel of a query whose address 
 
 ## The groups table
 
-The tab "Groups" shows "Add a group" for an `operator` and an `admin`, and the groups table. The
+The tab "Groups" shows "Add a group" for a person who can change the devices, and the groups table. The
 table has one row for each group. The group `default` is first, then the other groups
 come in the order of the file.
 
@@ -147,9 +151,10 @@ only the settings that the group sets. A setting that the group does not set com
 
 ## Change the devices
 
-Only an `operator` and an `admin` can change the devices. A change stays on the page until you save
-it, so you can make several changes and save them together. A `viewer` sees the same tables, with
-no bar of changes. The menu of a device holds only "Search lists for this device" for a `viewer`.
+A person who can change the devices sees the buttons of this section. A change stays on the page until you save
+it, so you can make several changes and save them together. Another person sees the same tables, with
+no bar of changes. The menu of a device then holds only "Search lists for this device", which needs the
+right `view` on `blocking`.
 
 - "Add a device": opens a panel for a new device at the right side of the page, beside the tables.
   On a phone, it rises from the bottom. Click "Done", and the device goes to the end of the table,
@@ -192,7 +197,7 @@ no bar of changes. The menu of a device holds only "Search lists for this device
 
 ## Change the groups
 
-Only an `operator` and an `admin` can change the groups. "Add a group" opens a panel for a new group
+The right that changes the devices changes the groups too. "Add a group" opens a panel for a new group
 at the right side of the page. On a phone, it rises from the bottom. Click "Done", and the group
 goes to the end of the groups table. Then pick the group in the panel of a device. Save the group
 and the devices in one save, or save the group first.
@@ -204,7 +209,8 @@ and the devices in one save, or save the group first.
   of this group, also not the names below.
 - "Lists": "Every list, also the ones added later", or "Only these lists" with a check box for each
   list of the Blocklists page. With no list checked, the server still blocks the names below and
-  those of the Rules page. If the page cannot read the lists, the panel says "The lists did not
+  those of the Rules page. An account that cannot see the lists reads "This account cannot see this
+  list.". If the page cannot read the lists, the panel says "The lists did not
   load.", with the words of the server.
 - "Blocked names" and "Allowed names": the names that this group blocks or allows, one name on
   each line, 1000 at most in each field. A name covers the names under it, so `example.com` also
@@ -271,8 +277,8 @@ first. Under it, each part has its title before it, for example "Blocking On".
 
 "No devices are named yet.": `clients.toml` names no device. The tab "Devices" shows this line in
 place of the search and the devices table. The tab "Groups" still shows the groups, because the
-group `default` applies to every device. An `operator` and an `admin` click "Add a device" under
-the line. A `viewer` sees "An operator or an admin can name them on this page."
+group `default` applies to every device. A person who can change the devices clicks "Add a
+device" under the line. Another person sees "An operator or an admin can name them on this page."
 
 ## Errors
 

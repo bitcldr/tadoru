@@ -6,8 +6,10 @@ import { NavLink } from "@/components/nav/link"
 import { Line } from "@/components/path/stops"
 import { PageTab } from "@/components/shell/page-tab"
 import { Tabs, TabsContent, TabsList } from "@/components/ui/tabs"
+import { useSession } from "@/contexts/session"
 import type { SearchAnswer } from "@/lib/api/search"
 import { formatCount } from "@/lib/format"
+import { canOpen } from "@/lib/navigation"
 import { textOf } from "@/lib/phrase"
 import {
   cardLine,
@@ -118,6 +120,7 @@ function MatchCard({ row, tab, open, onTurn }: MatchCardProps) {
   const id = useId()
   const { lead, fact, factLabel } = cardLine(row, tab)
   const { link, ...where } = row.where
+  const session = useSession()
   return (
     <li className={`rounded-lg border text-sm ${row.decides ? "shadow-[inset_3px_0_0_var(--color-foreground)]" : ""}`}>
       <button
@@ -167,7 +170,7 @@ function MatchCard({ row, tab, open, onTurn }: MatchCardProps) {
           <dd>{textOf(row.origin, t)}</dd>
           <dt className="text-muted-foreground">{t("search.matches.where")}</dt>
           <dd className="wrap-anywhere">
-            {link === null ? (
+            {link === null || !canOpen(session, link.to) ? (
               <Line line={where} />
             ) : (
               <NavLink {...link} className="underline underline-offset-4">

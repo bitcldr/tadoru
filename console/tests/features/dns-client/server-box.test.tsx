@@ -11,15 +11,19 @@ import assert from "node:assert/strict"
 import { QueryClientProvider } from "@tanstack/react-query"
 import { render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
-import { test } from "vitest"
+import { test, vi } from "vitest"
 
 import { AskForm } from "@/features/dns-client/form"
 import i18n from "@/i18n"
 import type { DnsClientQuery } from "@/lib/api/dns-client"
 import { makeQueryClient } from "@/lib/api/query-client"
+import type { Session } from "@/lib/session/store"
 
-import { json, problem } from "../../helpers.ts"
+import { json, problem, sessionOf } from "../../helpers.ts"
 import { serve } from "../../render-page.tsx"
+
+const seat = vi.hoisted(() => ({ session: null as Session | null }))
+vi.mock("@/contexts/session", () => ({ useSession: () => seat.session }))
 
 const words = (key: string, values?: Record<string, unknown>) => i18n.t(key, values ?? {})
 
@@ -30,8 +34,9 @@ const NODE = {
   tls_server_name: "dns.example",
 }
 
-function mount(node: "listeners" | "failed" = "listeners") {
-  serve((_request, path) => {
+function mount(node: "listeners" | "failed" = "listeners", account = sessionOf("admin")) {
+  seat.session = account
+  const { calls } = serve((_request, path) => {
     if (path !== "/api/node") return undefined
     return node === "listeners" ? json(NODE) : problem(500, { type: "about:blank", title: "Internal Server Error" })
   })
@@ -41,7 +46,7 @@ function mount(node: "listeners" | "failed" = "listeners") {
       <AskForm id="ask" refusal={{}} busy={false} onAsk={(query) => asks.push(query)} onLockChange={() => undefined} />
     </QueryClientProvider>,
   )
-  return { asks }
+  return { asks, calls }
 }
 
 const input = () => {
@@ -115,6 +120,15 @@ test("with no read of the node, the list has the public services alone, and says
     groupLabels(),
     ["cloudflare", "quad9", "google"].map((provider) => words(`dnsClient.servers.${provider}`)),
   )
+})
+
+test("an account that cannot see the settings of the node gets the public services, and sends no read", async () => {
+  const user = userEvent.setup()
+  const { calls } = mount("listeners", sessionOf("limited", { sections: [{ section: "dns_client", level: "modify" }] }))
+  await user.click(openButton())
+  await screen.findByRole("listbox")
+  assert.equal(groupLabels().length, 3)
+  assert.equal(calls.length, 0)
 })
 
 test("typing opens the matches of the text, and the list never takes in the text", async () => {

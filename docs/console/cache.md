@@ -141,8 +141,8 @@ servers of the zone say "Hidden by privacy settings".
 ## Flush the cache
 
 A flush removes entries from the cache. The server then asks the sources again the next time a
-device asks for the name. Only an `operator` or an `admin` can flush the cache. A `viewer` does
-not see the flush buttons.
+device asks for the name. An operator, an administrator, and each account with the right
+`modify` on `cache` can flush the cache. Another person does not see the flush buttons.
 
 - "Flush all", next to "Read again" at the top of the page: removes everything that the cache
   holds.

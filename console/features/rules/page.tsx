@@ -1,5 +1,4 @@
 import { RiArrowDownSLine } from "@remixicon/react"
-import { useNavigate } from "@tanstack/react-router"
 import { useEffect, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
@@ -24,7 +23,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { Tabs, TabsContent, TabsList } from "@/components/ui/tabs"
-import { useSession } from "@/contexts/session"
+import { useAuditAction } from "@/hooks/use-audit-action"
 import { useAddressTab, useOpenTab } from "@/hooks/use-address-tab"
 import { useEntryDialog } from "@/hooks/use-entry-dialog"
 import { type FocusTarget, MENU, useFocusTarget } from "@/hooks/use-focus-target"
@@ -49,8 +48,7 @@ import {
 } from "@/features/rules/edits"
 import { emptyPhrase, RULE_LISTS, RULE_TABS, ruleTab, totalsOf } from "@/features/rules/view"
 import { BLOCKING_LISTS } from "@/lib/drafts/lists-save"
-import { canWrite } from "@/lib/session/store"
-import { revisionHref } from "@/lib/drafts/form"
+import { useCan } from "@/hooks/use-can"
 import type { Entry } from "@/lib/drafts/list-changes"
 import { draftOf, type ListsState, refusalAbove, type Row, rowsOf, waitingLists } from "@/lib/drafts/lists-draft"
 
@@ -74,9 +72,8 @@ type Opened = Place & { entry?: Entry }
 // and an admin see the add buttons, the menu of a row and the save bar.
 export function Rules() {
   const { t } = useTranslation()
-  const navigate = useNavigate()
-  const session = useSession()
-  const writer = session !== null && canWrite(session.identity.role)
+  const inAudit = useAuditAction()
+  const writer = useCan("blocking", "modify")
   const edit = useListsEdit(RULE_LISTS, "rule", BLOCKING_LISTS)
   const openTab = useOpenTab()
   const active = useAddressTab(ruleTab)
@@ -248,12 +245,7 @@ export function Rules() {
                   show(key)
                   return false
                 }}
-                onSave={() =>
-                  edit.save((revision) => ({
-                    label: t("settings.showInAudit"),
-                    onClick: () => void navigate(revisionHref(revision)),
-                  }))
-                }
+                onSave={() => edit.save(inAudit)}
               />
             ) : null
           }

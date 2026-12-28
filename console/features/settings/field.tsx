@@ -44,7 +44,7 @@ type SettingProps = {
   inherited?: Phrase | null
   // The shown input of "Resolution mode" in the draft, for the picker of Forwarders alone.
   resolution?: string
-  // Only an operator and an admin get inputs. A viewer sees the value as
+  // Only an account that can change the settings gets inputs. A viewer sees the value as
   // text.
   writer: boolean
   // An admin alone gets the input of a field with adminOnly. An operator sees

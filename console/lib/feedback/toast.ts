@@ -81,7 +81,11 @@ export type Notice =
   | { kind: "failedPhrase"; phrase: Phrase }
 
 // Shows each notice, in order. action gives the button of a saved toast.
-export function notify(notices: readonly Notice[], t: Translate, action?: (revision: number) => ToastAction): void {
+export function notify(
+  notices: readonly Notice[],
+  t: Translate,
+  action?: (revision: number) => ToastAction | undefined,
+): void {
   for (const notice of notices) {
     switch (notice.kind) {
       case "saved":

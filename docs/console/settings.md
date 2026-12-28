@@ -247,8 +247,7 @@ read does not come, click "Read again".
 ### After the save
 
 When the save works, a message says "Changes saved as revision 42". Click "Show in Audit" in the
-message to open the row of that revision on the Audit page ([The Audit](audit.md)). If you
-made a new change after the save, the console asks first, as it does for a link in the sidebar. The
+message to open the row of that revision on the Audit page ([The Audit](audit.md)). An account that cannot open Audit sees the message with no button. If you made a new change after the save, the console asks first, as it does for a link in the sidebar. The
 form shows your saved values at once, then reads the file again. The values of the server then
 replace them. A new save waits for that read.
 
@@ -332,9 +331,11 @@ With the keyboard, press Tab to move to the choices, and use the arrow keys to p
 change your pick until you save. If you type a new value in the field, the form counts
 it as your value. When each conflict has a pick, click "Review and save".
 
-### What a viewer sees
+### What a person who cannot change them sees
 
-A user with the role `viewer` can read the settings and cannot change them. The form shows each
+The settings of DNS take the right `modify` on `resolver`, those of This node take `modify` on `node`, and those
+of Blocking take `modify` on `blocking`. An operator and an administrator have all three. An account with `view`
+alone reads the settings, as a viewer does. The form shows each
 value as text, with its label, its short text, the button of its help and its limits. On a wide
 screen, the value is in the right column. A switch says "On" or "Off". The form shows no fields and no save bar.
 
@@ -415,7 +416,7 @@ encrypted entries. The check of the review shows the refusal under the field bef
 ### Add a public forwarder
 
 "Add a public forwarder" under "Forwarders" fills the field from a list of public DNS services that
-this release of Tadoru knows. An operator and an admin see the button. It opens a panel at the
+this release of Tadoru knows. A person who can change the DNS settings sees the button. It opens a panel at the
 right of the page, or at the bottom on a phone.
 
 1. Type a part of the name of a service or of its operator in "Find a service". An empty box shows
@@ -832,10 +833,11 @@ names its own rules or its own list uses them in place of the settings of this s
 If the server does not hold the key of "Shared key of NOTIFY", the zones that use it send no NOTIFY.
 A line under the field then says so, and "Open Shared keys" opens the page where an administrator
 adds a key. If the console cannot read the keys, the choice holds only "No key", the key in the file
-and the key that you picked. The line gives the reason, and "Try again" reads the keys again. A
-`viewer` sees the name of the key and no choice.
+and the key that you picked. The line gives the reason, and "Try again" reads the keys again. The keys
+of the node take the right `modify` on `node`. Without it, the choice says "This account cannot see this list.".
+A person who cannot change the DNS settings sees the name of the key and no choice.
 
-To change the rules, you must be an `operator` or an `admin`:
+A person who can change the DNS settings changes the rules:
 
 1. To add a rule, click "Add a rule" under the rules.
 2. A panel opens at the right side of the page. On a phone, it rises from the bottom. Type the
@@ -1175,9 +1177,9 @@ The row shows the state of the password:
 - "The last change did not end in a known state.", in red. Save the password again.
 
 An admin sees "Set password" where none is set, and "Change password" and "Clear password" where
-one is set, and "Change file and password" in both cases. An operator sees the state and the line "An admin can change this password.". A
-viewer sees the line "An operator or an admin can see whether this password is set.", because
-the server does not give a viewer the state.
+one is set, and "Change file and password" in both cases. A person with the right `modify` on `node`, such as an
+operator, sees the state and the line "An admin can change this password.". Another person sees the line "An operator or an admin can see whether this password is set.", because
+the server does not give that person the state.
 
 "Set password" and "Change password" open a panel with one field, "New password". Type the
 password and click "Save password". An empty field gives "Type a password." and sends nothing.
@@ -1253,9 +1255,9 @@ In other cases the row says:
 - "The transfer identity did not load.", in red, with the words of the server and "Try again".
 
 An admin sees "Make identity" where none is made, and "Replace identity" where one is in force,
-also one that does not read. An operator sees the identity and the line "An admin can make or
-replace the identity.". A viewer sees the line "An operator or an admin can see the transfer
-identity.", because the server does not give a viewer the identity.
+also one that does not read. A person with the right `modify` on `node`, such as an operator, sees the
+identity and the line "An admin can make or replace the identity.". Another person sees the line "An operator or an admin can see the transfer
+identity.", because the server does not give that person the identity.
 
 "Make identity" makes it at once, and a message says "Transfer identity made. Add its pin to each
 primary that asks for a client certificate.". "Replace identity" asks first: "Replace the transfer

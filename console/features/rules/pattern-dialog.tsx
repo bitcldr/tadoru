@@ -29,6 +29,7 @@ import {
   withMode,
 } from "@/features/rules/entries"
 import type { Entry } from "@/lib/drafts/list-changes"
+import { useCan } from "@/hooks/use-can"
 
 type PatternDialogProps = {
   // False closes the drawer. The page keeps the other props while the drawer
@@ -79,7 +80,8 @@ function PatternForm({ entry, added, onDone }: Omit<PatternDialogProps, "open" |
   const [opened] = useState<PatternInputs>(() => patternInputs(entry))
   const [inputs, setInputs] = useState<PatternInputs>(opened)
   const [errors, setErrors] = useState<Record<string, Phrase>>({})
-  const devices = useQuery(devicesQuery())
+  const seesGroups = useCan("clients", "view")
+  const devices = useQuery({ ...devicesQuery(), enabled: seesGroups })
   const groups = shownGroups(devices)
   const form = useRef<HTMLFormElement>(null)
 
@@ -212,7 +214,8 @@ function PatternForm({ entry, added, onDone }: Omit<PatternDialogProps, "open" |
         <FieldSet>
           <FieldLegend variant="label">{t("rules.dialog.groups")}</FieldLegend>
           {help("groups")}
-          {groups.kind === "loading" ? <Loading rows={1} className="h-5 w-40" /> : null}
+          {seesGroups ? null : <p className="text-muted-foreground text-sm">{t("feedback.closedList")}</p>}
+          {seesGroups && groups.kind === "loading" ? <Loading rows={1} className="h-5 w-40" /> : null}
           {groups.kind === "failed" ? (
             <p role="alert" className="text-crimson text-sm">
               {t("rules.dialog.groupsUnread")} {problemText(groups.problem, t)}

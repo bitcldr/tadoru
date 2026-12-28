@@ -14,7 +14,6 @@ import { hoursOrMinutes, SECOND_MS } from "../../lib/hours.ts"
 import type { Entry } from "../../lib/drafts/list-changes.ts"
 import type { SentOutcome } from "../../lib/drafts/save.ts"
 import type { Phrase } from "../../lib/phrase.ts"
-import { canWrite, type Role } from "../../lib/session/store.ts"
 import { actionOf, actionWords, isUploaded } from "./sources.ts"
 
 type Serving = NonNullable<SourceReport["serving"]>
@@ -112,7 +111,7 @@ export type RowItem =
 // has no file on the server yet. `place` gives the moves that the place of
 // the row allows. The rule needs no report of the source.
 // - "Download the file" reads the file of the running revision, so it needs
-//   a path in the read. Every role reads it, so a viewer
+//   a path in the read. Who can view the lists reads it, so a viewer
 //   sees a menu with this item alone.
 // - An uploaded list of the read takes "Upload a new version" and "Delete",
 //   and never "Remove": a removal through the draft leaves its file in the
@@ -120,11 +119,11 @@ export type RowItem =
 export function rowMenu(
   read: Entry | null,
   place: { up: boolean; down: boolean },
-  role: Role,
+  writes: boolean,
   report: SourceReport | null = null,
 ): RowItem[] {
   const download = read !== null && typeof read.path === "string"
-  if (!canWrite(role)) return download ? ["download"] : []
+  if (!writes) return download ? ["download"] : []
   const uploaded = read !== null && isUploaded(read)
   const items: RowItem[] = report === null ? [] : ["refresh"]
   if (report !== null && acceptOf(report)?.kind === "accept") items.push("accept")
@@ -330,9 +329,9 @@ export function totalsOf(sources: readonly SourceReport[]): Totals {
 // What is wrong with a list, only the lines that apply: why the last pass kept nothing, a refused copy that
 // the server cannot serve because it did not read all of it, and a list that the disk did not get. A pass that reached no list gives its kind in plain words, and for an admin the
 // text of the server under it, with the address. The server leaves out a `stored` of true.
-export function troubleLines(source: SourceReport, role: Role): RowLine[] {
+export function troubleLines(source: SourceReport, admin: boolean): RowLine[] {
   const last = source.last_attempt
-  const lines = failureLines(last, role).map((line): RowLine =>
+  const lines = failureLines(last, admin).map((line): RowLine =>
     typeof line === "string" ? { kind: "server", text: line } : { kind: "phrase", ...line, color: null },
   )
   if (acceptOf(source)?.kind === "no-checksum") {
@@ -446,10 +445,10 @@ function orNone(lines: (Phrase | string)[]): (Phrase | string)[] | null {
 // The toast after a refresh or an accept of the source `id`. A list that
 // serves with a pass that worked gives the `saved` toast. A list that keeps
 // its old copy, because the server refused the new body or did not reach
-// the host, gives the `info` toast with why (failureLines, by the role). So
+// the host, gives the `info` toast with why (failureLines). So
 // does a list that serves nothing, because the request worked and the list
 // did not. A pass that goes on gives the `info` toast.
-export function passPhrase(id: string, answer: PassAnswer, role: Role): PassToast {
+export function passPhrase(id: string, answer: PassAnswer, admin: boolean): PassToast {
   if (answer.kind === "running") {
     return { key: "blocklists.running", values: { id }, toast: "info", problem: null, detail: null }
   }
@@ -461,7 +460,7 @@ export function passPhrase(id: string, answer: PassAnswer, role: Role): PassToas
       values: { id: source.id },
       toast: "info",
       problem: null,
-      detail: orNone(failureLines(last, role)),
+      detail: orNone(failureLines(last, admin)),
     }
   }
   if (source.state === "ok") {
@@ -478,7 +477,7 @@ export function passPhrase(id: string, answer: PassAnswer, role: Role): PassToas
     values: { id: source.id },
     toast: "info",
     problem: null,
-    detail: orNone(failureLines(last, role)),
+    detail: orNone(failureLines(last, admin)),
   }
 }
 

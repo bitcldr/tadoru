@@ -5,7 +5,6 @@ import type { Query } from "../../lib/api/queries.ts"
 import type { SearchTarget } from "../../lib/navigation.ts"
 import { nameAt } from "../../lib/device-names.ts"
 import { present, typeName } from "../../lib/query-rows.ts"
-import { canWrite, type Role } from "../../lib/session/store.ts"
 
 // The name of clients.toml for every other device.
 const DEFAULT = "default"
@@ -32,11 +31,11 @@ function picksByAddress(device: DevicePolicy["clients"][number], address: string
   )
 }
 
-// The address that "Name this device" gives to a new device, or null where the role cannot write, where
+// The address that "Name this device" gives to a new device, or null where the account cannot change the devices, where
 // privacy hides the address, while the devices are unread, and where a device has the address now. A row
 // that a relay or a listening address named still gives its address, because the own address of a device
 // wins over both.
-export function nameTargetOf(row: Query, devices: DevicePolicy | null, role: Role | null): string | null {
-  if (role === null || !canWrite(role) || devices === null || !present(row.client)) return null
+export function nameTargetOf(row: Query, devices: DevicePolicy | null, writes: boolean): string | null {
+  if (!writes || devices === null || !present(row.client)) return null
   return nameAt(row.client, devices.clients) === null ? row.client : null
 }

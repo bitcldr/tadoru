@@ -42,7 +42,7 @@ import { NavLink } from "@/components/nav/link"
 import { PageTab } from "@/components/shell/page-tab"
 import { Button } from "@/components/ui/button"
 import { Tabs, TabsContent, TabsList } from "@/components/ui/tabs"
-import { useSession } from "@/contexts/session"
+import { useAuditAction } from "@/hooks/use-audit-action"
 import { useEntryDialog } from "@/hooks/use-entry-dialog"
 import { MENU, UNDO, useFocusTarget } from "@/hooks/use-focus-target"
 import { useKept } from "@/hooks/use-kept"
@@ -75,14 +75,13 @@ import {
   undoAllowed,
 } from "@/features/devices/view"
 import type { Shown } from "@/lib/form-close"
-import { revisionHref } from "@/lib/drafts/form"
 import type { Entry } from "@/lib/drafts/list-changes"
 import { draftOf, entryChanges, type ListsState, refusalAbove, waitingLists } from "@/lib/drafts/lists-draft"
 import { CLIENTS_LISTS } from "@/lib/drafts/lists-save"
 import { searchHref } from "@/lib/navigation"
 import { formatCount } from "@/lib/format"
 import { textOf } from "@/lib/phrase"
-import { canWrite } from "@/lib/session/store"
+import { useCan } from "@/hooks/use-can"
 
 // The open form of a device or of a group: its list, the key of its row,
 // "new", or BUILT_IN for the built-in group default, and the entry that it
@@ -126,14 +125,19 @@ const PANEL =
 // devices table are in the address. The page keeps the draft of the two
 // lists of the file, with one save and one review for both tabs. It
 // does not poll. It reads on open, on "Read again" and after each
-// save. Only an operator and an admin see "Add a group", "Add a device", the
-// changes of the menu of a row and the save bar. Every role sees
+// save. Only an account that can change the devices sees "Add a group", "Add a
+// device" and the changes of the menu of a row. One that can see the lists sees
 // "Search lists for this device".
 export function Devices() {
   const { t, i18n } = useTranslation()
   const navigate = useNavigate()
+  const inAudit = useAuditAction()
   const inAddress = useSearch({ from: "/dashboard/devices" })
-  const view = viewOf(inAddress)
+  // The addresses with no name come from the query log, so the tab is there only for an account that sees it.
+  const seesQueries = useCan("queries", "view")
+  const tabs = DEVICE_TABS.filter((tab) => tab.id !== "seen" || seesQueries)
+  const asked = viewOf(inAddress)
+  const view: DevicesView = tabs.some((tab) => tab.id === asked.tab) ? asked : { ...asked, tab: "devices" }
   // A move of the view replaces the address, so Back leaves the page and does
   // not walk through the tabs, the pages or each letter of the search. Only
   // the query string changes, so the page keeps its place. The leave guard
@@ -181,12 +185,12 @@ export function Devices() {
     if ((box?.getBoundingClientRect().top ?? 0) < 0) box?.scrollIntoView({ block: "start" })
     aimTable({ ...view, ...next })
   }
-  const session = useSession()
-  const writer = session !== null && canWrite(session.identity.role)
+  const writer = useCan("clients", "modify")
+  const seesBlocking = useCan("blocking", "view")
   const edit = useListsEdit(DEVICE_LISTS, "device", CLIENTS_LISTS)
   const { state, panel, reading } = edit
   const client = useQueryClient()
-  const seen = useQuery(seenQuery())
+  const seen = useQuery({ ...seenQuery(), enabled: seesQueries })
   const unnamed = seen.data === undefined ? null : unnamedRows(seen.data, state)
   const readAgain = () => {
     edit.readAgain()
@@ -279,7 +283,7 @@ export function Devices() {
   // The patterns of blocking.toml that name the group of the question
   // (questionPatterns). The question keeps what it shows while it closes.
   const askingGroup = removing?.list === "group" && removing.builtIn !== true
-  const blocking = useQuery({ ...settingsQuery("blocking"), enabled: askingGroup })
+  const blocking = useQuery({ ...settingsQuery("blocking"), enabled: askingGroup && seesBlocking })
   const about =
     useKept(
       askingGroup
@@ -292,7 +296,7 @@ export function Devices() {
     ) ?? NO_PATTERNS
   const { ask } = forms
 
-  // "Search lists for this device" writes nothing, so every role sees it. A new or
+  // "Search lists for this device" writes nothing, so who can view blocking sees it. A new or
   // changed device gets it after the save, because the server does not know it before.
   const searchItem = (client: string): MenuItem => ({
     label: t("devices.searchLists"),
@@ -309,6 +313,7 @@ export function Devices() {
     })
   const actions = (row: DeviceRow) => {
     if (row.kind === "every-other") {
+      if (!seesBlocking) return null
       return (
         <div>
           <EntryMenu
@@ -319,7 +324,7 @@ export function Devices() {
       )
     }
     if (!writer) {
-      return row.mark === null ? (
+      return row.mark === null && seesBlocking ? (
         <div>
           <EntryMenu label={t("devices.rowActions", { name: row.name })} items={[searchItem(row.name)]} />
         </div>
@@ -354,7 +359,7 @@ export function Devices() {
               label: t("devices.edit"),
               onClick: () => openDevice(row.key),
             },
-            ...(row.mark === null ? [searchItem(row.name)] : []),
+            ...(row.mark === null && seesBlocking ? [searchItem(row.name)] : []),
             { label: t("devices.remove"), destructive: true, onClick: () => ask({ list: "client", key: row.key }) },
           ]}
         />
@@ -450,7 +455,7 @@ export function Devices() {
         {above !== null ? (
           <div className="flex flex-col gap-2">
             <RefusalLines problem={above.problem} />
-            {aboutRules(above.problem) ? (
+            {seesBlocking && aboutRules(above.problem) ? (
               <NavLink to="/rules/" className="w-fit text-sm underline underline-offset-4">
                 {t("devices.toRules")}
               </NavLink>
@@ -461,7 +466,7 @@ export function Devices() {
           {/* On a phone the list scrolls sideways in its own box. */}
           <div className="-m-1 overflow-x-auto p-1">
             <TabsList aria-label={t("devices.tabs")}>
-              {DEVICE_TABS.map((tab) => (
+              {tabs.map((tab) => (
                 <PageTab key={tab.id} value={tab.id}>
                   {t(tab.label)}
                   {counts[tab.id] === null ? null : (
@@ -559,13 +564,15 @@ export function Devices() {
               </>
             )}
           </TabsContent>
-          <TabsContent ref={focus.rowRef("panel-seen")} value="seen" className={PANEL}>
-            <SeenPart
-              query={seen}
-              rows={unnamed}
-              onName={writer ? (address) => nameAddress(address, "seen") : undefined}
-            />
-          </TabsContent>
+          {seesQueries ? (
+            <TabsContent ref={focus.rowRef("panel-seen")} value="seen" className={PANEL}>
+              <SeenPart
+                query={seen}
+                rows={unnamed}
+                onName={writer ? (address) => nameAddress(address, "seen") : undefined}
+              />
+            </TabsContent>
+          ) : null}
           <TabsContent ref={focus.rowRef("panel-groups")} value="groups" className={PANEL}>
             <Conflict list="group" state={state} onPick={edit.pick} />
             {writer ? (
@@ -602,52 +609,49 @@ export function Devices() {
         }
       />
       {body}
-      {writer && edit.count > 0 ? (
+      {edit.count > 0 ? (
         <SaveBar
           count={edit.count}
           waiting={0}
           onDiscard={edit.discard}
-          line={waits ? { text: t("devices.pickFirst"), tone: "ochre" } : undefined}
+          line={writer && waits ? { text: t("devices.pickFirst"), tone: "ochre" } : undefined}
           review={
-            <ListsReview
-              groups={reviewGroups}
-              about={t("devices.reviewAbout")}
-              comments={t("devices.comments")}
-              pickFirst={t("devices.pickFirst")}
-              ready={state.etag !== undefined}
-              conflict={waits}
-              stale={state.stale}
-              saving={edit.saving}
-              unknown={state.unknown}
-              refusal={state.refusal}
-              check={edit.check}
-              onOpen={() => void edit.runCheck()}
-              onClose={() => {
-                // A refusal of the check or of the save that names an entry
-                // opens the tab and the page of its row.
-                afterReview.current = edit.closeCheck() ?? state.refusal?.key ?? null
-              }}
-              finalFocus={() => {
-                const key = afterReview.current
-                afterReview.current = null
-                const tab = key === null ? null : tabOfKey(state, key)
-                if (key === null || tab === null) return true
-                // A row that shows takes the focus at once, or the save bar
-                // keeps it where the row has no control.
-                const id = tab === "groups" ? refusedRowId(state, key) : key
-                if (tab === view.tab && focus.control(id) !== null) {
-                  return focus.control(id, ROW_CONTROLS) ?? true
-                }
-                show(key)
-                return false
-              }}
-              onSave={() =>
-                edit.save((revision) => ({
-                  label: t("settings.showInAudit"),
-                  onClick: () => void navigate(revisionHref(revision)),
-                }))
-              }
-            />
+            writer ? (
+              <ListsReview
+                groups={reviewGroups}
+                about={t("devices.reviewAbout")}
+                comments={t("devices.comments")}
+                pickFirst={t("devices.pickFirst")}
+                ready={state.etag !== undefined}
+                conflict={waits}
+                stale={state.stale}
+                saving={edit.saving}
+                unknown={state.unknown}
+                refusal={state.refusal}
+                check={edit.check}
+                onOpen={() => void edit.runCheck()}
+                onClose={() => {
+                  // A refusal of the check or of the save that names an entry
+                  // opens the tab and the page of its row.
+                  afterReview.current = edit.closeCheck() ?? state.refusal?.key ?? null
+                }}
+                finalFocus={() => {
+                  const key = afterReview.current
+                  afterReview.current = null
+                  const tab = key === null ? null : tabOfKey(state, key)
+                  if (key === null || tab === null) return true
+                  // A row that shows takes the focus at once, or the save bar
+                  // keeps it where the row has no control.
+                  const id = tab === "groups" ? refusedRowId(state, key) : key
+                  if (tab === view.tab && focus.control(id) !== null) {
+                    return focus.control(id, ROW_CONTROLS) ?? true
+                  }
+                  show(key)
+                  return false
+                }}
+                onSave={() => edit.save(inAudit)}
+              />
+            ) : null
           }
         />
       ) : null}

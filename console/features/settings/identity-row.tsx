@@ -42,7 +42,7 @@ import type { IdentityAsk, TransferIdentity } from "@/lib/api/transfer-identity"
 import { problemText } from "@/lib/feedback/problem-message"
 import { notify } from "@/lib/feedback/toast"
 import { formatHourOfDate } from "@/lib/format"
-import type { Role } from "@/lib/session/store"
+import { isAdmin, type Session } from "@/lib/session/store"
 import { cn } from "@/lib/utils"
 
 const WORDS = "settings.transferIdentity"
@@ -56,16 +56,16 @@ const WORDS = "settings.transferIdentity"
 // server open gives the row a doubt, which holds the buttons until a new read, and the question of
 // a replace reads first, names the pin that goes and sends that pin, so the server replaces only
 // the identity that the admin saw.
-export function IdentityRow({ role }: { role: Role }) {
+export function IdentityRow({ session }: { session: Session | null }) {
   const { t } = useTranslation()
   const client = useQueryClient()
-  const query = useQuery({ ...identityQuery(), enabled: readsIdentity(role) })
+  const query = useQuery({ ...identityQuery(), enabled: readsIdentity(session) })
   const read = identityRead(query.data, query.error)
-  const row = identityRow(role, read)
+  const row = identityRow(session, read)
   // The health gives the reason of an identity that does not read, with no words of the API, and
   // only to an admin.
   const unreadable = row.kind === "state" && row.state === "unreadable"
-  const health = useQuery({ ...healthQuery(), enabled: unreadable && role === "admin" })
+  const health = useQuery({ ...healthQuery(), enabled: unreadable && isAdmin(session) })
   const [doubt, setDoubt] = useState<Doubt | null>(null)
   const change = useMutation(identityChange(setDoubt))
   // One make or replace at a time, also where two clicks come before the next render.
@@ -198,7 +198,7 @@ export function IdentityRow({ role }: { role: Role }) {
                   <RiErrorWarningLine aria-hidden className="mt-0.5 size-4 shrink-0" />
                   {t(`${WORDS}.unreadable`)}
                 </p>
-                <UnreadableReason role={role} reason={health.data?.transfer_identity?.reason} />
+                <UnreadableReason admin={isAdmin(session)} reason={health.data?.transfer_identity?.reason} />
               </div>
             )}
             {doubtLine(true)}
@@ -318,9 +318,9 @@ function DoubtLine(props: {
 
 // The reason of an identity that does not read, as the health gives it to an admin. An operator
 // reads that an admin sees it.
-function UnreadableReason({ role, reason }: { role: Role; reason: string | undefined }) {
+function UnreadableReason({ admin, reason }: { admin: boolean; reason: string | undefined }) {
   const { t } = useTranslation()
-  if (role !== "admin") return <p className="text-muted-foreground">{t(`${WORDS}.reasonAdminOnly`)}</p>
+  if (!admin) return <p className="text-muted-foreground">{t(`${WORDS}.reasonAdminOnly`)}</p>
   return reason ? <p className="text-muted-foreground break-words">{reason}</p> : null
 }
 

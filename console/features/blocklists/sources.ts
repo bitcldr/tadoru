@@ -5,7 +5,6 @@
 import type { DevicePolicy } from "../../lib/api/devices.ts"
 import type { Phrase } from "../../lib/phrase.ts"
 import type { Entry } from "../../lib/drafts/list-changes.ts"
-import type { Role } from "../../lib/session/store.ts"
 
 // `whole` is a whole number, such as a gate or refresh_hours.
 export type SourceKind = "text" | "choice" | "switch" | "whole"
@@ -64,9 +63,9 @@ export function placesOf(fromCatalog: boolean, upload = false): readonly Place[]
 // of an admin is disabled in place (`disabled`), and the text of another role
 // says off: the choice of the place rules it out, and no field moves. A file
 // from this computer opens another form, which has no such field.
-export function privateField(role: Role, place: Place): "switch" | "disabled" | "text" | null {
+export function privateField(admin: boolean, place: Place): "switch" | "disabled" | "text" | null {
   if (place === "upload") return null
-  if (role !== "admin") return "text"
+  if (!admin) return "text"
   return place === "url" ? "switch" : "disabled"
 }
 

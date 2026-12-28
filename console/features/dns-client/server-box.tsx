@@ -15,6 +15,7 @@ import {
   serverMatches,
   textChangeOf,
 } from "@/features/dns-client/servers"
+import { useCan } from "@/hooks/use-can"
 
 type ServerBoxProps = {
   // The id of the input, for its label and for the focus of a refusal.
@@ -51,7 +52,7 @@ export function ServerBox({ id, value, onChange, onPick, invalid, describedBy, p
   const anchor = useRef<HTMLDivElement>(null)
   // The listeners of this node, from the read of the settings page. Without them, the list has
   // the public groups alone.
-  const node = useQuery(settingsQuery("node"))
+  const node = useQuery({ ...settingsQuery("node"), enabled: useCan("node", "view") })
   const local = useMemo(() => (node.data === undefined ? null : localServers(node.data.settings)), [node.data])
   const groups = useMemo(() => serverGroups(local), [local])
   // The button with the arrow opens the whole list, until the user types.

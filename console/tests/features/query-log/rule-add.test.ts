@@ -37,7 +37,7 @@ function row(parts: Partial<Query>): Query {
 }
 
 // The offer of a role that may write.
-const offer = (query: Query) => ruleActionOf(query, "operator")
+const offer = (query: Query) => ruleActionOf(query, true)
 
 test("a blocked row offers to allow its name, and the name that matched in a chain", () => {
   assert.deepEqual(offer(row({ source: "blocked" })), { list: "allow", name: "ads.example.com" })
@@ -65,9 +65,9 @@ test("a block of each kind of rule offers to allow the name", () => {
 })
 
 test("a viewer and no session get no offer, and an admin gets one", () => {
-  assert.equal(ruleActionOf(row({ source: "blocked" }), "viewer"), null)
-  assert.equal(ruleActionOf(row({}), null), null)
-  assert.deepEqual(ruleActionOf(row({}), "admin"), { list: "block", name: "ads.example.com" })
+  assert.equal(ruleActionOf(row({ source: "blocked" }), false), null)
+  assert.equal(ruleActionOf(row({}), false), null)
+  assert.deepEqual(ruleActionOf(row({}), true), { list: "block", name: "ads.example.com" })
 })
 
 test("the root name offers no rule", () => {

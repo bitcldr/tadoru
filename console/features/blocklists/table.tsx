@@ -22,6 +22,7 @@ import {
   type StateWord,
 } from "@/features/blocklists/view"
 import { formatCount } from "@/lib/format"
+import { isAdmin } from "@/lib/session/store"
 
 export const STATE_CLASS: Readonly<Record<StateWord["color"], string>> = {
   pine: "text-pine",
@@ -93,7 +94,7 @@ type TableProps = {
 function Table({ rows, stateKnown, refusal = null, actions, busy = null, onOpen }: TableProps) {
   const { t, i18n } = useTranslation()
   // An admin reads the text of the server under the kind of a failure (rowLines).
-  const role = useSession()?.identity.role ?? "viewer"
+  const admin = isAdmin(useSession())
   const lang = i18n.language
   const columns = useMemo(
     () =>
@@ -194,7 +195,7 @@ function Table({ rows, stateKnown, refusal = null, actions, busy = null, onOpen 
         rowClass="max-md:flex-wrap max-md:gap-x-4 max-md:gap-y-1 max-md:after:order-1 max-md:after:h-0 max-md:after:basis-full"
         group={(row) => {
           const source = row.original.report
-          const lines = source ? troubleLines(source, role) : []
+          const lines = source ? troubleLines(source, admin) : []
           const refused = refusal !== null && refusal.key === row.original.key ? refusal.problem : null
           const mark = refused
             ? "border-l-crimson"

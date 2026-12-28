@@ -28,6 +28,7 @@ import { settingsQuery } from "@/lib/api/settings"
 import type { Entry } from "@/lib/drafts/list-changes"
 import { problemText } from "@/lib/feedback/problem-message"
 import type { Phrase } from "@/lib/phrase"
+import { useCan } from "@/hooks/use-can"
 
 type GroupFormProps = {
   // False closes the drawer. The page keeps the other props while the drawer
@@ -84,7 +85,8 @@ function GroupFields({ entry, taken, onDone }: Omit<GroupFormProps, "open" | "on
   const [opened] = useState<GroupInputs>(() => groupInputs(entry))
   const [inputs, setInputs] = useState<GroupInputs>(opened)
   const [errors, setErrors] = useState<Record<string, Phrase>>({})
-  const blocking = useQuery(settingsQuery("blocking"))
+  const seesLists = useCan("blocking", "view")
+  const blocking = useQuery({ ...settingsQuery("blocking"), enabled: seesLists })
   const read = blocking.data ? (blocking.data.settings.source ?? []).map((source) => source.id) : null
   const choices = sourceChoices(read, opened.named)
   const form = useRef<HTMLFormElement>(null)
@@ -185,7 +187,8 @@ function GroupFields({ entry, taken, onDone }: Omit<GroupFormProps, "open" | "on
           </RadioGroup>
           {inputs.sources === "named" ? (
             <div className="flex flex-col gap-2 pl-7">
-              {blocking.isPending ? <Loading rows={1} className="h-5 w-40" /> : null}
+              {seesLists ? null : <p className="text-muted-foreground text-sm">{t("feedback.closedList")}</p>}
+              {seesLists && blocking.isPending ? <Loading rows={1} className="h-5 w-40" /> : null}
               {blocking.error ? (
                 <p role="alert" className="text-crimson text-sm">
                   {t("devices.form.listsFailed")} {problemText(blocking.error, t)}

@@ -33,7 +33,7 @@ import { problemText } from "@/lib/feedback/problem-message"
 import { notify } from "@/lib/feedback/toast"
 import { takesDone } from "@/lib/form-close"
 import { formatHourOfDate } from "@/lib/format"
-import type { Role } from "@/lib/session/store"
+import type { Session } from "@/lib/session/store"
 import { cn } from "@/lib/utils"
 
 // The row of a secret, after the field that it follows. It takes the two columns of a field: the
@@ -41,11 +41,11 @@ import { cn } from "@/lib/utils"
 // It is no field of the draft: its value never goes to the draft, the review, the save bar or the
 // leave guard. A viewer sends no read, and a server without the routes (404) shows no row. `etag`
 // is the tag of the read of the form, which the change of a PKCS #12 file with its password sends.
-export function SecretRow({ secret, role, etag }: { secret: Secret; role: Role; etag?: string }) {
+export function SecretRow({ secret, session, etag }: { secret: Secret; session: Session | null; etag?: string }) {
   const { t } = useTranslation()
-  const reads = readsSecrets(role)
+  const reads = readsSecrets(session)
   const query = useQuery({ ...nodeSecretsQuery(), enabled: reads })
-  const row = secretRow(secret.name, role, secretRead(query.data, (query.error as Problem | null) ?? null))
+  const row = secretRow(secret.name, session, secretRead(query.data, (query.error as Problem | null) ?? null))
   const [form, setForm] = useState<"set" | "change" | null>(null)
   const [pair, setPair] = useState(false)
   const [asking, setAsking] = useState(false)

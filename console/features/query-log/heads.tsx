@@ -43,6 +43,7 @@ import type { Translate } from "@/lib/feedback/problem-message"
 import { LOG_CODES, LOG_RESULTS, type LogFilters, type LogRange, logHref } from "@/lib/polling/log-filters"
 import { QUERY_TYPES, recordTypeInfoKey } from "@/lib/query-rows"
 import { cn } from "@/lib/utils"
+import { useCan } from "@/hooks/use-can"
 
 // The id of the error of a refused device, or null where the text is not refused. The error shows in
 // the place of the rows.
@@ -414,7 +415,7 @@ function OfferedItem({ device }: { device: OfferedDevice }) {
 // range before until its own read comes.
 function useOfferedDevices(range: LogRange): OfferedDevice[] {
   const { data: addresses = NO_ADDRESSES } = useQuery(offeredQuery(range))
-  const { data: policy = null } = useQuery(devicesQuery())
+  const { data: policy = null } = useQuery({ ...devicesQuery(), enabled: useCan("clients", "view") })
   return useMemo(() => offeredDevices(addresses, policy), [addresses, policy])
 }
 

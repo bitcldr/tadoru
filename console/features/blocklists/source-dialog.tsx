@@ -31,6 +31,7 @@ import { UploadForm, type UploadLink } from "@/features/blocklists/upload-form"
 import { inputsEdited } from "@/lib/form-close"
 import type { Phrase } from "@/lib/phrase"
 import type { Entry } from "@/lib/drafts/list-changes"
+import { isAdmin } from "@/lib/session/store"
 
 type SourceDialogProps = {
   // False closes the drawer. The page keeps the other props while the drawer
@@ -225,7 +226,7 @@ export function SourceForm({
   // never leaves its file behind.
   const fixed = inputs.fixedOrigin === true && !version
   // "Reach an address inside your network" stands under the web address.
-  const privateShown = session === null ? null : privateField(session.identity.role, place)
+  const privateShown = session === null ? null : privateField(isAdmin(session), place)
   // The help of the place says why a file takes no reach inside the network.
   const whereHelp = t("blocklists.dialog.help.where")
   const placeField =

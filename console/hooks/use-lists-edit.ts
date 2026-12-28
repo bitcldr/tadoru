@@ -119,7 +119,7 @@ export function useListsEdit(specs: readonly ListSpec[], keys: string, file: Lis
 
   // Gives true where the review can close: the save worked, or it failed
   // with a toast. A save that cannot start ends the run of the check.
-  async function save(show: (revision: number) => ToastAction): Promise<boolean> {
+  async function save(show: (revision: number) => ToastAction | undefined): Promise<boolean> {
     const start = saving ? null : startListsSave(latest.current.draft)
     if (start === null) {
       endCheck()

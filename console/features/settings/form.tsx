@@ -1,4 +1,3 @@
-import { useNavigate } from "@tanstack/react-router"
 import { Fragment, useEffect, useRef } from "react"
 import { useTranslation } from "react-i18next"
 
@@ -20,15 +19,17 @@ import { Button } from "@/components/ui/button"
 import { PageTab } from "@/components/shell/page-tab"
 import { Tabs, TabsContent, TabsList } from "@/components/ui/tabs"
 import { useSession } from "@/contexts/session"
+import { useAuditAction } from "@/hooks/use-audit-action"
 import { useAddressTab, useOpenTab } from "@/hooks/use-address-tab"
 import { useFind } from "@/features/settings/use-find"
 import { useSettingsForm } from "@/features/settings/use-settings-form"
 import { problemText } from "@/lib/feedback/problem-message"
-import { canWrite, isAdmin, type Role } from "@/lib/session/store"
+import { can, type Section as RightSection } from "@/lib/session/rights"
+import { isAdmin, type Session } from "@/lib/session/store"
 import type { Choice, Conflict } from "@/lib/drafts/conflicts"
 import type { Changes, Draft } from "@/lib/drafts/draft"
 import { type Field as SettingField, SECRETS, type SettingsFile } from "@/lib/drafts/fields"
-import { changedKeys, revisionHref, type OtherSetting, otherSettings } from "@/lib/drafts/form"
+import { changedKeys, type OtherSetting, otherSettings } from "@/lib/drafts/form"
 import type { Refusal } from "@/lib/drafts/outcome"
 import { OTHER_TAB, parseTab, tabMarks, tabOf, tabsOf } from "@/lib/drafts/tabs"
 import { inheritedPhrase, type Input, inputOf } from "@/lib/drafts/values"
@@ -36,6 +37,9 @@ import { inheritedPhrase, type Input, inputOf } from "@/lib/drafts/values"
 // The words of the header of each file: settings.dns, settings.node and
 // settings.blocking.
 const PAGE: Record<SettingsFile, string> = { server: "dns", node: "node", blocking: "blocking" }
+
+// The part of the server that holds each file, whose right changes it.
+const SECTION: Record<SettingsFile, RightSection> = { server: "resolver", node: "node", blocking: "blocking" }
 
 // The line above the tabs for a refusal with no field of this form, such as
 // the replay of a refused save (already-refused), or a setting of the other
@@ -53,11 +57,11 @@ const NO_ASK: FocusAsk = { refusal: null, merged: [] }
 export function SettingsForm({ file, scope }: { file: SettingsFile; scope?: readonly string[] }) {
   const { t } = useTranslation()
   const session = useSession()
-  const navigate = useNavigate()
+  const inAudit = useAuditAction()
   const form = useSettingsForm(file, scope)
   const { panel, reading, readAgain, fields, noRules, draft, changes, count, edit, discard } = form
   const { conflicts, merged, waiting, pick, saving, save, refusal, unknown, check, startCheck, closeCheck } = form
-  const writer = session !== null && canWrite(session.identity.role)
+  const writer = can(session, SECTION[file], "modify")
 
   // A refusal with no field scrolls to the line above the form. The tabs
   // open the tab of a refused field and focus it.
@@ -68,13 +72,7 @@ export function SettingsForm({ file, scope }: { file: SettingsFile; scope?: read
     target?.focus({ preventScroll: true })
   }, [refusal])
 
-  const onSave = () =>
-    save((saved) => ({
-      label: t("settings.showInAudit"),
-      // An edit made after the save is not saved, so the blocker of the leave
-      // guard asks.
-      onClick: () => void navigate(revisionHref(saved)),
-    }))
+  const onSave = () => save(inAudit)
 
   let body: React.ReactNode
   if (draft === null) {
@@ -110,7 +108,7 @@ export function SettingsForm({ file, scope }: { file: SettingsFile; scope?: read
           refusal={refusal}
           writer={writer}
           admin={isAdmin(session)}
-          role={session?.identity.role ?? "viewer"}
+          session={session}
           onInput={edit}
           onPick={pick}
         />
@@ -175,8 +173,8 @@ type FormTabsProps = {
   writer: boolean
   // An admin alone changes a field with adminOnly.
   admin: boolean
-  // The role picks what the row of a secret shows: a viewer gets no read, an operator no button.
-  role: Role
+  // The rights pick what the row of a secret shows: who can only view gets no read, and only an admin a button.
+  session: Session | null
   onInput: (key: string, input: Input) => void
   onPick: (key: string, pick: Choice) => void
 }
@@ -186,7 +184,7 @@ type FormTabsProps = {
 // is ?tab= in the address. A field that the server refused, or the first
 // setting in conflict after a merge, opens its tab and takes the focus.
 function FormTabs(props: FormTabsProps) {
-  const { file, draft, changes, conflicts, merged, waiting, refusal, writer, admin, role, onInput, onPick } = props
+  const { file, draft, changes, conflicts, merged, waiting, refusal, writer, admin, session, onInput, onPick } = props
   // The fields that the draft shows, such as the addresses of blocking.toml
   // only with the mode address. A field in conflict or refused always shows.
   const shownAnyway = [...conflicts.map((conflict) => conflict.key), ...(refusal?.field ? [refusal.field] : [])]
@@ -273,11 +271,11 @@ function FormTabs(props: FormTabsProps) {
                           onPick={onPick}
                         />
                         {secrets.map((secret) => (
-                          <SecretRow key={secret.name} secret={secret} role={role} etag={draft.etag} />
+                          <SecretRow key={secret.name} secret={secret} session={session} etag={draft.etag} />
                         ))}
                         {/* The client identity of zone transfers follows the PKCS #12 file and its password. */}
                         {file === IDENTITY_ROW.file && field.key === IDENTITY_ROW.after ? (
-                          <IdentityRow role={role} />
+                          <IdentityRow session={session} />
                         ) : null}
                       </Fragment>
                     )

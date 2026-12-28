@@ -1,12 +1,11 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query"
-import { useNavigate } from "@tanstack/react-router"
 import { useState } from "react"
 import { useTranslation } from "react-i18next"
 
+import { useAuditAction } from "@/hooks/use-audit-action"
 import type { ListUploaded } from "@/lib/api/blocklists"
 import { startChange } from "@/lib/api/keys"
 import { FIRST_PAGE, readRevisions } from "@/lib/api/revisions"
-import { revisionHref } from "@/lib/drafts/form"
 import type { SentOutcome } from "@/lib/drafts/save"
 import { info, saved } from "@/lib/feedback/toast"
 import { uploadChange } from "@/features/blocklists/reads"
@@ -33,7 +32,7 @@ export type Uploads = {
 // A 202 of an accept, whose pass still runs, gives the info toast.
 export function useUpload(etag: string | undefined): Uploads {
   const { t } = useTranslation()
-  const navigate = useNavigate()
+  const inAudit = useAuditAction()
   const client = useQueryClient()
   const [pending, setPending] = useState<PendingUpload | null>(null)
   const { mutateAsync, isPending } = useMutation(uploadChange())
@@ -42,10 +41,7 @@ export function useUpload(etag: string | undefined): Uploads {
     const words = uploadPhrase(answer, id)
     if (words.toast === "info") info(t(words.key, words.values))
     else {
-      saved(t(words.key, words.values), {
-        label: t("settings.showInAudit"),
-        onClick: () => void navigate(revisionHref(answer.revision)),
-      })
+      saved(t(words.key, words.values), inAudit(answer.revision))
     }
   }
 

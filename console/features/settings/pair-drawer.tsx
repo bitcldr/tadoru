@@ -1,5 +1,4 @@
 import { useMutation } from "@tanstack/react-query"
-import { useNavigate } from "@tanstack/react-router"
 import { type FormEvent, useState } from "react"
 import { useTranslation } from "react-i18next"
 
@@ -11,9 +10,9 @@ import { Input } from "@/components/ui/input"
 import { type PairError, type PairField, pairOutcome } from "@/features/settings/pair-outcome"
 import { pkcs12Change } from "@/features/settings/reads"
 import { missingValue } from "@/features/settings/secret-row"
+import { useAuditAction } from "@/hooks/use-audit-action"
 import { useUnmountSignal } from "@/hooks/use-unmount-signal"
 import { runSecret } from "@/lib/api/secret-change"
-import { revisionHref } from "@/lib/drafts/form"
 import { problemText } from "@/lib/feedback/problem-message"
 import { notify } from "@/lib/feedback/toast"
 import { takesDone } from "@/lib/form-close"
@@ -51,7 +50,7 @@ const PASSWORD_ID = "pkcs12-pair-password"
 
 function PairForm({ open, etag, busy, setBusy, onClose }: FormProps) {
   const { t } = useTranslation()
-  const navigate = useNavigate()
+  const inAudit = useAuditAction()
   const { mutateAsync, reset } = useMutation(pkcs12Change())
   const alive = useUnmountSignal()
   const [file, setFile] = useState("")
@@ -73,10 +72,7 @@ function PairForm({ open, etag, busy, setBusy, onClose }: FormProps) {
     const answer = await runSecret(mutateAsync, reset, { file, password, etag })
     setBusy(false)
     const outcome = pairOutcome(answer)
-    notify(outcome.notices, t, (revision) => ({
-      label: t("settings.showInAudit"),
-      onClick: () => void navigate(revisionHref(revision)),
-    }))
+    notify(outcome.notices, t, inAudit)
     if (outcome.close) {
       if (!alive().aborted) onClose()
       return

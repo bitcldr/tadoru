@@ -20,7 +20,7 @@ type SeenPartProps = {
   query: UseQueryResult<SeenAddress[], Problem>
   // The addresses that no device of the draft has, or null before the first read.
   rows: SeenAddress[] | null
-  // Opens the form of a new device with the address, for a role that can write.
+  // Opens the form of a new device with the address, for an account that can change the devices.
   onName?: (address: string) => void
 }
 

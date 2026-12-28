@@ -11,6 +11,7 @@ import { NavLink } from "@/components/nav/link"
 import { PollBar } from "@/components/polling/poll-bar"
 import { Pager } from "@/components/tables/pager"
 import { Button } from "@/components/ui/button"
+import { useCan } from "@/hooks/use-can"
 import { usePolling } from "@/hooks/use-polling"
 import { anyFilter } from "@/features/server-log/choices"
 import { ClearFilters, Filters } from "@/features/server-log/filters"
@@ -112,13 +113,16 @@ export function ServerLogPage() {
 // What the search matches, and what the server keeps, behind the button beside the title.
 function About() {
   const { t } = useTranslation()
+  const seesNode = useCan("node", "view")
   return (
     <HelpTip label={t("serverLog.title")} help={t("serverLog.findHelp")} about={t("serverLog.about")}>
       <p>
         {t("serverLog.kept")}{" "}
-        <NavLink to="/settings/node/" search={{ setting: "log_level" }} className="underline underline-offset-4">
-          {t("serverLog.keptLink")}
-        </NavLink>
+        {seesNode ? (
+          <NavLink to="/settings/node/" search={{ setting: "log_level" }} className="underline underline-offset-4">
+            {t("serverLog.keptLink")}
+          </NavLink>
+        ) : null}
       </p>
     </HelpTip>
   )

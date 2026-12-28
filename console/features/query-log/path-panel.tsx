@@ -6,7 +6,6 @@ import { DetailDrawer, DrawerActions } from "@/components/forms/side-drawer"
 import { NavLink } from "@/components/nav/link"
 import { Stop } from "@/components/path/stops"
 import { DropdownMenuItem, DropdownMenuSeparator } from "@/components/ui/dropdown-menu"
-import { useSession } from "@/contexts/session"
 import { type DevicePolicy, devicesQuery } from "@/lib/api/devices"
 import type { Query } from "@/lib/api/queries"
 import { useKept } from "@/hooks/use-kept"
@@ -21,6 +20,7 @@ import { ruleActionOf } from "@/features/query-log/rule-add"
 import { pathHidden, pathView } from "@/features/query-log/path-view"
 import { RuleForm, type RuleFormHandle } from "@/features/query-log/rule-form"
 import { nameTargetOf, searchTargetOf } from "@/features/query-log/search-link"
+import { useCan } from "@/hooks/use-can"
 
 // The color of the stop of the decision. A state color marks its state, and
 // the word of the stop names it too.
@@ -139,12 +139,14 @@ type PathActionsProps = Pick<PathBodyProps, "row" | "devices"> & {
 // that privacy hides gives no item, and a row with no item has no menu.
 function PathActions({ row, rowOpen, log, devices, onFormShown }: PathActionsProps) {
   const { t } = useTranslation()
-  const role = useSession()?.identity.role ?? null
+  const blocks = useCan("blocking", "modify")
+  const searches = useCan("blocking", "view")
+  const names = useCan("clients", "modify")
   const trigger = useRef<HTMLButtonElement>(null)
   const form = useRef<RuleFormHandle>(null)
-  const rule = ruleActionOf(row, role)
-  const search = searchTargetOf(row, devices)
-  const unnamed = nameTargetOf(row, devices, role)
+  const rule = ruleActionOf(row, blocks)
+  const search = searches ? searchTargetOf(row, devices) : null
+  const unnamed = nameTargetOf(row, devices, names)
   const { client } = row
   if (rule === null && search === null && !present(client)) return null
   return (
@@ -227,5 +229,6 @@ function Facts({ row, now }: { row: Query; now: number }) {
 // While it reads, and after a failed read, the path names no group it cannot
 // know, or keeps the devices of the read before.
 function useDevices(wanted: boolean): DevicePolicy | null {
-  return useQuery({ ...devicesQuery(), enabled: wanted }).data ?? null
+  const reads = useCan("clients", "view")
+  return useQuery({ ...devicesQuery(), enabled: wanted && reads }).data ?? null
 }

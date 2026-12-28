@@ -4,12 +4,11 @@ import { useTranslation } from "react-i18next"
 
 import { Ask } from "@/components/feedback/ask"
 import { Button } from "@/components/ui/button"
-import { useSession } from "@/contexts/session"
 import type { CacheView, FlushTarget } from "@/lib/api/cache"
 import { flushChange } from "@/features/cache/reads"
 import { flushedMessage, flushQuestion, type NameFlush } from "@/features/cache/view"
 import { failed, saved } from "@/lib/feedback/toast"
-import { canWrite } from "@/lib/session/store"
+import { useCan } from "@/hooks/use-can"
 
 // The flushes of the page: the whole cache beside the title, and the open name
 // with its two flushes. One flush runs at a time, so both parts share one state
@@ -34,7 +33,7 @@ export type Flushes = {
 // they removed, so the page gives the focus a new place.
 export function useFlushes(view: CacheView | null, onNameFlushed: () => void): Flushes {
   const { t, i18n } = useTranslation()
-  const session = useSession()
+  const allowed = useCan("cache", "modify")
   const [asked, setAsked] = useState<FlushTarget | null>(null)
   // The target of the last question, kept while the dialog closes, so its
   // words do not go blank during the close animation.
@@ -62,7 +61,7 @@ export function useFlushes(view: CacheView | null, onNameFlushed: () => void): F
   const words = shown && view ? flushQuestion(shown, view) : null
 
   return {
-    allowed: session !== null && canWrite(session.identity.role),
+    allowed,
     running,
     ask,
     question: (
