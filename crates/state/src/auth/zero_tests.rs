@@ -118,31 +118,35 @@ pub(super) fn places(dir: &Path) -> [(&'static str, Vec<u8>); 3] {
     ]
 }
 
-/// Where `marker` stands in `places`.
-fn within(places: &[(&'static str, Vec<u8>); 3], marker: &str) -> Vec<&'static str> {
-    places
+/// The three of [`places`] as text, for the search of `str`, which is far faster in a build of the
+/// tests than a loop over the octets. Each octet that is no text becomes another character, and
+/// every run of ASCII stays as it is.
+fn texts(dir: &Path) -> [(&'static str, String); 3] {
+    places(dir).map(|(place, octets)| (place, String::from_utf8_lossy(&octets).into_owned()))
+}
+
+/// Where `marker`, which is ASCII, stands in `texts`.
+fn within(texts: &[(&'static str, String); 3], marker: &str) -> Vec<&'static str> {
+    assert!(marker.is_ascii(), "{marker}");
+    texts
         .iter()
-        .filter(|(_, octets)| {
-            octets
-                .windows(marker.len())
-                .any(|window| window == marker.as_bytes())
-        })
+        .filter(|(_, text)| text.contains(marker))
         .map(|(place, _)| *place)
         .collect()
 }
 
 /// Where `marker` stands: in the file, the log and a backup taken now ([`places`]).
 fn found(dir: &Path, marker: &str) -> Vec<&'static str> {
-    within(&places(dir), marker)
+    within(&texts(dir), marker)
 }
 
 /// Every place where one of `markers` stands, with its marker.
 fn left(dir: &Path, markers: &[String]) -> Vec<(String, &'static str)> {
-    let places = places(dir);
+    let texts = texts(dir);
     markers
         .iter()
         .flat_map(|marker| {
-            within(&places, marker)
+            within(&texts, marker)
                 .into_iter()
                 .map(move |place| (marker.clone(), place))
         })
