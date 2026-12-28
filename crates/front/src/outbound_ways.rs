@@ -4,8 +4,9 @@
 //! One [`Ways`] for the run holds the handle of each caller. Its clones share them:
 //!
 //! - the password of the forwarders, whose pools key a tunnel by its stamp, of the lists,
-//!   of ACME and of the update check;
-//! - the routes of the revision in force, which ACME, the update check and the secret task read.
+//!   of ACME, of the update check and of the sign-in;
+//! - the routes of the revision in force, which ACME, the update check, the sign-in and the secret
+//!   task read.
 //!   The forwarders take the routes of each revision in their settings, and the lists those of the
 //!   revision of each pass, so neither reads them here.
 //!
@@ -30,7 +31,7 @@ const TARGET: &str = "tadoru::outbound_ways";
 pub struct Ways {
     /// The routes of the revision in force.
     routes: Arc<ArcSwap<Routes>>,
-    /// The password as the store holds it now, for the warning of a commit.
+    /// The password as the store holds it now, for the warning of a commit and for the sign-in.
     password: Arc<ArcSwapOption<Credential>>,
     forwarders: resolver::ProxyPassword,
     lists: blocklist_sources::Password,
@@ -53,8 +54,8 @@ impl Ways {
         }
     }
 
-    /// The routes of a revision that goes in force, from the next request of ACME and of the
-    /// update check on, and for the next change of the password. Where the proxy of the revision
+    /// The routes of a revision that goes in force, from the next request of ACME, of the update
+    /// check and of the sign-in on, and for the next change of the password. Where the proxy of the revision
     /// sends a user and the password of now cannot go with it, a warning says so once for the
     /// commit, with the kind and the reason and never a byte of the value: each request through
     /// the proxy then fails with the same words, and none goes direct.
@@ -99,9 +100,31 @@ impl Ways {
         &self.acme
     }
 
+    /// The way of the requests to the sign-in provider, which reads the routes and the password of now.
+    pub fn sign_in(&self) -> SignInWay {
+        SignInWay {
+            routes: Arc::clone(&self.routes),
+            password: Arc::clone(&self.password),
+        }
+    }
+
     /// The way of the update check, which the start hands to its task.
     pub fn updates(&self) -> &crate::release_check::Way {
         &self.updates
+    }
+}
+
+/// The way of the requests to the sign-in provider.
+#[derive(Clone)]
+pub struct SignInWay {
+    routes: Arc<ArcSwap<Routes>>,
+    password: Arc<ArcSwapOption<Credential>>,
+}
+
+impl SignInWay {
+    /// The routes and the password of the proxy of now, for one request.
+    pub fn now(&self) -> (Arc<Routes>, Option<Arc<Credential>>) {
+        (self.routes.load_full(), self.password.load_full())
     }
 }
 

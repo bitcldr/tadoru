@@ -113,7 +113,7 @@ pub(super) const NODE: &[Row] = &[
     row("outbound_proxy", Rule::Place),
     row(
         "outbound_proxy_for",
-        Rule::Word(&["blocklists", "acme", "updates", "forwarders"]),
+        Rule::Word(&["blocklists", "acme", "updates", "forwarders", "sign-in"]),
     ),
     row("outbound_proxy_bypass", Rule::AddressOrHost),
     row("outbound_proxy_user", Rule::Set),

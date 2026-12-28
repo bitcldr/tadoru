@@ -1228,12 +1228,12 @@ fn a_body_of_lists_has_no_default_at_the_top_and_its_entries_do() {
 #[test]
 fn the_settings_of_the_proxy_reach_the_schema() {
     let document = document();
-    let words = json!(["blocklists", "acme", "updates", "forwarders"]);
+    let words = json!(["blocklists", "acme", "updates", "forwarders", "sign-in"]);
     for component in ["Node", "NodePatch"] {
         let kinds = node(&document, component, "outbound_proxy_for");
         assert_eq!(kinds["items"]["enum"], words, "{component}");
         assert_eq!(kinds["uniqueItems"], json!(true), "{component}");
-        assert_eq!(kinds["maxItems"], json!(4), "{component}");
+        assert_eq!(kinds["maxItems"], json!(5), "{component}");
         assert!(kinds.get("enum").is_none(), "{component}");
         let user = node(&document, component, "outbound_proxy_user");
         assert_eq!(user["minLength"], json!(1), "{component}");

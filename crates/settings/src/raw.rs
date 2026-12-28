@@ -294,9 +294,9 @@ pub struct Node {
     /// then every request connects direct. A request through the proxy never falls back to a
     /// direct connection.
     pub outbound_proxy: Option<String>,
-    /// Which requests use the proxy: any of `blocklists`, `acme`, `updates` and `forwarders`, each
-    /// once. `["blocklists", "acme", "updates"]` by default. An empty list beside a proxy is
-    /// refused.
+    /// Which requests use the proxy: any of `blocklists`, `acme`, `updates`, `forwarders` and
+    /// `sign-in`, each once. `["blocklists", "acme", "updates"]` by default. An empty list beside a
+    /// proxy is refused.
     pub outbound_proxy_for: Option<Vec<String>>,
     /// The hosts and networks that go direct, not through the proxy: a host suffix such as `lan`,
     /// which holds every name under it, an address, or a subnet. Up to 64 entries, each once after

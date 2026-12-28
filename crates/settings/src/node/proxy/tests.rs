@@ -90,7 +90,7 @@ fn a_proxy_that_is_not_an_address_and_a_port_is_refused() {
 /// a word twice are refused. An empty list with no proxy carries nothing and passes. Break: drop
 /// any one check.
 #[test]
-fn the_kinds_are_the_four_words_each_once() {
+fn the_kinds_are_each_word_once() {
     let proxy = "outbound_proxy = \"socks5://127.0.0.1:9050\"\n";
     let (setting, words) = refused(&format!("{proxy}outbound_proxy_for = []"));
     assert_eq!(setting, "outbound_proxy_for");
@@ -102,15 +102,24 @@ fn the_kinds_are_the_four_words_each_once() {
             .kinds()
             .is_empty()
     );
-    for list in [
-        "[\"dns\"]",
-        "[\"Acme\"]",
-        "[\"acme\", \"acme\"]",
-        "[\"blocklists\", \"acme\", \"updates\", \"forwarders\", \"acme\"]",
-    ] {
+    for list in ["[\"dns\"]", "[\"Acme\"]", "[\"acme\", \"acme\"]"] {
         let (setting, _) = refused(&format!("outbound_proxy_for = {list}"));
         assert_eq!(setting, "outbound_proxy_for", "{list}");
     }
+    // One entry more than there are words, so the count is what refuses it.
+    let many = vec!["\"acme\""; RequestKind::WORDS.len() + 1].join(", ");
+    let (setting, words) = refused(&format!("outbound_proxy_for = [{many}]"));
+    assert_eq!(setting, "outbound_proxy_for");
+    assert!(words.contains("holds 6 entries"), "{words}");
+    let signed = read(&format!("{proxy}outbound_proxy_for = [\"sign-in\"]")).unwrap();
+    let routes = signed.routes();
+    let target = Target::host(PeerName::parse("id.example").unwrap(), 443);
+    let through = routes.select(RequestKind::SignIn, &target).unwrap();
+    assert!(matches!(through, Route::Proxy { .. }), "{through:?}");
+    assert_eq!(
+        routes.select(RequestKind::Blocklists, &target),
+        Ok(Route::Direct)
+    );
     let node = read("outbound_proxy_for = [\"forwarders\", \"acme\"]").unwrap();
     assert_eq!(
         node.routes().kinds(),

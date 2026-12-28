@@ -56,7 +56,7 @@ because every setting in it is about this machine's own network.
 | `proxy_protocol_from` | `[]`                | Up to 64 entries   | Load balancers that must send a PROXY protocol header, on every DNS listener. A list of every public address is refused ([A list of proxies the server will not take](troubleshooting.md#a-list-of-proxies-the-server-will-not-take)) |
 | `outbound_addresses` | `[]`                 | Up to 64 addresses | Addresses of this machine that queries go out from             |
 | `outbound_proxy`    | `""`                 | `http://` or `socks5://`, an IP address and a port | The proxy of the requests of the server for itself. A request through it never falls back to direct ([Requests through a proxy](#requests-through-a-proxy)) |
-| `outbound_proxy_for` | `["blocklists", "acme", "updates"]` | Any of `blocklists`, `acme`, `updates`, `forwarders`, each once | Which requests use the proxy |
+| `outbound_proxy_for` | `["blocklists", "acme", "updates"]` | Any of `blocklists`, `acme`, `updates`, `forwarders`, `sign-in`, each once | Which requests use the proxy |
 | `outbound_proxy_bypass` | `[]`              | Up to 64 entries   | Host suffixes, addresses and subnets that go direct            |
 | `outbound_proxy_user` | none               | 1 to 255 bytes     | The user of the proxy. Its password is the node secret `outbound_proxy_password` |
 | `update_check`      | `false`              | `true`, `false`    | Ask GitHub about once a day for a newer release, and name it in `GET /api/info`. Never downloads or installs one ([The update check](#the-update-check)) |
@@ -716,7 +716,7 @@ the request fails, and its words name the proxy. The proxy looks up the name of 
 this machine looks up nothing for it.
 
 A change of the four settings applies with no restart. It applies at
-the next request of ACME and of a forwarder, and for the lists at their next download. A pass
+the next request of ACME, of the sign-in and of a forwarder, and for the lists at their next download. A pass
 over the lists looks at the configuration last just before each download. Where a change came in
 by then, the download does not start. That list is read again after the delay of a retry,
 about half a minute. A change after that look does not reach a download that started, which keeps
@@ -739,15 +739,20 @@ outbound_proxy_user = "dns"
   never sits in the file. A path, a query and a fragment are refused too. A refusal never repeats
   the value.
 - `outbound_proxy_for` names the requests that use the proxy: `blocklists` for the downloads of the
-  lists, `acme` for the requests of ACME, `updates` for [The update check](#the-update-check), and
-  `forwarders` for the forwarders. Each word goes once, in lower case. An empty list beside a
-  proxy is refused, because the proxy would carry nothing.
+  lists, `acme` for the requests of ACME, `updates` for [The update check](#the-update-check),
+  `forwarders` for the forwarders, and `sign-in` for the requests to the sign-in provider. Each word
+  goes once, in lower case. An empty list beside a proxy is refused, because the proxy would carry
+  nothing.
 
   The forwarders are left out by default. Many HTTP proxies tunnel to port 443 alone. A
   forwarder of DNS over TLS on port 853, or a plain one on port 53, then fails through them. So
   does every query with it. Add `forwarders` only where the proxy carries those ports, as a SOCKS5 proxy such
   as Tor does. Through a proxy, a plain forwarder asks over TCP alone, and a forwarder of QUIC or
   HTTP/3 is refused, because a proxy carries TCP alone.
+
+  `sign-in` is left out by default too, because the provider often runs in the same network, where a
+  proxy does not reach it. An older version refuses a `node.toml` that names `sign-in`. So take the word
+  out before you go back to one.
 - `outbound_proxy_bypass` names what goes direct. A host suffix such as `lan` holds `lan` and every
   name under it, by whole labels, so `nas.lan` goes direct and `plan` does not. An address or a
   subnet holds the addresses in it. A name is never looked up to test it against a subnet. Case, a
@@ -769,8 +774,8 @@ takes the SOCKS5 route away from such an entry ([A forwarder with no addresses a
 
 A change of the route of a forwarder empties the cache of answers. Such a change is another
 proxy, or a user set or taken away. An answer or a failure that came through one proxy is not one
-of another. The routes of the lists, of ACME and of the update check leave the cache as it is, and so
-do a new password and another user.
+of another. The routes of the lists, of ACME, of the update check and of the sign-in leave the cache
+as it is, and so do a new password and another user.
 
 ### The update check
 

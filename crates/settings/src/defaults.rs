@@ -522,7 +522,7 @@ const NODE: &str = r#"#: node.toml - what this machine does.
 
 #: The proxy that the requests of this server for itself go through, those that
 #: outbound_proxy_for names: the downloads of the lists, the requests of ACME,
-#: the update check, and the forwarders. http:// or socks5://, then an IP
+#: the update check, the forwarders, and the requests to the sign-in provider. http:// or socks5://, then an IP
 #: address and its port, such as "socks5://127.0.0.1:9050" for the SOCKS port of
 #: Tor. A name is refused, and so is a user part: the user goes in
 #: outbound_proxy_user, and its password in the node secret
@@ -540,10 +540,11 @@ const NODE: &str = r#"#: node.toml - what this machine does.
 
 # outbound_proxy = ""
 
-#: Which requests go through the proxy: any of "blocklists", "acme", "updates"
-#: and "forwarders", each once. The forwarders are left out by default, because
-#: many proxies tunnel to port 443 alone. An empty list beside a proxy is
-#: refused.
+#: Which requests go through the proxy: any of "blocklists", "acme", "updates",
+#: "forwarders" and "sign-in", each once. The forwarders are left out by
+#: default, because many proxies tunnel to port 443 alone. The requests to the
+#: sign-in provider are left out too, because the provider often runs in the
+#: same network. An empty list beside a proxy is refused.
 
 # outbound_proxy_for = ["blocklists", "acme", "updates"]
 

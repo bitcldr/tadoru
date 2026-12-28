@@ -262,16 +262,11 @@ async fn the_kind_the_loopback_rule_and_new_routes() {
     let proxy = FakeProxy::to(ProxyKind::Socks5, &authority, &["ca.lan"]).await;
     let direct = SocketAddr::new(LOOPBACK, authority.port());
 
-    let others = routes(
-        &proxy,
-        &[
-            RequestKind::Blocklists,
-            RequestKind::Updates,
-            RequestKind::Forwarders,
-        ],
-        &[],
-        None,
-    );
+    let rest: Vec<RequestKind> = RequestKind::ALL
+        .into_iter()
+        .filter(|kind| *kind != RequestKind::Acme)
+        .collect();
+    let others = routes(&proxy, &rest, &[], None);
     let lookups = Lookups::new(&[("ca.lan", LOOPBACK)]);
     let way = Way::new(others, None);
     let client = authority.client_through(way.clone(), &lookups);

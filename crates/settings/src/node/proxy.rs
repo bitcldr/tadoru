@@ -16,7 +16,8 @@ use crate::error::ConfigError;
 pub(crate) const MOST_BYPASS: usize = 64;
 
 /// The kinds of request that use a proxy where `outbound_proxy_for` is not written: every kind but
-/// the forwarders, which are opt-in. Many HTTP proxies tunnel to port 443 alone.
+/// the forwarders and the sign-in, which are opt-in. Many HTTP proxies tunnel to port 443 alone, and
+/// the sign-in provider often runs in the same network.
 pub(crate) const DEFAULT_KINDS: [RequestKind; 3] = [
     RequestKind::Blocklists,
     RequestKind::Acme,
@@ -84,7 +85,7 @@ pub(super) fn routes(file: &Path, raw: Written) -> Result<Routes, ConfigError> {
     Routes::new(proxy, kinds, bypass, user).map_err(|problem| bypass_refused(file, &problem))
 }
 
-/// `outbound_proxy_for`: each word once, of the four.
+/// `outbound_proxy_for`: each word once, of [`RequestKind::WORDS`].
 fn kinds(file: &Path, words: &[String]) -> Result<Vec<RequestKind>, ConfigError> {
     let setting = "outbound_proxy_for";
     if words.len() > RequestKind::WORDS.len() {

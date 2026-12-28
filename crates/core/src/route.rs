@@ -260,19 +260,22 @@ pub enum RequestKind {
     Updates,
     /// A connection to a forwarder.
     Forwarders,
+    /// Each request to the sign-in provider.
+    SignIn,
 }
 
 impl RequestKind {
     /// Every kind, in the order of [`RequestKind::WORDS`].
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 5] = [
         Self::Blocklists,
         Self::Acme,
         Self::Updates,
         Self::Forwarders,
+        Self::SignIn,
     ];
 
     /// Every word of `outbound_proxy_for`, for a refusal and a schema that offer the choices.
-    pub const WORDS: [&str; 4] = ["blocklists", "acme", "updates", "forwarders"];
+    pub const WORDS: [&str; 5] = ["blocklists", "acme", "updates", "forwarders", "sign-in"];
 
     /// The kind that `word` names, in lower case alone.
     #[must_use]
@@ -288,6 +291,7 @@ impl RequestKind {
             Self::Acme => "acme",
             Self::Updates => "updates",
             Self::Forwarders => "forwarders",
+            Self::SignIn => "sign-in",
         }
     }
 }

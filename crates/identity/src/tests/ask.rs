@@ -89,7 +89,7 @@ fn direct() -> Routes {
 fn way(routes: &Routes) -> AskWay<'_> {
     AskWay {
         routes,
-        kind: RequestKind::Updates,
+        kind: RequestKind::SignIn,
         password: None,
     }
 }
@@ -932,7 +932,7 @@ fn proxied(kind: ProxyKind, bypass: &[&str], user: Option<&str>) -> Routes {
     let bypass = bypass.iter().map(|entry| Bypass::parse(entry).unwrap());
     Routes::new(
         Some(Proxy::new(kind, ([192, 0, 2, 9], 3128).into()).unwrap()),
-        vec![RequestKind::Updates],
+        vec![RequestKind::SignIn],
         bypass.collect(),
         user.map(str::to_owned),
     )

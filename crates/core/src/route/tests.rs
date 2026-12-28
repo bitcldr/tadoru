@@ -37,13 +37,7 @@ fn routes(bypass: &[&str]) -> Routes {
         .iter()
         .map(|text| Bypass::parse(text).unwrap())
         .collect();
-    let kinds = vec![
-        RequestKind::Blocklists,
-        RequestKind::Acme,
-        RequestKind::Updates,
-        RequestKind::Forwarders,
-    ];
-    Routes::new(Some(proxy()), kinds, bypass, None).unwrap()
+    Routes::new(Some(proxy()), RequestKind::ALL.to_vec(), bypass, None).unwrap()
 }
 
 fn select(routes: &Routes, target: &Target) -> Result<Route, RouteProblem> {
@@ -281,11 +275,10 @@ fn a_kind_outside_the_list_and_no_proxy_go_direct() {
     let target = of_host("dns.example", 443);
     let user = Some("marker-user".to_owned());
     let only_acme = Routes::new(Some(proxy()), vec![RequestKind::Acme], vec![], user).unwrap();
-    for kind in [
-        RequestKind::Blocklists,
-        RequestKind::Updates,
-        RequestKind::Forwarders,
-    ] {
+    for kind in RequestKind::ALL
+        .into_iter()
+        .filter(|kind| *kind != RequestKind::Acme)
+    {
         assert_eq!(
             only_acme.select(kind, &target),
             Ok(Route::Direct),
@@ -936,7 +929,8 @@ fn each_kind_of_request_has_one_word() {
         assert_eq!(kind.word(), word);
         assert_eq!(RequestKind::parse(word), Some(kind));
     }
-    for word in ["Acme", "ACME", "forwarder", "", "dns"] {
+    assert_eq!(RequestKind::parse("sign-in"), Some(RequestKind::SignIn));
+    for word in ["Acme", "ACME", "forwarder", "sign_in", "Sign-In", "", "dns"] {
         assert_eq!(RequestKind::parse(word), None, "{word:?}");
     }
 }
