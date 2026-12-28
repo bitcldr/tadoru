@@ -109,6 +109,9 @@ pub struct ApiState {
     /// The roles are in the snapshot, because they are
     /// configuration; only what proves an identity is here.
     pub auth: Arc<state::AuthStore>,
+    /// The key that opens the seeds of the second factors, as the server holds it at each ask. `None` where the state
+    /// is built by hand, and then no code of a phone is right.
+    pub seal_key: Option<SealKeyNow>,
     /// Failed attempts, counted so that guessing a token is slow.
     pub attempts: Arc<auth::Attempts>,
     /// The places of the reads of `auth` and the budget of one request (`auth::Reads`). Every read
@@ -294,6 +297,21 @@ pub struct ApiState {
     /// What `GET /api/debug-report` reads beside the other parts of the state, with the permit of its
     /// reads. `None` where the state is built by hand, and then the route answers 503.
     pub debug_report: Option<debug_report::Served>,
+}
+
+/// The ask for the key that opens the seeds of the second factors. A key that the server makes later comes with the
+/// next ask. It opens seeds and seals none.
+#[derive(Clone)]
+pub struct SealKeyNow(Arc<dyn Fn() -> Option<Arc<state::SealKey>> + Send + Sync>);
+
+impl SealKeyNow {
+    pub fn new(ask: impl Fn() -> Option<Arc<state::SealKey>> + Send + Sync + 'static) -> Self {
+        Self(Arc::new(ask))
+    }
+
+    fn get(&self) -> Option<Arc<state::SealKey>> {
+        (self.0)()
+    }
 }
 
 /// A value that a task beside the API publishes, which a route reads and never writes.
@@ -1501,6 +1519,7 @@ pub(crate) mod testing {
             config: Arc::clone(&manager),
             live,
             auth: store,
+            seal_key: None,
             attempts: Arc::new(auth::Attempts::default()),
             auth_reads: Arc::default(),
             writing: Arc::new(tokio::sync::Semaphore::new(WRITING_AT_ONCE)),
@@ -1863,6 +1882,7 @@ pub(crate) mod testing {
             config: Arc::clone(&manager),
             live,
             auth: Arc::new(store),
+            seal_key: None,
             attempts: Arc::new(auth::Attempts::default()),
             auth_reads: Arc::default(),
             writing: Arc::new(tokio::sync::Semaphore::new(WRITING_AT_ONCE)),

@@ -138,6 +138,7 @@ pub(super) const HEALTH: &[Row] = &[
         ]),
     ),
     // The names of the accounts stay out.
+    row("guessed_codes", Rule::Count),
     row("guessed_accounts", Rule::Count),
     row("listener_devices", Rule::Table(LISTENER_DEVICES)),
     row("local_root", Rule::Table(LOCAL_ROOT)),

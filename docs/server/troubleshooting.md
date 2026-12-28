@@ -4443,6 +4443,24 @@ against the limits of its address, as a wrong password does. To log in now, use 
 you can, or behind a proxy of `api_trust` that names each client. Make sure that the password of
 the account is long and used nowhere else, and change it if it is not.
 
+## Somebody sends wrong codes of a second factor
+
+The log holds this line at the level WARN, with the name of an account:
+
+```
+the wrong codes of a second factor since the last good one reached the threshold, so somebody has the password
+```
+
+Each of the 10 codes came with the right password of the account. `GET /api/health` lists the account in
+`guessed_codes` to an admin, and the audit has a row `codes-guessed`. If the person of the account did not send
+them, set a new password: that ends every session and every API token of the account, and it clears the count.
+
+After 10 wrong codes in 24 hours, a code of the phone gets 429 `too-many-codes`, with the right code too. To log
+in now, send a recovery code, or set a new password on the host with `tadoru accounts password`.
+
+If the log says that the seed of a second factor does not open, no code of that phone is right. The key file of
+the seeds is then lost, or it is another one than the key that sealed the seed. A recovery code still works.
+
 ## Every request answers 400 `two-session-cookies`
 
 The browser sent the session cookie of the door more than once:

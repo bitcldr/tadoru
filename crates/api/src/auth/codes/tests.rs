@@ -1,12 +1,12 @@
 //! The count of the wrong codes: what fills it, what clears it, and what it holds in memory.
 
-use std::sync::Barrier;
+use std::sync::{Arc, Barrier};
 
 use tadoru_core::{Acting, Role, UnixSeconds};
 
 use super::*;
 
-const ALICE: (&str, &str) = ("a-1", "alice");
+const ALICE: &str = "a-1";
 
 /// Two marks that are not the same.
 fn marks() -> [AccountMark; 2] {
@@ -26,8 +26,14 @@ fn marks() -> [AccountMark; 2] {
     })
 }
 
-fn begin<'a>(codes: &'a Codes, mark: &AccountMark, now: Instant) -> Result<Place<'a>, Duration> {
+fn begin(codes: &Arc<Codes>, mark: &AccountMark, now: Instant) -> Result<Place, Duration> {
     codes.begin(ALICE, mark, now)
+}
+
+/// The counts of the accounts that reached the alarm.
+fn guessed(codes: &Codes) -> Vec<u32> {
+    let guessed = codes.guessed();
+    guessed.into_iter().map(|(_, _, count)| count).collect()
 }
 
 fn hours(count: u64) -> Duration {
@@ -39,7 +45,7 @@ fn hours(count: u64) -> Duration {
 /// Breaks: a code counts only after its check. A good login clears the codes of the day.
 #[test]
 fn a_hundred_codes_at_once_get_ten_checks() {
-    let ([mark, _], codes, start) = (marks(), Codes::default(), Barrier::new(100));
+    let ([mark, _], codes, start) = (marks(), Arc::new(Codes::default()), Barrier::new(100));
     let now = Instant::now();
     let held: Vec<_> = std::thread::scope(|scope| {
         let tries: Vec<_> = (0..100)
@@ -72,7 +78,7 @@ fn a_hundred_codes_at_once_get_ten_checks() {
 /// Breaks: the drop gives the place back. A place that is given back clears the count since the last good code.
 #[test]
 fn a_dropped_check_is_a_wrong_code() {
-    let ([mark, _], codes, now) = (marks(), Codes::default(), Instant::now());
+    let ([mark, _], codes, now) = (marks(), Arc::new(Codes::default()), Instant::now());
     for _ in 0..9 {
         drop(begin(&codes, &mark, now).unwrap());
     }
@@ -82,11 +88,11 @@ fn a_dropped_check_is_a_wrong_code() {
     let last = begin(&codes, &mark, now).unwrap();
     assert!(begin(&codes, &mark, now).is_err());
     // The nine that were dropped count for the alarm too.
-    assert_eq!(codes.alarm(ALICE.0), None);
+    assert_eq!(codes.alarm(ALICE), None);
     last.wrong();
-    assert_eq!(codes.alarm(ALICE.0), Some(10));
-    assert_eq!(codes.alarm(ALICE.0), None);
-    assert_eq!(codes.guessed(), [(String::from("alice"), 10)]);
+    assert_eq!(codes.alarm(ALICE), Some(10));
+    assert_eq!(codes.alarm(ALICE), None);
+    assert_eq!(guessed(&codes), [10]);
 }
 
 /// The dropped check that reaches the alarm leaves it with the account until somebody looks, also after a good code
@@ -94,7 +100,7 @@ fn a_dropped_check_is_a_wrong_code() {
 /// Breaks: a dropped check raises no alarm. A good code takes the alarm away.
 #[test]
 fn a_dropped_check_owes_its_alarm() {
-    let ([old, new], codes, now) = (marks(), Codes::default(), Instant::now());
+    let ([old, new], codes, now) = (marks(), Arc::new(Codes::default()), Instant::now());
     let right = begin(&codes, &old, now).unwrap();
     for _ in 0..9 {
         drop(begin(&codes, &old, now).unwrap());
@@ -104,8 +110,8 @@ fn a_dropped_check_owes_its_alarm() {
     assert_eq!(right.good(), 10);
     assert!(codes.guessed().is_empty());
     begin(&codes, &new, now + WINDOW * 3).unwrap().given_back();
-    assert_eq!(codes.alarm(ALICE.0), Some(10));
-    assert_eq!(codes.alarm(ALICE.0), None);
+    assert_eq!(codes.alarm(ALICE), Some(10));
+    assert_eq!(codes.alarm(ALICE), None);
     assert_eq!(codes.locked().len(), 0);
 }
 
@@ -114,15 +120,15 @@ fn a_dropped_check_owes_its_alarm() {
 /// Breaks: the count of the alarm ends with the day. The alarm comes with each code past the tenth.
 #[test]
 fn the_alarm_has_no_end_in_time() {
-    let ([mark, _], codes, start) = (marks(), Codes::default(), Instant::now());
+    let ([mark, _], codes, start) = (marks(), Arc::new(Codes::default()), Instant::now());
     let wrong = |day: u32| {
         begin(&codes, &mark, start + WINDOW * day).unwrap().wrong();
-        codes.alarm(ALICE.0)
+        codes.alarm(ALICE)
     };
     let alarms: Vec<_> = (0..12).map(wrong).collect();
     assert_eq!(alarms.iter().flatten().collect::<Vec<_>>(), [&10]);
     assert_eq!(alarms[9], Some(10));
-    assert_eq!(codes.guessed(), [(String::from("alice"), 12)]);
+    assert_eq!(guessed(&codes), [12]);
     let good = begin(&codes, &mark, start + WINDOW * 12).unwrap().good();
     assert_eq!(good, 12);
     assert!(codes.guessed().is_empty());
@@ -135,13 +141,13 @@ fn the_alarm_has_no_end_in_time() {
 /// Breaks: the mark is not asked. An old place settles in the new entry.
 #[test]
 fn a_new_mark_clears_the_counts() {
-    let ([old, new], codes, now) = (marks(), Codes::default(), Instant::now());
+    let ([old, new], codes, now) = (marks(), Arc::new(Codes::default()), Instant::now());
     let late = begin(&codes, &old, now).unwrap();
     for _ in 0..9 {
         begin(&codes, &old, now).unwrap().wrong();
     }
     assert!(begin(&codes, &old, now).is_err());
-    codes.begin(("a-2", "bob"), &old, now).unwrap().given_back();
+    codes.begin("a-2", &old, now).unwrap().given_back();
     let first = begin(&codes, &new, now).unwrap();
     late.wrong();
     assert_eq!(first.good(), 0);
@@ -153,22 +159,22 @@ fn a_new_mark_clears_the_counts() {
 /// Break: a mark that is not the one of the entry starts it again.
 #[test]
 fn a_late_request_with_the_old_mark_clears_nothing() {
-    let ([old, new], codes, now) = (marks(), Codes::default(), Instant::now());
+    let ([old, new], codes, now) = (marks(), Arc::new(Codes::default()), Instant::now());
     for _ in 0..10 {
         begin(&codes, &new, now).unwrap().wrong();
     }
     begin(&codes, &old, now).unwrap().wrong();
     assert_eq!(begin(&codes, &new, now).unwrap_err(), WINDOW);
-    assert_eq!(codes.guessed(), [(String::from("alice"), 10)]);
+    assert_eq!(guessed(&codes), [10]);
     begin(&codes, &new, now + WINDOW).unwrap().wrong();
-    assert_eq!(codes.locked()[ALICE.0].len(), 1);
+    assert_eq!(codes.locked()[ALICE].len(), 1);
 }
 
 /// An entry goes where nothing of it counts, and one that counts stays.
 /// Break: each check leaves an entry for good.
 #[test]
 fn an_entry_with_no_count_goes() {
-    let ([mark, _], codes, now) = (marks(), Codes::default(), Instant::now());
+    let ([mark, _], codes, now) = (marks(), Arc::new(Codes::default()), Instant::now());
     let _ = begin(&codes, &mark, now).unwrap().good();
     begin(&codes, &mark, now).unwrap().given_back();
     assert_eq!(codes.locked().len(), 0);

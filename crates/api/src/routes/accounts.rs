@@ -11,11 +11,13 @@ use axum::response::IntoResponse;
 use serde::Serialize;
 use tadoru_core::{Role, UnixSeconds};
 
+use super::code::{self, Judge};
 use super::first_admin::Refusal;
 use super::login::{
-    Changed, busy_hashing, factor_on, factor_on_again, factor_refused, hooks, waiting_to_hash,
+    Changed, busy_hashing, factor_refused, factor_unread, factor_unread_again, hooks,
+    waiting_to_hash,
 };
-use super::proof::{self, Proof};
+use super::proof::{self, Proof, WithCode};
 use super::{AccountChangeAction, AccountRole, Held, PASSWORD_LENGTH, RevisionPage, now_seconds};
 use crate::guard::Charge;
 use crate::problem::Problem;
@@ -74,15 +76,15 @@ pub(super) async fn read_accounts(
     request_body(content = NewAccount, example = json!({"name": "bob", "role": "operator", "display": "Bob Smith", "password": "bob long passphrase", "proof": {"password": "a long enough passphrase"}})),
     responses(
         (status = 201, body = AccountRow, description = "The account now exists", example = json!({"id": "7de6046c6554b95c", "name": "bob", "role": "operator", "display": "Bob Smith", "can_log_in": true, "created_at": 1789137404, "updated_at": 1789137404})),
-        (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows. Or: The password in `proof` is not the one of your account, which counts as a failed login, with `setting` set to `proof`. Or: your account changed during the request, and nothing was written"),
+        (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows. Or: The password in `proof` is not the one of your account, which counts as a failed login, with `setting` set to `proof`. Or: your account changed during the request, and nothing was written. Or: the password is right, and the account has a second factor: `proof` has no code (`code-needed`), or a wrong or a used one (`code-wrong`), with `setting` set to `proof`"),
         (status = 403, body = Problem, content_type = "application/problem+json", description = "An account that is not allowed to change who exists, or a session cookie without its forgery token. Or: the change needs the proof of a person and none came, or an API token asked (`proof-needed`)"),
         (status = 409, body = Problem, content_type = "application/problem+json", description = "That name is taken"),
-        (status = 422, body = Problem, content_type = "application/problem+json", description = "A name, a role or a first password the server cannot use"),
+        (status = 422, body = Problem, content_type = "application/problem+json", description = "A name, a role or a first password the server cannot use. Or: a `code` that is no code (`invalid-code`)"),
         (status = 415, body = Problem, content_type = "application/problem+json", description = "The content type is not `application/json` (`wrong-content-type`)"),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "The body is not JSON, or not an object"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "Reading or writing the store failed"),
-        (status = 503, body = Problem, content_type = "application/problem+json", description = "Too many passwords are being checked at once. Or: a read of the accounts did not end within 3 seconds (`accounts-busy`)"),
-        (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
+        (status = 503, body = Problem, content_type = "application/problem+json", description = "Too many passwords are being checked at once. Or: a read of the accounts did not end within 3 seconds (`accounts-busy`). Or: the clock of the server is wrong, so no code of a phone is judged (`clock-wrong`). A recovery code works"),
+        (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait. Or: the account had 10 wrong codes in the last 24 hours, so no code of a phone is judged (`too-many-codes`). `Retry-After` has the wait, and a recovery code works"),
     ),
 )]
 pub(super) async fn create_account(
@@ -225,16 +227,16 @@ pub(super) async fn create_account(
     request_body(content = ChangeAccount, example = json!({"role": "viewer", "display": "Bob"})),
     responses(
         (status = 200, body = ChangedAccount, description = "The account as it is now", example = json!({"id": "7de6046c6554b95c", "name": "bob", "role": "viewer", "display": "Bob", "can_log_in": true, "created_at": 1789137404, "updated_at": 1789137416})),
-        (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows. Or: The password in `proof` is not the one of your account, which counts as a failed login, with `setting` set to `proof`. Or: your account changed during the request, and nothing was written"),
+        (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows. Or: The password in `proof` is not the one of your account, which counts as a failed login, with `setting` set to `proof`. Or: your account changed during the request, and nothing was written. Or: the password is right, and the account has a second factor: `proof` has no code (`code-needed`), or a wrong or a used one (`code-wrong`), with `setting` set to `proof`"),
         (status = 403, body = Problem, content_type = "application/problem+json", description = "An account that is not allowed to change who exists, or a session cookie without its forgery token. Or: the change needs the proof of a person and none came, or an API token asked (`proof-needed`)"),
         (status = 404, body = Problem, content_type = "application/problem+json", description = "No account with that identifier"),
         (status = 409, body = Problem, content_type = "application/problem+json", description = "The new name is taken, or this is the last administrator"),
-        (status = 422, body = Problem, content_type = "application/problem+json", description = "A name or a role the server cannot use"),
+        (status = 422, body = Problem, content_type = "application/problem+json", description = "A name or a role the server cannot use. Or: a `code` that is no code (`invalid-code`)"),
         (status = 415, body = Problem, content_type = "application/problem+json", description = "The content type is not `application/json` (`wrong-content-type`)"),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "The body is not JSON, or not an object"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "Reading or writing the store failed"),
-        (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
-        (status = 503, body = Problem, content_type = "application/problem+json", description = "Too many passwords are being checked at once. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`)"),
+        (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait. Or: the account had 10 wrong codes in the last 24 hours, so no code of a phone is judged (`too-many-codes`). `Retry-After` has the wait, and a recovery code works"),
+        (status = 503, body = Problem, content_type = "application/problem+json", description = "Too many passwords are being checked at once. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). Or: the clock of the server is wrong, so no code of a phone is judged (`clock-wrong`). A recovery code works"),
     ),
 )]
 pub(super) async fn patch_account(
@@ -801,7 +803,7 @@ pub struct ChangeAccount {
 }
 
 /// What a password change is asked for.
-// Its `Debug` shows neither password.
+// Its `Debug` shows neither password, and no code.
 #[derive(serde::Deserialize, utoipa::ToSchema)]
 pub struct NewPassword {
     /// The new password, at least 12 characters.
@@ -809,6 +811,12 @@ pub struct NewPassword {
     /// The password being replaced. Required for your own password, and ignored for
     /// an administrator setting somebody else's.
     pub current: Option<String>,
+    /// The code of the second factor, beside `current`, where your account has one: the six digits that the app on
+    /// your phone shows, or a recovery code. An account with no second factor ignores it, and this version of the
+    /// server lets nobody turn one on yet. For the password of another account, the code is in `proof`.
+    #[serde(default)]
+    #[schema(nullable = false, example = "123 456")]
+    pub code: Option<String>,
     /// Needed for the password of another account. Refused with your own, because `current` is the proof there.
     #[serde(default)]
     #[schema(nullable = false)]
@@ -840,6 +848,7 @@ impl std::fmt::Debug for NewPassword {
         f.debug_struct("NewPassword")
             .field("password", &"<redacted>")
             .field("current", &self.current.as_ref().map(|_| "<redacted>"))
+            .field("code", &self.code.as_ref().map(|_| "<redacted>"))
             .field("proof", &self.proof)
             .finish()
     }
@@ -868,15 +877,15 @@ impl std::fmt::Debug for NewPassword {
     request_body(content = NewPassword, example = json!({"password": "bob long passphrase", "proof": {"password": "a long enough passphrase"}})),
     responses(
         (status = 200, body = PasswordSet, description = "The password is changed, and the sessions and the API tokens of that account are over", example = json!({"tokens_ended": 2})),
-        (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or the current password is wrong. Or: your account changed while the password was set, and no password was set. Or: The password in `proof` is not the one of your account, which counts as a failed login, with `setting` set to `proof`. Or: your account changed during the request, and nothing was written"),
+        (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or the current password is wrong. Or: your account changed while the password was set, and no password was set. Or: The password in `proof` is not the one of your account, which counts as a failed login, with `setting` set to `proof`. Or: your account changed during the request, and nothing was written. Or: the password is right, and the account has a second factor: the body or `proof` has no code (`code-needed`), or a wrong or a used one (`code-wrong`), with `setting` set to `code` or `proof`"),
         (status = 403, body = Problem, content_type = "application/problem+json", description = "Somebody else's password, without the role for it, or a session cookie without its forgery token. Or: the change needs the proof of a person and none came, or an API token asked (`proof-needed`)"),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "A body this cannot read"),
         (status = 415, body = Problem, content_type = "application/problem+json", description = "The content type is not one this route takes. A JSON body needs `application/json`, and a configuration file is sent as text"),
         (status = 404, body = Problem, content_type = "application/problem+json", description = "No account with that identifier"),
-        (status = 422, body = Problem, content_type = "application/problem+json", description = "A password too short to be one. Or: `proof` came with a change of your own password, where `current` is the proof (`proof-not-taken`, with `setting` set to `proof`)"),
-        (status = 503, body = Problem, content_type = "application/problem+json", description = "Too many passwords are being checked at once. The check is deliberately slow, so a few run at a time. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`)"),
+        (status = 422, body = Problem, content_type = "application/problem+json", description = "A password too short to be one. Or: `proof` came with a change of your own password, where `current` is the proof (`proof-not-taken`, with `setting` set to `proof`). Or: a `code` that is no code (`invalid-code`)"),
+        (status = 503, body = Problem, content_type = "application/problem+json", description = "Too many passwords are being checked at once. The check is deliberately slow, so a few run at a time. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). Or: the clock of the server is wrong, so no code of a phone is judged (`clock-wrong`). A recovery code works"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "Reading or writing the store failed"),
-        (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
+        (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait. Or: the account had 10 wrong codes in the last 24 hours, so no code of a phone is judged (`too-many-codes`). `Retry-After` has the wait, and a recovery code works"),
     ),
 )]
 pub(super) async fn set_password(
@@ -894,6 +903,10 @@ pub(super) async fn set_password(
 
     let asked: NewPassword = match crate::problem::secret_json_of(&headers, &body) {
         Ok(asked) => asked,
+        Err(problem) => return problem.into_response(),
+    };
+    let code = match code::read(asked.code) {
+        Ok(code) => code,
         Err(problem) => return problem.into_response(),
     };
     let account = match found(&state, &id).await {
@@ -944,13 +957,13 @@ pub(super) async fn set_password(
         return problem.into_response();
     }
     // Read before the hash and through the places of the reads, as a login does.
-    let factor = if own {
+    let unread = if own {
         let owner = account.id.clone();
         let read = auth::read(&state, move |store| {
-            Ok::<_, state::StoreError>(factor_on(store, &owner))
+            Ok::<_, state::StoreError>(factor_unread(store, &owner))
         });
         match read.await {
-            Ok(factor) => factor.unwrap_or(true),
+            Ok(unread) => unread.unwrap_or(true),
             Err(problem) => return problem.into_response(),
         }
     } else {
@@ -958,6 +971,7 @@ pub(super) async fn set_password(
     };
 
     let auth = std::sync::Arc::clone(&state.auth);
+    let judge = Judge::new(&state, code);
     let secret = tadoru_core::Secret::new(asked.password);
     let current = asked.current.map(tadoru_core::Secret::new);
     let target = account.clone();
@@ -984,6 +998,7 @@ pub(super) async fn set_password(
         //
         // An account with no verifier cannot reach this: nothing can authenticate as
         // it, so its first password is an administrator's to set.
+        let mut counted = None;
         let checked = if own {
             // One that is off is changed by an administrator alone.
             let usable = target.verifier.is_some() && target.disabled_at.is_none();
@@ -995,10 +1010,20 @@ pub(super) async fn set_password(
             // for it sends somebody to check a password that was never the problem.
             // Found by review.
             let checked = state::PasswordChecked::by_password(credential, &target, &current);
-            let late = factor_on_again(&auth, &target.id);
+            let late = factor_unread_again(&auth, &target.id);
             match checked {
-                Ok(Some(_)) if factor || late => return Ok((Changed::FactorOn, None)),
-                Ok(Some(checked)) => Some(checked),
+                Ok(Some(checked)) => {
+                    let judged = proof::with_code(checked, unread || late, &judge, &target);
+                    hooks::judged(&auth, &target.id);
+                    match judged {
+                        WithCode::Right(checked, code) => {
+                            counted = code;
+                            Some(checked)
+                        }
+                        WithCode::Refused(why) => return Ok((Changed::Code(why), None)),
+                        WithCode::Unread => return Ok((Changed::FactorUnread, None)),
+                    }
+                }
                 Ok(None) => return Ok((Changed::WrongCurrent, None)),
                 Err(problem) => return Err(Refusal::Damaged(problem.to_string())),
             }
@@ -1028,7 +1053,16 @@ pub(super) async fn set_password(
             &by,
             clock(),
         )?;
-        Ok((Changed::Stored(replaced), Some(verifier)))
+        let changed = match (replaced, counted) {
+            (state::Replaced::CodeUsed, Some(code)) => Changed::Code(code.used_before()),
+            (replaced, code) => {
+                if let (state::Replaced::Applied { .. }, Some(code)) = (&replaced, code) {
+                    code.done();
+                }
+                Changed::Stored(replaced)
+            }
+        };
+        Ok((changed, Some(verifier)))
     })
     .await;
     // The new verifier, which a change of one's own password proved from the address of its client.
@@ -1074,11 +1108,20 @@ pub(super) async fn set_password(
             }
             not_the_password_being_replaced().into_response()
         }
+        // The current password was right. The answer names the field of the code, so the session stays.
+        Ok(Ok(Changed::Code(why))) => {
+            // Only a change of the own password judges a code here, and it reserves an attempt.
+            let Some(attempt) = attempt else {
+                return not_the_password_being_replaced().into_response();
+            };
+            why.answer(&state, attempt, (&account.id, &account.name), Some("code"))
+                .into_response()
+        }
         // A guess at the password, which the count of the account reads as a failed login. A factor that is on
         // gets the same answer and the same count, so neither says that the password was right.
         Ok(Ok(
             refused @ (Changed::WrongCurrent
-            | Changed::FactorOn
+            | Changed::FactorUnread
             | Changed::Stored(state::Replaced::FactorOn | state::Replaced::CodeUsed)),
         )) => {
             if !matches!(refused, Changed::WrongCurrent) {

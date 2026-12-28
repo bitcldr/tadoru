@@ -1930,6 +1930,7 @@ fn serve_and_stop(
                 certificates: reloading.listeners.certificate_report(),
                 discovery: reloading.listeners.discovery_report(),
                 secrets: secret_tasks.secret_health,
+                seal_key: secret_tasks.seal_key,
                 node_secrets: secret_tasks.secret_control,
                 transfer_identity: api::transfer_identity::IdentityControl::new(
                     reloading.reload.client_identity.door(),
@@ -3691,6 +3692,8 @@ struct Parts<'a> {
     /// Each unreadable secret of the node and the fault of the TSIG key file, which the secret task
     /// publishes, for the health report.
     secrets: secret_tasks::SecretHealth,
+    /// The key that opens the seeds of the second factors.
+    seal_key: api::SealKeyNow,
     /// The channel to the task that hands the changes of a secret of the node to the secret task.
     node_secrets: api::node_secrets::SecretControl,
     /// The door of the client identity of transfers, over the one handle of the process.
@@ -3744,6 +3747,7 @@ async fn run(
         certificates,
         discovery,
         secrets,
+        seal_key,
         node_secrets,
         transfer_identity,
         tsig_control,
@@ -3818,6 +3822,7 @@ async fn run(
         config: Arc::clone(manager),
         live: Arc::clone(live),
         auth: Arc::clone(auth),
+        seal_key: Some(seal_key),
         attempts: Arc::new(api::auth::Attempts::default()),
         auth_reads: Arc::default(),
         writing: Arc::new(tokio::sync::Semaphore::new(api::WRITING_AT_ONCE)),

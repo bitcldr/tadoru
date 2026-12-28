@@ -69,6 +69,16 @@ pub struct Identity {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(value_type = Option<i64>)]
     pub expires_at: Option<UnixSeconds>,
+    /// Only on the answer of a login of an account with a second factor: how many wrong codes came with the right
+    /// password since the last good one, from anybody. If they are not yours, somebody has the password, so change
+    /// it. The server keeps the count in memory, so a restart forgets it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub wrong_codes_before: Option<u32>,
+    /// Only on the answer of a login of an account with a second factor: how many recovery codes are not used yet.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub recovery_codes_left: Option<usize>,
 }
 
 /// Create the first administrator, once, with the setup token.
@@ -249,6 +259,8 @@ pub(super) async fn setup(
                 rights: None,
                 csrf: None,
                 expires_at: None,
+                wrong_codes_before: None,
+                recovery_codes_left: None,
             })
             .into_response()
         }

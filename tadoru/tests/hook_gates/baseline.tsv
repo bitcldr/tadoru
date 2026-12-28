@@ -2401,6 +2401,7 @@ item	crates/state/src/auth.rs	auth::hooks::watch_busy	fn	not(any(test, all(debug
 item	crates/state/src/auth/hooks.rs	auth::hooks::after_publish_read	fn	all(any(test, all(debug_assertions, feature = "test-support")), not(test))
 item	crates/state/src/auth/hooks.rs	auth::hooks::cut_fails	fn	all(any(test, all(debug_assertions, feature = "test-support")), not(test))
 item	crates/state/src/auth/hooks.rs	auth::hooks::put_closed_factor	fn	any(test, all(debug_assertions, feature = "test-support"))
+item	crates/state/src/auth/hooks.rs	auth::hooks::put_recovery_code	fn	any(test, all(debug_assertions, feature = "test-support"))
 item	crates/state/src/auth/hooks.rs	auth::hooks::put_second_factor	fn	any(test, all(debug_assertions, feature = "test-support"))
 item	crates/state/src/auth/hooks.rs	auth::hooks::rusqlite	use	any(test, all(debug_assertions, feature = "test-support"))
 item	crates/state/src/auth/hooks.rs	auth::hooks::std	use	any(test, all(debug_assertions, feature = "test-support"))

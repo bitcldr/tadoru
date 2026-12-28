@@ -22,7 +22,7 @@ const ACCOUNTS_COME: [&str; 10] = [
     "  a token that was revoked since works again. Revoke it again",
     "  a password that was changed since is the old one. Change it again",
     "  a second factor that was removed since is back with its old seed, and one that was added since is gone",
-    "  a recovery code that was used since works again",
+    "  a recovery code that was used since works again. Each person with a second factor makes new codes",
     "  a role, a right or a membership that was taken away since is back. Take it away again",
     "  the history of the accounts and of the sessions since then is gone",
     "  `tadoru accounts` changes an account before the server starts",

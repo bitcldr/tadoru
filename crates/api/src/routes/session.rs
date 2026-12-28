@@ -8,22 +8,29 @@ use axum::response::{AppendHeaders, IntoResponse};
 use tadoru_core::UnixSeconds;
 
 use super::accounts::forgetting;
+use super::code::{self, Judge, Judged, Refused};
 use super::login::{
-    ABSENT_VERIFIER, FACTOR_ON, busy_hashing, factor_on, factor_on_again, factor_refused,
-    failed_login, waiting_to_hash,
+    ABSENT_VERIFIER, FACTOR_UNREAD, busy_hashing, factor_refused, factor_unread,
+    factor_unread_again, failed_login, hooks, waiting_to_hash,
 };
 use super::{AccountRole, Identity, now_seconds};
 use crate::problem::Problem;
 use crate::{ApiState, auth};
 
 /// What a login is asked for.
-// Its `Debug` shows neither the name nor the password.
+// Its `Debug` shows neither the name nor the password, and no code.
 #[derive(serde::Deserialize, utoipa::ToSchema)]
 pub struct Login {
     /// The name the account logs in with.
     pub user: String,
     /// The password. A wrong one costs the same time as a name that does not exist.
     pub password: String,
+    /// The code of the second factor, where the account has one: the six digits that the app on your phone shows, or
+    /// a recovery code. Spaces and `-` in it count for nothing. Each code works once. An account with no second
+    /// factor ignores it, and this version of the server lets nobody turn one on yet.
+    #[serde(default)]
+    #[schema(nullable = false, example = "123 456")]
+    pub code: Option<String>,
 }
 
 impl std::fmt::Debug for Login {
@@ -31,6 +38,7 @@ impl std::fmt::Debug for Login {
         f.debug_struct("Login")
             .field("user", &"<redacted>")
             .field("password", &"<redacted>")
+            .field("code", &self.code.as_ref().map(|_| "<redacted>"))
             .finish()
     }
 }
@@ -57,9 +65,10 @@ enum Checked {
         (status = 200, body = Identity, description = "Logged in, with the cookie set: `__Host-tadoru_session` with `Path=/` and `Secure` on a TCP door, where a second `Set-Cookie` ends an old `tadoru_session`, and `tadoru_session` with `Path=/api` on the socket. The answer carries `Cache-Control: no-store` and `Vary: Cookie`", example = json!({"id": "b470dfe3a6d01b92", "user": "alice", "role": "admin", "rights": {"admin": true, "sections": [{"section": "zones", "level": "delete"}, {"section": "blocking", "level": "modify"}, {"section": "clients", "level": "modify"}, {"section": "resolver", "level": "modify"}, {"section": "node", "level": "modify"}, {"section": "cache", "level": "modify"}, {"section": "queries", "level": "delete"}, {"section": "logs", "level": "view"}, {"section": "dns_client", "level": "modify"}, {"section": "history", "level": "modify"}], "zones": []}, "csrf": "3635e66ffa341ec61f379781d219408e302da11d0c9731cbd10b6ba83dd74309", "expires_at": 1789166216})),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "A body this cannot read"),
         (status = 415, body = Problem, content_type = "application/problem+json", description = "The content type is not one this route takes. A JSON body needs `application/json`, and a configuration file is sent as text"),
-        (status = 401, body = Problem, content_type = "application/problem+json", description = "Those are not credentials this server knows. Or: the account changed while the login ran, so log in again"),
-        (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts for that name from this caller. The count is per caller, so one caller cannot lock a name out for another. Or: 100 failed logins or more at that name in the last hour, from every address together, and this address has not logged in with it in the last 30 days. Such an address waits, and an address that has logged in with it does not"),
-        (status = 503, body = Problem, content_type = "application/problem+json", description = "Too many passwords are being checked at once. The check is deliberately slow, so a few run at a time. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`)"),
+        (status = 422, body = Problem, content_type = "application/problem+json", description = "A `code` that is no code (`invalid-code`)"),
+        (status = 401, body = Problem, content_type = "application/problem+json", description = "Those are not credentials this server knows. Or: the account changed while the login ran, so log in again. Or: the password is right, and the account has a second factor: the body has no code (`code-needed`), or a wrong or a used one (`code-wrong`)"),
+        (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts for that name from this caller. The count is per caller, so one caller cannot lock a name out for another. Or: 100 failed logins or more at that name in the last hour, from every address together, and this address has not logged in with it in the last 30 days. Such an address waits, and an address that has logged in with it does not. Or: the account had 10 wrong codes in the last 24 hours, so no code of a phone is judged (`too-many-codes`). `Retry-After` has the wait, and a recovery code works"),
+        (status = 503, body = Problem, content_type = "application/problem+json", description = "Too many passwords are being checked at once. The check is deliberately slow, so a few run at a time. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). Or: the clock of the server is wrong, so no code of a phone is judged (`clock-wrong`). A recovery code works"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "Reading or writing the store failed. The answer names no cause, and the log of the server says why"),
     ),
 )]
@@ -72,6 +81,11 @@ pub(super) async fn log_in(
     crate::problem::SecretBody(asked): crate::problem::SecretBody<Login>,
 ) -> axum::response::Response {
     let now = UnixSeconds::new(now_seconds());
+    // Before anything else and for each name, so this refusal says nothing of an account.
+    let code = match code::read(asked.code) {
+        Ok(code) => code,
+        Err(problem) => return problem.into_response(),
+    };
     let name = asked.user.trim().to_string();
     // The caller and the name together, rather than the name alone. A limiter keyed on the
     // name is a way to lock somebody out: ten wrong passwords for a name you do not own
@@ -105,10 +119,10 @@ pub(super) async fn log_in(
     let read = auth::read(&state, move |store| {
         let account = store.account_named(&user)?;
         let id = account.as_ref().map_or("", |account| account.id.as_str());
-        let factor = factor_on(store, id);
-        Ok::<_, state::StoreError>((account, factor))
+        let unread = factor_unread(store, id);
+        Ok::<_, state::StoreError>((account, unread))
     });
-    let (account, factor) = match read.await {
+    let (account, unread) = match read.await {
         Ok(Ok(read)) => read,
         // A stranger reads these answers, so the cause goes to the log.
         Ok(Err(error)) => {
@@ -169,7 +183,7 @@ pub(super) async fn log_in(
             .as_ref()
             .map_or_else(String::new, |account| account.id.clone());
         let verdict = check_password(&password, account);
-        (verdict, factor_on_again(&store, &id), permit)
+        (verdict, factor_unread_again(&store, &id), permit)
     })
     .await;
     let (checked, late, permit) = match checked {
@@ -227,9 +241,9 @@ pub(super) async fn log_in(
         drop(permit);
         return answer;
     };
-    if factor || late {
+    if unread || late {
         factor_refused(&account.name);
-        let answer = refuse(attempt, Some(FACTOR_ON));
+        let answer = refuse(attempt, Some(FACTOR_UNREAD));
         drop(permit);
         return answer;
     }
@@ -287,29 +301,38 @@ pub(super) async fn log_in(
     let started = {
         let auth = std::sync::Arc::clone(&state.auth);
         let session = session.clone();
-        let mark = account.mark.clone();
+        let owner = account.clone();
+        let judge = Judge::new(&state, code);
         let agent = headers
             .get(header::USER_AGENT)
             .map(|value| value.as_bytes());
         let came = state::LoginFrom::new(address, from.map(|local| local.uid), agent, || {
             UnixSeconds::new(now_seconds())
         });
-        tokio::task::spawn_blocking(move || auth.start_session(&session, &mark, came)).await
+        // The judge and the write are on one thread, so a request that ends between them stops neither.
+        tokio::task::spawn_blocking(move || begun(&auth, &judge, &owner, &session, came)).await
     };
+    let after;
     match started {
         // The prefix counts as one that logged in only once the session is there: a password
         // changed meanwhile, or a store that failed, gives it nothing.
-        Ok(Ok(state::PasswordWrite::Done)) => {
+        Ok(Ok(Begun::Done(codes))) => {
+            after = codes;
             attempt.succeeded();
             state
                 .attempts
                 .account_succeeded(&account.id, verifier, address);
         }
-        Ok(Ok(state::PasswordWrite::FactorOn | state::PasswordWrite::CodeUsed)) => {
+        Ok(Ok(Begun::Unread)) => {
             factor_refused(&account.name);
-            return refuse(attempt, Some(FACTOR_ON));
+            return refuse(attempt, Some(FACTOR_UNREAD));
         }
-        Ok(Ok(state::PasswordWrite::Moved)) => {
+        Ok(Ok(Begun::Refused(refused))) => {
+            return refused
+                .answer(&state, attempt, (&account.id, &account.name), None)
+                .into_response();
+        }
+        Ok(Ok(Begun::Moved)) => {
             // One that is off answers as at the check of the password, so the answer tells nothing.
             let id = account.id.clone();
             let read = auth::read(&state, move |store| store.account(&id)).await;
@@ -333,6 +356,8 @@ pub(super) async fn log_in(
             return failed_login("The session could not be started").into_response();
         }
     }
+    let (wrong_codes_before, recovery_codes_left) =
+        after.map_or((None, None), |codes| (Some(codes.wrong_before), codes.left));
     // Housekeeping, not enforcement: the read refuses an expired session, and this
     // keeps the table from growing for ever.
     // The sessions that have run out, on the way past. Not worth its own request and
@@ -363,9 +388,64 @@ pub(super) async fn log_in(
             rights: Some(rights),
             csrf: Some(csrf.expose().to_string()),
             expires_at: Some(session.expires_at),
+            wrong_codes_before,
+            recovery_codes_left,
         }),
     )
         .into_response()
+}
+
+/// What became of the session of a login whose password was right.
+enum Begun {
+    /// It is there. The codes of the account, where it has a second factor.
+    Done(Option<CodesAfter>),
+    /// The account changed during the login.
+    Moved,
+    /// Whether a second factor is on does not read, or one came on after the judge.
+    Unread,
+    Refused(Refused),
+}
+
+/// What a good login says of the codes.
+struct CodesAfter {
+    wrong_before: u32,
+    /// `None` where the count failed, which costs the login nothing.
+    left: Option<usize>,
+}
+
+/// Judge the code of a login and start its session, which uses the code up. The password was right for `owner`.
+fn begun(
+    auth: &state::AuthStore,
+    judge: &Judge,
+    owner: &state::Account,
+    session: &state::Session,
+    came: state::LoginFrom,
+) -> Result<Begun, state::StoreError> {
+    let right = match judge.judge(owner) {
+        Judged::NoFactor => None,
+        Judged::Right(right) => Some(right),
+        Judged::Refused(refused) => return Ok(Begun::Refused(refused)),
+        Judged::Unread => return Ok(Begun::Unread),
+    };
+    hooks::judged(auth, &owner.id);
+    let stands = state::LoginStands::new(&owner.mark, right.as_ref().map(|right| &right.checked));
+    let written = auth.start_session(session, stands, came)?;
+    Ok(match (written, right) {
+        (state::PasswordWrite::Done, right) => Begun::Done(right.map(|right| CodesAfter {
+            wrong_before: right.counted.done(),
+            left: auth
+                .recovery_codes_left(&owner.id)
+                .inspect_err(|error| {
+                    tracing::error!(target: "api::routes", %error, "the recovery codes of an account could not be counted");
+                })
+                .ok(),
+        })),
+        (state::PasswordWrite::CodeUsed, Some(right)) => {
+            Begun::Refused(right.counted.used_before())
+        }
+        (state::PasswordWrite::Moved, _) => Begun::Moved,
+        (state::PasswordWrite::FactorOn | state::PasswordWrite::CodeUsed, _) => Begun::Unread,
+    })
 }
 
 /// The one answer to a login that proves nobody.
@@ -458,6 +538,8 @@ pub(super) async fn read_session(
             rights: Some(super::EffectiveRights::of(&caller.rights)),
             csrf: Some(session.csrf),
             expires_at: Some(session.expires_at),
+            wrong_codes_before: None,
+            recovery_codes_left: None,
         }),
     )
         .into_response()

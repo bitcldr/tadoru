@@ -11,9 +11,9 @@ use crate::routes::tests::{call, person, signed};
 const WRONG: &str = "not the passphrase";
 
 /// Who and what the changes are about.
-struct Town {
+pub(super) struct Town {
     /// A viewer who is on.
-    bob: String,
+    pub(super) bob: String,
     /// Off, with the role `admin`.
     off: String,
     /// A group with the role `admin`.
@@ -22,7 +22,7 @@ struct Town {
     crew: String,
 }
 
-fn town(state: &crate::ApiState) -> Town {
+pub(super) fn town(state: &crate::ApiState) -> Town {
     let (by, now) = (Acting::cli("test", "test"), UnixSeconds::new(200));
     let host = state::Vouch::Host;
     let account = |name: &str, role| {
@@ -60,7 +60,7 @@ fn town(state: &crate::ApiState) -> Town {
 }
 
 /// Each change that needs the proof: the method, the path and the body with no proof.
-fn ways(town: &Town) -> Vec<(&'static str, String, Value)> {
+pub(super) fn ways(town: &Town) -> Vec<(&'static str, String, Value)> {
     let account = |id: &str| format!("/api/accounts/{id}");
     let groups = "/api/account-groups";
     vec![
@@ -107,7 +107,7 @@ fn proved(body: &Value, password: &str) -> String {
 }
 
 /// What the store holds of the accounts and the groups, with the history.
-fn image(state: &crate::ApiState) -> String {
+pub(super) fn image(state: &crate::ApiState) -> String {
     format!(
         "{:?} {:?} {:?}",
         state.auth.accounts().unwrap(),
@@ -116,7 +116,7 @@ fn image(state: &crate::ApiState) -> String {
     )
 }
 
-fn setting(answer: &str) -> Option<String> {
+pub(super) fn setting(answer: &str) -> Option<String> {
     let problem: Value = serde_json::from_str(answer).unwrap();
     problem["setting"].as_str().map(str::to_owned)
 }

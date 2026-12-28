@@ -40,6 +40,11 @@ pub(super) fn spawn_secrets(
         files: secret_files,
     } = parts;
     let tsig_health = tsig.health();
+    // The API reads the key at each code, so it sees one that the secret task makes later.
+    let seal_key = api::SealKeyNow::new({
+        let seal = seal.clone();
+        move || seal.key()
+    });
     // The list of the routes of the keys reads what the file holds now, from the same handle.
     let tsig_listed = tsig.clone();
     // The one writer of `secrets/node/` while the server runs. Spawned after the last way out of
@@ -77,6 +82,7 @@ pub(super) fn spawn_secrets(
         secret_routes,
         secret_control,
         tsig_control,
+        seal_key,
         secret_health: SecretHealth {
             node: secret_health,
             tsig: tsig_health,
@@ -98,6 +104,8 @@ pub(super) struct SecretTasks {
     pub(super) secret_control: api::node_secrets::SecretControl,
     /// The end of the routes of the TSIG keys, which the API takes.
     pub(super) tsig_control: api::tsig_keys::TsigControl,
+    /// The key that opens the seeds of the second factors, which the API takes.
+    pub(super) seal_key: api::SealKeyNow,
     /// The problems of the secrets, for the health report.
     pub(super) secret_health: SecretHealth,
     /// The stop of the secret task.

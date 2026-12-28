@@ -1227,6 +1227,11 @@ password that changed after the archive was made comes back as the old one, and 
 that the change ended. So after a restore, set again each password that changed since the archive
 was made, for example one that changed after a leak.
 
+A recovery code of a second factor that somebody used after the archive was made works again too,
+because the archive does not know of that use. So each person with a second factor makes new
+recovery codes after a restore. A code of a phone lives for a minute and a half at most, so an old
+one does not come back.
+
 A restore without the passphrase leaves that database alone, so the accounts and the
 sessions you have now are the ones you keep.
 

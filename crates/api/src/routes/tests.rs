@@ -1695,9 +1695,11 @@ fn the_debug_of_a_body_shows_no_secret() {
     let login = Login {
         user: String::from("hunter2-user"),
         password: String::from("hunter2-password"),
+        code: Some(String::from("123456")),
     };
     let change = NewPassword {
         password: String::from("hunter2-new"),
+        code: Some(String::from("123456")),
         current: Some(String::from("hunter2-current")),
         proof: None,
     };

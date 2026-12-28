@@ -190,7 +190,7 @@ impl Seal {
     }
 
     /// The key that opens the seeds, or `None` where the server holds none.
-    pub(super) fn key(&self) -> Option<Arc<SealKey>> {
+    pub fn key(&self) -> Option<Arc<SealKey>> {
         match &**self.held.load() {
             Held::Key(key) => Some(Arc::clone(key)),
             Held::NeverThere | Held::DidNotRead => None,

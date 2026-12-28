@@ -121,6 +121,31 @@ pub fn put_second_factor(
     )
 }
 
+/// Store a recovery code that is not used yet for the account `account`, whose second factor is on.
+///
+/// # Errors
+///
+/// The errors of the store.
+pub fn put_recovery_code(
+    store: &super::AuthStore,
+    account: &str,
+    code: &tadoru_core::totp::RecoveryCode,
+) -> Result<(), crate::StoreError> {
+    let verifier = super::recovery_verifier(code);
+    store.write(
+        |transaction| {
+            transaction
+                .execute(
+                    "INSERT INTO recovery_codes (account, verifier) VALUES (?1, ?2)",
+                    rusqlite::params![account, verifier],
+                )
+                .map(drop)
+                .map_err(|error| crate::StoreError::failed("writing a code of a test", &error))
+        },
+        |()| false,
+    )
+}
+
 /// Store a second factor for `account` whose seal opens with no key. It is on where `confirmed` has a time, and
 /// else a seed that waits for its first code.
 ///
@@ -146,7 +171,7 @@ pub fn put_closed_factor(
 /// builds it, and only in a build with debug assertions.
 #[cfg(all(debug_assertions, feature = "test-support"))]
 pub mod testing {
-    pub use super::{put_closed_factor, put_second_factor};
+    pub use super::{put_closed_factor, put_recovery_code, put_second_factor};
     // The two that open the state file with a connection of their own are with the open of the
     // state file, the one module that names the file.
     pub use crate::state_file::testing::{WriteHeld, break_table, hold_writes};

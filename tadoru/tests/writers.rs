@@ -2269,6 +2269,14 @@ const PART_WRITES: &[PartWrite] = &[
                 "through ApiState::auth: whether the second factor of an account is on, on the thread of the hash",
             ),
             (
+                "crates/api/src/routes/code.rs",
+                "through ApiState::auth: the check of a code, and the audit row of an account with too many wrong ones",
+            ),
+            (
+                "crates/api/src/routes/code_tests.rs",
+                "through ApiState::auth: a test that gives an account a second factor and reads what a code wrote",
+            ),
+            (
                 "crates/api/src/routes/second_factor_tests.rs",
                 "through ApiState::auth: a test that gives an account a second factor",
             ),

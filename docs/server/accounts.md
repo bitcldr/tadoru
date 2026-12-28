@@ -443,6 +443,34 @@ name`. Even so, somebody who can read the metrics and makes failed logins of the
 from the counter whether a name has an account. That is one more reason to keep `metrics_listen`
 on an address that only you can reach.
 
+## The code of a second factor
+
+This version of the server lets nobody turn on a second factor yet. It has only the answers for an account
+that has one, so a page or a script can learn them first.
+
+`POST /api/session` takes the field `code` beside the password. It is the six digits that the app on your
+phone shows, or a recovery code. A proof takes it as `code` too, and so does a change of your own
+password, beside `current`. Each code works once. A change that is refused does not use it up.
+
+The server looks at the code only after the right password. So a wrong password gets the same answer for
+each name, with a code or with none.
+
+| Answer | What it means | What it counts |
+| ------ | ------------- | -------------- |
+| 401 `code-needed` | The password is right, and the account needs a code | Nothing |
+| 401 `code-wrong` | The code is wrong, or it was used before | A code of the phone counts as a wrong code of the account. A recovery code counts as a failed login |
+| 429 `too-many-codes` | The account had 10 wrong codes in the last 24 hours. `Retry-After` says when the next one is judged | Nothing |
+| 503 `clock-wrong` | The clock of the server is wrong, so it judges no code of a phone | Nothing |
+
+The 10 wrong codes count over every address together, and a good login does not clear them. A recovery
+code works at any time, also past the 10. A new password ends the wait. The server keeps the count in
+memory alone, so a restart forgets it.
+
+Each wrong code came with the right password, so somebody has that password. The answer of a good login
+says in `wrong_codes_before` how many wrong codes came since the last good one. If they are not yours,
+change your password. After 10 of them, the audit gets one row `codes-guessed`, and `GET /api/health`
+lists the account in `guessed_codes` to an admin.
+
 ## Names and passwords
 
 A name is lower case letters, digits, and `-` `_` `.` at most 64 characters. Anything else

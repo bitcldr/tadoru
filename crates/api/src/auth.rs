@@ -1629,11 +1629,7 @@ pub struct Attempts {
     /// prefixes alone.
     accounts: guessed::Accounts,
     /// The wrong codes of the second factor of each account over every address.
-    #[allow(
-        dead_code,
-        reason = "the login and the proof take it with the next commits"
-    )]
-    pub(crate) codes: codes::Codes,
+    pub(crate) codes: std::sync::Arc<codes::Codes>,
     /// The lines of the log about callers without a right.
     refusals: Refusals,
 }
@@ -1991,6 +1987,15 @@ impl Attempts {
             .map_or((0, 0), |count| (count.failures, count.reserved))
     }
 
+    /// The failures and the reservations of each key, by its text, for a test.
+    #[cfg(all(test, debug_assertions))]
+    pub(crate) fn count_all(&self) -> std::collections::BTreeMap<String, (u32, u32)> {
+        let counted = self.locked();
+        let of =
+            |(text, count): (&String, &Count)| (text.clone(), (count.failures, count.reserved));
+        counted.iter().map(of).collect()
+    }
+
     fn locked(&self) -> std::sync::MutexGuard<'_, HashMap<String, Count>> {
         self.counted
             .lock()
@@ -2035,6 +2040,37 @@ pub(crate) fn login_failed(state: &ApiState, account: Option<(&str, &str)>) {
             tracing::error!(
                 error,
                 "the audit has no row of the guessed logins at an account"
+            );
+        }
+    });
+}
+
+/// Give the alarm that the account `id` owes for the wrong codes of its second factor, where it owes one: a line, and
+/// its row in the audit after a pause, as [`login_failed`] writes one. `GET /api/health` has the account by itself. It
+/// runs inside the runtime.
+pub(crate) fn codes_guessed(
+    attempts: &Attempts,
+    store: &std::sync::Arc<state::AuthStore>,
+    (id, name): (&str, &str),
+) {
+    let Some(wrong) = attempts.codes.alarm(id) else {
+        return;
+    };
+    tracing::warn!(
+        target: "api::auth",
+        user = name,
+        wrong,
+        "the wrong codes of a second factor since the last good one reached the threshold, so somebody has the password"
+    );
+    let (store, id) = (std::sync::Arc::clone(store), id.to_owned());
+    let now = UnixSeconds::new(crate::routes::now_seconds());
+    tokio::spawn(async move {
+        tokio::time::sleep(tadoru_core::retry::Draw::random().part_of(ALARM_SPREAD)).await;
+        let wrote = crate::acts::tried(move || store.codes_guessed(&id, wrong, now).map(drop));
+        if let Err(error) = wrote.await {
+            tracing::error!(
+                error,
+                "the audit has no row of the guessed codes at an account"
             );
         }
     });

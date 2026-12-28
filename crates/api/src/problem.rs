@@ -73,6 +73,9 @@ pub struct Problem {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(value_type = Option<String>)]
     pub command: Option<Box<str>>,
+    /// How many seconds to wait, which the answer has in `Retry-After` and not in its body.
+    #[serde(skip)]
+    pub(crate) wait: Option<std::num::NonZeroU32>,
     /// What the door counts of this answer, which never reaches the wire.
     #[serde(skip)]
     pub(crate) counted: Option<crate::telemetry::Counted>,
@@ -142,6 +145,7 @@ impl Problem {
             zones: None,
             source: None,
             command: None,
+            wait: None,
             counted: None,
         }
     }
@@ -870,7 +874,7 @@ impl IntoResponse for Problem {
         // setting of transfers over TLS, so a long refusal keeps its status and its type.
         let problem = crate::pin_shape::fixed_now(self);
         let status = problem.status();
-        let counted = problem.counted;
+        let (counted, wait) = (problem.counted, problem.wait);
         let body = serde_json::to_string(&problem).unwrap_or_else(|_| {
             // Serializing this type cannot fail: it is strings and numbers. The
             // fallback is here because the alternative is `expect`, which the
@@ -883,6 +887,11 @@ impl IntoResponse for Problem {
             body,
         )
             .into_response();
+        if let Some(wait) = wait {
+            answer
+                .headers_mut()
+                .insert(header::RETRY_AFTER, header::HeaderValue::from(wait.get()));
+        }
         if let Some(counted) = counted {
             answer.extensions_mut().insert(counted);
         }

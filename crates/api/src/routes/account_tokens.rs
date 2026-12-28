@@ -49,15 +49,15 @@ mod tests;
     responses(
         (status = 200, body = Created, description = "The token, shown this once only", example = json!({"id": "7a9282af6cc6", "token": "7a9282af6cc6.9c459c458bee553bf742646574ac3299e0d29315c25230cfbabc28950e8c0f3a", "expires_at": 1796913404})),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "A body that is not JSON (`unreadable-body`)"),
-        (status = 401, body = Problem, content_type = "application/problem+json", description = "`proof.password` is not the password of your account, which counts as a failed login, with `setting` set to `proof`. Or: your account changed while the token was made, or you are no administrator any more, and no token was made"),
+        (status = 401, body = Problem, content_type = "application/problem+json", description = "`proof.password` is not the password of your account, which counts as a failed login, with `setting` set to `proof`. Or: your account changed while the token was made, or you are no administrator any more, and no token was made. Or: the password is right, and your account has a second factor: `proof` has no code (`code-needed`), or a wrong or a used one (`code-wrong`), with `setting` set to `proof`"),
         (status = 403, body = Problem, content_type = "application/problem+json", description = "The caller has no `admin`. Or (`proof-needed`): no `proof`, with `setting` set to `proof`, or an API token asked"),
         (status = 404, body = Problem, content_type = "application/problem+json", description = "There is no such account"),
         (status = 409, body = Problem, content_type = "application/problem+json", description = "The account is off (`account-off`)"),
         (status = 415, body = Problem, content_type = "application/problem+json", description = "The content type is not `application/json`"),
-        (status = 422, body = Problem, content_type = "application/problem+json", description = "A label longer than 200 characters, a number of days outside 1 to 3,650 (`invalid-expiry`), a field of the wrong type or a field that the body does not have"),
-        (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many wrong passwords from your address, for your account or for all accounts together. Each count is a fixed window, and the answer says how long to wait"),
+        (status = 422, body = Problem, content_type = "application/problem+json", description = "A label longer than 200 characters, a number of days outside 1 to 3,650 (`invalid-expiry`), a field of the wrong type or a field that the body does not have. Or: a `code` that is no code (`invalid-code`)"),
+        (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many wrong passwords from your address, for your account or for all accounts together. Each count is a fixed window, and the answer says how long to wait. Or: your account had 10 wrong codes in the last 24 hours, so no code of a phone is judged (`too-many-codes`). `Retry-After` has the wait, and a recovery code works"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "Reading the account or writing the token failed, or the stored password of your account is damaged"),
-        (status = 503, body = Problem, content_type = "application/problem+json", description = "Too many passwords are being checked at once. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). Or: the request took too long, and then the token can exist. The list of tokens shows it"),
+        (status = 503, body = Problem, content_type = "application/problem+json", description = "Too many passwords are being checked at once. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). Or: the clock of the server is wrong, so no code of a phone is judged (`clock-wrong`). A recovery code works. Or: the request took too long, and then the token can exist. The list of tokens shows it"),
     ),
 )]
 pub(super) async fn create_account_token(
@@ -124,6 +124,9 @@ pub(super) async fn create_account_token(
         .into_response(),
         Ok(Ok((state::TokenMade::Refused(state::PasswordWrite::FactorOn), ..))) => {
             attempt.factor_on(&state).into_response()
+        }
+        Ok(Ok((state::TokenMade::Refused(state::PasswordWrite::CodeUsed), ..))) => {
+            attempt.code_used(&state).into_response()
         }
         Ok(Ok((state::TokenMade::Refused(_), ..))) => proof::moved().into_response(),
         Ok(Err(error)) => Problem::store(failed, &error).into_response(),

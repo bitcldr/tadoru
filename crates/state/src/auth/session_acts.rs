@@ -60,10 +60,19 @@ pub enum SessionAction {
     /// once an hour for an account, because the row of each failure would let a stranger fill the
     /// disk.
     Guessed,
+    /// The wrong codes of the second factor of one account since its last good one reached the count of the
+    /// alarm. The server writes it, once until the next good code.
+    CodesGuessed,
 }
 
 impl SessionAction {
-    pub const ALL: [Self; 4] = [Self::Login, Self::Logout, Self::End, Self::Guessed];
+    pub const ALL: [Self; 5] = [
+        Self::Login,
+        Self::Logout,
+        Self::End,
+        Self::Guessed,
+        Self::CodesGuessed,
+    ];
 
     /// The word that the ledger holds.
     pub const fn label(self) -> &'static str {
@@ -72,6 +81,7 @@ impl SessionAction {
             Self::Logout => "logout",
             Self::End => "end-session",
             Self::Guessed => "login-guessed",
+            Self::CodesGuessed => "codes-guessed",
         }
     }
 }
@@ -221,6 +231,30 @@ impl AuthStore {
         failures: u32,
         now: UnixSeconds,
     ) -> Result<bool, StoreError> {
+        let detail = format!("{failures} failed logins in an hour");
+        self.guessed(SessionAction::Guessed, id, &detail, now)
+    }
+
+    /// Record that `wrong` codes at the second factor of the account `id` were wrong since the last good one.
+    /// `false` means that the account is gone, and then there is no row.
+    pub fn codes_guessed(
+        &self,
+        id: &str,
+        wrong: u32,
+        now: UnixSeconds,
+    ) -> Result<bool, StoreError> {
+        let detail = format!("{wrong} wrong codes since the last good one");
+        self.guessed(SessionAction::CodesGuessed, id, &detail, now)
+    }
+
+    /// The row of an alarm of the server about the account `id`, where the account is there.
+    fn guessed(
+        &self,
+        action: SessionAction,
+        id: &str,
+        detail: &str,
+        now: UnixSeconds,
+    ) -> Result<bool, StoreError> {
         self.write(
             |transaction| {
                 let stands: bool = transaction
@@ -231,9 +265,7 @@ impl AuthStore {
                     )
                     .map_err(|error| StoreError::failed("reading an account", &error))?;
                 if stands {
-                    let detail = format!("{failures} failed logins in an hour");
-                    let by = Acting::server();
-                    write_act(transaction, now, &by, SessionAction::Guessed, id, &detail)?;
+                    write_act(transaction, now, &Acting::server(), action, id, detail)?;
                 }
                 Ok(stands)
             },

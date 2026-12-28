@@ -70,6 +70,7 @@ fn operator_state(dir: &Path, control: DnsClientControl) -> api::ApiState {
         config: manager,
         live,
         auth: Arc::new(auth),
+        seal_key: None,
         attempts: Arc::default(),
         auth_reads: Arc::default(),
         writing: Arc::new(tokio::sync::Semaphore::new(api::WRITING_AT_ONCE)),

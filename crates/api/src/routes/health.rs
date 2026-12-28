@@ -205,6 +205,13 @@ pub struct Health {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub tokens_ending_soon: Option<usize>,
+    /// Each account whose second factor got 10 wrong codes or more since its last good one, by name. Every one of
+    /// them came with the right password, so somebody has it, and a new password ends that. The server keeps the
+    /// count in memory alone, so a restart forgets it. It names accounts, so only an admin reads it, and on the
+    /// socket a caller whom the kernel names. Absent where no account has, and on the answer that needs no
+    /// credential.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub guessed_codes: Vec<GuessedCodes>,
 }
 
 /// How long before its end a token counts as ending soon.
@@ -228,6 +235,15 @@ async fn tokens_ending_soon(state: &ApiState) -> Option<usize> {
         // The answer says `accounts-busy`, and the read has its own line.
         Err(_) => None,
     }
+}
+
+/// An account whose second factor somebody guesses at, with the right password.
+#[derive(Debug, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct GuessedCodes {
+    /// The name of the account.
+    pub account: String,
+    /// The wrong codes since its last good one.
+    pub wrong_codes: u32,
 }
 
 /// An account that many addresses guess at.
@@ -1549,8 +1565,42 @@ pub(super) async fn health(
                 .collect(),
             Sees::Coarse => Vec::new(),
         },
+        guessed_codes: match sees {
+            Sees::Full => guessed_codes(&state).await,
+            Sees::Coarse => Vec::new(),
+        },
     })
     .into_response()
+}
+
+/// The accounts whose second factor somebody guesses at, by name, as they are now. One that has a new password, or that
+/// is gone, is not in the list.
+async fn guessed_codes(state: &ApiState) -> Vec<GuessedCodes> {
+    let past = state.attempts.codes.guessed();
+    if past.is_empty() {
+        return Vec::new();
+    }
+    let read = auth::read(state, move |store| {
+        let mut found = Vec::new();
+        for (id, mark, wrong_codes) in past {
+            if let Some(account) = store.account(&id)?.filter(|account| account.mark == mark) {
+                found.push(GuessedCodes {
+                    account: account.name,
+                    wrong_codes,
+                });
+            }
+        }
+        found.sort_by(|one, other| one.account.cmp(&other.account));
+        Ok::<_, state::StoreError>(found)
+    });
+    match read.await {
+        Ok(Ok(found)) => found,
+        Ok(Err(error)) => {
+            tracing::error!(target: "api::routes", %error, "the accounts with wrong codes could not be read for the health");
+            Vec::new()
+        }
+        Err(_) => Vec::new(),
+    }
 }
 
 /// The `discovery` object, or `None` where the report names no host.

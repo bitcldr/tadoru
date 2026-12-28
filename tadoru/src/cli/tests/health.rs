@@ -133,6 +133,7 @@ fn the_health_line_reads_the_states_the_route_writes() {
         exposure: Vec::new(),
         guessed_accounts: Vec::new(),
         tokens_ending_soon: None,
+        guessed_codes: Vec::new(),
     })
     .unwrap();
     assert_eq!(
@@ -185,6 +186,7 @@ fn the_health_line_says_the_state_of_the_query_log() {
             exposure: Vec::new(),
             guessed_accounts: Vec::new(),
             tokens_ending_soon: None,
+            guessed_codes: Vec::new(),
         })
         .unwrap();
         assert_eq!(

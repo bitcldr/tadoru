@@ -10,7 +10,7 @@
 use std::path::{Path, PathBuf};
 
 /// Each file with such a statement, once for each one.
-const PLACES: [&str; 1] = ["crates/state/src/auth/hooks.rs"];
+const PLACES: [&str; 2] = ["crates/state/src/auth/hooks.rs"; 2];
 
 const TABLES: [&str; 2] = ["second_factors", "recovery_codes"];
 

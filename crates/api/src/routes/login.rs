@@ -18,38 +18,44 @@ pub(super) enum Changed {
     /// A change of one's own password named no current password, or the account has none to compare,
     /// for example because it is off by now.
     NoCurrent,
-    /// The current password was right, and the second factor of the account is on. The caller learns only that it
-    /// did not count.
-    FactorOn,
+    /// The current password was right, and the store does not say whether a second factor is on, or one came on
+    /// before the write. The caller learns only that the password did not count.
+    FactorUnread,
+    /// The current password was right, and the code beside it was not enough.
+    Code(super::code::Refused),
 }
 
-/// Whether the second factor of the account `id` is on, so its password alone proves nobody. Where the store does
-/// not say, it counts as on. An empty id is a name with no account.
+/// Whether the store does not say if the second factor of the account `id` is on. It counts as on then, and no code
+/// can be judged, so a right password is refused as a wrong one. An empty id is a name with no account.
 ///
 /// Every caller asks before it knows whether the password is right, so the time of the answer says nothing.
-pub(super) fn factor_on(store: &state::AuthStore, id: &str) -> bool {
-    store.factor_is_on(id).unwrap_or_else(|error| {
-        tracing::error!(target: "api::routes", %error, "whether a second factor is on could not be read, so it counts as on");
-        true
-    })
+pub(super) fn factor_unread(store: &state::AuthStore, id: &str) -> bool {
+    store.factor_is_on(id).map_or_else(
+        |error| {
+            tracing::error!(target: "api::routes", %error, "whether a second factor is on could not be read, so it counts as on");
+            true
+        },
+        |_| false,
+    )
 }
 
-/// [`factor_on`] once more, on the thread of the hash right after it, for a factor that came on while the password
+/// [`factor_unread`] once more, on the thread of the hash right after it, for a store that failed while the password
 /// waited or hashed. Every caller asks for each password, right or wrong, and before any work that only a right one
 /// gets, so the time of the answer says nothing.
-pub(super) fn factor_on_again(store: &state::AuthStore, id: &str) -> bool {
-    let on = factor_on(store, id);
+pub(super) fn factor_unread_again(store: &state::AuthStore, id: &str) -> bool {
+    let unread = factor_unread(store, id);
     hooks::asked_again(store, id);
-    on
+    unread
 }
 
 /// Why a right password was refused, for the log.
-pub(super) const FACTOR_ON: &str = "a second factor is on, and this build cannot check it";
+pub(super) const FACTOR_UNREAD: &str =
+    "whether a second factor is on could not be read, or one came on during the request";
 
 /// The log line of a right password that was refused for the second factor of the account `name`. The answer is the
 /// one of a wrong password, so only the log says why.
 pub(super) fn factor_refused(name: &str) {
-    tracing::warn!(target: "api::routes", user = name, reason = FACTOR_ON, "a password was refused");
+    tracing::warn!(target: "api::routes", user = name, reason = FACTOR_UNREAD, "a password was refused");
 }
 
 /// A 500 of `POST /api/session`, with no cause in it. The same answer whether the name has an
@@ -120,6 +126,8 @@ pub(super) mod hooks {
     }
 
     static LATE: Mutex<Vec<Late>> = Mutex::new(Vec::new());
+    /// What runs once after the judge of the code, before the write.
+    static JUDGED: Mutex<Vec<Late>> = Mutex::new(Vec::new());
     /// The id of the account of each new password that was hashed.
     static HASHED: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
@@ -138,9 +146,24 @@ pub(super) mod hooks {
         });
     }
 
+    pub(crate) fn after_the_judge(id: &str, late: impl FnOnce(&state::AuthStore) + Send + 'static) {
+        kept(&JUDGED).push(Late {
+            account: id.to_owned(),
+            run: Box::new(late),
+        });
+    }
+
     pub(crate) fn asked_again(store: &state::AuthStore, id: &str) {
+        run(&LATE, store, id);
+    }
+
+    pub(crate) fn judged(store: &state::AuthStore, id: &str) {
+        run(&JUDGED, store, id);
+    }
+
+    fn run(waiting: &'static Mutex<Vec<Late>>, store: &state::AuthStore, id: &str) {
         let late = {
-            let mut waiting = kept(&LATE);
+            let mut waiting = kept(waiting);
             let at = waiting.iter().position(|late| late.account == id);
             at.map(|at| waiting.swap_remove(at))
         };
@@ -165,6 +188,9 @@ pub(super) mod hooks {
 pub(super) mod hooks {
     #[inline(always)]
     pub(crate) fn asked_again(_: &state::AuthStore, _: &str) {}
+
+    #[inline(always)]
+    pub(crate) fn judged(_: &state::AuthStore, _: &str) {}
 
     #[inline(always)]
     pub(crate) fn hashes_a_new_password(_: &str) {}

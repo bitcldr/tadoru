@@ -337,5 +337,9 @@ async fn a_token_revoked_during_the_hash_sets_no_password() {
 #[path = "second_factor_tests.rs"]
 mod second_factor;
 
+#[cfg(debug_assertions)]
+#[path = "code_tests.rs"]
+mod code;
+
 #[path = "ways_tests.rs"]
 mod ways;

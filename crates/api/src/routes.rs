@@ -41,6 +41,8 @@ mod accounts;
 mod blocking_sources;
 #[path = "routes/blocking_state.rs"]
 mod blocking_state;
+#[path = "routes/code.rs"]
+mod code;
 #[path = "routes/files.rs"]
 mod files;
 #[path = "routes/first_admin.rs"]

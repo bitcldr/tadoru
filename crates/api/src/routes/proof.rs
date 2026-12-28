@@ -9,23 +9,32 @@ use std::sync::Arc;
 use axum::http::StatusCode;
 
 use super::Held;
+use super::code::{self, Judge, Judged, Refused};
 use super::first_admin::Refusal;
-use super::login::{busy_hashing, factor_on, factor_on_again, factor_refused, waiting_to_hash};
+use super::login::{
+    busy_hashing, factor_refused, factor_unread, factor_unread_again, hooks, waiting_to_hash,
+};
 use crate::ApiState;
 use crate::auth::{self, Caller, How, Reservation};
 use crate::guard::{Charge, Client};
 use crate::problem::Problem;
 
-/// What you show again before a change that outlives your session: the current password of your own account.
-/// A wrong one counts as a failed login. The server checks a proof that comes also where the change does not need
-/// it, and a proof that works once is used up then.
-// Its `Debug` shows no password.
+/// What you show again before a change that outlives your session: the current password of your own account. A
+/// wrong one counts as a failed login. An account with a second factor needs a code too. The server checks a
+/// proof that comes also where the change does not need it, and a proof that works once is used up then.
+// Its `Debug` shows no password and no code.
 #[derive(serde::Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Proof {
     /// The current password of the account that you are logged in with, not the one of the account that you change.
     #[schema(example = "a long enough passphrase")]
     password: String,
+    /// The code of the second factor, where your account has one: the six digits that the app on your phone shows,
+    /// or a recovery code. Each code works once, and a change that is refused does not use it up. An account with no
+    /// second factor ignores it, and this version of the server lets nobody turn one on yet.
+    #[serde(default)]
+    #[schema(nullable = false, example = "123 456")]
+    code: Option<String>,
 }
 
 impl std::fmt::Debug for Proof {
@@ -46,6 +55,8 @@ pub(super) struct Person<'a> {
 /// The try of a person whose password was right, until the write says what became of it.
 pub(super) struct Attempt<'a> {
     place: Reservation<'a>,
+    /// The right code, where the account has a second factor.
+    code: Option<code::Counted>,
     /// The id and the name of the account.
     account: (String, String),
 }
@@ -54,10 +65,22 @@ impl Attempt<'_> {
     /// The write is done.
     pub(super) fn succeeded(self) {
         self.place.succeeded();
+        if let Some(code) = self.code {
+            code.done();
+        }
     }
 
-    /// The write found the second factor of the account on. The answer and the count are those of a wrong
-    /// password.
+    /// Another write used the code first.
+    pub(super) fn code_used(self, state: &ApiState) -> Problem {
+        let (id, name) = &self.account;
+        match self.code {
+            Some(code) => refused(state, code.used_before(), self.place, (id, name)),
+            None => moved(),
+        }
+    }
+
+    /// The write found a second factor that came on after the check, or could not read whether one is on. The answer
+    /// and the count are those of a wrong password.
     pub(super) fn factor_on(self, state: &ApiState) -> Problem {
         let (id, name) = &self.account;
         factor_refused(name);
@@ -88,9 +111,8 @@ impl Shown<'_> {
         unproved: state::Unproved,
     ) -> Problem {
         match (unproved, self.attempt) {
-            (state::Unproved::FactorOn | state::Unproved::CodeUsed, Some(attempt)) => {
-                attempt.factor_on(state)
-            }
+            (state::Unproved::FactorOn, Some(attempt)) => attempt.factor_on(state),
+            (state::Unproved::CodeUsed, Some(attempt)) => attempt.code_used(state),
             (state::Unproved::Needed, _) => {
                 caller.gave_no_proof(state);
                 session_alone(caller).err().unwrap_or_else(needed)
@@ -190,6 +212,7 @@ pub(super) async fn proved<'a>(
     let Some(credential) = caller.credential() else {
         return Err(moved());
     };
+    let judge = Judge::new(state, code::read(proof.code)?);
     let password = tadoru_core::Secret::new(proof.password);
 
     // It checks before the wait for the hash and reserves after it, as a login does.
@@ -201,9 +224,9 @@ pub(super) async fn proved<'a>(
     state.attempts.check(&keys)?;
     let owner = caller.id.clone();
     let read = auth::read(state, move |store| {
-        Ok::<_, state::StoreError>((store.account(&owner)?, factor_on(store, &owner)))
+        Ok::<_, state::StoreError>((store.account(&owner)?, factor_unread(store, &owner)))
     });
-    let (account, factor) = match read.await? {
+    let (account, unread) = match read.await? {
         Ok(read) => read,
         Err(error) => return Err(Problem::storage("The account could not be read", error)),
     };
@@ -224,23 +247,26 @@ pub(super) async fn proved<'a>(
         let _permit = permit;
         let _held = held.begin();
         let checked = state::PasswordChecked::by_password(credential, &account, &password);
-        (checked, factor_on_again(&store, &account.id))
+        let late = factor_unread_again(&store, &account.id);
+        checked.map(|checked| {
+            let judged = with_code(checked?, unread || late, &judge, &account);
+            hooks::judged(&store, &account.id);
+            Some(judged)
+        })
     })
     .await;
-    let (checked, late) = match checked {
-        Ok((checked, late)) => (Ok(checked), late),
-        Err(error) => (Err(error), true),
-    };
     match checked {
-        Ok(Ok(Some(_))) if factor || late => {
+        Ok(Ok(Some(WithCode::Unread))) => {
             factor_refused(&name);
             Err(wrong(state, attempt, (&id, &name)))
         }
-        Ok(Ok(Some(checked))) => match state::PersonProved::of(checked) {
+        Ok(Ok(Some(WithCode::Refused(why)))) => Err(refused(state, why, attempt, (&id, &name))),
+        Ok(Ok(Some(WithCode::Right(checked, code)))) => match state::PersonProved::of(*checked) {
             Some(proved) => Ok(Person {
                 proved,
                 attempt: Attempt {
                     place: attempt,
+                    code,
                     account: (id, name),
                 },
             }),
@@ -254,6 +280,48 @@ pub(super) async fn proved<'a>(
             crate::problem::ended(&error),
         )),
     }
+}
+
+/// What a right password is worth, with the code that came beside it.
+pub(super) enum WithCode {
+    /// The check for the write, and the right code in the count where the account has a second factor.
+    Right(Box<state::PasswordChecked>, Option<code::Counted>),
+    Refused(Refused),
+    /// Whether a second factor is on does not read.
+    Unread,
+}
+
+/// Judge the code beside the right password `checked` of `account`. `unread` is what the asks for the factor said.
+pub(super) fn with_code(
+    checked: state::PasswordChecked,
+    unread: bool,
+    judge: &Judge,
+    account: &state::Account,
+) -> WithCode {
+    if unread {
+        return WithCode::Unread;
+    }
+    match judge.judge(account) {
+        Judged::NoFactor => WithCode::Right(Box::new(checked), None),
+        // A code of another account cannot come from this judge.
+        Judged::Right(right) => match checked.with_code(right.checked) {
+            Some(checked) => WithCode::Right(Box::new(checked), Some(right.counted)),
+            None => WithCode::Unread,
+        },
+        Judged::Refused(why) => WithCode::Refused(why),
+        Judged::Unread => WithCode::Unread,
+    }
+}
+
+/// The refusal of the code beside a right password, which names the proof, so a form shows it there and the session
+/// stays.
+pub(super) fn refused(
+    state: &ApiState,
+    why: Refused,
+    attempt: Reservation<'_>,
+    account: (&str, &str),
+) -> Problem {
+    why.answer(state, attempt, account, Some(PROOF_FIELD))
 }
 
 /// The refusal of a guess at the password of `account`, its id and its name. The count of the account reads it as a

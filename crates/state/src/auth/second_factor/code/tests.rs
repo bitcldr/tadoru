@@ -10,7 +10,7 @@ use tadoru_core::{Acting, Role, Secret};
 
 use super::super::{SealedSeed, SecondFactor, VERSION};
 use super::*;
-use crate::auth::hooks::put_second_factor;
+use crate::auth::hooks::{put_recovery_code, put_second_factor};
 use crate::auth::{
     Account, AccountCredential, Change, Changed, PasswordChecked, PasswordWrite, PersonProved,
     Replaced, Session, Stood, Token, TokenKind, TokenMade, Unproved, Vouch,
@@ -103,21 +103,7 @@ impl Fixture {
         let LoginCode::Recovery(code) = recovery(text) else {
             unreachable!()
         };
-        let verifier = recovery_verifier(&code);
-        self.store
-            .write(
-                |transaction| {
-                    transaction
-                        .execute(
-                            "INSERT INTO recovery_codes (account, verifier) VALUES (?1, ?2)",
-                            params![self.alice.id, verifier],
-                        )
-                        .map(drop)
-                        .map_err(|error| StoreError::failed("a row of a test", &error))
-                },
-                |()| false,
-            )
-            .unwrap();
+        put_recovery_code(&self.store, &self.alice.id, &code).unwrap();
     }
 
     fn session(&self, id: &str) -> Session {
