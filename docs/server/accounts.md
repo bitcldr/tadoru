@@ -494,6 +494,35 @@ restore of the state root runs, and after a restore that stopped half-way, becau
 replace the accounts with those of its archive. It then reads and changes no account.
 [The command line](cli.md) has every subcommand and flag.
 
+### Turn an account off
+
+An account that is off stays, with its password, its groups and its history, and nobody can use it.
+Turn it off on the host of the server, while the server runs or while it is stopped:
+
+```bash
+tadoru accounts disable bob
+tadoru accounts enable bob
+```
+
+`disable` ends the sessions of the account at once. Its API tokens stay, and each request with one
+gets 401 until the account is on again. A login of the account gets the answer of a wrong password. The
+last administrator who can log in cannot be turned off.
+
+`enable` turns the account on again, and its API tokens work again at once. It needs no password and no
+other proof, also for an administrator, because a person on the host with the rights of the server
+can change each account. The command says how many tokens work again, and so does the row `enable` in
+the history. An account that already is off or on stays as it is, and the command says so.
+
+If you turned an account off after a leak, end its tokens before you turn it on again. Revoke each
+one with `DELETE /api/tokens/{token}`, or set a new password, which ends all of them:
+
+```bash
+tadoru accounts password bob --password-file ./passphrase
+tadoru accounts enable bob
+```
+
+A new password does not turn the account on.
+
 ## What a removal leaves in the file
 
 A removed account, a new password, a logout, a session that ran out and a revoked token remove

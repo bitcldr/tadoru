@@ -43,6 +43,18 @@ pub(super) fn role_of_alice(roots: &Roots) -> tadoru_core::Role {
         .role
 }
 
+/// Whether the account `name` is off, read as [`role_of_alice`] reads.
+#[cfg(debug_assertions)]
+pub(super) fn is_off(roots: &Roots, name: &str) -> bool {
+    state::AuthStore::open(&roots.state.path)
+        .unwrap()
+        .account_named(name)
+        .unwrap()
+        .expect("the account")
+        .disabled_at
+        .is_some()
+}
+
 /// A restore that claims the state root between the first read of its mark by a start and the claim
 /// of that start, and stops after its files, leaves the mark: the start reads it again under its
 /// claim and refuses. The control has nothing in between, and the start takes the root. A hook

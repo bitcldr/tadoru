@@ -1719,3 +1719,40 @@ Start the server and read `GET /api/health`, which says the revision it is runni
 A restore that replaced the credentials database ends every session, so everybody logs in
 again. API tokens from the archive keep working, because a token belongs to an account
 rather than to a machine.
+
+### What to do again
+
+A restore puts back what the archive has, as it was when the archive was made. So everything that you
+revoked or changed after that moment has to be done again. The preview and the end of a restore give
+the time at which the archive was finished, and say for each part if it comes from the archive or
+stays. A change that you made while the backup ran can be missing from the archive too.
+
+The configuration always comes from the archive, so each setting is the old one.
+
+The ledger comes from the archive if the archive carries one. The history of the changes since then is
+gone. If the archive carries none, the ledger of the node stays.
+
+The accounts come from the archive if the archive carries them and the restore can open them. An archive
+with a passphrase opens only with that passphrase. Without it, the restore still replaces the ledger,
+and says `the accounts of this node stay, because no passphrase opened those of the archive`. If the
+accounts come from the archive, this is what you find:
+
+| Since the archive was made            | After the restore                               | Do this again                                                    |
+| ------------------------------------- | ----------------------------------------------- | ---------------------------------------------------------------- |
+| You turned an account off             | It is on, and its tokens work                   | `tadoru accounts disable <name>`                                 |
+| You removed an account                | It is back, with its tokens                     | `tadoru accounts remove <name>`                                  |
+| You made an account                   | It is gone                                      | `tadoru accounts add <name> --role <role>`                       |
+| You revoked a token                   | It works                                        | `DELETE /api/tokens/{token}`, or a new password                  |
+| You changed a password                | The old one works                               | `tadoru accounts password <name> --password-file <path>`         |
+| You took a role away                  | It is back                                      | `tadoru accounts role <name> <role>`                             |
+| You took a right or a membership away | It is back                                      | [Groups and rights](accounts.md#groups-and-rights)               |
+
+The history of the accounts and of the sessions since then is gone too.
+
+The secrets come from the archive if the restore opened them, such as the TSIG keys. A secret that you
+replaced since is the old one again.
+
+If you restore after a leak, do these steps before you start the server where a command allows it. The
+`tadoru accounts` commands work while the server is stopped. A new password ends the sessions and all the
+API tokens of an account, so it also ends a token that came back. Then make a new backup, and only after
+it delete the archives from before the leak.

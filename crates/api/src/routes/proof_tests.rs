@@ -140,7 +140,10 @@ fn role_there_and_back(state: &crate::ApiState) {
             .auth
             .change_account(&tester.id, &change, &by, now)
             .unwrap();
-        assert!(matches!(changed, state::Changed::Applied(_)), "{changed:?}");
+        assert!(
+            matches!(changed, state::Changed::Applied { .. }),
+            "{changed:?}"
+        );
     }
 }
 

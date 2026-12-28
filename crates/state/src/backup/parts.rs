@@ -118,6 +118,14 @@ impl super::Staged {
             .any(|found| found.path == entry)
             .then(|| self.directory.path().join(super::inside(&entry)))
     }
+
+    /// Whether the restore puts a secret of the archive in place, such as a TSIG key: a file of one of the
+    /// directories of secrets that no missing passphrase left sealed. The accounts do not count.
+    pub fn brings_secrets(&self) -> bool {
+        self.manifest.entries.iter().any(|entry| {
+            super::in_secret_directory(&entry.path) && !self.sealed.contains(&entry.path)
+        })
+    }
 }
 
 /// Whether `path` is the manifest path of the part of the query log that an older build wrote, which

@@ -493,14 +493,29 @@ pub struct Change {
 /// states unrepresentable. Found by review.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Changed {
-    /// It happened, and this is the account after the change.
-    Applied(Account),
+    /// It happened.
+    Applied {
+        /// The account after the change.
+        account: Account,
+        /// What the switch of the account did, or `None` where it did not move: the change left it alone,
+        /// or the account was already as asked.
+        switched: Option<Switched>,
+    },
     /// There is no such account.
     Missing,
     /// It is the last account that can administer and log in, so its role stays.
     LastAdministrator,
     /// The new name belongs to somebody else.
     NameTaken,
+}
+
+/// What the switch of an account did, by the rows that its own transaction read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Switched {
+    /// The account went off, and this many sessions that still counted ended.
+    Off { sessions: usize },
+    /// The account is on again, and this many of its API tokens work again.
+    On { tokens: usize },
 }
 
 /// What `remove_account` did.
@@ -1119,7 +1134,15 @@ impl AuthStore {
         self.write(
             |transaction| changed(transaction, id, asked, by, now),
             // An account that went off lost its sessions.
-            |changed| asked.disabled == Some(true) && matches!(changed, Changed::Applied(_)),
+            |changed| {
+                matches!(
+                    changed,
+                    Changed::Applied {
+                        switched: Some(Switched::Off { .. }),
+                        ..
+                    }
+                )
+            },
         )
     }
 
@@ -1961,15 +1984,15 @@ fn changed(
     if let Some(name) = renamed {
         audit.push((AccountAction::Rename, Some(name), None));
     }
+    let mut switched = None;
     if off != account.disabled_at.is_some() {
-        audit.push(match off {
-            true => (AccountAction::Disable, None, None),
-            false => (
-                AccountAction::Enable,
-                in_use::tokens_again(transaction, id, now)?,
-                None,
-            ),
-        });
+        if off {
+            audit.push((AccountAction::Disable, None, None));
+        } else {
+            let tokens = in_use::tokens_again(transaction, id, now)?;
+            audit.push((AccountAction::Enable, in_use::again_said(tokens), None));
+            switched = Some(Switched::On { tokens });
+        }
         in_use::switch(transaction, id, off, now)?;
     }
 
@@ -1986,11 +2009,12 @@ fn changed(
 
     // After the row of the switch, so the history says first why the sessions ended.
     if off && account.disabled_at.is_none() {
-        session_acts::end_sessions(transaction, id, by, now)?;
+        let sessions = session_acts::end_sessions(transaction, id, by, now)?;
+        switched = Some(Switched::Off { sessions });
     }
 
     match one_account(transaction, id)? {
-        Some(account) => Ok(Changed::Applied(account)),
+        Some(account) => Ok(Changed::Applied { account, switched }),
         None => Ok(Changed::Missing),
     }
 }

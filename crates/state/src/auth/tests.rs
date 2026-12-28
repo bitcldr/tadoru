@@ -322,7 +322,7 @@ fn a_rename_keeps_what_proves_the_account() {
 
     assert!(matches!(
         rename(&store, &made.id, "alice.smith", 200),
-        Changed::Applied(_)
+        Changed::Applied { .. }
     ));
 
     assert_eq!(store.account_named("alice").unwrap(), None);
@@ -592,7 +592,7 @@ fn a_role_is_changed_and_an_unknown_one_is_refused() {
 
     assert!(matches!(
         set_role(&store, &made.id, Role::Viewer, 200),
-        Changed::Applied(_)
+        Changed::Applied { .. }
     ));
     assert_eq!(store.account(&made.id).unwrap().unwrap().role, Role::Viewer);
     assert_eq!(
@@ -630,12 +630,12 @@ fn a_display_name_is_set_and_cleared() {
             .unwrap()
     };
 
-    assert!(matches!(shown(Some("Alice"), 200), Changed::Applied(_)));
+    assert!(matches!(shown(Some("Alice"), 200), Changed::Applied { .. }));
     assert_eq!(
         store.account(&made.id).unwrap().unwrap().display.as_deref(),
         Some("Alice")
     );
-    assert!(matches!(shown(None, 300), Changed::Applied(_)));
+    assert!(matches!(shown(None, 300), Changed::Applied { .. }));
     assert_eq!(store.account(&made.id).unwrap().unwrap().display, None);
 }
 
@@ -1311,7 +1311,7 @@ fn a_state_root_with_nobody_who_can_administer_says_so() {
     let keeper = made(&store, "keeper", Role::Admin, Some(verifier()));
     assert!(matches!(
         set_role(&store, &alice.id, Role::Operator, 200),
-        Changed::Applied(_)
+        Changed::Applied { .. }
     ));
     assert!(store.administrator_can_log_in().unwrap());
     assert_eq!(
@@ -1465,7 +1465,7 @@ fn the_last_administrator_who_can_log_in_stays() {
         store
             .change_account(&bob.id, &demote, &by, UnixSeconds::new(200))
             .unwrap(),
-        Changed::Applied(_)
+        Changed::Applied { .. }
     ));
 
     // The last one cannot, and neither can they be removed.
@@ -1718,7 +1718,7 @@ fn a_change_records_itself_with_who_made_it() {
         store
             .change_account(&alice.id, &asked, &by, UnixSeconds::new(200))
             .unwrap(),
-        Changed::Applied(_)
+        Changed::Applied { .. }
     ));
 
     let history: Vec<AccountChange> = store

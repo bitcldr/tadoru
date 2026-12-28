@@ -45,7 +45,7 @@ one command's own.
 | `config edit`       | Works. The same way, and it sends the [revision](glossary.md#revision) back             |
 | `config rollback`   | Works. The same way                                             |
 | `config recover-pending` | Refused. It needs the state root to itself                 |
-| `accounts ...`      | Works. All five, reads and writes alike. Refused while a restore runs, and after one that stopped half-way |
+| `accounts ...`      | Works. Each of them, reads and writes alike. Refused while a restore runs, and after one that stopped half-way |
 | `audit`             | Needs it. The server reads the audit                            |
 | `blocklist export`  | Works. It reads a file and takes no lock                        |
 | `blocklist import`  | Works. The server imports the file, sent over its socket        |
@@ -474,6 +474,10 @@ tadoru accounts add bob --role viewer --display "Bob Smith"
 tadoru accounts role alice operator
 tadoru accounts password alice --password-file ./passphrase
 tadoru accounts remove alice
+
+# Turn an account off, and on again.
+tadoru accounts disable bob
+tadoru accounts enable bob
 ```
 
 | Command              | Argument | Options                                              |
@@ -482,6 +486,8 @@ tadoru accounts remove alice
 | `add <name>`         | A name   | `--role ROLE`, `--password-file PATH`, `--display S` |
 | `role <name> <role>` | Both     |                                                      |
 | `password <name>`    | A name   | `--password-file PATH`                               |
+| `disable <name>`     | A name   |                                                      |
+| `enable <name>`      | A name   |                                                      |
 | `remove <name>`      | A name   |                                                      |
 
 `ROLE` is `admin`, `operator`, `viewer` or `limited`. The list shows the role of each account and, after `in`, each
@@ -492,13 +498,19 @@ A password comes from a file rather than an argument, because an argument is in 
 list and in the shell's history. `add` without one makes an account that cannot log in
 until somebody sets a password.
 
-All five work while the server runs. The API does the same over HTTP, for a browser or a
+Each of them works while the server runs. The API does the same over HTTP, for a browser or a
 script that has a token.
 
 `accounts password` sets a password without the one being replaced, which is what makes it
 the recovery path. Over the API, changing your own password takes the current one. Either way,
 the sessions and the API tokens of the account end, and the line of the command says how many
 tokens ended.
+
+`accounts disable` ends the sessions of the account, and its API tokens rest. `accounts enable` turns it
+on again, and its tokens work again at once. The line of each command says how many sessions ended or
+how many tokens work again. If the account already is off or on, the line says so, nothing changes, and
+the exit code is 0. The last administrator who can log in cannot be turned off, and the exit code is then 1.
+[Turn an account off](accounts.md#turn-an-account-off) says what to do after a leak.
 
 ## `tadoru audit`
 
@@ -2858,6 +2870,9 @@ tadoru restore tadoru-backup.tar.gz --data-dir ./data --runtime-dir ./data/run \
 server running and says so in its output. It refuses a state root with no `state.sqlite` until the
 server starts once. Such an archive carries the revisions it
 checked, rather than every one on disk. [Backup and restore](backup.md) has the difference.
+
+A `restore` ends with a list, and so does its preview: when the archive was finished, and which parts
+come from the archive. [What to do again](backup.md#what-to-do-again) explains it.
 
 Keep the archive and the passphrase file of a `restore` outside the state root and the config root,
 and move neither into them while it runs. The restore refuses a file of either root, as [Where to

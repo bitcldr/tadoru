@@ -26,7 +26,7 @@ fn change(state: &ApiState, change: &state::Change) {
             UnixSeconds::new(500),
         )
         .unwrap();
-    assert!(matches!(done, state::Changed::Applied(_)), "{done:?}");
+    assert!(matches!(done, state::Changed::Applied { .. }), "{done:?}");
 }
 
 fn turn(state: &ApiState, off: bool) {

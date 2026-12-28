@@ -63,6 +63,12 @@ pub enum AccountCommand {
         #[arg(long, value_name = "PATH")]
         password_file: std::path::PathBuf,
     },
+    /// Turn an account off. Its sessions end, and its API tokens rest until it is on again.
+    ///
+    /// Nobody logs in to an account that is off. The last administrator who can log in stays on.
+    Disable { name: String },
+    /// Turn an account on again. Its API tokens work again at once.
+    Enable { name: String },
     /// Remove an account, its tokens and its sessions.
     Remove { name: String },
 }
@@ -117,6 +123,12 @@ pub(crate) fn with_store(command: AccountCommand, roots: &Roots, now: i64) -> Re
         } => {
             let verifier = hashed(&password_file)?;
             Box::new(move |store| settle(store, roots, set_password(store, &name, &verifier, now)))
+        }
+        AccountCommand::Disable { name } => {
+            Box::new(move |store| turn(store, roots, &name, true, now))
+        }
+        AccountCommand::Enable { name } => {
+            Box::new(move |store| turn(store, roots, &name, false, now))
         }
         AccountCommand::Remove { name } => Box::new(move |store| remove(store, &name, now)),
     };
@@ -455,7 +467,7 @@ fn change_role(store: &AuthStore, name: &str, role: &str, now: i64) -> Result<()
         // the account that had the name. Saying which account it was is what makes that
         // visible instead of silent. The API acts by identifier for the same reason.
         // Found by review.
-        state::Changed::Applied(account) => {
+        state::Changed::Applied { account, .. } => {
             if account.name == name {
                 println!("{name} has the {} role now", role.label());
             } else {
@@ -474,6 +486,79 @@ fn change_role(store: &AuthStore, name: &str, role: &str, now: i64) -> Result<()
         }
     }
     Ok(())
+}
+
+/// Turn an account off or on. The store decides whether the switch moves, in the transaction that moves it,
+/// so the line says what this command did and nothing that another one did before it.
+fn turn(store: &AuthStore, roots: &Roots, name: &str, off: bool, now: i64) -> Result<(), String> {
+    let account = found(store, name)?;
+    let change = state::Change {
+        disabled: Some(off),
+        ..state::Change::default()
+    };
+    match store
+        .change_account(
+            &account.id,
+            &change,
+            &by_the_command_line(),
+            UnixSeconds::new(now),
+        )
+        .map_err(|error| error.to_string())?
+    {
+        state::Changed::Applied { account, switched } => {
+            // An admin that is on again can be the one that the setup token waits for.
+            if matches!(switched, Some(state::Switched::On { .. })) {
+                settle_setup_token(store, roots);
+            }
+            println!("{}", turned(name, &account, switched));
+            Ok(())
+        }
+        state::Changed::Missing => Err(no_such_account(name)),
+        state::Changed::LastAdministrator => Err(last_administrator(name)),
+        state::Changed::NameTaken => Err(String::from("another account already has that name")),
+    }
+}
+
+/// The line of an account that went off or on, or that already was as asked. It names the account by the
+/// name that it has now, and by `asked` too where a rename landed in between.
+fn turned(asked: &str, account: &state::Account, switched: Option<state::Switched>) -> String {
+    let name = &account.name;
+    let who = match name == asked {
+        true => name.clone(),
+        false => format!("the account that was called {asked} is called {name} now, and it"),
+    };
+    match switched {
+        None => {
+            let state = match account.disabled_at {
+                Some(_) => "off",
+                None => "on",
+            };
+            format!("{who} is {state} already, so nothing changed")
+        }
+        Some(state::Switched::Off { sessions }) => {
+            let sessions = match sessions {
+                0 => String::from("No session was open"),
+                1 => String::from("1 session ended"),
+                many => format!("{many} sessions ended"),
+            };
+            format!(
+                "{who} is off now. {sessions}, and the API tokens of the account rest until \
+                 `tadoru accounts enable {name}`"
+            )
+        }
+        Some(state::Switched::On { tokens }) => {
+            let tokens = match tokens {
+                0 => String::from("It has no API token that works"),
+                1 => String::from("1 API token works again"),
+                many => format!("{many} API tokens work again"),
+            };
+            let password = match account.has_password() {
+                true => "",
+                false => ". It has no password yet, so nobody can log in to it",
+            };
+            format!("{who} is on again. {tokens}{password}")
+        }
+    }
 }
 
 fn set_password(store: &AuthStore, name: &str, verifier: &str, now: i64) -> Result<(), String> {

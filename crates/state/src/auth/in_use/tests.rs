@@ -6,7 +6,8 @@ use tadoru_core::{Acting, Role, UnixSeconds};
 
 use super::{AccountCredential, AccountMark, PasswordChecked, PersonProved, Stood};
 use crate::auth::{
-    Account, AuthStore, Change, Changed, Removed, Replaced, Session, SetUp, Token, TokenKind,
+    Account, AuthStore, Change, Changed, Removed, Replaced, Session, SetUp, Switched, Token,
+    TokenKind,
 };
 use crate::error::StoreError;
 use crate::state_file::STATE_FILE as FILE;
@@ -147,7 +148,7 @@ fn a_token_rests_and_a_session_ends() {
     assert!(store.token_in_use("t-1").unwrap().is_some());
     assert!(store.session_in_use("s-1").unwrap().is_some());
 
-    assert!(matches!(off(&store, &alice, true), Changed::Applied(_)));
+    assert!(matches!(off(&store, &alice, true), Changed::Applied { .. }));
     assert_eq!(now(&store, &alice).disabled_at, Some(NOW));
     assert!(!now(&store, &alice).can_log_in() && now(&store, &alice).has_password());
     assert!(store.token_in_use("t-1").unwrap().is_none());
@@ -157,7 +158,10 @@ fn a_token_rests_and_a_session_ends() {
     );
     assert!(store.session("s-1").unwrap().is_none());
 
-    assert!(matches!(off(&store, &alice, false), Changed::Applied(_)));
+    assert!(matches!(
+        off(&store, &alice, false),
+        Changed::Applied { .. }
+    ));
     assert!(now(&store, &alice).can_log_in());
     assert!(store.token_in_use("t-1").unwrap().is_some());
     assert!(store.session("s-1").unwrap().is_none());
@@ -170,6 +174,88 @@ fn a_token_rests_and_a_session_ends() {
     );
     let acts = store.session_acts(10).unwrap();
     assert_eq!(acts[0].action, "end-session");
+}
+
+/// The change says what the switch did, by the rows of its own transaction. A second switch to the same side
+/// moves nothing: no row, no new mark, no other time. A change that leaves the switch alone says nothing of
+/// it, also for an account that is off. Break: count each row of the sessions, take the switch from what was
+/// asked, or write it again.
+#[test]
+fn a_switch_counts_once_what_it_moved() {
+    let (_dir, store) = store();
+    let _root = made(&store, "root", Role::Admin);
+    let alice = made(&store, "alice", Role::Operator);
+    for id in ["t-1", "t-2"] {
+        store.put_token(&token(id, &alice), &by(), NOW).unwrap();
+    }
+    let ended = Token {
+        expires_at: Some(NOW),
+        ..token("t-3", &alice)
+    };
+    store.put_token(&ended, &by(), NOW).unwrap();
+    open(&store, "s-1", &alice);
+    open(&store, "s-2", &alice);
+    let ran_out = Session {
+        expires_at: NOW,
+        ..session("s-3", &alice)
+    };
+    assert!(store.start_session(&ran_out, &alice.mark, None).unwrap());
+
+    let switched = |change: &Change, at: i64| match store
+        .change_account(&alice.id, change, &by(), UnixSeconds::new(at))
+        .unwrap()
+    {
+        Changed::Applied { account, switched } => {
+            assert_eq!(account, now(&store, &alice), "the account after the change");
+            switched
+        }
+        other => panic!("{other:?}"),
+    };
+    let to = |disabled| Change {
+        disabled: Some(disabled),
+        ..Change::default()
+    };
+    let role = |role| Change {
+        role: Some(role),
+        ..Change::default()
+    };
+    let ends = || {
+        let mut acts = store.session_acts(100).unwrap();
+        acts.retain(|act| act.action == "end-session");
+        acts.len()
+    };
+    let rows = history(&store, &alice).len();
+
+    assert_eq!(switched(&to(false), 2_000), None, "it was on");
+    assert_eq!(switched(&role(Role::Viewer), 2_000), None);
+    assert_eq!(history(&store, &alice).len(), rows + 1, "the role alone");
+    assert_eq!(ends(), 0);
+
+    assert_eq!(
+        switched(&to(true), 3_000),
+        Some(Switched::Off { sessions: 2 })
+    );
+    let off = now(&store, &alice);
+    assert_eq!(switched(&to(true), 4_000), None);
+    assert_eq!(now(&store, &alice), off, "a second one changes nothing");
+    assert_eq!(ends(), 2);
+    assert_eq!(switched(&role(Role::Operator), 4_000), None);
+    assert!(now(&store, &alice).disabled_at.is_some());
+
+    assert_eq!(
+        switched(&to(false), 5_000),
+        Some(Switched::On { tokens: 2 })
+    );
+    assert_eq!(switched(&to(false), 6_000), None);
+    assert_eq!(
+        history(&store, &alice)[rows..],
+        [
+            said("role", Some("viewer")),
+            said("disable", None),
+            said("role", Some("operator")),
+            said("enable", Some("2 API tokens work again"))
+        ]
+    );
 }
 
 /// The rights of a request stand on the credential of the request, in one read. Break: read the account
@@ -335,7 +421,10 @@ fn the_last_administrator_stays_on() {
             .is_admin()
     );
 
-    assert!(matches!(off(&store, &second, true), Changed::Applied(_)));
+    assert!(matches!(
+        off(&store, &second, true),
+        Changed::Applied { .. }
+    ));
     assert_eq!(off(&store, &root, true), Changed::LastAdministrator);
     assert_eq!(
         store.remove_account(&root.id, &by(), NOW).unwrap(),
@@ -493,7 +582,7 @@ fn a_write_asks_again_for_all_that_the_check_stood_on() {
             ..Change::default()
         };
         let changed = store.change_account(id, &change, &by(), NOW).unwrap();
-        assert!(matches!(changed, Changed::Applied(_)), "{changed:?}");
+        assert!(matches!(changed, Changed::Applied { .. }), "{changed:?}");
     };
     type Between<'a> = &'a dyn Fn(&AuthStore, &Connection, &str);
     let nothing: Between<'_> = &|_, _, _| {};

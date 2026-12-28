@@ -70,7 +70,7 @@ pub use auth::{
     Change, Changed, FactorId, ListedSession, LogCut, LoginFrom, NoRandom, NotOpened, NotSealed,
     PasswordChecked, PasswordWrite, PersonProved, Removed, Replaced, SESSION_ACTS_OF_AN_ACCOUNT,
     SESSIONS_OF_AN_ACCOUNT, SealKey, SealedSeed, SealingKey, SecondFactor, Session, SessionAct,
-    SessionAction, SessionsEnded, SetUp, Stood, Token, TokenKind,
+    SessionAction, SessionsEnded, SetUp, Stood, Switched, Token, TokenKind,
 };
 /// The guards of the hooks of a test build that damage the ledger.
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]

@@ -62,6 +62,63 @@ pub(super) fn shared_lines(here: &[state::backup::SharedHere], ended: bool) -> V
     here.iter().map(line).collect()
 }
 
+/// The list of what comes back with the archive of `staged`, for the preview and for the end of the run: when
+/// the archive was finished, then for each part whether it comes from the archive or stays, and what to do
+/// again. A restore brings back what somebody revoked since, and nothing else says so.
+pub(super) fn after_lines(staged: &state::backup::Staged) -> Vec<String> {
+    let mut lines = vec![
+        format!(
+            "the archive was finished at {}. What was revoked or changed after that, or while the \
+             backup ran, has to be done again for each part that comes from the archive:",
+            utc(staged.manifest.created)
+        ),
+        String::from("the configuration comes from the archive, so each setting is the old one"),
+        String::from(match staged.ledger() {
+            Some(_) => {
+                "the ledger comes from the archive, so the history of the changes since then is gone"
+            }
+            None => "the ledger of this node stays, because the archive carries none",
+        }),
+    ];
+    if staged.accounts().is_some() {
+        lines.extend(
+            [
+                "the accounts come from the archive, and each session ends:",
+                "  an account that was turned off since is on again, with its tokens. Turn it off again",
+                "  an account that was removed since is back, and one that was made since is gone",
+                "  a token that was revoked since works again. Revoke it again",
+                "  a password that was changed since is the old one. Change it again",
+                "  a role, a right or a membership that was taken away since is back. Take it away again",
+                "  the history of the accounts and of the sessions since then is gone",
+                "  `tadoru accounts` changes an account before the server starts",
+            ]
+            .map(String::from),
+        );
+    } else {
+        let sealed = staged.sealed.contains(&state::backup::accounts_entry());
+        let why = match sealed {
+            true => "no passphrase opened those of the archive",
+            false => "the archive carries none",
+        };
+        lines.push(format!("the accounts of this node stay, because {why}"));
+    }
+    if staged.brings_secrets() {
+        lines.push(String::from(
+            "the secrets come from the archive, such as the TSIG keys. A secret that was replaced \
+             since is the old one. Replace it again",
+        ));
+    }
+    lines
+}
+
+/// `at` as a date and a time in UTC.
+fn utc(at: tadoru_core::UnixSeconds) -> String {
+    let (days, rest) = (at.value().div_euclid(86_400), at.value().rem_euclid(86_400));
+    let (year, month, day) = tadoru_core::retry::civil_from_days(days);
+    let (hour, minute, second) = (rest / 3600, rest % 3600 / 60, rest % 60);
+    format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02}:{second:02} UTC")
+}
+
 /// What a refusal says of the disk after the run made the roots and took its locks, and before it
 /// puts a file in place.
 pub(super) const ROOTS_STAY: &str = "This run replaced nothing. A root or a lock file that it made \

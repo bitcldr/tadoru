@@ -35,11 +35,18 @@ impl Shared {
             .count()
     }
 
-    /// The text written so far, with the directory of the test named `<dir>`.
+    /// The text written so far, with the directory of the test named `<dir>`, and the time of the
+    /// archive named `<time>`.
     fn text(&self, dir: &Path) -> String {
-        String::from_utf8(self.0.borrow().clone())
+        let text = String::from_utf8(self.0.borrow().clone())
             .unwrap()
-            .replace(&dir.display().to_string(), "<dir>")
+            .replace(&dir.display().to_string(), "<dir>");
+        // The time of the archive, such as `2026-11-27 10:45:12 UTC`.
+        let before = "the archive was finished at ";
+        match text.split_once(before) {
+            Some((head, tail)) => format!("{head}{before}<time>{}", &tail[23..]),
+            None => text,
+        }
     }
 }
 
@@ -111,6 +118,18 @@ const DRY_RUN: &[&str] = &[
     "1 of the rows of the copy change nothing here",
     "a new state file with the accounts of the archive, the serial witness of \
      <dir>/state/state.sqlite and no time in it takes its place, and the old one goes aside",
+    "the archive was finished at <time>. What was revoked or changed after that, or while the \
+     backup ran, has to be done again for each part that comes from the archive:",
+    "the configuration comes from the archive, so each setting is the old one",
+    "the ledger comes from the archive, so the history of the changes since then is gone",
+    "the accounts come from the archive, and each session ends:",
+    "  an account that was turned off since is on again, with its tokens. Turn it off again",
+    "  an account that was removed since is back, and one that was made since is gone",
+    "  a token that was revoked since works again. Revoke it again",
+    "  a password that was changed since is the old one. Change it again",
+    "  a role, a right or a membership that was taken away since is back. Take it away again",
+    "  the history of the accounts and of the sessions since then is gone",
+    "  `tadoru accounts` changes an account before the server starts",
     "nothing was replaced. Run it again with --yes to do it",
 ];
 
@@ -122,6 +141,18 @@ const RUN: &[&str] = &[
     QUERY_LOG_LEFT_OUT,
     "warning: this revision turns blocking off for every client with the setting enabled = false of \
      blocking.toml, and the server warns of it again at its next start",
+    "the archive was finished at <time>. What was revoked or changed after that, or while the \
+     backup ran, has to be done again for each part that comes from the archive:",
+    "the configuration comes from the archive, so each setting is the old one",
+    "the ledger comes from the archive, so the history of the changes since then is gone",
+    "the accounts come from the archive, and each session ends:",
+    "  an account that was turned off since is on again, with its tokens. Turn it off again",
+    "  an account that was removed since is back, and one that was made since is gone",
+    "  a token that was revoked since works again. Revoke it again",
+    "  a password that was changed since is the old one. Change it again",
+    "  a role, a right or a membership that was taken away since is back. Take it away again",
+    "  the history of the accounts and of the sessions since then is gone",
+    "  `tadoru accounts` changes an account before the server starts",
 ];
 
 /// Each step of a dry run and of a run with `--yes` comes after the same lines of the report: the

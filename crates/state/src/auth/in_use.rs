@@ -312,13 +312,12 @@ pub(super) fn switch(
         .map_err(|error| StoreError::failed("turning an account off or on", &error))
 }
 
-/// What the history says of an account that is on again: how many of its tokens work again, or nothing where
-/// none does.
+/// How many API tokens of the account work once it is on.
 pub(super) fn tokens_again(
     transaction: &Transaction<'_>,
     id: &str,
     now: UnixSeconds,
-) -> Result<Option<String>, StoreError> {
+) -> Result<usize, StoreError> {
     let tokens: i64 = transaction
         .query_row(
             "SELECT count(*) FROM tokens
@@ -328,9 +327,15 @@ pub(super) fn tokens_again(
             |row| row.get(0),
         )
         .map_err(|error| StoreError::failed("counting an account's tokens", &error))?;
-    Ok(match tokens {
+    Ok(usize::try_from(tokens).unwrap_or_default())
+}
+
+/// What the history says of an account that is on again: how many of its tokens work again, or nothing where
+/// none does.
+pub(super) fn again_said(tokens: usize) -> Option<String> {
+    match tokens {
         0 => None,
         1 => Some(String::from("1 API token works again")),
         more => Some(format!("{more} API tokens work again")),
-    })
+    }
 }

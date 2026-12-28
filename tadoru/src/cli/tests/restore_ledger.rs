@@ -27,7 +27,7 @@ const ORIGINS: [&str; 3] = ["dynamic-update", "acme", "aging"];
 
 /// One finished row of each origin of the prune, tagged `tag`, with the stamp `stamp`.
 #[cfg(debug_assertions)]
-fn rows(root: &Path, tag: &str, stamp: Option<i64>) {
+pub(super) fn rows(root: &Path, tag: &str, stamp: Option<i64>) {
     let control = state::ControlStore::open(root).unwrap();
     let connection = control.lock_for_tests();
     let stamp = stamp.map_or_else(|| String::from("NULL"), |stamp| stamp.to_string());
@@ -44,7 +44,7 @@ fn rows(root: &Path, tag: &str, stamp: Option<i64>) {
 
 /// The stamp of each row of `tag`, or `None` for a row that is gone.
 #[cfg(debug_assertions)]
-fn stamps(root: &Path, tag: &str) -> Vec<Option<Option<i64>>> {
+pub(super) fn stamps(root: &Path, tag: &str) -> Vec<Option<Option<i64>>> {
     stamps_in(&state::ControlStore::open(root).unwrap(), tag)
 }
 

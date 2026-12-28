@@ -7,7 +7,7 @@ use super::restore_claim::{Claimed, aside_warned, claimed, rooted, setup_checked
 use super::restore_keys::Keys;
 use super::restore_lines::{
     END_OF_A_TAKEOVER_OVER_A_MARKER, END_OF_DRY_RUN, END_OVER_A_MARKER, MARK_STAYS, Previewed,
-    ROOTS_STAY, blocked_restore, blocker_lines, deletion_lines, entry_blocker_lines,
+    ROOTS_STAY, after_lines, blocked_restore, blocker_lines, deletion_lines, entry_blocker_lines,
     finished_first_said, finished_reported, listing, names_of, pending_refusal, query_log_lines,
     refusal_with_yes, refused_or_named, refused_with_yes, reported, restored_storage, shared_lines,
     side_refusal, times_lines, times_refusal, unread_refusal, unread_refusal_under, warned,
@@ -702,6 +702,10 @@ fn after_files(
             report,
             &format!("warning: the restore finished, and {left}"),
         );
+    }
+    // Here and not before: the run said much by now, and this is what is left to do.
+    for line in after_lines(staged) {
+        warned(report, &line);
     }
     Ok(())
 }
@@ -1568,6 +1572,9 @@ fn dry_run(
         for line in *plan {
             reported(report, line)?;
         }
+    }
+    for line in after_lines(staged) {
+        reported(report, &line)?;
     }
     // Replaced, rather than written. The roots and the lock file are there by now,
     // which review was right to call a write. Nothing of the installation was

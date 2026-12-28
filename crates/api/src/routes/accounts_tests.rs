@@ -256,9 +256,20 @@ async fn the_last_administrator_cannot_be_demoted() {
             .unwrap()
     };
 
-    // The harness makes two administrators who can log in, so one can step down.
+    // The harness makes two administrators who can log in, so one can step down. The answer is the account
+    // after the change and no more.
     let (status, body) = call(&router, demote("keeper")).await;
     assert_eq!(status, StatusCode::OK, "{body}");
+    let keeper = auth.account_named("keeper").unwrap().unwrap();
+    assert_eq!(
+        body,
+        format!(
+            r#"{{"id":"{}","name":"keeper","role":"viewer","can_log_in":true,"created_at":{},"updated_at":{}}}"#,
+            keeper.id,
+            keeper.created_at.value(),
+            keeper.updated_at.value()
+        )
+    );
 
     // The last one cannot.
     let (status, body) = call(&router, demote("tester")).await;

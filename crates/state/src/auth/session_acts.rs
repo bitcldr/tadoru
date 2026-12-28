@@ -143,15 +143,15 @@ pub(super) fn write_act(
 }
 
 /// End every session of `account` and write a row for each that still counted at `now`, inside the
-/// write that ends them. A session that ran out before ended by itself.
+/// write that ends them. A session that ran out before ended by itself. It gives the count of the rows.
 pub(super) fn end_sessions(
     transaction: &Transaction<'_>,
     account: &str,
     by: &Acting,
     now: UnixSeconds,
-) -> Result<(), StoreError> {
+) -> Result<usize, StoreError> {
     actor_fits(by)?;
-    transaction
+    let ended = transaction
         .execute(
             "INSERT INTO session_acts
                  (at, action, object, detail, actor, actor_name, how, credential, client)
@@ -171,7 +171,7 @@ pub(super) fn end_sessions(
         .map_err(|error| StoreError::failed("recording the end of the sessions", &error))?;
     transaction
         .execute("DELETE FROM sessions WHERE account = ?1", params![account])
-        .map(drop)
+        .map(|_| ended)
         .map_err(|error| StoreError::failed("ending an account's sessions", &error))
 }
 

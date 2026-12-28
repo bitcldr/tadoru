@@ -187,6 +187,10 @@ mod proxy_routes;
 /// A restore against the commands that can run beside it.
 #[cfg(target_os = "linux")]
 mod restore_accounts;
+/// The list of what comes back with an archive.
+#[cfg(debug_assertions)]
+#[cfg(target_os = "linux")]
+mod restore_after;
 /// A restore on its build, with the files of the node kept until the mark.
 #[cfg(debug_assertions)]
 #[cfg(target_os = "linux")]

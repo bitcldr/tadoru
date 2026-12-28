@@ -539,3 +539,198 @@ fn an_account_command_after_a_crash_in_a_publication_refuses_where_a_marker_stan
     );
     assert!(!refused_at.contains(&0), "{refused_at:?}");
 }
+
+fn turn_off(name: &str) -> AccountCommand {
+    AccountCommand::Disable {
+        name: name.to_string(),
+    }
+}
+
+fn turn_on(name: &str) -> AccountCommand {
+    AccountCommand::Enable {
+        name: name.to_string(),
+    }
+}
+
+/// The actor, the action and the detail of each row about bob after his first one, oldest first.
+fn switches_of_bob(store: &AuthStore) -> Vec<(String, state::AccountAction, Option<String>)> {
+    let bob = store.account_named("bob").unwrap().unwrap();
+    let mut rows = store.account_changes(100).unwrap();
+    rows.retain(|row| row.account == bob.id);
+    rows.reverse();
+    rows.into_iter()
+        .filter(|row| {
+            matches!(
+                row.action,
+                Some(state::AccountAction::Disable | state::AccountAction::Enable)
+            )
+        })
+        .map(|row| (row.actor, row.action.unwrap(), row.detail))
+        .collect()
+}
+
+/// `disable` and `enable` beside a store that a server holds open: its next read of the session and of the
+/// token is refused, and only the token comes back. A second run of each changes nothing and is no error.
+/// Break: have a command take a lock that the server holds, or write the switch a second time.
+#[test]
+fn an_account_goes_off_and_on_beside_a_server() {
+    let (_dir, roots, _) = two_accounts();
+    let server = AuthStore::open(&roots.state.path).unwrap();
+    let bob = server.account_named("bob").unwrap().unwrap();
+    token_of(&server, "bob-1", &bob);
+    let session = state::Session {
+        id: String::from("s-1"),
+        verifier: String::from("hashed"),
+        account: bob.id.clone(),
+        csrf: String::from("forgery-token"),
+        created_at: UnixSeconds::new(100),
+        expires_at: UnixSeconds::new(9_000),
+    };
+    assert!(server.start_session(&session, &bob.mark, None).unwrap());
+
+    for at in [200, 201] {
+        with_store(turn_off("bob"), &roots, at).unwrap();
+        assert!(server.session_in_use("s-1").unwrap().is_none());
+        assert!(server.token_in_use("bob-1").unwrap().is_none());
+        let bob = server.account_named("bob").unwrap().unwrap();
+        assert_eq!(bob.disabled_at, Some(UnixSeconds::new(200)));
+    }
+    for at in [300, 301] {
+        with_store(turn_on("bob"), &roots, at).unwrap();
+        assert!(server.session_in_use("s-1").unwrap().is_none());
+        assert!(server.token_in_use("bob-1").unwrap().is_some());
+    }
+    let cli = || AccountChange::CLI.to_string();
+    assert_eq!(
+        switches_of_bob(&server),
+        [
+            (cli(), state::AccountAction::Disable, None),
+            (
+                cli(),
+                state::AccountAction::Enable,
+                Some(String::from("1 API token works again"))
+            )
+        ]
+    );
+}
+
+/// The last administrator stays on from the host too, and a name with no account is refused. Break: turn the
+/// account off by a write of the command.
+#[test]
+fn the_host_does_not_turn_the_last_administrator_off() {
+    let (_dir, roots, _) = two_accounts();
+    let refused = with_store(turn_off("alice"), &roots, 200).unwrap_err();
+    assert_eq!(refused, last_administrator("alice"));
+    let store = AuthStore::open(&roots.state.path).unwrap();
+    let alice = store.account_named("alice").unwrap().unwrap();
+    assert_eq!(alice.disabled_at, None);
+    for command in [turn_off("carol"), turn_on("carol")] {
+        let refused = with_store(command, &roots, 200).unwrap_err();
+        assert_eq!(refused, "carol has no account");
+    }
+
+    // With a second administrator she can go off, and that one is then the last.
+    with_store(promote_bob(), &roots, 300).unwrap();
+    with_store(turn_off("alice"), &roots, 300).unwrap();
+    let refused = with_store(turn_off("bob"), &roots, 300).unwrap_err();
+    assert_eq!(refused, last_administrator("bob"));
+}
+
+/// An admin that is on again can administer, so the setup token that a start left goes. An account that
+/// already was on changes nothing, the token too. Break: leave the token, or take it away each time.
+#[test]
+fn an_admin_that_is_on_again_ends_the_setup_token() {
+    let (_dir, roots, _) = two_accounts();
+    with_store(promote_bob(), &roots, 200).unwrap();
+    with_store(turn_off("bob"), &roots, 200).unwrap();
+    let token = api::setup::path(&roots.state.path);
+    std::fs::write(&token, "a token that a start left").unwrap();
+    with_store(turn_on("alice"), &roots, 300).unwrap();
+    assert!(token.exists(), "alice was on");
+    with_store(turn_on("bob"), &roots, 300).unwrap();
+    assert!(!token.exists());
+}
+
+/// Each line of the two commands, whole: it holds the name of the account and a count, and nothing that
+/// proves the account. Break: leave a count out, or say of an account that did not move that it moved.
+#[test]
+fn the_line_of_a_switch_says_what_moved() {
+    let (_dir, roots, _) = two_accounts();
+    let store = AuthStore::open(&roots.state.path).unwrap();
+    let on = store.account_named("bob").unwrap().unwrap();
+    let off = state::Account {
+        disabled_at: Some(UnixSeconds::new(200)),
+        ..on.clone()
+    };
+    let empty = state::Account {
+        verifier: None,
+        ..on.clone()
+    };
+    let rest = "and the API tokens of the account rest until `tadoru accounts enable bob`";
+    let went = |sessions| Some(state::Switched::Off { sessions });
+    let came = |tokens| Some(state::Switched::On { tokens });
+    for (asked, account, switched, line) in [
+        (
+            "bob",
+            &off,
+            None,
+            String::from("bob is off already, so nothing changed"),
+        ),
+        (
+            "bob",
+            &on,
+            None,
+            String::from("bob is on already, so nothing changed"),
+        ),
+        (
+            "bob",
+            &off,
+            went(0),
+            format!("bob is off now. No session was open, {rest}"),
+        ),
+        (
+            "bob",
+            &off,
+            went(1),
+            format!("bob is off now. 1 session ended, {rest}"),
+        ),
+        (
+            "bob",
+            &off,
+            went(2),
+            format!("bob is off now. 2 sessions ended, {rest}"),
+        ),
+        (
+            "bob",
+            &on,
+            came(0),
+            String::from("bob is on again. It has no API token that works"),
+        ),
+        (
+            "bob",
+            &on,
+            came(1),
+            String::from("bob is on again. 1 API token works again"),
+        ),
+        (
+            "bob",
+            &empty,
+            came(2),
+            String::from(
+                "bob is on again. 2 API tokens work again. It has no password yet, so nobody can \
+                 log in to it",
+            ),
+        ),
+        (
+            "rob",
+            &on,
+            came(1),
+            String::from(
+                "the account that was called rob is called bob now, and it is on again. 1 API \
+                 token works again",
+            ),
+        ),
+    ] {
+        assert_eq!(turned(asked, account, switched), line);
+    }
+}

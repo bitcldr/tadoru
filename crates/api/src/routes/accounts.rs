@@ -241,7 +241,7 @@ pub(super) async fn patch_account(
         tokio::task::spawn_blocking(move || {
             let _held = held.begin();
             let changed = auth.change_account(&id, &change, &by, now);
-            if matches!(changed, Ok(state::Changed::Applied(_))) {
+            if matches!(changed, Ok(state::Changed::Applied { .. })) {
                 settle_setup_token(&root, &auth);
             }
             changed
@@ -253,7 +253,9 @@ pub(super) async fn patch_account(
         // than a second read afterwards. The second read answered 404 for a change
         // that had happened, whenever somebody removed the account in between, and it
         // could answer with another request's state. Found by review.
-        Ok(Ok(state::Changed::Applied(changed))) => {
+        Ok(Ok(state::Changed::Applied {
+            account: changed, ..
+        })) => {
             tracing::info!(target: "api::routes", by = %caller.name, user = %changed.name, "an account changed");
             Json(AccountRow::from(&changed)).into_response()
         }
