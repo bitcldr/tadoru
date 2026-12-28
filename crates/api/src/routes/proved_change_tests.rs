@@ -407,6 +407,132 @@ async fn a_first_try_with_no_proof_keeps_the_code_of_its_repeat() {
     assert!(changes.of.is_good(&typed));
 }
 
+/// A first try with no proof waits behind another change, so it has no row when its repeat comes with a proof. It
+/// lands before the proof is judged. The repeat gets its answer and keeps its code. Break: no second look for a
+/// stored answer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_first_try_that_lands_late_keeps_the_code_of_its_repeat() {
+    let hold = Arc::new(Hold::default());
+    let (dir, state, _, _, _) = crate::testing::served_holding(Role::Admin, Arc::clone(&hold));
+    let mut changes = Changes::on(Coded::on(dir, state, true));
+    let writing = Arc::clone(&changes.of.state.writing);
+    let taken = move || crate::WRITING_AT_ONCE - writing.available_permits();
+    let entered = hold.entered.load(Ordering::SeqCst);
+    let held = Held::new(&hold);
+    let other = changes.node(r#"{"udp_workers":4}"#, None, None);
+    let other = changes.of.send(other);
+    let waits = crate::testing::within(Duration::from_secs(20), || {
+        hold.entered.load(Ordering::SeqCst) > entered
+    });
+    assert!(waits.await, "the other change did not reach the applier");
+    let body = r#"{"udp_workers":3}"#;
+    let first = changes.node(body, Some("k1"), None);
+    let first = changes.of.send(first);
+    let waits = crate::testing::within(Duration::from_secs(20), || taken() == 2);
+    assert!(waits.await, "the first try does not wait");
+    let (live, both) = (Arc::clone(&changes.of.state.live), changes.new + 2);
+    hooks::after_the_look(&changes.of.tester, move |_| {
+        let late = Instant::now() + Duration::from_secs(20);
+        while live.revision() != both && Instant::now() < late {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    });
+    let typed = recovery_text();
+    let good = header(PASSWORD, Some(&typed));
+    let again = changes.node(body, Some("k1"), Some(&good));
+    let again = changes.of.send(again);
+    let waits = crate::testing::within(Duration::from_secs(20), || taken() == 3);
+    assert!(waits.await, "the repeat does not look");
+    drop(held);
+    for sent in [other, first, again] {
+        let answer = sent.await.unwrap();
+        assert_eq!(answer.0, StatusCode::OK, "{answer:?}");
+    }
+    assert_eq!(changes.revision(), both);
+    assert!(changes.of.is_good(&typed));
+}
+
+/// The look at what a change needs holds a place among the changes, also after its client went away. Past the bound
+/// a request gets `too-many-changes`, and one that waits gets `out-of-time`, both with no proof judged. Breaks: the
+/// look takes no place; it waits with no deadline.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_looks_of_changes_with_a_proof_have_a_bound() {
+    let hold = Arc::new(Hold::default());
+    let (dir, mut state, _, _, _) = crate::testing::served_holding(Role::Admin, Arc::clone(&hold));
+    let server = crate::Waits::SERVER;
+    state.waits = crate::Waits::of_a_test(server.body(), Duration::from_secs(2), server.request());
+    let mut changes = Changes::on(Coded::on(dir, state, true));
+    let writing = Arc::clone(&changes.of.state.writing);
+    let taken = move || crate::WRITING_AT_ONCE - writing.available_permits();
+    let entered = hold.entered.load(Ordering::SeqCst);
+    let held = Held::new(&hold);
+    let other = changes.node(r#"{"udp_workers":3}"#, None, None);
+    let other = changes.of.send(other);
+    let waits = crate::testing::within(Duration::from_secs(20), || {
+        hold.entered.load(Ordering::SeqCst) > entered
+    });
+    assert!(waits.await, "the other change did not reach the applier");
+    let typed = recovery_text();
+    let good = header(PASSWORD, Some(&typed));
+    let stays = changes.node(URL, None, Some(&good));
+    let stays = changes.of.send(stays);
+    let is_second = crate::testing::within(Duration::from_secs(1), || taken() == 2);
+    assert!(is_second.await, "the look has no place");
+    for at in 2..crate::WRITING_AT_ONCE {
+        let next = changes.node(URL, None, Some(&good));
+        let next = changes.of.send(next);
+        let has_place = crate::testing::within(Duration::from_secs(20), || taken() > at);
+        assert!(has_place.await, "{at}");
+        next.abort();
+        let _ = next.await;
+        assert_eq!(taken(), at + 1, "the place went with the client");
+    }
+    for _ in 0..3 {
+        let more = changes.node(URL, None, Some(&good));
+        let answer = changes.ask_under(&held, more).await;
+        let full = StatusCode::SERVICE_UNAVAILABLE;
+        assert!(is(&answer, full, "too-many-changes"), "{answer:?}");
+    }
+    let late = tokio::time::timeout(Duration::from_secs(20), stays).await;
+    let late = late.expect("the look has a deadline").unwrap();
+    assert!(
+        is(&late, StatusCode::SERVICE_UNAVAILABLE, "out-of-time"),
+        "{late:?}"
+    );
+    assert_eq!((changes.of.failures(), changes.of.charged()), (0, 0));
+    drop(held);
+    assert!(other.await.is_ok());
+    let free = crate::testing::within(Duration::from_secs(20), || taken() == 0);
+    assert!(free.await, "the places did not come back");
+    assert!(changes.of.is_good(&typed));
+}
+
+/// A key that somebody pasted as the name of a setting is in no answer, no row and no health, also where the change
+/// runs in a task of its own. The control names no setting of transfers, and its text is there. Break: the task does
+/// not take the mark of the request with it.
+#[tokio::test]
+async fn a_pasted_key_with_a_right_proof_is_in_no_row() {
+    const PASTED: &str = "tadoru-sentinel-t6b";
+    for (value, shows) in [("transfer", false), ("x", true)] {
+        let mut changes = Changes::new();
+        let good = header(PASSWORD, Some(&recovery_text()));
+        let rows = changes.rows();
+        let body = format!(r#"{{"{PASTED}": "{value}"}}"#);
+        let asked = changes.node(&body, Some("k1"), Some(&good));
+        let answer = changes.ask(asked).await;
+        assert!(answer.0.is_client_error(), "{answer:?}");
+        assert_eq!(answer.1.contains(PASTED), shows, "{answer:?}");
+        assert_eq!(changes.rows(), rows + 1, "the refusal has no row");
+        let audit = changes.of.state.config.audit(UnixSeconds::new(0), 100);
+        let audit = format!("{:?}", audit.unwrap());
+        assert_eq!(audit.contains(PASTED), shows, "{audit}");
+        let health = signed().uri("/api/health").body(Body::empty()).unwrap();
+        let health = changes.ask(health).await;
+        assert!(health.1.contains("last_failure"), "{health:?}");
+        assert_eq!(health.1.contains(PASTED), shows, "{health:?}");
+    }
+}
+
 /// At the bound of the places, a change with a proof gets `changes-busy` and keeps its code. A refused change gives
 /// its place back.
 #[tokio::test]

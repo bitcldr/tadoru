@@ -648,7 +648,8 @@ tokens for `made_by`, and revoke what you no longer want.
 ## Your password again
 
 Some changes last longer than your session, and a stolen session cookie or API token must not make them. So they
-need the current password of your own account again, in the object `proof` of the body:
+need the current password of your own account again. Most of them take it in the object `proof` of the body, and the
+changes of the configuration in the last point take it [in a header](#a-proof-in-a-header):
 
 ```json
 {"role": "admin", "proof": {"password": "a long enough passphrase"}}
@@ -673,7 +674,7 @@ the role `admin` just before you add a member to it, the answer asks for the pro
 
 Where the proof does not stand, the server changes nothing and answers in one of these ways:
 
-- `403 proof-needed` with `setting` set to `proof`: you have a session, and the body has no `proof`. Send the request
+- `403 proof-needed` with `setting` set to `proof`: you have a session, and the request has no proof. Send the request
   again with it.
 - `403 proof-needed` with no `setting`: an API token asked. It cannot make this change, even with the right password.
   Log in, and use the session.
@@ -685,6 +686,8 @@ Where the proof does not stand, the server changes nothing and answers in one of
   [The code of a second factor](#the-code-of-a-second-factor) says. The password is right, but for `invalid-code`,
   which comes before the server checks it. Your session goes on.
 - `401` with no `setting`: your account, your role or your session changed during the request. Log in again.
+
+### A proof in a header
 
 The changes of the configuration in the last point take the proof in a header, because the body can be a whole file.
 The header `Tadoru-Proof` has the same JSON object in base64url, with no padding:
@@ -701,14 +704,17 @@ again with the same `Idempotency-Key`: a change that landed gives its answer wit
 the answer is `503 still-writing`, and no proof is used. If a proxy in front of the server writes headers to its log,
 leave out `Tadoru-Proof` there, beside `Cookie` and `Authorization`.
 
-A proof that comes is always checked and used, also where the change does not need it. So a wrong password in `proof`
-refuses a new display name too. Only a change of your own password takes no `proof`, because `current` is the proof
-there. It answers `422 proof-not-taken` and checks no password.
+A proof that comes is always checked and used, also where the change does not need it, but for a repeat with the same
+`Idempotency-Key` that has its answer already. So a wrong password in `proof` refuses a new display name too.
+Only a change of your own password takes no `proof`, because `current` is the proof there. It answers
+`422 proof-not-taken` and checks no password.
 
 On the host, some of these changes need no proof, because whoever runs a command there can write the file of the
 accounts. `tadoru accounts add` makes an account with any role and a first password, `role` changes the role,
 `password` sets the password of any account, and `enable` turns an account on. No command makes an API token or changes
-a group. A program on the management socket cannot make them with the word of the kernel alone.
+a group. A program on the management socket cannot make these changes with the word of the kernel alone. The changes
+of the configuration in the last point are the exception: the user of the server and root can write its files, so
+their requests on the socket need no proof.
 
 ## Changing an account
 

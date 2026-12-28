@@ -232,6 +232,20 @@ pub(crate) fn withheld_now() -> bool {
     WITHHELD.try_with(|_| ()).is_ok()
 }
 
+/// `work` with what [`withhold`] set for the request that runs now. A task of its own has none of it, so a route
+/// whose change runs in one wraps the work here before it starts the task.
+pub(crate) fn carried<F: std::future::Future>(
+    work: F,
+) -> impl std::future::Future<Output = F::Output> {
+    let set = WITHHELD.try_with(|setting| *setting).ok();
+    async move {
+        match set {
+            Some(setting) => WITHHELD.scope(setting, work).await,
+            None => work.await,
+        }
+    }
+}
+
 /// The refusal that a route records under a key, and its summary, where the request runs under
 /// [`withhold`] with a body that names a setting of transfers over TLS: the refusal in fixed
 /// words ([`fixed`]), and a summary that names the file of `identity` alone. Every other request

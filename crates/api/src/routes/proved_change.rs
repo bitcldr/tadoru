@@ -15,10 +15,11 @@ use tadoru_core::rights::{Touched, Word};
 use tadoru_core::{Again, UnixSeconds};
 
 use super::code::{Takes, Whence};
+use super::login::hooks;
 use super::proof::{self, Person};
 use super::{
     Change, Held, Refinement, Step, Warned, change_with, id_of, keyed_id, moving, now_seconds,
-    out_of_time, refused,
+    out_of_time, refused, too_many_changes,
 };
 use crate::auth::{self, Caller, How};
 use crate::changes_running::{NoPlace, Place};
@@ -107,7 +108,9 @@ async fn applied(
         } else if state.bodies.running().runs(&command.id) {
             return Err(runs(&command));
         }
-        if let Some(answer) = stored(state, caller, &command, shown.is_some()).await? {
+        if let Some(answer) =
+            stored(state, caller, &command, shown.is_some(), charge.as_ref()).await?
+        {
             return Ok(answer);
         }
     }
@@ -129,7 +132,15 @@ async fn applied(
         ));
     };
 
-    let word = needed(state, caller, command, keyed).await?;
+    let word = needed(state, caller, &command, keyed, (until, charge.as_ref())).await?;
+    hooks::looked(&state.auth, &caller.id);
+    // A first try with no proof has no place, and it can land while the look above waits for the applier. One
+    // window stays: a first try that waits behind that look lands after this one, and then the code is used up
+    // for a change that is there. A place for each keyed change closes it, but then an ordinary repeat gets a 503
+    // in place of its answer.
+    if keyed && let Some(answer) = stored(state, caller, &command, true, charge.as_ref()).await? {
+        return Ok(answer);
+    }
     let read = proof::read(shown, takes_for(word))?;
     let held = charge.clone().map(axum::Extension);
     let Person { proved, attempt } = proof::proved_by(state, caller, whence, held, read).await?;
@@ -182,7 +193,9 @@ async fn applied(
             change_with(&state, &headers, change, Some(proved)).await,
         ))
     };
-    proof::ended(auth::to_its_end(work).await)?
+    // The task has none of what this request set for its thread. The budget of the reads goes with it, and so
+    // must the mark of a body whose text no row may hold. The crate sets nothing else.
+    proof::ended(auth::to_its_end(crate::pin_shape::carried(work)).await)?
 }
 
 fn answered(step: Step) -> Response {
@@ -201,10 +214,13 @@ async fn stored(
     caller: &Caller,
     command: &Arc<Command>,
     with_proof: bool,
+    charge: Option<&Arc<Charge>>,
 ) -> Result<Option<Response>, Problem> {
     let config = Arc::clone(&state.config);
     let asked = Arc::clone(command);
+    let keep = charge.cloned();
     let read = tokio::task::spawn_blocking(move || {
+        let _keep = keep;
         let found = config.early().stored_for(&asked)?;
         let waits = matches!(found, Some(CommandError::Unfinished { .. }))
             && !with_proof
@@ -232,24 +248,34 @@ async fn stored(
     }
 }
 
-/// The word that `command` needs, as the state is now.
+/// The word that `command` needs, as the state is now. It waits for the applier as a change does, so it holds a
+/// place among the changes and the charge of its body until it ends, also past the end of the request.
 async fn needed(
     state: &ApiState,
     caller: &Caller,
-    command: Arc<Command>,
+    command: &Arc<Command>,
     keyed: bool,
+    (until, charge): (tokio::time::Instant, Option<&Arc<Charge>>),
 ) -> Result<Word, Problem> {
-    let config = Arc::clone(&state.config);
+    let Ok(place) = state.writing.clone().try_acquire_owned() else {
+        return Err(too_many_changes());
+    };
+    let (config, command) = (Arc::clone(&state.config), Arc::clone(command));
+    let keep = charge.cloned();
     let again = match keyed {
         true => Again::Never,
         false => Again::Always,
     };
     let asked = tokio::task::spawn_blocking(move || {
+        let (_place, _keep) = (place, keep);
         config
             .early()
             .word_for(&command, again, UnixSeconds::new(now_seconds()))
     });
-    match asked.await {
+    let Ok(asked) = tokio::time::timeout_at(until, asked).await else {
+        return Err(out_of_time());
+    };
+    match asked {
         Ok(Ok(word)) => Ok(word),
         Ok(Err(error)) => {
             caller.heard(state, &error);

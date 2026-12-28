@@ -238,6 +238,8 @@ pub(super) mod hooks {
     static LATE: Mutex<Vec<Late>> = Mutex::new(Vec::new());
     /// What runs once after the judge of the code, before the write.
     static JUDGED: Mutex<Vec<Late>> = Mutex::new(Vec::new());
+    /// What runs once between the look at what a change needs and the judge of its proof.
+    static LOOKED: Mutex<Vec<Late>> = Mutex::new(Vec::new());
     /// What runs once after the new hash of the password of a good login, before its write.
     static AGAIN: Mutex<Vec<Late>> = Mutex::new(Vec::new());
     /// The id of each account that such a hash was made for.
@@ -262,6 +264,13 @@ pub(super) mod hooks {
 
     pub(crate) fn after_the_judge(id: &str, late: impl FnOnce(&state::AuthStore) + Send + 'static) {
         kept(&JUDGED).push(Late {
+            account: id.to_owned(),
+            run: Box::new(late),
+        });
+    }
+
+    pub(crate) fn after_the_look(id: &str, late: impl FnOnce(&state::AuthStore) + Send + 'static) {
+        kept(&LOOKED).push(Late {
             account: id.to_owned(),
             run: Box::new(late),
         });
@@ -296,6 +305,10 @@ pub(super) mod hooks {
         run(&JUDGED, store, id);
     }
 
+    pub(crate) fn looked(store: &state::AuthStore, id: &str) {
+        run(&LOOKED, store, id);
+    }
+
     fn run(waiting: &'static Mutex<Vec<Late>>, store: &state::AuthStore, id: &str) {
         let late = {
             let mut waiting = kept(waiting);
@@ -326,6 +339,9 @@ pub(super) mod hooks {
 
     #[inline(always)]
     pub(crate) fn judged(_: &state::AuthStore, _: &str) {}
+
+    #[inline(always)]
+    pub(crate) fn looked(_: &state::AuthStore, _: &str) {}
 
     #[inline(always)]
     pub(crate) fn hashed_again(_: &state::AuthStore, _: &str) {}
