@@ -114,26 +114,6 @@ struct Seen {
     slack: Option<u64>,
 }
 
-impl Seen {
-    fn add(&mut self, other: Seen) {
-        self.batches += other.batches;
-        self.stamped += other.stamped;
-        self.capped += other.capped;
-        self.deleted += other.deleted;
-        self.early += other.early;
-        self.past_hold += other.past_hold;
-        self.held_due += other.held_due;
-        self.rewrites += other.rewrites;
-        self.releases += other.releases;
-        self.reboots += other.reboots;
-        self.more += other.more;
-        self.slack = match (self.slack, other.slack) {
-            (Some(one), Some(two)) => Some(one.min(two)),
-            (one, two) => one.or(two),
-        };
-    }
-}
-
 impl Run {
     fn new(seed: u64) -> Self {
         let (dir, manager) = manager();
@@ -448,31 +428,78 @@ fn run(seed: u64, steps: usize) -> Seen {
     }
 }
 
-/// The four suites over 8 random runs of 200 steps each. Over the 8, each hard case comes up often
-/// enough to matter, before the last process. Breaks: the cap left out, which fails convergence
-/// after a frame ahead; the stamp left out, which fails progress; and the start hold left out,
-/// which fails safety after a restart.
-#[test]
-fn the_ledger_keeps_safety_progress_convergence_and_deletion() {
-    let mut all = Seen::default();
-    for seed in 1..=8 {
-        all.add(run(seed, 200));
+/// The name of a case, how often it has to come up, and its count.
+type Case = (&'static str, usize, fn(&Seen) -> usize);
+
+/// The cases that [`Seen`] counts and how often each has to come up over all seeds, before the last
+/// process, so a suite that checks nothing is seen.
+const CASES: [Case; 10] = [
+    ("batches", 500, |seen| seen.batches),
+    ("stamps", 1_000, |seen| seen.stamped),
+    ("caps", 10, |seen| seen.capped),
+    ("deletes before the last process", 100, |seen| seen.early),
+    ("batches past the hold", 50, |seen| seen.past_hold),
+    ("checks with a held add below the cutoff", 5, |seen| {
+        seen.held_due
+    }),
+    ("rows written again after a stamp", 5, |seen| seen.rewrites),
+    ("held adds let go after a stamp", 2, |seen| seen.releases),
+    ("reboots", 2, |seen| seen.reboots),
+    ("batches that said more", 10, |seen| seen.more),
+];
+
+/// The four suites over a random run of 200 steps for `seed`, where each case of [`CASES`] comes up
+/// `least` times or more.
+fn suites(seed: u64, least: [usize; 10]) {
+    let seen = run(seed, 200);
+    for ((case, _, count), least) in CASES.iter().zip(least) {
+        assert!(count(&seen) >= least, "{case}: under {least}, {seen:?}");
     }
-    for (case, seen, least) in [
-        ("batches", all.batches, 500),
-        ("stamps", all.stamped, 1_000),
-        ("caps", all.capped, 10),
-        ("deletes before the last process", all.early, 100),
-        ("batches past the hold", all.past_hold, 50),
-        ("checks with a held add below the cutoff", all.held_due, 5),
-        ("rows written again after a stamp", all.rewrites, 5),
-        ("held adds let go after a stamp", all.releases, 2),
-        ("reboots", all.reboots, 2),
-        ("batches that said more", all.more, 10),
-    ] {
-        assert!(seen >= least, "{case}: {seen} < {least}, {all:?}");
+    assert!(seen.slack.is_some(), "{seen:?}");
+}
+
+/// The four suites over 8 random runs, one test for each seed. Breaks: the cap left out, which fails
+/// convergence after a frame ahead; the stamp left out, which fails progress; and the start hold left
+/// out, which fails safety after a restart.
+mod the_ledger_keeps_safety_progress_convergence_and_deletion {
+    use super::CASES;
+
+    macro_rules! seeds {
+        ($($test:ident: $seed:literal, $least:expr;)*) => {
+            $(
+                #[test]
+                fn $test() {
+                    super::suites($seed, $least);
+                }
+            )*
+
+            /// Each seed with its share of each case.
+            const SHARES: &[(u64, [usize; 10])] = &[$(($seed, $least)),*];
+        };
     }
-    assert!(all.slack.is_some(), "{all:?}");
+
+    // The runs are the same each time, so a share is what the run of its seed reaches or less.
+    seeds! {
+        with_seed_1: 1, [65, 125, 2, 50, 8, 1, 1, 1, 1, 2];
+        with_seed_2: 2, [65, 125, 2, 50, 8, 1, 1, 1, 1, 2];
+        with_seed_3: 3, [65, 125, 2, 50, 8, 0, 1, 0, 0, 2];
+        with_seed_4: 4, [65, 125, 2, 50, 2, 0, 1, 0, 1, 2];
+        with_seed_5: 5, [65, 125, 2, 0, 0, 0, 1, 0, 1, 0];
+        with_seed_6: 6, [65, 125, 2, 50, 10, 2, 1, 0, 0, 1];
+        with_seed_7: 7, [65, 125, 2, 50, 4, 1, 1, 0, 1, 1];
+        with_seed_8: 8, [65, 125, 2, 50, 10, 2, 1, 1, 1, 1];
+    }
+
+    /// Each hard case comes up often enough to matter over all seeds, and each seed runs once.
+    /// Breaks: a seed left out, a seed that two tests run, and a share that is too small.
+    #[test]
+    fn the_shares_of_the_seeds_make_each_case() {
+        assert!(SHARES.iter().map(|(seed, _)| *seed).eq(1..=8));
+        for (at, (case, least, _)) in CASES.iter().enumerate() {
+            let all: usize = SHARES.iter().map(|(_, share)| share[at]).sum();
+            assert!(all >= *least, "{case}: {all} < {least}");
+        }
+    }
 }
 
 /// The margin of 1 hour covers a monotonic clock 500 ppm fast, the edge of the clock assumption of

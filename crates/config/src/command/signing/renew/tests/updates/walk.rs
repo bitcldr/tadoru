@@ -16,8 +16,8 @@
 //!
 //! A stop of the server is a panic at a hook here, not the end of a process.
 //!
-//! A panic names its seed and lists the steps. `TADORU_WALK_SEED=N` runs that seed alone, and
-//! `TADORU_WALK_STEPS` sets the count of steps. The draws come from the seed only: keys, signatures
+//! A panic names its seed and lists the steps. For [`a_long_walk_of_writes_faults_and_restarts`],
+//! `TADORU_WALK_SEED=N` runs that seed alone, and `TADORU_WALK_STEPS` sets the count of steps. The draws come from the seed only: keys, signatures
 //! and journal ids are new in each run, and no draw depends on them.
 
 use std::collections::BTreeMap;
@@ -38,10 +38,6 @@ use crate::command::{Freeze, Thaw, ThawSerial};
 /// Whether a checkpoint of a signed zone that is not frozen works. Either way it changes no answer.
 const CHECKPOINT_WORKS: bool = true;
 
-/// The seeds of the run of each build. Together they reach each step, each fault and each break
-/// that the test names. Three seeds are here for one break each: 6 catches a start that moves no
-/// row, 14 a version that serves before its frame is proven, and 16 a SERVFAIL in a doubt.
-const SEEDS: [u64; 9] = [0, 1, 2, 3, 4, 5, 6, 14, 16];
 /// The steps of one seed.
 const STEPS: usize = 60;
 
@@ -86,6 +82,21 @@ const OPS: [(Op, u32); 16] = [
     (Op::Thaw, 4),
     (Op::Checkpoint, 2),
     (Op::Restart, 5),
+];
+
+/// The steps that take effect at least once over all seeds: each kind of write, the freeze and the
+/// thaw.
+const TAKE_EFFECT: [Op; 10] = [
+    Op::UpdateAdd,
+    Op::UpdateDelete,
+    Op::ApiAdd,
+    Op::ApiRemove,
+    Op::AcmeAdd,
+    Op::AcmeRemove,
+    Op::Sweep,
+    Op::Time,
+    Op::Freeze,
+    Op::Thaw,
 ];
 
 #[derive(Debug, Clone, Copy)]
@@ -288,7 +299,8 @@ impl Drop for Walk<'_> {
     fn drop(&mut self) {
         if std::thread::panicking() {
             eprintln!(
-                "seed {}: the steps (TADORU_WALK_SEED={} runs them again):\n{}",
+                "seed {}: the steps (`a_long_walk_of_writes_faults_and_restarts` with TADORU_WALK_SEED={} \
+                 runs them again):\n{}",
                 self.seed,
                 self.seed,
                 self.log.join("\n")
@@ -1034,18 +1046,7 @@ fn walks(seeds: impl IntoIterator<Item = u64>, steps: usize) {
     }
     // So each step was drawn, each fault was armed and each kind of answer came, and each kind of
     // write, the freeze and the thaw took effect at least once.
-    for op in [
-        Op::UpdateAdd,
-        Op::UpdateDelete,
-        Op::ApiAdd,
-        Op::ApiRemove,
-        Op::AcmeAdd,
-        Op::AcmeRemove,
-        Op::Sweep,
-        Op::Time,
-        Op::Freeze,
-        Op::Thaw,
-    ] {
+    for op in TAKE_EFFECT {
         assert!(
             seen.took.contains_key(&op),
             "{op:?} never took effect: {seen:?}"
@@ -1061,9 +1062,99 @@ fn walks(seeds: impl IntoIterator<Item = u64>, steps: usize) {
 /// keeps the old signature of a set that changed. A write that was taken back stays `activated`. A
 /// version serves before its frame is proven. The sweep removes a record before its time. An update
 /// gets a SERVFAIL while the zone is in doubt.
-#[test]
-fn a_walk_of_writes_faults_and_restarts_keeps_what_it_answered() {
-    walks(SEEDS, STEPS);
+mod a_walk_of_writes_faults_and_restarts_keeps_what_it_answered {
+    use super::Op::{self, *};
+    use super::{FAULTS, Fault, OPS, Step, TAKE_EFFECT};
+
+    /// What the walk of a seed reaches at least.
+    pub(super) struct Share {
+        /// The steps that take effect.
+        pub(super) took: &'static [Op],
+        /// More steps that it draws.
+        pub(super) drawn: &'static [Op],
+        /// The faults that it arms.
+        pub(super) faults: &'static [Fault],
+    }
+
+    macro_rules! seeds {
+        ($($test:ident: $seed:literal, $took:expr, $drawn:expr, $faults:expr;)*) => {
+            /// Each seed with its share.
+            const SHARES: &[(u64, Share)] = &[$(
+                ($seed, Share { took: &$took, drawn: &$drawn, faults: &$faults }),
+            )*];
+
+            $(
+                #[test]
+                fn $test() {
+                    super::walk_of(SHARES.iter().find(|(seed, _)| *seed == $seed).unwrap());
+                }
+            )*
+        };
+    }
+
+    // The draws of a seed are the same each time. Three seeds are here for one break each: 6 catches
+    // a start that moves no row, 14 a version that serves before its frame is proven, and 16 a
+    // SERVFAIL in a doubt.
+    seeds! {
+        with_seed_0: 0, [UpdateAdd], [Checkpoint], [Fault::Stop(Step::Begun), Fault::Torn];
+        with_seed_1: 1, [Sweep], [Settle], [Fault::Stop(Step::Served), Fault::Pointer];
+        with_seed_2: 2, [ApiRemove, AcmeAdd, AcmeRemove], [], [Fault::Stop(Step::Append), Fault::Stop(Step::Frame)];
+        with_seed_3: 3, [Freeze], [Repeat], [Fault::Row, Fault::LedgerEnd];
+        with_seed_4: 4, [Time], [], [Fault::Sync, Fault::RowUnsaid];
+        with_seed_5: 5, [UpdateDelete], [Renew], [Fault::Stop(Step::Version), Fault::Retract];
+        with_seed_6: 6, [Thaw], [], [Fault::Stop(Step::Open), Fault::SyncKeeps];
+        with_seed_14: 14, [], [UpdateAgain], [Fault::Append, Fault::LedgerBegin];
+        with_seed_16: 16, [ApiAdd], [Restart], [Fault::Stop(Step::Row)];
+    }
+
+    /// Over all seeds, each step is drawn, each fault is armed, and each kind of write, the freeze and
+    /// the thaw take effect.
+    /// Breaks: a seed left out. A seed that two tests run. A share that leaves a step or a fault to no
+    /// seed.
+    #[test]
+    fn the_shares_of_the_seeds_make_each_step_and_fault() {
+        let seeds = SHARES.iter().map(|(seed, _)| *seed);
+        assert!(seeds.eq([0, 1, 2, 3, 4, 5, 6, 14, 16]));
+        let took = |op: &Op| SHARES.iter().any(|(_, share)| share.took.contains(op));
+        let drawn = |op: &Op| SHARES.iter().any(|(_, share)| share.drawn.contains(op));
+        for op in &TAKE_EFFECT {
+            assert!(took(op), "{op:?} takes effect for no seed");
+        }
+        for (op, _) in &OPS {
+            assert!(took(op) || drawn(op), "no seed draws {op:?}");
+        }
+        for fault in FAULTS.map(|fault| format!("{fault:?}")) {
+            let arms = |share: &Share| share.faults.iter().any(|one| format!("{one:?}") == fault);
+            let is_armed = SHARES.iter().any(|(_, share)| arms(share));
+            assert!(is_armed, "no seed arms {fault}");
+        }
+    }
+}
+
+/// The walk of one seed, which reaches its share. Each kind of answer comes in each walk.
+fn walk_of(
+    (seed, share): &(
+        u64,
+        a_walk_of_writes_faults_and_restarts_keeps_what_it_answered::Share,
+    ),
+) {
+    let seen = walk(*seed, STEPS);
+    for op in share.took {
+        assert!(
+            seen.took.contains_key(op),
+            "{op:?} never took effect: {seen:?}"
+        );
+    }
+    for op in share.drawn {
+        assert!(seen.ops.contains_key(op), "{op:?} was not drawn: {seen:?}");
+    }
+    for fault in share.faults.iter().map(|fault| format!("{fault:?}")) {
+        assert!(
+            seen.faults.contains_key(&fault),
+            "{fault} was not armed: {seen:?}"
+        );
+    }
+    assert_eq!(seen.heard.len(), 3, "{seen:?}");
 }
 
 /// The same walk over many seeds. `TADORU_WALK_SEEDS` sets their count.
