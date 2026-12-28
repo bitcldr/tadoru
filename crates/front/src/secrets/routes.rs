@@ -26,6 +26,8 @@ use tokio::task::{JoinError, JoinSet};
 
 use super::{Answer, Book, Done, Failure, Held, Secrets, list, noun};
 
+mod sealing;
+
 /// The target of the log events of this module: its path in the crate `tadoru`.
 const TARGET: &str = "tadoru::secrets::routes";
 
@@ -94,6 +96,9 @@ async fn run(
                 Some(SecretAsk::Pkcs12(ask)) => {
                     changes.spawn(pkcs12(secrets.clone(), *ask));
                 }
+                Some(SecretAsk::Sealing(ask)) => {
+                    changes.spawn(sealing::answer(secrets.clone(), ask));
+                }
                 None => break,
             },
         }
@@ -107,6 +112,7 @@ async fn run(
             SecretAsk::Every(reply) => {
                 let _ = reply.send(not_looked(&secrets));
             }
+            SecretAsk::Sealing(ask) => sealing::refuse(ask),
             SecretAsk::Change(ask) => {
                 let ChangeAsk {
                     secret,
@@ -170,7 +176,7 @@ async fn every(secrets: &Secrets, permit: OwnedSemaphorePermit) -> Vec<Listed> {
 /// route reads as 503 `secret-uncertain`.
 fn ended(joined: Result<(), JoinError>) {
     if let Err(error) = joined {
-        tracing::error!(target: TARGET, error = %crate::ended(&error), "a change of a secret ended before it was logged");
+        tracing::error!(target: TARGET, error = %crate::ended(&error), "a change of a secret, or an ask for a key, ended before it was logged");
     }
 }
 

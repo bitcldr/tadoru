@@ -264,7 +264,10 @@ fn kind(body: &str) -> String {
 /// met first is not read as never wanted. Three control lines, from the thread, a
 /// spawned task and a blocking thread, must be in the capture. `run` gets the capture, so a test
 /// can wait for a line of the server.
-fn traced<F: std::future::Future<Output = ()>>(json: bool, run: impl FnOnce(Kept) -> F) -> String {
+pub(super) fn traced<F: std::future::Future<Output = ()>>(
+    json: bool,
+    run: impl FnOnce(Kept) -> F,
+) -> String {
     static SECOND: std::sync::LazyLock<tracing::Dispatch> = std::sync::LazyLock::new(|| {
         tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default())
     });
@@ -311,7 +314,7 @@ fn traced<F: std::future::Future<Output = ()>>(json: bool, run: impl FnOnce(Kept
 
 /// What a capture of the log kept.
 #[derive(Clone, Default)]
-struct Kept(Arc<std::sync::Mutex<Vec<u8>>>);
+pub(super) struct Kept(Arc<std::sync::Mutex<Vec<u8>>>);
 
 impl Kept {
     fn text(&self) -> String {

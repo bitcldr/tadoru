@@ -22,8 +22,13 @@
 //! One change runs at a time. Its permit goes with the ask and is dropped only after the task
 //! answered it and the binary logged it, so a handler that gave up at its wait does not let a
 //! second change in beside the first.
+//!
+//! The key that seals a second factor comes through the same handle, with a place of its own. No route gives it out.
 
 pub mod body;
+mod sealing;
+
+pub use sealing::{NoSealingKey, SealingAsk};
 
 use crate::acts::{self, Ended, What};
 use crate::guard::Needs;
@@ -53,6 +58,8 @@ use crate::{ApiState, WRITE_TIMEOUT, auth};
 pub struct SecretControl {
     asks: mpsc::Sender<SecretAsk>,
     changing: Arc<Semaphore>,
+    /// The one place of an ask for the key that seals a second factor.
+    sealing: Arc<Semaphore>,
     /// How long a handler waits for its answer.
     wait: Duration,
 }
@@ -65,6 +72,7 @@ impl SecretControl {
         let control = Self {
             asks,
             changing: Arc::new(Semaphore::new(1)),
+            sealing: Arc::new(Semaphore::new(1)),
             wait: WRITE_TIMEOUT,
         };
         (control, received)
@@ -139,6 +147,8 @@ pub enum SecretAsk {
     Change(ChangeAsk),
     /// A new PKCS #12 file and its password, in one revision.
     Pkcs12(Box<Pkcs12Ask>),
+    /// The key that seals a new second factor.
+    Sealing(SealingAsk),
 }
 
 /// A change of the PKCS #12 file and its password together. The secret task stages the password,
