@@ -499,7 +499,7 @@ async fn an_admin_by_a_group_is_an_admin_in_each_handler() {
             .unwrap();
         let mut headers = axum::http::HeaderMap::new();
         headers.insert("authorization", format!("Bearer {token}").parse().unwrap());
-        let client = Client(None, None);
+        let client = Client(None, None, false);
         let now = crate::routes::now_seconds;
         let caller = crate::auth::reader(&state, &headers, client, Needs::Own, now)
             .await
@@ -638,7 +638,7 @@ async fn the_read_of_the_session_checks_its_row() {
 /// something else, and leaves no mark. Break: leave out the comparison.
 #[test]
 fn the_word_of_the_kernel_is_held_to_the_row() {
-    let of = |needs| crate::auth::kernel_for_admin(Client(None, Some(needs)));
+    let of = |needs| crate::auth::kernel_for_admin(Client(None, Some(needs), false));
     crate::auth::hooks::forget();
     for other in [Needs::Own, Needs::Open, Needs::modify(Section::Node)] {
         assert_eq!(of(other).unwrap_err().status, 500, "{other:?}");
@@ -771,7 +771,7 @@ async fn a_handler_that_asks_for_another_right_is_refused() {
     let view = Needs::view(Section::Zones);
     let modify = Needs::modify(Section::Zones);
     for (row, wanted) in [(Some(view), Some(500)), (Some(modify), None), (None, None)] {
-        let client = Client(None, row);
+        let client = Client(None, row, false);
         let asked =
             crate::auth::reader(&state, &headers, client, modify, crate::routes::now_seconds);
         assert_eq!(

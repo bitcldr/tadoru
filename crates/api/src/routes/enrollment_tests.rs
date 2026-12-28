@@ -1034,3 +1034,6 @@ async fn an_old_cookie_does_not_pass_beside_the_enrollment() {
         assert_eq!(failed(), 0, "{case}");
     }
 }
+
+#[path = "factor_rule_tests.rs"]
+mod rule;

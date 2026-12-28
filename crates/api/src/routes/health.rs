@@ -1222,7 +1222,8 @@ pub struct Liveness {
 ///
 /// Open: no credentials, because a monitoring system has to be able to ask whether the
 /// server is up. On a TCP door, a caller with no credential gets `Liveness` alone, and so does an
-/// account without the right `view` on `node`, such as one with the role `limited`. Each other role
+/// account without the right `view` on `node`, such as one with the role `limited`, and a session that has to
+/// turn a second factor on first. Each other role
 /// gets the whole report. An account with that right and not with `view` on each section gets the
 /// report of the parts that it can view: `blocking` and `blocking_disabled` take `blocking`,
 /// `upstreams`, `negative_trust_anchors`, `signatures_stripped` and `no_answer` take `resolver`,
@@ -1240,13 +1241,14 @@ pub struct Liveness {
         (status = 400, body = Problem, content_type = "application/problem+json", description = "The request carries the session cookie of its door more than once (`two-session-cookies`)"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "On a TCP door, a credential that proves no caller. A dead session cookie is cleared with `Max-Age=0`"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "On a TCP door, too many failed attempts with this credential, or too many attempts at once"),
+        (status = 500, body = Problem, content_type = "application/problem+json", description = "On a TCP door, the server cannot read what the account of the credential can do. Or, on each door: the server asks the account for a second factor and cannot read whether it has one (`storage`)"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "On a TCP door, a credential whose read of the accounts did not end within 3 seconds (`accounts-busy`). The cookie is not cleared"),
         (status = 200, body = Health, description = "The server is answering: the whole report, or `Liveness` alone on a TCP door with no credential or without the right `view` on `node`", example = json!({"live": true, "revision": 4, "listen": ["127.0.0.1:5300"], "upstreams": 2, "last_failure": {"revision": 3, "problem": "server.toml, setting max_retries: 20 is outside 0 to 10", "at": 1789137416}, "blocking": {"ok": false, "sources": 2, "serving": 1, "empty": [{"id": "hagezi-pro", "state": "refused", "problem": "it holds 3 block rules, and the fewest this source is allowed is 100"}]}, "dnssec": {"ok": true, "negative_trust_anchors": [{"suffix": "broken.example.", "until": 1789223816, "state": "active", "note": "ticket 7"}], "anchors": {"ok": true, "trusted": [20326, 38696], "last_success": 1789130000, "stale_at": 1789389200}}, "clock": {"state": "unconfirmed", "grace": true, "witnessed": false, "now": 1789137416, "floor": 1788998400, "grace_left": 540, "graced": 3, "refused": 0}, "certificates": [{"ok": false, "state": "expires_soon", "file": "/etc/letsencrypt/live/dns.example.net/fullchain.pem", "expires_at": 1789900000}]}))),
 )]
 pub(super) async fn health(
     State(state): State<ApiState>,
     crate::FromDoor(door): crate::FromDoor,
-    crate::guard::Client(address, _): crate::guard::Client,
+    crate::guard::Client(address, ..): crate::guard::Client,
     local: auth::FromSocket,
     headers: HeaderMap,
 ) -> axum::response::Response {
@@ -1260,9 +1262,14 @@ pub(super) async fn health(
         sees = match auth::presented(door, &headers) {
             false if local.0.is_some() => Sees::Full,
             false => Sees::Coarse,
-            true => auth::prove(&state, &headers, address, now_seconds, auth::Changes::No)
-                .await
-                .map_or(Sees::Coarse, |(caller, _)| Sees::of(&caller)),
+            true => {
+                match auth::prove(&state, &headers, address, now_seconds, auth::Changes::No).await {
+                    Ok(auth::Proven::Whole(caller, _)) => Sees::of(&caller),
+                    Ok(auth::Proven::MustEnroll(..)) | Err(_) => Sees::Coarse,
+                    // The coarse report says that all is well, and the server cannot judge this caller.
+                    Ok(auth::Proven::FactorUnread(problem)) => return problem.into_response(),
+                }
+            }
         };
     }
     if door != crate::Door::Socket {
@@ -1270,9 +1277,15 @@ pub(super) async fn health(
             return Json(Liveness { live: true }).into_response();
         }
         // The failures of a credential that health reads count under the client of the door too.
-        let read = auth::prove(&state, &headers, address, now_seconds, auth::Changes::No)
-            .await
-            .map(|(caller, _)| caller);
+        let proven = auth::prove(&state, &headers, address, now_seconds, auth::Changes::No).await;
+        let read = match proven {
+            Ok(auth::Proven::Whole(caller, _)) => Ok(caller),
+            // What a caller with no credential gets.
+            Ok(auth::Proven::MustEnroll(..)) => {
+                return Json(Liveness { live: true }).into_response();
+            }
+            Ok(auth::Proven::FactorUnread(problem)) | Err(problem) => Err(problem),
+        };
         if let Ok(caller) = &read {
             sees = Sees::of(caller);
             // The report names the listeners, the lists, the certificates and the zones that

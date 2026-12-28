@@ -562,9 +562,15 @@ async fn a_read_takes_the_view_of_the_question() {
     let bearer = format!("Bearer {}", served.token).parse().unwrap();
     headers.insert("authorization", bearer);
     let now = crate::routes::now_seconds;
-    let caller = crate::auth::reader(&served.state, &headers, Client(None, None), Needs::Own, now)
-        .await
-        .unwrap();
+    let caller = crate::auth::reader(
+        &served.state,
+        &headers,
+        Client(None, None, false),
+        Needs::Own,
+        now,
+    )
+    .await
+    .unwrap();
     let id = zone::ZoneId::new("static-zone").unwrap();
     assert!(crate::zones::seen_by(&served.state, &caller, &id).is_ok());
     rename(&served.manager, "static-zone", "static.test", "");

@@ -552,7 +552,7 @@ async fn the_handler_refuses_a_viewer_without_the_guard() {
             axum::extract::State(state),
             headers,
             crate::auth::FromSocket(None),
-            crate::guard::Client(None, None),
+            crate::guard::Client(None, None, false),
             Ok(axum::extract::Path(String::from("lab-stub"))),
             axum::body::Bytes::new(),
         )

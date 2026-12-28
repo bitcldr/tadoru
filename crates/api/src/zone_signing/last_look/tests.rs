@@ -112,7 +112,7 @@ impl Place {
         let (token, _) = limited_with(&self.state, grants);
         let mut headers = HeaderMap::new();
         headers.insert("authorization", format!("Bearer {token}").parse().unwrap());
-        let client = crate::guard::Client(None, None);
+        let client = crate::guard::Client(None, None, false);
         let now = crate::routes::now_seconds;
         crate::auth::reader(&self.state, &headers, client, Needs::Own, now)
             .await

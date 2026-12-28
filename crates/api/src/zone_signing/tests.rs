@@ -69,7 +69,7 @@ async fn a_zone_that_moved_away_during_the_read_is_not_there() {
     let (token, _) = limited_with(&state, &on("static.test", Level::View));
     let mut headers = HeaderMap::new();
     headers.insert("authorization", format!("Bearer {token}").parse().unwrap());
-    let client = crate::guard::Client(None, None);
+    let client = crate::guard::Client(None, None, false);
     let caller = auth::reader(&state, &headers, client, Needs::Own, now_seconds)
         .await
         .unwrap();
@@ -159,7 +159,7 @@ async fn a_zone_deleted_during_the_read_is_not_there() {
     let (token, _) = limited_with(&state, &on("static.test", Level::View));
     let mut headers = HeaderMap::new();
     headers.insert("authorization", format!("Bearer {token}").parse().unwrap());
-    let client = crate::guard::Client(None, None);
+    let client = crate::guard::Client(None, None, false);
     let caller = auth::reader(&state, &headers, client, Needs::Own, now_seconds)
         .await
         .unwrap();
@@ -200,7 +200,7 @@ async fn a_read_waits_for_a_place() {
     let (token, _) = limited_with(&state, &on("static.test", Level::View));
     let mut headers = HeaderMap::new();
     headers.insert("authorization", format!("Bearer {token}").parse().unwrap());
-    let client = crate::guard::Client(None, None);
+    let client = crate::guard::Client(None, None, false);
     let caller = auth::reader(&state, &headers, client, Needs::Own, now_seconds)
         .await
         .unwrap();

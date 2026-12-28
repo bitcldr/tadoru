@@ -62,7 +62,7 @@ enum Checked {
     security(),
     request_body(content = Login, example = json!({"user": "alice", "password": "a long enough passphrase"})),
     responses(
-        (status = 200, body = Identity, description = "Logged in, with the cookie set: `__Host-tadoru_session` with `Path=/` and `Secure` on a TCP door, where a second `Set-Cookie` ends an old `tadoru_session`, and `tadoru_session` with `Path=/api` on the socket. The answer carries `Cache-Control: no-store` and `Vary: Cookie`", example = json!({"id": "b470dfe3a6d01b92", "user": "alice", "role": "admin", "rights": {"admin": true, "sections": [{"section": "zones", "level": "delete"}, {"section": "blocking", "level": "modify"}, {"section": "clients", "level": "modify"}, {"section": "resolver", "level": "modify"}, {"section": "node", "level": "modify"}, {"section": "cache", "level": "modify"}, {"section": "queries", "level": "delete"}, {"section": "logs", "level": "view"}, {"section": "dns_client", "level": "modify"}, {"section": "history", "level": "modify"}], "zones": []}, "csrf": "3635e66ffa341ec61f379781d219408e302da11d0c9731cbd10b6ba83dd74309", "expires_at": 1789166216})),
+        (status = 200, body = Identity, description = "Logged in, with the cookie set: `__Host-tadoru_session` with `Path=/` and `Secure` on a TCP door, where a second `Set-Cookie` ends an old `tadoru_session`, and `tadoru_session` with `Path=/api` on the socket. The answer carries `Cache-Control: no-store` and `Vary: Cookie`", example = json!({"id": "b470dfe3a6d01b92", "user": "alice", "role": "admin", "rights": {"admin": true, "sections": [{"section": "zones", "level": "delete"}, {"section": "blocking", "level": "modify"}, {"section": "clients", "level": "modify"}, {"section": "resolver", "level": "modify"}, {"section": "node", "level": "modify"}, {"section": "cache", "level": "modify"}, {"section": "queries", "level": "delete"}, {"section": "logs", "level": "view"}, {"section": "dns_client", "level": "modify"}, {"section": "history", "level": "modify"}], "zones": []}, "must_enroll": false, "csrf": "3635e66ffa341ec61f379781d219408e302da11d0c9731cbd10b6ba83dd74309", "expires_at": 1789166216})),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "A body this cannot read"),
         (status = 415, body = Problem, content_type = "application/problem+json", description = "The content type is not one this route takes. A JSON body needs `application/json`, and a configuration file is sent as text"),
         (status = 422, body = Problem, content_type = "application/problem+json", description = "A `code` that is no code (`invalid-code`)"),
@@ -317,10 +317,7 @@ impl Tried {
                 // The role of the same read, so the two never say different things.
                 Ok(whole
                     .filter(|whole| whole.account.disabled_at.is_none())
-                    .map(|whole| {
-                        let sum = super::EffectiveRights::of(&whole.rights());
-                        (whole.account.role, sum)
-                    }))
+                    .map(|whole| (whole.account.role, whole.rights())))
             }
         });
         let (role, rights) = match read.await {
@@ -388,6 +385,8 @@ impl Tried {
                 return refuse(attempt, Some(FACTOR_UNREAD));
             }
         };
+        // The write below refuses a login with no code where a factor is on, so one that needed none has none.
+        let has_factor = right.is_some();
         let started = {
             let auth = std::sync::Arc::clone(&state.auth);
             let session = session.clone();
@@ -465,6 +464,11 @@ impl Tried {
             renew_weaker(&state, &account, password);
         }
 
+        let must_enroll = !has_factor && auth::factor_rule::asks(&state, &rights);
+        let rights = match must_enroll {
+            true => tadoru_core::rights::Rights::default(),
+            false => rights,
+        };
         // On a TCP door the cookie of an older release, `tadoru_session`, goes too: it counts for
         // nothing there, and the browser would keep sending it.
         let cookies = std::iter::once(auth::session_cookie(
@@ -481,7 +485,8 @@ impl Tried {
                 id: account.id,
                 user: account.name,
                 role: AccountRole::from(role),
-                rights: Some(rights),
+                rights: Some(super::EffectiveRights::of(&rights)),
+                must_enroll: Some(must_enroll),
                 csrf: Some(csrf.expose().to_string()),
                 expires_at: Some(session.expires_at),
                 wrong_codes_before,
@@ -603,7 +608,7 @@ fn check_password(
         ("cookie" = String, Header, description = "The session cookie, as `__Host-tadoru_session=<id>.<secret>` on a TCP door and `tadoru_session=<id>.<secret>` on the socket. Each door reads its own name alone. This route is for a cookie only"),
     ),
     responses(
-        (status = 200, body = Identity, description = "The session of the cookie, with its forgery token and its end. The answer carries `Cache-Control: no-store` and `Vary: Cookie`", example = json!({"id": "b470dfe3a6d01b92", "user": "alice", "role": "admin", "rights": {"admin": true, "sections": [{"section": "zones", "level": "delete"}, {"section": "blocking", "level": "modify"}, {"section": "clients", "level": "modify"}, {"section": "resolver", "level": "modify"}, {"section": "node", "level": "modify"}, {"section": "cache", "level": "modify"}, {"section": "queries", "level": "delete"}, {"section": "logs", "level": "view"}, {"section": "dns_client", "level": "modify"}, {"section": "history", "level": "modify"}], "zones": []}, "csrf": "3635e66ffa341ec61f379781d219408e302da11d0c9731cbd10b6ba83dd74309", "expires_at": 1789166216})),
+        (status = 200, body = Identity, description = "The session of the cookie, with its forgery token and its end. The answer carries `Cache-Control: no-store` and `Vary: Cookie`", example = json!({"id": "b470dfe3a6d01b92", "user": "alice", "role": "admin", "rights": {"admin": true, "sections": [{"section": "zones", "level": "delete"}, {"section": "blocking", "level": "modify"}, {"section": "clients", "level": "modify"}, {"section": "resolver", "level": "modify"}, {"section": "node", "level": "modify"}, {"section": "cache", "level": "modify"}, {"section": "queries", "level": "delete"}, {"section": "logs", "level": "view"}, {"section": "dns_client", "level": "modify"}, {"section": "history", "level": "modify"}], "zones": []}, "must_enroll": false, "csrf": "3635e66ffa341ec61f379781d219408e302da11d0c9731cbd10b6ba83dd74309", "expires_at": 1789166216})),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "A bearer token was sent, and this route reads a cookie's session. Or: the request carries the session cookie of its door more than once (`two-session-cookies`)"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No session: no cookie, a cookie this server does not know, or a session that ended"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
@@ -615,19 +620,28 @@ pub(super) async fn read_session(
     headers: HeaderMap,
     client: crate::guard::Client,
 ) -> axum::response::Response {
-    let (caller, session) = match auth::current_session(&state, &headers, client, now_seconds).await
-    {
+    let auth::CurrentSession {
+        caller,
+        session,
+        must_enroll,
+    } = match auth::current_session(&state, &headers, client, now_seconds).await {
         Ok(found) => found,
         Err(problem) => return problem.into_response(),
     };
-    let id = caller.id.clone();
-    let factor = match auth::read(&state, move |store| store.factor_on(&id)).await {
-        Ok(Ok(factor)) => factor,
-        // Never the answer of an account with no factor.
-        Ok(Err(error)) => {
-            return Problem::storage("The second factor could not be read", error).into_response();
+    // One that has to enroll has no factor. A second read can find the one of an enrollment that came between.
+    let factor = if must_enroll {
+        None
+    } else {
+        let id = caller.id.clone();
+        match auth::read(&state, move |store| store.factor_on(&id)).await {
+            Ok(Ok(factor)) => factor,
+            // Never the answer of an account with no factor.
+            Ok(Err(error)) => {
+                return Problem::storage("The second factor could not be read", error)
+                    .into_response();
+            }
+            Err(problem) => return problem.into_response(),
         }
-        Err(problem) => return problem.into_response(),
     };
     (
         [(header::VARY, "Cookie")],
@@ -636,6 +650,7 @@ pub(super) async fn read_session(
             user: caller.name,
             role: AccountRole::from(caller.role),
             rights: Some(super::EffectiveRights::of(&caller.rights)),
+            must_enroll: Some(must_enroll),
             csrf: Some(session.csrf),
             expires_at: Some(session.expires_at),
             wrong_codes_before: None,

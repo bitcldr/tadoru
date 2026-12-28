@@ -222,7 +222,7 @@ async fn a_session_does_not_live_through_off_and_on() {
                     crate::auth::Changes::No,
                 )
                 .await
-                .map(|(caller, _)| caller.name)
+                .map(|proven| proven.whole().name)
             })
         };
         tokio::task::spawn_blocking(move || {
@@ -278,7 +278,7 @@ async fn a_token_that_ends_during_the_read_of_its_account_is_refused() {
                 let now = move || clock.load(Ordering::SeqCst);
                 crate::auth::prove(&state, &headers, None, now, crate::auth::Changes::No)
                     .await
-                    .map(|(caller, _)| caller.name)
+                    .map(|proven| proven.whole().name)
             })
         };
         tokio::task::spawn_blocking(move || {

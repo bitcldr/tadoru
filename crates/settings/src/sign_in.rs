@@ -20,6 +20,9 @@ use crate::rules::{Limit, Rule, between};
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests;
 
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+mod hooks;
+
 /// The name of this file inside the config root.
 pub const FILE: &str = "sign-in.toml";
 /// The table of the settings of the provider.
@@ -88,6 +91,7 @@ pub const OIDC_RULES: &[Rule] = &[
 #[derive(Clone, PartialEq, Eq)]
 pub struct SignIn {
     outside_login_days: u32,
+    second_factor: SecondFactor,
     oidc: Oidc,
 }
 
@@ -105,6 +109,17 @@ pub struct Oidc {
     sign_up: SignUp,
 }
 
+/// Whom this server asks for a second factor after the password. It never asks an API token.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SecondFactor {
+    /// Nobody: each person decides.
+    Off,
+    /// Each account that has the role `admin`, of its own or from a group.
+    Admins,
+    /// Each account.
+    All,
+}
+
 /// Who gets an account at the first login at the provider.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SignUp {
@@ -120,6 +135,7 @@ impl Default for SignIn {
     fn default() -> Self {
         Self {
             outside_login_days: 30,
+            second_factor: SecondFactor::Off,
             oidc: Oidc {
                 enabled: false,
                 name: String::new(),
@@ -303,6 +319,8 @@ impl SignIn {
         };
         Ok(Self {
             outside_login_days,
+            // The file has no key for it yet.
+            second_factor: SecondFactor::Off,
             oidc,
         })
     }
@@ -310,6 +328,11 @@ impl SignIn {
     /// The days after which an account from outside of this server has to sign in there again.
     pub fn outside_login_days(&self) -> u32 {
         self.outside_login_days
+    }
+
+    /// Whom this server asks for a second factor.
+    pub fn second_factor(&self) -> SecondFactor {
+        self.second_factor
     }
 
     /// The provider of OpenID Connect.

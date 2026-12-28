@@ -234,7 +234,7 @@ fn a_problem_starts_with_what_did_not_happen() {
 async fn caller_of(state: &ApiState, token: &str) -> auth::Caller {
     let mut headers = HeaderMap::new();
     headers.insert("authorization", format!("Bearer {token}").parse().unwrap());
-    let client = crate::guard::Client(None, None);
+    let client = crate::guard::Client(None, None, false);
     let caller = auth::reader(state, &headers, client, Needs::Own, now_seconds);
     caller.await.unwrap()
 }

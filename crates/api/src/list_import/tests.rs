@@ -516,7 +516,7 @@ async fn a_write_that_panics_names_its_command() {
     let caller = crate::auth::writer(
         &server.state,
         &headers,
-        crate::guard::Client(None, None),
+        crate::guard::Client(None, None, false),
         crate::guard::Needs::modify(tadoru_core::rights::Section::Blocking),
         crate::routes::now_seconds,
     )

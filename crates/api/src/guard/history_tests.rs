@@ -723,7 +723,7 @@ async fn each_setting_that_names_a_zone_is_withheld() {
         headers
     };
     let now = crate::routes::now_seconds;
-    let client = Client(None, None);
+    let client = Client(None, None, false);
     let caller = crate::auth::reader(&served.state, &headers, client, Needs::Own, now)
         .await
         .unwrap();

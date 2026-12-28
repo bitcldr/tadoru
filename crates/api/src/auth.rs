@@ -32,10 +32,12 @@ use crate::problem::Problem;
     reason = "the login and the proof take it with the next commits"
 )]
 pub(crate) mod codes;
+pub(crate) mod factor_rule;
 mod guessed;
 mod reads;
 pub(crate) mod rehash;
 
+pub(crate) use factor_rule::Proven;
 pub(crate) use guessed::Named;
 pub use reads::Reads;
 pub(crate) use reads::{read, to_its_end, with_budget};
@@ -842,7 +844,7 @@ pub async fn reader(
     now: impl Fn() -> i64,
 ) -> Result<Caller, Problem> {
     asked(client, need)?;
-    let caller = caller(state, headers, client.0, now, Changes::No).await?;
+    let caller = caller(state, headers, client, now, Changes::No).await?;
     caller.has(state, need)?;
     Ok(caller)
 }
@@ -862,7 +864,7 @@ pub async fn writer(
     now: impl Fn() -> i64,
 ) -> Result<Caller, Problem> {
     asked(client, need)?;
-    let caller = caller(state, headers, client.0, now, Changes::Yes).await?;
+    let caller = caller(state, headers, client, now, Changes::Yes).await?;
     caller.has(state, need)?;
     Ok(caller)
 }
@@ -935,17 +937,27 @@ pub(crate) enum Changes {
 }
 
 /// Who is calling, proved from the headers. A failure counts under the keys of its credential and
-/// of `address`, the client of a TCP door (`guard::Remote`), or of none on the socket.
-pub(crate) async fn caller(
+/// of the address of `client`, the client of a TCP door (`guard::Remote`), or of none on the socket. A session
+/// that has to turn a second factor on first passes only where the row of the request says so.
+async fn caller(
     state: &ApiState,
     headers: &HeaderMap,
-    address: Option<std::net::IpAddr>,
+    client: crate::guard::Client,
     now: impl Fn() -> i64,
     changes: Changes,
 ) -> Result<Caller, Problem> {
-    prove(state, headers, address, now, changes)
-        .await
+    prove(state, headers, client.0, now, changes)
+        .await?
+        .through(state, client.2)
         .map(|(caller, _)| caller)
+}
+
+/// The session of a cookie, for `GET /api/session`. It has no `Debug`, because it holds the forgery token.
+pub struct CurrentSession {
+    pub caller: Caller,
+    pub session: state::Session,
+    /// Whether the server asks for a second factor and the account has none. The caller then has no right.
+    pub must_enroll: bool,
 }
 
 /// Who is calling, for `GET /api/session`: the caller of a session cookie and the row of its
@@ -957,12 +969,18 @@ pub async fn current_session(
     headers: &HeaderMap,
     client: crate::guard::Client,
     now: impl Fn() -> i64,
-) -> Result<(Caller, state::Session), Problem> {
+) -> Result<CurrentSession, Problem> {
     asked(client, Needs::Own)?;
-    match prove(state, headers, client.0, now, Changes::No).await? {
+    let proven = prove(state, headers, client.0, now, Changes::No).await?;
+    let must_enroll = matches!(proven, Proven::MustEnroll(..));
+    match proven.through(state, client.2)? {
         (caller, Some(session)) => {
             caller.has(state, Needs::Own)?;
-            Ok((caller, session))
+            Ok(CurrentSession {
+                caller,
+                session,
+                must_enroll,
+            })
         }
         (_, None) => Err(not_a_session()),
     }
@@ -977,7 +995,9 @@ pub(crate) async fn changing_session(
     now: impl Fn() -> i64,
 ) -> Result<(Caller, state::Session), Problem> {
     asked(client, Needs::Own)?;
-    let (caller, session) = prove(state, headers, client.0, now, Changes::Yes).await?;
+    let (caller, session) = prove(state, headers, client.0, now, Changes::Yes)
+        .await?
+        .through(state, client.2)?;
     caller.has(state, Needs::Own)?;
     crate::routes::session_alone(&caller)?;
     Ok((caller, session.ok_or_else(not_a_session)?))
@@ -998,13 +1018,16 @@ pub(crate) fn not_a_session() -> Problem {
 /// refused too. The keys of the address are reserved before the read, and the key of the identifier
 /// is checked before it and reserved after it, with the verdict ([`token_of`]). A read that runs
 /// out of the budget answers 503 `accounts-busy` and counts nothing.
+///
+/// Whether the server asks the account for a second factor is judged here too, after the read of the account and
+/// with the setting of that moment. So each request of a session gets the answer of now.
 pub(crate) async fn prove(
     state: &ApiState,
     headers: &HeaderMap,
     address: Option<std::net::IpAddr>,
     now: impl Fn() -> i64,
     changes: Changes,
-) -> Result<(Caller, Option<state::Session>), Problem> {
+) -> Result<Proven, Problem> {
     // The session cookies first, so two of them are refused beside a bearer token too, before any
     // read of the store. The guard refuses them before this on every route.
     let session = cookie(cookie_name_of(address), headers)?;
@@ -1026,8 +1049,8 @@ pub(crate) async fn prove(
     let before = std::time::Instant::now();
     // The time that a login from outside is judged by. The read waits a few seconds at most, and the login counts for days.
     let at = UnixSeconds::new(now());
-    let account = match read(state, move |store| store.rights_behind(&asked, &proved, at)).await? {
-        Ok(behind) => behind.map(|behind| behind.rights),
+    let behind = match read(state, move |store| store.rights_behind(&asked, &proved, at)).await? {
+        Ok(behind) => behind,
         Err(error) => return Err(rights_unread(state, &id, &error)),
     };
     // The read of the account can wait too, and a session or a token can end while it does.
@@ -1042,7 +1065,7 @@ pub(crate) async fn prove(
     }
     // The credential proved its caller, also where the guard then refuses for a right.
     let credential = proof.credential();
-    let answer = answered(proof, account, before, address)?;
+    let answer = answered(state, proof, behind, before, address)?;
     state.auth.note_use(credential, now);
     Ok(answer)
 }
@@ -1072,6 +1095,11 @@ pub(crate) fn rights_unread(state: &ApiState, account: &str, error: &state::Stor
              to a login provider can be the cause, and the removal of the link is the way out"
         );
     }
+    unread_account()
+}
+
+/// The answer where what an account can do does not read. The log has the cause.
+fn unread_account() -> Problem {
     Problem::new(
         StatusCode::INTERNAL_SERVER_ERROR,
         "storage",
@@ -1128,16 +1156,21 @@ fn no_credentials() -> Problem {
 
 /// The caller that `proof` and the row of its account make.
 fn answered(
+    state: &ApiState,
     proof: Proof,
-    account: Option<state::AccountRights>,
+    behind: Option<state::Behind>,
     read: std::time::Instant,
     client: Option<std::net::IpAddr>,
-) -> Result<(Caller, Option<state::Session>), Problem> {
+) -> Result<Proven, Problem> {
     // One read. The name, the role, the groups and the rights are of one moment, so this cannot see
     // the old role with the new groups. The earlier design read the role from the published
     // configuration and the credential from the store, and a token whose account had
     // been renamed in between named nobody.
-    let Some(account) = account else {
+    let Some(state::Behind {
+        rights: account,
+        factor,
+    }) = behind
+    else {
         // The credential proved somebody a moment ago. Since then it was revoked or ended, an enrollment
         // gave its cookie a new secret, or its account went or was turned off. The words are those of a
         // credential that nobody knows.
@@ -1161,19 +1194,17 @@ fn answered(
             Some(session),
         ),
     };
-    Ok((
-        Caller {
-            rights: account.rights(),
-            read,
-            id: account.account.id,
-            name: account.account.name,
-            role: account.account.role,
-            how,
-            acting,
-            proved,
-        },
-        session,
-    ))
+    let caller = Caller {
+        rights: account.rights(),
+        read,
+        id: account.account.id,
+        name: account.account.name,
+        role: account.account.role,
+        how,
+        acting,
+        proved,
+    };
+    Ok(Proven::of(state, caller, session, factor))
 }
 
 /// What a credential proved: the account of a bearer token with the public identifier and the end of the
@@ -1743,6 +1774,18 @@ impl Refusals {
                 name = caller.name,
                 left_out,
                 "a request was refused, because it needs a proof of the person"
+            );
+        }
+    }
+
+    /// The line of a session that has to turn a second factor on first. It lacks no right that it can ask for.
+    fn enrolls_first(&self, caller: &Caller) {
+        if let Some(left_out) = self.place(&caller.id, "a second factor") {
+            tracing::warn!(
+                account = caller.id,
+                name = caller.name,
+                left_out,
+                "a request was refused, because the account has to turn a second factor on"
             );
         }
     }
@@ -2370,12 +2413,17 @@ mod tests {
             current_session(
                 &state,
                 &headers,
-                crate::guard::Client(None, None),
+                crate::guard::Client(None, None, false),
                 move || now,
             )
         };
         for now in [login, login + 3600] {
-            let (caller, session) = read(now).await.unwrap();
+            let CurrentSession {
+                caller,
+                session,
+                must_enroll,
+            } = read(now).await.unwrap();
+            assert!(!must_enroll);
             assert_eq!(
                 (caller.id.as_str(), caller.how),
                 (tester.id.as_str(), How::Session)
@@ -2391,7 +2439,10 @@ mod tests {
             (stored.created_at, stored.expires_at),
             (row.created_at, row.expires_at)
         );
-        let refused = read(login + SESSION_LIFETIME).await.unwrap_err();
+        let refused = read(login + SESSION_LIFETIME)
+            .await
+            .map(|_| ())
+            .unwrap_err();
         assert_eq!(refused.status, 401);
     }
 

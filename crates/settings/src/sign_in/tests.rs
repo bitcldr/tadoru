@@ -280,6 +280,29 @@ fn a_key_that_is_no_setting_is_refused() {
     }
 }
 
+/// No file of this version asks for a second factor, with each other key set or with none. The setter of the tests changes
+/// that alone. Break: a file or the defaults that ask for one.
+#[test]
+fn no_file_asks_for_a_second_factor() {
+    for text in [
+        "".to_owned(),
+        "outside_login_days = 7\n".to_owned(),
+        oidc("enabled = false"),
+    ] {
+        let file = SignInFile::from_text(&text, Path::new(FILE)).unwrap();
+        assert_eq!(file.settings().second_factor(), SecondFactor::Off);
+        for asks in [SecondFactor::Admins, SecondFactor::All] {
+            let set = file.clone().with_second_factor(asks);
+            assert_eq!(set.settings().second_factor(), asks);
+            assert_eq!(set.with_second_factor(SecondFactor::Off), file);
+        }
+    }
+    assert_eq!(
+        SignInFile::default().settings().second_factor(),
+        SecondFactor::Off
+    );
+}
+
 /// A secret in the wrong key stays out of the refusal, its log line and the `Debug`. Breaks: quote
 /// the value in one refusal; derive `Debug`.
 #[test]

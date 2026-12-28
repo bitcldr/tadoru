@@ -417,7 +417,7 @@ pub(crate) mod tests {
         let answer = refresh_all(
             State(state.clone()),
             headers,
-            crate::guard::Client(None, None),
+            crate::guard::Client(None, None, false),
         )
         .await;
         assert_eq!(
@@ -429,7 +429,7 @@ pub(crate) mod tests {
         let answer = refresh_all(
             State(state),
             HeaderMap::new(),
-            crate::guard::Client(None, None),
+            crate::guard::Client(None, None, false),
         )
         .await;
         assert_eq!(answer.status(), StatusCode::UNAUTHORIZED);
@@ -506,7 +506,12 @@ pub(crate) mod tests {
         let mut headers = HeaderMap::new();
         let cookie = format!("tadoru_session={}", whole.expose());
         headers.insert("cookie", cookie.parse().unwrap());
-        let answer = refresh_all(State(state), headers, crate::guard::Client(None, None)).await;
+        let answer = refresh_all(
+            State(state),
+            headers,
+            crate::guard::Client(None, None, false),
+        )
+        .await;
         assert_eq!(answer.status(), StatusCode::FORBIDDEN);
     }
 

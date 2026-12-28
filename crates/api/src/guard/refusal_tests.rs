@@ -179,7 +179,7 @@ async fn caller_of(state: &ApiState, token: &str) -> crate::auth::Caller {
     let mut headers = axum::http::HeaderMap::new();
     headers.insert("authorization", format!("Bearer {token}").parse().unwrap());
     let now = crate::routes::now_seconds;
-    let client = Client(None, None);
+    let client = Client(None, None, false);
     crate::auth::reader(state, &headers, client, Needs::Own, now)
         .await
         .unwrap()

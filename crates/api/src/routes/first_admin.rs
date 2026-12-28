@@ -60,6 +60,12 @@ pub struct Identity {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub rights: Option<super::EffectiveRights>,
+    /// Whether this server asks the account for a second factor and it has none. The session can then read
+    /// itself, end itself and turn a second factor on, and `rights` is empty. Each other request that needs a caller
+    /// answers 403 `enrollment-needed`. It is there where `rights` is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub must_enroll: Option<bool>,
     /// The value a page echoes in the `x-csrf-token` header, for a session. A
     /// bearer token needs none, because a browser does not send one by itself.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -109,7 +115,7 @@ pub struct Identity {
 )]
 pub(super) async fn setup(
     State(state): State<ApiState>,
-    crate::guard::Client(address, _): crate::guard::Client,
+    crate::guard::Client(address, ..): crate::guard::Client,
     charge: Option<axum::Extension<Arc<Charge>>>,
     crate::problem::SecretBody(asked): crate::problem::SecretBody<Setup>,
 ) -> axum::response::Response {
@@ -262,6 +268,7 @@ pub(super) async fn setup(
                 user: account.name,
                 role: AccountRole::from(account.role),
                 rights: None,
+                must_enroll: None,
                 csrf: None,
                 expires_at: None,
                 wrong_codes_before: None,

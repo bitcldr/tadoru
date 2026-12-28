@@ -435,7 +435,7 @@ async fn the_check_of_a_handler_counts_under_the_client() {
         "authorization",
         "Bearer guess.not-a-secret".parse().unwrap(),
     );
-    let client = crate::guard::Client(Some("198.51.100.5".parse().unwrap()), None);
+    let client = crate::guard::Client(Some("198.51.100.5".parse().unwrap()), None, false);
     assert!(
         auth::reader(&state, &headers, client, Needs::Own, now_seconds)
             .await

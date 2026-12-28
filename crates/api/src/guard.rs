@@ -101,8 +101,14 @@ pub struct Remote {
 /// Beside it is what the row of the matched route needs, which the guard of the role puts into the
 /// request. The check of a handler names its need too, and refuses where the two differ. `None` is
 /// a request that no such guard let in, as in a test of a handler alone.
+///
+/// The last one is [`Route::enrolls`] of that row, and `false` where no guard let the request in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Client(pub Option<std::net::IpAddr>, pub Option<Needs>);
+pub struct Client(pub Option<std::net::IpAddr>, pub Option<Needs>, pub bool);
+
+/// [`Route::enrolls`] of the row of a request, which the guard of the role puts into it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Enrolls(bool);
 
 impl<S> axum::extract::FromRequestParts<S> for Client
 where
@@ -115,12 +121,16 @@ where
         _state: &S,
     ) -> Result<Self, Self::Rejection> {
         let needs = parts.extensions.get::<Needs>().copied();
+        let enrolls = parts
+            .extensions
+            .get::<Enrolls>()
+            .is_some_and(|enrolls| enrolls.0);
         match parts.extensions.get::<Door>().copied() {
-            Some(Door::Socket) => Ok(Self(None, needs)),
+            Some(Door::Socket) => Ok(Self(None, needs, enrolls)),
             Some(_) => parts
                 .extensions
                 .get::<Remote>()
-                .map(|remote| Self(Some(remote.client), needs))
+                .map(|remote| Self(Some(remote.client), needs, enrolls))
                 .ok_or_else(no_peer),
             None => Err(no_door()),
         }
@@ -340,6 +350,9 @@ pub struct Route {
     /// ([`crate::proof_header`]). The guard takes the header out of each request, and refuses it here where
     /// this is `false`.
     pub header_proof: bool,
+    /// Whether the route serves a session that has to turn a second factor on first. Each other row that asks for
+    /// a caller refuses such a session.
+    pub enrolls: bool,
     /// Where the audit has a row of what the route does.
     pub ledger: Ledger,
 }
@@ -409,6 +422,7 @@ const fn read(path: &'static str, needs: Needs, socket: bool) -> Route {
         wiped: false,
         session_alone: false,
         header_proof: false,
+        enrolls: false,
         ledger: Ledger::None("a read"),
     }
 }
@@ -425,6 +439,7 @@ const fn socket_read(path: &'static str, needs: Needs) -> Route {
         wiped: false,
         session_alone: false,
         header_proof: false,
+        enrolls: false,
         ledger: Ledger::None("a read"),
     }
 }
@@ -447,6 +462,7 @@ const fn change(
         wiped: false,
         session_alone: false,
         header_proof: false,
+        enrolls: false,
         ledger,
     }
 }
@@ -464,6 +480,7 @@ const fn signing_override(path: &'static str, ledger: Ledger) -> Route {
         wiped: false,
         session_alone: false,
         header_proof: false,
+        enrolls: false,
         ledger,
     }
 }
@@ -487,6 +504,7 @@ const fn secret_change(
         wiped: true,
         session_alone: false,
         header_proof: false,
+        enrolls: false,
         ledger,
     }
 }
@@ -510,6 +528,7 @@ const fn person_change(
         wiped: true,
         session_alone: true,
         header_proof: false,
+        enrolls: false,
         ledger,
     }
 }
@@ -520,6 +539,13 @@ impl Route {
         self.header_proof = true;
         self
     }
+}
+
+/// `route`, open to a session that has to turn a second factor on first: [`Route::enrolls`]. It is for what such a
+/// person needs for that, and for the end of the session.
+const fn enrolling(mut route: Route) -> Route {
+    route.enrolls = true;
+    route
 }
 
 /// Every operation of the API, with what it needs. A test holds it to the operations of the
@@ -629,7 +655,7 @@ pub const ROUTES: &[Route] = &[
     // network has it, because the counters name upstreams, zones and groups.
     socket_read(crate::debug_report::PATH, Needs::view(Section::Logs)),
     read("/api/info", Needs::view(Section::Node), false),
-    read("/api/session", Needs::Own, false),
+    enrolling(read("/api/session", Needs::Own, false)),
     read("/api/tokens", Needs::Own, false),
     read("/api/sessions", Needs::Own, false),
     read("/api/accounts", Needs::Admin, false),
@@ -899,6 +925,7 @@ pub const ROUTES: &[Route] = &[
         wiped: true,
         session_alone: false,
         header_proof: false,
+        enrolls: false,
         ledger: Ledger::Commands,
     },
     change(
@@ -1158,14 +1185,14 @@ pub const ROUTES: &[Route] = &[
         SMALL_BODY,
         Ledger::Accounts,
     ),
-    change(
+    enrolling(change(
         Method::DELETE,
         "/api/session",
         Needs::Own,
         false,
         SMALL_BODY,
         Ledger::Sessions,
-    ),
+    )),
     change(
         Method::DELETE,
         "/api/sessions/{id}",
@@ -1203,20 +1230,20 @@ pub const ROUTES: &[Route] = &[
         SMALL_BODY,
         Ledger::Accounts,
     ),
-    person_change(
+    enrolling(person_change(
         Method::POST,
         "/api/accounts/{account}/totp",
         Needs::Own,
         SMALL_BODY,
         Ledger::None("a seed that waits for its first code changes nothing for the account"),
-    ),
-    person_change(
+    )),
+    enrolling(person_change(
         Method::PUT,
         "/api/accounts/{account}/totp",
         Needs::Own,
         SMALL_BODY,
         Ledger::Accounts,
-    ),
+    )),
     // An administrator takes the one of another account away, which the handler asks for before it reads.
     person_change(
         Method::DELETE,
@@ -1255,6 +1282,7 @@ pub fn row(method: &Method, template: &str) -> Option<&'static Route> {
             wiped: false,
             session_alone: false,
             header_proof: false,
+            enrolls: false,
             ledger: Ledger::None("a route of a test"),
         });
     }
@@ -1274,7 +1302,8 @@ pub struct Arrived(pub tokio::time::Instant);
 /// it reads no body. It finds the row of the matched template and method. An open row passes. For a
 /// protected row, it proves the caller from the headers and checks the need of the row: no
 /// credential, or one that proves nobody, is 401, too many failures are 429, and a caller without
-/// what the row needs is 403. So is an API token on a row that takes a session alone. On the socket,
+/// what the row needs is 403. So is an API token on a row that takes a session alone, and, before the need is
+/// checked, a session that has to turn a second factor on first, on each row but those of [`Route::enrolls`]. On the socket,
 /// the kernel's word counts for a row that takes it, where no credential arrived, as a rule of the
 /// guard: a credential that arrives wins. The handler keeps its own check.
 pub async fn role(
@@ -1291,19 +1320,16 @@ pub async fn role(
         .extensions_mut()
         .insert(Arrived(tokio::time::Instant::now()));
     // What the row needs, for the check of the handler ([`Client`]).
-    let needs = request
+    let asked = request
         .extensions()
         .get::<axum::extract::MatchedPath>()
         .and_then(|matched| row(request.method(), matched.as_str()))
-        .map(|route| route.needs);
-    if let Some(needs) = needs {
+        .map(|route| (route.needs, Enrolls(route.enrolls), route.header_proof));
+    let takes = asked.is_some_and(|(_, _, header_proof)| header_proof);
+    if let Some((needs, enrolls, _)) = asked {
         request.extensions_mut().insert(needs);
+        request.extensions_mut().insert(enrolls);
     }
-    let takes = request
-        .extensions()
-        .get::<axum::extract::MatchedPath>()
-        .and_then(|matched| row(request.method(), matched.as_str()))
-        .is_some_and(|route| route.header_proof);
     #[cfg(test)]
     crate::list_upload::route::hooks::proving(request.uri().path()).await;
     #[cfg(test)]
@@ -1362,6 +1388,8 @@ struct Asked {
     needs: Needs,
     /// [`Route::session_alone`].
     session_alone: bool,
+    /// [`Route::enrolls`].
+    enrolls: bool,
     /// Whether the request is an import that makes a zone, which a right on one zone never covers.
     makes: bool,
 }
@@ -1384,7 +1412,8 @@ impl Asked {
             crate::routes::now_seconds,
             self.changes,
         )
-        .await?;
+        .await?
+        .through(state, self.enrolls)?;
         caller.has(state, self.needs)?;
         if self.session_alone {
             crate::routes::session_alone(&caller).inspect_err(|_| caller.gave_no_proof(state))?;
@@ -1464,6 +1493,7 @@ fn admit(request: &axum::extract::Request) -> Result<Admission, Problem> {
         changes,
         needs: route.needs,
         session_alone: route.session_alone,
+        enrolls: route.enrolls,
         makes: crate::zone_import::makes(route.path, request.uri().query()),
     }))
 }
@@ -1942,7 +1972,8 @@ fn no_route_row() -> Problem {
 ///
 /// Every protected operation declares the 401 and the 429 of the guard, and the 403 where its row
 /// can refuse a caller who proved who they are: a right that the caller lacks, or a change, which a
-/// session makes only with its forgery token. A read of one's own account has no 403. Each of the three
+/// session makes only with its forgery token. So has each row that is closed to a session that has to turn a second
+/// factor on first, and that is the one 403 of a read of one's own account. Each of the three
 /// says that it comes before any 400 or 415 of the body, because the guard reads no body. The 400
 /// `proxy-header` of a TCP door comes before all of them, because its layer runs first.
 pub struct TheGuardAnswers;
@@ -1951,6 +1982,9 @@ pub struct TheGuardAnswers;
 /// routes that read the store themselves declare.
 pub(crate) const ACCOUNTS_BUSY: &str =
     "A read of the accounts did not end within 3 seconds (`accounts-busy`)";
+
+/// The reason of the 403 of each row that is closed to a session that has to turn a second factor on first.
+const TO_ENROLL: &str = "A session that has to turn a second factor on first (`enrollment-needed`)";
 
 /// What each answer of the guard adds to its description.
 const BEFORE_THE_BODY: &str = "the guard answers that before it reads the body, so it comes before any 400 or 415 of the \
@@ -2072,6 +2106,7 @@ impl utoipa::Modify for TheGuardAnswers {
                      (`proof-needed`), or a session cookie without its forgery token",
                 ),
                 (Needs::Own, true) => Some("A session cookie without its forgery token"),
+                (Needs::Own, false) if !route.enrolls => Some(TO_ENROLL),
                 (Needs::Own, false) | (Needs::Open, _) => None,
                 (_, false) => Some("An account that is not allowed to read this"),
                 (_, true) => Some(
@@ -2091,7 +2126,9 @@ impl utoipa::Modify for TheGuardAnswers {
             ];
             for (status, reason) in answers {
                 if let Some(reason) = reason {
-                    declare(&mut operation.responses, status, reason);
+                    let also = (status == "403" && !route.enrolls && reason != TO_ENROLL)
+                        .then_some(TO_ENROLL);
+                    declare(&mut operation.responses, status, reason, also);
                 }
             }
         }
@@ -2138,12 +2175,19 @@ fn add(responses: &mut utoipa::openapi::Responses, status: &str, reason: &str) {
 ///
 /// Where the handler declared the answer with a reason of the guard itself, it keeps that text.
 /// Where it declared a reason of its own, such as a wrong current password, that reason stays
-/// first, and the text says that it comes from the handler, after the guard. Either
+/// first, and the text says that it comes from the handler, after the guard. `also` is a second reason of the
+/// guard, which stands after the first one in each case. Either
 /// way the content is a problem document, and whatever else the handler declared stays.
-fn declare(responses: &mut utoipa::openapi::Responses, status: &str, reason: &str) {
+fn declare(
+    responses: &mut utoipa::openapi::Responses,
+    status: &str,
+    reason: &str,
+    also: Option<&str>,
+) {
     use utoipa::openapi::{Content, Ref, RefOr, ResponseBuilder};
     let problem = Content::new(Some(Ref::from_schema_name("Problem")));
-    let guard = |reason: &str| format!("{reason}: {BEFORE_THE_BODY}.");
+    let also = also.map_or_else(String::new, |also| format!(" Or: {also}."));
+    let guard = |reason: &str| format!("{reason}: {BEFORE_THE_BODY}.{also}");
     let answer = responses
         .responses
         .entry(String::from(status))

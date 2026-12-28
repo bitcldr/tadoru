@@ -423,7 +423,7 @@ async fn a_session_that_ends_while_its_read_waits_is_refused() {
                 crate::auth::Changes::No,
             )
             .await
-            .map(|(caller, _)| caller.name)
+            .map(|proven| proven.whole().name)
         })
     };
 
@@ -534,7 +534,7 @@ async fn many_proofs_of_one_token_at_once_are_not_refused() {
             tokio::spawn(async move {
                 crate::auth::prove(&state, &asked, None, || 1000, crate::auth::Changes::No)
                     .await
-                    .map(|(caller, _)| caller.name)
+                    .map(|proven| proven.whole().name)
             })
         })
         .collect();
@@ -749,7 +749,7 @@ async fn a_session_that_ends_during_the_read_of_its_account_is_refused() {
                     crate::auth::Changes::No,
                 )
                 .await
-                .map(|(caller, _)| caller.name)
+                .map(|proven| proven.whole().name)
             })
         };
         tokio::task::spawn_blocking(move || arrived.recv_timeout(Duration::from_secs(5)))
@@ -781,7 +781,7 @@ async fn the_age_of_the_rights_counts_from_before_their_read() {
         tokio::spawn(async move {
             crate::auth::prove(&state, &asked, None, || 999, crate::auth::Changes::No)
                 .await
-                .map(|(caller, _)| caller.read)
+                .map(|proven| proven.whole().read)
         })
     };
     tokio::task::spawn_blocking(move || arrived.recv_timeout(Duration::from_secs(5)))
@@ -1131,7 +1131,7 @@ async fn a_request_loses_the_groups_of_a_login_that_ran_out() {
         let asked = headers(&[("authorization", &format!("Bearer {token}"))]);
         let proved =
             crate::auth::prove(&state, &asked, None, || now, crate::auth::Changes::No).await;
-        let (caller, _) = proved.unwrap();
+        let caller = proved.unwrap().whole();
         assert_eq!(caller.rights.is_admin(), is_admin, "{now}");
     }
 }

@@ -46,18 +46,28 @@ fn factor(store: &state::AuthStore, confirmed: bool) {
 /// Give the tester a second factor that opens under `key`. Its seed is nine in each octet.
 pub(super) fn factor_under(store: &state::AuthStore, key: Arc<state::SealKey>, confirmed: bool) {
     let tester = store.account_named("tester").unwrap().unwrap().id;
+    factor_of(store, &tester, key, confirmed);
+}
+
+/// The same for `account`. Its sessions stay.
+pub(super) fn factor_of(
+    store: &state::AuthStore,
+    account: &str,
+    key: Arc<state::SealKey>,
+    confirmed: bool,
+) {
     let id = state::FactorId::new([7; 16]);
     let sealing = state::SealingKey::of_durable(key);
     let factor = state::SecondFactor {
         id,
         sealed: sealing
-            .seal(&TotpSeed::new([9; TotpSeed::LEN]), &tester, &id)
+            .seal(&TotpSeed::new([9; TotpSeed::LEN]), account, &id)
             .unwrap(),
         confirmed_at: confirmed.then_some(UnixSeconds::new(100)),
         last_step: TotpStep::new(0),
         created_at: UnixSeconds::new(100),
     };
-    state::auth::testing::put_second_factor(store, &tester, &factor).unwrap();
+    state::auth::testing::put_second_factor(store, account, &factor).unwrap();
 }
 
 /// All that a use of the password can write.

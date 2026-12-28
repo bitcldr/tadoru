@@ -2315,6 +2315,10 @@ const PART_WRITES: &[PartWrite] = &[
                 "through ApiState::auth: a test that reads what the enrollment wrote",
             ),
             (
+                "crates/api/src/routes/factor_rule_tests.rs",
+                "through ApiState::auth: a test that gives accounts a group, a token and a second factor, for the rule that asks for one",
+            ),
+            (
                 "crates/api/src/routes/second_factor_tests.rs",
                 "through ApiState::auth: a test that gives an account a second factor",
             ),
