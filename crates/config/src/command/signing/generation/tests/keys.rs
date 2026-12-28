@@ -177,7 +177,7 @@ impl KeyFiles for Store {
     }
 
     fn look(&self, zone: &ZoneId, apex: &Name<'_>) -> Result<Option<KeyFileLook>, KeyFileFault> {
-        if *zone != id() {
+        if *zone != self.2 {
             return self.1.look(zone, apex);
         }
         self.call("look")?;
