@@ -10334,7 +10334,7 @@
       "put": {
         "tags": ["configuration"],
         "summary": "Write a secret that all nodes share. The server stores the value and does not try it, so the\nanswer says `reload: none`. No route returns the value.",
-        "description": "The client secret is stored for the provider that `issuer` and `client_id` of `sign-in.toml`\nname now, and goes to no other. The answer says so in `bound`. With `bound: false` the settings\nname no provider, and the value is sent nowhere until it is written again.\n\nThe checks come in this order: the caller, the size of the body, the name, the content type, the\nbody, the value, and whether another change runs. The audit has a row for a change that passed\nthem all. The answer can come a moment before that row has its end.\n\nA change is idempotent: the same value again ends in the same state. A retry after a change\nwhose answer did not come writes the value of the retry, also over a change that another admin\nmade in between.",
+        "description": "The client secret is stored with its provider: `issuer`, `client_id` and `metadata_url` of\n`sign-in.toml` of the configuration in force at the write. The answer says in `bound` whether\nthis write stored it with one, and names the issuer and the client id. With `bound: false` the\nsettings named no provider. Write the value again after you set one, and after a change of one\nof the three.\n\nThe checks come in this order: the caller, the size of the body, the name, the content type, the\nbody, the value, and whether another change runs. The audit has a row for a change that passed\nthem all. The answer can come a moment before that row has its end.\n\nA change is idempotent: the same value again, with the same settings, ends in the same state. A\nretry after a change whose answer did not come writes the value of the retry, also over a change\nthat another admin made in between.",
         "operationId": "write_secret",
         "parameters": [
           {
@@ -10371,6 +10371,8 @@
                 },
                 "example": {
                   "bound": true,
+                  "client_id": "tadoru",
+                  "issuer": "https://id.example",
                   "reload": "none"
                 }
               }
@@ -27395,7 +27397,15 @@
         "properties": {
           "bound": {
             "type": ["boolean", "null"],
-            "description": "Present after a write of the client secret alone: whether the value is set for the provider\nthat `sign-in.toml` names now. The server sends it to that provider and to no other."
+            "description": "Present after a write of the client secret alone: whether this write stored the value for a\nprovider, the one that `sign-in.toml` of the configuration in force named."
+          },
+          "client_id": {
+            "type": ["string", "null"],
+            "description": "Present with `bound: true`: the client id that the value is set for. Absent too where it\nholds a `\"` or a `\\`."
+          },
+          "issuer": {
+            "type": ["string", "null"],
+            "description": "Present with `bound: true`: the issuer that the value is set for."
           },
           "note": {
             "type": ["string", "null"],

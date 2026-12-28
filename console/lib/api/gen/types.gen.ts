@@ -8361,10 +8361,19 @@ export type SecondaryState = 'unloaded' | 'fresh' | 'due' | 'retrying' | 'expire
  */
 export type SecretChanged = {
     /**
-     * Present after a write of the client secret alone: whether the value is set for the provider
-     * that `sign-in.toml` names now. The server sends it to that provider and to no other.
+     * Present after a write of the client secret alone: whether this write stored the value for a
+     * provider, the one that `sign-in.toml` of the configuration in force named.
      */
     bound?: boolean | null;
+    /**
+     * Present with `bound: true`: the client id that the value is set for. Absent too where it
+     * holds a `"` or a `\`.
+     */
+    client_id?: string | null;
+    /**
+     * Present with `bound: true`: the issuer that the value is set for.
+     */
+    issuer?: string | null;
     /**
      * Present with `bound: false` alone: what to do next.
      */
