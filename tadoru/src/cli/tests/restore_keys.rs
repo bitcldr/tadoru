@@ -6,6 +6,7 @@ use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
 
 use state::HoldWord;
 
+use super::saved::Saved;
 use super::*;
 use crate::cli::archive::{Kept, backup_reporting};
 use crate::cli::restore::{RESTORE_STOPS_AT, restore_reporting, restore_taking_over};
@@ -729,11 +730,14 @@ fn a_finished_publication_that_no_longer_fits_is_built_again() {
     let (source, key) = Node::signed();
     let archive = source.archive("a.tar.gz");
     let mut marked = 0;
+    // Each run starts from the same node, which one make gives.
+    let mut node = Node::new();
+    node.passphrase.clone_from(&source.passphrase);
+    let saved = Saved::of(node.dir.path());
+    let root = &node.roots.state.path;
     for act in 0..state::publish::ACTS_OF_A_PUBLICATION {
         for gone in [false, true] {
-            let mut node = Node::new();
-            node.passphrase.clone_from(&source.passphrase);
-            let root = &node.roots.state.path;
+            saved.put_back();
             state::publish::stop_after_act(act);
             let stopped = node.restore(&archive, false, true);
             if stopped.is_ok() || !root.join(state::publish::MARKER).exists() {
@@ -767,15 +771,18 @@ fn a_finished_publication_that_no_longer_fits_is_built_again() {
 #[test]
 fn a_finished_publication_with_no_key_left_is_built_again() {
     let mut marked = 0;
+    // Each run starts from the same node with its archive, which one make gives.
+    let (node, _) = Node::signed();
+    let root = &node.roots.state.path;
+    let keys = root.join("secrets/dnssec");
+    let aside = node.dir.path().join("aside");
+    std::fs::rename(&keys, &aside).unwrap();
+    let archive = node.archive("a.tar.gz");
+    std::fs::rename(&aside, &keys).unwrap();
+    let saved = Saved::of(node.dir.path());
     for act in 0..state::publish::ACTS_OF_A_PUBLICATION {
         for gone in [false, true] {
-            let (node, _) = Node::signed();
-            let root = &node.roots.state.path;
-            let keys = root.join("secrets/dnssec");
-            let aside = node.dir.path().join("aside");
-            std::fs::rename(&keys, &aside).unwrap();
-            let archive = node.archive("a.tar.gz");
-            std::fs::rename(&aside, &keys).unwrap();
+            saved.put_back();
             state::publish::stop_after_act(act);
             let stopped = node.restore(&archive, false, true);
             if stopped.is_ok() || !root.join(state::publish::MARKER).exists() {
@@ -908,11 +915,14 @@ fn a_publication_that_lacks_a_hold_is_built_again() {
     put_key(&source.roots, &new_key().0);
     let archive = source.archive("a.tar.gz");
     let mut marked = 0;
+    // Each run starts from the same node, which one make gives.
+    let node = Node {
+        passphrase: source.passphrase.clone(),
+        ..Node::new()
+    };
+    let saved = Saved::of(node.dir.path());
     for act in 0..state::publish::ACTS_OF_A_PUBLICATION {
-        let node = Node {
-            passphrase: source.passphrase.clone(),
-            ..Node::new()
-        };
+        saved.put_back();
         state::publish::stop_after_act(act);
         let stopped = node.restore(&archive, false, true);
         let marker = node.roots.state.path.join(state::publish::MARKER);
