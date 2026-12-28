@@ -36,7 +36,7 @@ use crate::command::journal::record_submit::{RecordChangeAnswer, RecordChangeOut
 use crate::command::{Freeze, Thaw, ThawSerial};
 
 /// Whether a checkpoint of a signed zone that is not frozen works. Either way it changes no answer.
-const CHECKPOINT_WORKS: bool = false;
+const CHECKPOINT_WORKS: bool = true;
 
 /// The seeds of the run of each build. Together they reach each step, each fault and each break
 /// that the test names. Three seeds are here for one break each: 6 catches a start that moves no
