@@ -36,7 +36,14 @@ import { proofOf } from "../../lib/api/proof.ts"
 import { readOwnRights } from "../../lib/api/session.ts"
 import { secretChange } from "../../lib/api/secret-change.ts"
 import { endSession, endSessions, readSessions } from "../../lib/api/sessions.ts"
-import { type Created, createToken, readTokens, revokeToken, type TokenInput } from "../../lib/api/tokens.ts"
+import {
+  createAccountToken,
+  type Created,
+  createToken,
+  readTokens,
+  revokeToken,
+  type TokenInput,
+} from "../../lib/api/tokens.ts"
 import { changeOwnPassword, type OwnPasswordOutcome } from "./password-change.ts"
 import { pageBelow } from "../../lib/older-pages.ts"
 import { isStale, isUnknown } from "./rights-draft.ts"
@@ -245,9 +252,19 @@ export function memberRemove(send?: typeof fetch) {
 
 // The server shows the secret of a new token once. The variables hold the password of the user,
 // so the change leaves the cache as it settles, and the form resets it after each answer.
-// Where no answer came, the server can have made the token, so the list reads again.
+// Where no answer came, the server can have made the token, so the list reads again. `account` is the
+// account that the token acts as, and without it the token acts as the user.
 export function tokenAdd(send?: typeof fetch) {
-  return secretChange(change("token", (token: TokenInput) => createToken(token, send), changedLists, send))
+  return secretChange(
+    change(
+      // An account that is gone took its sessions and its groups with it.
+      (answer: Result<Created>) => (!answer.ok && answer.problem.status === 404 ? "account" : "token"),
+      ({ account, ...token }: TokenInput & { account?: string }) =>
+        account === undefined ? createToken(token, send) : createAccountToken(account, token, send),
+      changedLists,
+      send,
+    ),
+  )
 }
 
 // The new token with its secret, out of the mutation: the form keeps it in its own state alone. The

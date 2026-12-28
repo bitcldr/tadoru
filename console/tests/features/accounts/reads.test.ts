@@ -182,6 +182,14 @@ const CHANGES: [string, (() => Response)[], (send: typeof fetch) => object, unkn
   ],
   ["a new token that the server refused", [wrongPassword], tokenAdd, NEW_TOKEN, []],
   ["a new token with no answer", [offline], tokenAdd, NEW_TOKEN, ALL_THREE],
+  [
+    "a new token of another account",
+    [() => json({ id: "t2", token: "secret" })],
+    tokenAdd,
+    { ...NEW_TOKEN, account: "2" },
+    ALL_THREE,
+  ],
+  ["a new token of an account that is gone", [gone], tokenAdd, { ...NEW_TOKEN, account: "2" }, ALL_AGAIN],
   ["a revoke", [noContent], tokenRevoke, "t2", ALL_THREE],
   ["a revoke of a token that is gone", [gone], tokenRevoke, "t2", ALL_THREE],
   [
@@ -291,6 +299,12 @@ const PASSWORDS: [string, (() => Response)[], (send: typeof fetch) => object, un
   ["a refused password", [refused], passwordChange, SET],
   ["a new token", [() => json({ id: "t2", token: "secret" }, 201)], tokenAdd, NEW_TOKEN],
   ["a new token with a wrong password", [wrongPassword], tokenAdd, NEW_TOKEN],
+  [
+    "a new token of another account",
+    [() => json({ id: "t2", token: "secret" })],
+    tokenAdd,
+    { ...NEW_TOKEN, account: "2" },
+  ],
 ]
 
 for (const [name, answers, options, variables] of PASSWORDS) {

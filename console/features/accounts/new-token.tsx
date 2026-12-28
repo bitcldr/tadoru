@@ -12,6 +12,7 @@ import { Field, FieldDescription, FieldError, FieldLabel } from "@/components/ui
 import { Input } from "@/components/ui/input"
 import { takeSecret, tokenAdd } from "@/features/accounts/reads"
 import {
+  accountMenuId,
   FIRST_TOKEN_ENDS,
   newTokenEdited,
   newTokenEnd,
@@ -22,10 +23,12 @@ import {
 } from "@/features/accounts/view"
 import { useOwnPassword } from "@/features/accounts/use-own-password"
 import { useRefusalFocus } from "@/features/accounts/use-refusal-focus"
+import { useKept } from "@/hooks/use-kept"
 import { useUnmountSignal } from "@/hooks/use-unmount-signal"
 import type { Problem } from "@/lib/api/problem"
 import { runSecret } from "@/lib/api/secret-change"
 import type { Created } from "@/lib/api/tokens"
+import { failed, info } from "@/lib/feedback/toast"
 import { takesDone } from "@/lib/form-close"
 import { type Phrase, textOf } from "@/lib/phrase"
 
@@ -33,6 +36,8 @@ type NewTokenProps = {
   open: boolean
   onOpenChange: (open: boolean) => void
 }
+
+type Named = { id: string; name: string }
 
 // "New token" in the form drawer: an optional label, the end of the token and the password of the
 // user, then the token once. The server shows the token this once only, and
@@ -54,10 +59,45 @@ export function NewTokenDialog({ open, onOpenChange }: NewTokenProps) {
   )
 }
 
-// `open` is false while the drawer slides out: the form then sends nothing.
-type NewTokenFormProps = Busy & { open: boolean }
+type AccountTokenProps = {
+  // The account that the token acts as, or null while the drawer is closed.
+  account: Named | null
+  // The tab of the accounts, which takes the focus where the menu of the account is gone or off.
+  tab: RefObject<HTMLElement | null>
+  onClose: () => void
+}
 
-function NewTokenForm({ open, busy, setBusy }: NewTokenFormProps) {
+// "New token" of another account on the Accounts page: the same form, with the password of the user. The
+// token acts with the rights of that account, and a line under the title says so.
+export function AccountTokenDialog({ account, tab, onClose }: AccountTokenProps) {
+  const { t } = useTranslation()
+  const [busy, setBusy] = useState(false)
+  // The last account stays while the drawer slides out.
+  const last = useKept(account)
+  const name = last?.name ?? ""
+  return (
+    <FormDrawer
+      open={account !== null}
+      title={t("accounts.newTokenFor", { name })}
+      description={t("accounts.newTokenRights", { name })}
+      onClose={onClose}
+      finalFocus={() => {
+        const menu = last === null ? null : document.getElementById(accountMenuId(last.id))
+        return menu instanceof HTMLButtonElement && !menu.disabled ? menu : tab.current
+      }}
+    >
+      {last ? (
+        <NewTokenForm account={last.id} open={account !== null} busy={busy} setBusy={setBusy} onGone={onClose} />
+      ) : null}
+    </FormDrawer>
+  )
+}
+
+// `open` is false while the drawer slides out: the form then sends nothing. `account` is the id of another
+// account, and `onGone` closes the drawer where that account is gone.
+type NewTokenFormProps = Busy & { open: boolean; account?: string; onGone?: () => void }
+
+function NewTokenForm({ open, busy, setBusy, account, onGone }: NewTokenFormProps) {
   const { t } = useTranslation()
   const [label, setLabel] = useState("")
   const [ends, setEnds] = useState<TokenEnds>(FIRST_TOKEN_ENDS)
@@ -89,14 +129,25 @@ function NewTokenForm({ open, busy, setBusy }: NewTokenFormProps) {
     }
     setBusy(true)
     const answer = await own
-      .sendWith((password) => runSecret(send, reset, { label: label.trim() || undefined, days: end.days, password }))
+      .sendWith((password) =>
+        runSecret(send, reset, { account, label: label.trim() || undefined, days: end.days, password }),
+      )
       .finally(() => setBusy(false))
     if (!answer.ok) {
+      if (account !== undefined && answer.problem.status === 404) {
+        info(t("accounts.gone"))
+        if (!alive().aborted) onGone?.()
+        return
+      }
+      // A form that went shows no refusal.
+      if (alive().aborted) return failed(answer.problem, t)
       if (own.takes(answer.problem)) return
       const { type, title } = answer.problem
       if (type === "/problems/invalid-label") return refuse("label", title)
       if (type === "/problems/invalid-expiry" && ends === "other") return refuse("days", title)
-      setProblem(answer.problem)
+      setProblem(
+        type === "/problems/account-off" ? { ...answer.problem, detail: t("tokens.turnOnFirst") } : answer.problem,
+      )
       refused()
       return
     }

@@ -65,6 +65,7 @@ function actions(log: string[], name: string, waiting = false): RowActions {
   return {
     onEdit: (id) => log.push(`${name} edit ${id}`),
     onPassword: (id) => log.push(`${name} password ${id}`),
+    onNewToken: (id) => log.push(`${name} token ${id}`),
     onSessions: (id) => log.push(`${name} sessions ${id}`),
     sessionsTab: { current: null },
     onEndSessions: (id) => log.push(`${name} end sessions ${id}`),

@@ -13,6 +13,7 @@ import { PasswordDialog } from "@/features/accounts/password-form"
 import { AccountTable, type RowActions } from "@/features/accounts/table"
 import { useEndAccountSessions } from "@/features/accounts/sessions"
 import { useAccountSwitch } from "@/features/accounts/switch"
+import { AccountTokenDialog } from "@/features/accounts/new-token"
 import { TokenTable, useRevoke } from "@/features/accounts/tokens"
 import { Ask } from "@/components/feedback/ask"
 import { OlderFooter } from "@/components/feedback/older-pages"
@@ -94,6 +95,7 @@ export function Accounts() {
   const [making, setMaking] = useState(false)
   const [editing, setEditing] = useState<string | null>(null)
   const [settingPassword, setSettingPassword] = useState<string | null>(null)
+  const [tokenFor, setTokenFor] = useState<string | null>(null)
   const byId = (id: string | null) => (id === null ? null : (accounts?.find((account) => account.id === id) ?? null))
   // The tabs that take the focus.
   const accountsTabRef = useRef<HTMLButtonElement>(null)
@@ -133,6 +135,7 @@ export function Accounts() {
   const actions: RowActions = {
     onEdit: setEditing,
     onPassword: setSettingPassword,
+    onNewToken: setTokenFor,
     onSessions: (id) => {
       setOnly(id)
       setStarts((count) => count + 1)
@@ -258,6 +261,7 @@ export function Accounts() {
       <NewAccountDialog open={making} onOpenChange={setMaking} />
       <EditAccountDialog account={byId(editing)} onClose={() => setEditing(null)} />
       <PasswordDialog account={byId(settingPassword)} onClose={() => setSettingPassword(null)} />
+      <AccountTokenDialog account={byId(tokenFor)} tab={accountsTabRef} onClose={() => setTokenFor(null)} />
       {remove.asked ? (
         <Ask
           {...remove.question}

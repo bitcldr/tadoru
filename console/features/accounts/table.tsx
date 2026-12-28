@@ -44,6 +44,8 @@ const helper = createColumnHelper<typeof features, AccountViewRow>()
 export type RowActions = {
   onEdit: (id: string) => void
   onPassword: (id: string) => void
+  // Opens the form of a new token that acts as the account.
+  onNewToken: (id: string) => void
   // Opens the tab "Sessions", which takes the focus, because the menu button of the row is then hidden.
   onSessions: (id: string) => void
   sessionsTab: RefObject<HTMLElement | null>
@@ -206,6 +208,7 @@ function RowMenu({ id, name, off }: { id: string; name: string; off: boolean }) 
       <DropdownMenuContent align="end" className="w-44" finalFocus={left ? actions.sessionsTab : undefined}>
         <DropdownMenuItem onClick={() => actions.onEdit(id)}>{t("accounts.edit")}</DropdownMenuItem>
         <DropdownMenuItem onClick={() => actions.onPassword(id)}>{t("accounts.setPassword")}</DropdownMenuItem>
+        <DropdownMenuItem onClick={() => actions.onNewToken(id)}>{t("accounts.newToken")}</DropdownMenuItem>
         <DropdownMenuItem
           onClick={() => {
             setLeft(true)

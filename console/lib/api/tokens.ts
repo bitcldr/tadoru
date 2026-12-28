@@ -1,8 +1,13 @@
-// The token routes: list the tokens, make one for the caller, and revoke one.
-// Any role uses them. An admin sees the tokens of every account. Tests give
+// The token routes: list the tokens, make one for the caller or for another account, and revoke one.
+// Any role uses them, but only an admin makes one for another account. An admin sees the tokens of every account. Tests give
 // their own fetch as the last parameter.
 import { call, type Result } from "./client.ts"
-import { createToken as postToken, listTokens, revokeToken as deleteToken } from "./gen/sdk.gen.ts"
+import {
+  createAccountToken as postAccountToken,
+  createToken as postToken,
+  listTokens,
+  revokeToken as deleteToken,
+} from "./gen/sdk.gen.ts"
 import type * as Gen from "./gen/types.gen.ts"
 import { PROOF_META } from "./proof.ts"
 
@@ -33,6 +38,19 @@ function tokenBody({ label, days, password }: TokenInput): Gen.NewToken {
 // every log and every storage.
 export function createToken(token: TokenInput, send?: typeof fetch): Promise<Result<Created>> {
   return call(postToken({ headers: SET_ELSEWHERE, body: tokenBody(token), meta: PROOF_META, fetch: send }))
+}
+
+// A token that acts as `account`. The password is the one of the user, not of that account.
+export function createAccountToken(account: string, token: TokenInput, send?: typeof fetch): Promise<Result<Created>> {
+  return call(
+    postAccountToken({
+      path: { account },
+      headers: SET_ELSEWHERE,
+      body: tokenBody(token),
+      meta: PROOF_META,
+      fetch: send,
+    }),
+  )
 }
 
 // The server answers 204.

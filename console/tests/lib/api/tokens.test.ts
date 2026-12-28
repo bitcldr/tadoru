@@ -3,7 +3,7 @@ import { afterEach, test } from "node:test"
 
 import { setUnauthorizedHandler } from "../../../lib/api/client.ts"
 import { NETWORK_PROBLEM_TYPE } from "../../../lib/api/problem.ts"
-import { createToken, readTokens, revokeToken } from "../../../lib/api/tokens.ts"
+import { createAccountToken, createToken, readTokens, revokeToken } from "../../../lib/api/tokens.ts"
 import * as session from "../../../lib/session/store.ts"
 import { followsSignal, headersOf, heldFetch, json, problem, stubFetch } from "../../helpers.ts"
 
@@ -161,6 +161,35 @@ test("a 401 to createToken with no problem document ends the session", async () 
   const result = await createToken({ days: 90, password: PASSWORD }, send)
   assert.ok(!result.ok)
   assert.equal(ended(), 1)
+})
+
+test("createAccountToken sends POST to the path of the account, with the id encoded and the password of the user", async () => {
+  session.set({ identity: VIEWER, csrf: "token-1" })
+  const { calls, send } = stubFetch(() => json(CREATED))
+  const result = await createAccountToken("b4/7 0", { label: "a script", days: 90, password: PASSWORD }, send)
+  assert.equal(calls[0]?.url, "/api/accounts/b4%2F7%200/tokens")
+  assert.equal(calls[0]?.init.method, "POST")
+  assert.equal(headersOf(calls[0]).get("x-csrf-token"), "token-1")
+  assert.deepEqual(JSON.parse(String(calls[0]?.init.body)), {
+    label: "a script",
+    expires_in_days: 90,
+    proof: { password: PASSWORD },
+  })
+  assert.deepEqual(result, { ok: true, data: CREATED, etag: undefined })
+})
+
+test("a 401 to createAccountToken keeps the session with the setting proof, and ends it with none", async () => {
+  for (const [body, count] of [
+    [WRONG_PASSWORD, 0],
+    [{ type: "/problems/unauthenticated", title: "Unauthenticated" }, 1],
+  ] as const) {
+    session.set({ identity: VIEWER, csrf: "token-1" })
+    const { ended } = countEnded()
+    const { send } = stubFetch(() => problem(401, body))
+    const result = await createAccountToken("7", { days: null, password: "wrong" }, send)
+    assert.ok(!result.ok)
+    assert.equal(ended(), count)
+  }
 })
 
 test("revokeToken sends DELETE to the path of the token, with the id encoded, and a 204 is a success", async () => {

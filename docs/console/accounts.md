@@ -58,7 +58,7 @@ name:
 - "Changed": the date and the time of the last change of the account, in the time zone of your
   browser.
 
-At the end of each row is a menu button with three dots. It holds "Edit", "Set password",
+At the end of each row is a menu button with three dots. It holds "Edit", "Set password", "New token",
 "Show sessions", "End all sessions", "Turn off" and "Remove". For an account that is off, "Turn on" takes
 the place of "Turn off". Your own row has no menu. It has the link "Your account" instead. There you change your
 own password.
@@ -120,6 +120,7 @@ These changes need your own password again, although you are logged in:
 
 - A new account.
 - A new password for another account.
+- A new token for another account.
 - The role "Administrator" for an account that did not have it.
 - A new group with the role "Administrator", or a group that gets this role.
 - A new member of a group with the role "Administrator".
@@ -325,8 +326,32 @@ it says "An account that is gone". Such a token still works.
 A token that ended stays in the list until somebody revokes it. The console compares the end with the clock
 of your computer. If that clock is wrong, a badge can be wrong too.
 
-This page does not make tokens. Each user makes their own tokens on "Your account", with the
-password of their account. An administrator too can make a token only for their own account.
+Each user makes their own tokens on "Your account" ([Your account](your-account.md)). There you also make a
+token for yourself.
+
+### Make a token for another account
+
+A script can have an account of its own, with only the role and the rights that it needs. You make its token
+here, so the account needs no password. But "New account" of the console asks for a first password. To make
+an account that nobody can log in to, use the API ([Accounts](../server/accounts.md#a-token-for-another-account)).
+
+1. On the tab "Accounts", open the menu of the row, and click "New token". A panel opens with the name of the
+   account in its title, such as "New token for backup-script". It says "Anybody with this token can do what
+   backup-script can do."
+2. Optional: in "Label", type some words that tell what the token is for.
+3. In "Ends", choose when the token stops working. The panel opens with "In 90 days".
+4. Type the password that you log in with in "Your password". See [Your password](#your-password).
+5. Click "Make token", or "Cancel" to stop.
+
+The panel then shows the token only once. Copy it before you close the panel, as
+[Make a token](your-account.md#make-a-token) tells. If you lose the token, revoke it and make a new one.
+
+The token acts with the role and the rights of the account, and not with yours. It ends when the account gets
+a new password. It works on when you change your own password, and also when your own account goes. So when an
+administrator leaves, look at "Made by" of the tokens, and revoke each one that you do not want.
+
+If the account is off, the server makes no token, and the panel says "Turn the account on first". If the
+account is gone, a message says so, the panel closes and the page reads the lists again.
 
 ### Revoke a token
 
