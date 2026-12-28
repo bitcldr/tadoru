@@ -39,6 +39,8 @@ use super::*;
 use tadoru_core::ParentShowed;
 
 #[cfg(debug_assertions)]
+mod paced;
+#[cfg(debug_assertions)]
 mod property;
 #[cfg(debug_assertions)]
 mod rollover;

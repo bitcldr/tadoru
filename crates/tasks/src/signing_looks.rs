@@ -563,12 +563,12 @@ async fn run<N: Network, S: Store>(
                             "a look at the parent of a held name panicked, and the next one comes \
                              in an hour"
                         );
-                        (error.id(), pace::of(HOUR))
+                        (error.id(), HOUR)
                     }
                 };
                 running.remove(&id);
                 if let Some(zone) = held_looked.remove(&id) {
-                    memory.held.insert(zone, Instant::now() + wait);
+                    memory.held.insert(zone, Instant::now() + pace::of(wait));
                 }
             }
             (zone, of, stepped) = steps.ended() => watch.stepped(&zone, &of, stepped),
