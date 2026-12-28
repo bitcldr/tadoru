@@ -168,7 +168,7 @@ pub(super) fn ended_after(starts: usize) -> Vec<(Cut, usize, bool)> {
 fn gives_the_end(starts: usize) {
     for (cut, starts, is_held) in ended_after(starts) {
         let case = format!("{cut:?}, {starts}, held: {is_held}");
-        let zoned = Zoned::new();
+        let zoned = Zoned::copied();
         if is_held {
             hold(&zoned.disk.dir, APEX);
         }
@@ -240,7 +240,7 @@ fn stop_the_audit(zoned: &Zoned, stops: bool) {
 #[test]
 fn the_record_of_the_change_waits_for_the_audit() {
     for (restarts, stays) in [(false, false), (true, false), (false, true), (true, true)] {
-        let zoned = Zoned::new();
+        let zoned = Zoned::copied();
         let mut server = zoned.start();
         let ask = server.offers().unwrap();
         if stays {
@@ -463,7 +463,7 @@ fn an_override_ends_a_signing_whose_key_file_gives_no_key() {
                     continue;
                 }
                 let case = format!("{what}, held: {is_held}, replaced: {is_replaced}");
-                let zoned = Zoned::new();
+                let zoned = Zoned::copied();
                 if is_held {
                     hold(&zoned.disk.dir, APEX);
                 }
@@ -511,7 +511,7 @@ fn an_override_with_no_known_decision_gets_its_end_later() {
         for by in ["writer", "pass", "restart", "the second pass"] {
             for is_held in [false, true] {
                 let case = format!("{landed}, {by}, held: {is_held}");
-                let zoned = Zoned::new();
+                let zoned = Zoned::copied();
                 if is_held {
                     hold(&zoned.disk.dir, APEX);
                 }

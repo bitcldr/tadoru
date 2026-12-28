@@ -22,6 +22,7 @@ use crate::command::{
 
 mod alone;
 mod brought;
+mod copied;
 mod debts;
 mod doubts;
 mod firsts;
@@ -439,6 +440,11 @@ struct Zoned {
 impl Zoned {
     fn new() -> Self {
         let (disk, serial) = Disk::signed();
+        Self::of(disk, serial)
+    }
+
+    /// The signed zone of `disk`, which serves `serial`.
+    fn of(disk: Disk, serial: u32) -> Self {
         let keys = Store::of(&disk);
         let from = keys.identity(CURRENT).unwrap();
         Self {

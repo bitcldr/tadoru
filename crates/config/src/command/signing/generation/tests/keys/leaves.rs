@@ -178,7 +178,7 @@ fn each_way_out_ends_the_signing_of_the_name() {
     for is_held in [false, true] {
         for (way, payload, after) in ways() {
             let case = format!("{way}, {is_held}");
-            let zoned = Zoned::new();
+            let zoned = Zoned::copied();
             if is_held {
                 hold(&zoned.disk.dir, APEX);
             }
@@ -443,7 +443,7 @@ fn ends_later(cut: Cut) {
     for (cut, way, starts) in stopped_at(cut) {
         let (payload, after) = way_of(way);
         let case = format!("{cut:?}, {way}, {starts}");
-        let zoned = Zoned::new();
+        let zoned = Zoned::copied();
         let mut server = zoned.start();
         let permitted = Permitted::new();
         zoned.cut(cut);
@@ -517,7 +517,7 @@ fn is_withheld(group: (Cut, bool)) {
     for (cut, is_held, way, by) in withheld_after(group) {
         let (payload, after) = way_of(way);
         let case = format!("{cut:?}, held: {is_held}, {way}, {by}");
-        let zoned = Zoned::new();
+        let zoned = Zoned::copied();
         if is_held {
             hold(&zoned.disk.dir, APEX);
         }
@@ -879,7 +879,7 @@ fn one_change_does_not_end_a_signing_and_sign_again() {
 #[test]
 fn the_rows_say_what_is_owed_after_each_cut() {
     for cut in CUTS {
-        let zoned = Zoned::new();
+        let zoned = Zoned::copied();
         let server = zoned.start();
         let permitted = Permitted::new();
         zoned.cut(cut);
@@ -974,7 +974,7 @@ fn the_ledger_says_whether_a_change_that_a_restore_ended_was_made() {
         ),
     ] {
         let case = format!("{cut:?}, {made}");
-        let zoned = Zoned::new();
+        let zoned = Zoned::copied();
         let server = zoned.start();
         let permitted = Permitted::new();
         zoned.cut(cut);
@@ -1068,7 +1068,7 @@ fn leaves_no_debt(seeds: std::ops::RangeInclusive<u64>) {
             state ^= state << 17;
             usize::try_from(state % u64::try_from(below).unwrap()).unwrap()
         };
-        let zoned = Zoned::new();
+        let zoned = Zoned::copied();
         let mut server = zoned.start();
         let mut contents = BTreeMap::new();
         let mut last_row = zoned.serial;
