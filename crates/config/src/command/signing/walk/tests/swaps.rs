@@ -251,7 +251,7 @@ fn a_held_zone_whose_new_key_is_gone_fails_alone() {
         ),
     ];
     for (shape, state, words) in cases {
-        let left = Left::staged(|_| {});
+        let left = Left::undecided();
         let hold = NewHold {
             apex: wire("example.test"),
             word: HoldWord::Node,

@@ -27,6 +27,13 @@ enum Is {
 
 const EACH: [Is; 3] = [Is::Edited, Is::Held, Is::Signed];
 
+/// What the copies of a [`Thawed`] are made of.
+struct MadeThawed {
+    left: Made,
+    frozen: Vec<u8>,
+    whole: Vec<u8>,
+}
+
 struct Thawed {
     left: Left,
     is: Is,
@@ -36,8 +43,26 @@ struct Thawed {
 }
 
 impl Thawed {
-    /// A crash right after the decision.
+    /// A crash right after the decision. All copies for one `is` share what a new disk draws at random.
     fn decided(is: Is) -> Self {
+        static MADE: [OnceLock<MadeThawed>; 3] = [const { OnceLock::new() }; 3];
+        let made = made_once(&MADE[is as usize], || {
+            let new = Self::new_decided(is);
+            MadeThawed {
+                left: Made::of(&new.left),
+                frozen: new.frozen,
+                whole: new.whole,
+            }
+        });
+        Self {
+            left: made.left.copied(),
+            is,
+            frozen: made.frozen.clone(),
+            whole: made.whole.clone(),
+        }
+    }
+
+    fn new_decided(is: Is) -> Self {
         let (dir, manager, _live) = running(1);
         let id = ZoneId::new("lab-test").unwrap();
         let by = crate::command::tests::by_hand;
@@ -282,6 +307,37 @@ impl Left {
 /// A thaw needs no key, and nothing asks for one.
 fn no_keys() -> Answers {
     answers(Err(disk_fault()), Err(disk_fault()))
+}
+
+/// A copy of a crash of each kind is as a new one is, and the start makes its thaw. A change of a copy
+/// does not reach the next one.
+/// Breaks: a kind gives the disk of another kind. The octets of the journal are those of another disk.
+#[test]
+fn a_copy_of_a_thaw_is_as_a_new_one() {
+    for is in EACH {
+        let (one, other) = (Thawed::new_decided(is), Thawed::new_decided(is));
+        for _ in 0..2 {
+            let copy = Thawed::decided(is);
+            let disks = [&one, &other].map(|thawed| thawed.left.dir.path());
+            are_new_disks(
+                disks,
+                &[copy.left.dir.path()],
+                &[
+                    "commands.generation",
+                    "journal_first_revision.journal",
+                    "journal_highest.journal",
+                    "journal_places.journal",
+                    "journals.journal",
+                    "signing_targets.journal",
+                    "store.lineage",
+                    "store.made_at",
+                ],
+            );
+            assert_eq!(copy.octets(), copy.frozen, "{is:?}");
+            let manager = copy.start();
+            copy.is_made(&manager, "a copy");
+        }
+    }
 }
 
 /// A cut after each step gives the whole thaw at the next start, with the exact frame and with the

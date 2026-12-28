@@ -5,7 +5,7 @@
 //! whose files stay.
 
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use dns_proto::Serial;
 use settings::live::Live;
@@ -20,6 +20,7 @@ use crate::command::signing::end::tests::prepare_version;
 use crate::command::signing::key_look::tests::{
     Answers, DISCARD, FREE, IS_FREE_THERE, RETIRE, another, answers, disk_fault,
 };
+use crate::command::tests::disk_copy::{Tree, are_new_disks, made_once};
 use crate::command::tests::roots_of;
 use crate::command::witness::tests::generation::{crashed_at, records_at, replaced, running};
 use crate::command::witness::tests::{NOW, state_root, wire};
@@ -85,6 +86,31 @@ fn there() -> Answers {
     answers(Ok(Some(KeyFileId::from_octets(TO))), Ok(None))
 }
 
+/// What the copies of a [`Left`] are made of.
+struct Made {
+    disk: Tree,
+    before: Revision,
+    revision: Revision,
+}
+
+impl Made {
+    fn of(left: &Left) -> Self {
+        Self {
+            disk: Tree::read(left.dir.path()),
+            before: left.before,
+            revision: left.revision,
+        }
+    }
+
+    fn copied(&self) -> Left {
+        Left {
+            dir: self.disk.copied(),
+            before: self.before,
+            revision: self.revision,
+        }
+    }
+}
+
 /// What a crash left.
 struct Left {
     dir: tempfile::TempDir,
@@ -95,12 +121,29 @@ struct Left {
 impl Left {
     /// A crash right after the decision: the generation is staged, and no row and no pointer moved.
     fn decided() -> Self {
+        static MADE: OnceLock<Made> = OnceLock::new();
+        Self::copied(&MADE, Self::new_decided)
+    }
+
+    fn new_decided() -> Self {
         let left = Self::staged(|_| {});
         left.decide();
         left
     }
 
-    /// A crash right before the decision, where `first` ran before the change.
+    /// A copy of the disk of `made`, which `make` gives the first time. All copies share what a new
+    /// disk draws at random.
+    fn copied(made: &'static OnceLock<Made>, make: fn() -> Self) -> Self {
+        made_once(made, || Made::of(&make())).copied()
+    }
+
+    /// A crash right before the decision.
+    fn undecided() -> Self {
+        static MADE: OnceLock<Made> = OnceLock::new();
+        Self::copied(&MADE, || Self::staged(|_| {}))
+    }
+
+    /// The same on a new disk, where `first` ran before the change.
     fn staged(first: impl FnOnce(&ConfigManager)) -> Self {
         let (dir, manager, _live) = running(1);
         first(&manager);
@@ -363,6 +406,38 @@ fn held(manager: &ConfigManager) -> Vec<(CommandId, State)> {
     manager.hold_applying().unwrap().locked().owner().held()
 }
 
+/// Each kind of crash that is a copy is as a new one is, and the start does with it what it does with a
+/// new one. A change of a copy does not reach the next one.
+/// Breaks: a kind gives the disk of the other kind. The copies share a directory.
+#[test]
+fn a_copy_of_a_crash_is_as_a_new_one() {
+    type Make = fn() -> Left;
+    let ended = |left: &Left| {
+        let manager = left.start(there);
+        let current = manager.generations.current().unwrap();
+        (current, ledger(&manager), left.serial("lab.test"))
+    };
+    let kinds: [(Make, Make); 2] = [
+        (|| Left::staged(|_| {}), Left::undecided),
+        (Left::new_decided, Left::decided),
+    ];
+    for (make, copied) in kinds {
+        let (one, other) = (make(), make());
+        let ends = ended(&make());
+        for _ in 0..2 {
+            let copy = copied();
+            let disks = [&one, &other].map(|left| left.dir.path());
+            are_new_disks(
+                disks,
+                &[copy.dir.path()],
+                &["commands.generation", "store.lineage", "store.made_at"],
+            );
+            assert_eq!((copy.before, copy.revision), (one.before, one.revision));
+            assert_eq!(ended(&copy), ends);
+        }
+    }
+}
+
 /// A cut after each step gives the whole change at the next start, and the start after it changes
 /// nothing. Breaks: leave out any one step of the walk or of the end.
 #[test]
@@ -405,7 +480,7 @@ fn a_start_ends_the_change_from_each_step() {
 /// goes with the ledger; the start asks for the pointer of the change.
 #[test]
 fn a_cleanup_that_is_left_holds_no_writer() {
-    let left = Left::staged(|_| {});
+    let left = Left::undecided();
     let ends = |target: &mut SigningTarget| {
         target.fact = SignedFact::End;
         target.key_before = Some(FROM);

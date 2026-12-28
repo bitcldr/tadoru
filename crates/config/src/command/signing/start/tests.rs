@@ -2,6 +2,7 @@
 //! because no path of this build makes them.
 
 use std::path::PathBuf;
+use std::sync::OnceLock;
 
 use dns_proto::Serial;
 use settings::live::Live;
@@ -19,6 +20,7 @@ use crate::command::signing::guard::hooks::{WITNESS_LOOKS, with_later_build};
 use crate::command::signing::guard::tests::{
     adopted, at as answers, hold, id, serve_signed, signed_meta, word,
 };
+use crate::command::tests::disk_copy::{Tree, are_new_disks, made_once};
 use crate::command::tests::{ZONE_RECORDS, replace};
 use crate::command::witness::STOP_BOUND;
 use crate::command::witness::tests::{
@@ -87,9 +89,49 @@ fn signs(dir: &tempfile::TempDir, more: &str) {
     });
 }
 
+/// What the copies of a [`Fixture`] are made of.
+pub(in crate::command::signing) struct Made {
+    disk: Tree,
+    zone: Zone,
+    frame: Change,
+}
+
+impl Made {
+    pub(in crate::command::signing) fn of(fixture: Fixture) -> Self {
+        Self {
+            disk: Tree::read(fixture.dir.path()),
+            zone: fixture.zone,
+            frame: fixture.frame,
+        }
+    }
+
+    pub(in crate::command::signing) fn copied(&self) -> Fixture {
+        let open = settings::open_signing_for_tests();
+        Fixture {
+            dir: self.disk.copied(),
+            zone: self.zone.clone(),
+            frame: self.frame.clone(),
+            _open: open,
+        }
+    }
+}
+
 impl Fixture {
+    /// A copy of one disk of this process. All copies share what a new disk draws at random, so a test
+    /// that compares two disks takes [`Fixture::of_its_own`].
     pub(in crate::command::signing) fn new() -> Self {
+        static MADE: OnceLock<Made> = OnceLock::new();
+        Self::copied(&MADE, Self::of_its_own)
+    }
+
+    /// [`Fixture::new`] on a new disk.
+    pub(in crate::command::signing) fn of_its_own() -> Self {
         Self::left_by(|_| {}).0
+    }
+
+    /// A copy of the disk of `made`, which `make` gives the first time.
+    fn copied(made: &'static OnceLock<Made>, make: fn() -> Self) -> Self {
+        made_once(made, || Made::of(make())).copied()
     }
 
     /// [`Fixture::new`], where `leave` runs on the server after its update and right before it stops.
@@ -102,6 +144,11 @@ impl Fixture {
     /// [`Fixture::new`], where the zone keeps an expiry time of a record, and the server orders its
     /// certificate with a record of the zone.
     pub(in crate::command::signing) fn with_expiry() -> Self {
+        static MADE: OnceLock<Made> = OnceLock::new();
+        Self::copied(&MADE, Self::made_with_expiry)
+    }
+
+    fn made_with_expiry() -> Self {
         // Its own command, because a zone that waits for its first signature takes no such line.
         let expires = |dir: &tempfile::TempDir| {
             offline(dir, NOW + 2, |manager| {
@@ -161,6 +208,11 @@ impl Fixture {
 
     /// A server whose zone has the policy, and never took an update. No frame made a version of it.
     pub(in crate::command::signing) fn with_no_journal() -> Self {
+        static MADE: OnceLock<Made> = OnceLock::new();
+        Self::copied(&MADE, Self::made_with_no_journal)
+    }
+
+    fn made_with_no_journal() -> Self {
         let open = settings::open_signing_for_tests();
         let (dir, manager, _live) = serving();
         drop(manager);
@@ -1548,6 +1600,46 @@ fn a_change_whose_frame_a_cut_kept_ends_with_its_receipt() {
         receipts.push(row.result().clone());
     }
     assert_eq!(receipts[0], receipts[1]);
+}
+
+/// Each kind of fixture that is a copy is as a new disk is, and serves as one. A change of a copy does
+/// not reach the next one.
+/// Breaks: a kind gives the disk of another kind. The copies share a directory. The frame is the one of
+/// another disk.
+#[test]
+fn a_copy_of_a_fixture_is_as_a_new_one() {
+    type Make = fn() -> Fixture;
+    let journal: &[&str] = &[
+        "commands.generation",
+        "journal_first_revision.journal",
+        "journal_highest.journal",
+        "journal_places.journal",
+        "journals.journal",
+        "store.lineage",
+        "store.made_at",
+    ];
+    let kinds: [(Make, Make, &[&str]); 3] = [
+        (Fixture::of_its_own, Fixture::new, journal),
+        (Fixture::made_with_expiry, Fixture::with_expiry, journal),
+        (
+            Fixture::made_with_no_journal,
+            Fixture::with_no_journal,
+            &["commands.generation", "store.lineage", "store.made_at"],
+        ),
+    ];
+    for (make, copied, random) in kinds {
+        let (one, other) = (make(), make());
+        for _ in 0..2 {
+            let copy = copied();
+            let disks = [&one, &other].map(|fixture| fixture.dir.path());
+            are_new_disks(disks, &[copy.dir.path()], random);
+            assert_eq!(copy.zone.digest(), one.zone.digest());
+            assert_eq!(copy.serial(), one.serial());
+            copy.prepare(3, copy.frame.clone());
+            let serves = copy.frame != Change::Renewal;
+            assert_eq!(copy.answers() == "serves", serves);
+        }
+    }
 }
 
 /// Whatever two files stand beside the row, the start serves exactly the version that the row names

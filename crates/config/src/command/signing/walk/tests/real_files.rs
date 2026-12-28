@@ -20,7 +20,7 @@ impl Real {
     fn new() -> Self {
         let [(from, from_id), (to, to_id)] = [(); 2].map(|()| key("example.test"));
         let (other, other_id) = key("other.test");
-        let left = Left::staged(|_| {});
+        let left = Left::undecided();
         left.decide_with(*from_id.octets(), *to_id.octets());
         for (apex, key) in [("example.test", None), ("other.test", Some(other_id))] {
             let connection =

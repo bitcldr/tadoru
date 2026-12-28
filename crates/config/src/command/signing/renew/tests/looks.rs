@@ -107,7 +107,8 @@ fn a_zone_that_nothing_may_sign_is_never_due() {
     assert_eq!(times(&held), times(&free));
     assert!(held.half.is_some_and(|half| half < second(late)));
 
-    let fixture = Fixture::new();
+    // On another disk, because `seen` keeps what it saw of the first one.
+    let fixture = Fixture::of_its_own();
     let run = Run::of(&fixture, Some(&keys));
     moved(&run.renew(T0));
     let applying = run.manager.hold_for(Purpose::Stop).unwrap();

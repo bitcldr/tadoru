@@ -389,7 +389,7 @@ fn the_end_of_another_signing_stays_beside_an_open_generation() {
 /// decisions alone, and this one names no revision.
 #[test]
 fn a_prune_keeps_a_revision_that_waits_for_another_change() {
-    let left = Left::staged(|_| {});
+    let left = Left::undecided();
     let unnamed = left.revision.value() + 1;
     left.decide_other(DecisionKind::Generation {
         revision: unnamed + 100,
@@ -635,7 +635,7 @@ fn a_retired_name_that_does_not_read_ends_no_look_at_the_key_file() {
     for (case, keys, ends) in cases {
         for moved in [false, true] {
             let case = format!("{case}, moved: {moved}");
-            let left = Left::staged(|_| {});
+            let left = Left::undecided();
             left.decide_shaped(FROM, TO, |target| {
                 target.retired_name = Some(String::from("keys.old.toml"));
             });
@@ -667,7 +667,7 @@ fn a_retired_name_that_does_not_read_ends_no_look_at_the_key_file() {
 #[test]
 fn a_record_that_names_no_zone_keeps_the_change_open() {
     for moved in [false, true] {
-        let left = Left::staged(|_| {});
+        let left = Left::undecided();
         left.decide_shaped(FROM, TO, |target| {
             target.zone_id = Some(String::from("No Zone"));
         });

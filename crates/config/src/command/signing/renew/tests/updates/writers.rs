@@ -1,6 +1,8 @@
 //! The three writers of a signed zone beside an update: a change of records through the API, the
 //! record of an ACME challenge, and an expiry of records.
 
+use std::sync::OnceLock;
+
 use tadoru_core::acme::AcmeOutcome;
 
 use super::checkpoints::{is_made, tick};
@@ -13,6 +15,9 @@ use crate::command::journal::record_submit::tests::{
 use crate::command::journal::record_submit::{
     RECORD_LIMITS, RecordChangeAnswer, RecordChangeOutcome,
 };
+
+use crate::command::signing::start::tests::Made;
+use crate::command::tests::disk_copy::made_once;
 
 mod after_proof;
 mod ends;
@@ -68,9 +73,7 @@ fn number(body: &[u8], field: &str) -> Option<u32> {
 impl Writer {
     /// A server whose zone is ready for this writer, with the serial that it serves.
     fn ready(self) -> (Fixture, Vec<u8>, Updated, u32) {
-        let fixture = Fixture::with_expiry();
-        let keys = key_octets(1);
-        let serial = moved(&Run::of(&fixture, Some(&keys)).renew(T0));
+        let (fixture, keys, serial) = signed();
         let server = Updated::of(&fixture, &keys);
         if self != Expiry {
             return (fixture, keys, server, serial);
@@ -96,6 +99,19 @@ impl Writer {
             Expiry => "expiry:",
         }
     }
+}
+
+/// A copy of a disk of this process whose zone has its first signatures, with its key file and the serial
+/// that serves. All copies share the key.
+fn signed() -> (Fixture, Vec<u8>, u32) {
+    static MADE: OnceLock<(Made, Vec<u8>, u32)> = OnceLock::new();
+    let (made, keys, serial) = made_once(&MADE, || {
+        let fixture = Fixture::with_expiry();
+        let keys = key_octets(1);
+        let serial = moved(&Run::of(&fixture, Some(&keys)).renew(T0));
+        (Made::of(fixture), keys, serial)
+    });
+    (made.copied(), keys.clone(), *serial)
 }
 
 impl Updated {

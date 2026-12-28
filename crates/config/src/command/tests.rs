@@ -6488,6 +6488,7 @@ fn a_client_key_is_bound_to_what_it_asked_for() {
 mod catalog_member;
 mod catalog_standing;
 mod closed;
+pub(in crate::command) mod disk_copy;
 mod encrypted_primaries;
 mod revision_answer;
 mod routes;
