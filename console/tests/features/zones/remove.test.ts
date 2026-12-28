@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 
 import type { ZoneRow } from "../../../lib/api/zones.ts"
-import { afterZoneRead, menuRights } from "../../../features/zones/remove.ts"
+import { afterZoneRead, freezeLoss, menuRights } from "../../../features/zones/remove.ts"
 import { sessionOf } from "../../helpers.ts"
 
 const ZONE = { id: "home-arpa", name: "home.arpa." } as ZoneRow
@@ -28,6 +28,11 @@ test("the question of a secondary catalog takes the count of its members from th
   assert.deepEqual(afterZoneRead(row({ state: "valid", members: [{}, {}] }), "home.arpa"), { ...ask, members: 2 })
   // A catalog zone of this server deletes no member.
   assert.deepEqual(afterZoneRead(row({ members: [{}, {}] }), "home.arpa"), { ...ask, members: 0 })
+})
+
+test("a removal names the serial of the freeze that went with the zone, and nothing where none did", () => {
+  assert.deepEqual(freezeLoss({ dropped_freeze: 0 }), [{ key: "zones.removedFreeze", values: { serial: 0 } }])
+  assert.deepEqual(freezeLoss({}), [])
 })
 
 test("a 404 says the zone is gone and reads the list again", () => {

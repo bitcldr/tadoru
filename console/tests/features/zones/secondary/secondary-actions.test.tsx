@@ -4,8 +4,9 @@
 // removal, which the server refuses. Each assert compares a text, a count or a boolean.
 import assert from "node:assert/strict"
 
-import { screen, waitFor, within } from "@testing-library/react"
+import { cleanup, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
+import { toast } from "sonner"
 import { test } from "vitest"
 
 import { Zones } from "@/features/zones/page"
@@ -183,6 +184,28 @@ for (const place of ["page", "list"] as const) {
     await user.click(within(asked).getByRole("button", { name: words("zones.remove") }))
     await waitFor(() => assert.equal(callsTo(calls, "DELETE", "/api/zones/corp").length, 1))
     assert.equal(headersOf(callsTo(calls, "DELETE", "/api/zones/corp")[0]).get("if-match"), TAG)
+  })
+
+  test(`the removal of a stopped zone from the ${place} names the freeze that went with it, and no other one does`, async () => {
+    for (const dropped of [{ dropped_freeze: 2026102103 }, {}]) {
+      const stopped = zone({ kind: "primary", serving: "stopped", reason: "the journal does not read" })
+      serve((request, path) => {
+        if (path === "/api/openapi.json") return documentAnswer("loaded")
+        if (path === "/api/zones") return json([stopped])
+        if (path === "/api/zones/corp/records") return json({ records: [], version: "v1", zone: "corp" })
+        if (request.method !== "DELETE") return json(stopped, 200, { etag: TAG })
+        return json({ command: "a", revision: 9, warnings: [], ...dropped })
+      })
+      const { user, choose } = await openMenu(place)
+      await choose("zones.remove")
+      const asked = await screen.findByRole("alertdialog")
+      await user.click(within(asked).getByRole("button", { name: words("zones.remove") }))
+      await screen.findByText(words("zones.removed", { name: NAME }))
+      const line = words("zones.removedFreeze", { serial: 2026102103 })
+      assert.equal(screen.queryAllByText(line).length, "dropped_freeze" in dropped ? 1 : 0)
+      toast.dismiss()
+      cleanup()
+    }
   })
 
   test(`a member of a secondary catalog has a line in place of the removal in the menu of the ${place}`, async () => {

@@ -3,8 +3,10 @@
 // If-Match.
 import { BAD_BODY_PROBLEM_TYPE, consoleProblem, type Problem } from "../../lib/api/problem.ts"
 import type { Result } from "../../lib/api/client.ts"
+import type { Applied } from "../../lib/api/settings.ts"
 import type { ZoneRow } from "../../lib/api/zones.ts"
 import type { Notice } from "../../lib/feedback/toast.ts"
+import type { Phrase } from "../../lib/phrase.ts"
 import { can, canZone } from "../../lib/session/rights.ts"
 import type { Session } from "../../lib/session/store.ts"
 import { type ZoneRights, zoneRights } from "../../lib/zone-rights.ts"
@@ -36,6 +38,12 @@ export function afterZoneRead(result: Result<ZoneRow>, name: string): AfterZoneR
     }
   }
   return toastOf(result.problem)
+}
+
+// The line of the toast for a zone that was stopped while it was frozen: its freeze and the edits that waited
+// for a thaw went with it. No read of a stopped zone names its freeze, so the question cannot say it before.
+export function freezeLoss({ dropped_freeze: serial }: Pick<Applied, "dropped_freeze">): Phrase[] {
+  return typeof serial !== "number" ? [] : [{ key: "zones.removedFreeze", values: { serial } }]
 }
 
 // What the account can do with the zone, for its menu. The removal of a secondary catalog deletes each

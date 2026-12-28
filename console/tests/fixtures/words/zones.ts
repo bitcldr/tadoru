@@ -118,6 +118,10 @@ export const ZONES_WORDS: readonly (readonly [string, string])[] = [
   ["zones.remove", "Remove zone"],
   ["zones.removeTitle", "Remove the zone {{name}}?"],
   ["zones.removed", "Zone {{name}} removed"],
+  [
+    "zones.removedFreeze",
+    "It was frozen at serial {{serial}} before it stopped. Each edit of its files that waited for a thaw went too. A copy of each edited file is in the directory overwritten of the state root.",
+  ],
   ["zones.thawFirst", "Thaw the zone first."],
   ["zones.gone", "{{name}} is gone. Another change removed it."],
   ["zones.download", "Download zone file"],

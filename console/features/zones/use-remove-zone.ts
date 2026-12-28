@@ -12,6 +12,7 @@ import { sendKeyed } from "@/lib/drafts/save"
 import { keepPending, sentFor, startPending, type ZonePending } from "@/features/zones/add"
 import { zoneNames } from "@/features/zones/catalog/catalog"
 import { zoneOutcome } from "@/features/zones/outcome"
+import { freezeLoss } from "@/features/zones/remove"
 import { askRemoval, changeOf, runZoneChange, zoneChange } from "@/features/zones/reads"
 
 // The zone that the question asks about, with the tag of its read, and its
@@ -29,8 +30,8 @@ export type AskedZone = {
 const WARNINGS_MS = 10_000
 
 // The toast of a change that landed, with the link to its revision. The
-// mutation of the change reads what it changed. `warnings` are what the server
-// warns of in the zone: the toast is then a warning, with them on its second line.
+// mutation of the change reads what it changed. `warnings` are what the user
+// must know of the zone: the toast is then a warning, with them on its second line.
 export function useSavedToast() {
   const { t } = useTranslation()
   const inAudit = useAuditAction()
@@ -88,7 +89,7 @@ export function useRemoveZone(pendingRef: React.RefObject<ZonePending>, readAgai
     const outcome = await runZoneChange(mutateAsync, changeOf("remove", id, "list"), send, reset)
     pendingRef.current = keepPending(pendingRef.current, "remove", id, sent, outcome)
     if (outcome.kind === "saved") {
-      savedToast("zones.removed", name, outcome.answer.revision)
+      savedToast("zones.removed", name, outcome.answer.revision, {}, freezeLoss(outcome.answer))
       return
     }
     // The toast of a catalog zone that zones name names them by the rows of the list.

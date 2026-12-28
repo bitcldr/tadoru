@@ -414,6 +414,16 @@ made." To keep the members, turn the catalog off instead ([Change a zone](#chang
 After the removal, the page shows the toast "Zone home.arpa removed" with "Show in Audit", and
 reads the list again.
 
+The server can stop a zone that is frozen, for example where its journal does not read. Such a zone shows
+"Stopped". It takes no thaw, so you can remove it. Its freeze goes with it, and so does each edit of its files
+that waited for a thaw. The question cannot say this, because the server does not say that a stopped zone
+was frozen before. The toast says it after the removal, with the serial of the freeze: "It was frozen at
+serial 2026102103 before it stopped." The server keeps a copy of each edited file in the directory
+`overwritten` of the state root.
+
+If the server is not certain that such a zone was frozen, it keeps the zone. The toast shows the words of the
+server, which say what to do on the server first.
+
 - If somebody else removed the zone first, the page shows "home.arpa is gone. Another change
   removed it." and reads the list again.
 - If somebody changed the zone after the page read it, the question closes and the page reads the

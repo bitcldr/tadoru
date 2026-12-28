@@ -4293,6 +4293,7 @@
     "removeDescription": "The server stops answering for {{name}}. The server deletes the files of the zone, and keeps its journal: the file where it writes the changes of the zone.",
     "removeDescriptionListed": "The server stops answering for {{name}}. The server deletes the files of the zone, and keeps its journal: the file where it writes the changes of the zone. A catalog zone lists {{name}}, so each secondary that reads that catalog zone deletes its copy of {{name}}.",
     "removed": "Zone {{name}} removed",
+    "removedFreeze": "It was frozen at serial {{serial}} before it stopped. Each edit of its files that waited for a thaw went too. A copy of each edited file is in the directory overwritten of the state root.",
     "thawFirst": "Thaw the zone first.",
     "listAdded": "Added",
     "listRemoved": "Removed",
