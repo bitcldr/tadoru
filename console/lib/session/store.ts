@@ -1,9 +1,11 @@
-// The session of the user, kept in memory only. Nothing here goes to
-// localStorage, sessionStorage or indexedDB. After a reload, the
-// console reads the session of the cookie back from the server.
+// The session of the user, kept in memory only. Nothing of it goes to
+// localStorage, sessionStorage or indexedDB, but for the count of the wrong
+// codes before the login (wrong-codes.ts), which is no secret. After a reload,
+// the console reads the session of the cookie back from the server.
 
 import type { Problem } from "../api/problem.ts"
 import { can, rightsOf } from "./rights.ts"
+import { forgetWrongCodes } from "./wrong-codes.ts"
 
 // A limited account has its own account and nothing else, but for the rights that an admin gives it.
 export type Role = "admin" | "operator" | "viewer" | "limited"
@@ -35,7 +37,8 @@ export type Session = {
   csrf?: string
   expiresAt?: number
   // How many wrong codes came with the right password before this login, where one did. Only the
-  // answer of the login says it. It stays until the user closes the notice (closeWrongCodes).
+  // answer of the login says it. It stays until the user closes the notice (closeWrongCodes), also
+  // over a reload (wrong-codes.ts).
   wrongCodesBefore?: number
 }
 
@@ -110,6 +113,7 @@ export function refresh(sentUnder: number, session: Session): void {
 
 // The user read the notice of the wrong codes before the login, and closed it.
 export function closeWrongCodes(): void {
+  forgetWrongCodes()
   if (current.kind !== "active" && current.kind !== "leaving") return
   const session = { ...current.session }
   delete session.wrongCodesBefore
@@ -122,12 +126,16 @@ export function closeWrongCodes(): void {
 // not land on the page of the last one. With a generation, clear ends the
 // session only if it is still that generation. So a late answer to an older
 // session does not end a newer one. A caller that knows the reason gives it.
-// A read that found no session ends with the reason "start".
+// A read that found no session ends with the reason "start". The end of a
+// session drops the kept count of the wrong codes. The start of a login does
+// not, because a login that fails leaves the cookie of the last session.
 export function clear(sentUnder?: number, reason?: EndReason): void {
   if (current.kind === "none") return
   if (sentUnder !== undefined && sentUnder !== currentGeneration) return
   currentGeneration += 1
-  change({ kind: "none", reason: reason ?? defaultReason(current) })
+  const ended = reason ?? defaultReason(current)
+  if (ended !== "start") forgetWrongCodes()
+  change({ kind: "none", reason: ended })
 }
 
 function defaultReason(state: SessionState): EndReason {

@@ -32,7 +32,7 @@
     "help": "Open the app on your phone. Or enter a recovery code.",
     "refused": {
       "needed": "This account needs a code too.",
-      "wrong": "That code is wrong, or it was used before. Wait for the next one.",
+      "wrong": "That code is wrong, or it was used before. Enter another one.",
       "invalid": "A code has 6 digits. A recovery code has 16 characters.",
       "tooMany": "Too many wrong codes. A recovery code still works.",
       "tooManyMinutes_one": "Too many wrong codes. A recovery code still works. A code of your phone works again in {{count, number}} minute.",

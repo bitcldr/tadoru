@@ -32,7 +32,7 @@ const WORDS: readonly (readonly [string, string])[] = [
   ["code.help", "Open the app on your phone. Or enter a recovery code."],
   ["login.back", "Back"],
   ["code.refused.needed", "This account needs a code too."],
-  ["code.refused.wrong", "That code is wrong, or it was used before. Wait for the next one."],
+  ["code.refused.wrong", "That code is wrong, or it was used before. Enter another one."],
   ["code.refused.invalid", "A code has 6 digits. A recovery code has 16 characters."],
   ["code.refused.tooMany", "Too many wrong codes. A recovery code still works."],
   ["code.refused.clock", "The clock of the server is wrong, so it cannot read a code. A recovery code works."],

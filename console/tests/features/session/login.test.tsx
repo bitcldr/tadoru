@@ -10,6 +10,7 @@ import { afterEach, test, vi } from "vitest"
 
 import { makeRouter } from "@/app/router"
 import { makeQueryClient } from "@/lib/api/query-client"
+import { LOGIN_DEADLINE_MS } from "@/lib/api/session"
 import * as session from "@/lib/session/store"
 
 import { json, problem } from "../../helpers.ts"
@@ -28,14 +29,18 @@ const needsCode = () => refusal("code-needed", 401)
 afterEach(() => {
   cleanup()
   session.clear()
+  sessionStorage.clear()
   vi.unstubAllGlobals()
+  vi.restoreAllMocks()
 })
 
 // Opens the login page. answers holds the answer to each login, in order.
-async function openLogin(...answers: (() => Response | Promise<Response>)[]) {
+async function openLogin(...answers: ((request: Request) => Response | Promise<Response>)[]) {
   const net = serve((request, path) => {
     if (path !== "/api/session") return path === "/api/setup" ? json({ needed: false }) : undefined
-    return request.method === "POST" ? answers.shift()?.() : problem(401, { type: "about:blank", title: "No session" })
+    return request.method === "POST"
+      ? answers.shift()?.(request)
+      : problem(401, { type: "about:blank", title: "No session" })
   })
   session.clear(undefined, "start")
   const queryClient = makeQueryClient()
@@ -120,7 +125,7 @@ test("Back keeps the name alone, and the next login starts with the password", a
 const REFUSALS = [
   {
     answer: () => refusal("code-wrong", 401),
-    text: "That code is wrong, or it was used before. Wait for the next one.",
+    text: "That code is wrong, or it was used before. Enter another one.",
   },
   {
     answer: () => refusal("invalid-code", 422),
@@ -189,69 +194,220 @@ test("a lost answer empties the code, keeps the password and sends nothing again
   assert.equal(logins().length, 2)
 })
 
-test("a second submit while the server works sends nothing, and Back drops the late answer", async () => {
-  let late: (answer: Response) => void = () => undefined
-  const { user, router, logins } = await openLogin(
-    needsCode,
-    () =>
-      new Promise((done) => {
-        late = done
-      }),
-  )
+// An answer that waits, and ends as fetch does when its request stops.
+function waiting() {
+  let give: (answer: Response) => void = () => undefined
+  let request: Request | undefined
+  const answer = (sent: Request) =>
+    new Promise<Response>((done, stop) => {
+      request = sent
+      give = done
+      sent.signal.addEventListener("abort", () => stop(sent.signal.reason as Error))
+    })
+  return { answer, give: (response: Response) => give(response), stopped: () => request?.signal.aborted }
+}
+const settle = () => act(() => new Promise<void>((done) => setTimeout(done, 50)))
+const submit = (label: string) => {
+  const { form } = screen.getByLabelText<HTMLInputElement>(label)
+  assert.equal(form === null, false)
+  if (form) fireEvent.submit(form)
+}
+// Whether a button is off, by itself or by the group of fields that it is in.
+const off = (name: string) => {
+  const button = screen.getByRole<HTMLButtonElement>("button", { name })
+  return button.disabled || button.closest("fieldset")?.disabled === true
+}
+
+test("a second submit while the server works sends nothing, and Back is off until the answer", async () => {
+  const late = waiting()
+  const { user, router, logins } = await openLogin(needsCode, late.answer)
   await sendPassword(user)
   await user.type(await screen.findByLabelText("Code"), "123456")
-  const form = screen.getByLabelText<HTMLInputElement>("Code").form
-  assert.ok(form)
+  assert.equal(off("Back"), false)
   // Both in one task, before the button can go off.
   act(() => {
-    fireEvent.submit(form)
-    fireEvent.submit(form)
+    submit("Code")
+    submit("Code")
   })
   await waitFor(() => assert.equal(logins().length, 2))
-  await user.click(screen.getByRole("button", { name: "Back" }))
-  await act(async () => {
-    late(json(ALICE))
-    await new Promise((done) => setTimeout(done, 50))
-  })
+  assert.equal(off("Back"), true)
+  late.give(json(ALICE))
+  await waitFor(() => assert.equal(router.state.location.pathname, "/account/"))
   assert.equal(logins().length, 2)
-  assert.equal(router.state.location.pathname, "/login/")
-  assert.equal(session.get() === null, true)
-  assert.equal(value("Password"), "")
 })
 
-test("a page that hides drops the password", async () => {
+test("after a login, the code goes at once, and the form stays closed until the next page is there", async () => {
+  const { user, router, logins } = await openLogin(needsCode, () => json(ALICE))
+  await sendPassword(user)
+  let arrive: () => void = () => undefined
+  const navigate = vi.spyOn(router, "navigate").mockReturnValue(new Promise<void>((done) => (arrive = done)))
+  await sendCode(user, "123456")
+  await waitFor(() => assert.equal(navigate.mock.calls.length, 1))
+  await settle()
+  assert.equal(value("Code"), "")
+  assert.equal(off("Log in"), true)
+  assert.equal(off("Back"), true)
+  act(() => submit("Code"))
+  await settle()
+  assert.equal(logins().length, 2)
+  assert.equal(session.get()?.csrf, "token-1")
+  // A move that ends on this page again leaves a form that works.
+  arrive()
+  await waitFor(() => assert.equal(off("Log in"), false))
+})
+
+test("after a login with no code, the password goes at once too", async () => {
+  const { user, router, logins } = await openLogin(() => json(ALICE))
+  const navigate = vi.spyOn(router, "navigate").mockReturnValue(new Promise<void>(() => undefined))
+  await sendPassword(user)
+  await waitFor(() => assert.equal(navigate.mock.calls.length, 1))
+  assert.equal(value("Password"), "")
+  assert.equal(value("User name"), "alice")
+  act(() => submit("Password"))
+  await settle()
+  assert.equal(logins().length, 1)
+})
+
+// The browser can stop the page right after the event, so each of these reads the page in the same turn.
+const leavePage = () => void window.dispatchEvent(new Event("pagehide"))
+
+test("a page that hides at the code drops the password and the code in the same turn", async () => {
   const { user } = await openLogin(needsCode)
   await sendPassword(user)
-  await screen.findByLabelText("Code")
-  act(() => void window.dispatchEvent(new Event("pagehide")))
+  const code = await screen.findByLabelText<HTMLInputElement>("Code")
+  await user.type(code, "123456")
+  leavePage()
+  assert.equal(code.value, "")
   assert.equal(heading(), "Log in to Tadoru")
   assert.equal(value("Password"), "")
+  assert.equal(value("User name"), "alice")
 })
 
-test("the notice of wrong codes stays on each page until the user closes it", async () => {
-  const { user, router } = await openLogin(needsCode, () => json({ ...ALICE, wrong_codes_before: 4 }))
+test("a page that hides while the code is on its way stops the request, and a late answer logs nobody in", async () => {
+  const late = waiting()
+  const { user, router } = await openLogin(needsCode, late.answer)
   await sendPassword(user)
   await sendCode(user, "123456")
-  const text =
-    "Before this login, somebody entered 4 wrong codes with your password. If that was not you, change your password."
-  const shown = () => screen.queryAllByRole("status").filter((status) => status.textContent === text).length
-  await waitFor(() => assert.equal(shown(), 1))
+  await waitFor(() => assert.equal(off("Back"), true))
+  leavePage()
+  assert.equal(late.stopped(), true)
+  assert.equal(heading(), "Log in to Tadoru")
+  late.give(json(ALICE))
+  await settle()
+  assert.equal(router.state.location.pathname, "/login/")
+  assert.equal(session.get() === null, true)
+  assert.equal(off("Log in"), false)
+})
+
+test("a page that hides while the password is on its way empties it, and a late question for the code opens nothing", async () => {
+  // This server answers although the request stopped, so only the page can drop the answer.
+  let late: (answer: Response) => void = () => undefined
+  const { user, logins } = await openLogin(() => new Promise((done) => (late = done)))
+  await sendPassword(user)
+  await waitFor(() => assert.equal(logins().length, 1))
+  leavePage()
+  assert.equal(value("Password"), "")
+  late(needsCode())
+  await settle()
+  assert.equal(heading(), "Log in to Tadoru")
+  assert.equal(value("Password"), "")
+  assert.equal(off("Log in"), false)
+})
+
+test("a login past its deadline ends like a lost answer, and the page stays at the code", async () => {
+  const deadlines = new Map<number, AbortController>()
+  vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
+    deadlines.set(ms, new AbortController())
+    return (deadlines.get(ms) as AbortController).signal
+  })
+  const { user, logins } = await openLogin(needsCode, waiting().answer)
+  await sendPassword(user)
+  await sendCode(user, "123456")
+  await waitFor(() => assert.equal(logins().length, 2))
+  act(() => deadlines.get(LOGIN_DEADLINE_MS)?.abort(new DOMException("signal timed out", "TimeoutError")))
+  const alert = await screen.findByRole("alert")
+  assert.equal(alert.textContent, "The console cannot reach the server.signal timed out")
+  assert.equal(heading(), "Enter your code")
+  assert.equal(value("Code"), "")
+  assert.equal(off("Back"), false)
+  assert.equal(logins().length, 2)
+})
+
+const NOTICE =
+  "Before this login, somebody entered 4 wrong codes with your password. If that was not you, change your password."
+// The text itself is the alert, so a screen reader reads it as it comes, without the button.
+const notices = () => screen.queryAllByRole("alert").filter((alert) => alert.textContent === NOTICE).length
+const CLOSE = { name: "Close the notice of wrong codes" }
+async function logInWithNotice() {
+  const opened = await openLogin(needsCode, () => json({ ...ALICE, wrong_codes_before: 4 }))
+  await sendPassword(opened.user)
+  await sendCode(opened.user, "123456")
+  await waitFor(() => assert.equal(notices(), 1))
+  return opened
+}
+// Loads the page again: the memory goes, sessionStorage stays, and the server gives the session of the
+// cookie, with no count.
+async function reload(account: object = ALICE) {
+  cleanup()
+  session.clear(undefined, "start")
+  session.beginRead()
+  serve((request, path) => (path === "/api/session" && request.method === "GET" ? json(account) : undefined))
+  const queryClient = makeQueryClient()
+  const router = makeRouter(queryClient)
+  router.update({ ...router.options, history: createMemoryHistory({ initialEntries: ["/account/"] }) })
+  render(
+    <QueryClientProvider client={queryClient}>
+      <RouterProvider router={router} />
+    </QueryClientProvider>,
+  )
+  await screen.findByRole("heading", { level: 1, name: "Your account" })
+}
+
+test("the notice of wrong codes stays on each page and over a reload, until the user closes it", async () => {
+  const { user, router } = await logInWithNotice()
   assert.equal(
     screen.getByRole("link", { name: "change your password" }).getAttribute("href"),
     "/account/?tab=password",
   )
   await act(() => router.navigate({ to: "/settings/audit/" }))
-  assert.equal(shown(), 1)
-  await user.click(screen.getByRole("button", { name: "Close the notice of wrong codes" }))
-  assert.equal(shown(), 0)
+  assert.equal(notices(), 1)
+  await reload()
+  assert.equal(notices(), 1)
+  assert.deepEqual({ ...sessionStorage }, { wrongCodes: '{"id":"1","count":4}' })
+  await user.click(screen.getByRole("button", CLOSE))
+  assert.equal(notices(), 0)
   assert.equal(document.activeElement === document.body, false)
   assert.equal(session.get()?.wrongCodesBefore, undefined)
+  await reload()
+  assert.equal(notices(), 0)
 })
 
-test("a login with no wrong code before it has no notice", async () => {
+test("another account in the same tab does not get the notice, also not after a reload", async () => {
+  await logInWithNotice()
+  await reload({ ...ALICE, id: "2", user: "bob" })
+  assert.equal(notices(), 0)
+  assert.equal(sessionStorage.length, 0)
+})
+
+test("the end of the session removes the kept count, and a login that starts does not", async () => {
+  await logInWithNotice()
+  session.clear(undefined, "start")
+  assert.equal(sessionStorage.length, 1)
+  await reload()
+  assert.equal(notices(), 1)
+  act(() => session.clear())
+  assert.equal(sessionStorage.length, 0)
+})
+
+test("a login with no wrong code before it has no notice, and removes the kept count", async () => {
   const { user, router } = await openLogin(needsCode, () => json({ ...ALICE, wrong_codes_before: 0 }))
+  // The page read first that nobody is logged in, which removes a count too.
+  await settle()
+  sessionStorage.setItem("wrongCodes", '{"id":"1","count":4}')
   await sendPassword(user)
+  assert.equal(sessionStorage.length, 1)
   await sendCode(user, "123456")
   await waitFor(() => assert.equal(router.state.location.pathname, "/account/"))
-  assert.equal(screen.queryAllByRole("button", { name: "Close the notice of wrong codes" }).length, 0)
+  assert.equal(screen.queryAllByRole("button", CLOSE).length, 0)
+  assert.equal(sessionStorage.length, 0)
 })

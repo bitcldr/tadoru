@@ -15,13 +15,14 @@ type WrongCodesProps = {
 
 // A warning at the top of each page after a login: somebody has the password of the user and
 // guessed at the code. It stays on every page until the user closes it, because a login can go back
-// to any page. It lives with the session in memory, so a reload and another login remove it.
+// to any page. It also stays over a reload. The text comes into the page together with the frame, so it is
+// an alert: a screen reader reads a status only when its text changes later.
 export function WrongCodes({ count, onClosed }: WrongCodesProps) {
   const { t } = useTranslation()
   if (count === undefined) return null
   return (
-    <div role="status" className="border-ochre/40 bg-ochre/10 flex items-start gap-2 border-b px-4 py-2 text-sm">
-      <p className="min-w-0 flex-1 py-1">
+    <div className="border-ochre/40 bg-ochre/10 flex items-start gap-2 border-b px-4 py-2 text-sm">
+      <p role="alert" className="min-w-0 flex-1 py-1">
         <Trans
           i18nKey="code.wrongBefore"
           count={count}

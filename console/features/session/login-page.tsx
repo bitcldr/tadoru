@@ -1,6 +1,7 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query"
 import { useNavigate, useSearch } from "@tanstack/react-router"
-import { useEffect, useEffectEvent, useState } from "react"
+import { useEffect, useEffectEvent, useRef, useState } from "react"
+import { flushSync } from "react-dom"
 import { useTranslation } from "react-i18next"
 
 import { NavLink } from "@/components/nav/link"
@@ -15,7 +16,7 @@ import { forgetAnswers } from "@/lib/api/end-session"
 import { codePhrase, codeRefusal, plainCode } from "@/lib/api/code"
 import type { Problem } from "@/lib/api/problem"
 import { runSecret } from "@/lib/api/secret-change"
-import { type Login, logInChange } from "@/lib/api/session"
+import { type Login, logInChange, stopSessionCalls } from "@/lib/api/session"
 import { SETUP_PATH } from "@/lib/navigation"
 import { nextPath } from "@/features/session/next-path"
 import { cn } from "@/lib/utils"
@@ -24,7 +25,7 @@ import { cn } from "@/lib/utils"
 type Taken = { user: string; password: string }
 
 // What the page asks for. A return from the code keeps the name, and has the problem that caused it.
-type Step = { ask: "password"; user: string; problem: Problem | null } | ({ ask: "code" } & Taken)
+type Step = { ask: "password"; user: string; problem: Problem | null } | { ask: "code"; user: string }
 
 const CODE_FIELDS: readonly FieldSpec<"code">[] = [
   { name: "code", label: "code.label", help: "code.help", type: "code", autoComplete: "one-time-code" },
@@ -38,14 +39,37 @@ const CODE_FIELDS: readonly FieldSpec<"code">[] = [
 // On a wide screen, the welcome panel shows on the left. It comes after the
 // form in the code, so a screen reader meets the login and its h1 first.
 // If the account has a second factor, the page then asks for its code, in place of the name and the
-// password.
+// password. The next request needs the password again, so the page holds it for that time, in a ref and
+// not in the state, so it can go at once. It goes after the login, at "Back", when the server refuses the
+// password itself, and when the page closes or hides.
+// A browser can keep a page that the user left, and show it again. So a page that hides, in each step,
+// stops its request, empties the password and the code, and goes back to the password. All of it comes
+// before the event ends, because the browser can stop the page right after it. A switch to another app,
+// such as the one with the code, does not hide the page.
 export function LoginPage() {
   const { t } = useTranslation()
   const view = useSetupView()
   const [step, setStep] = useState<Step>({ ask: "password", user: "", problem: null })
-  const askPassword = (user: string, problem: Problem | null = null) => setStep({ ask: "password", user, problem })
+  const password = useRef("")
+  const mainRef = useRef<HTMLElement>(null)
+  const askPassword = (user: string, problem: Problem | null = null) => {
+    password.current = ""
+    setStep({ ask: "password", user, problem })
+  }
+  const hide = useEffectEvent(() => {
+    stopSessionCalls()
+    for (const input of mainRef.current?.querySelectorAll<HTMLInputElement>("[name=password], [name=code]") ?? []) {
+      input.value = ""
+    }
+    if (step.ask === "code") flushSync(() => askPassword(step.user))
+  })
+  useEffect(() => {
+    const onHide = () => hide()
+    window.addEventListener("pagehide", onHide)
+    return () => window.removeEventListener("pagehide", onHide)
+  }, [])
   return (
-    <main className="mx-auto flex w-full max-w-6xl flex-1 items-center px-4 py-6 sm:px-6 lg:py-8">
+    <main ref={mainRef} className="mx-auto flex w-full max-w-6xl flex-1 items-center px-4 py-6 sm:px-6 lg:py-8">
       <div className="grid w-full lg:min-h-128 lg:grid-cols-2 lg:overflow-hidden lg:rounded-2xl lg:border">
         <div className="flex flex-col">
           <div className="flex items-center justify-between pb-10 lg:justify-end lg:px-6 lg:pt-6 lg:pb-0">
@@ -59,7 +83,13 @@ export function LoginPage() {
             {step.ask === "code" ? (
               <>
                 <h1 className="text-2xl font-semibold tracking-tight">{t("login.codeTitle")}</h1>
-                <CodeForm taken={step} onBack={(problem) => askPassword(step.user, problem)} />
+                <CodeForm
+                  send={(logIn, code) => logIn({ user: step.user, password: password.current, code })}
+                  onTaken={() => {
+                    password.current = ""
+                  }}
+                  onBack={(problem) => askPassword(step.user, problem)}
+                />
               </>
             ) : (
               <>
@@ -81,7 +111,10 @@ export function LoginPage() {
                   user={step.user}
                   problem={step.problem}
                   focusUser={focusesUser(view, finePointer())}
-                  onCode={(taken) => setStep({ ask: "code", ...taken })}
+                  onCode={(taken) => {
+                    password.current = taken.password
+                    setStep({ ask: "code", user: taken.user })
+                  }}
                 />
                 {view === "unknown" ? (
                   <NavLink to={SETUP_PATH} className="text-sm underline underline-offset-4">
@@ -115,7 +148,7 @@ function useLogIn() {
     onDone: () => {
       // No answer of the last session reaches the next one.
       forgetAnswers(client)
-      void navigate({ href: nextPath(next), replace: true, ignoreBlocker: true })
+      return navigate({ href: nextPath(next), replace: true, ignoreBlocker: true })
     },
   }
 }
@@ -153,20 +186,21 @@ function PasswordForm({ user, problem, focusUser, onCode }: PasswordFormProps) {
   )
 }
 
-// The code, sent with the name and the password that the server took. The password lives in the state
-// of the page alone. It goes with this form: after the login, at "Back", when the server refuses the
-// password itself, and when the page closes. A browser can keep a page that the user left and show it
-// again, so a page that hides drops the password too. A switch to another app, such as the one with the
-// code, does not hide the page.
-function CodeForm({ taken, onBack }: { taken: Taken; onBack: (problem: Problem | null) => void }) {
+type LogIn = ReturnType<typeof useLogIn>["send"]
+
+type CodeFormProps = {
+  // Sends the code with the name and the password that the page holds.
+  send: (logIn: LogIn, code: string) => ReturnType<LogIn>
+  // The login worked, so the page needs the password no more.
+  onTaken: () => void
+  onBack: (problem: Problem | null) => void
+}
+
+// The code. "Back" is off while the server works: the browser can take the cookie of a login that worked
+// before the page has its answer, and the page would then say that nobody is logged in.
+function CodeForm({ send, onTaken, onBack }: CodeFormProps) {
   const { t } = useTranslation()
-  const { send, onDone } = useLogIn()
-  const leave = useEffectEvent(() => onBack(null))
-  useEffect(() => {
-    const onHide = () => leave()
-    window.addEventListener("pagehide", onHide)
-    return () => window.removeEventListener("pagehide", onHide)
-  }, [])
+  const { send: logIn, onDone } = useLogIn()
   return (
     <SessionForm
       fields={CODE_FIELDS}
@@ -185,8 +219,11 @@ function CodeForm({ taken, onBack }: { taken: Taken; onBack: (problem: Problem |
         // A text that is no code can have one wrong letter, so it stays.
         return { name: "code", error: { title: t(key, values) }, keeps: refusal === "invalid" }
       }}
-      send={(value) => send({ user: taken.user, password: taken.password, code: plainCode(value("code")) })}
-      onDone={onDone}
+      send={(value) => send(logIn, plainCode(value("code")))}
+      onDone={() => {
+        onTaken()
+        return onDone()
+      }}
     >
       <Button type="button" variant="outline" className="h-11 w-full" onClick={() => onBack(null)}>
         {t("login.back")}

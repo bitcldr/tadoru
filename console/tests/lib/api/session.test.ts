@@ -7,7 +7,12 @@ import { setForbiddenHandler, setUnauthorizedHandler } from "../../../lib/api/cl
 import { readHealth } from "../../../lib/api/health.ts"
 import { keys } from "../../../lib/api/keys.ts"
 import { makeQueryClient } from "../../../lib/api/query-client.ts"
-import { BAD_BODY_PROBLEM_TYPE, SUPERSEDED_PROBLEM_TYPE, UNKNOWN_ROLE_PROBLEM_TYPE } from "../../../lib/api/problem.ts"
+import {
+  BAD_BODY_PROBLEM_TYPE,
+  NETWORK_PROBLEM_TYPE,
+  SUPERSEDED_PROBLEM_TYPE,
+  UNKNOWN_ROLE_PROBLEM_TYPE,
+} from "../../../lib/api/problem.ts"
 import {
   logIn,
   logInChange,
@@ -18,6 +23,7 @@ import {
   readSession,
   setUp,
   setUpChange,
+  LOGIN_DEADLINE_MS,
   stopSessionCalls,
 } from "../../../lib/api/session.ts"
 import * as session from "../../../lib/session/store.ts"
@@ -431,6 +437,15 @@ test("a newer login or setup stops the request of the older one", async () => {
     assert.equal(result.problem.type, SUPERSEDED_PROBLEM_TYPE)
   }
   assert.deepEqual(session.state(), { kind: "active", session: { identity: BOB, csrf: "token-2" } })
+})
+
+test("a login past its deadline did not reach the server, and the deadline is over the 35 seconds of the server", async () => {
+  assert.equal(LOGIN_DEADLINE_MS > 35_000 && LOGIN_DEADLINE_MS <= 45_000, true)
+  const { send } = stalledFetch()
+  const result = await logIn({ user: "alice", password: "a long enough passphrase", code: "123456" }, send, 20)
+  assert.ok(!result.ok)
+  assert.equal(result.problem.type, NETWORK_PROBLEM_TYPE)
+  assert.equal(session.get(), null)
 })
 
 test("stopSessionCalls stops the running login, and its answer changes nothing", async () => {

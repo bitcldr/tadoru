@@ -46,17 +46,18 @@ lets nobody turn one on yet. For an account that has one, the page asks for the 
 
 Each code works once. "Back" returns to the name and the password. The console then forgets the
 password and the code, and you type the password again. It forgets them also when you leave the page.
+While the server reads the code, "Back" is gray.
 
 | Message under "Code"                                    | What to do                                                            |
 | ------------------------------------------------------- | --------------------------------------------------------------------- |
-| That code is wrong, or it was used before.              | Wait for the next code of the app, and type it                        |
+| That code is wrong, or it was used before.              | Wait for the next code of the app, or type another recovery code      |
 | A code has 6 digits. A recovery code has 16 characters. | Correct the code. The field keeps your text                           |
 | Too many wrong codes.                                   | Log in with a recovery code, or wait. The message says how long       |
 | The clock of the server is wrong                        | Log in with a recovery code, and then correct the clock of the server |
 
 If the server refuses the password in the meantime, for example after a change of it, the page returns to
-the name and the password. If the console cannot reach the server, the page stays at the code. The server
-can have used the code by then, so type the next one.
+the name and the password. If the console cannot reach the server, or no answer comes in 40 seconds, the
+page stays at the code. The server can have used the code by then, so type the next one.
 
 ### Wrong codes before your login
 
@@ -64,8 +65,9 @@ After a login, a line at the top of each page can say: "Before this login, someb
 with your password." The server asks for a code only after the right password. So if that was not you,
 somebody has your password. Click "change your password" in the line, and set a new one.
 
-The line stays on every page until you close it with the button at its end. A reload of the page and a new
-login remove it too.
+The line stays on every page until you close it with the button at its end, also when you reload the page.
+The end of the session and a new login remove it too. The browser keeps the number of wrong codes and the
+ID of your account for this, in this tab only.
 
 ## Log out
 

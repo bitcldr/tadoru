@@ -39,15 +39,15 @@ type SessionFormProps<Name extends string> = {
   // Gets the value of each field by its name, so the page builds its body
   // with the right types.
   send: (value: (name: Name) => string) => Promise<Result<unknown>>
-  // Runs after the server accepts the form.
-  onDone: () => void
+  // Runs after the server accepts the form, and ends when the next page is there.
+  onDone: () => Promise<unknown>
   // The problem that the form opens with, such as one that sent the user back to it.
   first?: Problem | null
   // Takes a refusal that opens another form in place of this one. This form then shows nothing.
   takes?: (problem: Problem, value: (name: Name) => string) => boolean
   // The words of the page for a refusal, or null where the words of the server show.
   refusal?: (problem: Problem) => FieldRefusal<Name> | null
-  // What stands under the button. It works also while the server does, such as "Back".
+  // What stands under the button, such as "Back". It is off while the server works, like the fields.
   children?: ReactNode
 }
 
@@ -59,7 +59,9 @@ type SessionFormProps<Name extends string> = {
 // answer that comes after the page closed, or after a newer login or setup,
 // changes nothing and opens no page. When the page closes, it stops the
 // running request. Each send hides a password that shows. While a request
-// runs, the form sends no second one, because a code works once.
+// runs, the form sends no second one, because a code works once. After a
+// success, the passwords go at once, and the form stays closed until the next
+// page is there: a second login would end the session that just started.
 export function SessionForm<Name extends string>({
   fields,
   submit,
@@ -122,15 +124,16 @@ export function SessionForm<Name extends string>({
     let answer: Result<unknown>
     try {
       answer = await send(value)
+      if (isNewest() && answer.ok) {
+        clearPasswords(fields, form.elements)
+        await onDone()
+        return
+      }
     } finally {
       sending.current = false
       if (isNewest()) setBusy(false)
     }
-    if (!isNewest() || (!answer.ok && answer.problem.type === SUPERSEDED_PROBLEM_TYPE)) return
-    if (answer.ok) {
-      onDone()
-      return
-    }
+    if (!isNewest() || answer.ok || answer.problem.type === SUPERSEDED_PROBLEM_TYPE) return
     if (takes?.(answer.problem, value)) return
     setProblem(answer.problem)
     const taken = refusal?.(answer.problem) ?? null
@@ -156,8 +159,8 @@ export function SessionForm<Name extends string>({
           {busy ? <RiLoader4Line aria-hidden="true" className="animate-spin" /> : null}
           {t(submit)}
         </Button>
+        {children}
       </fieldset>
-      {children}
     </form>
   )
 }

@@ -70,7 +70,7 @@ function SetupForm() {
       onDone={() => {
         saved(t("setup.done"))
         // The move comes first, so the setup page reads nothing more.
-        void leaveSession(client, () => navigate({ to: LOGIN_PATH, replace: true }))
+        return leaveSession(client, () => navigate({ to: LOGIN_PATH, replace: true }))
       }}
     />
   )

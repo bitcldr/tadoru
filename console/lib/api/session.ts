@@ -6,6 +6,7 @@ import type { QueryClient } from "@tanstack/query-core"
 import { latest } from "../latest.ts"
 import * as session from "../session/store.ts"
 import type { Identity, Role } from "../session/store.ts"
+import { forgetWrongCodes, keepWrongCodes, keptWrongCodes } from "../session/wrong-codes.ts"
 import { call, type Result } from "./client.ts"
 import * as sdk from "./gen/sdk.gen.ts"
 import { keys } from "./keys.ts"
@@ -132,10 +133,15 @@ async function readBack(send: typeof fetch | undefined, cancel: AbortSignal, dea
   }
   const identity = answer.ok ? toIdentity(answer.data) : answer
   if (!answer.ok || !identity.ok) {
+    forgetWrongCodes()
     session.clear(generation, "start")
     return
   }
-  session.set(toSession(identity.data, answer.data))
+  const wrongCodesBefore = keptWrongCodes(identity.data.id)
+  session.set({
+    ...toSession(identity.data, answer.data),
+    ...(wrongCodesBefore === undefined ? {} : { wrongCodesBefore }),
+  })
 }
 
 // The refusals that a second read of the session did not explain: it gave the same rights. The same
@@ -215,16 +221,28 @@ function notReached(problem: Problem): boolean {
   return problem.type === NETWORK_PROBLEM_TYPE || problem.status >= 500
 }
 
+// How long a login waits for the server. The server ends each request after 35 seconds, so an answer
+// that did not come by then is lost.
+export const LOGIN_DEADLINE_MS = 40_000
+
 // POST /api/session. The server sets the cookie, and the console keeps the
-// identity, the forgery token and the end of the session in the store.
-export async function logIn(login: Gen.Login, send?: typeof fetch): Promise<Result<Identity>> {
-  const { isNewest, signal } = startSessionCall()
+// identity, the forgery token and the end of the session in the store. A
+// login past the deadline ends like one that did not reach the server.
+export async function logIn(
+  login: Gen.Login,
+  send?: typeof fetch,
+  deadline = LOGIN_DEADLINE_MS,
+): Promise<Result<Identity>> {
+  const { isNewest, signal: stopped } = startSessionCall()
+  const signal = AbortSignal.any([stopped, AbortSignal.timeout(deadline)])
   const answer = await call(sdk.logIn({ body: login, signal, fetch: send, meta: IGNORE_UNAUTHORIZED }))
   if (!isNewest()) return SUPERSEDED
   if (!answer.ok) return answer
   const identity = toIdentity(answer.data)
   if (!identity.ok) return identity
   const wrongCodesBefore = wrongCodesOf(answer.data)
+  if (wrongCodesBefore > 0) keepWrongCodes(identity.data.id, wrongCodesBefore)
+  else forgetWrongCodes()
   session.set({
     ...toSession(identity.data, answer.data),
     ...(wrongCodesBefore > 0 ? { wrongCodesBefore } : {}),

@@ -144,10 +144,11 @@ export function sourceFiles(folder: string = ROOT): string[] {
   })
 }
 
-// The two files that may use web storage, each with its one use. lib/theme.ts keeps the key
+// The three files that may use web storage, each with its one use. lib/theme.ts keeps the key
 // "theme" of localStorage, and names the type of the stand-in of localStorage, which a test passes.
 // lib/release-seen.ts reads and writes the keys "releaseToast:<version>" of sessionStorage, with
-// the value "1", and names the type of the stand-in of sessionStorage. The words can stand in a
+// the value "1", and names the type of the stand-in of sessionStorage. lib/session/wrong-codes.ts keeps
+// the key "wrongCodes" of sessionStorage, with the ID of an account and a count. The words can stand in a
 // comment, so the check skips comment lines and looks for code that reads them as names.
 const THEME_FILE = join("lib", "theme.ts")
 const THEME_KEY_USE = /\blocalStorage\.(getItem|setItem)\("theme"[,)]/g
@@ -156,6 +157,10 @@ const RELEASE_FILE = join("lib", "release-seen.ts")
 const RELEASE_KEY_USE =
   /\bwin\.sessionStorage\.(getItem\(`releaseToast:\$\{latest\}`\)|setItem\(`releaseToast:\$\{latest\}`, "1"\))/g
 const RELEASE_STORAGE_TYPE = 'sessionStorage: Pick<Storage, "getItem" | "setItem">'
+const WRONG_CODES_FILE = join("lib", "session", "wrong-codes.ts")
+const WRONG_CODES_KEY_USE =
+  /\bwin\?\.sessionStorage\.((getItem|removeItem)\("wrongCodes"\)|setItem\("wrongCodes", JSON\.stringify\(\{ id, count \}\)\))/g
+const WRONG_CODES_STORAGE_TYPE = 'sessionStorage: Pick<Storage, "getItem" | "setItem" | "removeItem">'
 
 // Whether the file at path, relative to the repository, uses localStorage,
 // sessionStorage or indexedDB, which nothing secret may use.
@@ -166,6 +171,7 @@ export function usesWebStorage(path: string, source: string): boolean {
     .join("\n")
   if (path === THEME_FILE) code = code.replace(THEME_KEY_USE, "").replace(THEME_STORAGE_TYPE, "")
   if (path === RELEASE_FILE) code = code.replace(RELEASE_KEY_USE, "").replace(RELEASE_STORAGE_TYPE, "")
+  if (path === WRONG_CODES_FILE) code = code.replace(WRONG_CODES_KEY_USE, "").replace(WRONG_CODES_STORAGE_TYPE, "")
   return /\b(localStorage|sessionStorage|indexedDB)\b/.test(code)
 }
 
