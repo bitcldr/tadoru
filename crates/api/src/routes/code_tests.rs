@@ -979,3 +979,6 @@ async fn a_factor_that_comes_on_during_the_hash_asks_for_the_code() {
     let answer = call(&router, Coded::login(PASSWORD, None)).await;
     assert!(is(&answer, NEEDED.0, NEEDED.1), "{answer:?}");
 }
+
+#[path = "factor_routes_tests.rs"]
+mod factor_routes;

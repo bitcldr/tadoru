@@ -154,6 +154,11 @@ export type AccountRow = {
      */
     role: AccountRole;
     /**
+     * Since when the second factor of the account is on, in seconds since the Unix epoch. Only the list of the
+     * accounts has it. It is absent there where no factor is on, also where a new one waits for its first code.
+     */
+    second_factor_since?: number;
+    /**
      * When it last changed, in seconds since the Unix epoch.
      */
     updated_at: number;
@@ -3195,6 +3200,16 @@ export type ExposureReason = 'private_range' | 'every_public_address';
 export type ExposureSetting = 'allow_recursion' | 'rate_bypass';
 
 /**
+ * What the removal of a second factor ended.
+ */
+export type FactorOff = {
+    /**
+     * How many sessions of the account ended. The session of this request goes on.
+     */
+    sessions_ended: number;
+};
+
+/**
  * A change the server refused.
  */
 export type Failure = {
@@ -4058,7 +4073,7 @@ export type Identity = {
      */
     id: string;
     /**
-     * Only on the answer of a login of an account with a second factor: how many recovery codes are not used yet.
+     * How many recovery codes of the account are not used yet. It is there where `second_factor_since` is.
      */
     recovery_codes_left?: number;
     /**
@@ -4070,6 +4085,11 @@ export type Identity = {
      * `admin`, `operator`, `viewer` or `limited`.
      */
     role: AccountRole;
+    /**
+     * Since when the second factor of the account is on, in seconds since the Unix epoch. Absent where none is on.
+     * Trust the answer of `GET /api/session`: a login leaves it out too where the server could not read it.
+     */
+    second_factor_since?: number;
     /**
      * The name that account logs in with.
      */
@@ -5388,6 +5408,28 @@ export type NewPassword = {
      * Needed for the password of another account. Refused with your own, because `current` is the proof there.
      */
     proof?: Proof;
+};
+
+/**
+ * The new recovery codes of an account, shown once.
+ */
+export type NewRecoveryCodes = {
+    /**
+     * Ten codes. Each works once, in place of a code of the phone. The server keeps only a hash of each, so nobody
+     * can read them again.
+     */
+    recovery_codes: [
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string
+    ];
 };
 
 /**
@@ -7014,6 +7056,16 @@ export type Proof = {
      * The current password of the account that you are logged in with, not the one of the account that you change.
      */
     password: string;
+};
+
+/**
+ * The proof of the caller, and nothing else.
+ */
+export type ProofAlone = {
+    /**
+     * Required, also where you change the second factor of another account: it is always the proof of your own one.
+     */
+    proof: Proof;
 };
 
 /**
@@ -13198,6 +13250,85 @@ export type SetPasswordResponses = {
 
 export type SetPasswordResponse = SetPasswordResponses[keyof SetPasswordResponses];
 
+export type RenewRecoveryCodesData = {
+    /**
+     * The current password of your account and a code of your phone
+     */
+    body: ProofAlone;
+    headers: {
+        /**
+         * The forgery token from the session, which this route always needs, because it takes a session alone
+         */
+        'x-csrf-token': string;
+    };
+    path: {
+        /**
+         * The id of your own account
+         */
+        account: string;
+    };
+    query?: never;
+    url: '/api/accounts/{account}/recovery-codes';
+};
+
+export type RenewRecoveryCodesErrors = {
+    /**
+     * A body that is not JSON (`unreadable-body`). Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.
+     */
+    400: Problem;
+    /**
+     * The password in `proof` is not the one of your account, which counts as a failed login. Or: `proof` has no code (`code-needed`), or a wrong or a used one (`code-wrong`). Each of these has `setting` set to `proof`. Or: your account changed during the request, and the old codes stay. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     */
+    401: Problem;
+    /**
+     * The account is not your own one, with the same words for an id that is not there. Or (`proof-needed`): no `proof`, with `setting` set to `proof`, or an API token asked. An API token, which is no person (`proof-needed`), or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     */
+    403: Problem;
+    /**
+     * The body was not whole 10 seconds after the head (`body-too-slow`).
+     */
+    408: Problem;
+    /**
+     * Your account has no second factor that is on (`factor-off`)
+     */
+    409: Problem;
+    /**
+     * The body passes the limit of this route, 16 KiB (`body-too-large`).
+     */
+    413: Problem;
+    /**
+     * The content type is not `application/json`
+     */
+    415: Problem;
+    /**
+     * A recovery code in `proof` (`recovery-code-not-taken`), which is not used up. Or: a `code` that is no code (`invalid-code`). Or: a field of the wrong type or a field that the body does not have
+     */
+    422: Problem;
+    /**
+     * Too many wrong passwords from your address, for your account or for all accounts together. Or: the account had 10 wrong codes in the last 24 hours, so no code of a phone is judged (`too-many-codes`). `Retry-After` has the wait. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     */
+    429: Problem;
+    /**
+     * Reading the account or writing the codes failed, and the old codes stay. Or: the stored password of the account is damaged
+     */
+    500: Problem;
+    /**
+     * Too many passwords are being checked at once. Or: the clock of the server is wrong, so no code of a phone is judged (`clock-wrong`). Or: the request took too long, and then the new codes can be in place (`still-writing`). Make new ones again. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
+     */
+    503: Problem;
+};
+
+export type RenewRecoveryCodesError = RenewRecoveryCodesErrors[keyof RenewRecoveryCodesErrors];
+
+export type RenewRecoveryCodesResponses = {
+    /**
+     * The ten codes, shown this once only
+     */
+    200: NewRecoveryCodes;
+};
+
+export type RenewRecoveryCodesResponse = RenewRecoveryCodesResponses[keyof RenewRecoveryCodesResponses];
+
 export type ReadAccountRightsData = {
     body?: never;
     path: {
@@ -13491,6 +13622,89 @@ export type CreateAccountTokenResponses = {
 };
 
 export type CreateAccountTokenResponse = CreateAccountTokenResponses[keyof CreateAccountTokenResponses];
+
+export type TakeFactorData = {
+    /**
+     * The current password of your own account, with a code where your account has a second factor
+     */
+    body: ProofAlone;
+    headers: {
+        /**
+         * The forgery token from the session, which this route always needs, because it takes a session alone
+         */
+        'x-csrf-token': string;
+    };
+    path: {
+        /**
+         * The id of the account that loses its second factor
+         */
+        account: string;
+    };
+    query?: never;
+    url: '/api/accounts/{account}/totp';
+};
+
+export type TakeFactorErrors = {
+    /**
+     * A body that is not JSON (`unreadable-body`). Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.
+     */
+    400: Problem;
+    /**
+     * The password in `proof` is not the one of your account, which counts as a failed login. Or: your account has a second factor, and `proof` has no code (`code-needed`), or a wrong or a used one (`code-wrong`). Each of these has `setting` set to `proof`. Or: your account changed during the request, or you are no administrator any more, and nothing was written. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     */
+    401: Problem;
+    /**
+     * The account is another one and you have no `admin`, with the same words for an id that is not there. Or (`proof-needed`): no `proof`, with `setting` set to `proof`, or an API token asked. An API token, which is no person (`proof-needed`), or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     */
+    403: Problem;
+    /**
+     * There is no such account, which only an administrator learns
+     */
+    404: Problem;
+    /**
+     * The body was not whole 10 seconds after the head (`body-too-slow`).
+     */
+    408: Problem;
+    /**
+     * The account has no second factor that is on (`factor-off`)
+     */
+    409: Problem;
+    /**
+     * The body passes the limit of this route, 16 KiB (`body-too-large`).
+     */
+    413: Problem;
+    /**
+     * The content type is not `application/json`
+     */
+    415: Problem;
+    /**
+     * A `code` that is no code (`invalid-code`), a field of the wrong type or a field that the body does not have
+     */
+    422: Problem;
+    /**
+     * Too many wrong passwords from your address, for your account or for all accounts together. Or: your account had 10 wrong codes in the last 24 hours, so no code of a phone is judged (`too-many-codes`). `Retry-After` has the wait, and a recovery code works. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     */
+    429: Problem;
+    /**
+     * Reading the account or the write failed, and the second factor stays. Or: the stored password of your account is damaged
+     */
+    500: Problem;
+    /**
+     * Too many passwords are being checked at once. Or: the clock of the server is wrong, so no code of a phone is judged (`clock-wrong`). A recovery code works. Or: the request took too long, and then the second factor can be off (`still-writing`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
+     */
+    503: Problem;
+};
+
+export type TakeFactorError = TakeFactorErrors[keyof TakeFactorErrors];
+
+export type TakeFactorResponses = {
+    /**
+     * The second factor is off
+     */
+    200: FactorOff;
+};
+
+export type TakeFactorResponse = TakeFactorResponses[keyof TakeFactorResponses];
 
 export type AuditData = {
     body?: never;

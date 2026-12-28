@@ -4724,6 +4724,61 @@ curl -s -X PUT --unix-socket $S -H "cookie: $JAR" -H "x-csrf-token: $CSRF" \
 }
 ```
 
+### POST /api/accounts/{account}/recovery-codes
+
+Make ten new recovery codes for your own account.
+
+The old codes stop working, used or not. The code in `proof` has to be one of your phone, because a recovery code
+that you use up here leaves you with nothing if the answer gets lost. No session ends. If you do not get the answer,
+send the request again with the next code of your phone: the codes that you did not see stop working then.
+
+Role: any role, for your own account alone. An administrator cannot do it for somebody else.
+
+| In | Name | Type | Required | Description |
+| --- | --- | --- | --- | --- |
+| path | `account` | string | yes | The id of your own account |
+| header | `x-csrf-token` | string | yes | The forgery token from the session, which this route always needs, because it takes a session alone |
+| body | `proof` | [`Proof`](#schema-proof) | yes | Required, also where you change the second factor of another account: it is always the proof of your own one. |
+
+| Answer | Body | Means |
+| --- | --- | --- |
+| 200 | [`NewRecoveryCodes`](#schema-newrecoverycodes) as `application/json` | The ten codes, shown this once only |
+| 400 | [`Problem`](#schema-problem) as `application/problem+json` | A body that is not JSON (`unreadable-body`). Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | The password in `proof` is not the one of your account, which counts as a failed login. Or: `proof` has no code (`code-needed`), or a wrong or a used one (`code-wrong`). Each of these has `setting` set to `proof`. Or: your account changed during the request, and the old codes stay. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
+| 403 | [`Problem`](#schema-problem) as `application/problem+json` | The account is not your own one, with the same words for an id that is not there. Or (`proof-needed`): no `proof`, with `setting` set to `proof`, or an API token asked. An API token, which is no person (`proof-needed`), or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
+| 408 | [`Problem`](#schema-problem) as `application/problem+json` | The body was not whole 10 seconds after the head (`body-too-slow`). |
+| 409 | [`Problem`](#schema-problem) as `application/problem+json` | Your account has no second factor that is on (`factor-off`) |
+| 413 | [`Problem`](#schema-problem) as `application/problem+json` | The body passes the limit of this route, 16 KiB (`body-too-large`). |
+| 415 | [`Problem`](#schema-problem) as `application/problem+json` | The content type is not `application/json` |
+| 422 | [`Problem`](#schema-problem) as `application/problem+json` | A recovery code in `proof` (`recovery-code-not-taken`), which is not used up. Or: a `code` that is no code (`invalid-code`). Or: a field of the wrong type or a field that the body does not have |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many wrong passwords from your address, for your account or for all accounts together. Or: the account had 10 wrong codes in the last 24 hours, so no code of a phone is judged (`too-many-codes`). `Retry-After` has the wait. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
+| 500 | [`Problem`](#schema-problem) as `application/problem+json` | Reading the account or writing the codes failed, and the old codes stay. Or: the stored password of the account is damaged |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | Too many passwords are being checked at once. Or: the clock of the server is wrong, so no code of a phone is judged (`clock-wrong`). Or: the request took too long, and then the new codes can be in place (`still-writing`). Make new ones again. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
+
+```bash
+curl -s -X POST --unix-socket $S -H "cookie: $JAR" -H "x-csrf-token: $CSRF" \
+  -H 'content-type: application/json' \
+  -d '{"proof":{"code":"123 456","password":"a long enough passphrase"}}' \
+  http://localhost/api/accounts/b470dfe3a6d01b92/recovery-codes
+```
+
+```json
+{
+  "recovery_codes": [
+    "k7qd-2m7x-aaaa-bbbb",
+    "a2b3-c4d5-e6f7-g2h3",
+    "m4n5-p6q7-r2s3-t4u5",
+    "b7c6-d5e4-f3g2-h7i6",
+    "q2w3-e4r5-t6y7-u2i3",
+    "z7x6-c5v4-b3n2-m7a6",
+    "s2d3-f4g5-h6j7-k2l3",
+    "p7o6-i5u4-y3t2-r7e6",
+    "w2q3-a4s5-d6f7-g3h4",
+    "j5k6-l7m2-n3b4-v5c6"
+  ]
+}
+```
+
 ### GET /api/accounts/{account}/rights
 
 What an account can do, and which role, right and group gives it.
@@ -4834,6 +4889,54 @@ curl -s -X PUT --unix-socket $S -H "$A" \
   -H 'content-type: application/json' \
   -d '{"sections":[],"zones":[{"level":"modify","zone":"home.lan"}]}' \
   http://localhost/api/accounts/b470dfe3a6d01b92/rights
+```
+
+### DELETE /api/accounts/{account}/totp
+
+Take the second factor of an account away.
+
+Its recovery codes go too, and its password alone logs in after this. Take away your own one with a code of your
+phone or with a recovery code: your other sessions end, and this one goes on. An administrator takes away the one of
+another account, for a person who lost the phone and the recovery codes: all sessions of that account end. The API
+tokens of the account stay. `proof` is always the one of your own account.
+
+If you do not get the answer, read the session again. It has no `second_factor_since` where the factor is off.
+
+Role: any role for your own account, and `admin` for another one.
+
+| In | Name | Type | Required | Description |
+| --- | --- | --- | --- | --- |
+| path | `account` | string | yes | The id of the account that loses its second factor |
+| header | `x-csrf-token` | string | yes | The forgery token from the session, which this route always needs, because it takes a session alone |
+| body | `proof` | [`Proof`](#schema-proof) | yes | Required, also where you change the second factor of another account: it is always the proof of your own one. |
+
+| Answer | Body | Means |
+| --- | --- | --- |
+| 200 | [`FactorOff`](#schema-factoroff) as `application/json` | The second factor is off |
+| 400 | [`Problem`](#schema-problem) as `application/problem+json` | A body that is not JSON (`unreadable-body`). Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | The password in `proof` is not the one of your account, which counts as a failed login. Or: your account has a second factor, and `proof` has no code (`code-needed`), or a wrong or a used one (`code-wrong`). Each of these has `setting` set to `proof`. Or: your account changed during the request, or you are no administrator any more, and nothing was written. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
+| 403 | [`Problem`](#schema-problem) as `application/problem+json` | The account is another one and you have no `admin`, with the same words for an id that is not there. Or (`proof-needed`): no `proof`, with `setting` set to `proof`, or an API token asked. An API token, which is no person (`proof-needed`), or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
+| 404 | [`Problem`](#schema-problem) as `application/problem+json` | There is no such account, which only an administrator learns |
+| 408 | [`Problem`](#schema-problem) as `application/problem+json` | The body was not whole 10 seconds after the head (`body-too-slow`). |
+| 409 | [`Problem`](#schema-problem) as `application/problem+json` | The account has no second factor that is on (`factor-off`) |
+| 413 | [`Problem`](#schema-problem) as `application/problem+json` | The body passes the limit of this route, 16 KiB (`body-too-large`). |
+| 415 | [`Problem`](#schema-problem) as `application/problem+json` | The content type is not `application/json` |
+| 422 | [`Problem`](#schema-problem) as `application/problem+json` | A `code` that is no code (`invalid-code`), a field of the wrong type or a field that the body does not have |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many wrong passwords from your address, for your account or for all accounts together. Or: your account had 10 wrong codes in the last 24 hours, so no code of a phone is judged (`too-many-codes`). `Retry-After` has the wait, and a recovery code works. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
+| 500 | [`Problem`](#schema-problem) as `application/problem+json` | Reading the account or the write failed, and the second factor stays. Or: the stored password of your account is damaged |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | Too many passwords are being checked at once. Or: the clock of the server is wrong, so no code of a phone is judged (`clock-wrong`). A recovery code works. Or: the request took too long, and then the second factor can be off (`still-writing`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
+
+```bash
+curl -s -X DELETE --unix-socket $S -H "cookie: $JAR" -H "x-csrf-token: $CSRF" \
+  -H 'content-type: application/json' \
+  -d '{"proof":{"code":"123 456","password":"a long enough passphrase"}}' \
+  http://localhost/api/accounts/b470dfe3a6d01b92/totp
+```
+
+```json
+{
+  "sessions_ended": 2
+}
 ```
 
 ## Tokens
@@ -6515,6 +6618,7 @@ One account, as a read answers it. Never a verifier.
 | `id` | string | yes | Immutable. What a change is recorded against, and what a rename does not move. |
 | `name` | string | yes | What somebody types to log in: lower case letters, digits, and `-` `_` `.`. |
 | `role` | [`AccountRole`](#schema-accountrole) | yes | `admin`, `operator`, `viewer` or `limited`. |
+| `second_factor_since` | integer | no | Since when the second factor of the account is on, in seconds since the Unix epoch. Only the list of the accounts has it. It is absent there where no factor is on, also where a new one waits for its first code. |
 | `updated_at` | integer | yes | When it last changed, in seconds since the Unix epoch. |
 
 <a id="schema-anamerow"></a>
@@ -7257,6 +7361,7 @@ An account after a change, with what the change did to the ways in to it.
 | `id` | string | yes | Immutable. What a change is recorded against, and what a rename does not move. |
 | `name` | string | yes | What somebody types to log in: lower case letters, digits, and `-` `_` `.`. |
 | `role` | [`AccountRole`](#schema-accountrole) | yes | `admin`, `operator`, `viewer` or `limited`. |
+| `second_factor_since` | integer | no | Since when the second factor of the account is on, in seconds since the Unix epoch. Only the list of the accounts has it. It is absent there where no factor is on, also where a new one waits for its first code. |
 | `updated_at` | integer | yes | When it last changed, in seconds since the Unix epoch. |
 | `sessions_ended` | integer | no | How many sessions ended, where this change turned the account off. |
 | `tokens_again` | integer | no | How many API tokens work again, where this change turned the account on. |
@@ -8269,6 +8374,16 @@ The setting that an entry of `exposure` names.
 
 One of `allow_recursion`, `rate_bypass`.
 
+<a id="schema-factoroff"></a>
+
+### FactorOff
+
+What the removal of a second factor ended.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `sessions_ended` | integer | yes | How many sessions of the account ended. The session of this request goes on. |
+
 <a id="schema-failure"></a>
 
 ### Failure
@@ -8693,9 +8808,10 @@ Who somebody is, after they proved it.
 | `csrf` | string | no | The value a page echoes in the `x-csrf-token` header, for a session. A bearer token needs none, because a browser does not send one by itself. |
 | `expires_at` | integer | no | When the session ends, in seconds since the Unix epoch: eight hours after the login. A read of the session does not move it. Absent where no session started. |
 | `id` | string | yes | The account's immutable identifier, which is what a change to this account names. |
-| `recovery_codes_left` | integer | no | Only on the answer of a login of an account with a second factor: how many recovery codes are not used yet. |
+| `recovery_codes_left` | integer | no | How many recovery codes of the account are not used yet. It is there where `second_factor_since` is. |
 | `rights` | [`EffectiveRights`](#schema-effectiverights) | no | Everything that the account can do, so a page hides what it cannot. The server judges each request by itself. Absent where no session started. |
 | `role` | [`AccountRole`](#schema-accountrole) | yes | `admin`, `operator`, `viewer` or `limited`. |
+| `second_factor_since` | integer | no | Since when the second factor of the account is on, in seconds since the Unix epoch. Absent where none is on. Trust the answer of `GET /api/session`: a login leaves it out too where the server could not read it. |
 | `user` | string | yes | The name that account logs in with. |
 | `wrong_codes_before` | integer | no | Only on the answer of a login of an account with a second factor: how many wrong codes came with the right password since the last good one, from anybody. If they are not yours, somebody has the password, so change it. The server keeps the count in memory, so a restart forgets it. |
 
@@ -9436,6 +9552,16 @@ What a password change is asked for.
 | `password` | string | yes | The new password, at least 12 characters. |
 | `proof` | [`Proof`](#schema-proof) | no | Needed for the password of another account. Refused with your own, because `current` is the proof there. |
 
+<a id="schema-newrecoverycodes"></a>
+
+### NewRecoveryCodes
+
+The new recovery codes of an account, shown once.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `recovery_codes` | array of string | yes | Ten codes. Each works once, in place of a code of the phone. The server keeps only a hash of each, so nobody can read them again. |
+
 <a id="schema-newstubserver"></a>
 
 ### NewStubServer
@@ -10053,6 +10179,16 @@ proof that comes also where the change does not need it, and a proof that works 
 | --- | --- | --- | --- |
 | `code` | string | no | The code of the second factor, where your account has one: the six digits that the app on your phone shows, or a recovery code. Each code works once, and a change that is refused does not use it up. An account with no second factor ignores it, and this version of the server lets nobody turn one on yet. |
 | `password` | string | yes | The current password of the account that you are logged in with, not the one of the account that you change. |
+
+<a id="schema-proofalone"></a>
+
+### ProofAlone
+
+The proof of the caller, and nothing else.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `proof` | [`Proof`](#schema-proof) | yes | Required, also where you change the second factor of another account: it is always the proof of your own one. |
 
 <a id="schema-queries"></a>
 

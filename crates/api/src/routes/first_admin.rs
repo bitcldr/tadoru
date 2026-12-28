@@ -75,7 +75,12 @@ pub struct Identity {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub wrong_codes_before: Option<u32>,
-    /// Only on the answer of a login of an account with a second factor: how many recovery codes are not used yet.
+    /// Since when the second factor of the account is on, in seconds since the Unix epoch. Absent where none is on.
+    /// Trust the answer of `GET /api/session`: a login leaves it out too where the server could not read it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<i64>, nullable = false)]
+    pub second_factor_since: Option<UnixSeconds>,
+    /// How many recovery codes of the account are not used yet. It is there where `second_factor_since` is.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub recovery_codes_left: Option<usize>,
@@ -260,6 +265,7 @@ pub(super) async fn setup(
                 csrf: None,
                 expires_at: None,
                 wrong_codes_before: None,
+                second_factor_since: None,
                 recovery_codes_left: None,
             })
             .into_response()

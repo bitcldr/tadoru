@@ -86,7 +86,7 @@ pub struct Created {
     pub id: String,
     /// The only copy that will ever exist. It is not stored and cannot be read
     /// again.
-    #[serde(serialize_with = "shown")]
+    #[serde(serialize_with = "whole")]
     #[schema(value_type = String)]
     pub token: ShownSecret,
     /// When it stops working, in seconds since the Unix epoch. Absent for a token with no end.
@@ -95,21 +95,37 @@ pub struct Created {
     pub expires_at: Option<UnixSeconds>,
 }
 
-fn shown<S: serde::Serializer>(token: &ShownSecret, serializer: S) -> Result<S::Ok, S::Error> {
+fn whole<S: serde::Serializer>(token: &ShownSecret, serializer: S) -> Result<S::Ok, S::Error> {
     serializer.serialize_str(token.expose())
 }
 
 /// The room of the answer that shows a new token: the id, the token and the end.
 const CREATED_ROOM: usize = 256;
 
-/// The answer that shows a new token, rendered into a wiped buffer that never grows. hyper gets it as the
-/// owner of the body, so the buffer is wiped when hyper drops the last handle of it.
-pub(super) fn shown_once(created: Created) -> Response {
-    let mut buffer = Zeroizing::new(Vec::with_capacity(CREATED_ROOM));
+/// The text of an answer that shows a secret once, in a wiped buffer of `room` that never grows. `None` where it
+/// does not fit.
+pub(super) fn rendered(answer: &impl Serialize, room: usize) -> Option<Zeroizing<Vec<u8>>> {
+    let mut buffer = Zeroizing::new(Vec::with_capacity(room));
     let reserved = buffer.capacity();
-    let rendered = serde_json::to_writer(&mut *buffer, &created);
+    let written = serde_json::to_writer(&mut *buffer, answer);
+    (written.is_ok() && buffer.capacity() == reserved).then_some(buffer)
+}
+
+/// The answer with the text of [`rendered`]. hyper gets the buffer as the owner of the body, so it is wiped when
+/// hyper drops the last handle of it.
+pub(super) fn shown(buffer: Zeroizing<Vec<u8>>) -> Response {
+    (
+        [(header::CONTENT_TYPE, "application/json")],
+        axum::body::Body::from(axum::body::Bytes::from_owner(Wiped(buffer))),
+    )
+        .into_response()
+}
+
+/// The answer that shows a new token.
+pub(super) fn shown_once(created: Created) -> Response {
+    let text = rendered(&created, CREATED_ROOM);
     drop(created);
-    if rendered.is_err() || buffer.capacity() != reserved {
+    let Some(text) = text else {
         // Not reachable: the room holds the largest answer, which a test holds.
         return Problem::new(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -119,12 +135,8 @@ pub(super) fn shown_once(created: Created) -> Response {
              and make another one",
         )
         .into_response();
-    }
-    (
-        [(header::CONTENT_TYPE, "application/json")],
-        axum::body::Body::from(axum::body::Bytes::from_owner(Wiped(buffer))),
-    )
-        .into_response()
+    };
+    shown(text)
 }
 
 /// The tokens that act for you.

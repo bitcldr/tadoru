@@ -1482,6 +1482,12 @@ fn the_wiped_bodies_are_those_with_a_secret() {
             (Method::POST, "/api/tsig-keys", KEY_BODY),
             (Method::POST, "/api/tokens", SMALL_BODY),
             (Method::POST, "/api/accounts/{account}/tokens", SMALL_BODY),
+            (
+                Method::POST,
+                "/api/accounts/{account}/recovery-codes",
+                SMALL_BODY
+            ),
+            (Method::DELETE, "/api/accounts/{account}/totp", SMALL_BODY),
         ]
     );
     assert_eq!((KEY_BODY, SMALL_BODY), (4096, 16_384));

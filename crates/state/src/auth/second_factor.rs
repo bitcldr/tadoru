@@ -7,6 +7,7 @@
 //! A row whose seal does not open is still a factor that is on. Nothing here leaves such a row out, so a lost
 //! key never turns the second factor of an account off.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use chacha20poly1305::aead::{AeadInOut as _, KeyInit as _};
@@ -19,7 +20,7 @@ use tadoru_core::UnixSeconds;
 use tadoru_core::totp::{TotpSeed, TotpStep};
 use zeroize::Zeroizing;
 
-use super::AuthStore;
+use super::{Account, AuthStore, every_account};
 use crate::error::StoreError;
 
 pub(crate) mod code;
@@ -301,6 +302,13 @@ pub struct SecondFactor {
     pub created_at: UnixSeconds,
 }
 
+/// A second factor that is on, as its person sees it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FactorOn {
+    pub since: UnixSeconds,
+    pub recovery_codes_left: usize,
+}
+
 /// A second factor that is on, with what its seal needs and the name of its account.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SealedFactor {
@@ -392,6 +400,59 @@ impl AuthStore {
     /// The errors of the store. The caller must take an error for a factor that is on.
     pub fn factor_is_on(&self, account: &str) -> Result<bool, StoreError> {
         is_on(&self.locked(), account)
+    }
+
+    /// The second factor of `account` where one is on, and its recovery codes, from one moment. It reads no sealed
+    /// octet. One that waits for its first code is not on.
+    ///
+    /// # Errors
+    ///
+    /// The errors of the store. The caller must not take an error for a factor that is off.
+    pub fn factor_on(&self, account: &str) -> Result<Option<FactorOn>, StoreError> {
+        self.locked()
+            .query_row(
+                "SELECT confirmed_at,
+                        (SELECT count(*) FROM recovery_codes WHERE account = ?1 AND used_at IS NULL)
+                 FROM second_factors WHERE account = ?1 AND confirmed_at IS NOT NULL",
+                params![account],
+                |row| {
+                    Ok(FactorOn {
+                        since: UnixSeconds::new(row.get(0)?),
+                        recovery_codes_left: row.get(1)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(|error| StoreError::failed("reading a second factor that is on", &error))
+    }
+
+    /// Every account, and since when its second factor is on, from one moment.
+    ///
+    /// # Errors
+    ///
+    /// The errors of the store.
+    pub fn accounts_with_factors(&self) -> Result<Vec<(Account, Option<UnixSeconds>)>, StoreError> {
+        let failed = |error| StoreError::failed("reading who has a second factor", &error);
+        let connection = self.locked();
+        // It ends with a rollback, which changes nothing.
+        let read = connection.unchecked_transaction().map_err(failed)?;
+        let accounts = every_account(&read)?;
+        let mut statement = read
+            .prepare(
+                "SELECT account, confirmed_at FROM second_factors WHERE confirmed_at IS NOT NULL",
+            )
+            .map_err(failed)?;
+        let since = statement
+            .query_map([], |row| Ok((row.get(0)?, UnixSeconds::new(row.get(1)?))))
+            .and_then(Iterator::collect::<rusqlite::Result<HashMap<String, UnixSeconds>>>)
+            .map_err(failed)?;
+        Ok(accounts
+            .into_iter()
+            .map(|account| {
+                let on = since.get(&account.id).copied();
+                (account, on)
+            })
+            .collect())
     }
 }
 

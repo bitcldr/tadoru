@@ -1968,6 +1968,193 @@
         }
       }
     },
+    "/api/accounts/{account}/recovery-codes": {
+      "post": {
+        "tags": ["accounts"],
+        "summary": "Make ten new recovery codes for your own account.",
+        "description": "The old codes stop working, used or not. The code in `proof` has to be one of your phone, because a recovery code\nthat you use up here leaves you with nothing if the answer gets lost. No session ends. If you do not get the answer,\nsend the request again with the next code of your phone: the codes that you did not see stop working then.\n\nRole: any role, for your own account alone. An administrator cannot do it for somebody else.",
+        "operationId": "renew_recovery_codes",
+        "parameters": [
+          {
+            "name": "account",
+            "in": "path",
+            "description": "The id of your own account",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "b470dfe3a6d01b92"
+          },
+          {
+            "name": "x-csrf-token",
+            "in": "header",
+            "description": "The forgery token from the session, which this route always needs, because it takes a session alone",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "description": "The current password of your account and a code of your phone",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProofAlone"
+              },
+              "example": {
+                "proof": {
+                  "code": "123 456",
+                  "password": "a long enough passphrase"
+                }
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The ten codes, shown this once only",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NewRecoveryCodes"
+                },
+                "example": {
+                  "recovery_codes": [
+                    "k7qd-2m7x-aaaa-bbbb",
+                    "a2b3-c4d5-e6f7-g2h3",
+                    "m4n5-p6q7-r2s3-t4u5",
+                    "b7c6-d5e4-f3g2-h7i6",
+                    "q2w3-e4r5-t6y7-u2i3",
+                    "z7x6-c5v4-b3n2-m7a6",
+                    "s2d3-f4g5-h6j7-k2l3",
+                    "p7o6-i5u4-y3t2-r7e6",
+                    "w2q3-a4s5-d6f7-g3h4",
+                    "j5k6-l7m2-n3b4-v5c6"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A body that is not JSON (`unreadable-body`). Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The password in `proof` is not the one of your account, which counts as a failed login. Or: `proof` has no code (`code-needed`), or a wrong or a used one (`code-wrong`). Each of these has `setting` set to `proof`. Or: your account changed during the request, and the old codes stay. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The account is not your own one, with the same words for an id that is not there. Or (`proof-needed`): no `proof`, with `setting` set to `proof`, or an API token asked. An API token, which is no person (`proof-needed`), or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "The body was not whole 10 seconds after the head (`body-too-slow`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Your account has no second factor that is on (`factor-off`)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body passes the limit of this route, 16 KiB (`body-too-large`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "The content type is not `application/json`",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "A recovery code in `proof` (`recovery-code-not-taken`), which is not used up. Or: a `code` that is no code (`invalid-code`). Or: a field of the wrong type or a field that the body does not have",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many wrong passwords from your address, for your account or for all accounts together. Or: the account had 10 wrong codes in the last 24 hours, so no code of a phone is judged (`too-many-codes`). `Retry-After` has the wait. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Reading the account or writing the codes failed, and the old codes stay. Or: the stored password of the account is damaged",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Too many passwords are being checked at once. Or: the clock of the server is wrong, so no code of a phone is judged (`clock-wrong`). Or: the request took too long, and then the new codes can be in place (`still-writing`). Make new ones again. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
     "/api/accounts/{account}/rights": {
       "get": {
         "tags": ["accounts"],
@@ -2610,6 +2797,192 @@
           },
           "503": {
             "description": "Too many passwords are being checked at once. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). Or: the clock of the server is wrong, so no code of a phone is judged (`clock-wrong`). A recovery code works. Or: the request took too long, and then the token can exist. The list of tokens shows it. Or: The bodies in flight filled their budget for 5 seconds (`busy`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/accounts/{account}/totp": {
+      "delete": {
+        "tags": ["accounts"],
+        "summary": "Take the second factor of an account away.",
+        "description": "Its recovery codes go too, and its password alone logs in after this. Take away your own one with a code of your\nphone or with a recovery code: your other sessions end, and this one goes on. An administrator takes away the one of\nanother account, for a person who lost the phone and the recovery codes: all sessions of that account end. The API\ntokens of the account stay. `proof` is always the one of your own account.\n\nIf you do not get the answer, read the session again. It has no `second_factor_since` where the factor is off.\n\nRole: any role for your own account, and `admin` for another one.",
+        "operationId": "take_factor",
+        "parameters": [
+          {
+            "name": "account",
+            "in": "path",
+            "description": "The id of the account that loses its second factor",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "b470dfe3a6d01b92"
+          },
+          {
+            "name": "x-csrf-token",
+            "in": "header",
+            "description": "The forgery token from the session, which this route always needs, because it takes a session alone",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "description": "The current password of your own account, with a code where your account has a second factor",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProofAlone"
+              },
+              "example": {
+                "proof": {
+                  "code": "123 456",
+                  "password": "a long enough passphrase"
+                }
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The second factor is off",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FactorOff"
+                },
+                "example": {
+                  "sessions_ended": 2
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A body that is not JSON (`unreadable-body`). Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The password in `proof` is not the one of your account, which counts as a failed login. Or: your account has a second factor, and `proof` has no code (`code-needed`), or a wrong or a used one (`code-wrong`). Each of these has `setting` set to `proof`. Or: your account changed during the request, or you are no administrator any more, and nothing was written. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The account is another one and you have no `admin`, with the same words for an id that is not there. Or (`proof-needed`): no `proof`, with `setting` set to `proof`, or an API token asked. An API token, which is no person (`proof-needed`), or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "There is no such account, which only an administrator learns",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "The body was not whole 10 seconds after the head (`body-too-slow`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The account has no second factor that is on (`factor-off`)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body passes the limit of this route, 16 KiB (`body-too-large`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "The content type is not `application/json`",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "A `code` that is no code (`invalid-code`), a field of the wrong type or a field that the body does not have",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many wrong passwords from your address, for your account or for all accounts together. Or: your account had 10 wrong codes in the last 24 hours, so no code of a phone is judged (`too-many-codes`). `Retry-After` has the wait, and a recovery code works. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Reading the account or the write failed, and the second factor stays. Or: the stored password of your account is damaged",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Too many passwords are being checked at once. Or: the clock of the server is wrong, so no code of a phone is judged (`clock-wrong`). A recovery code works. Or: the request took too long, and then the second factor can be off (`still-writing`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -17588,6 +17961,11 @@
             "$ref": "#/components/schemas/AccountRole",
             "description": "`admin`, `operator`, `viewer` or `limited`."
           },
+          "second_factor_since": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Since when the second factor of the account is on, in seconds since the Unix epoch. Only the list of the\naccounts has it. It is absent there where no factor is on, also where a new one waits for its first code."
+          },
           "updated_at": {
             "type": "integer",
             "format": "int64",
@@ -21248,6 +21626,18 @@
         "description": "The setting that an entry of `exposure` names.",
         "enum": ["allow_recursion", "rate_bypass"]
       },
+      "FactorOff": {
+        "type": "object",
+        "description": "What the removal of a second factor ended.",
+        "required": ["sessions_ended"],
+        "properties": {
+          "sessions_ended": {
+            "type": "integer",
+            "description": "How many sessions of the account ended. The session of this request goes on.",
+            "minimum": 0
+          }
+        }
+      },
       "Failure": {
         "type": "object",
         "description": "A change the server refused.",
@@ -22234,7 +22624,7 @@
           },
           "recovery_codes_left": {
             "type": "integer",
-            "description": "Only on the answer of a login of an account with a second factor: how many recovery codes are not used yet.",
+            "description": "How many recovery codes of the account are not used yet. It is there where `second_factor_since` is.",
             "minimum": 0
           },
           "rights": {
@@ -22244,6 +22634,11 @@
           "role": {
             "$ref": "#/components/schemas/AccountRole",
             "description": "`admin`, `operator`, `viewer` or `limited`."
+          },
+          "second_factor_since": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Since when the second factor of the account is on, in seconds since the Unix epoch. Absent where none is on.\nTrust the answer of `GET /api/session`: a login leaves it out too where the server could not read it."
           },
           "user": {
             "type": "string",
@@ -23839,6 +24234,22 @@
           "proof": {
             "$ref": "#/components/schemas/Proof",
             "description": "Needed for the password of another account. Refused with your own, because `current` is the proof there."
+          }
+        }
+      },
+      "NewRecoveryCodes": {
+        "type": "object",
+        "description": "The new recovery codes of an account, shown once.",
+        "required": ["recovery_codes"],
+        "properties": {
+          "recovery_codes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Ten codes. Each works once, in place of a code of the phone. The server keeps only a hash of each, so nobody\ncan read them again.",
+            "maxItems": 10,
+            "minItems": 10
           }
         }
       },
@@ -25626,6 +26037,18 @@
             "type": "string",
             "description": "The current password of the account that you are logged in with, not the one of the account that you change.",
             "example": "a long enough passphrase"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ProofAlone": {
+        "type": "object",
+        "description": "The proof of the caller, and nothing else.",
+        "required": ["proof"],
+        "properties": {
+          "proof": {
+            "$ref": "#/components/schemas/Proof",
+            "description": "Required, also where you change the second factor of another account: it is always the proof of your own one."
           }
         },
         "additionalProperties": false

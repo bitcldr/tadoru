@@ -8,7 +8,7 @@ use axum::response::{AppendHeaders, IntoResponse};
 use tadoru_core::UnixSeconds;
 
 use super::accounts::forgetting;
-use super::code::{self, Judge, Judged, Refused, Right, Whence};
+use super::code::{self, Judge, Judged, Refused, Right, Takes, Whence};
 use super::login::{
     ABSENT_VERIFIER, FACTOR_UNREAD, busy_hashing, factor_refused, factor_unread,
     factor_unread_again, failed_login, waiting_to_hash,
@@ -371,7 +371,13 @@ impl Tried {
             Judged::Right(right) => Some(right),
             Judged::Refused(why) => {
                 return why
-                    .answer(&state, attempt, (&account.id, &account.name), whence, None)
+                    .answer(
+                        &state,
+                        attempt,
+                        (&account.id, &account.name),
+                        whence,
+                        (None, Takes::Either),
+                    )
                     .into_response();
             }
             Judged::Unread => {
@@ -405,7 +411,13 @@ impl Tried {
             }
             Ok(Ok(Begun::Refused(refused))) => {
                 return refused
-                    .answer(&state, attempt, (&account.id, &account.name), whence, None)
+                    .answer(
+                        &state,
+                        attempt,
+                        (&account.id, &account.name),
+                        whence,
+                        (None, Takes::Either),
+                    )
                     .into_response();
             }
             Ok(Ok(Begun::Moved)) => {
@@ -432,8 +444,8 @@ impl Tried {
                 return failed_login("The session could not be started").into_response();
             }
         }
-        let (wrong_codes_before, recovery_codes_left) =
-            after.map_or((None, None), |codes| (Some(codes.wrong_before), codes.left));
+        let wrong_codes_before = after.as_ref().map(|codes| codes.wrong_before);
+        let factor = after.and_then(|codes| codes.factor);
         // Housekeeping, not enforcement: the read refuses an expired session, and this
         // keeps the table from growing for ever.
         // The sessions that have run out, on the way past. Not worth its own request and
@@ -465,7 +477,8 @@ impl Tried {
                 csrf: Some(csrf.expose().to_string()),
                 expires_at: Some(session.expires_at),
                 wrong_codes_before,
-                recovery_codes_left,
+                second_factor_since: factor.map(|factor| factor.since),
+                recovery_codes_left: factor.map(|factor| factor.recovery_codes_left),
             }),
         )
             .into_response()
@@ -486,8 +499,8 @@ enum Begun {
 /// What a good login says of the codes.
 struct CodesAfter {
     wrong_before: u32,
-    /// `None` where the count failed, which costs the login nothing.
-    left: Option<usize>,
+    /// `None` where the read failed, which costs the login nothing.
+    factor: Option<state::FactorOn>,
 }
 
 /// Start the session of a login, which uses its right code up. The password was right under `mark`.
@@ -503,12 +516,12 @@ fn begun(
     Ok(match (written, right) {
         (state::PasswordWrite::Done, right) => Begun::Done(right.map(|right| CodesAfter {
             wrong_before: right.counted.done(),
-            left: auth
-                .recovery_codes_left(&session.account)
-                .inspect_err(|error| {
-                    tracing::error!(target: "api::routes", %error, "the recovery codes of an account could not be counted");
-                })
-                .ok(),
+            factor: auth
+                .factor_on(&session.account)
+                .unwrap_or_else(|error| {
+                    tracing::error!(target: "api::routes", %error, "the second factor of an account could not be read for the answer of its login");
+                    None
+                }),
         })),
         (state::PasswordWrite::CodeUsed, Some(right)) => {
             Begun::Refused(right.counted.used_before())
@@ -599,6 +612,15 @@ pub(super) async fn read_session(
         Ok(found) => found,
         Err(problem) => return problem.into_response(),
     };
+    let id = caller.id.clone();
+    let factor = match auth::read(&state, move |store| store.factor_on(&id)).await {
+        Ok(Ok(factor)) => factor,
+        // Never the answer of an account with no factor.
+        Ok(Err(error)) => {
+            return Problem::storage("The second factor could not be read", error).into_response();
+        }
+        Err(problem) => return problem.into_response(),
+    };
     (
         [(header::VARY, "Cookie")],
         Json(Identity {
@@ -609,7 +631,8 @@ pub(super) async fn read_session(
             csrf: Some(session.csrf),
             expires_at: Some(session.expires_at),
             wrong_codes_before: None,
-            recovery_codes_left: None,
+            second_factor_since: factor.map(|factor| factor.since),
+            recovery_codes_left: factor.map(|factor| factor.recovery_codes_left),
         }),
     )
         .into_response()

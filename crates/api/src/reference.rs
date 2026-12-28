@@ -1156,7 +1156,7 @@ mod tests {
                 seen += 1;
             }
         }
-        assert_eq!(seen, 6, "the calls of the page with a proof");
+        assert_eq!(seen, 8, "the calls of the page with a proof");
     }
 
     /// A required header with no example is shown by its name in angle brackets, a header that

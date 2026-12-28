@@ -68,7 +68,7 @@ pub use auth::groups::{
 pub use auth::{
     Account, AccountAction, AccountChange, AccountCredential, AccountMark, Asker, AuthStore,
     Change, Changed, CodeChecked, CodeVerdict, CodesRenewed, Confirming, FactorBegun,
-    FactorConfirmed, FactorId, FactorRemoved, FactorTaken, FactorsRemoved, ListedSession,
+    FactorConfirmed, FactorId, FactorOn, FactorRemoved, FactorTaken, FactorsRemoved, ListedSession,
     ListedToken, LogCut, LoginFrom, LoginStands, NewFactor, NoRandom, NoSeed, NotOpened, NotSealed,
     PasswordChecked, PasswordWrite, PersonProved, RecoveryCodes, Removed, Replaced,
     SESSION_ACTS_OF_AN_ACCOUNT, SESSIONS_OF_AN_ACCOUNT, SealKey, SealedSeed, SealingKey,

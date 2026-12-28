@@ -63,6 +63,36 @@ pub(super) fn read(text: Option<String>, setting: &str) -> Result<Option<LoginCo
         })
 }
 
+/// Which codes a route takes as a proof, for the words of its refusals.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Takes {
+    /// A code of the phone or a recovery code.
+    Either,
+    /// A code of the phone alone. The route makes new recovery codes, and one that is used up for them leaves the
+    /// person with nothing where the answer gets lost.
+    PhoneAlone,
+}
+
+impl Takes {
+    /// Refuse a code that the route does not take, before anything is read and before any hash. So nothing is used
+    /// up, and nothing counts. It names `setting`, as [`read`] does.
+    pub(super) fn accepts(self, code: Option<&LoginCode>, setting: &str) -> Result<(), Problem> {
+        match (self, code) {
+            (Self::PhoneAlone, Some(LoginCode::Recovery(_))) => Err(Problem {
+                setting: Some(setting.to_owned()),
+                ..Problem::new(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "recovery-code-not-taken",
+                    "A recovery code does not work here",
+                    "send the six digits that the app on your phone shows. This recovery code is not used up. If the phone \
+                     is lost, take the second factor away with a recovery code, and turn it on again with the new phone",
+                )
+            }),
+            (Self::Either | Self::PhoneAlone, _) => Ok(()),
+        }
+    }
+}
+
 /// What a code is judged with.
 pub(super) struct Judge {
     attempts: Arc<Attempts>,
@@ -230,31 +260,47 @@ impl Refused {
 
     /// The answer, with its lines in the log and what it counts. `attempt` is the try of the password at the keys of the
     /// caller. A wrong recovery code counts there as a failed login. Nothing else does, and none clears a failure of
-    /// before. `setting` is the field that the answer names.
+    /// before. `setting` is the field that the answer names, and `takes` says which code the words ask for.
     pub(super) fn answer(
         self,
         state: &ApiState,
         attempt: Reservation,
         (id, name): (&str, &str),
         whence: Whence,
-        setting: Option<&str>,
+        (setting, takes): (Option<&str>, Takes),
     ) -> Problem {
         let problem = match self {
             Self::NoCode => Problem::new(
                 StatusCode::UNAUTHORIZED,
                 "code-needed",
                 "This account needs a code too",
-                "the password is right, and the account has a second factor. Send the code that the app on your \
-                 phone shows, or a recovery code, as `code` beside the password",
+                match takes {
+                    Takes::Either => {
+                        "the password is right, and the account has a second factor. Send the code that the app on \
+                         your phone shows, or a recovery code, as `code` beside the password"
+                    }
+                    Takes::PhoneAlone => {
+                        "the password is right, and the account has a second factor. Send the code that the app on \
+                         your phone shows as `code` beside the password. A recovery code does not work here"
+                    }
+                },
             ),
             Self::ClockWrong => Problem::new(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "clock-wrong",
                 "The clock of the server is wrong",
-                "the server cannot judge a code of your phone, because its clock reads earlier than its build. A \
-                 recovery code works",
+                match takes {
+                    Takes::Either => {
+                        "the server cannot judge a code of your phone, because its clock reads earlier than its build. A \
+                         recovery code works"
+                    }
+                    Takes::PhoneAlone => {
+                        "the server cannot judge a code of your phone, because its clock reads earlier than its build. \
+                         Set the clock first, because a recovery code does not work here"
+                    }
+                },
             ),
-            Self::TooMany(wait) => too_many(wait),
+            Self::TooMany(wait) => too_many(wait, takes),
             Self::WrongPhone => {
                 wrong_code(name, "phone", whence);
                 auth::codes_guessed(&state.attempts, &state.auth, (id, name));
@@ -300,9 +346,13 @@ fn not_the_code() -> Problem {
 }
 
 /// The 429 of an account with too many wrong codes.
-fn too_many(wait: Duration) -> Problem {
+fn too_many(wait: Duration, takes: Takes) -> Problem {
     let seconds = u32::try_from(wait.as_secs().saturating_add(1)).unwrap_or(u32::MAX);
     let hours = seconds.div_ceil(60 * 60);
+    let way = match takes {
+        Takes::Either => "A recovery code works now, and a new password ends the wait",
+        Takes::PhoneAlone => "A recovery code does not work here. A new password ends the wait",
+    };
     Problem {
         wait: NonZeroU32::new(seconds),
         ..Problem::new(
@@ -311,7 +361,7 @@ fn too_many(wait: Duration) -> Problem {
             "Too many wrong codes",
             format!(
                 "this account had {} wrong codes in the last 24 hours, so no code of a phone is judged for up to {hours} \
-                 more hours. A recovery code works now, and a new password ends the wait",
+                 more hours. {way}",
                 auth::codes::WRONG_CODES
             ),
         )

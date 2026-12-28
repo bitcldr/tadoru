@@ -65,6 +65,8 @@ mod query_filter;
 mod query_path;
 #[path = "routes/revisions.rs"]
 pub(crate) mod revisions;
+#[path = "routes/second_factor.rs"]
+mod second_factor;
 #[path = "routes/session.rs"]
 mod session;
 #[path = "routes/sessions.rs"]
@@ -119,6 +121,7 @@ pub use query_cursor::{QueryOrder, QuerySort};
 pub use query_filter::{QueryPolicy, QuerySource};
 pub use query_path::{QueryPath, QueryStep, QueryStepProtocol, QueryStepPurpose};
 pub use revisions::{RevisionPage, RevisionRow};
+pub use second_factor::{FactorOff, NewRecoveryCodes, ProofAlone};
 pub use session::Login;
 pub use sessions::{SessionList, SessionRow};
 pub use stats::{
@@ -272,6 +275,14 @@ pub fn router() -> Router<ApiState> {
             axum::routing::post(account_tokens::create_account_token),
         )
         .route(
+            "/accounts/{account}/recovery-codes",
+            axum::routing::post(second_factor::renew_recovery_codes),
+        )
+        .route(
+            "/accounts/{account}/totp",
+            axum::routing::delete(second_factor::take_factor),
+        )
+        .route(
             "/tokens",
             get(tokens::list_tokens).post(tokens::create_token),
         )
@@ -392,6 +403,8 @@ const OTHER_PATHS: &[&str] = &[
     "/api/sessions/{id}",
     "/api/accounts/{account}/sessions",
     "/api/tokens",
+    "/api/accounts/{account}/recovery-codes",
+    "/api/accounts/{account}/totp",
     "/api/tokens/{token}",
     "/api/accounts/{account}/tokens",
     "/api/clients",
@@ -1398,6 +1411,8 @@ pub(crate) fn now_seconds() -> i64 {
         sessions::end_session,
         sessions::end_account_sessions,
         account_tokens::create_account_token,
+        second_factor::renew_recovery_codes,
+        second_factor::take_factor,
         accounts::set_password,
         files::clients,
         queries::queries,
@@ -1511,6 +1526,9 @@ pub(crate) fn now_seconds() -> i64 {
         TokenMaker,
         NewToken,
         Created,
+        ProofAlone,
+        NewRecoveryCodes,
+        FactorOff,
         Proof,
         ChangedAccount,
         NewGroupMember,

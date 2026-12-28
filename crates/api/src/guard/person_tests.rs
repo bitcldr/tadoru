@@ -42,6 +42,8 @@ fn a_session_alone_calls_the_changes_with_a_proof() {
         [
             (Method::POST, "/api/tokens"),
             (Method::POST, "/api/accounts/{account}/tokens"),
+            (Method::POST, "/api/accounts/{account}/recovery-codes"),
+            (Method::DELETE, "/api/accounts/{account}/totp"),
         ]
     );
 }
@@ -139,6 +141,11 @@ async fn the_longest_password_of_a_login_proves_a_person() {
 
     let proof = serde_json::json!({"proof": {"password": password, "code": "123456"}}).to_string();
     for route in ROUTES.iter().filter(|route| route.session_alone) {
+        assert!(proof.len() <= route.body, "{}", route.path);
+        // The others look for a second factor before the password.
+        if !route.path.ends_with("tokens") {
+            continue;
+        }
         let request = person(&state.auth)
             .method(route.method.clone())
             .uri(route.path.replace("{account}", &tester.id))

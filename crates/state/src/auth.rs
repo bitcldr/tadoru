@@ -2525,7 +2525,8 @@ pub use second_factor::enroll::{
     SeedWaiting, WaitingSeed,
 };
 pub use second_factor::{
-    FactorId, NoRandom, NotOpened, NotSealed, SealKey, SealedSeed, SealingKey, SecondFactor,
+    FactorId, FactorOn, NoRandom, NotOpened, NotSealed, SealKey, SealedSeed, SealingKey,
+    SecondFactor,
 };
 mod factor_off;
 pub use factor_off::{FactorRemoved, FactorTaken, FactorsRemoved};

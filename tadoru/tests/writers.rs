@@ -2286,6 +2286,14 @@ const PART_WRITES: &[PartWrite] = &[
                 "through ApiState::auth: a test that gives an account a second factor and reads what a code wrote",
             ),
             (
+                "crates/api/src/routes/second_factor.rs",
+                "through ApiState::auth: new recovery codes, and the removal of a second factor",
+            ),
+            (
+                "crates/api/src/routes/factor_routes_tests.rs",
+                "through ApiState::auth: a test that gives an account a second factor and reads what the routes wrote",
+            ),
+            (
                 "crates/api/src/routes/second_factor_tests.rs",
                 "through ApiState::auth: a test that gives an account a second factor",
             ),

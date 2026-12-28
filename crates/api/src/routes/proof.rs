@@ -9,7 +9,7 @@ use std::sync::Arc;
 use axum::http::StatusCode;
 
 use super::Held;
-use super::code::{self, Judge, Judged, Refused, Whence};
+use super::code::{self, Judge, Judged, Refused, Takes, Whence};
 use super::first_admin::Refusal;
 use super::login::{
     busy_hashing, factor_refused, factor_unread, factor_unread_again, waiting_to_hash,
@@ -43,6 +43,26 @@ impl std::fmt::Debug for Proof {
     }
 }
 
+/// The proof of a body, read before anything is checked.
+pub(super) struct Read {
+    password: tadoru_core::Secret,
+    code: Option<tadoru_core::totp::LoginCode>,
+    takes: Takes,
+}
+
+/// Read `proof` for a route that takes the codes of `takes`. A text that is no code, or one that the route does not
+/// take, is refused here, so the refusal says nothing of an account and counts nowhere.
+pub(super) fn read(proof: Proof, takes: Takes) -> Result<Read, Problem> {
+    let password = tadoru_core::Secret::new(proof.password);
+    let code = code::read(proof.code, PROOF_FIELD)?;
+    takes.accepts(code.as_ref(), PROOF_FIELD)?;
+    Ok(Read {
+        password,
+        code,
+        takes,
+    })
+}
+
 /// A person who showed a right proof, before the write that it is for.
 pub(super) struct Person {
     /// What the write takes.
@@ -58,6 +78,7 @@ pub(super) struct Attempt {
     /// The right code, where the account has a second factor.
     code: Option<code::Counted>,
     whence: Whence,
+    takes: Takes,
     /// The id and the name of the account.
     account: (String, String),
 }
@@ -80,7 +101,7 @@ impl Attempt {
                 code.used_before(),
                 self.place,
                 (id, name),
-                self.whence,
+                (self.whence, self.takes),
             ),
             None => moved(),
         }
@@ -207,8 +228,7 @@ pub(crate) fn session_alone(caller: &Caller) -> Result<(), Problem> {
     ))
 }
 
-/// Check `proof` for the person behind `caller`. A wrong password counts as a failed login does, under
-/// the keys of a change of one's own password.
+/// Check `proof` for the person behind `caller`, where a code of the phone and a recovery code are both good.
 pub(super) async fn proved(
     state: &ApiState,
     caller: &Caller,
@@ -217,11 +237,27 @@ pub(super) async fn proved(
     proof: Proof,
 ) -> Result<Person, Problem> {
     session_alone(caller)?;
+    proved_by(state, caller, whence, charge, read(proof, Takes::Either)?).await
+}
+
+/// Check the proof that was read for the person behind `caller`. A wrong password counts as a failed login does,
+/// under the keys of a change of one's own password.
+pub(super) async fn proved_by(
+    state: &ApiState,
+    caller: &Caller,
+    whence: Whence,
+    charge: Option<axum::Extension<Arc<Charge>>>,
+    Read {
+        password,
+        code,
+        takes,
+    }: Read,
+) -> Result<Person, Problem> {
+    session_alone(caller)?;
     let Some(credential) = caller.credential() else {
         return Err(moved());
     };
-    let judge = Judge::new(state, code::read(proof.code, PROOF_FIELD)?);
-    let password = tadoru_core::Secret::new(proof.password);
+    let judge = Judge::new(state, code);
 
     // It checks before the wait for the hash and reserves after it, as a login does.
     let keys = auth::Key::of(
@@ -281,7 +317,7 @@ pub(super) async fn proved(
                 factor_refused(who.1);
                 Err(wrong(&state, attempt, who))
             }
-            WithCode::Refused(why) => Err(refused(&state, why, attempt, who, whence)),
+            WithCode::Refused(why) => Err(refused(&state, why, attempt, who, (whence, takes))),
             WithCode::Right(checked, code) => {
                 let proved = state::PersonProved::of(*checked).ok_or_else(moved)?;
                 Ok(Person {
@@ -290,6 +326,7 @@ pub(super) async fn proved(
                         place: attempt,
                         code,
                         whence,
+                        takes,
                         account: (account.id, account.name),
                     },
                 })
@@ -348,9 +385,9 @@ pub(super) fn refused(
     why: Refused,
     attempt: Reservation,
     account: (&str, &str),
-    whence: Whence,
+    (whence, takes): (Whence, Takes),
 ) -> Problem {
-    why.answer(state, attempt, account, whence, Some(PROOF_FIELD))
+    why.answer(state, attempt, account, whence, (Some(PROOF_FIELD), takes))
 }
 
 /// The refusal of a guess at the password of `account`, its id and its name. The count of the account reads it as a

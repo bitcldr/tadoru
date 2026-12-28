@@ -164,6 +164,20 @@ const TABLE: &[Row] = &[
         None,
         false,
     ),
+    (
+        "POST",
+        "/api/accounts/{account}/recovery-codes",
+        Old::Own,
+        None,
+        false,
+    ),
+    (
+        "DELETE",
+        "/api/accounts/{account}/totp",
+        Old::Own,
+        None,
+        false,
+    ),
     ("DELETE", "/api/tokens/{token}", Old::Own, None, false),
 ];
 

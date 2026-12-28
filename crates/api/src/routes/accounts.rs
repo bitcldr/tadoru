@@ -11,7 +11,7 @@ use axum::response::IntoResponse;
 use serde::Serialize;
 use tadoru_core::{Role, UnixSeconds};
 
-use super::code::{self, Judge, Whence};
+use super::code::{self, Judge, Takes, Whence};
 use super::first_admin::Refusal;
 use super::login::{
     Changed, busy_hashing, factor_refused, factor_unread, factor_unread_again, hooks,
@@ -51,9 +51,13 @@ pub(super) async fn read_accounts(
         return problem.into_response();
     }
 
-    match auth::read(&state, |store| store.accounts()).await {
+    match auth::read(&state, |store| store.accounts_with_factors()).await {
         Ok(Ok(accounts)) => {
-            Json(accounts.iter().map(AccountRow::from).collect::<Vec<_>>()).into_response()
+            let rows = accounts.iter().map(|(account, since)| AccountRow {
+                second_factor_since: *since,
+                ..AccountRow::from(account)
+            });
+            Json(rows.collect::<Vec<_>>()).into_response()
         }
         Ok(Err(error)) => Problem::storage("The accounts could not be read", error).into_response(),
         Err(problem) => problem.into_response(),
@@ -695,6 +699,11 @@ pub struct AccountRow {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(value_type = Option<i64>, nullable = false)]
     pub disabled_at: Option<UnixSeconds>,
+    /// Since when the second factor of the account is on, in seconds since the Unix epoch. Only the list of the
+    /// accounts has it. It is absent there where no factor is on, also where a new one waits for its first code.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<i64>, nullable = false)]
+    pub second_factor_since: Option<UnixSeconds>,
     /// When the account was made, in seconds since the Unix epoch.
     #[schema(value_type = i64)]
     pub created_at: UnixSeconds,
@@ -712,6 +721,7 @@ impl From<&state::Account> for AccountRow {
             display: account.display.clone(),
             can_log_in: account.has_password(),
             disabled_at: account.disabled_at,
+            second_factor_since: None,
             created_at: account.created_at,
             updated_at: account.updated_at,
         }
@@ -1141,7 +1151,7 @@ pub(super) async fn set_password(
                     attempt,
                     (&account.id, &account.name),
                     whence,
-                    Some("code"),
+                    (Some("code"), Takes::Either),
                 )
                 .into_response()
             }

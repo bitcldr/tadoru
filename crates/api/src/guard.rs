@@ -1144,6 +1144,19 @@ pub const ROUTES: &[Route] = &[
         Needs::Admin,
         Ledger::Accounts,
     ),
+    person_change(
+        Method::POST,
+        "/api/accounts/{account}/recovery-codes",
+        Needs::Own,
+        Ledger::Accounts,
+    ),
+    // An administrator takes the one of another account away, which the handler asks for before it reads.
+    person_change(
+        Method::DELETE,
+        "/api/accounts/{account}/totp",
+        Needs::Own,
+        Ledger::Accounts,
+    ),
     change(
         Method::DELETE,
         "/api/tokens/{token}",

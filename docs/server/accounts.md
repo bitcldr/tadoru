@@ -450,7 +450,11 @@ on an address that only you can reach.
 ## The code of a second factor
 
 This version of the server lets nobody turn on a second factor yet. It has only the answers for an account
-that has one, so a page or a script can learn them first.
+that has one, new recovery codes and the removal, so a page or a script can learn them first.
+
+`GET /api/session` says in `second_factor_since` since when the second factor of your account is on, and in
+`recovery_codes_left` how many recovery codes are not used yet. The two are absent where no factor is on.
+`GET /api/accounts` has `second_factor_since` for each account.
 
 `POST /api/session` takes the field `code` beside the password. It is the six digits that the app on your
 phone shows, or a recovery code. A proof takes it as `code` too, and so does a change of your own
@@ -471,13 +475,29 @@ In a proof, each of these answers has `setting` set to `proof`. For a change of 
 `code`. A login has `setting` only with `invalid-code`, where it is `code`.
 
 The 10 wrong codes count over every address together, and a good login does not clear them. A recovery
-code works at any time, also past the 10. A new password ends the wait. The server keeps the count in
-memory alone, so a restart forgets it.
+code works at any time, also past the 10, but not for [new recovery codes](#new-recovery-codes). A new password
+ends the wait.
+
+The server keeps the count in memory alone. This is a known limit: a restart forgets the wrong codes, so 10 more
+can follow. A code that was used stays used after a restart.
 
 Each wrong code came with the right password, so somebody has that password. The answer of a good login
 says in `wrong_codes_before` how many wrong codes came since the last good one. If they are not yours,
 change your password. After 10 of them, the audit gets one row `codes-guessed`, and `GET /api/health`
 lists the account in `guessed_codes` to an admin.
+
+### New recovery codes
+
+`POST /api/accounts/{account}/recovery-codes` makes ten new recovery codes for your own account, and the old ones stop
+working. Nobody makes them for somebody else, also no administrator. It needs a session and
+[your password again](#your-password-again), with a code of your phone.
+
+The answer shows the codes once, and the server keeps only a hash of each. If the answer does not reach you, send the
+request again with the next code of your phone. The codes that you did not see stop working then. This is why a
+recovery code gets 422 `recovery-code-not-taken` here: if you use the last one and the answer gets lost, no code is
+left. The refused code is not used up.
+
+If the account has no second factor that is on, the answer is 409 `factor-off`.
 
 ## Names and passwords
 
@@ -568,6 +588,7 @@ need the current password of your own account again, in the object `proof` of th
 These changes need it:
 
 - a new API token
+- new recovery codes, and a second factor that you take away
 - a new account with the role `admin`, or with a first password, whatever its role is
 - an account that gets the role `admin`
 - an account that you turn on again and that is an administrator then, by its own role or by a group
@@ -667,11 +688,21 @@ A new password does not turn the account on.
 
 ### Take a second factor away
 
-No page and no route of this build sets up a second factor or takes one away yet. The command for the way back comes
-first, and it works on the host alone.
+No page and no route of this build sets up a second factor yet. The ways back come first.
 
-If a person lost the phone and the recovery codes, take the second factor away on the host of the server. The server can
-run:
+`DELETE /api/accounts/{account}/totp` takes the second factor of an account away, with its recovery codes. It needs a
+session and [your password again](#your-password-again):
+
+- For your own account, send a code of your phone, or a recovery code if the phone is lost. Your other sessions end, and
+  this one goes on.
+- For another account, you need the role `admin`, and the password and the code of your own account. All sessions of the
+  other account end.
+
+The API tokens, the role and the password of the account stay. The answer counts the sessions in `sessions_ended`, and
+the history has a row `totp-off`. If the answer does not reach you, read the session or the list of the accounts again:
+`second_factor_since` is absent where no factor is on.
+
+If nobody can do that, take the second factor away on the host of the server. The server can run:
 
 ```bash
 tadoru accounts totp-off bob
