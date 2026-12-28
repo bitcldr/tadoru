@@ -16,10 +16,13 @@ import { ownTokens, tokenRows } from "@/features/accounts/view"
 // change, and does not poll. `tab` is its tab, which takes the focus after a revoke.
 export function OwnTokens({ id, tab }: { id: string; tab: RefObject<HTMLElement | null> }) {
   const { t } = useTranslation()
-  const { data: list, error, isFetching: reading, refetch } = useQuery(tokensQuery())
+  const { data: list, error, isFetching: reading, refetch, dataUpdatedAt } = useQuery(tokensQuery())
   const readAgain = () => void refetch()
   // The account of each token is the user, so the rows need no names.
-  const rows = useMemo(() => (list ? tokenRows(ownTokens(list, id), []) : null), [list, id])
+  const rows = useMemo(
+    () => (list ? tokenRows(ownTokens(list, id), [], dataUpdatedAt) : null),
+    [list, id, dataUpdatedAt],
+  )
   const [making, setMaking] = useState(false)
   const revoke = useRevoke(tab)
 

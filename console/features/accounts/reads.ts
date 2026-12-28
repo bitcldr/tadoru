@@ -36,7 +36,7 @@ import { proofOf } from "../../lib/api/proof.ts"
 import { readOwnRights } from "../../lib/api/session.ts"
 import { secretChange } from "../../lib/api/secret-change.ts"
 import { endSession, endSessions, readSessions } from "../../lib/api/sessions.ts"
-import { type Created, createToken, readTokens, revokeToken } from "../../lib/api/tokens.ts"
+import { type Created, createToken, readTokens, revokeToken, type TokenInput } from "../../lib/api/tokens.ts"
 import { changeOwnPassword, type OwnPasswordOutcome } from "./password-change.ts"
 import { pageBelow } from "../../lib/older-pages.ts"
 import { isStale, isUnknown } from "./rights-draft.ts"
@@ -245,19 +245,16 @@ export function memberRemove(send?: typeof fetch) {
 
 // The server shows the secret of a new token once. The variables hold the password of the user,
 // so the change leaves the cache as it settles, and the form resets it after each answer.
-export type NewTokenInput = { label: string | undefined; password: string }
-
+// Where no answer came, the server can have made the token, so the list reads again.
 export function tokenAdd(send?: typeof fetch) {
-  return secretChange(
-    change("token", ({ label, password }: NewTokenInput) => createToken(label, password, send), ok, send),
-  )
+  return secretChange(change("token", (token: TokenInput) => createToken(token, send), changedLists, send))
 }
 
-// The secret of a new token, out of the mutation: the form keeps it in its own state alone. The
+// The new token with its secret, out of the mutation: the form keeps it in its own state alone. The
 // cache dropped the mutation as it settled, and the reset drops the answer from the observer.
-export function takeSecret(answer: { data: Created }, reset: () => void): string {
+export function takeSecret(answer: { data: Created }, reset: () => void): Created {
   reset()
-  return answer.data.token
+  return answer.data
 }
 
 export function tokenRevoke(send?: typeof fetch) {

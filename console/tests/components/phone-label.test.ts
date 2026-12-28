@@ -97,7 +97,7 @@ const LABELS: Readonly<Record<string, readonly string[]>> = {
     "sessions.ends",
   ],
   "features/accounts/table.tsx": ["accounts.display", "accounts.role", "accounts.password", "accounts.changed"],
-  "features/accounts/tokens.tsx": ["tokens.label", "tokens.account", "tokens.made"],
+  "features/accounts/tokens.tsx": ["tokens.label", "tokens.account", "tokens.made", "tokens.ends", "tokens.lastUsed"],
   "features/blocklists/table.tsx": ["blocklists.lastRead", "blocklists.nextRead"],
   "features/cache/entries.tsx": ["cache.timeLeft"],
   "features/devices/tables.tsx": [

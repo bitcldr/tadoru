@@ -8,12 +8,16 @@ import type { TokenRow } from "../../../lib/api/tokens.ts"
 import {
   accountChange,
   accountRows,
+  FIRST_TOKEN_ENDS,
   givesAdmin,
   hasAdminRights,
   historyRows,
   newAccountBody,
   newTokenEdited,
+  newTokenEnd,
   TOKEN_ARMED,
+  TOKEN_ENDS,
+  tokenDays,
   ownPasswordPhrase,
   ownPasswordPlace,
   ownTokens,
@@ -271,16 +275,99 @@ test("historyRows names no role for a create with no detail", () => {
   assert.deepEqual(row.what, { key: "accounts.action.createNoRole", values: { name: "bob" } })
 })
 
-test("tokenRows names the account of each token, or keeps its id", () => {
+const NOW = AT * 1000
+const DAY = 24 * 60 * 60
+
+test("tokenRows names the account of each token, or keeps its id, and gives each time", () => {
   withZone("America/New_York", () => {
     const rows = tokenRows(
-      [token({ id: "a1", account: BOB }), token({ id: "b2", account: "0000gone0000", label: null })],
+      [
+        token({ id: "a1", account: BOB, expires_at: AT + 365 * DAY, last_used_at: AT + 60 }),
+        token({ id: "b2", account: "0000gone0000", label: null }),
+      ],
       [account({ id: BOB, name: "bob" })],
+      NOW,
     )
+    const itself = { key: "tokens.madeByItself", values: {} }
+    const noEnd = { key: "tokens.noEnd", values: {} }
+    const notUsed = { key: "tokens.notUsed", values: {} }
     assert.deepEqual(rows, [
-      { id: "a1", label: "a dashboard", account: "bob", made: "10-18 21:40:12" },
-      { id: "b2", label: null, account: "0000gone0000", made: "10-18 21:40:12" },
+      {
+        id: "a1",
+        label: "a dashboard",
+        account: "bob",
+        made: "2026-10-18 21:40",
+        ends: "2027-10-18 21:40",
+        mark: null,
+        lastUsed: "2026-10-18 21:41",
+        madeBy: itself,
+        detail: { made: "2026-10-18 21:40:12", ends: "2027-10-18 21:40:12", lastUsed: "2026-10-18 21:41:12" },
+      },
+      {
+        id: "b2",
+        label: null,
+        account: "0000gone0000",
+        made: "2026-10-18 21:40",
+        ends: noEnd,
+        mark: null,
+        lastUsed: notUsed,
+        madeBy: itself,
+        detail: { made: "2026-10-18 21:40:12", ends: noEnd, lastUsed: notUsed },
+      },
     ])
+  })
+})
+
+test("a token has a mark from 14 days before its end, and another one from the second of its end", () => {
+  const cases: [string, number | null | undefined, "ended" | "soon" | null][] = [
+    ["ended a day ago", AT - DAY, "ended"],
+    ["ends this second", AT, "ended"],
+    ["ends in one second", AT + 1, "soon"],
+    ["ends one second before the bound", AT + 14 * DAY - 1, "soon"],
+    ["ends in 14 days", AT + 14 * DAY, "soon"],
+    ["ends one second after the bound", AT + 14 * DAY + 1, null],
+    ["has no end", undefined, null],
+    ["has the end null", null, null],
+  ]
+  for (const zone of ["UTC", "America/New_York"])
+    withZone(zone, () => {
+      for (const [name, expires_at, mark] of cases)
+        assert.equal(tokenRows([token({ expires_at })], [], NOW)[0]?.mark, mark, `${name} in ${zone}`)
+    })
+})
+
+test("a token names its maker, or says that the account of the maker is gone", () => {
+  withZone("UTC", () => {
+    const makerOf = (made_by: TokenRow["made_by"]) => tokenRows([token({ made_by })], [], NOW)[0]?.madeBy
+    assert.equal(makerOf({ id: DANA, name: "dana" }), "dana")
+    assert.deepEqual(makerOf({ id: DANA }), { key: "tokens.madeByGone", values: {} })
+    assert.deepEqual(makerOf(undefined), { key: "tokens.madeByItself", values: {} })
+  })
+})
+
+test("each choice of Ends gives its number of days, or none", () => {
+  assert.deepEqual(
+    TOKEN_ENDS.filter((ends) => ends !== "other").map((ends) => tokenDays(ends, "7")),
+    [{ days: 30 }, { days: 90 }, { days: 365 }, { days: null }],
+  )
+  assert.equal(FIRST_TOKEN_ENDS, "90")
+})
+
+test("another number of days is a whole number from 1 to 3650", () => {
+  for (const [typed, days] of [
+    ["1", 1],
+    ["3650", 3650],
+    [" 45 ", 45],
+  ] as const)
+    assert.deepEqual(tokenDays("other", typed), { days })
+  for (const typed of ["", " ", "0", "3651", "1.5", "-1", "+5", "1e2", "0x10", "ten"])
+    assert.deepEqual(tokenDays("other", typed), { error: { key: "tokens.badDays", values: {} } }, typed)
+})
+
+test("a new token says when it ends", () => {
+  withZone("UTC", () => {
+    assert.deepEqual(newTokenEnd(AT), { key: "tokens.newEnds", values: { time: "2026-10-19 01:40" } })
+    for (const none of [undefined, null]) assert.deepEqual(newTokenEnd(none), { key: "tokens.newNoEnd", values: {} })
   })
 })
 
@@ -402,13 +489,15 @@ test("ownPasswordPlace gives a toast for every other problem", () => {
   assert.equal(ownPasswordPlace(problem(0, "console/network")), "toast")
 })
 
-const EMPTY = { label: "", password: "" }
-const LABELED = { label: "a dashboard", password: "" }
+const EMPTY = { label: "", ends: FIRST_TOKEN_ENDS, days: "", password: "" }
+const LABELED = { ...EMPTY, label: "a dashboard" }
 
-test("New token asks before a close once the label or the password holds text, or the token shows", () => {
+test("New token asks before a close once a field changed, or the token shows", () => {
   assert.equal(newTokenEdited(EMPTY, null), false)
   assert.equal(newTokenEdited(LABELED, null), true)
-  assert.equal(newTokenEdited({ label: "", password: "a long password" }, null), true)
+  assert.equal(newTokenEdited({ ...EMPTY, password: "a long password" }, null), true)
+  assert.equal(newTokenEdited({ ...EMPTY, ends: "none" }, null), true)
+  assert.equal(newTokenEdited({ ...EMPTY, days: "7" }, null), true)
   assert.equal(newTokenEdited(EMPTY, "tdr_7a9282af6cc6.secret"), true)
   assert.equal(newTokenEdited(LABELED, "tdr_7a9282af6cc6.secret"), true)
 })
@@ -446,7 +535,7 @@ test("the shown token arms Close with its own words, not with Discard changes", 
   assert.equal(english(cancelWord("armed", "close", TOKEN_ARMED)), "Close without copying")
   assert.equal(
     english(armedLine("armed", TOKEN_ARMED) ?? ""),
-    "The server shows this token only once. Click again to close. The token works until you revoke it.",
+    "The server shows this token only once. Click again to close. The token still works.",
   )
   assert.notEqual(english(cancelWord("armed", "close", TOKEN_ARMED)), english("feedback.discardChanges"))
   assert.notEqual(english(armedLine("armed", TOKEN_ARMED) ?? ""), english("feedback.discardAgain"))

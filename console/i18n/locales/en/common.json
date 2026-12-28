@@ -1830,6 +1830,35 @@
     "label": "Label",
     "account": "Account",
     "made": "Made",
+    "madeBy": "Made by",
+    "madeByItself": "The account itself",
+    "madeByGone": "An account that is gone",
+    "ends": "Ends",
+    "noEnd": "No end",
+    "ended": "Ended",
+    "endsSoon": "Ends soon",
+    "lastUsed": "Last used",
+    "notUsed": "Not used yet",
+    "open": "Show the token {{id}}",
+    "actions": "Actions for the token {{id}}",
+    "panel": {
+      "title": "Token",
+      "about": "One token in full. The server never shows its secret part again.",
+      "actions": "Actions"
+    },
+    "endsHelp": "When the token ends, a script that uses it stops.",
+    "endsIn": {
+      "30": "In 30 days",
+      "90": "In 90 days",
+      "365": "In a year",
+      "other": "Another number of days",
+      "none": "No end"
+    },
+    "days": "Number of days",
+    "daysHelp": "A whole number from 1 to 3650.",
+    "badDays": "Type a whole number from 1 to 3650.",
+    "newEnds": "This token ends on {{time}}.",
+    "newNoEnd": "This token has no end.",
     "empty": "No tokens yet.",
     "revoke": "Revoke",
     "revokeTitle": "Revoke the token {{id}}?",
@@ -1906,7 +1935,7 @@
     "copy": "Copy",
     "copied": "Copied",
     "closeUncopied": "Close without copying",
-    "closeAgain": "The server shows this token only once. Click again to close. The token works until you revoke it."
+    "closeAgain": "The server shows this token only once. Click again to close. The token still works."
   },
   "audit": {
     "title": "Audit",

@@ -16,17 +16,23 @@ export function readTokens(signal?: AbortSignal, send?: typeof fetch): Promise<R
 // The interceptor of client.ts sets the forgery token, so this sets none.
 const SET_ELSEWHERE = {} as { "x-csrf-token": string }
 
-// The body holds the current password of the account of the user as the proof (proof.ts), and the
-// label where it is not empty. The answer holds the token, and the server shows it this once only.
-// Keep the password and the token out of every log and every storage.
-export function createToken(
-  label: string | undefined,
-  password: string,
-  send?: typeof fetch,
-): Promise<Result<Created>> {
-  const proof = { password }
-  const body = label ? { label, proof } : { proof }
-  return call(postToken({ headers: SET_ELSEWHERE, body, meta: PROOF_META, fetch: send }))
+// A new token as the form gives it. `days` is null for a token with no end, and `password` is the current
+// password of the account of the user.
+export type TokenInput = { label?: string; days: number | null; password: string }
+
+// The body holds the password as the proof (proof.ts), and the label and the days only where they are there.
+function tokenBody({ label, days, password }: TokenInput): Gen.NewToken {
+  return {
+    ...(label ? { label } : {}),
+    ...(days === null ? {} : { expires_in_days: days }),
+    proof: { password },
+  }
+}
+
+// The answer holds the token, and the server shows it this once only. Keep the password and the token out of
+// every log and every storage.
+export function createToken(token: TokenInput, send?: typeof fetch): Promise<Result<Created>> {
+  return call(postToken({ headers: SET_ELSEWHERE, body: tokenBody(token), meta: PROOF_META, fetch: send }))
 }
 
 // The server answers 204.

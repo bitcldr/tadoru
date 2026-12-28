@@ -87,9 +87,23 @@ treats the script as you. The token has your role. The tab "Tokens" lists your o
 
 - "Token": the first part of the token, before the dot. It names the token. It is not the secret.
 - "Label": the words that you gave the token, such as "a dashboard". A token can have no label.
-- "Made": the date and the time of the new token.
+- "Made": the date and the time of the new token. A window under 1280 pixels leaves this column out.
+- "Ends": the date and the time from which the server refuses the token, or "No end". The badge "Ends soon"
+  marks a token that ends within 14 days. The badge "Ended" stands in place of the time of a token that
+  ended.
+- "Last used": the date and the time of the last request with the token, or "Not used yet". The server
+  writes this time about once an hour, so it can be an hour too old. A window under 1024 pixels leaves this
+  column out.
 
-On a phone, the label and the time show on a second line, under the token.
+On a phone, these parts show under the token.
+
+Click a row to see the token in full in a panel. The panel also has "Made by": "The account itself", or the
+name of the administrator who made the token for you. If the account of that administrator is gone, it says
+"An account that is gone".
+
+A script with a token that ended gets a refusal from the server. The token stays in the list until you revoke
+it. To let the script go on, make a new token before the old one ends, and give it to the script. The console
+compares the end with the clock of your computer. If that clock is wrong, a badge can be wrong too.
 
 When you have no token, the tab says "No tokens yet. A token lets a script use the API as you."
 
@@ -102,27 +116,30 @@ An administrator sees the tokens of every account on the Accounts page
    bottom.
 2. Optional: in "Label", type some words that tell what the token is for. The label can have at
    most 200 characters.
-3. In "Your password", type the password that you log in with. The server makes a token only for
+3. In "Ends", choose when the token stops working: "In 30 days", "In 90 days", "In a year", "Another number
+   of days" or "No end". The panel opens with "In 90 days". For "Another number of days", type a whole number
+   from 1 to 3650 in "Number of days".
+4. In "Your password", type the password that you log in with. The server makes a token only for
    the person who knows the password of the account. A session alone is not enough.
-4. Click "Make token". To stop, click "Cancel". While the server makes the token, "Cancel" is
+5. Click "Make token". To stop, click "Cancel". While the server makes the token, "Cancel" is
    gray, and the panel stays open, so you always see the token. The back gesture of a phone still
    closes the panel then. The server still makes the token, but the panel does not show it. The
    token works, and it is in the list. Revoke it, and make a new one.
 
 The panel then shows the token in a box with the label "Token", under the words "Copy this token
-now. The server shows it only once." Copy the token now, and keep it in a safe place:
+now. The server shows it only once." A line under the box says when the token ends. Copy the token now, and keep it in a safe place:
 
 - Click "Copy". The button then says "Copied", and the token is on your clipboard.
 - When the button "Copy" is not there, the browser does not let the page use the clipboard. For
-  example, the console is open over plain HTTP. Click in the box: the console selects the whole
-  token. Then copy it with the keyboard of your system.
+  example, the console is open over plain HTTP. The console selects the whole token when the panel shows it,
+  and also when you click in the box. Then copy it with the keyboard of your system.
 
 Then close the panel. Until "Copy" works, the panel asks before it closes, so you do not lose the
 token by mistake:
 
 1. Click "Close". Escape, a click outside the panel, the close button at the top and a swipe do the
    same. The button turns red and says "Close without copying", and a line beside it says "The
-   server shows this token only once. Click again to close. The token works until you revoke it."
+   server shows this token only once. Click again to close. The token still works."
 2. Click the button again, or press Escape again. The panel closes. To keep the token on the
    screen, click in the box: the button says "Close" again.
 
@@ -132,21 +149,25 @@ token.
 When you close the panel, the console forgets the token. The token still works, and it is in the
 list. The console does not keep the token in the browser, in the address or in a message.
 
-If you typed a label or a password and click "Cancel" before "Make token", the panel asks first
+If you changed a field and click "Cancel" before "Make token", the panel asks first
 too. There, "Cancel" turns red and says "Discard changes", as in other forms.
 
 The password stays in the panel only until the server answers. After each answer, the console
 clears "Your password", so you type it again for the next try. The console does not keep the
 password in the browser, in the address or in a message.
 
-If the server refuses the token, the label stays:
+If the server refuses the token, the label and the end stay:
 
 - The words of the server under "Your password", such as "That is not the password of your
   account": the password is wrong, or it is not there. The cursor moves to "Your password". Type
   the password again. Your session goes on. A wrong password counts as a failed login. After too
   many wrong passwords, the server refuses for some time, and its message says how long to wait.
+- The words of the server under "Label" or "Number of days": the server does not take that value, such as
+  a label that is too long. The cursor moves to the field.
 - The words of the server at the top of the panel: the server refuses for another reason, such as
-  a label that is too long. The cursor moves to the words.
+  too many wrong passwords. The cursor moves to the words.
+- A message at the top of the panel that no answer came: the server can have made the token. Look in the
+  list. If a new token is there, revoke it, because you cannot see its secret part, and make a new one.
 - When your session ended, the login page opens, as on every page. This also happens when your
   password changed while the server made the token. Then the server makes no token. Log in, and
   make the token again.
@@ -155,7 +176,8 @@ If you lose a token, you cannot see it again. Revoke it, and make a new one.
 
 ### Revoke a token
 
-1. In the row of the token, click "Revoke".
+1. Open the menu at the end of the row of the token, and click "Revoke". The panel of the token has the
+   same item under "Actions".
 2. The console asks "Revoke the token 7a9282af6cc6?", with the first part of that token.
 3. Click "Revoke token". To keep the token, click "Cancel".
 

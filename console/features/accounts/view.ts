@@ -8,8 +8,8 @@ import type { AccountChangeRow, AccountRow, ChangeAccount, NewAccount } from "..
 import type { Problem } from "../../lib/api/problem.ts"
 import { proofOf } from "../../lib/api/proof.ts"
 import type { TokenRow } from "../../lib/api/tokens.ts"
-import { formatDayClock } from "../../lib/format.ts"
-import { SECOND_MS } from "../../lib/hours.ts"
+import { formatDateTime, formatDayClock, formatHourOfDate } from "../../lib/format.ts"
+import { DAY_MS, SECOND_MS } from "../../lib/hours.ts"
 import type { Phrase } from "../../lib/phrase.ts"
 
 // The id of the menu button of an account, so a form can give the focus back to it.
@@ -40,8 +40,20 @@ export type ChangeWhat = Phrase & { role?: Phrase }
 export type HistoryViewRow = { time: string; who: Phrase | string; what: ChangeWhat }
 
 // One row of a tokens table. `account` is the name of the account, or its id
-// when the accounts do not hold it.
-export type TokenViewRow = { id: string; label: string | null; account: string; made: string }
+// when the accounts do not hold it. The times of the table have no seconds, and those of `detail`, the
+// panel of the token, have them.
+export type TokenViewRow = {
+  id: string
+  label: string | null
+  account: string
+  made: string
+  ends: Phrase | string
+  // The token ended, or it ends soon.
+  mark: "ended" | "soon" | null
+  lastUsed: Phrase | string
+  madeBy: Phrase | string
+  detail: { made: string; ends: Phrase | string; lastUsed: Phrase | string }
+}
 
 // The server refuses a shorter password with 422 /problems/weak-password. It
 // counts characters, not bytes (PASSWORD_LENGTH in crates/api/src/routes/first_admin.rs).
@@ -197,15 +209,68 @@ function whatOf(change: AccountChangeRow): ChangeWhat {
   }
 }
 
-// The rows of the tokens, in the order of the server, which is newest first.
-export function tokenRows(tokens: readonly TokenRow[], accounts: readonly AccountRow[]): TokenViewRow[] {
+// How long before its end a token has the badge "Ends soon", as the health of the server counts it.
+const ENDS_SOON_MS = 14 * DAY_MS
+
+// The server refuses a token from the second of its end on.
+function endMark(end: number | null | undefined, now: number): TokenViewRow["mark"] {
+  if (end == null) return null
+  const left = end * SECOND_MS - now
+  if (left <= 0) return "ended"
+  return left <= ENDS_SOON_MS ? "soon" : null
+}
+
+function madeByOf(maker: TokenRow["made_by"]): Phrase | string {
+  if (maker === undefined) return { key: "tokens.madeByItself", values: {} }
+  return maker.name ?? { key: "tokens.madeByGone", values: {} }
+}
+
+// The rows of the tokens, in the order of the server, which is newest first. `now` is the time of the read,
+// in epoch milliseconds.
+export function tokenRows(tokens: readonly TokenRow[], accounts: readonly AccountRow[], now: number): TokenViewRow[] {
   const names = new Map(accounts.map((account) => [account.id, account.name]))
-  return tokens.map((token) => ({
-    id: token.id,
-    label: token.label ?? null,
-    account: names.get(token.account) ?? token.account,
-    made: formatDayClock(token.created_at * SECOND_MS),
-  }))
+  return tokens.map((token) => {
+    const timeOr = (key: string, seconds: number | null | undefined, format: (ms: number) => string) =>
+      seconds == null ? { key, values: {} } : format(seconds * SECOND_MS)
+    return {
+      id: token.id,
+      label: token.label ?? null,
+      account: names.get(token.account) ?? token.account,
+      made: formatHourOfDate(token.created_at * SECOND_MS),
+      ends: timeOr("tokens.noEnd", token.expires_at, formatHourOfDate),
+      mark: endMark(token.expires_at, now),
+      lastUsed: timeOr("tokens.notUsed", token.last_used_at, formatHourOfDate),
+      madeBy: madeByOf(token.made_by),
+      detail: {
+        made: formatDateTime(token.created_at * SECOND_MS),
+        ends: timeOr("tokens.noEnd", token.expires_at, formatDateTime),
+        lastUsed: timeOr("tokens.notUsed", token.last_used_at, formatDateTime),
+      },
+    }
+  })
+}
+
+// The choices of "Ends" in "New token": a number of days, a number that the user types, or no end.
+export const TOKEN_ENDS = ["30", "90", "365", "other", "none"] as const
+export type TokenEnds = (typeof TOKEN_ENDS)[number]
+export const FIRST_TOKEN_ENDS: TokenEnds = "90"
+
+// The server takes no token that lasts longer (MOST_DAYS in crates/api/src/routes/tokens.rs).
+const MOST_TOKEN_DAYS = 3650
+
+// The days until the end of a new token, null for no end, or the problem of the number that the user typed.
+export function tokenDays(ends: TokenEnds, typed: string): { days: number | null } | { error: Phrase } {
+  if (ends === "none") return { days: null }
+  if (ends !== "other") return { days: Number(ends) }
+  const text = typed.trim()
+  const days = /^[0-9]+$/.test(text) ? Number(text) : 0
+  return days >= 1 && days <= MOST_TOKEN_DAYS ? { days } : { error: { key: "tokens.badDays", values: {} } }
+}
+
+// The line under a new token with the time of its end.
+export function newTokenEnd(end: number | null | undefined): Phrase {
+  if (end == null) return { key: "tokens.newNoEnd", values: {} }
+  return { key: "tokens.newEnds", values: { time: formatHourOfDate(end * SECOND_MS) } }
 }
 
 // The tokens of the user. An admin gets the tokens of every account, so Your
@@ -214,16 +279,15 @@ export function ownTokens(tokens: readonly TokenRow[], me: string): TokenRow[] {
   return tokens.filter((token) => token.account === me)
 }
 
-// True when a close of "New token" asks first: the label or the password
-// holds text, or the token shows and "Copy" has not put it on the clipboard.
+// What the form "New token" holds. `days` is the number that the user typed.
+export type NewTokenFields = { label: string; ends: TokenEnds; days: string; password: string }
+
+// True when a close of "New token" asks first: the user changed a field, or the token shows and "Copy" has not put it on the clipboard.
 // The server shows a token once, so a close by mistake must not lose it. Once
 // "Copy" worked, the user has the token, and a close needs no second click.
-export function newTokenEdited(
-  typed: { label: string; password: string },
-  token: string | null,
-  copied = false,
-): boolean {
-  return token === null ? typed.label !== "" || typed.password !== "" : !copied
+export function newTokenEdited(typed: NewTokenFields, token: string | null, copied = false): boolean {
+  if (token !== null) return !copied
+  return typed.label !== "" || typed.ends !== FIRST_TOKEN_ENDS || typed.days !== "" || typed.password !== ""
 }
 
 // The toast after an admin set the password of another account. The server

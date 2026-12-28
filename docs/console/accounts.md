@@ -305,19 +305,33 @@ newest first:
 - "Token": the public part of the token, such as `7a9282af6cc6`. The server shows the full token
   only once: at the time it makes the token. This page never shows it.
 - "Label": the words that the maker gave the token, such as "a dashboard". A token with no label
-  has an empty cell.
+  has an empty cell. A window under 1024 pixels leaves this column out.
 - "Account": the name of the account that the token acts as.
-- "Made": the date and the time of the new token.
+- "Made": the date and the time of the new token. A window under 1536 pixels leaves this column out.
+- "Ends": the date and the time from which the server refuses the token, or "No end". The badge "Ends soon"
+  marks a token that ends within 14 days. The badge "Ended" stands in place of the time of a token that
+  ended.
+- "Last used": the date and the time of the last request with the token, or "Not used yet". The server
+  writes this time about once an hour, so it can be an hour too old. A window under 1280 pixels leaves this
+  column out.
 
-On a phone, the token and "Revoke" are on the first line of each row. The label, the account and
-the time are on the second line. If no account has a token, the tab says "No tokens yet."
+On a phone, the token and its menu are on the first line of each row, and the other parts are under it. If
+no account has a token, the tab says "No tokens yet."
+
+Click a row to see the token in full in a panel. The panel also has "Made by": "The account itself", or the
+name of the administrator who made the token for the account. If the account of that administrator is gone,
+it says "An account that is gone". Such a token still works.
+
+A token that ended stays in the list until somebody revokes it. The console compares the end with the clock
+of your computer. If that clock is wrong, a badge can be wrong too.
 
 This page does not make tokens. Each user makes their own tokens on "Your account", with the
 password of their account. An administrator too can make a token only for their own account.
 
 ### Revoke a token
 
-1. Click "Revoke" at the end of the row of the token.
+1. Open the menu at the end of the row of the token, and click "Revoke". The panel of the token has the
+   same item under "Actions".
 2. Read the question, such as "Revoke the token 7a9282af6cc6?".
 3. Click "Revoke token" to revoke it, or "Cancel" to stop.
 

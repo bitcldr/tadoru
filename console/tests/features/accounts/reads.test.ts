@@ -143,7 +143,7 @@ const TO_ADMIN = { id: "2", change: { role: "admin", proof: PROOF } }
 const TURN_OFF = { id: "2", off: true, password: "" }
 const TURN_ON = { id: "2", off: false, password: PROOF.password }
 const SET = { id: "2", password: { password: "a long password", proof: PROOF } }
-const NEW_TOKEN = { label: undefined, password: PROOF.password }
+const NEW_TOKEN = { days: 90, password: PROOF.password }
 const wrongPassword = () =>
   problem(401, { type: "/problems/unauthenticated", title: "That is not the password", setting: "proof" })
 
@@ -177,9 +177,11 @@ const CHANGES: [string, (() => Response)[], (send: typeof fetch) => object, unkn
     "a new token",
     [() => json({ id: "t2", token: "secret" }, 201)],
     tokenAdd,
-    { label: "label", password: "a long password" },
+    { label: "label", days: null, password: "a long password" },
     ALL_THREE,
   ],
+  ["a new token that the server refused", [wrongPassword], tokenAdd, NEW_TOKEN, []],
+  ["a new token with no answer", [offline], tokenAdd, NEW_TOKEN, ALL_THREE],
   ["a revoke", [noContent], tokenRevoke, "t2", ALL_THREE],
   ["a revoke of a token that is gone", [gone], tokenRevoke, "t2", ALL_THREE],
   [
@@ -264,11 +266,11 @@ for (const [name, answer, options, variables, reads] of GROUP_CHANGES) {
 test("the dialog takes the secret of a new token out of the mutation, which leaves the cache", async () => {
   const { client, send, stop } = await accountsPage(() => json({ id: "t2", token: "secret" }, 201))
   const change = new MutationObserver(client, tokenAdd(send))
-  const answer = await change.mutate({ label: "label", password: "the password of the test" })
+  const answer = await change.mutate({ label: "label", days: 90, password: "the password of the test" })
   assert.ok(answer.ok)
-  assert.equal(
+  assert.deepEqual(
     takeSecret(answer, () => change.reset()),
-    "secret",
+    { id: "t2", token: "secret" },
   )
   // No timer: the cache holds no mutation right after.
   assert.equal(client.getMutationCache().getAll().length, 0)

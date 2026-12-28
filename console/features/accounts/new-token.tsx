@@ -1,29 +1,40 @@
 import { useMutation } from "@tanstack/react-query"
-import { type FormEvent, useId, useRef, useState } from "react"
+import { type FormEvent, type RefObject, useEffect, useId, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import { type Busy, OwnPasswordField } from "@/features/accounts/form"
+import { ChoiceBox } from "@/components/forms/choice-box"
 import { FormDrawer, FormDrawerBody, FormDrawerCancel, FormDrawerFooter } from "@/components/forms/form-drawer"
 import { TextField } from "@/components/forms/text-field"
 import { ProblemLines } from "@/components/feedback/states"
 import { Button } from "@/components/ui/button"
-import { Field, FieldLabel } from "@/components/ui/field"
+import { Field, FieldDescription, FieldError, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { takeSecret, tokenAdd } from "@/features/accounts/reads"
-import { newTokenEdited, TOKEN_ARMED } from "@/features/accounts/view"
+import {
+  FIRST_TOKEN_ENDS,
+  newTokenEdited,
+  newTokenEnd,
+  TOKEN_ARMED,
+  TOKEN_ENDS,
+  tokenDays,
+  type TokenEnds,
+} from "@/features/accounts/view"
 import { useOwnPassword } from "@/features/accounts/use-own-password"
 import { useRefusalFocus } from "@/features/accounts/use-refusal-focus"
 import { useUnmountSignal } from "@/hooks/use-unmount-signal"
 import type { Problem } from "@/lib/api/problem"
 import { runSecret } from "@/lib/api/secret-change"
+import type { Created } from "@/lib/api/tokens"
 import { takesDone } from "@/lib/form-close"
+import { type Phrase, textOf } from "@/lib/phrase"
 
 type NewTokenProps = {
   open: boolean
   onOpenChange: (open: boolean) => void
 }
 
-// "New token" in the form drawer: an optional label and the password of the
+// "New token" in the form drawer: an optional label, the end of the token and the password of the
 // user, then the token once. The server shows the token this once only, and
 // the token acts as the user. So the token lives in the state of the form
 // only: it goes to no storage, no address, no log and no toast. Closing the
@@ -49,48 +60,57 @@ type NewTokenFormProps = Busy & { open: boolean }
 function NewTokenForm({ open, busy, setBusy }: NewTokenFormProps) {
   const { t } = useTranslation()
   const [label, setLabel] = useState("")
+  const [ends, setEnds] = useState<TokenEnds>(FIRST_TOKEN_ENDS)
+  const [days, setDays] = useState("")
   const own = useOwnPassword()
-  // A refusal of the password shows under "Your password", and every other
-  // one at the top of the form.
+  // A refusal of a field shows under it, and every other one at the top of the form.
   const [problem, setProblem] = useState<Problem | null>(null)
+  const { errors, refuse, clear, labelInput, daysInput } = useFieldRefusal()
   // The token that the server made, shown once, and whether "Copy" put it on
   // the clipboard.
-  const [token, setToken] = useState<string | null>(null)
+  const [token, setToken] = useState<Created | null>(null)
   const [copied, setCopied] = useState(false)
   const { mutateAsync: send, reset } = useMutation(tokenAdd())
   // A form that went during the send, such as by the back gesture of a
   // phone, keeps no token.
   const alive = useUnmountSignal()
-  // A refusal moves the focus to its words at the top, or to "Your
-  // password" for a refusal of the password.
+  // A refusal moves the focus to its words at the top, or to the field that it is about.
   const { problemId, refused } = useRefusalFocus()
 
   async function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (!takesDone(open)) return
-    setBusy(true)
     setProblem(null)
+    clear()
+    const end = tokenDays(ends, days)
+    if ("error" in end) {
+      refuse("days", end.error)
+      return
+    }
+    setBusy(true)
     const answer = await own
-      .sendWith((password) => runSecret(send, reset, { label: label.trim() || undefined, password }))
+      .sendWith((password) => runSecret(send, reset, { label: label.trim() || undefined, days: end.days, password }))
       .finally(() => setBusy(false))
     if (!answer.ok) {
       if (own.takes(answer.problem)) return
+      const { type, title } = answer.problem
+      if (type === "/problems/invalid-label") return refuse("label", title)
+      if (type === "/problems/invalid-expiry" && ends === "other") return refuse("days", title)
       setProblem(answer.problem)
       refused()
       return
     }
     // The secret lives in this form alone: the mutation lets it go.
-    const secret = takeSecret(answer, reset)
-    if (!alive().aborted) setToken(secret)
+    const created = takeSecret(answer, reset)
+    if (!alive().aborted) setToken(created)
   }
 
-  // A close asks first once the label or the password holds text, and while
-  // the token shows until "Copy" worked.
-  const edited = newTokenEdited({ label, password: own.value }, token, copied)
+  // A close asks first once a field changed, and while the token shows until "Copy" worked.
+  const edited = newTokenEdited({ label, ends, days, password: own.value }, token?.token ?? null, copied)
   // Each view has its own key, so a change of view mounts a new Cancel, and
   // its armed state ends.
   if (token !== null)
-    return <ShownToken key="token" token={token} edited={edited} copied={copied} onCopied={() => setCopied(true)} />
+    return <ShownToken key="token" created={token} edited={edited} copied={copied} onCopied={() => setCopied(true)} />
 
   return (
     <form key="form" onSubmit={(event) => void onSubmit(event)} className="flex min-h-0 flex-1 flex-col">
@@ -103,7 +123,13 @@ function NewTokenForm({ open, busy, setBusy }: NewTokenFormProps) {
             value={label}
             onChange={setLabel}
             autoComplete="off"
+            error={errors.label}
+            inputRef={labelInput}
           />
+          <EndsField value={ends} onChange={setEnds} />
+          {ends === "other" ? (
+            <DaysField value={days} onChange={setDays} error={errors.days} inputRef={daysInput} />
+          ) : null}
           <OwnPasswordField own={own} help="yourAccount.tokenPasswordHelp" />
         </fieldset>
       </FormDrawerBody>
@@ -117,6 +143,77 @@ function NewTokenForm({ open, busy, setBusy }: NewTokenFormProps) {
   )
 }
 
+type FieldErrors = { label?: Phrase | string; days?: Phrase | string }
+
+// The words under "Label" or under the number of days, and the focus on that field after each refusal. The
+// fields are enabled again only after the answer, so an effect moves the focus.
+function useFieldRefusal() {
+  const [errors, setErrors] = useState<FieldErrors>({})
+  const labelInput = useRef<HTMLInputElement>(null)
+  const daysInput = useRef<HTMLInputElement>(null)
+  useEffect(() => {
+    if (errors.label) labelInput.current?.focus()
+    else if (errors.days) daysInput.current?.focus()
+  }, [errors])
+  return {
+    errors,
+    refuse: (field: keyof FieldErrors, words: Phrase | string) => setErrors({ [field]: words }),
+    clear: () => setErrors({}),
+    labelInput,
+    daysInput,
+  }
+}
+
+function EndsField({ value, onChange }: { value: TokenEnds; onChange: (value: TokenEnds) => void }) {
+  const { t } = useTranslation()
+  const id = useId()
+  return (
+    <Field>
+      <FieldLabel htmlFor={id}>{t("tokens.ends")}</FieldLabel>
+      <ChoiceBox
+        id={id}
+        className="w-full"
+        value={value}
+        choices={TOKEN_ENDS.map((ends) => ({ value: ends, label: t(`tokens.endsIn.${ends}`) }))}
+        onValueChange={(next) => onChange(TOKEN_ENDS.find((ends) => ends === next) ?? value)}
+        aria-describedby={`${id}-help`}
+      />
+      <FieldDescription id={`${id}-help`}>{t("tokens.endsHelp")}</FieldDescription>
+    </Field>
+  )
+}
+
+type DaysFieldProps = {
+  value: string
+  onChange: (value: string) => void
+  error?: Phrase | string
+  inputRef: RefObject<HTMLInputElement | null>
+}
+
+// The number of days of the choice "Another number of days".
+function DaysField({ value, onChange, error, inputRef }: DaysFieldProps) {
+  const { t } = useTranslation()
+  const id = useId()
+  return (
+    <Field data-invalid={error ? true : undefined}>
+      <FieldLabel htmlFor={id}>{t("tokens.days")}</FieldLabel>
+      <Input
+        id={id}
+        ref={inputRef}
+        inputMode="numeric"
+        autoComplete="off"
+        className="tabular-nums"
+        value={value}
+        onChange={(event) => onChange(event.target.value)}
+        aria-invalid={error ? true : undefined}
+        aria-describedby={error ? `${id}-help ${id}-error` : `${id}-help`}
+      />
+      <FieldDescription id={`${id}-help`}>{t("tokens.daysHelp")}</FieldDescription>
+      {error ? <FieldError id={`${id}-error`}>{textOf(error, t)}</FieldError> : null}
+    </Field>
+  )
+}
+
 // The token in a read-only input in the mono face, under its label "Token",
 // with "Copy" where the browser has a
 // clipboard. The clipboard needs a secure context, so a page over plain HTTP
@@ -125,13 +222,16 @@ function NewTokenForm({ open, busy, setBusy }: NewTokenFormProps) {
 // a click outside, the close button, a swipe and the first "Close" arm the
 // footer, so the user does not lose the token by mistake. The armed button
 // says "Close without copying" (TOKEN_ARMED). A second one closes the drawer.
-type ShownTokenProps = { token: string; edited: boolean; copied: boolean; onCopied: () => void }
+type ShownTokenProps = { created: Created; edited: boolean; copied: boolean; onCopied: () => void }
 
-function ShownToken({ token, edited, copied, onCopied }: ShownTokenProps) {
+function ShownToken({ created, edited, copied, onCopied }: ShownTokenProps) {
+  const { token } = created
   const { t } = useTranslation()
   const id = useId()
   const tokenId = `${id}-token`
   const input = useRef<HTMLInputElement>(null)
+  // The form went with the button that had the focus, so the token takes it. The focus selects the token.
+  useEffect(() => input.current?.focus(), [])
   const canCopy = typeof navigator !== "undefined" && navigator.clipboard !== undefined
 
   const copy = async () => {
@@ -172,6 +272,7 @@ function ShownToken({ token, edited, copied, onCopied }: ShownTokenProps) {
             ) : null}
           </div>
         </Field>
+        <p className="text-sm">{textOf(newTokenEnd(created.expires_at), t)}</p>
       </FormDrawerBody>
       <FormDrawerFooter edited={edited} armed={TOKEN_ARMED}>
         <FormDrawerCancel word="close" />

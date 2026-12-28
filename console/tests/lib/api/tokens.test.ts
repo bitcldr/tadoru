@@ -47,7 +47,7 @@ const PASSWORD = "the password of eve"
 test("createToken with a label sends POST /api/tokens with the forgery token and { label, proof }, and a 201 is a success", async () => {
   session.set({ identity: VIEWER, csrf: "token-1" })
   const { calls, send } = stubFetch(() => json(CREATED, 201))
-  const result = await createToken("a dashboard", PASSWORD, send)
+  const result = await createToken({ label: "a dashboard", days: null, password: PASSWORD }, send)
   assert.equal(calls[0]?.url, "/api/tokens")
   assert.equal(calls[0]?.init.method, "POST")
   const headers = headersOf(calls[0])
@@ -60,12 +60,25 @@ test("createToken with a label sends POST /api/tokens with the forgery token and
 for (const label of [undefined, ""]) {
   test(`createToken with no label (${JSON.stringify(label)}) sends the proof alone`, async () => {
     const { calls, send } = stubFetch(() => json(CREATED, 201))
-    const result = await createToken(label, PASSWORD, send)
+    const result = await createToken({ label, days: null, password: PASSWORD }, send)
     assert.deepEqual(JSON.parse(String(calls[0]?.init.body)), { proof: { password: PASSWORD } })
     assert.equal(headersOf(calls[0]).get("content-type"), "application/json")
     assert.ok(result.ok)
   })
 }
+
+test("createToken sends the number of days, and nothing about the end for a token with none", async () => {
+  for (const [days, body] of [
+    [1, { expires_in_days: 1, proof: { password: PASSWORD } }],
+    [3650, { expires_in_days: 3650, proof: { password: PASSWORD } }],
+    [null, { proof: { password: PASSWORD } }],
+  ] as const) {
+    const { calls, send } = stubFetch(() => json({ ...CREATED, expires_at: 1_760_086_400 }))
+    const result = await createToken({ days, password: PASSWORD }, send)
+    assert.deepEqual(JSON.parse(String(calls[0]?.init.body)), body)
+    assert.ok(result.ok && result.data.expires_at === 1_760_086_400)
+  }
+})
 
 // The 401 of a password that is not the one of the account. The server names the field.
 const WRONG_PASSWORD = {
@@ -88,7 +101,7 @@ test("a 401 to createToken that names the setting proof gives its problem and ke
   session.set({ identity: VIEWER, csrf: "token-1" })
   const { ended } = countEnded()
   const { send } = stubFetch(() => problem(401, WRONG_PASSWORD))
-  const result = await createToken("a dashboard", "wrong", send)
+  const result = await createToken({ label: "a dashboard", days: 90, password: "wrong" }, send)
   assert.ok(!result.ok)
   assert.equal(result.problem.status, 401)
   assert.equal(result.problem.setting, "proof")
@@ -106,7 +119,7 @@ test("a 403 proof-needed to createToken gives its problem with the setting proof
     setting: "proof",
   }
   const { send } = stubFetch(() => problem(403, needed))
-  const result = await createToken(undefined, "", send)
+  const result = await createToken({ days: 90, password: "" }, send)
   assert.ok(!result.ok)
   assert.equal(result.problem.status, 403)
   assert.equal(result.problem.type, needed.type)
@@ -134,7 +147,7 @@ for (const [name, body] of ENDED_401) {
     session.set({ identity: VIEWER, csrf: "token-1" })
     const { ended } = countEnded()
     const { send } = stubFetch(() => problem(401, body))
-    const result = await createToken("a dashboard", PASSWORD, send)
+    const result = await createToken({ label: "a dashboard", days: null, password: PASSWORD }, send)
     assert.ok(!result.ok)
     assert.equal(result.problem.title, body.title)
     assert.equal(ended(), 1)
@@ -145,7 +158,7 @@ test("a 401 to createToken with no problem document ends the session", async () 
   session.set({ identity: VIEWER, csrf: "token-1" })
   const { ended } = countEnded()
   const { send } = stubFetch(() => new Response("no", { status: 401 }))
-  const result = await createToken(undefined, PASSWORD, send)
+  const result = await createToken({ days: 90, password: PASSWORD }, send)
   assert.ok(!result.ok)
   assert.equal(ended(), 1)
 })
@@ -170,7 +183,17 @@ const CASES = [
       title: "That label is too long",
       detail: "a token's label is at most 200 characters",
     },
-    (send: typeof fetch) => createToken("x".repeat(201), PASSWORD, send),
+    (send: typeof fetch) => createToken({ label: "x".repeat(201), days: 90, password: PASSWORD }, send),
+  ],
+  [
+    "createToken",
+    422,
+    {
+      type: "/problems/invalid-expiry",
+      title: "That is not a time a token can last",
+      setting: "expires_in_days",
+    },
+    (send: typeof fetch) => createToken({ days: 4000, password: PASSWORD }, send),
   ],
   [
     "revokeToken",

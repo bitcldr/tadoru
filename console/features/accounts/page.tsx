@@ -60,8 +60,11 @@ export function Accounts() {
   const rows = useMemo(() => (accounts ? accountRows(accounts, me) : null), [accounts, me])
   // A token names its account by id. Until the accounts arrive, it shows
   // the id.
-  const tokenList = tokens.data
-  const tokenViews = useMemo(() => (tokenList ? tokenRows(tokenList, accounts ?? []) : null), [tokenList, accounts])
+  const { data: tokenList, dataUpdatedAt: tokensAt } = tokens
+  const tokenViews = useMemo(
+    () => (tokenList ? tokenRows(tokenList, accounts ?? [], tokensAt) : null),
+    [tokenList, accounts, tokensAt],
+  )
   // "Read again" and each change read the first page again, with its rows
   // on the screen, and the older pages go. A failed older page keeps the
   // rows loaded, with its problem.

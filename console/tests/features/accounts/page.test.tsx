@@ -88,6 +88,12 @@ const headsOf = (table: HTMLElement) =>
     .getAllByRole("columnheader")
     .map((head) => head.textContent)
 
+const tokenMenu = words("tokens.actions", { id: "tk_7f3a9c" })
+async function pickRevoke(user: ReturnType<typeof userEvent.setup>) {
+  await user.click(await screen.findByRole("button", { name: tokenMenu }))
+  await user.click(await screen.findByRole("menuitem", { name: words("tokens.revoke") }))
+}
+
 const openAccounts = (tab = "") =>
   renderPage(AccountsPage, { route: "settings/accounts", at: `/settings/accounts/${tab && `?tab=${tab}`}` })
 
@@ -118,10 +124,10 @@ test("Accounts shows its title, its buttons, and a tab for the accounts, the gro
   await user.click(tabs.getByRole("tab", { name: words("tokens.title") }))
   const tokens = await screen.findByRole("table", { name: words("tokens.title") })
   assert.deepEqual(
-    headsOf(tokens).slice(0, 4),
-    ["tokens.token", "tokens.label", "tokens.account", "tokens.made"].map((key) => words(key)),
+    headsOf(tokens).slice(0, 6),
+    ["token", "label", "account", "made", "ends", "lastUsed"].map((key) => words(`tokens.${key}`)),
   )
-  assert.equal(within(tokens).getByRole("button", { name: words("tokens.revoke") }).textContent, words("tokens.revoke"))
+  assert.equal(within(tokens).getAllByRole("button", { name: tokenMenu }).length, 1)
   await user.click(tabs.getByRole("tab", { name: words("accounts.history") }))
   const history = await screen.findByRole("table", { name: words("accounts.history") })
   assert.deepEqual(
@@ -208,7 +214,7 @@ test("Revoke asks about the token by its id", async () => {
   const user = userEvent.setup()
   playServer()
   openAccounts("tokens")
-  await user.click(await screen.findByRole("button", { name: words("tokens.revoke") }))
+  await pickRevoke(user)
   const ask = await screen.findByRole("alertdialog", { name: words("tokens.revokeTitle", { id: "tk_7f3a9c" }) })
   assert.equal(within(ask).getAllByRole("button", { name: words("tokens.revokeAction") }).length, 1)
 })
@@ -556,7 +562,7 @@ test("Revoke token revokes the token and says so by its id", async () => {
   const user = userEvent.setup()
   playServer({ writes: { "DELETE /api/tokens/tk_7f3a9c": done } })
   openAccounts("tokens")
-  await user.click(await screen.findByRole("button", { name: words("tokens.revoke") }))
+  await pickRevoke(user)
   const ask = await screen.findByRole("alertdialog", { name: words("tokens.revokeTitle", { id: "tk_7f3a9c" }) })
   await user.click(within(ask).getByRole("button", { name: words("tokens.revokeAction") }))
   await waitFor(() => assert.deepEqual(toasts, [["saved", words("tokens.revoked", { id: "tk_7f3a9c" })]]))
@@ -576,9 +582,9 @@ test("a refused removal and a refused revoke give the focus back to their button
     assert.equal(document.activeElement?.getAttribute("aria-label"), words("accounts.actions", { name: "grace" })),
   )
   await user.click(screen.getByRole("tab", { name: words("tokens.title") }))
-  await user.click(await screen.findByRole("button", { name: words("tokens.revoke") }))
+  await pickRevoke(user)
   await user.click(await screen.findByRole("button", { name: words("tokens.revokeAction") }))
-  await waitFor(() => assert.equal(document.activeElement?.textContent, words("tokens.revoke")))
+  await waitFor(() => assert.equal(document.activeElement?.getAttribute("aria-label"), tokenMenu))
 })
 
 test("Change password of Your account changes the password, says how many tokens ended, and says to log in with it", async () => {
@@ -659,7 +665,11 @@ test("a new token sends the label and the password, and keeps the password nowhe
   await screen.findByDisplayValue(SECRET)
   const sent = callsTo(calls, "POST", "/api/tokens")
   assert.equal(sent.length, 1)
-  assert.deepEqual(JSON.parse(String(sent[0]?.init.body)), { label: "a dashboard", proof: PROOF })
+  assert.deepEqual(JSON.parse(String(sent[0]?.init.body)), {
+    label: "a dashboard",
+    expires_in_days: 90,
+    proof: PROOF,
+  })
   assert.equal(password.isConnected, false)
   assertNoPassword(page)
 })
@@ -715,8 +725,7 @@ test("a new token ends the session after a 401 that names no setting", async () 
   assertNoPassword(page)
 })
 
-const LONG = { type: "/problems/invalid-label", title: "That label is too long", detail: "at most 200" }
-for (const [what, status, refusal] of [["a long label", 422, LONG] as const, ...AT_TOP]) {
+for (const [what, status, refusal] of AT_TOP) {
   test(`a new token shows ${what} (${status}) at the top of the form`, async () => {
     const { drawer, password, page } = await makeToken(() => problem(status, refusal))
     await within(drawer).findByText(refusal.title)
