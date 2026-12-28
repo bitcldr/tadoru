@@ -22,6 +22,7 @@ use zone_store::zone_clock::{Ask, Evidence, SharedClock, StoredWait, Wait, WaitL
 
 use super::Store;
 use super::debt::{Debts, Number};
+use super::rollover::row_kind;
 use crate::evidence::ParentShown;
 
 /// The target of the log events of this module: its path in the crate `tadoru`.
@@ -129,7 +130,7 @@ impl<S: Store> Writer<S> {
     /// Make `write`, and give what it gave where it ended. Each write is judged on its own: one that
     /// the zone refuses now says nothing of the next one, which can take time away and still pass.
     /// The debts of the zone are kept here, as their type says.
-    fn write(&self, write: LookWrite<'_>) -> Option<Option<u64>> {
+    pub(super) fn write(&self, write: LookWrite<'_>) -> Option<Option<u64>> {
         let zone = &self.zone.zone;
         let owed = match &write {
             LookWrite::WithdrawReady { key, .. } | LookWrite::DropReady { key } => {
@@ -267,7 +268,7 @@ impl<S: Store> Writer<S> {
     }
 
     /// Put `next` in place of the wait `old` of `rows`, and say whether it is written.
-    fn put(
+    pub(super) fn put(
         &self,
         rows: &mut Rows,
         next: SigningWait,
@@ -306,9 +307,10 @@ impl<S: Store> Writer<S> {
         let facts = RolloverFacts {
             file: &self.zone.file,
             brought: Some(brought),
-            goal: None,
+            goal: self.zone.rollover_goal(),
             zone: seen,
             parent: &parent,
+            // No statement counts against what a server shows.
             stated: &[],
             ready: rows.ready,
             is_new_zsk_unused: false,
@@ -320,18 +322,13 @@ impl<S: Store> Writer<S> {
         let file = *self.zone.file.identity().octets();
         let restore = self.zone.restore;
         let is_old = |row: &SigningWait| {
-            judged.needs().iter().any(|need| {
-                let kind = match need.kind() {
-                    signer::WaitKind::Dnskey => WaitKind::Dnskey,
-                    signer::WaitKind::Signature => WaitKind::Signature,
-                    signer::WaitKind::Ds => WaitKind::Ds,
-                };
-                kind == row.kind && need.word() == Word::OldAgain
-            })
+            let mut needs = judged.needs().iter();
+            needs.any(|need| row_kind(need.kind()) == row.kind && need.word() == Word::OldAgain)
         };
+        let goal = self.zone.goal.as_ref().map_or(0, |goal| goal.goal);
         let has_time = |row: &&SigningWait| row.proved_ms > 0 || row.boot_id != [0; 16];
         (rows.waits.iter())
-            .filter(|row| row.key_identity == Some(file) && row.goal == 0)
+            .filter(|row| row.key_identity == Some(file) && row.goal == goal)
             .filter(|row| row.serial == Some(brought.value()))
             .filter(|row| row.restore.map(RestoreId::octets) == restore)
             .filter(has_time)
@@ -576,7 +573,7 @@ impl<S: Store> Writer<S> {
         keys.filter(|key| key.key().role() == KeyRole::Zsk).count()
     }
 
-    fn rolls_zsk(&self) -> bool {
+    pub(super) fn rolls_zsk(&self) -> bool {
         self.zsks() > 1
     }
 
@@ -816,7 +813,7 @@ fn keep(rows: &mut Rows, next: SigningWait, old: Option<usize>) {
     }
 }
 
-fn stored(wait: RunningWait) -> StoredWait {
+pub(super) fn stored(wait: RunningWait) -> StoredWait {
     StoredWait {
         proved_ms: wait.proved_ms,
         restore_id: wait.restore.map(RestoreId::octets),
@@ -832,7 +829,7 @@ fn cut(wait: RunningWait) -> RunningWait {
     }
 }
 
-fn running(wait: Wait) -> RunningWait {
+pub(super) fn running(wait: Wait) -> RunningWait {
     let row = wait.stored();
     RunningWait {
         restore: row.restore_id.map(RestoreId::new),
@@ -842,7 +839,7 @@ fn running(wait: Wait) -> RunningWait {
     }
 }
 
-fn time_of(row: &SigningWait) -> RunningWait {
+pub(super) fn time_of(row: &SigningWait) -> RunningWait {
     RunningWait {
         restore: row.restore,
         proved_ms: row.proved_ms,
@@ -851,7 +848,7 @@ fn time_of(row: &SigningWait) -> RunningWait {
     }
 }
 
-fn with_time(row: SigningWait, time: RunningWait) -> SigningWait {
+pub(super) fn with_time(row: SigningWait, time: RunningWait) -> SigningWait {
     SigningWait {
         restore: time.restore,
         proved_ms: time.proved_ms,

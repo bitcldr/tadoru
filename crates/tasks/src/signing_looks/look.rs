@@ -21,6 +21,7 @@ use zone_store::zone_clock::SharedClock;
 
 use super::debt::{Debts, Number};
 use super::report::{server_of, unconfirmed};
+use super::rollover::{ByWait, Next, Rolled, Shown};
 use super::rows::{ListWrites, Rows, Writer, wait_look};
 use super::{Network, Store};
 use crate::evidence::{ParentShown, parent_shown};
@@ -42,6 +43,14 @@ pub(super) struct Looked {
     pub(super) waits_run: bool,
     /// Each address that this look asked and that confirmed.
     pub(super) confirmed: BTreeSet<SocketAddr>,
+    /// The same for each wait of a rollover of the ZSK.
+    pub(super) confirmed_waits: ByWait,
+    /// What comes next in such a rollover.
+    #[cfg_attr(
+        not(all(test, debug_assertions)),
+        expect(dead_code, reason = "no part of the task takes a step yet")
+    )]
+    pub(super) next: Next,
 }
 
 /// What a look takes from the task.
@@ -52,21 +61,26 @@ pub(super) struct Kept {
     pub(super) writes: mpsc::Sender<()>,
     /// Each address that the look before asked and that confirmed.
     pub(super) confirmed: BTreeSet<SocketAddr>,
+    /// The same for each wait of a rollover of the ZSK.
+    pub(super) confirmed_waits: ByWait,
 }
 
-/// Run `work` on the rows of the zone on the blocking pool.
-async fn blocking<S: Store>(
+/// Run `work` on the rows of the zone on the blocking pool. `None` where it panicked.
+async fn blocking<S: Store, T: Send + 'static>(
     writer: &Writer<S>,
     rows: &mut Rows,
-    work: impl FnOnce(&Writer<S>, &mut Rows) + Send + 'static,
-) {
+    work: impl FnOnce(&Writer<S>, &mut Rows) -> T + Send + 'static,
+) -> Option<T> {
     let (own_writer, mut own) = (writer.clone(), rows.clone());
     let done = tokio::task::spawn_blocking(move || {
-        work(&own_writer, &mut own);
-        own
+        let gave = work(&own_writer, &mut own);
+        (own, gave)
     });
     match done.await {
-        Ok(own) => *rows = own,
+        Ok((own, gave)) => {
+            *rows = own;
+            Some(gave)
+        }
         Err(error) => {
             // Nobody knows what was written, or what it was about.
             let _ = writer.debts.again(&writer.zone.zone);
@@ -76,6 +90,7 @@ async fn blocking<S: Store>(
                 error = &crate::ended(&error) as &(dyn std::error::Error + 'static),
                 "a write of a look at a signed zone panicked"
             );
+            None
         }
     }
 }
@@ -190,10 +205,10 @@ pub(super) async fn look<N: Network, S: Store>(
     let is_asked = list.can_ask_all() && is_reached;
     let whole = is_asked && seen.servers.is_listed && seen.servers.is_ended;
     let judged = writer.judged(&rows, &seen, &shown.servers);
-    let missing = match &judged {
+    let mut missing = match &judged {
         Ok(FirstDs::Waits(wait) | FirstDs::GoesBack(wait)) => wait.missing().to_vec(),
         // In a change of a key, the report names each server that does not have the key file.
-        Ok(FirstDs::Stands) if writer.rolls_a_key() => {
+        Ok(FirstDs::Stands) if writer.rolls_a_key() && !writer.rolls_zsk() => {
             let serial = waited_serial(&rows, &zone);
             let mut missing = seen.servers.shows_keys(&zone.file, serial, &[]).missing;
             let without = seen.without_key.iter().copied();
@@ -232,8 +247,9 @@ pub(super) async fn look<N: Network, S: Store>(
     let confirmed: BTreeSet<SocketAddr> =
         taken().filter(|server| !unshown.contains(server)).collect();
     // A server that did not confirm before, or that was not asked then, can have shown the old
-    // thing until now, so no wait counts the time since the last look.
-    if taken().any(|server| !kept.confirmed.contains(&server)) {
+    // thing until now, so no wait counts the time since the last look. A wait of a rollover of the ZSK
+    // has servers of its own that confirm it.
+    if !writer.rolls_zsk() && taken().any(|server| !kept.confirmed.contains(&server)) {
         // The wait before an end of signing is about the parent alone.
         blocking(&writer, &mut rows, |writer, rows| {
             writer.cut_step_waits(rows);
@@ -251,6 +267,23 @@ pub(super) async fn look<N: Network, S: Store>(
         writer.run_unsigned(rows, &shown, answered);
     })
     .await;
+    let shown = Shown {
+        parent: writer.parent_after(&parent),
+        zone: seen,
+        look: answered,
+        wall: wall.map(UnixSeconds::of),
+        confirmed: kept.confirmed_waits,
+    };
+    let rolled = blocking(&writer, &mut rows, move |writer, rows| {
+        writer.run_rollover(rows, shown)
+    })
+    .await;
+    let Rolled {
+        next,
+        confirmed: confirmed_waits,
+        missing: of_rollover,
+    } = rolled.unwrap_or_default();
+    missing.extend(of_rollover);
     let (unconfirmed, cut) = unconfirmed(&missing, origin);
     Looked {
         // A change of a key has no row until its next look confirms. A key that was
@@ -261,6 +294,8 @@ pub(super) async fn look<N: Network, S: Store>(
             || rows.unsigned_runs(&parent, had_time)
             || writer.rolls_a_key(),
         confirmed,
+        confirmed_waits,
+        next,
         report: ZoneLook {
             apex: zone.apex.to_string(),
             key_file: *zone.file.identity().octets(),

@@ -15,7 +15,7 @@ use std::sync::{Arc, OnceLock};
 use dns_proto::{Name, RData, RecordType, Serial};
 use settings::live::Live;
 use settings::zone_defaults::ZoneDefaults;
-use signer::KeyFile;
+use signer::{KeyFile, RolloverGoal, RolloverStatement};
 use state::{
     ApexSeen, DsTtlSeen, HoldWord, LookWrite, RunningWait, SigningFact, SigningRollover,
     SigningServer, SigningWait, StoreError,
@@ -25,6 +25,7 @@ use zone::{Found, Zone, ZoneId};
 use zone_store::zone_clock::Ask;
 
 use super::guard::Candidate;
+use super::rollover::{goal_of, stated};
 use crate::command::applying::Purpose;
 use crate::command::handles::SigningHandle;
 use crate::command::witness::apex_key;
@@ -55,6 +56,8 @@ pub struct SignedZone {
     pub goal: Option<SigningRollover>,
     /// What a person stated for the step of the rollover.
     pub facts: Vec<SigningFact>,
+    /// The new ZSK of the rollover that runs signed nothing yet, as the start of it left the zone.
+    pub is_new_zsk_unused: bool,
     /// The wait since a server did not fit the list of the apex.
     pub lost: Option<RunningWait>,
     /// The servers that a parent named.
@@ -69,6 +72,18 @@ impl SignedZone {
     /// The apex as the rows of the witness hold it.
     pub fn witness_apex(&self) -> Vec<u8> {
         apex_key(&self.apex)
+    }
+
+    /// The goal, as the judgment of a rollover takes it.
+    pub fn rollover_goal(&self) -> Option<RolloverGoal> {
+        self.goal.as_ref().map(goal_of)
+    }
+
+    /// What a person stated for the goal of now.
+    pub fn statements(&self) -> Vec<RolloverStatement> {
+        let goal = self.rollover_goal();
+        let facts = self.facts.iter();
+        facts.filter_map(|fact| stated(fact, goal)).collect()
     }
 
     /// The number of the goal, or 0 for none.
@@ -291,6 +306,7 @@ impl SigningHandle<'_> {
                     .to_vec(),
                 restore,
                 ready: served.ds_ready.map(|ready| ready.key),
+                is_new_zsk_unused: served.started.is_some() && served.started == served.key,
                 waits: (rows.waits.iter())
                     .filter(|wait| wait.apex == apex)
                     .cloned()

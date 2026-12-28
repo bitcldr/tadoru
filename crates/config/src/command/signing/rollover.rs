@@ -635,7 +635,7 @@ fn judged(ask: &StepAsk<'_>, file: &KeyFile, rows: &StepRows) -> Option<Rollover
     }
 }
 
-fn goal_of(row: &SigningRollover) -> RolloverGoal {
+pub(super) fn goal_of(row: &SigningRollover) -> RolloverGoal {
     let choice = match row.choice {
         GoalChoice::Finish => RolloverChoice::Finish,
         GoalChoice::Cancel => RolloverChoice::Cancel,
@@ -663,7 +663,7 @@ fn about(
 }
 
 /// What the row `fact` states, `None` for one of another goal.
-fn stated(row: &SigningFact, goal: Option<RolloverGoal>) -> Option<RolloverStatement> {
+pub(super) fn stated(row: &SigningFact, goal: Option<RolloverGoal>) -> Option<RolloverStatement> {
     let fact = match row.fact {
         SaidFact::Server(server) => StatedFact::ServerIsCurrent(server),
         SaidFact::Parent => StatedFact::ParentNamesStayingKeyAlone,

@@ -1,0 +1,306 @@
+//! What one look says of the rollover of the ZSK of its zone: the time that its wait has, and the start
+//! or the step that comes next.
+//!
+//! No part of it asks the network. A look calls it on the blocking pool, after its last answer.
+
+use std::collections::BTreeSet;
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::Duration;
+
+use config::{LookWrite, SignedZone, StepAsk};
+use signer::{
+    ClockSays, KeyRole, Lengths, Missing, Need, NextStep, ParentSeen, RolloverFacts, RolloverState,
+    RolloverStep, Waited, Word, ZoneSeen, active_zsk, judge_rollover,
+};
+use state::{DsTtlSeen, RestoreId, SigningWait, WaitKind};
+use tadoru_core::UnixSeconds;
+use zone_store::zone_clock::{Evidence, Wait, WaitLook};
+
+use super::Store;
+use super::report::server_of;
+use super::rows::{Rows, Writer, running, stored, time_of, with_time};
+use crate::evidence::ParentShown;
+
+/// The target of the log events of this module: its path in the crate `tadoru`.
+const TARGET: &str = "tadoru::signing_looks::rollover";
+
+/// The servers that confirmed each wait of a rollover at one look, by the kind and the serial of the
+/// wait. A server that is behind one of them can still confirm another one.
+pub(super) type ByWait = Vec<((WaitKind, u32), BTreeSet<SocketAddr>)>;
+
+/// What the whole look showed.
+pub(super) struct Shown {
+    pub(super) zone: ZoneSeen,
+    /// With the TTL of the DS sets as the store has it after this look.
+    pub(super) parent: ParentSeen,
+    /// The clock right after the last answer.
+    pub(super) look: Option<WaitLook>,
+    /// The time of the host, where its clock could be read.
+    pub(super) wall: Option<UnixSeconds>,
+    /// What confirmed at the look before.
+    pub(super) confirmed: ByWait,
+}
+
+/// What a look gives for the rollover of the ZSK.
+#[derive(Debug, Default)]
+pub(super) struct Rolled {
+    pub(super) next: Next,
+    /// What confirmed at this look.
+    pub(super) confirmed: ByWait,
+    /// Each server that a wait still lacks.
+    pub(super) missing: Vec<Missing>,
+}
+
+/// What comes after the look.
+#[derive(Debug, Default)]
+pub(super) enum Next {
+    /// The zone has no ZSK, a wait of it runs, or nothing can be done now.
+    #[default]
+    Nothing,
+    /// No rollover runs. The start asks itself whether the ZSK is due.
+    Start,
+    #[cfg_attr(
+        not(all(test, debug_assertions)),
+        expect(dead_code, reason = "no part of the task takes a step yet")
+    )]
+    Step(Box<Ready>),
+}
+
+/// A step whose waits are over, with all that the look has for it.
+#[derive(Debug)]
+#[cfg_attr(
+    not(all(test, debug_assertions)),
+    expect(dead_code, reason = "no part of the task takes a step yet")
+)]
+pub(super) struct Ready {
+    pub(super) zone: Arc<SignedZone>,
+    step: RolloverStep,
+    seen: ZoneSeen,
+    parent: ParentSeen,
+    waits: Vec<SigningWait>,
+    look: WaitLook,
+}
+
+impl Ready {
+    #[cfg_attr(
+        not(all(test, debug_assertions)),
+        expect(dead_code, reason = "no part of the task takes a step yet")
+    )]
+    pub(super) fn ask(&self) -> StepAsk<'_> {
+        StepAsk {
+            zone_seen: &self.zone,
+            step: &self.step,
+            seen: &self.seen,
+            parent: &self.parent,
+            lengths: Lengths::default(),
+            waits: &self.waits,
+            look: self.look,
+        }
+    }
+}
+
+/// The kind of the row of a wait of the kind `kind`.
+pub(super) fn row_kind(kind: signer::WaitKind) -> WaitKind {
+    match kind {
+        signer::WaitKind::Dnskey => WaitKind::Dnskey,
+        signer::WaitKind::Signature => WaitKind::Signature,
+        signer::WaitKind::Ds => WaitKind::Ds,
+    }
+}
+
+fn millis(length: Duration) -> u64 {
+    u64::try_from(length.as_millis()).unwrap_or(u64::MAX)
+}
+
+impl<S: Store> Writer<S> {
+    /// Keep the age of the active ZSK, run the wait of the rollover of it by what the whole look
+    /// showed, and say what comes next.
+    ///
+    /// A look that the zone clock cannot time adds nothing, and so does one of a frozen zone, which
+    /// takes no step.
+    pub(super) fn run_rollover(&self, rows: &mut Rows, shown: Shown) -> Rolled {
+        let file = &self.zone.file;
+        let Some(zsk) = active_zsk(file) else {
+            return Default::default();
+        };
+        if let Some(now) = shown.wall {
+            self.write(LookWrite::KeepZsk {
+                key_file: *file.identity().octets(),
+                zsk,
+                now,
+            });
+        }
+        let is_changing = |role: KeyRole| {
+            let mut keys = file.keys().iter();
+            keys.any(|key| key.key().role() == role && key.state() != RolloverState::Active)
+        };
+        // A person takes part in a change of the key that the parent names.
+        if is_changing(KeyRole::Ksk) {
+            return Default::default();
+        }
+        let look = shown.look.filter(|_| self.zone.version.frozen().is_none());
+        let stated = self.zone.statements();
+        let facts = RolloverFacts {
+            file,
+            brought: self.zone.brought,
+            goal: self.zone.rollover_goal(),
+            zone: &shown.zone,
+            parent: &shown.parent,
+            stated: &stated,
+            ready: rows.ready,
+            is_new_zsk_unused: self.zone.is_new_zsk_unused,
+            lengths: Lengths::default(),
+        };
+        let judged = match judge_rollover(&facts) {
+            Ok(judged) => judged,
+            Err(error) => {
+                tracing::warn!(
+                    target: TARGET,
+                    zone = self.zone.zone.as_str(),
+                    error = &error as &(dyn std::error::Error + 'static),
+                    "the rollover of the ZSK of a signed zone is not judged"
+                );
+                return Default::default();
+            }
+        };
+        let (mut confirmed, mut missing) = (ByWait::new(), Vec::new());
+        let (mut waits, mut waited) = (Vec::new(), Vec::new());
+        for need in judged.needs() {
+            let of = (row_kind(need.kind()), need.about().brought.value());
+            let current = current(&shown.zone, need);
+            let before = (shown.confirmed.iter()).find(|(before, _)| *before == of);
+            // A server that did not confirm before can have shown the old thing until now.
+            let has_gap = (shown.zone.servers.servers.iter())
+                .any(|(server, _)| !before.is_some_and(|(_, before)| before.contains(server)));
+            confirmed.push((of, current));
+            missing.extend_from_slice(need.missing());
+            let Some(row) = self.run_need(rows, need, look, has_gap) else {
+                continue;
+            };
+            waited.push(Waited {
+                kind: need.kind(),
+                about: need.about(),
+                length: Duration::from_millis(row.needed_ms),
+                proved: Duration::from_millis(row.proved_ms),
+                clock: match look.is_some_and(|look| look.end().is_ok()) {
+                    true => ClockSays::MayEnd,
+                    false => ClockSays::Held,
+                },
+            });
+            waits.push(row);
+        }
+        let next = match (judged.next(&waited), look) {
+            (NextStep::Idle, Some(_)) => Next::Start,
+            (NextStep::Step { step, .. }, Some(look)) => Next::Step(Box::new(Ready {
+                zone: Arc::clone(&self.zone),
+                step,
+                seen: shown.zone,
+                parent: shown.parent,
+                waits,
+                look,
+            })),
+            _ => Next::Nothing,
+        };
+        Rolled {
+            next,
+            confirmed,
+            missing,
+        }
+    }
+
+    /// What the parent showed, with the TTL of the DS sets as the store has it after this look.
+    pub(super) fn parent_after(&self, shown: &ParentShown) -> ParentSeen {
+        ParentSeen {
+            now: shown.servers.clone(),
+            largest_ttl: self.zone.ds_ttl.largest.max(shown.largest_ttl),
+            is_ttl_unknown: self.zone.ds_ttl.is_unknown || shown.ttl_unknown,
+        }
+    }
+
+    /// Run the wait of `need` by what the look showed, and give its row where that is written. `look`
+    /// is `None` where this look adds no time. `has_gap` says that a server did not confirm at the look
+    /// before, so the time since then does not count.
+    pub(super) fn run_need(
+        &self,
+        rows: &mut Rows,
+        need: &Need,
+        look: Option<WaitLook>,
+        has_gap: bool,
+    ) -> Option<SigningWait> {
+        let kind = row_kind(need.kind());
+        let evidence = match need.word() {
+            Word::Confirms => Evidence::Confirms,
+            Word::Silent => Evidence::Silent,
+            Word::OldAgain => Evidence::OldAgain,
+        };
+        // The table has one row for each kind, and that of another step says nothing of this one.
+        let old = rows.waits.iter().position(|row| row.kind == kind);
+        let about = need.about();
+        let goal = about.goal.map_or(0, |goal| goal.number);
+        let is_own = |row: &SigningWait| {
+            row.key_identity == Some(*about.file.octets())
+                && row.serial == Some(about.brought.value())
+                && row.goal == goal
+                && row.restore.map(RestoreId::octets) == self.zone.restore
+        };
+        let (row, mut wait) = match old.map(|at| rows.waits[at].clone()).filter(is_own) {
+            Some(row) => {
+                let wait = Wait::from_stored(&stored(time_of(&row))).ok()?;
+                (row, wait)
+            }
+            // A wait begins only at a look that confirms.
+            None => {
+                let look = look.filter(|_| evidence == Evidence::Confirms)?;
+                let row = SigningWait {
+                    apex: self.zone.witness_apex(),
+                    kind,
+                    restore: self.zone.restore.map(RestoreId::new),
+                    key_identity: Some(*about.file.octets()),
+                    serial: Some(about.brought.value()),
+                    needed_ms: millis(need.length()),
+                    proved_ms: 0,
+                    boot_id: [0; 16],
+                    boot_ms: 0,
+                    goal,
+                    revision: 0,
+                };
+                (row, Wait::begin(self.zone.restore, &look))
+            }
+        };
+        let has_time = row.proved_ms > 0 || row.boot_id != [0; 16];
+        if evidence == Evidence::OldAgain && has_time {
+            self.start_again_marked(rows, &[row]);
+            return None;
+        }
+        if has_gap {
+            wait.cut();
+        }
+        match look {
+            Some(look) => {
+                wait.look(self.zone.restore, &look, evidence);
+            }
+            None => wait.cut(),
+        }
+        // The largest TTL that anybody saw stands, so a wait gets longer and never shorter.
+        let needed_ms = row.needed_ms.max(millis(need.length()));
+        let next = SigningWait {
+            needed_ms,
+            ..with_time(row, running(wait))
+        };
+        let at = old.unwrap_or(rows.waits.len());
+        let is_written = self.put(rows, next, old, DsTtlSeen::default());
+        is_written.then(|| rows.waits[at].clone())
+    }
+}
+
+/// Each server of `zone` that confirms `need`. One that a person said to be current confirms, unless it
+/// shows something else.
+fn current(zone: &ZoneSeen, need: &Need) -> BTreeSet<SocketAddr> {
+    let missing: BTreeSet<SocketAddr> = (need.missing().iter())
+        .filter_map(server_of)
+        .chain(zone.not_ended.iter().copied())
+        .collect();
+    let servers = zone.servers.servers.iter().map(|&(server, _)| server);
+    servers.filter(|server| !missing.contains(server)).collect()
+}

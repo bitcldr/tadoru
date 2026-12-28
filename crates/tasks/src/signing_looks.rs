@@ -5,12 +5,15 @@
 //! apex. No look holds a lock of the store while it asks the network. The reads and the writes run
 //! on the blocking pool, and a node with no signed zone asks nothing and writes nothing.
 //!
+//! A look also runs the wait of a rollover of the ZSK.
+//!
 //! The task publishes what its last look at each zone found, in memory alone.
 
 mod debt;
 mod held;
 mod look;
 mod report;
+mod rollover;
 mod rows;
 
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
@@ -42,6 +45,7 @@ use zone_store::zone_clock::{SharedClock, WaitLook};
 
 use debt::Debts;
 use report::Watch;
+use rollover::ByWait;
 
 /// The target of the log events of this module: its path in the crate `tadoru`.
 const TARGET: &str = "tadoru::signing_looks";
@@ -309,6 +313,8 @@ struct Memory {
     due: HashMap<ZoneId, (KeyFileId, Instant)>,
     /// Each address that the last look of a zone asked and that confirmed.
     confirmed: HashMap<ZoneId, BTreeSet<SocketAddr>>,
+    /// The same for each wait of a rollover of the ZSK.
+    confirmed_waits: HashMap<ZoneId, ByWait>,
     debts: Debts,
     /// When the next look at the parent of each held name comes.
     held: HashMap<ZoneId, Instant>,
@@ -370,6 +376,7 @@ impl Memory {
         let signed: HashSet<&ZoneId> = found.zones.iter().map(|zone| &zone.zone).collect();
         self.due.retain(|zone, _| signed.contains(zone));
         self.confirmed.retain(|zone, _| signed.contains(zone));
+        self.confirmed_waits.retain(|zone, _| signed.contains(zone));
         watch.keep(&signed);
         let now = Instant::now();
         let is_due = |zone: &SignedZone| {
@@ -456,6 +463,10 @@ async fn run<N: Network, S: Store>(
                 began: memory.debts.last(),
                 writes: writes.clone(),
                 confirmed: memory.confirmed.remove(&zone.zone).unwrap_or_default(),
+                confirmed_waits: memory
+                    .confirmed_waits
+                    .remove(&zone.zone)
+                    .unwrap_or_default(),
             };
             let handle = looks.spawn(look::look(network, store, clock, zone, kept));
             looked.insert(handle.id(), of);
@@ -494,6 +505,7 @@ async fn run<N: Network, S: Store>(
                 match found {
                     Some(found) => {
                         memory.confirmed.insert(zone.clone(), found.confirmed);
+                        memory.confirmed_waits.insert(zone.clone(), found.confirmed_waits);
                         watch.publish(zone, found.report);
                     }
                     // Nobody knows what it saw.

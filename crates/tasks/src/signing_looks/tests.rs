@@ -17,21 +17,28 @@ use resolver::look::{
     ZoneAddresses,
 };
 use signer::{
-    KeyFile, KeyMode, KeyRole, NewKeyAlgorithm, RolloverState, SigningAlgorithm, StoredKey,
-    first_ds_key,
+    KeyFile, KeyMode, KeyRole, Lengths, NewKeyAlgorithm, RolloverState, SigningAlgorithm,
+    StoredKey, first_ds_key,
 };
-use state::{DsTtlSeen, RunningWait, SigningServer, SigningWait, WaitKind};
+use state::{
+    DsTtlSeen, RunningWait, SigningFact, SigningRollover, SigningServer, SigningWait, WaitKind,
+};
 use tadoru_core::{
     CommandId, MOST_UNCONFIRMED, ServerDoubt, ServerOrigin, SigningLooks, SigningTask, UnixSeconds,
 };
 use tokio::sync::{Notify, mpsc};
+use zone::sign::ZoneKey as _;
 use zone::{Zone, ZoneId};
 use zone_store::zone_clock::{Reading, Reliance, Sample, SharedClock, ZoneClock};
 
 use super::debt::Debts;
 use super::report::unconfirmed;
+use super::rollover::ByWait;
 use super::rows::HISTORY_WAIT;
 use super::*;
+
+#[cfg(debug_assertions)]
+mod rollover;
 
 const T: u64 = 1_900_000_000;
 const WEEK: Duration = Duration::from_secs(7 * 24 * 60 * 60);
@@ -196,7 +203,7 @@ fn copy(file: &KeyFile) -> KeyFile {
     out.set_permissions(owner_alone).unwrap();
     file.write_to(&out).unwrap();
     std::io::Seek::rewind(&mut &out).unwrap();
-    KeyFile::read_from(&name("example.test"), &mut &out).unwrap()
+    KeyFile::read_from(file.apex(), &mut &out).unwrap()
 }
 
 struct Disk {
@@ -236,6 +243,18 @@ struct Disk {
     ends: Mutex<Vec<ParentEvidence>>,
     /// An end of a hold gives that it failed.
     fails_end: AtomicBool,
+    confirmed_waits: Mutex<ByWait>,
+    rollover: Mutex<OfRollover>,
+}
+
+/// What the store has for a rollover of the ZSK.
+#[derive(Default)]
+struct OfRollover {
+    goal: Option<SigningRollover>,
+    facts: Vec<SigningFact>,
+    frozen: Option<zone::journal::Frozen>,
+    /// The ZSK whose age a look kept.
+    ages: Vec<[u8; 32]>,
 }
 
 impl Disk {
@@ -263,6 +282,8 @@ impl Disk {
             held_names: Mutex::default(),
             ends: Mutex::default(),
             fails_end: AtomicBool::default(),
+            confirmed_waits: Mutex::default(),
+            rollover: Mutex::default(),
         })
     }
 
@@ -283,6 +304,7 @@ impl Disk {
             waits: held.waits.clone(),
             goal: None,
             facts: Vec::new(),
+            is_new_zsk_unused: false,
             lost: held.lost,
             servers: held.servers.clone(),
             named: Default::default(),
@@ -294,7 +316,18 @@ impl Disk {
     }
 
     fn look(&self) -> SignedZone {
-        Self::zone(self.held.lock().unwrap().as_ref().unwrap())
+        self.with_rollover(Self::zone(self.held.lock().unwrap().as_ref().unwrap()))
+    }
+
+    fn with_rollover(&self, zone: SignedZone) -> SignedZone {
+        let of = self.rollover.lock().unwrap();
+        let version = Zone::clone(&zone.version).with_frozen(of.frozen);
+        SignedZone {
+            version: Arc::new(version),
+            goal: of.goal.clone(),
+            facts: of.facts.clone(),
+            ..zone
+        }
     }
 
     /// Write `proved` into each wait, as looks of that long leave it.
@@ -469,7 +502,9 @@ impl Disk {
         let held = self.held.lock().unwrap();
         let here = held.as_ref().filter(|_| !self.away.load(Ordering::SeqCst));
         Ok(LookRead {
-            zones: here.map(Self::zone).into_iter().collect(),
+            zones: (here.map(Self::zone).into_iter())
+                .map(|zone| self.with_rollover(zone))
+                .collect(),
             faults: Vec::new(),
             held: self.held_names.lock().unwrap().clone(),
         })
@@ -550,7 +585,10 @@ impl Disk {
                 held.waits = vec![wait.clone()];
                 Wrote::Withdraw
             }
-            LookWrite::KeepZsk { .. } => unreachable!("no look keeps the age of a ZSK yet"),
+            LookWrite::KeepZsk { zsk, .. } => {
+                self.rollover.lock().unwrap().ages.push(zsk);
+                return Ok(None);
+            }
             LookWrite::DropReady { .. } => {
                 held.ready = None;
                 Wrote::Drop
@@ -579,6 +617,13 @@ enum Shows {
     NoRoute,
 }
 
+/// The keys of `file` that sign the records of the zone.
+fn signers_of(file: &KeyFile) -> Vec<Dnskey<'static>> {
+    let keys = file.keys().iter();
+    let keys = keys.filter(|key| key.signs(zone::sign::Covered::Rest));
+    keys.map(|key| key.key().dnskey().clone()).collect()
+}
+
 /// The network of one zone: one server of the parent, and one address for each name.
 struct Net {
     parent: Mutex<Vec<ParentReply>>,
@@ -587,7 +632,9 @@ struct Net {
     parent_lacks: Mutex<Vec<ParentMissing>>,
     /// The servers of the zone by their address, with what each one shows.
     shows: Mutex<Vec<(SocketAddr, Shows)>>,
-    keys: Vec<Dnskey<'static>>,
+    keys: Mutex<Vec<Dnskey<'static>>>,
+    /// Those of `keys` that sign the records of the zone.
+    signers: Mutex<Vec<Dnskey<'static>>>,
     /// Where set, the second server answers only after the store got a write.
     store: Mutex<Option<Arc<Disk>>>,
     written_first: AtomicBool,
@@ -639,7 +686,8 @@ impl Net {
                     .map(|&(last, shows)| (at(last), shows))
                     .collect(),
             ),
-            keys: keys.collect(),
+            keys: Mutex::new(keys.collect()),
+            signers: Mutex::new(signers_of(file)),
             store: Mutex::new(None),
             written_first: AtomicBool::new(false),
             hangs: AtomicBool::new(false),
@@ -661,10 +709,15 @@ impl Net {
         }
     }
 
-    fn reply(keys: &[Dnskey<'static>], server: SocketAddr, shows: Shows) -> ServerReply {
+    fn reply(
+        keys: &[Dnskey<'static>],
+        signers: &[Dnskey<'static>],
+        server: SocketAddr,
+        shows: Shows,
+    ) -> ServerReply {
         let by = |serial| SignedBy {
             what: serial,
-            keys: keys.to_vec(),
+            keys: signers.to_vec(),
             ended: true,
         };
         let serial = match shows {
@@ -703,7 +756,7 @@ impl Net {
             keys: set,
             denial: Some(SignedBy {
                 what: (),
-                keys: keys.to_vec(),
+                keys: signers.to_vec(),
                 ended: true,
             }),
         }
@@ -791,7 +844,8 @@ impl Network for Net {
         let (sender, replies) = mpsc::channel(64);
         let shows = self.shows.lock().unwrap().clone();
         let store = self.store.lock().unwrap().clone();
-        let keys = self.keys.clone();
+        let keys = self.keys.lock().unwrap().clone();
+        let signers = self.signers.lock().unwrap().clone();
         let written_first = &self.written_first;
         let asking = async move {
             let asked = shows.iter().filter(|(one, _)| servers.contains(one));
@@ -810,7 +864,7 @@ impl Network for Net {
                     });
                     written_first.store(waited.await.is_ok(), Ordering::SeqCst);
                 }
-                let reply = Net::reply(&keys, server, shows);
+                let reply = Net::reply(&keys, &signers, server, shows);
                 sender.send(reply).await.unwrap();
             }
             Ok(Delivery::Whole)
@@ -832,10 +886,12 @@ async fn looked(
         began: store.debts.last(),
         writes,
         confirmed: store.confirmed.lock().unwrap().clone(),
+        confirmed_waits: store.confirmed_waits.lock().unwrap().clone(),
     };
     let of = Arc::clone(&store);
     let found = look::look(network, store, clock, zone, kept).await;
     *of.confirmed.lock().unwrap() = found.confirmed.clone();
+    *of.confirmed_waits.lock().unwrap() = found.confirmed_waits.clone();
     found
 }
 
@@ -1144,7 +1200,15 @@ async fn a_zone_whose_keys_change_has_a_wait_that_runs() {
             let store = Disk::new(Some(held));
 
             let found = look_once(&network, &store, &host, &clock, Duration::ZERO).await;
-            assert!(store.wait().is_none() && found.waits_run, "{is_ready}");
+            let needed = store.wait().map(|wait| wait.needed_ms);
+            let of_change = u64::try_from(Lengths::default().dnskey.as_millis()).unwrap();
+            let is_of_zsk = file
+                .keys()
+                .iter()
+                .filter(|key| key.key().role() == KeyRole::Zsk);
+            let expected = (is_of_zsk.count() > 1).then_some(of_change);
+            assert_eq!(needed, expected, "{is_ready}");
+            assert!(found.waits_run, "{is_ready}");
         }
     }
 }
