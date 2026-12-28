@@ -33,6 +33,15 @@ fn try_again(server: &Updated, offset: i64) {
     (server.run.manager).settle_signing(UnixSeconds::new(NOW + offset));
 }
 
+/// Change another part of the configuration, so a later revision runs.
+fn note(server: &Updated) {
+    let note = Payload::CreateFile {
+        path: std::path::PathBuf::from("notes/n1.md"),
+        content: "x".into(),
+    };
+    generation(&server.run.manager, "n1", note, NOW + 80);
+}
+
 /// Put the version that serves at the name of the next one, as a crash before the rename leaves it.
 fn unnamed(fixture: &Fixture) {
     std::fs::rename(fixture.path(Which::Committed), fixture.path(Which::Next)).unwrap();
@@ -40,14 +49,21 @@ fn unnamed(fixture: &Fixture) {
 
 /// A change of records waits beside the proof of its zone: one whose frame is in the journal, and one
 /// that has none. It gets its end with the zone, or before it, or in a pass after it where the ledger
-/// failed first. The zone takes the next update then, with no restart.
+/// failed first. The zone takes the next update then, with no restart, also where a later revision came
+/// in between.
 /// Breaks: the change waits for the next start, because the zone is stopped. The place in the journal
-/// does not come back with its last change. The stop for the signing counts as another stop later.
+/// does not come back with its last change. The stop for the signing counts as another stop later. The
+/// place that comes back is the one of the revision of the start.
 #[test]
 fn a_change_of_records_comes_back_with_its_zone() {
     for step in [Step::Frame, Step::Begun] {
-        for fails in ["never", "before the try", "after the try"] {
-            let says = format!("{step:?}, {fails}");
+        for (fails, is_later) in [
+            ("never", false),
+            ("before the try", false),
+            ("after the try", false),
+            ("after the try", true),
+        ] {
+            let says = format!("{step:?}, {fails}, {is_later}");
             let (fixture, keys, serial) = left_at(step);
             if step == Step::Begun {
                 // With no new frame the start proves nothing, but for a file with no name yet.
@@ -72,6 +88,9 @@ fn a_change_of_records_comes_back_with_its_zone() {
                 server.ledger("DROP TRIGGER no_end");
                 try_again(&server, 80);
                 assert_eq!(server.run.serves(), Err(String::from(STOP_FILES)), "{says}");
+            }
+            if is_later {
+                note(&server);
             }
             let_writes(&fixture);
             try_again(&server, 90);
@@ -131,11 +150,7 @@ fn an_update_follows_under_a_later_revision() {
     drop(server);
     unnamed(&fixture);
     let server = stopped(&fixture, &keys);
-    let note = Payload::CreateFile {
-        path: std::path::PathBuf::from("notes/n1.md"),
-        content: "x".into(),
-    };
-    generation(&server.run.manager, "n1", note, NOW + 80);
+    note(&server);
     assert_eq!(server.run.serves(), Err(String::from(STOP_FILES)));
     let_writes(&fixture);
     try_again(&server, 90);

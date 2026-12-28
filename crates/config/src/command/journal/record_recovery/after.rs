@@ -234,7 +234,22 @@ impl crate::command::Locked<'_> {
                         && !replayed.stops_for_its_records(&row.zone)
                         && !replayed.at_files.iter().any(|(id, _)| *id == row.zone)
                         && !self.owes_for_every_zone();
-                    if served && let Some(head) = replayed.head_of(&row.zone) {
+                    // A later pass can come under a later revision, which serves the same journal.
+                    let head = match replayed.head_of(&row.zone) {
+                        Some(Head::At {
+                            place,
+                            history,
+                            header_base,
+                            ..
+                        }) => Some(Head::At {
+                            place,
+                            history,
+                            revision,
+                            header_base,
+                        }),
+                        other => other,
+                    };
+                    if served && let Some(head) = head {
                         self.set_head(&row.zone, head);
                     }
                 }
