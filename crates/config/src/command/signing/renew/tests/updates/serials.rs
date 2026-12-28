@@ -146,6 +146,7 @@ fn an_soa_asks_for_the_serial_that_the_clients_get() {
     let minimum = |serial: u32| soa(&zone, Serial::new(serial), |soa| soa.minimum = 60);
     let alone = |serial: u32| soa(&zone, Serial::new(serial), |_| {});
     let last = fixture.row().first.value().wrapping_add(HALF);
+    let largest = last - 1 - zone::SIGNED_ROOM;
     let steps: [(&str, UpdateRecord<'_>, bool, u32); 9] = [
         ("alone", alone(ahead), true, ahead),
         ("repeat", alone(ahead), false, ahead),
@@ -159,12 +160,12 @@ fn an_soa_asks_for_the_serial_that_the_clients_get() {
             ahead + 20,
         ),
         ("bound", alone(last), true, ahead + 21),
-        ("inside", alone(last - 2), true, last - 2),
+        ("inside", alone(largest), true, largest),
         (
             "undefined",
-            alone((last - 2).wrapping_add(HALF)),
+            alone(largest.wrapping_add(HALF)),
             false,
-            last - 2,
+            largest,
         ),
     ];
     let mut writes = 0;
@@ -190,7 +191,68 @@ fn an_soa_asks_for_the_serial_that_the_clients_get() {
     assert!(matches!(renewed, Renewed::Same), "{renewed:?}");
     assert_eq!(seen(&server, &fixture), before);
     assert!(is_applied(&server.send("after", 9)));
-    assert_eq!(server.run.serves(), Ok(last - 1));
+    assert_eq!(server.run.serves(), Ok(largest + 1));
+}
+
+/// A client asks for the largest serial that leaves the room of later signatures, and gets it. One more is
+/// refused with all of its update, and the log says it once in a minute. Nothing of it is there, after a
+/// restart too. The zone still takes changes and new signatures then, and an SOA of one serial more.
+/// Breaks: each serial inside the bound is taken. The refusal comes after the frame. Each refusal has a
+/// line. The own step of the zone is refused too.
+#[test]
+fn an_soa_leaves_serials_for_later_signatures() {
+    let (fixture, keys, _) = signed();
+    let server = keyed(&fixture, &keys);
+    let zone = server.run.zone();
+    let alone = |serial: u32| soa(&zone, Serial::new(serial), |_| {});
+    let largest = fixture.row().first.value() + HALF - 1 - zone::SIGNED_ROOM;
+    let is_refused = |name: &str, changes: &[UpdateRecord<'_>]| {
+        let before = seen(&server, &fixture);
+        let refused = sent(&server, name, changes).unwrap_err();
+        assert_eq!(refused.rcode(), dns_proto::Rcode::REFUSED, "{name}");
+        assert!(matches!(refused, UpdateFailed::Refused { .. }), "{name}");
+        let left = format!("which leaves {} serials", zone::SIGNED_ROOM - 1);
+        assert!(refused.to_string().contains(&left), "{name}: {refused}");
+        assert_eq!(seen(&server, &fixture), before, "{name}");
+    };
+    let log = crate::testing::logged(|| {
+        for name in ["r1", "r2", "r3"] {
+            is_refused(name, &[address("late", 7), alone(largest + 1)]);
+        }
+    });
+    let line = "its SOA serial leaves too few serials";
+    assert_eq!(log.matches(line).count(), 1, "{log}");
+    assert!(log.contains(&(largest + 1).to_string()), "{log}");
+    let late = name("late");
+    assert!(server.run.zone().holds().all(|record| record.name != late));
+
+    assert!(is_applied(&sent(&server, "largest", &[alone(largest)])));
+    assert_eq!(server.run.serves(), Ok(largest));
+    drop(server);
+    let server = Updated::of(&fixture, &keys);
+    assert_eq!(server.run.serves(), Ok(largest));
+    assert!(is_applied(&server.send("no-soa", 9)));
+    assert_eq!(server.run.serves(), Ok(largest + 1));
+    assert!(is_applied(&sent(&server, "one", &[alone(largest + 2)])));
+    assert_eq!(server.run.serves(), Ok(largest + 2));
+    let two = sent(&server, "two", &[alone(largest + 4)]);
+    assert!(matches!(two, Err(UpdateFailed::Refused { .. })), "{two:?}");
+    assert_eq!(moved(&server.run.renew(T0 + 20 * DAY)), largest + 3);
+}
+
+/// A date and a small step pass as before, from a history that began at a small serial.
+/// Break: the room is so large that a date does not fit.
+#[test]
+fn a_usual_step_of_the_serial_passes() {
+    let (fixture, keys, serial) = signed();
+    let server = keyed(&fixture, &keys);
+    assert!(fixture.row().first.value() < 100);
+    let zone = server.run.zone();
+    for (name, asked) in [("step", serial + 100), ("date", 2_026_122_700)] {
+        let change = soa(&zone, Serial::new(asked), |_| {});
+        assert!(is_applied(&sent(&server, name, &[change])), "{name}");
+        assert_eq!(server.run.serves(), Ok(asked), "{name}");
+    }
 }
 
 /// Each turn judges the serial again, against the version that serves then. Another update that lands

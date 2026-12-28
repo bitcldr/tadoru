@@ -161,7 +161,9 @@ impl crate::command::Locked<'_> {
                 ExpiryOutcome::Failed { reason, recorded }
             }
             NotWritten::Later(reason) => ExpiryOutcome::Deferred { reason },
-            NotWritten::Broken(reason) => refused(SweepCheck::Rule, reason),
+            NotWritten::Broken(reason) | NotWritten::Serial(reason) => {
+                refused(SweepCheck::Rule, reason)
+            }
             NotWritten::Large(reason) => refused(SweepCheck::Room, reason),
             NotWritten::CrossFile(reason) => refused(SweepCheck::CrossFile, reason),
             NotWritten::Full(reason) => ExpiryOutcome::Failed {

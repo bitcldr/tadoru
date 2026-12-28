@@ -139,8 +139,8 @@ pub use update::{
 pub use warning::ZoneWarning;
 pub(crate) use warning::more_lines;
 pub use witness::{
-    Judgment, MovePlan, MoveReason, MoveStep, RowState, ThawStop, WitnessError, WitnessStop,
-    Witnessed, is_inside_bound, thaw_reaches, thaws_past,
+    Judgment, MovePlan, MoveReason, MoveStep, RowState, SIGNED_ROOM, ThawStop, WitnessError,
+    WitnessStop, Witnessed, is_inside_bound, thaw_reaches, thaws_past,
 };
 
 use std::borrow::Cow;

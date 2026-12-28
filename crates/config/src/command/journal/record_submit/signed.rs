@@ -181,7 +181,9 @@ impl Locked<'_> {
             });
         }
         match why {
-            NotWritten::Broken(reason) => Err(Refusal::of_the_zone("broken", reason)),
+            NotWritten::Broken(reason) | NotWritten::Serial(reason) => {
+                Err(Refusal::of_the_zone("broken", reason))
+            }
             NotWritten::Large(reason) => Err(Refusal::of_the_zone("too-large", reason)),
             NotWritten::CrossFile(reason) => Err(Refusal::of_the_zone("cross-file", reason)),
             NotWritten::Full(detail) => Ok(RecordChangeAnswer::Again {

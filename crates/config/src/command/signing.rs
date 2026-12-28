@@ -41,6 +41,7 @@ pub(super) mod renewals;
 mod retired_keys;
 pub(in crate::command) mod rollover;
 mod run;
+mod serial_room;
 pub(super) mod show;
 mod source;
 pub(super) mod source_at;

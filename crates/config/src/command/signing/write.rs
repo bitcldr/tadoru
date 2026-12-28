@@ -156,6 +156,8 @@ pub(in crate::command) enum NotWritten {
     Full(String),
     /// A check across zones or files.
     CrossFile(String),
+    /// The SOA of an update asks for a serial that leaves too few for later versions.
+    Serial(String),
     /// The zone gets no new version now. A later write can work.
     Later(String),
     /// [`SignedWrite::ends`] or [`SignedWrite::begin`] said no.
@@ -189,6 +191,7 @@ impl From<NotWritten> for UpdateFailed {
         match why {
             NotWritten::Broken(reason)
             | NotWritten::Full(reason)
+            | NotWritten::Serial(reason)
             | NotWritten::CrossFile(reason) => Self::refused(Rcode::REFUSED, reason),
             NotWritten::Large(why) | NotWritten::Later(why) => Self::failed(no_version(&why)),
             NotWritten::NotBegun => Self::failed("the ledger took no row of it"),
@@ -297,6 +300,7 @@ impl Locked<'_> {
     ) -> Result<Wrote, NotWritten> {
         let id = write.before.id();
         let read = self.read_signed(live, id)?;
+        self.keeps_room(&read, &write)?;
         let is_filed = self.settle_next(&read)?;
         let keys = self.keys_of(&read)?;
         let Some(clock) = self.signing_clock.get() else {

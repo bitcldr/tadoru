@@ -1340,6 +1340,7 @@ it. An update that changes nothing gets NOERROR too. The other answers:
 | REFUSED, with code 18 and the text `zone frozen`                      | A rule lets the update in, and the zone is frozen, or was frozen while the update waited: it takes no update until `tadoru zone thaw <zone-id>`. The code comes only over a connection, and only with an OPT record                                                            |
 | REFUSED, with code 18 and the text `a secondary zone takes no update` | The zone section names a secondary zone, and you may ask it. A secondary takes its records from its primaries alone, so it takes no update, whatever its state. Send the update to the primary of the zone. The code comes only over a connection, and only with an OPT record |
 | REFUSED, with no code                                                 | No rule names you, or the zone section names no zone here, or one of the cases above over UDP (User Datagram Protocol, [RFC 768](https://datatracker.ietf.org/doc/html/rfc768)), or the update came unsigned over UDP behind a PROXY header                                    |
+| REFUSED, with no code, for a signed zone                              | The SOA of the update asks for a serial that leaves fewer than 33,554,432 serials before the bound of 2^31 from the first serial of the zone. A signed zone needs serials for its new signatures. Send a serial closer to the one that the zone serves, or no SOA. If the serial is at or past the bound, the server takes the rest of the update and gives it the next serial |
 | NOTAUTH                                                               | A rule names you, or you may ask a secondary zone, and the zone section names a name below its apex                                                                                                                                                                            |
 | FORMERR                                                               | The zone section is not one SOA entry, or a rule names you and a record is broken                                                                                                                                                                                              |
 | BADVERS                                                               | The OPT record of the update names an EDNS (Extension Mechanisms for DNS, [RFC 6891](https://datatracker.ietf.org/doc/html/rfc6891)) version that this server does not speak                                                                                                   |
@@ -2273,6 +2274,12 @@ zone, its apex, the first serial, the serial and how many serials are `left`. It
 change of the zone passes that line, and once at each start after it. The zone still serves, also at
 the last serial of the history, where `left` is 0. A change that needs a serial past that one stops
 the zone with `witness-bound`.
+
+No update of a client brings a signed zone close to that end in one step, because the server refuses an
+SOA whose serial leaves fewer than 33,554,432 serials. The log then has the warning `an update of a signed
+zone is refused, because its SOA serial leaves too few serials for later signatures`. It comes at most
+once a minute for each zone, with the serial that was `asked` for, the `serial` of the zone, how many
+serials would be `left`, how many are `needed`, and how many updates were `refused` since the last line.
 
 A serial that grows by the date, such as `2026110401`, takes centuries to get there. A jump of the
 serial by hand, or a scheme that adds a large step, gets there sooner. Plan a new history before the

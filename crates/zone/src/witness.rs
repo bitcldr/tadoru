@@ -13,6 +13,10 @@ use dns_proto::Serial;
 
 use crate::{ContentDigest, SerialScheme};
 
+mod room;
+
+pub use room::SIGNED_ROOM;
+
 /// What the witness holds for one apex. Its serial always lies inside the bound from its first
 /// serial ([`is_inside_bound`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -468,9 +472,9 @@ mod tests {
     use super::*;
     use std::time::{Duration, UNIX_EPOCH};
 
-    const HALF: u32 = 1 << 31;
+    pub(super) const HALF: u32 = 1 << 31;
 
-    fn at(seconds: u64) -> SystemTime {
+    pub(super) fn at(seconds: u64) -> SystemTime {
         UNIX_EPOCH + Duration::from_secs(seconds)
     }
 
@@ -478,7 +482,7 @@ mod tests {
         ContentDigest::new([octet; 32])
     }
 
-    fn served(first: u32, serial: u32) -> Witnessed {
+    pub(super) fn served(first: u32, serial: u32) -> Witnessed {
         Witnessed::new(
             Serial::new(first),
             Serial::new(serial),

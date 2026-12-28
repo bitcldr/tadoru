@@ -19,6 +19,7 @@ use super::next_keys::is_temporary;
 use super::renew::NotRenewed;
 use super::rollover::seen::OldSeen;
 use super::run::{Same, TurnBudget};
+use super::serial_room::Refusals;
 use super::show::LongExpire;
 use super::version::NotMade;
 use crate::command::ConfigManager;
@@ -40,6 +41,8 @@ pub(in crate::command) struct Marks {
     /// Each ended change whose result is told, and whose record stays for a key file alone. A start
     /// looks at each record again, so a restart loses nothing with the list.
     told: Mutex<BTreeSet<CommandId>>,
+    /// The updates that asked for a serial with too few after it.
+    serials: Mutex<Refusals>,
 }
 
 impl Marks {
@@ -103,6 +106,17 @@ impl Marks {
     /// newer set is on its way.
     pub(in crate::command) fn keep(&self, is_there: impl Fn(&ZoneId) -> bool) {
         self.lost().retain(|id| is_there(id));
+        self.serials().keep(is_there);
+    }
+
+    /// Count an update of the zone `id` that is refused for its serial, and say for how many the line of
+    /// now stands ([`Refusals::count`]).
+    pub(super) fn refused_serial(&self, id: &ZoneId, now: Instant) -> Option<u64> {
+        self.serials().count(id, now)
+    }
+
+    fn serials(&self) -> MutexGuard<'_, Refusals> {
+        self.serials.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     pub(super) fn lost(&self) -> MutexGuard<'_, BTreeSet<ZoneId>> {
