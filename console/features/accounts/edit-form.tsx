@@ -2,20 +2,19 @@ import { useMutation } from "@tanstack/react-query"
 import { type FormEvent, useState } from "react"
 import { useTranslation } from "react-i18next"
 
-import { type Busy, OwnPasswordField, RoleField } from "@/features/accounts/form"
+import { type Busy, OwnProof, RoleField } from "@/features/accounts/form"
 import { FormDrawer, FormDrawerBody, FormDrawerCancel, FormDrawerFooter } from "@/components/forms/form-drawer"
 import { TextField } from "@/components/forms/text-field"
 import { ProblemLines } from "@/components/feedback/states"
 import { Button } from "@/components/ui/button"
 import { accountChange, givesAdmin, roleChoices, roleHelp } from "@/features/accounts/view"
 import { editChange } from "@/features/accounts/reads"
-import { useOwnPassword } from "@/features/accounts/use-own-password"
+import { useOwnProof } from "@/features/accounts/use-own-proof"
 import { useRefusalFocus } from "@/features/accounts/use-refusal-focus"
 import { useKept } from "@/hooks/use-kept"
 import { useUnmountSignal } from "@/hooks/use-unmount-signal"
 import type { AccountRow } from "@/lib/api/accounts"
 import type { Problem } from "@/lib/api/problem"
-import { proofOf } from "@/lib/api/proof"
 import { runSecret } from "@/lib/api/secret-change"
 import { saved } from "@/lib/feedback/toast"
 import { inputsEdited, takesDone } from "@/lib/form-close"
@@ -64,7 +63,7 @@ function EditForm({ account, open, busy, setBusy, onClose }: EditFormProps) {
   const [display, setDisplay] = useState(opened.display)
   const [role, setRole] = useState<string>(opened.role)
   const [problem, setProblem] = useState<Problem | null>(null)
-  const own = useOwnPassword()
+  const own = useOwnProof()
   // The server asked for the password of the user where the form did not show the field. No edit
   // that this form sends gets that answer from the server of today. It is for a later server that
   // asks for the password in more cases.
@@ -89,7 +88,7 @@ function EditForm({ account, open, busy, setBusy, onClose }: EditFormProps) {
     setBusy(true)
     setProblem(null)
     const answer = await own
-      .sendWith((mine) => runSecret(send, reset, { id: account.id, change: { ...change, ...proofOf(mine) } }))
+      .sendWith((proof) => runSecret(send, reset, { id: account.id, change: { ...change, ...proof } }))
       .finally(() => setBusy(false))
     if (!answer.ok) {
       if (own.takes(answer.problem)) {
@@ -125,10 +124,10 @@ function EditForm({ account, open, busy, setBusy, onClose }: EditFormProps) {
             autoComplete="off"
           />
           <RoleField value={role} choices={roleChoices(account.role)} onChange={pickRole} help={roleHelp(role)} />
-          {needsOwn ? <OwnPasswordField own={own} help="accounts.ownPasswordHelp" /> : null}
+          {needsOwn ? <OwnProof own={own} help="accounts.ownPasswordHelp" /> : null}
         </fieldset>
       </FormDrawerBody>
-      <FormDrawerFooter edited={inputsEdited(opened, { name, display, role, own: own.value })} sending={busy}>
+      <FormDrawerFooter edited={inputsEdited(opened, { name, display, role, own: own.typed })} sending={busy}>
         <FormDrawerCancel />
         <Button type="submit" disabled={busy} aria-busy={busy}>
           {t("accounts.saveEdit")}

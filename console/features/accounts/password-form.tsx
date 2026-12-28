@@ -2,19 +2,18 @@ import { useMutation } from "@tanstack/react-query"
 import { type FormEvent, useState } from "react"
 import { useTranslation } from "react-i18next"
 
-import { type Busy, NewPasswordFields, OwnPasswordField } from "@/features/accounts/form"
+import { type Busy, NewPasswordFields, OwnProof } from "@/features/accounts/form"
 import { FormDrawer, FormDrawerBody, FormDrawerCancel, FormDrawerFooter } from "@/components/forms/form-drawer"
 import { ProblemLines } from "@/components/feedback/states"
 import { Button } from "@/components/ui/button"
 import { type PasswordProblem, passwordProblem, passwordSetPhrase } from "@/features/accounts/view"
 import { passwordChange } from "@/features/accounts/reads"
-import { useOwnPassword } from "@/features/accounts/use-own-password"
+import { useOwnProof } from "@/features/accounts/use-own-proof"
 import { useRefusalFocus } from "@/features/accounts/use-refusal-focus"
 import { useKept } from "@/hooks/use-kept"
 import { useUnmountSignal } from "@/hooks/use-unmount-signal"
 import type { AccountRow } from "@/lib/api/accounts"
 import type { Problem } from "@/lib/api/problem"
-import { proofOf } from "@/lib/api/proof"
 import { runSecret } from "@/lib/api/secret-change"
 import { saved } from "@/lib/feedback/toast"
 import { inputsEdited, takesDone } from "@/lib/form-close"
@@ -66,7 +65,7 @@ function PasswordForm({ account, open, busy, setBusy, onClose }: PasswordFormPro
   const { problemId, refused } = useRefusalFocus()
   const [password, setPasswordText] = useState(OPENED.password)
   const [again, setAgain] = useState(OPENED.again)
-  const own = useOwnPassword()
+  const own = useOwnProof()
   const [check, setCheck] = useState<PasswordProblem | null>(null)
   const [problem, setProblem] = useState<Problem | null>(null)
 
@@ -79,7 +78,7 @@ function PasswordForm({ account, open, busy, setBusy, onClose }: PasswordFormPro
     setBusy(true)
     setProblem(null)
     const answer = await own
-      .sendWith((mine) => runSecret(send, reset, { id: account.id, password: { password, ...proofOf(mine) } }))
+      .sendWith((proof) => runSecret(send, reset, { id: account.id, password: { password, ...proof } }))
       .finally(() => setBusy(false))
     if (!answer.ok) {
       if (own.takes(answer.problem)) return
@@ -103,10 +102,10 @@ function PasswordForm({ account, open, busy, setBusy, onClose }: PasswordFormPro
             onAgain={setAgain}
             check={check}
           />
-          <OwnPasswordField own={own} help="accounts.ownPasswordHelp" />
+          <OwnProof own={own} help="accounts.ownPasswordHelp" />
         </fieldset>
       </FormDrawerBody>
-      <FormDrawerFooter edited={inputsEdited(OPENED, { password, again, own: own.value })} sending={busy}>
+      <FormDrawerFooter edited={inputsEdited(OPENED, { password, again, own: own.typed })} sending={busy}>
         <FormDrawerCancel />
         <Button type="submit" disabled={busy} aria-busy={busy}>
           {t("accounts.setPassword")}

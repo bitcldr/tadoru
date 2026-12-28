@@ -1,0 +1,57 @@
+import { type RefObject, useState } from "react"
+
+import { useSession } from "@/contexts/session"
+import { useFieldFocus } from "@/features/accounts/use-field-focus"
+import { codePhrase, codeRefusal, plainCode } from "@/lib/api/code"
+import type { Problem } from "@/lib/api/problem"
+import type { Phrase } from "@/lib/phrase"
+
+export type CodeState = {
+  // Whether the form shows the field: the session says that the account has a second factor, or the
+  // server asked for a code.
+  asks: boolean
+  value: string
+  setValue: (value: string) => void
+  // The code for the request, or empty.
+  plain: string
+  // The words of a refusal, under the field.
+  error: Phrase | null
+  inputRef: RefObject<HTMLInputElement | null>
+  clear: () => void
+  // Takes a refusal of the code: its words show under the field, and the focus moves there. The field
+  // empties, but for a text that is no code, which the user can correct. False for every other problem.
+  takes: (problem: Problem) => boolean
+}
+
+// The state of the field "Code", the code of the second factor beside a password of the user. It lives
+// in the form alone, and goes to no storage, no address and no log.
+export function useCode(): CodeState {
+  const session = useSession()
+  const [value, setValue] = useState("")
+  const [error, setError] = useState<Phrase | null>(null)
+  const [needed, setNeeded] = useState(false)
+  const { inputRef, focus } = useFieldFocus()
+  const asks = needed || session?.recoveryCodesLeft !== undefined
+  return {
+    asks,
+    value,
+    setValue,
+    plain: asks ? plainCode(value) : "",
+    error,
+    inputRef,
+    clear: () => {
+      setValue("")
+      setError(null)
+    },
+    takes: (problem) => {
+      const refusal = codeRefusal(problem)
+      if (refusal === null) return false
+      // The first question for the code is no error of the user.
+      setError(refusal === "needed" && !asks ? null : codePhrase(refusal, problem))
+      if (refusal !== "invalid") setValue("")
+      setNeeded(true)
+      focus()
+      return true
+    },
+  }
+}

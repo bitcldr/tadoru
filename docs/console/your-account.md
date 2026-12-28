@@ -52,7 +52,11 @@ your new password." Then the console opens the "Log in to Tadoru" page. Log in w
 password, as [Logging In and Out](logging-in.md) tells. Then make a new token for each script that
 needs one.
 
-The passwords stay in the form only. When you leave the page, the console forgets them.
+If your account has a second factor, the form also has the field "Code", under "Current password". It
+shows at once if you logged in with a code, or else after the first click on "Change password". Type the
+code that the app on your phone shows, or one of your recovery codes. Each code works once.
+
+The passwords and the code stay in the form only. When you leave the page, the console forgets them.
 
 ## Errors
 
@@ -63,7 +67,7 @@ Before the console sends the form, it checks the new password:
   Type them again.
 
 The server can also refuse the change. After each refusal, the form clears the three passwords,
-so you type them again:
+so you type them again. Only a refused code leaves them there:
 
 - The words of the server under "Current password": the current password is wrong. Type it again.
   Your session goes on.
@@ -71,6 +75,8 @@ so you type them again:
   administrator set a new password for your account. The console cannot tell the two cases apart
   by the words. So it reads your tokens once more. If your session ended, that read ends the
   session in the console too, and the login page opens.
+- A line under "Code": the server refuses the code. Type the next one, and click "Change password" again.
+  The messages are the same as at the login ([Log in with a code](logging-in.md#log-in-with-a-code)).
 - The words of the server under "New password": the server refuses the new password, for example
   because it is too short.
 - A message with the words of the server: the server refuses for another reason. After too many
@@ -122,7 +128,8 @@ An administrator sees the tokens of every account on the Accounts page
    of days" or "No end". The panel opens with "In 90 days". For "Another number of days", type a whole number
    from 1 to 3650 in "Number of days".
 4. In "Your password", type the password that you log in with. The server makes a token only for
-   the person who knows the password of the account. A session alone is not enough.
+   the person who knows the password of the account. A session alone is not enough. If the panel has the
+   field "Code", type a code too. See [The code beside your password](accounts.md#the-code-beside-your-password).
 5. Click "Make token". To stop, click "Cancel". While the server makes the token, "Cancel" is
    gray, and the panel stays open, so you always see the token. The back gesture of a phone still
    closes the panel then. The server still makes the token, but the panel does not show it. A message
@@ -156,8 +163,8 @@ If you changed a field and click "Cancel" before "Make token", the panel asks fi
 too. There, "Cancel" turns red and says "Discard changes", as in other forms.
 
 The password stays in the panel only until the server answers. After each answer, the console
-clears "Your password", so you type it again for the next try. The console does not keep the
-password in the browser, in the address or in a message.
+clears "Your password", so you type it again for the next try. Only a refused code leaves it there. The
+console does not keep the password in the browser, in the address or in a message.
 
 If the server refuses the token, the label and the end stay:
 

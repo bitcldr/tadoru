@@ -6,17 +6,17 @@ import { ProblemLines } from "@/components/feedback/states"
 import { FormDrawer, FormDrawerBody, FormDrawerCancel, FormDrawerFooter } from "@/components/forms/form-drawer"
 import { TextField } from "@/components/forms/text-field"
 import { Button } from "@/components/ui/button"
-import { type Busy, OwnPasswordField, RoleField } from "@/features/accounts/form"
+import { type Busy, OwnProof, RoleField } from "@/features/accounts/form"
 import { groupChange, groupRoleChoices, nameProblem, NEW_GROUP_ROLE } from "@/features/accounts/group-view"
 import { groupAdd, groupEdit } from "@/features/accounts/reads"
-import { useOwnPassword } from "@/features/accounts/use-own-password"
+import { useOwnProof } from "@/features/accounts/use-own-proof"
 import { useRefusalFocus } from "@/features/accounts/use-refusal-focus"
 import { givesAdmin } from "@/features/accounts/view"
 import { useKept } from "@/hooks/use-kept"
 import { useUnmountSignal } from "@/hooks/use-unmount-signal"
 import type { AccountGroup, GroupRole } from "@/lib/api/account-groups"
 import type { Problem } from "@/lib/api/problem"
-import { proofOf } from "@/lib/api/proof"
+import type { ProofPart } from "@/lib/api/proof"
 import { runSecret } from "@/lib/api/secret-change"
 import { info, saved } from "@/lib/feedback/toast"
 import { inputsEdited, takesDone } from "@/lib/form-close"
@@ -74,7 +74,7 @@ function GroupForm({ group, open, busy, setBusy, onClose }: GroupFormProps) {
   useEffect(() => {
     if (nameRefusals > 0) nameInput.current?.focus()
   }, [nameRefusals])
-  const own = useOwnPassword()
+  const own = useOwnProof()
   // The server asked for the password where the form did not show the field, such as for a group that
   // another person changed meanwhile.
   const [asked, setAsked] = useState(false)
@@ -88,12 +88,10 @@ function GroupForm({ group, open, busy, setBusy, onClose }: GroupFormProps) {
     if (!givesAdmin(before, next)) own.clear()
   }
 
-  function send(mine: string) {
-    if (group === null) return runSecret(sendAdd, resetAdd, { name, role, ...proofOf(mine) })
+  function send(proof: ProofPart) {
+    if (group === null) return runSecret(sendAdd, resetAdd, { name, role, ...proof })
     const change = groupChange(opened, { name, role })
-    return change === null
-      ? null
-      : runSecret(sendEdit, resetEdit, { id: group.id, change: { ...change, ...proofOf(mine) } })
+    return change === null ? null : runSecret(sendEdit, resetEdit, { id: group.id, change: { ...change, ...proof } })
   }
 
   async function onSubmit(event: FormEvent<HTMLFormElement>) {
@@ -106,7 +104,7 @@ function GroupForm({ group, open, busy, setBusy, onClose }: GroupFormProps) {
     setBusy(true)
     setProblem(null)
     setNameError(null)
-    const answer = await own.sendWith(async (mine) => send(mine)).finally(() => setBusy(false))
+    const answer = await own.sendWith(async (proof) => send(proof)).finally(() => setBusy(false))
     if (answer === null) return
     if (answer.ok) {
       saved(t(group === null ? "groups.added" : "groups.edited", { name: answer.data.name }))
@@ -154,10 +152,10 @@ function GroupForm({ group, open, busy, setBusy, onClose }: GroupFormProps) {
             onChange={(next) => pickRole(next as GroupRole)}
             help={role === NEW_GROUP_ROLE ? "groups.limitedHelp" : "groups.roleHelp"}
           />
-          {needsOwn ? <OwnPasswordField own={own} help="groups.ownPasswordHelp" /> : null}
+          {needsOwn ? <OwnProof own={own} help="groups.ownPasswordHelp" /> : null}
         </fieldset>
       </FormDrawerBody>
-      <FormDrawerFooter edited={inputsEdited(opened, { name, role, own: own.value })} sending={busy}>
+      <FormDrawerFooter edited={inputsEdited(opened, { name, role, own: own.typed })} sending={busy}>
         <FormDrawerCancel />
         <Button type="submit" disabled={busy} aria-busy={busy}>
           {t(group === null ? "groups.add" : "groups.save")}

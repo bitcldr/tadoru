@@ -448,20 +448,20 @@ test("roleChoices gives the four roles, and keeps a role of the server that the 
 
 test("newAccountBody holds the first password and the proof, and leaves out an empty shown name", () => {
   const proof = { password: "mine" }
-  assert.deepEqual(newAccountBody({ name: "bob", role: "viewer", display: "" }, "first", "mine"), {
+  assert.deepEqual(newAccountBody({ name: "bob", role: "viewer", display: "" }, "first", { proof }), {
     name: "bob",
     role: "viewer",
     password: "first",
     proof,
   })
-  assert.deepEqual(newAccountBody({ name: "bob", role: "viewer", display: "Bob Smith" }, "first", "mine"), {
+  assert.deepEqual(newAccountBody({ name: "bob", role: "viewer", display: "Bob Smith" }, "first", { proof }), {
     name: "bob",
     role: "viewer",
     display: "Bob Smith",
     password: "first",
     proof,
   })
-  assert.equal("proof" in newAccountBody({ name: "bob", role: "viewer", display: "" }, "first", ""), false)
+  assert.equal("proof" in newAccountBody({ name: "bob", role: "viewer", display: "" }, "first", {}), false)
 })
 
 test("only a role that becomes admin needs the password of the user", () => {
@@ -509,6 +509,14 @@ test("ownPasswordPlace gives a toast for every other problem", () => {
   assert.equal(ownPasswordPlace(problem(503, "/problems/busy")), "toast")
   assert.equal(ownPasswordPlace(problem(403, "/problems/forgery-token")), "toast")
   assert.equal(ownPasswordPlace(problem(0, "console/network")), "toast")
+})
+
+test("ownPasswordPlace puts each refusal of the code under the code, whatever its status", () => {
+  assert.equal(ownPasswordPlace(problem(401, "/problems/code-needed")), "code")
+  assert.equal(ownPasswordPlace(problem(401, "/problems/code-wrong")), "code")
+  assert.equal(ownPasswordPlace(problem(422, "/problems/invalid-code")), "code")
+  assert.equal(ownPasswordPlace(problem(429, "/problems/too-many-codes")), "code")
+  assert.equal(ownPasswordPlace(problem(503, "/problems/clock-wrong")), "code")
 })
 
 const EMPTY = { label: "", ends: FIRST_TOKEN_ENDS, days: "", password: "" }

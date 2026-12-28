@@ -6,9 +6,9 @@ import { Ask } from "@/components/feedback/ask"
 import { ProblemLines } from "@/components/feedback/states"
 import { FormDrawer, FormDrawerBody, FormDrawerCancel, FormDrawerFooter } from "@/components/forms/form-drawer"
 import { Button } from "@/components/ui/button"
-import { type Busy, OwnPasswordField } from "@/features/accounts/form"
+import { type Busy, OwnProof } from "@/features/accounts/form"
 import { accountSwitch, changedLists } from "@/features/accounts/reads"
-import { useOwnPassword } from "@/features/accounts/use-own-password"
+import { useOwnProof } from "@/features/accounts/use-own-proof"
 import { useQuestion } from "@/features/accounts/use-question"
 import { useRefusalFocus } from "@/features/accounts/use-refusal-focus"
 import { accountMenuId, turnedOffPhrase, turnedOnPhrase } from "@/features/accounts/view"
@@ -47,7 +47,7 @@ export function useAccountSwitch(tab: RefObject<HTMLElement | null>): AccountSwi
   const { asked, ask, busy, problem, question } = useQuestion<Named & { off: boolean }>({
     tab,
     send: async ({ id, name, off }) => {
-      const answer = await mutateAsync({ id, off, password: "" })
+      const answer = await mutateAsync({ id, off })
       if (answer.ok) {
         const done = off
           ? turnedOffPhrase(name, answer.data.sessions_ended)
@@ -134,7 +134,7 @@ function TurnOnFields({ form, open, busy, setBusy, onDone }: TurnOnFieldsProps) 
   const alive = useUnmountSignal()
   const { problemId, refused } = useRefusalFocus()
   const [problem, setProblem] = useState<Problem | null>(null)
-  const own = useOwnPassword(form.refusal)
+  const own = useOwnProof(form.refusal)
 
   async function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -142,7 +142,7 @@ function TurnOnFields({ form, open, busy, setBusy, onDone }: TurnOnFieldsProps) 
     setBusy(true)
     setProblem(null)
     const answer = await own
-      .sendWith((password) => runSecret(send, reset, { id: form.id, off: false, password }))
+      .sendWith((proof) => runSecret(send, reset, { id: form.id, off: false, ...proof }))
       .finally(() => setBusy(false))
     if (answer.ok) saved(textOf(turnedOnPhrase(form.name, answer.data.tokens_again), t))
     else if (answer.problem.status === 404) info(t("accounts.gone"))
@@ -162,10 +162,10 @@ function TurnOnFields({ form, open, busy, setBusy, onDone }: TurnOnFieldsProps) 
       <FormDrawerBody>
         <ProblemLines problem={problem} id={problemId} />
         <fieldset disabled={busy} className="flex flex-col gap-4">
-          <OwnPasswordField own={own} help="accounts.turnOnPasswordHelp" />
+          <OwnProof own={own} help="accounts.turnOnPasswordHelp" />
         </fieldset>
       </FormDrawerBody>
-      <FormDrawerFooter edited={inputsEdited({ own: "" }, { own: own.value })} sending={busy}>
+      <FormDrawerFooter edited={inputsEdited({ own: "" }, { own: own.typed })} sending={busy}>
         <FormDrawerCancel />
         <Button type="submit" disabled={busy} aria-busy={busy}>
           {t("accounts.turnOn")}

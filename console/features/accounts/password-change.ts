@@ -56,6 +56,7 @@ export function ownPasswordStep(outcome: OwnPasswordOutcome | { kind: "checked" 
   if (outcome === null) return step
   if (outcome.kind === "checked") return { ...step, clear: false }
   if (outcome.kind === "changed") return { ...step, toast: { changed: ownPasswordPhrase(outcome.tokensEnded) } }
+  // The form takes a refusal of the code itself, and keeps the passwords.
   if (outcome.place === "current") return { ...step, current: outcome.problem }
   if (outcome.place === "new") return { ...step, fresh: outcome.problem }
   return { ...step, toast: outcome.problem }

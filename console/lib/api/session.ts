@@ -204,10 +204,11 @@ async function rereadRights(generation: number, send: typeof fetch | undefined, 
   }
   // A login in another tab replaced the cookie, so this session is over.
   if (identity.data.id !== held.identity.id) return session.clear(generation)
-  // Only the answer of the login counts the wrong codes, so their notice stays.
-  const { wrongCodesBefore } = held
+  // Only the answer of a login has the facts of the second factor, so the ones of before stay.
+  const { recoveryCodesLeft, wrongCodesBefore } = held
   const next = {
     ...toSession(identity.data, answer.data),
+    ...(recoveryCodesLeft === undefined ? {} : { recoveryCodesLeft }),
     ...(wrongCodesBefore === undefined ? {} : { wrongCodesBefore }),
   }
   if (JSON.stringify(next) === JSON.stringify(held)) return
@@ -240,20 +241,21 @@ export async function logIn(
   if (!answer.ok) return answer
   const identity = toIdentity(answer.data)
   if (!identity.ok) return identity
-  const wrongCodesBefore = wrongCodesOf(answer.data)
-  if (wrongCodesBefore > 0) keepWrongCodes(identity.data.id, wrongCodesBefore)
-  else forgetWrongCodes()
-  session.set({
-    ...toSession(identity.data, answer.data),
-    ...(wrongCodesBefore > 0 ? { wrongCodesBefore } : {}),
-  })
+  const facts = factorOf(answer.data)
+  if (facts.wrongCodesBefore === undefined) forgetWrongCodes()
+  else keepWrongCodes(identity.data.id, facts.wrongCodesBefore)
+  session.set({ ...toSession(identity.data, answer.data), ...facts })
   return identity
 }
 
-// How many wrong codes came with the right password before this login, or 0.
-function wrongCodesOf(answer: unknown): number {
-  const { wrong_codes_before: count } = answer as { wrong_codes_before?: unknown }
-  return typeof count === "number" ? count : 0
+// The facts of the second factor in the answer of a login: how many recovery codes are left, where the
+// account has a factor, and how many wrong codes came with the right password before this login.
+function factorOf(answer: unknown): Pick<session.Session, "recoveryCodesLeft" | "wrongCodesBefore"> {
+  const { recovery_codes_left: left, wrong_codes_before: wrong } = answer as Record<string, unknown>
+  return {
+    ...(typeof left === "number" ? { recoveryCodesLeft: left } : {}),
+    ...(typeof wrong === "number" && wrong > 0 ? { wrongCodesBefore: wrong } : {}),
+  }
 }
 
 // The session of an identity that the server answered. The rights, the forgery token

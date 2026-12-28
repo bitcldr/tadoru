@@ -2,7 +2,7 @@ import { useMutation } from "@tanstack/react-query"
 import { type FormEvent, type RefObject, useEffect, useId, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
-import { type Busy, OwnPasswordField } from "@/features/accounts/form"
+import { type Busy, OwnProof } from "@/features/accounts/form"
 import { ChoiceBox } from "@/components/forms/choice-box"
 import { FormDrawer, FormDrawerBody, FormDrawerCancel, FormDrawerFooter } from "@/components/forms/form-drawer"
 import { TextField } from "@/components/forms/text-field"
@@ -21,7 +21,7 @@ import {
   tokenDays,
   type TokenEnds,
 } from "@/features/accounts/view"
-import { useOwnPassword } from "@/features/accounts/use-own-password"
+import { useOwnProof } from "@/features/accounts/use-own-proof"
 import { useRefusalFocus } from "@/features/accounts/use-refusal-focus"
 import { useKept } from "@/hooks/use-kept"
 import { useUnmountSignal } from "@/hooks/use-unmount-signal"
@@ -116,7 +116,7 @@ function NewTokenForm({ open, busy, setBusy, account, onGone }: NewTokenFormProp
   const [label, setLabel] = useState("")
   const [ends, setEnds] = useState<TokenEnds>(FIRST_TOKEN_ENDS)
   const [days, setDays] = useState("")
-  const own = useOwnPassword()
+  const own = useOwnProof()
   // A refusal of a field shows under it, and every other one at the top of the form.
   const [problem, setProblem] = useState<Problem | null>(null)
   const { errors, refuse, clear, labelInput, daysInput } = useFieldRefusal()
@@ -143,8 +143,8 @@ function NewTokenForm({ open, busy, setBusy, account, onGone }: NewTokenFormProp
     }
     setBusy(true)
     const answer = await own
-      .sendWith((password) =>
-        runSecret(send, reset, { account, label: label.trim() || undefined, days: end.days, password }),
+      .sendWith((proof) =>
+        runSecret(send, reset, { account, label: label.trim() || undefined, days: end.days, ...proof }),
       )
       .finally(() => setBusy(false))
     if (!answer.ok) {
@@ -171,7 +171,7 @@ function NewTokenForm({ open, busy, setBusy, account, onGone }: NewTokenFormProp
   }
 
   // A close asks first once a field changed, and while the token shows until "Copy" worked.
-  const edited = newTokenEdited({ label, ends, days, password: own.value }, token?.token ?? null, copied)
+  const edited = newTokenEdited({ label, ends, days, password: own.typed }, token?.token ?? null, copied)
   // Each view has its own key, so a change of view mounts a new Cancel, and
   // its armed state ends.
   if (token !== null)
@@ -195,7 +195,7 @@ function NewTokenForm({ open, busy, setBusy, account, onGone }: NewTokenFormProp
           {ends === "other" ? (
             <DaysField value={days} onChange={setDays} error={errors.days} inputRef={daysInput} />
           ) : null}
-          <OwnPasswordField own={own} help="yourAccount.tokenPasswordHelp" />
+          <OwnProof own={own} help="yourAccount.tokenPasswordHelp" />
         </fieldset>
       </FormDrawerBody>
       <FormDrawerFooter edited={edited} sending={busy}>

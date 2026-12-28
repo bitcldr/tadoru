@@ -34,7 +34,7 @@ import {
 import { type Result, unwrap } from "../../lib/api/client.ts"
 import { keys, startChange } from "../../lib/api/keys.ts"
 import { isUnknown, NETWORK_PROBLEM_TYPE } from "../../lib/api/problem.ts"
-import { proofOf } from "../../lib/api/proof.ts"
+import type { ProofPart } from "../../lib/api/proof.ts"
 import { readOwnRights } from "../../lib/api/session.ts"
 import { secretChange } from "../../lib/api/secret-change.ts"
 import { endSession, endSessions, readSessions } from "../../lib/api/sessions.ts"
@@ -160,14 +160,14 @@ export function editChange(send?: typeof fetch) {
   )
 }
 
-// Turns an account off or on. `password` is the one of the user, or empty where the switch needs none.
-export type AccountSwitch = { id: string; off: boolean; password: string }
+// Turns an account off or on, with the proof of the user where the switch needs one.
+export type AccountSwitch = { id: string; off: boolean } & ProofPart
 
 export function accountSwitch(send?: typeof fetch) {
   return secretChange(
     change(
       "account",
-      ({ id, off, password }: AccountSwitch) => changeAccount(id, { disabled: off, ...proofOf(password) }, send),
+      ({ id, off, ...proof }: AccountSwitch) => changeAccount(id, { disabled: off, ...proof }, send),
       changedLists,
       send,
     ),

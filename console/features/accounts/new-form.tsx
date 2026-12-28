@@ -2,14 +2,14 @@ import { useMutation } from "@tanstack/react-query"
 import { type FormEvent, useState } from "react"
 import { useTranslation } from "react-i18next"
 
-import { type Busy, NewPasswordFields, OwnPasswordField, RoleField } from "@/features/accounts/form"
+import { type Busy, NewPasswordFields, OwnProof, RoleField } from "@/features/accounts/form"
 import { FormDrawer, FormDrawerBody, FormDrawerCancel, FormDrawerFooter } from "@/components/forms/form-drawer"
 import { TextField } from "@/components/forms/text-field"
 import { ProblemLines } from "@/components/feedback/states"
 import { Button } from "@/components/ui/button"
 import { makeChange } from "@/features/accounts/reads"
 import { newAccountBody, type PasswordProblem, passwordProblem, roleChoices, roleHelp } from "@/features/accounts/view"
-import { useOwnPassword } from "@/features/accounts/use-own-password"
+import { useOwnProof } from "@/features/accounts/use-own-proof"
 import { useRefusalFocus } from "@/features/accounts/use-refusal-focus"
 import { useUnmountSignal } from "@/hooks/use-unmount-signal"
 import type { Problem } from "@/lib/api/problem"
@@ -59,7 +59,7 @@ function NewAccountForm({ open, busy, setBusy, onClose }: NewAccountFormProps) {
   const [role, setRole] = useState(OPENED.role)
   const [password, setPasswordText] = useState(OPENED.password)
   const [again, setAgain] = useState(OPENED.again)
-  const own = useOwnPassword()
+  const own = useOwnProof()
   const [check, setCheck] = useState<PasswordProblem | null>(null)
   const [problem, setProblem] = useState<Problem | null>(null)
 
@@ -72,7 +72,7 @@ function NewAccountForm({ open, busy, setBusy, onClose }: NewAccountFormProps) {
     setBusy(true)
     setProblem(null)
     const answer = await own
-      .sendWith((mine) => runSecret(send, reset, newAccountBody({ name, role, display }, password, mine)))
+      .sendWith((proof) => runSecret(send, reset, newAccountBody({ name, role, display }, password, proof)))
       .finally(() => setBusy(false))
     if (!answer.ok) {
       if (own.takes(answer.problem)) return
@@ -112,11 +112,11 @@ function NewAccountForm({ open, busy, setBusy, onClose }: NewAccountFormProps) {
             onAgain={setAgain}
             check={check}
           />
-          <OwnPasswordField own={own} help="accounts.ownPasswordNewHelp" />
+          <OwnProof own={own} help="accounts.ownPasswordNewHelp" />
         </fieldset>
       </FormDrawerBody>
       <FormDrawerFooter
-        edited={inputsEdited(OPENED, { name, display, role, password, again, own: own.value })}
+        edited={inputsEdited(OPENED, { name, display, role, password, again, own: own.typed })}
         sending={busy}
       >
         <FormDrawerCancel />

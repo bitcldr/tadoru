@@ -6,7 +6,8 @@
 import type { AccountGroup } from "../../lib/api/account-groups.ts"
 import type { AccountChangeRow, AccountRow, ChangeAccount, NewAccount } from "../../lib/api/accounts.ts"
 import type { Problem } from "../../lib/api/problem.ts"
-import { proofOf } from "../../lib/api/proof.ts"
+import { codeRefusal } from "../../lib/api/code.ts"
+import type { ProofPart } from "../../lib/api/proof.ts"
 import type { TokenRow } from "../../lib/api/tokens.ts"
 import { formatDateTime, formatDayClock, formatHourOfDate } from "../../lib/format.ts"
 import { DAY_MS, SECOND_MS } from "../../lib/hours.ts"
@@ -85,11 +86,10 @@ export function roleChoices(current?: string): string[] {
 // name means no shown name.
 export type AccountFields = { name: string; role: string; display: string }
 
-// The body of "New account", with the first password of the account and the password of the user
-// (`own`). An empty shown name stays out of it.
-export function newAccountBody(fields: AccountFields, password: string, own: string): NewAccount {
+// The body of "New account", with the first password of the account and the proof of the user. An empty shown name stays out of it.
+export function newAccountBody(fields: AccountFields, password: string, proof: ProofPart): NewAccount {
   const { name, role, display } = fields
-  return { name, role, ...(display === "" ? {} : { display }), password, ...proofOf(own) }
+  return { name, role, ...(display === "" ? {} : { display }), password, ...proof }
 }
 
 // True where an edit makes the account an administrator, so the server asks for the password of the
@@ -352,11 +352,13 @@ export function passwordProblem(password: string, again: string): PasswordProble
 // Where Your account shows a refusal of the own password change. A 401 is a
 // wrong current password, or a session that ended: the console does not
 // tell the two apart by the words of the server, because those words can
-// change. A 422 is a new password that the server refuses. Every other
-// problem, such as a 429 or a 503, shows in the failed toast.
-export type OwnPasswordPlace = "current" | "new" | "toast"
+// change. A 422 is a new password that the server refuses. A refusal of the
+// code of the second factor has a type of its own, and shows under the code.
+// Every other problem, such as a 429 or a 503, shows in the failed toast.
+export type OwnPasswordPlace = "current" | "new" | "code" | "toast"
 
 export function ownPasswordPlace(problem: Problem): OwnPasswordPlace {
+  if (codeRefusal(problem) !== null) return "code"
   if (problem.status === 401) return "current"
   if (problem.status === 422) return "new"
   return "toast"

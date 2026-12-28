@@ -36,6 +36,8 @@ export type Session = {
   rights?: Rights
   csrf?: string
   expiresAt?: number
+  // How many recovery codes are left. It is there only for an account with a second factor.
+  recoveryCodesLeft?: number
   // How many wrong codes came with the right password before this login, where one did. Only the
   // answer of the login says it. It stays until the user closes the notice (closeWrongCodes), also
   // over a reload (wrong-codes.ts).

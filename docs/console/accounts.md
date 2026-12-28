@@ -165,13 +165,25 @@ They last after your session ends. So a person who finds your browser open canno
 
 The field "Your password" takes the password that you log in with, not the one of the account that you
 change. The console sends it with the change. After each answer, the console clears the field, so you
-type it again for the next try. The console does not keep the password in the browser, in the address or
-in a message.
+type it again for the next try. Only a refused code leaves the password there. The console does not keep
+the password in the browser, in the address or in a message.
 
 If the password is wrong, the words of the server show under the field, such as "That is not the
 password of your account". Nothing changed, and your session goes on. Type the password again. A wrong
 password counts as a failed login. After too many wrong passwords, the server refuses for some time, and
 its message says how long to wait.
+
+### The code beside your password
+
+If your account has a second factor, the server needs a code too. The field "Code" then stands under "Your
+password". It shows when the panel opens if you logged in with a code. If you loaded the page again after
+the login, it shows after the first click on the button: the cursor moves to it, and your password stays.
+Nothing changed up to then.
+
+Type the code that the app on your phone shows, or one of your recovery codes, and click the button again.
+Each code works once, also the one that you logged in with. So for a second change, wait for the next code.
+When the server refuses the code, the words show under "Code" and nothing changed. The messages are the
+same as at the login ([Log in with a code](logging-in.md#log-in-with-a-code)).
 
 ## Close a panel
 
@@ -534,7 +546,7 @@ shows as usual. The server gives these refusals:
   list reads again.
 - "That password is too short": the server needs at least 12 characters.
 
-A refusal of your own password shows under "Your password", not at the top. See
+A refusal of your own password or of your code shows under its field, not at the top. See
 [Your password](#your-password). If your session ended, or your account changed while the server made the
 change, nothing changed. The "Log in to Tadoru" page opens. Log in, and try again.
 

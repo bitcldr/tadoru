@@ -2,20 +2,24 @@ import { useMutation } from "@tanstack/react-query"
 import { type FormEvent, useState } from "react"
 import { useTranslation } from "react-i18next"
 
-import { NewPasswordFields } from "@/features/accounts/form"
+import { CodeField, NewPasswordFields } from "@/features/accounts/form"
 import { TextField } from "@/components/forms/text-field"
 import { Button } from "@/components/ui/button"
 import { type OwnPasswordOutcome, type OwnPasswordStep, ownPasswordStep } from "@/features/accounts/password-change"
 import { ownPasswordChange } from "@/features/accounts/reads"
+import { useCode } from "@/features/accounts/use-code"
 import { type PasswordProblem, passwordProblem } from "@/features/accounts/view"
 import { problemText } from "@/lib/feedback/problem-message"
 import { failed, saved } from "@/lib/feedback/toast"
 import { textOf } from "@/lib/phrase"
 
 // The password form of Your account: the current password, the new password
-// and the new password again, in one column. The fields fill the tab up to
-// the width of a settings field (max-w-3xl). The passwords live in the state
-// of this form only, and go when the page closes or the server refuses them.
+// and the new password again, in one column. An account with a second factor
+// also gives its code. The fields fill the tab up to
+// the width of a settings field (max-w-3xl). The passwords and the code live in
+// the state of this form only, and go when the page closes or the server
+// refuses them. After a refusal of the code alone, the passwords stay for the
+// next code.
 // They go to no address, no log and no storage. The change is the
 // mutation ownPasswordChange, which leaves the cache as it settles, and the
 // reset drops its variables from the observer.
@@ -24,6 +28,7 @@ export function OwnPassword({ id, user }: { id: string; user: string }) {
   const [current, setCurrent] = useState("")
   const [password, setPasswordText] = useState("")
   const [again, setAgain] = useState("")
+  const code = useCode()
   // The check of the console, under "New password" or "New password again".
   const [check, setCheck] = useState<PasswordProblem | null>(null)
   // The words of the server, under "Current password" or "New password".
@@ -59,10 +64,16 @@ export function OwnPassword({ id, user }: { id: string; user: string }) {
     // also where it throws, so no password stays in the form or the observer.
     let outcome: OwnPasswordOutcome | null = null
     try {
-      outcome = await send({ id, password: { password, current } })
+      outcome = await send({ id, password: { password, current, ...(code.plain === "" ? {} : { code: code.plain }) } })
     } finally {
       reset()
-      apply(ownPasswordStep(outcome))
+      if (outcome?.kind === "refused" && code.takes(outcome.problem)) {
+        setCurrentProblem(null)
+        setNewProblem(null)
+      } else {
+        code.clear()
+        apply(ownPasswordStep(outcome))
+      }
     }
   }
 
@@ -81,6 +92,7 @@ export function OwnPassword({ id, user }: { id: string; user: string }) {
           required
           error={currentProblem}
         />
+        <CodeField code={code} />
         <NewPasswordFields
           password={password}
           again={again}

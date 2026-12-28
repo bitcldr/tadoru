@@ -11,9 +11,12 @@ const refusal = (status: number, type: string, setting?: string): Problem => ({
   ...(setting === undefined ? {} : { setting }),
 })
 
-test("the proof holds the password as it was typed, and an empty field gives none", () => {
-  assert.deepEqual(proofOf(" a pass word "), { proof: { password: " a pass word " } })
-  assert.deepEqual(proofOf(""), {})
+test("the proof holds the password as it was typed, with the code where there is one", () => {
+  assert.deepEqual(proofOf(" a pass word ", ""), { proof: { password: " a pass word " } })
+  assert.deepEqual(proofOf(" a pass word ", "123456"), { proof: { password: " a pass word ", code: "123456" } })
+  // The server checks each proof that comes, so an empty password gives none, also with a code.
+  assert.deepEqual(proofOf("", ""), {})
+  assert.deepEqual(proofOf("", "123456"), {})
 })
 
 test("a refusal of the proof is a 401 or a 403 that names it, and nothing else", () => {

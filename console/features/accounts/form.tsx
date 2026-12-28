@@ -4,7 +4,8 @@ import { useTranslation } from "react-i18next"
 import { ChoiceBox } from "@/components/forms/choice-box"
 import { TextField } from "@/components/forms/text-field"
 import { Field, FieldDescription, FieldLabel } from "@/components/ui/field"
-import type { OwnPasswordState } from "@/features/accounts/use-own-password"
+import type { CodeState } from "@/features/accounts/use-code"
+import type { OwnProofState } from "@/features/accounts/use-own-proof"
 import { type PasswordProblem, rolePhrase } from "@/features/accounts/view"
 
 type NewPasswordProps = {
@@ -59,20 +60,41 @@ export function NewPasswordFields({
   )
 }
 
-// "Your password": the password of the user, which the server asks for again before a change that
-// outlives the session. `help` is the i18next key of its help.
-export function OwnPasswordField({ own, help }: { own: OwnPasswordState; help: string }) {
+// "Your password" and "Code": what the server asks the user for again before a change that outlives the
+// session. "Code" shows for an account with a second factor. `help` is the i18next key of the help of the
+// password.
+export function OwnProof({ own, help }: { own: OwnProofState; help: string }) {
+  return (
+    <>
+      <TextField
+        label="accounts.ownPassword"
+        help={help}
+        type="password"
+        value={own.password}
+        onChange={own.setPassword}
+        autoComplete="current-password"
+        required
+        error={own.error}
+        inputRef={own.inputRef}
+      />
+      <CodeField code={own.code} />
+    </>
+  )
+}
+
+// "Code", the code of the second factor beside a password of the user, where the form needs one.
+export function CodeField({ code }: { code: CodeState }) {
+  if (!code.asks) return null
   return (
     <TextField
-      label="accounts.ownPassword"
-      help={help}
-      type="password"
-      value={own.value}
-      onChange={own.setValue}
-      autoComplete="current-password"
+      label="code.label"
+      help="code.help"
+      value={code.value}
+      onChange={code.setValue}
+      autoComplete="one-time-code"
       required
-      error={own.error}
-      inputRef={own.inputRef}
+      error={code.error}
+      inputRef={code.inputRef}
     />
   )
 }

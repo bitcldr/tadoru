@@ -146,10 +146,10 @@ const busy = () => problem(503, { type: "/problems/busy", title: "Busy" })
 const PROOF = { password: "the password of ada" }
 const NEW_ACCOUNT = { name: "bob", role: "viewer", password: "a long password", proof: PROOF }
 const TO_ADMIN = { id: "2", change: { role: "admin", proof: PROOF } }
-const TURN_OFF = { id: "2", off: true, password: "" }
-const TURN_ON = { id: "2", off: false, password: PROOF.password }
+const TURN_OFF = { id: "2", off: true }
+const TURN_ON = { id: "2", off: false, proof: PROOF }
 const SET = { id: "2", password: { password: "a long password", proof: PROOF } }
-const NEW_TOKEN = { days: 90, password: PROOF.password }
+const NEW_TOKEN = { days: 90, proof: PROOF }
 const wrongPassword = () =>
   problem(401, { type: "/problems/unauthenticated", title: "That is not the password", setting: "proof" })
 
@@ -183,7 +183,7 @@ const CHANGES: [string, (() => Response)[], (send: typeof fetch) => object, unkn
     "a new token",
     [() => json({ id: "t2", token: "secret" }, 201)],
     tokenAdd,
-    { label: "label", days: null, password: "a long password" },
+    { label: "label", days: null, proof: { password: "a long password" } },
     ALL_THREE,
   ],
   ["a new token that the server refused", [wrongPassword], tokenAdd, NEW_TOKEN, []],
@@ -292,7 +292,7 @@ for (const [name, answer, options, variables, reads] of GROUP_CHANGES) {
 test("the dialog takes the secret of a new token out of the mutation, which leaves the cache", async () => {
   const { client, send, stop } = await accountsPage(() => json({ id: "t2", token: "secret" }, 201))
   const change = new MutationObserver(client, tokenAdd(send))
-  const answer = await change.mutate({ label: "label", days: 90, password: "the password of the test" })
+  const answer = await change.mutate({ label: "label", days: 90, proof: { password: "the password of the test" } })
   assert.ok(answer.ok)
   assert.deepEqual(
     takeSecret(answer, () => change.reset()),

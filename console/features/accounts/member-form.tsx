@@ -7,15 +7,14 @@ import { ChoiceBox } from "@/components/forms/choice-box"
 import { FormDrawer, FormDrawerBody, FormDrawerCancel, FormDrawerFooter } from "@/components/forms/form-drawer"
 import { Button } from "@/components/ui/button"
 import { Field, FieldDescription, FieldError, FieldLabel } from "@/components/ui/field"
-import { type Busy, OwnPasswordField } from "@/features/accounts/form"
+import { type Busy, OwnProof } from "@/features/accounts/form"
 import { accountsToAdd, memberProblemKey } from "@/features/accounts/group-view"
 import { accountsQuery, memberAdd } from "@/features/accounts/reads"
-import { useOwnPassword } from "@/features/accounts/use-own-password"
+import { useOwnProof } from "@/features/accounts/use-own-proof"
 import { useRefusalFocus } from "@/features/accounts/use-refusal-focus"
 import { useUnmountSignal } from "@/hooks/use-unmount-signal"
 import type { AccountGroup } from "@/lib/api/account-groups"
 import type { Problem } from "@/lib/api/problem"
-import { proofOf } from "@/lib/api/proof"
 import { runSecret } from "@/lib/api/secret-change"
 import { info, saved } from "@/lib/feedback/toast"
 import { inputsEdited, takesDone } from "@/lib/form-close"
@@ -61,7 +60,7 @@ function MemberForm({ group, open, busy, setBusy, onClose }: MemberFormProps) {
   const [account, setAccount] = useState("")
   const [missing, setMissing] = useState(false)
   const [problem, setProblem] = useState<Problem | null>(null)
-  const own = useOwnPassword()
+  const own = useOwnProof()
   // The server asked for the password where the group had another role as the form opened.
   const [asked, setAsked] = useState(false)
   const needsOwn = asked || group.role === "admin"
@@ -79,8 +78,8 @@ function MemberForm({ group, open, busy, setBusy, onClose }: MemberFormProps) {
     setBusy(true)
     setProblem(null)
     const answer = await own
-      .sendWith((mine) =>
-        runSecret(mutateAsync, reset, { group: group.id, account: picked.id, body: needsOwn ? proofOf(mine) : {} }),
+      .sendWith((proof) =>
+        runSecret(mutateAsync, reset, { group: group.id, account: picked.id, body: needsOwn ? proof : {} }),
       )
       .finally(() => setBusy(false))
     if (answer.ok) saved(t("groups.memberAdded", { account: picked.name, name: group.name }))
@@ -136,10 +135,10 @@ function MemberForm({ group, open, busy, setBusy, onClose }: MemberFormProps) {
         <ProblemLines problem={problem} id={problemId} />
         <fieldset disabled={busy} className="flex flex-col gap-4">
           {field}
-          {ready && needsOwn ? <OwnPasswordField own={own} help="groups.memberPasswordHelp" /> : null}
+          {ready && needsOwn ? <OwnProof own={own} help="groups.memberPasswordHelp" /> : null}
         </fieldset>
       </FormDrawerBody>
-      <FormDrawerFooter edited={inputsEdited({ account: "", own: "" }, { account, own: own.value })} sending={busy}>
+      <FormDrawerFooter edited={inputsEdited({ account: "", own: "" }, { account, own: own.typed })} sending={busy}>
         <FormDrawerCancel />
         {ready ? (
           <Button type="submit" disabled={busy} aria-busy={busy}>

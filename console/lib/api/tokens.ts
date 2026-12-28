@@ -9,7 +9,7 @@ import {
   revokeToken as deleteToken,
 } from "./gen/sdk.gen.ts"
 import type * as Gen from "./gen/types.gen.ts"
-import { PROOF_META } from "./proof.ts"
+import { PROOF_META, type ProofPart } from "./proof.ts"
 
 export type TokenRow = Gen.TokenRow
 export type Created = Gen.Created
@@ -21,26 +21,27 @@ export function readTokens(signal?: AbortSignal, send?: typeof fetch): Promise<R
 // The interceptor of client.ts sets the forgery token, so this sets none.
 const SET_ELSEWHERE = {} as { "x-csrf-token": string }
 
-// A new token as the form gives it. `days` is null for a token with no end, and `password` is the current
-// password of the account of the user.
-export type TokenInput = { label?: string; days: number | null; password: string }
+// A new token as the form gives it. `days` is null for a token with no end, and the proof is the one of
+// the user (proof.ts).
+export type TokenInput = { label?: string; days: number | null } & ProofPart
 
-// The body holds the password as the proof (proof.ts), and the label and the days only where they are there.
-function tokenBody({ label, days, password }: TokenInput): Gen.NewToken {
+// The body holds the label and the days only where they are there.
+function tokenBody({ label, days, proof }: TokenInput): Gen.NewToken {
   return {
     ...(label ? { label } : {}),
     ...(days === null ? {} : { expires_in_days: days }),
-    proof: { password },
+    // Each new token needs a proof, so an empty password goes too, and the server refuses it.
+    proof: proof ?? { password: "" },
   }
 }
 
-// The answer holds the token, and the server shows it this once only. Keep the password and the token out of
+// The answer holds the token, and the server shows it this once only. Keep the proof and the token out of
 // every log and every storage.
 export function createToken(token: TokenInput, send?: typeof fetch): Promise<Result<Created>> {
   return call(postToken({ headers: SET_ELSEWHERE, body: tokenBody(token), meta: PROOF_META, fetch: send }))
 }
 
-// A token that acts as `account`. The password is the one of the user, not of that account.
+// A token that acts as `account`. The proof is the one of the user, not of that account.
 export function createAccountToken(account: string, token: TokenInput, send?: typeof fetch): Promise<Result<Created>> {
   return call(
     postAccountToken({

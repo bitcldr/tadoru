@@ -788,6 +788,23 @@ test("a login keeps the count of wrong codes, also over a second read of the ses
   assert.equal(session.get()?.csrf, "token-1")
 })
 
+test("a login of an account with a second factor keeps how many recovery codes are left, also none", async () => {
+  for (const left of [10, 0]) {
+    const { send } = stubFetch(() => json({ ...ADMIN, csrf: "token-1", recovery_codes_left: left }))
+    await logIn({ user: "alice", password: "a long enough passphrase", code: "123456" }, send)
+    assert.equal(session.get()?.recoveryCodesLeft, left)
+    // The read of the session does not have it, and gives other rights.
+    const read = stubFetch(() => json({ ...ADMIN, csrf: "token-1", rights: { admin: true, sections: [], zones: [] } }))
+    await readOwnRights(read.send)
+    assert.equal(session.get()?.rights?.admin, true)
+    assert.equal(session.get()?.recoveryCodesLeft, left)
+  }
+  // The next login, of an account with no factor, does not get it.
+  const { send } = stubFetch(() => json(ADMIN))
+  await logIn({ user: "alice", password: "a long enough passphrase" }, send)
+  assert.equal("recoveryCodesLeft" in (session.get() ?? {}), false)
+})
+
 test("a login with no count of wrong codes, or with 0 or a text, has none", async () => {
   for (const extra of [{}, { wrong_codes_before: 0 }, { wrong_codes_before: "4" }]) {
     const { send } = stubFetch(() => json({ ...ADMIN, ...extra }))
