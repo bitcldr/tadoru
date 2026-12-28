@@ -2324,9 +2324,17 @@ export const show = <ThrowOnError extends boolean = false>(options: Options<Show
 /**
  * Turn the signing of a zone on: write its settings, and make its key where it has none.
  *
+ * A name whose signing ended before by an override can still have a DS record of an old key in the parent
+ * zone or in a cache. The server then refuses the change (`signing-refused`), lists the first ten of these
+ * ends and counts the rest, says how long to wait, and gives a mark for all of them. An admin who looked and
+ * waited sends the change again with that mark as `old_ds_is_gone`. An end that came in between makes another
+ * mark, and the server asks again.
+ *
  * The server signs the zone with that key, and the answer comes once the zone serves its signed version.
- * Read `GET` on this path after it, for the keys and the DS records. Do not add a DS record to the parent
- * zone while its state is `wait`.
+ * Where the settings and the key were in their place already, a change with `old_ds_is_gone` gives its answer
+ * sooner, and the server signs the zone at its next renewal. Read `GET` on this path after it, for the state
+ * of the zone, the keys and the DS records. Do not add a DS record to the parent zone while its state is
+ * `wait`.
  *
  * A key file that is in its place and fits the settings stays, and the zone uses it. With `new_key` the
  * server makes another one, and the old file stays under another name, because the parent zone can name

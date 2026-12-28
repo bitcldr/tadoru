@@ -16816,7 +16816,7 @@
       "put": {
         "tags": ["zones"],
         "summary": "Turn the signing of a zone on: write its settings, and make its key where it has none.",
-        "description": "The server signs the zone with that key, and the answer comes once the zone serves its signed version.\nRead `GET` on this path after it, for the keys and the DS records. Do not add a DS record to the parent\nzone while its state is `wait`.\n\nA key file that is in its place and fits the settings stays, and the zone uses it. With `new_key` the\nserver makes another one, and the old file stays under another name, because the parent zone can name\nits key. That step needs an admin. A held name takes a new key too, with `new_key` and an admin, and\nits hold stays.\n\nSend an `Idempotency-Key`. Without one, a request sent again is a change of its own, and with `new_key`\nit can make one more key. After a refusal that is `signing-refused`, the same key can be sent again once\nits reason is gone. This route takes no `If-Match`, because the server judges what stands when it makes\nthe change.\n\nThis version cannot sign zones yet, so it refuses each request with `signing-refused`. It cannot turn\nthe signing of a zone off either, so `enabled` as `false` is refused too.\n\nRole: `operator` or `admin`, or the right `modify` on `zones`, or the server's own uid or root on the socket.",
+        "description": "A name whose signing ended before by an override can still have a DS record of an old key in the parent\nzone or in a cache. The server then refuses the change (`signing-refused`), lists the first ten of these\nends and counts the rest, says how long to wait, and gives a mark for all of them. An admin who looked and\nwaited sends the change again with that mark as `old_ds_is_gone`. An end that came in between makes another\nmark, and the server asks again.\n\nThe server signs the zone with that key, and the answer comes once the zone serves its signed version.\nWhere the settings and the key were in their place already, a change with `old_ds_is_gone` gives its answer\nsooner, and the server signs the zone at its next renewal. Read `GET` on this path after it, for the state\nof the zone, the keys and the DS records. Do not add a DS record to the parent zone while its state is\n`wait`.\n\nA key file that is in its place and fits the settings stays, and the zone uses it. With `new_key` the\nserver makes another one, and the old file stays under another name, because the parent zone can name\nits key. That step needs an admin. A held name takes a new key too, with `new_key` and an admin, and\nits hold stays.\n\nSend an `Idempotency-Key`. Without one, a request sent again is a change of its own, and with `new_key`\nit can make one more key. After a refusal that is `signing-refused`, the same key can be sent again once\nits reason is gone. This route takes no `If-Match`, because the server judges what stands when it makes\nthe change.\n\nThis version cannot sign zones yet, so it refuses each request with `signing-refused`. It cannot turn\nthe signing of a zone off either, so `enabled` as `false` is refused too.\n\nRole: `operator` or `admin`, or the right `modify` on `zones`, or the server's own uid or root on the socket.",
         "operationId": "turn_signing_on",
         "parameters": [
           {
@@ -16890,7 +16890,7 @@
             }
           },
           "400": {
-            "description": "The id is not the id of a zone, a body that is not JSON, `new_key` with `enabled` as `false`, the request sends `If-Match`, which this route does not take, or a key that does not read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.",
+            "description": "The id is not the id of a zone, a body that is not JSON, `new_key` or `old_ds_is_gone` with `enabled` as `false`, the request sends `If-Match`, which this route does not take, or a key that does not read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -16910,7 +16910,7 @@
             }
           },
           "403": {
-            "description": "The account lacks the right that the route needs (`forbidden`, or `not-permitted` with what is missing), a key file would leave its place or a held name would get a key and the account is not an admin (`forbidden`), or a session cookie came without its forgery token. Nothing of this request changed. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "The account lacks the right that the route needs (`forbidden`, or `not-permitted` with what is missing), a key file would leave its place or a held name would get a key and the account is not an admin (`forbidden`), the signing of the name ended before and an admin has to answer for the old DS records (`forbidden`, with the first ten ends, the count of the rest and no mark, in the detail and in `old_ds_ends`), or a session cookie came without its forgery token. Nothing of this request changed. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -16940,7 +16940,7 @@
             }
           },
           "409": {
-            "description": "The zone cannot be signed as it stands, or this version cannot sign it (`signing-refused`), and the detail says why and what to do. Nothing of this request changed then. Or an earlier change is not at its end (`not-settled`), so send the request again. Or this change is recorded and not at its end (`not-settled`, and the detail says so): read `GET` on this path, and a request with the same key gets its answer. Or other changes sign zones now (`signing-busy`). Or this change failed (`already-refused`). Its new key can be in its place all the same, so read `GET` on this path before you send another request",
+            "description": "The zone cannot be signed as it stands, or this version cannot sign it (`signing-refused`), and the detail says why and what to do. Nothing of this request changed then. That is also the answer where the signing of the name ended before: the detail lists the first ten ends and counts the rest, and it has the mark of all of them for `old_ds_is_gone`. `old_ds_ends` has the same ends, count and mark. Or an earlier change is not at its end (`not-settled`), so send the request again. Or this change is recorded and not at its end (`not-settled`, and the detail says so): read `GET` on this path, and a request with the same key gets its answer. Or other changes sign zones now (`signing-busy`). Or this change failed (`already-refused`). Its new key can be in its place all the same, so read `GET` on this path before you send another request. Or a restore took what became of this change (`outcome-unknown`), so read `GET` on this path, and then send the change with another `Idempotency-Key`",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -25170,6 +25170,49 @@
         "description": "What is known of an old copy. The set is closed.\nA client that meets a word that it does not know, from a later build, shows it as other.",
         "enum": ["unknown", "left", "unread"]
       },
+      "OldDsEnd": {
+        "type": "object",
+        "description": "One end of the signing of a name.",
+        "required": ["action", "at", "command"],
+        "properties": {
+          "action": {
+            "$ref": "#/components/schemas/OverrideAction",
+            "description": "`leave` or `delete`: what ended the signing."
+          },
+          "at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When the server took the change that ended it, in seconds since 1970."
+          },
+          "command": {
+            "type": "string",
+            "description": "The id of that change."
+          }
+        }
+      },
+      "OldDsEnds": {
+        "type": "object",
+        "description": "The earlier ends of the signing of a name for which nothing says that the old DS records are gone.",
+        "required": ["ends", "more"],
+        "properties": {
+          "ends": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OldDsEnd"
+            },
+            "description": "The first ten ends."
+          },
+          "mark": {
+            "type": "string",
+            "description": "The mark of all of these ends, for `old_ds_is_gone`. Absent for an account that is no admin."
+          },
+          "more": {
+            "type": "integer",
+            "description": "How many more ends there are.",
+            "minimum": 0
+          }
+        }
+      },
       "OverrideAction": {
         "type": "string",
         "description": "A way of an override.",
@@ -25428,6 +25471,17 @@
             "type": ["integer", "null"],
             "description": "The line. Present for a failure that came from parsing a file.",
             "minimum": 0
+          },
+          "old_ds_ends": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/OldDsEnds",
+                "description": "The earlier ends of the signing of the name, of `PUT /api/zones/{id}/signing`. Present where an\nadmin has to answer for the old DS records: on the `409 signing-refused` that asks for the answer,\nand on the `403 forbidden` of an account that is no admin. Absent on every other answer."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "setting": {
             "type": ["string", "null"],
@@ -28375,6 +28429,13 @@
           "new_key": {
             "type": "boolean",
             "description": "Make a new key also where a key file is in its place, and keep that file under another name. It\nneeds an admin then."
+          },
+          "old_ds_is_gone": {
+            "type": "string",
+            "description": "The answer that the DS records of each earlier key of the name are gone: the mark that the refusal\n`signing-refused` gave with the list of the earlier ends, as 32 hex digits in lower case. It counts for\nthis change and for the ends of that list alone. It needs an admin. Send it only after you looked at the\nparent zone and waited as long as the refusal says, because the server cannot see what a cache\nstill has. A name that waits for no answer refuses it.",
+            "maxLength": 32,
+            "minLength": 32,
+            "pattern": "^[0-9a-f]{32}$"
           },
           "signature_days": {
             "type": ["integer", "null"],

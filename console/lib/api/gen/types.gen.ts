@@ -6645,6 +6645,42 @@ export type OldCopyHealth = {
 export type OldCopyState = 'unknown' | 'left' | 'unread';
 
 /**
+ * One end of the signing of a name.
+ */
+export type OldDsEnd = {
+    /**
+     * `leave` or `delete`: what ended the signing.
+     */
+    action: OverrideAction;
+    /**
+     * When the server took the change that ended it, in seconds since 1970.
+     */
+    at: number;
+    /**
+     * The id of that change.
+     */
+    command: string;
+};
+
+/**
+ * The earlier ends of the signing of a name for which nothing says that the old DS records are gone.
+ */
+export type OldDsEnds = {
+    /**
+     * The first ten ends.
+     */
+    ends: Array<OldDsEnd>;
+    /**
+     * The mark of all of these ends, for `old_ds_is_gone`. Absent for an account that is no admin.
+     */
+    mark?: string;
+    /**
+     * How many more ends there are.
+     */
+    more: number;
+};
+
+/**
  * A way of an override.
  */
 export type OverrideAction = 'serve' | 'leave' | 'delete';
@@ -6850,6 +6886,7 @@ export type Problem = {
      * The line. Present for a failure that came from parsing a file.
      */
     line?: number | null;
+    old_ds_ends?: OldDsEnds | null;
     /**
      * The setting, as it is spelled in the file. This is the field a web
      * interface puts the message next to. Where `detail` is fixed words for a body that names
@@ -9674,6 +9711,14 @@ export type SigningAsked = {
      * needs an admin then.
      */
     new_key?: boolean;
+    /**
+     * The answer that the DS records of each earlier key of the name are gone: the mark that the refusal
+     * `signing-refused` gave with the list of the earlier ends, as 32 hex digits in lower case. It counts for
+     * this change and for the ends of that list alone. It needs an admin. Send it only after you looked at the
+     * parent zone and waited as long as the refusal says, because the server cannot see what a cache
+     * still has. A name that waits for no answer refuses it.
+     */
+    old_ds_is_gone?: string;
     /**
      * How many days a signature lasts.
      */
@@ -19723,7 +19768,7 @@ export type TurnSigningOnData = {
 
 export type TurnSigningOnErrors = {
     /**
-     * The id is not the id of a zone, a body that is not JSON, `new_key` with `enabled` as `false`, the request sends `If-Match`, which this route does not take, or a key that does not read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.
+     * The id is not the id of a zone, a body that is not JSON, `new_key` or `old_ds_is_gone` with `enabled` as `false`, the request sends `If-Match`, which this route does not take, or a key that does not read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.
      */
     400: Problem;
     /**
@@ -19731,7 +19776,7 @@ export type TurnSigningOnErrors = {
      */
     401: Problem;
     /**
-     * The account lacks the right that the route needs (`forbidden`, or `not-permitted` with what is missing), a key file would leave its place or a held name would get a key and the account is not an admin (`forbidden`), or a session cookie came without its forgery token. Nothing of this request changed. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * The account lacks the right that the route needs (`forbidden`, or `not-permitted` with what is missing), a key file would leave its place or a held name would get a key and the account is not an admin (`forbidden`), the signing of the name ended before and an admin has to answer for the old DS records (`forbidden`, with the first ten ends, the count of the rest and no mark, in the detail and in `old_ds_ends`), or a session cookie came without its forgery token. Nothing of this request changed. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     403: Problem;
     /**
@@ -19743,7 +19788,7 @@ export type TurnSigningOnErrors = {
      */
     408: Problem;
     /**
-     * The zone cannot be signed as it stands, or this version cannot sign it (`signing-refused`), and the detail says why and what to do. Nothing of this request changed then. Or an earlier change is not at its end (`not-settled`), so send the request again. Or this change is recorded and not at its end (`not-settled`, and the detail says so): read `GET` on this path, and a request with the same key gets its answer. Or other changes sign zones now (`signing-busy`). Or this change failed (`already-refused`). Its new key can be in its place all the same, so read `GET` on this path before you send another request
+     * The zone cannot be signed as it stands, or this version cannot sign it (`signing-refused`), and the detail says why and what to do. Nothing of this request changed then. That is also the answer where the signing of the name ended before: the detail lists the first ten ends and counts the rest, and it has the mark of all of them for `old_ds_is_gone`. `old_ds_ends` has the same ends, count and mark. Or an earlier change is not at its end (`not-settled`), so send the request again. Or this change is recorded and not at its end (`not-settled`, and the detail says so): read `GET` on this path, and a request with the same key gets its answer. Or other changes sign zones now (`signing-busy`). Or this change failed (`already-refused`). Its new key can be in its place all the same, so read `GET` on this path before you send another request. Or a restore took what became of this change (`outcome-unknown`), so read `GET` on this path, and then send the change with another `Idempotency-Key`
      */
     409: Problem;
     /**
