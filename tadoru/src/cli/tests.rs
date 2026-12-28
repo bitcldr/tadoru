@@ -325,6 +325,9 @@ mod rollback_damaged;
 /// `config rollback` with the server stopped, over the first updates of a zone.
 #[cfg(target_os = "linux")]
 mod rollback_serials;
+#[cfg(debug_assertions)]
+#[cfg(target_os = "linux")]
+mod saved;
 /// A staged password of a change of the PKCS #12 file stops a backup, a restore over it, a restore
 /// of an archive that holds one, and `tadoru secret` with the server stopped until a settle.
 #[cfg(debug_assertions)]

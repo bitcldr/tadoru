@@ -241,8 +241,11 @@ fn key_of(roots: &Roots) -> Vec<u8> {
 #[cfg(debug_assertions)]
 #[test]
 fn a_run_with_the_passphrase_finishes_a_publication_of_a_run_without_it() {
+    // Each run starts from the same node, which one make gives.
+    let (dir, roots, archive, passphrase) = archived_with_a_key();
+    let node = super::saved::Saved::of(dir.path());
     for act in 0..state::publish::ACTS_OF_A_PUBLICATION {
-        let (_dir, roots, archive, passphrase) = archived_with_a_key();
+        node.put_back();
         state::publish::stop_after_act(act);
         let stopped = restore(&roots, &archive, None, true, "0.1.0");
         if let Err(error) = &stopped {
@@ -288,10 +291,13 @@ fn a_run_with_the_passphrase_finishes_a_publication_of_a_run_without_it() {
 #[test]
 fn a_run_again_finishes_its_publication_and_builds_nothing() {
     use std::os::unix::fs::MetadataExt as _;
+    // Each run starts from the same node, which one make gives.
+    let (dir, roots, archive, passphrase) = archived_with_a_key();
+    let node = super::saved::Saved::of(dir.path());
     for with_it in [true, false] {
         let mut marked = Vec::new();
         for act in 0..state::publish::ACTS_OF_A_PUBLICATION {
-            let (_dir, roots, archive, passphrase) = archived_with_a_key();
+            node.put_back();
             let given = with_it.then_some(passphrase.as_path());
             state::publish::stop_after_act(act);
             let stopped = restore(&roots, &archive, given, true, "0.1.0");
@@ -368,8 +374,11 @@ fn a_run_that_finishes_a_publication_cleans_the_zones_first() {
     use crate::cli::restore::restore_reporting;
     use zone_store::secondary_copies::{RestoreFault, fail_next_restore_delete_at};
     let mut marked = 0;
+    // Each run starts from the same node, which one make gives.
+    let (dir, roots, archive, passphrase) = archived_with_a_key();
+    let node = super::saved::Saved::of(dir.path());
     for act in 0..state::publish::ACTS_OF_A_PUBLICATION {
-        let (_dir, roots, archive, passphrase) = archived_with_a_key();
+        node.put_back();
         let root = &roots.state.path;
         state::publish::stop_after_act(act);
         let stopped = restore(&roots, &archive, Some(&passphrase), true, "0.1.0");
@@ -651,7 +660,7 @@ fn a_restore_waits_for_an_account_command_to_end() {
 #[test]
 fn an_account_command_runs_beside_the_claim_of_the_state_root() {
     let (_dir, roots, _archive) = archived();
-    let _server = crate::cli::tests::owned(&roots.state.path);
+    let _server = crate::cli::tests::held_as_server(&roots.state.path);
     for answer in both(&roots) {
         answer.unwrap();
     }
