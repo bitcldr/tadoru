@@ -661,26 +661,33 @@ fn a_step_is_not_decided_once_a_look_takes_it_back() {
 #[test]
 fn a_look_waits_for_the_decision_that_is_on_its_way() {
     let (zone, server) = begun();
-    let server = Arc::new(server);
+    let (zone, server) = (std::rc::Rc::new(zone), Arc::new(server));
     let before = stands(&zone, &server);
     let look = server.look(&zone.file());
     let (own, wait) = (Arc::clone(&server), look.waits[0].clone());
+    let disk = std::rc::Rc::clone(&zone);
     let (tells, told) = std::sync::mpsc::channel();
     IN_WRITE.set(Some(Box::new(move || {
         let is_held = own.manager.renewal_marks.old_seen.is_held();
         assert!(is_held, "a mark can come before the decision");
+        let (command, _) = disk.steps().pop().unwrap();
         let sees = std::thread::spawn(move || {
             drop(own.manager.zones().signing().saw_old(&wait));
-            own.on_basis(|store, _| store.read_all()).signing.decisions
+            let mut decisions = own
+                .on_basis(|store, _| store.read_all())
+                .signing
+                .decisions
+                .into_iter();
+            // A slow thread finds no decision once the step ended. The ledger has that end before the decision
+            // goes, so it is read after the decisions.
+            decisions.any(|one| one.command.as_str() == command)
+                || own.state(&command) != CommandState::Received
         });
         tells.send(sees).unwrap();
     })));
     let taken = server.step(&look);
     let sees = told.try_recv().expect("no look came in the write");
-    let decisions = sees.join().unwrap();
-    let (command, _) = zone.steps().pop().unwrap();
-    let is_there = decisions.iter().any(|one| one.command.as_str() == command);
-    assert!(is_there, "the mark came before the decision");
+    assert!(sees.join().unwrap(), "the mark came before the decision");
     let signing = server.manager.zones().signing();
     if let Err(refused) = taken {
         let is_open = matches!(refused, NotRolled::Keys(CommandError::NotSettled { .. }));
@@ -691,6 +698,8 @@ fn a_look_waits_for_the_decision_that_is_on_its_way() {
         failed(&zone, &server, &before);
     }
     assert_eq!(zone.stage(), RolloverStage::ZskReplaced);
+    // The way of a failed step took the mark away. So it stands here again in each way.
+    drop(signing.saw_old(&look.waits[0]));
     let next = server.look(&zone.file());
     server.step(&next).unwrap();
     assert_eq!(zone.stage(), RolloverStage::Idle);
