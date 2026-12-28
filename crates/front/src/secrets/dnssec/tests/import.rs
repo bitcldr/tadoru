@@ -62,6 +62,7 @@ fn a_cut_import_leaves_the_key_in_its_prepared_file_alone() {
         key: signer::Import::read_from(&mut pem.as_bytes()).unwrap(),
         algorithm: None,
         may_replace: true,
+        first_write: None,
     };
     let id = config::CommandId::new("the-import").unwrap();
     let done = manager.stopped().import_key(&id, &by, import);

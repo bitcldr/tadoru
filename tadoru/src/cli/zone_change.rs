@@ -510,7 +510,7 @@ fn kind_of(answer: &Answer) -> Option<String> {
 
 /// Whether a 503 of this type says that its try wrote nothing. A 503 with no type is the bound of the
 /// request, and the write behind it can go on. Each other type can be about this run's own change.
-fn wrote_nothing(answer: &Answer) -> bool {
+pub(super) fn wrote_nothing(answer: &Answer) -> bool {
     matches!(
         kind_of(answer).as_deref(),
         Some(

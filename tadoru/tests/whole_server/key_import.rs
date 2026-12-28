@@ -309,7 +309,7 @@ fn a_key_comes_over_the_socket_and_shows_nowhere() {
     let (status, made) = post(&root, &named, second.pem.as_bytes());
     assert_eq!(status, 200, "{made}");
     assert!(made.contains(r#""outcome":"made""#), "{made}");
-    assert!(made.contains("backup-needs-passphrase"), "{made}");
+    assert!(made.contains("backup_needs_passphrase"), "{made}");
     let before = std::fs::read(place.join("keys.toml")).expect("the key file");
     // The same key in DER is the same request.
     let der = base64::engine::general_purpose::STANDARD.decode(second.body());
@@ -318,6 +318,14 @@ fn a_key_comes_over_the_socket_and_shows_nowhere() {
     let (status, other) = post(&root, &named, third.pem.as_bytes());
     assert_eq!(status, 422, "{other}");
     assert!(other.contains("names another command"), "{other}");
+    // Another algorithm with the same header is the same command too.
+    let random = ring::rand::SystemRandom::new();
+    let edwards = ring::signature::Ed25519KeyPair::generate_pkcs8(&random).expect("a key");
+    let path = "/api/zones/example-test/signing/keys/import?algorithm=ed25519";
+    let socket = root.node.socket();
+    let (status, _, refused) = lists::request(&socket, "POST", path, &named, edwards.as_ref());
+    assert_eq!(status, 422, "{refused}");
+    assert!(refused.contains("names another command"), "{refused}");
     assert!(std::fs::read(place.join("keys.toml")).expect("the key file") == before);
     all.push_str(&made);
     all.push_str(&other);

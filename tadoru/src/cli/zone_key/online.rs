@@ -2,6 +2,7 @@
 //! `POST` on its key import, over the socket. The server makes the key and the signatures, and it judges
 //! what stands at the zone.
 
+use hyper::Method;
 use serde_json::{Value, json};
 use zeroize::Zeroizing;
 use zone::ZoneId;
@@ -9,8 +10,10 @@ use zone::ZoneId;
 use super::{DenialKind, KeyAlgorithm, Settings, held_steps};
 use crate::cli::asking;
 use crate::cli::random_key;
-use crate::cli::zone_change::{Gave, Waits, named, tries};
+use crate::cli::secret::online::Online;
+use crate::cli::zone_change::{Gave, Waits, named, tries, wrote_nothing};
 use crate::cli::zone_command::zone_signing::{lines, online as shown};
+use crate::socket::held::{ANSWER_LIMIT, Answered, Unanswered};
 use crate::socket::{Answer, Running};
 
 /// The word of `algorithm` in the routes.
@@ -153,6 +156,13 @@ fn said(id: &ZoneId, body: &str) -> Result<(String, bool), String> {
             )
         }
         Some("in_place_before") => format!("zone {id}: the key that was in its place stays"),
+        Some("not_in_place") => {
+            let why = problem.unwrap_or_else(|| String::from("the server gave no reason"));
+            return Err(format!(
+                "{why}. The settings of the signing can be in force. Run `tadoru zone signing show {id}`, \
+                 which says what stands now"
+            ));
+        }
         // A word of a later server is no success that this build knows.
         _ => {
             let why = problem.unwrap_or_else(|| String::from("the server gave no reason"));
@@ -183,18 +193,50 @@ fn next(now: &Value) -> Option<String> {
     })
 }
 
-/// Give the zone the key that `key` reads, over the socket. It reads the key after the server showed the
-/// signing of the zone. Each try of a run has the same key of its command, so one run imports once.
+/// The answer of a request on the connection of `server`.
+fn answer_of(answered: Answered) -> Answer {
+    Answer {
+        status: answered.status,
+        tag: None,
+        retry_after: answered.retry_after,
+        body: String::from_utf8_lossy(&answered.body).into_owned(),
+    }
+}
+
+fn why_unanswered(unanswered: Unanswered) -> String {
+    match unanswered {
+        Unanswered::NotSent(why) | Unanswered::MayHaveLeft(why) => why,
+    }
+}
+
+/// [`shown`] over the connection of `server`.
+fn shown_over(server: &mut Online, id: &ZoneId) -> Result<Value, String> {
+    let route = format!("/api/zones/{id}/signing");
+    let answered = server.ask(Method::GET, &route, None, ANSWER_LIMIT);
+    let answer = answer_of(answered.map_err(why_unanswered)?);
+    if !answer.ok() {
+        return Err(answer.problem());
+    }
+    serde_json::from_str(&answer.body)
+        .map_err(|error| format!("the answer of the server is not JSON this build reads: {error}"))
+}
+
+/// Give the zone the key that `key` reads, over the socket. `connect` gives a connection to a process
+/// that it judged to be the server of the state root. The key is read after that process showed the
+/// signing of the zone, and it goes over that connection. Each later connection is judged again. Each
+/// try of a run has the same key of its command, so one run imports once.
 pub(super) fn import(
-    server: &Running,
+    connect: &mut dyn FnMut() -> Result<Online, String>,
     id: &ZoneId,
     algorithm: Option<KeyAlgorithm>,
     key: impl FnOnce() -> Result<Zeroizing<Vec<u8>>, String>,
     waits: Waits,
     report: &mut dyn FnMut(&str),
 ) -> Result<String, String> {
-    shown(server, id)
-        .map_err(|why| format!("nothing changed: {why}. Nothing was read from the key"))?;
+    let unread = |why| format!("nothing changed: {why}. Nothing was read from the key");
+    let mut server = connect().map_err(unread)?;
+    shown_over(&mut server, id).map_err(unread)?;
+    let mut kept = Some(server);
     let octets = key()?;
     let mut route = format!("/api/zones/{id}/signing/keys/import");
     if let Some(algorithm) = algorithm {
@@ -207,14 +249,32 @@ pub(super) fn import(
         report,
         "Sending it again with the same key of the command, which answers what a try that landed got",
         || {
-            let got = asking(server.change_keyed_bytes("POST", &route, &octets, None, &command))
+            let send = |server: &mut Online| {
+                server.post_file(&route, octets.clone(), &command, ANSWER_LIMIT)
+            };
+            // The connection that was judged before the key was read. The server can have closed it
+            // since then, and nothing went over it then.
+            let first = match kept.take().map(|mut server| send(&mut server)) {
+                Some(Err(Unanswered::NotSent(_))) | None => None,
+                Some(sent) => Some(sent),
+            };
+            let sent = match first {
+                Some(sent) => sent,
+                None => connect().map(|mut server| send(&mut server))?,
+            };
+            let got = sent
+                .map(answer_of)
+                .map_err(why_unanswered)
                 .and_then(settled)
                 // An earlier try of this run can hold the one place of the imports.
                 .and_then(|answer| match is_unsure && answer.status == 429 {
                     true => Err(named(&answer)),
                     false => Ok(answer),
                 });
-            is_unsure |= got.as_ref().map_or(true, |answer| answer.status >= 500);
+            // A `503` that wrote nothing leaves no doubt of its own. A doubt of an earlier try stays.
+            is_unsure |= got.as_ref().map_or(true, |answer| {
+                answer.status >= 500 && !(answer.status == 503 && wrote_nothing(answer))
+            });
             got
         },
         true,
@@ -225,8 +285,15 @@ pub(super) fn import(
         return Err(refused_import(id, &answer, lost));
     }
     let (first, is_whole) = imported(id, &answer.body)?;
-    let now = shown(server, id).ok();
-    let said = match now.and_then(|now| Some((next(&now)?, lines(&now)?))) {
+    let first = match lost {
+        true => format!(
+            "A try of this run got no answer, so this is the result of the command of this run. It is \
+             not the state of now, which follows.\n{first}"
+        ),
+        false => first,
+    };
+    let now = connect().and_then(|mut server| shown_over(&mut server, id));
+    let said = match now.ok().and_then(|now| Some((next(&now)?, lines(&now)?))) {
         Some((next, lines)) => format!("{first}\n{}{next}", lines.join("\n")),
         None => format!(
             "{first}\nThe signing of the zone did not read. Run `tadoru zone signing show {id}`"
@@ -289,6 +356,13 @@ fn imported(id: &ZoneId, body: &str) -> Result<(String, bool), String> {
             format!("zone {id}: this key is in its place already, so nothing changed")
         }
         Some("in_place_before") => format!("zone {id}: the key that was in its place stays"),
+        Some("not_in_place") => {
+            let why = problem.unwrap_or("the server gave no reason");
+            return Err(format!(
+                "{why}. Keep your key file, and run `tadoru zone signing show {id}`, which says what \
+                 stands now"
+            ));
+        }
         _ => {
             let why = problem.unwrap_or("the server gave no reason");
             return Err(format!("{why}. {}", import_not_known(id)));

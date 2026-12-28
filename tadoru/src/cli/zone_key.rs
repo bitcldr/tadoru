@@ -23,7 +23,7 @@ use zone::{PolicyAlgorithm, ZoneId};
 
 use super::zone_signing::{WAY_OUT, lines, shown_of};
 use super::{acting, command_id_of, restore_finished, whoami, zone_id};
-use crate::cli::secret::{euid, refusal_of_root};
+use crate::cli::secret::{euid, refusal_of_root, server_of_root};
 use crate::cli::tsig::input::no_terminal;
 use crate::cli::zone_change::Waits;
 use crate::cli::{Roots, answering, claim, open};
@@ -202,9 +202,9 @@ pub(super) fn import(
 ) -> Result<String, String> {
     let id = zone_id(zone)?;
     is_open()?;
-    if let Some(server) = answering(roots)? {
+    if answering(roots)?.is_some() {
         return online::import(
-            &server,
+            &mut || server_of_root(roots).map_err(|stop| stop.text),
             &id,
             algorithm,
             || octets(file, input, notes),
@@ -226,6 +226,7 @@ pub(super) fn import(
         key,
         algorithm: algorithm.map(KeyAlgorithm::of_key),
         may_replace: true,
+        first_write: None,
     };
     let command = stopped.command("signing-import")?;
     let done = stopped

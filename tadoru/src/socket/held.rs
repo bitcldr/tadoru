@@ -62,6 +62,8 @@ impl Buf for Wiped {
 /// An answer: its status, and its body in a buffer that is wiped at its drop.
 pub(crate) struct Answered {
     pub(crate) status: u16,
+    /// The seconds that `Retry-After` asked for, where it gave a whole number.
+    pub(crate) retry_after: Option<u64>,
     pub(crate) body: Zeroizing<Vec<u8>>,
 }
 
@@ -108,6 +110,9 @@ impl Cause {
         }
     }
 }
+
+/// The body of a request, and the key of its command where the body is a file.
+type Sent<'a> = (Option<Zeroizing<Vec<u8>>>, Option<&'a str>);
 
 /// A connection to the process that answers on the socket.
 pub(crate) struct Held {
@@ -210,13 +215,28 @@ impl Held {
         body: Option<Zeroizing<Vec<u8>>>,
         limit: usize,
     ) -> Result<Answered, Unanswered> {
-        let asked = self.asked(method, route, body, limit).await;
+        let asked = self.asked(method, route, (body, None), limit).await;
+        asked.map_err(|failed| failed.unanswered)
+    }
+
+    /// `POST` the file `body`, as its octets, with `key` as the key of the command. The rest is as
+    /// [`Held::ask`] says.
+    pub(crate) async fn post_file(
+        &mut self,
+        route: &str,
+        body: Zeroizing<Vec<u8>>,
+        key: &str,
+        limit: usize,
+    ) -> Result<Answered, Unanswered> {
+        let sent = (Some(body), Some(key));
+        let asked = self.asked(hyper::Method::POST, route, sent, limit).await;
         asked.map_err(|failed| failed.unanswered)
     }
 
     /// The answer of `GET route`, as [`Held::ask`] gives it, or what ended the request.
     pub(crate) async fn read(&mut self, route: &str, limit: usize) -> Result<Answered, Cause> {
-        let asked = self.asked(hyper::Method::GET, route, None, limit).await;
+        let get = hyper::Method::GET;
+        let asked = self.asked(get, route, (None, None), limit).await;
         asked.map_err(|failed| failed.cause)
     }
 
@@ -224,7 +244,7 @@ impl Held {
         &mut self,
         method: hyper::Method,
         route: &str,
-        body: Option<Zeroizing<Vec<u8>>>,
+        sent: Sent<'_>,
         limit: usize,
     ) -> Result<Answered, Failed> {
         let outcome = match self.pump {
@@ -232,7 +252,7 @@ impl Held {
                 "{}: the connection ended before this",
                 self.path.display()
             ))),
-            Some(_) => self.exchange(method, route, body, limit).await,
+            Some(_) => self.exchange(method, route, sent, limit).await,
         };
         if outcome.is_err() {
             self.close().await;
@@ -244,7 +264,7 @@ impl Held {
         &mut self,
         method: hyper::Method,
         route: &str,
-        body: Option<Zeroizing<Vec<u8>>>,
+        (body, key): Sent<'_>,
         limit: usize,
     ) -> Result<Answered, Failed> {
         let path = self.path.display().to_string();
@@ -253,7 +273,14 @@ impl Held {
             .uri(route)
             .header(hyper::header::HOST, "localhost");
         if body.is_some() {
-            request = request.header(hyper::header::CONTENT_TYPE, "application/json");
+            let content = match key {
+                Some(_) => "application/octet-stream",
+                None => "application/json",
+            };
+            request = request.header(hyper::header::CONTENT_TYPE, content);
+        }
+        if let Some(key) = key {
+            request = request.header("idempotency-key", key);
         }
         let request = request
             .body(http_body_util::Full::new(
@@ -294,6 +321,11 @@ impl Held {
                 }
             };
             let status = response.status().as_u16();
+            let retry_after = response
+                .headers()
+                .get(hyper::header::RETRY_AFTER)
+                .and_then(|value| value.to_str().ok())
+                .and_then(|value| value.trim().parse().ok());
             let mut incoming = http_body_util::Limited::new(response.into_body(), limit);
             // The answer goes into one buffer of its largest size, so no growth leaves a copy.
             let mut body = Zeroizing::new(Vec::with_capacity(limit));
@@ -309,7 +341,11 @@ impl Held {
                     body.extend_from_slice(&data);
                 }
             }
-            Ok(Answered { status, body })
+            Ok(Answered {
+                status,
+                retry_after,
+                body,
+            })
         })
         .await;
         match sent {

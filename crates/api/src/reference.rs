@@ -373,7 +373,12 @@ fn answers(operation: &Value) -> String {
 
 /// A worked call, and what it answers with.
 fn example(method: &str, path: &str, operation: &Value) -> String {
-    let credential = if open(operation) {
+    // The import of a key takes no credential, and its body is the key file. The call reads that file,
+    // so the key stands in no argument and in no history of a shell.
+    let takes_key_file = operation
+        .get("operationId")
+        .is_some_and(|id| id == "import_signing_key");
+    let credential = if open(operation) || takes_key_file {
         String::new()
     } else if cookie_only(operation) && method == "get" {
         // A read needs no forgery token, and the read of the session is how a page gets it back.
@@ -409,7 +414,9 @@ fn example(method: &str, path: &str, operation: &Value) -> String {
         } else {
             serde_json::to_string(example).unwrap_or_default()
         };
-        if media.starts_with("text/") {
+        if takes_key_file {
+            curl.push_str("  --data-binary @key.pem \\\n");
+        } else if media.starts_with("text/") {
             curl.push_str(&format!("  --data-binary $'{}' \\\n", escaped(&body)));
         } else {
             curl.push_str(&format!("  -d '{body}' \\\n"));
@@ -880,6 +887,20 @@ description says which. `x-max-bytes` counts bytes, where `maxLength` counts cha
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+
+    /// The example of the import of a key sends the file of the key with no credential. Break: it has
+    /// the token, which the route refuses, or the key is an argument of the command.
+    #[test]
+    fn the_example_of_the_key_import_reads_the_key_from_its_file() {
+        let page = page();
+        let (_, section) = page
+            .split_once("\n### POST /api/zones/{id}/signing/keys/import\n")
+            .expect("the section of the route");
+        let example = section.split("```").nth(1).expect("the call");
+        assert!(!example.contains("$A"), "{example}");
+        assert!(!example.contains(" -d "), "{example}");
+        assert!(example.contains("--data-binary @key.pem"), "{example}");
+    }
 
     /// The page in `docs/server/` is what this build renders.
     ///

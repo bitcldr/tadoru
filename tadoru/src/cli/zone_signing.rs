@@ -490,6 +490,9 @@ fn warning_words(code: &str, warning: &Value, answer: &Value) -> String {
             "the table [signing] of the zone asks for other keys than its key file has, so the server \
              makes no new signed version. Put the table back before the signatures end",
         ),
+        "backup_needs_passphrase" => {
+            String::from("the server holds a key file of the zone, so a backup needs a passphrase")
+        }
         other => other.to_owned(),
     }
 }

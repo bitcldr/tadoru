@@ -3802,7 +3802,10 @@ curl -s -X PUT --unix-socket $S -H "$A" \
     "outcome": "made",
     "tag": 60485
   },
-  "revision": 12
+  "revision": 12,
+  "warnings": [
+    "backup_needs_passphrase"
+  ]
 }
 ```
 
@@ -3819,8 +3822,12 @@ signed version. A zone that asks for none, and a zone whose name is held, get th
 key file that is in place stays under another name. A zone that is signed takes no key.
 
 Send an `Idempotency-Key`. A repeat with the same key and the same key file gets the answer of the
-first request, and another key file with it is refused. The change shows in the audit, and makes
-no revision.
+first request, and another key file or another algorithm with it is refused. That answer says what the
+first request did, and not what stands now, so read `GET` on the signing of the zone and the audit
+before a new import. The change shows in the audit, and makes no revision.
+
+Where the change did not begin within the time of the request, it does not begin later, and the answer
+is `out-of-time`. A change that began goes on to its end.
 
 This version cannot sign zones yet, so it refuses each request with `signing-refused`.
 
@@ -3847,12 +3854,12 @@ have no such route.
 | 422 | [`Problem`](#schema-problem) as `application/problem+json` | The body gives no key that the zone can take (`invalid-key`), and the detail says why. Or the command id names another command |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Another import runs (`busy`). Send the request again after `Retry-After`. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | The store of the state failed. It is not known if the change came, so read `GET` on the signing of the zone |
-| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The zones are not published yet, too many changes wait, the change did not settle inside the write timeout and goes on (`still-writing`), or the server is stopping. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The zones are not published yet, too many changes wait, the change did not begin within the write timeout and this request changes nothing (`out-of-time`), it began and goes on (`still-writing`), or the server is stopping. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
 
 ```bash
-curl -s -X POST --unix-socket $S -H "$A" \
+curl -s -X POST --unix-socket $S \
   -H 'content-type: application/octet-stream' \
-  -d '"-----BEGIN PRIVATE KEY-----\n...\n-----END PRIVATE KEY-----\n"' \
+  --data-binary @key.pem \
   http://localhost/api/zones/{id}/signing/keys/import
 ```
 
@@ -3864,7 +3871,7 @@ curl -s -X POST --unix-socket $S -H "$A" \
     "tag": 60485
   },
   "warnings": [
-    "backup-needs-passphrase"
+    "backup_needs_passphrase"
   ]
 }
 ```
@@ -11193,7 +11200,7 @@ One of `made`, `in_place_before`, `not_in_place`, `not_known`.
 
 A later server can add a value.
 
-One of `backup-needs-passphrase`.
+One of `backup_needs_passphrase`.
 
 <a id="schema-signingstate"></a>
 
@@ -11233,7 +11240,7 @@ What the change did. A repeat with the same `Idempotency-Key` gets the same.
 What a warning is about. A later server can add a value, so a client accepts one that it does not
 know.
 
-One of `facts_unknown`, `no_proof_of_time`, `expire_too_long`, `retired_keys`, `other_key_file`, `other_policy`.
+One of `facts_unknown`, `no_proof_of_time`, `expire_too_long`, `retired_keys`, `other_key_file`, `other_policy`, `backup_needs_passphrase`.
 
 <a id="schema-signingwarningrow"></a>
 

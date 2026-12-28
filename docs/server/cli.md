@@ -1432,8 +1432,15 @@ While the server runs, the command sends the key to the server over the socket, 
 place. Run it as the user of the server or as root. It reads the key after the server showed the signing of the
 zone. If the answer of the server is lost, the command sends the same request again, and the key comes into its
 place once. Keep your key file until the import is done. If the command says that it is not known if the key came
-into its place, run `tadoru zone signing show <zone-id>`. Another run of the import is safe, because it changes
-nothing where the key is in its place.
+into its place, run `tadoru zone signing show <zone-id>`.
+
+The command asks who answers on the socket before it reads the key. That process must run as the owner of the
+state root, and it must hold the lock of that state root. Otherwise the command sends nothing to it.
+
+The server does not begin an import after the time of its request, which is 20 seconds. An answer that
+follows a lost one is the result of that run, and not the state of now. Before a new run of the import, run
+`tadoru zone signing show <zone-id>` and read the audit. A new run is a new change, and it can take the
+place of a key that another person imported in between.
 
 With the server stopped, run the command as the user that owns the state root, as in `sudo -u tadoru tadoru
 zone signing import`. For each other user, also for root, it refuses, because the server cannot open a key file

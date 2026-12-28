@@ -134,7 +134,7 @@ pub struct SigningTurnedOn {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 pub enum SigningKeyWarning {
     /// The server holds a key file from now on, so a backup needs a passphrase.
-    #[serde(rename = "backup-needs-passphrase")]
+    #[serde(rename = "backup_needs_passphrase")]
     BackupNeedsPassphrase,
 }
 
@@ -217,6 +217,11 @@ impl SigningTurnedOn {
             algorithm: None,
             retired: None,
         };
+        // A key that did not come into its place leaves nothing new for a backup.
+        let warnings = match outcome {
+            SigningKeyOutcome::NotInPlace => Vec::new(),
+            _ => vec![SigningKeyWarning::BackupNeedsPassphrase],
+        };
         if let KeyOutcome::Made {
             tag,
             algorithm,
@@ -231,7 +236,7 @@ impl SigningTurnedOn {
             revision: done.revision,
             key,
             problem,
-            warnings: Vec::new(),
+            warnings,
         }
     }
 }
@@ -276,7 +281,7 @@ impl SigningTurnedOn {
             body = SigningTurnedOn,
             description = "The change ran. A key that does not apply is absent, never null. With `not_in_place` and `not_known` the change is no success, and `problem` says what did not happen. The new settings can be in force then, so this is no refusal",
             headers(("cache-control" = String, description = "`no-store`")),
-            example = json!({"revision": 12, "key": {"outcome": "made", "tag": 60485, "algorithm": "ecdsap256sha256"}}),
+            example = json!({"revision": 12, "key": {"outcome": "made", "tag": 60485, "algorithm": "ecdsap256sha256"}, "warnings": ["backup_needs_passphrase"]}),
         ),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "The id is not the id of a zone, a body that is not JSON, `new_key` with `enabled` as `false`, the request sends `If-Match`, which this route does not take, or a key that does not read"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows, and not the server's own uid or root on the socket"),
@@ -431,12 +436,12 @@ fn in_the_log(id: &ZoneId, words: &str) {
     tracing::warn!(
         zone = id.as_str(),
         error = words,
-        "the signing of a zone was not turned on as asked, and the answer leaves out why"
+        "a change of the signing of a zone did not come as asked, and the answer leaves out why"
     );
 }
 
 /// The answer to a change that is recorded and not at its end.
-fn goes_on(again: SentAgain) -> Problem {
+fn goes_on(id: &ZoneId, again: SentAgain) -> Problem {
     let next = match again {
         SentAgain::ByKey | SentAgain::AsItWas => {
             "Then send this request again with the same Idempotency-Key, which gets its answer"
@@ -448,7 +453,7 @@ fn goes_on(again: SentAgain) -> Problem {
     };
     Problem::not_settled(format!(
         "this change is recorded and goes on, so its settings and its new key can still come. Read the \
-         signing of the zone with GET on this path. {next}"
+         signing of the zone with GET /api/zones/{id}/signing. {next}"
     ))
 }
 
@@ -462,7 +467,7 @@ pub(super) fn refusal(
 ) -> Problem {
     match error {
         SignOnError::Command(CommandError::NotSettled { command }) if command == *own => {
-            goes_on(again)
+            goes_on(id, again)
         }
         // A change can fail after its key came into its place.
         SignOnError::Command(ref failed @ CommandError::AlreadyFailed { ref problem, .. }) => {
@@ -473,8 +478,8 @@ pub(super) fn refusal(
             };
             Problem {
                 detail: format!(
-                    "this change failed, and its new key can be in its place all the same. Read the \
-                     signing of the zone with GET on this path before you send another request. The \
+                    "this change failed, and its new key can be in its place all the same. Read GET \
+                     /api/zones/{id}/signing and GET /api/audit before you send another request. The \
                      reason: {reason}"
                 ),
                 ..caller.told(state, failed)

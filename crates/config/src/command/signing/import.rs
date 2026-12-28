@@ -5,6 +5,9 @@
 //! or log line has an octet of the input. The row of the change names the public key.
 
 use std::cell::RefCell;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::time::Instant;
 
 use dns_proto::{Dnskey, Name};
 use sha2::{Digest, Sha256};
@@ -36,6 +39,60 @@ pub struct KeyImport {
     pub algorithm: Option<SigningAlgorithm>,
     /// Whether the caller can retire the key file in place and change the keys of a held name.
     pub may_replace: bool,
+    /// The leave for the first write, where a request waits for this import.
+    pub first_write: Option<FirstWrite>,
+}
+
+/// The leave of one import for its first write. The request that waits for the import takes it back when its
+/// time is over, and a write that began goes on to its end. So the answer of that request is true.
+#[derive(Debug, Clone)]
+pub struct FirstWrite(Arc<Leave>);
+
+#[derive(Debug)]
+struct Leave {
+    until: Instant,
+    state: AtomicU8,
+}
+
+const OPEN: u8 = 0;
+const BEGAN: u8 = 1;
+const TAKEN_BACK: u8 = 2;
+
+impl FirstWrite {
+    /// A leave to begin before `until`.
+    #[must_use]
+    pub fn until(until: Instant) -> Self {
+        Self(Arc::new(Leave {
+            until,
+            state: AtomicU8::new(OPEN),
+        }))
+    }
+
+    /// Take the leave back. `false` says that the write began already.
+    pub fn take_back(&self) -> bool {
+        self.moves_to(TAKEN_BACK)
+    }
+
+    /// Whether the write can begin now, and it has begun then. The work of the import asks it under the
+    /// lock of the applier, right before its first write.
+    #[must_use]
+    pub fn begins(&self) -> bool {
+        if Instant::now() >= self.0.until {
+            self.take_back();
+        }
+        self.moves_to(BEGAN)
+    }
+
+    fn moves_to(&self, state: u8) -> bool {
+        match self
+            .0
+            .state
+            .compare_exchange(OPEN, state, Ordering::SeqCst, Ordering::SeqCst)
+        {
+            Ok(_) => true,
+            Err(now) => now == state,
+        }
+    }
 }
 
 /// What an import did. A repeat of its command gets the same.
@@ -137,6 +194,7 @@ impl ConfigManager {
             key,
             algorithm,
             may_replace,
+            first_write,
         } = import;
         // Nothing runs it. It names the file of the zone, for the right and for the look at a freeze.
         let payload = Payload::Set {
@@ -182,6 +240,9 @@ impl ConfigManager {
                     let asked = locked.refuse_ended_key((&zone, &apex), file);
                     asked.map_err(|end| self.keys_stay(&zone, end))?;
                 }
+                if first_write.as_ref().is_some_and(|leave| !leave.begins()) {
+                    return Err(CommandError::TooLate.into());
+                }
                 // Under this lock, or a repeat after another key came would bring this one again.
                 self.keep_unchanged(&asked)?;
             }
@@ -205,6 +266,7 @@ impl ConfigManager {
         let done = self.key_alone(
             &asked,
             (retires, is_alone),
+            first_write.as_ref(),
             &mut || self.still(&zone, &way, look(), &moved),
             &mut |base| {
                 // The first base took the key into its file, and no copy of it is there.

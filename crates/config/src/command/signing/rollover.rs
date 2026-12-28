@@ -405,6 +405,7 @@ impl ConfigManager {
             what,
             retires,
             rests_on: Some(rests_on),
+            first_write: None,
             asks: &|| Ok(()),
             is_alone: false,
             judge: &mut |base| {

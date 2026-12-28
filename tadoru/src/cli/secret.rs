@@ -755,6 +755,24 @@ fn held(roots: &Roots, root: BorrowedFd<'_>, owner: u32) -> Result<Taken, Stop> 
     online::refusal(reached, roots, owner, nobody, unasked).map(Taken::Running)
 }
 
+/// The server of the state root on the socket, judged now, for a command that sends a private key to
+/// it: its user owns the state root, and it holds the lock of that root ([`online::reach`]).
+pub(in crate::cli) fn server_of_root(roots: &Roots) -> Result<online::Online, Stop> {
+    let path = &roots.state.path;
+    let root = open_root(path)?;
+    let owner = owner_of(&root, path)?;
+    let socket = roots.runtime.path.join(crate::socket::SOCKET);
+    let nobody = || format!("no server answers on {}", socket.display());
+    let unasked = |problem| {
+        format!(
+            "the socket could not be asked whether a server holds the state root: {problem}. Nothing \
+             was sent"
+        )
+    };
+    let reached = online::reach(roots, root.as_fd(), owner);
+    online::refusal(reached, roots, owner, nobody, unasked)
+}
+
 /// Refuses where the user of this command does not own the state root at `path`, as
 /// [`refusal_of_owner`] says. A root that is not there is left to the caller.
 pub(crate) fn refusal_of_root(path: &Path, command: &str) -> Result<(), String> {

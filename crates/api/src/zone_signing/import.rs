@@ -7,20 +7,22 @@
 //! buffer before the change starts.
 //!
 //! No answer, log line, row of the audit or identity of a command has an octet of the body, its
-//! length or the place of a fault in it. The identity of a command is the zone and the algorithm
-//! that the query names. The config manager refuses another key under the same command id.
+//! length or the place of a fault in it. The identity of a command is the zone, with the caller and
+//! the header. The config manager refuses another algorithm or another key under the same command id.
 
 use axum::extract::rejection::{PathRejection, QueryRejection};
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse as _, Response};
 use axum::{Extension, Json, body::Bytes};
-use config::{CommandError, ImportError, KeyError, KeyImport, KeyOutcome, SignOnError, TurnedOn};
+use config::{
+    CommandError, FirstWrite, ImportError, KeyError, KeyImport, KeyOutcome, SignOnError, TurnedOn,
+};
 use serde::Deserialize;
 use tadoru_core::rights::Level;
 use zone::{PolicyAlgorithm, ZoneId};
 
-use super::change::{self, AskedAlgorithm, SigningKeyWarning, SigningTurnedOn};
+use super::change::{self, AskedAlgorithm, SigningTurnedOn};
 use crate::guard::Needs;
 use crate::problem::Problem;
 use crate::signing_override::override_caller;
@@ -52,8 +54,12 @@ pub(crate) struct ImportQuery {
 /// key file that is in place stays under another name. A zone that is signed takes no key.
 ///
 /// Send an `Idempotency-Key`. A repeat with the same key and the same key file gets the answer of the
-/// first request, and another key file with it is refused. The change shows in the audit, and makes
-/// no revision.
+/// first request, and another key file or another algorithm with it is refused. That answer says what the
+/// first request did, and not what stands now, so read `GET` on the signing of the zone and the audit
+/// before a new import. The change shows in the audit, and makes no revision.
+///
+/// Where the change did not begin within the time of the request, it does not begin later, and the answer
+/// is `out-of-time`. A change that began goes on to its end.
 ///
 /// This version cannot sign zones yet, so it refuses each request with `signing-refused`.
 ///
@@ -81,7 +87,7 @@ pub(crate) struct ImportQuery {
             body = SigningTurnedOn,
             description = "The change ran, and it has no `revision`. `made` says that the key came into its place, and `in_place_before` that it was there already. With `not_in_place` and `not_known` the change is no success, and `problem` says what did not happen",
             headers(("cache-control" = String, description = "`no-store`")),
-            example = json!({"key": {"outcome": "made", "tag": 60485, "algorithm": "ecdsap256sha256"}, "warnings": ["backup-needs-passphrase"]}),
+            example = json!({"key": {"outcome": "made", "tag": 60485, "algorithm": "ecdsap256sha256"}, "warnings": ["backup_needs_passphrase"]}),
         ),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "The id is not the id of a zone, or the query or the `Idempotency-Key` does not read"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows, and not the server's own uid or root on the socket"),
@@ -91,7 +97,7 @@ pub(crate) struct ImportQuery {
         (status = 422, body = Problem, content_type = "application/problem+json", description = "The body gives no key that the zone can take (`invalid-key`), and the detail says why. Or the command id names another command"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Another import runs (`busy`). Send the request again after `Retry-After`"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "The store of the state failed. It is not known if the change came, so read `GET` on the signing of the zone"),
-        (status = 503, body = Problem, content_type = "application/problem+json", description = "The zones are not published yet, too many changes wait, the change did not settle inside the write timeout and goes on (`still-writing`), or the server is stopping"),
+        (status = 503, body = Problem, content_type = "application/problem+json", description = "The zones are not published yet, too many changes wait, the change did not begin within the write timeout and this request changes nothing (`out-of-time`), it began and goes on (`still-writing`), or the server is stopping"),
     ),
 )]
 pub(crate) async fn import(
@@ -124,10 +130,13 @@ pub(crate) async fn import(
     let Some(place) = state.bodies.import_place() else {
         return busy();
     };
-    let asked = match taken(id.clone(), body, algorithm) {
+    let mut asked = match taken(id.clone(), body, algorithm) {
         Ok(asked) => asked,
         Err(fault) => return unread(&fault).into_response(),
     };
+    // The deadline goes with the work, which can wait for the write path past it.
+    let first_write = FirstWrite::until(deadline.into_std());
+    asked.first_write = Some(first_write.clone());
     let (own, by) = (command.clone(), caller.by());
     let done =
         crate::zone_freeze::run_as(&state, deadline, Some((&command, again)), move |config| {
@@ -151,8 +160,57 @@ pub(crate) async fn import(
             ([(header::CACHE_CONTROL, "no-store")], Json(answer)).into_response()
         }
         Ok(Err(error)) => refusal(&state, &caller, (&id, (&command, again)), error).into_response(),
-        Err(answer) => answer,
+        Err(answer) => {
+            let is_late = tokio::time::Instant::now() >= deadline;
+            unanswered(answer, is_late, (&first_write, &id, &command))
+        }
     }
+}
+
+/// The answer for an import whose work gave no result: `answer`, unless the request ran out of time.
+/// Each other error stays as it is, also one that comes past the deadline.
+fn unanswered(
+    answer: Response,
+    is_late: bool,
+    (first_write, id, command): (&FirstWrite, &ZoneId, &config::CommandId),
+) -> Response {
+    match is_late && answer.status() == StatusCode::SERVICE_UNAVAILABLE {
+        true => ran_out(first_write, id, command).into_response(),
+        false => answer,
+    }
+}
+
+/// The answer to an import whose request ran out of time before its write began.
+fn not_begun() -> Problem {
+    let seconds = WRITE_TIMEOUT.as_secs();
+    Problem::new(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "out-of-time",
+        "The request ran out of time",
+        format!(
+            "the write path held this import for {seconds} seconds, and this request changed nothing. \
+             {KEEP}. Send it again in a moment, with the same Idempotency-Key where it had one, which \
+             answers what an earlier try of it did"
+        ),
+    )
+}
+
+/// The answer to an import whose request ran out of time. Where its write did not begin, it never does.
+fn ran_out(first_write: &FirstWrite, id: &ZoneId, command: &config::CommandId) -> Problem {
+    if first_write.take_back() {
+        return not_begun();
+    }
+    let seconds = WRITE_TIMEOUT.as_secs();
+    Problem::new(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "still-writing",
+        "The change has not settled",
+        format!(
+            "this import began and did not end in {seconds} seconds, so the key can still come. It \
+             runs as command {command}. {KEEP}. Read GET /api/zones/{id}/signing and GET /api/audit, \
+             which say what stands now"
+        ),
+    )
 }
 
 /// The zone, the algorithm of the query and the command of the request. It reads nothing of the body.
@@ -179,10 +237,12 @@ fn read(
     })?;
     change::operator_zone(state, caller, &id)?;
     let algorithm = query.algorithm.map(PolicyAlgorithm::from);
-    // No octet of the body: the identity of a command can show in a row and in a log.
+    // The caller, the route, the zone and the header name the command. The row of the command compares
+    // the algorithm and the key, so another one with the same header is refused. No octet of the body:
+    // the identity of a command can show in a row and in a log.
     let identity = config::Payload::CreateFile {
         path: std::path::Path::new(zone_store::zones::DIR).join(id.as_str()),
-        content: format!("tadoru zone signing import, form 1\n{algorithm:?}\n"),
+        content: String::from("tadoru zone signing import, form 1\n"),
     };
     let (command, again) = match crate::routes::keyed_id(headers, &identity, caller)? {
         Some(command) => (command, SentAgain::ByKey),
@@ -210,17 +270,12 @@ fn answered(
     problem: Option<String>,
     told: impl FnOnce(&str) -> String,
 ) -> SigningTurnedOn {
-    let holds_a_key = !matches!(key, KeyOutcome::NotInPlace);
     let done = TurnedOn {
         revision: None,
         key,
         problem,
     };
-    let mut answer = SigningTurnedOn::of(done, told);
-    if holds_a_key {
-        answer.warnings = vec![SigningKeyWarning::BackupNeedsPassphrase];
-    }
-    answer
+    SigningTurnedOn::of(done, told)
 }
 
 /// The `429` of a second import, with `Retry-After: 1`.
@@ -295,6 +350,8 @@ fn refusal(
     error: SignOnError,
 ) -> Problem {
     match error {
+        // The work found the time of the request over before its write.
+        SignOnError::Command(CommandError::TooLate) => not_begun(),
         SignOnError::NotOpen => {
             refused("this version cannot sign zones yet, so it took no key and changed nothing")
         }
@@ -310,11 +367,13 @@ fn refusal(
                 SentAgain::IsNew => "read the signing of the zone before you send it again",
             };
             Problem::not_settled(format!(
-                "this import is recorded and goes on, so the key can still come. {KEEP}. Read the \
-                 signing of the zone with GET. Then {next}"
+                "this import is recorded and goes on, so the key can still come. {KEEP}. Read GET \
+                 /api/zones/{id}/signing and GET /api/audit. Then {next}"
             ))
         }
-        error @ SignOnError::Command(CommandError::Storage(_)) => {
+        error @ SignOnError::Command(
+            CommandError::Storage(_) | CommandError::AlreadyFailed { .. },
+        ) => {
             let told = change::refusal(state, caller, (id, (own, again)), error);
             Problem {
                 detail: format!("{}. {KEEP}", told.detail),

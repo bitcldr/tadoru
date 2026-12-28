@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use axum::Router;
 use axum::body::Body;
@@ -289,6 +290,28 @@ async fn a_request_that_does_not_read_is_refused() {
     }
 }
 
+/// The command of a request is of its caller, the route, the zone and the header. The row of the command
+/// compares the algorithm and the key. Break: the algorithm of the query is in it, so the same header with
+/// another algorithm is a new command, which puts a second key in the place of the first.
+#[tokio::test]
+async fn one_header_names_one_command_with_each_algorithm() {
+    let (_dir, state, _manager) = four_zones_state(Role::Admin);
+    let caller = auth::Caller::local(crate::Local { uid: 0, pid: None });
+    let mut headers = HeaderMap::new();
+    headers.insert("idempotency-key", "one".parse().unwrap());
+    let command = |algorithm| {
+        let path = Ok(Path(String::from("static-zone")));
+        let query = Ok(Query(ImportQuery { algorithm }));
+        let (_, _, command, again) = read(&state, &headers, &caller, path, query).unwrap();
+        assert_eq!(again, SentAgain::ByKey);
+        command
+    };
+    let first = command(None);
+    for algorithm in [AskedAlgorithm::Ecdsap256sha256, AskedAlgorithm::Ed25519] {
+        assert_eq!(command(Some(algorithm)), first);
+    }
+}
+
 /// The buffer of the body goes with the read of the key, before the change. Break: the body lives to
 /// the end of the request.
 #[test]
@@ -329,7 +352,7 @@ fn the_warning_on_the_backup_comes_with_a_key_in_place() {
     ] {
         let answer = serde_json::to_value(answered(key, None, str::to_owned)).unwrap();
         assert!(answer.get("revision").is_none(), "{answer}");
-        let warnings = is_warned.then(|| json!(["backup-needs-passphrase"]));
+        let warnings = is_warned.then(|| json!(["backup_needs_passphrase"]));
         assert_eq!(answer.get("warnings"), warnings.as_ref(), "{answer}");
     }
 }
@@ -356,5 +379,102 @@ async fn an_import_that_is_open_says_to_keep_the_key_file() {
         assert_eq!(told.status, 409);
         assert!(told.detail.contains(KEEP), "{}", told.detail);
         assert!(told.detail.contains(next), "{}", told.detail);
+        assert!(
+            told.detail.contains("/api/zones/static-zone/signing")
+                && told.detail.contains("/api/audit"),
+            "{}",
+            told.detail
+        );
     }
+    let failed = SignOnError::Command(CommandError::AlreadyFailed {
+        id: own.clone(),
+        problem: String::from("why"),
+    });
+    let told = of(failed, SentAgain::ByKey);
+    assert!(told.detail.ends_with(KEEP), "{}", told.detail);
+    assert!(
+        told.detail
+            .contains("GET /api/zones/static-zone/signing and GET /api/audit"),
+        "{}",
+        told.detail
+    );
+}
+
+/// A request that ran out of time takes back the leave of a write that did not begin, and then the write
+/// never begins. One that began goes on, and the answer does not say that nothing changed.
+/// Breaks: the leave stays. Each request that ran out of time says that nothing changed.
+#[test]
+fn an_import_that_ran_out_of_time_says_what_is_true() {
+    let id = ZoneId::new("static-zone").unwrap();
+    let command = config::CommandId::new("api:import:one").unwrap();
+    let leave = || FirstWrite::until(Instant::now() + Duration::from_secs(60));
+    let late = leave();
+    let told = ran_out(&late, &id, &command);
+    assert_eq!(told.status, 503);
+    assert!(told.kind.ends_with("/out-of-time"), "{}", told.kind);
+    assert!(
+        told.detail.contains("this request changed nothing"),
+        "{}",
+        told.detail
+    );
+    assert!(told.detail.contains(KEEP), "{}", told.detail);
+    assert!(!late.begins());
+    let began = leave();
+    assert!(began.begins());
+    let told = ran_out(&began, &id, &command);
+    assert!(told.kind.ends_with("/still-writing"), "{}", told.kind);
+    assert!(
+        !told.detail.contains("nothing") && !told.detail.contains("revision"),
+        "{}",
+        told.detail
+    );
+    for part in [
+        KEEP,
+        "/api/zones/static-zone/signing",
+        "/api/audit",
+        "api:import:one",
+    ] {
+        assert!(told.detail.contains(part), "{}", told.detail);
+    }
+}
+
+/// Only a request that ran out of time gets the words of that. Another error that comes past the deadline
+/// stays, and a write that the work found too late has the words of the import.
+/// Breaks: each error past the deadline says that the time ran out. The late work has the words of an
+/// account whose rights are old.
+#[tokio::test]
+async fn an_unrelated_error_stays_and_a_late_work_has_the_words_of_the_import() {
+    let id = ZoneId::new("static-zone").unwrap();
+    let command = config::CommandId::new("api:import:one").unwrap();
+    let kind_of = async |status: StatusCode, is_late| {
+        let leave = FirstWrite::until(Instant::now() + Duration::from_secs(60));
+        let given = Problem::new(status, "given", "t", "d").into_response();
+        let got = unanswered(given, is_late, (&leave, &id, &command));
+        let (status, bytes) = (got.status(), got.into_body());
+        let bytes = axum::body::to_bytes(bytes, 1 << 20).await.unwrap();
+        (status, code(&String::from_utf8_lossy(&bytes)))
+    };
+    let internal = StatusCode::INTERNAL_SERVER_ERROR;
+    let unavailable = StatusCode::SERVICE_UNAVAILABLE;
+    assert_eq!(kind_of(internal, true).await, (internal, "given".into()));
+    assert_eq!(
+        kind_of(unavailable, false).await,
+        (unavailable, "given".into())
+    );
+    assert_eq!(
+        kind_of(unavailable, true).await,
+        (unavailable, "out-of-time".into())
+    );
+
+    let (_dir, state, _manager) = four_zones_state(Role::Admin);
+    let caller = auth::Caller::local(crate::Local { uid: 0, pid: None });
+    let late = SignOnError::Command(CommandError::TooLate);
+    let told = refusal(&state, &caller, (&id, (&command, SentAgain::ByKey)), late);
+    assert_eq!(told.status, 503);
+    assert!(told.kind.ends_with("/out-of-time"), "{}", told.kind);
+    assert!(
+        told.detail.contains("this request changed nothing"),
+        "{}",
+        told.detail
+    );
 }

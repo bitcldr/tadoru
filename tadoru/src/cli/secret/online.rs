@@ -179,6 +179,18 @@ impl Online {
         runtime.block_on(held.ask(method, route, body, limit))
     }
 
+    /// `POST` a file, as [`Held::post_file`] says.
+    pub(in crate::cli) fn post_file(
+        &mut self,
+        route: &str,
+        body: Zeroizing<Vec<u8>>,
+        key: &str,
+        limit: usize,
+    ) -> Result<Answered, Unanswered> {
+        let Self { held, runtime } = self;
+        runtime.block_on(held.post_file(route, body, key, limit))
+    }
+
     /// The answer of `GET route`, as [`Held::read`] says.
     pub(in crate::cli) fn read(&mut self, route: &str, limit: usize) -> Result<Answered, Cause> {
         let Self { held, runtime } = self;

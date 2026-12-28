@@ -31,6 +31,7 @@ impl KeyImport {
             key: Import::read_from(&mut input)?,
             algorithm: algorithm.map(algorithm_of),
             may_replace,
+            first_write: None,
         })
     }
 }

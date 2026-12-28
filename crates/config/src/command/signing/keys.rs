@@ -29,6 +29,7 @@ use zone::{Compared, ContentDigest, SigningPolicy, Zone, ZoneId};
 use super::admission::{NoPass, Room};
 use super::end::{self, Prepared};
 use super::guard::{Candidate, Protected, meta_of};
+use super::import::FirstWrite;
 use super::import::says_in_place;
 use super::next_keys::{self, Ended, NextFile};
 use super::on::SignOnError;
@@ -86,6 +87,9 @@ pub(in crate::command) struct NewKeys<'a> {
     /// at each call, so a version that the first one signed fits no second one. The turns of one change
     /// keep the file while its base stands.
     pub(in crate::command) make: &'a mut dyn FnMut(&KeyBase<'_>) -> Result<KeyFile, CommandError>,
+    /// The leave for the row of the change, which is its first write. Without it the change is
+    /// [`CommandError::TooLate`], and nothing of it is written.
+    pub(in crate::command) first_write: Option<&'a FirstWrite>,
 }
 
 /// Which command a row with a new key file is of.
@@ -538,6 +542,9 @@ impl Locked<'_> {
                 },
             })
         };
+        if ask.first_write.is_some_and(|leave| !leave.begins()) {
+            return Err(CommandError::TooLate);
+        }
         let recorded = self
             .control
             .record_keys(&command, &origin, &acting, &summary, &row, now);

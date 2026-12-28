@@ -529,6 +529,7 @@ impl Server {
             what,
             retires,
             rests_on: None,
+            first_write: None,
             asks: &|| Ok(()),
             is_alone: false,
             judge,

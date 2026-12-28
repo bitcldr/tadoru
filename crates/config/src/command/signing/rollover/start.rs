@@ -196,6 +196,7 @@ impl ConfigManager {
             what: &what,
             retires: None,
             rests_on: Some(Rests::Ready),
+            first_write: None,
             asks: &|| {
                 in_time(&by.1)?;
                 self.ask_admin_of(by, &ask.zone)

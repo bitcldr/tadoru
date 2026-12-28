@@ -3,6 +3,7 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use signer::{Import, SigningAlgorithm};
 use state::OverrideEnd;
@@ -13,7 +14,8 @@ use super::brought::Bare;
 use super::firsts::First;
 use super::on::{account, asks_one_more_right, ended, is_not_allowed, on_all_zones, other_file};
 use super::*;
-use crate::command::signing::import::{KeyImport, KeyImported};
+use crate::command::applying::Purpose;
+use crate::command::signing::import::{FirstWrite, KeyImport, KeyImported};
 use crate::command::signing::on::{KeyOutcome, SignOnError};
 
 type Done = Result<KeyImported, SignOnError>;
@@ -64,6 +66,7 @@ pub(super) fn says_import(key: &Pem, how: &How) -> KeyImport {
         key: key.import(),
         algorithm: how.algorithm,
         may_replace: how.may_replace,
+        first_write: None,
     }
 }
 
@@ -451,6 +454,63 @@ fn rights_that_are_too_old_leave_no_row() {
     let done = server.import("refused", &own).unwrap();
     assert_eq!(done.key, KeyOutcome::InPlaceBefore);
     assert_eq!(server.import_as("refused", &own, &old).unwrap(), done);
+}
+
+/// An import that waits for the lock of the applier past the time of its request writes no row and no key.
+/// An import whose write began keeps it, and nothing takes it back.
+/// Breaks: the time is not asked under the lock. The row of an unchanged zone is written with no look at it.
+#[test]
+fn an_import_that_waits_past_its_time_writes_nothing() {
+    let zone = Zoned::new();
+    drop(zone.start());
+    hold(&zone.disk.dir, APEX);
+    zone.keys.take(CURRENT);
+    let server = zone.start();
+    let new = Pem::of(&octets_of(&new_file(APEX, 1)));
+    let by = || {
+        let api = ChangeOrigin::Api {
+            user: String::from("a"),
+        };
+        (api, Authority::Socket, tadoru_core::Acting::server())
+    };
+    let asks = |name: &str, key: &Pem, first: &FirstWrite| {
+        let mut import = says_import(key, &asked());
+        import.first_write = Some(first.clone());
+        let command = CommandId::new(name).unwrap();
+        server
+            .manager
+            .zones()
+            .signing()
+            .import_key(&command, &by(), import)
+    };
+    let late = |name: &str, key: &Pem| {
+        let first = FirstWrite::until(Instant::now() + Duration::from_millis(100));
+        let held = server.manager.hold_for(Purpose::Command).unwrap();
+        let done = std::thread::scope(|scope| {
+            let runs = scope.spawn(|| {
+                let _open = settings::open_signing_for_tests();
+                asks(name, key, &first)
+            });
+            std::thread::sleep(Duration::from_millis(300));
+            drop(held);
+            runs.join().unwrap()
+        });
+        assert!(
+            matches!(done, Err(SignOnError::Command(CommandError::TooLate))),
+            "{done:?}"
+        );
+        assert!(!server.has_row(name), "{name}");
+    };
+    // A key that comes.
+    late("comes", &new);
+    assert!(zone.keys.octets(CURRENT).is_none());
+    // A write that begins in time goes on, and nothing takes it back.
+    let first = FirstWrite::until(Instant::now() + Duration::from_secs(20));
+    asks("in-time", &new, &first).unwrap();
+    assert!(!first.take_back());
+    assert!(has_key(&zone.keys, CURRENT, &new));
+    // A key that is in its place gets a row alone.
+    late("stays", &new);
 }
 
 /// Between two turns the zone gets a block list in its directory, so its change needs one more right. The

@@ -21,6 +21,7 @@ use zone::{PolicyAlgorithm, SigningPolicy, ZoneId};
 
 use super::first::says_old_ds;
 use super::guard::meta_of;
+use super::import::FirstWrite;
 use super::import::{says_in_place, says_no_import};
 use super::keys::brought::{BroughtKeys, is_answer_of, says_of};
 use super::keys::{KeyBase, NewKeys};
@@ -510,7 +511,13 @@ impl ConfigManager {
             }
             Way::KeyAlone(key) => {
                 let mut make = |base: &KeyBase<'_>| self.new_key(zone, key.algorithm, base);
-                self.key_alone(&asked, (key.retires, false), &mut || same(), &mut make)
+                self.key_alone(
+                    &asked,
+                    (key.retires, false),
+                    None,
+                    &mut || same(),
+                    &mut make,
+                )
             }
         };
         self.ends(&asked, done, moved)
@@ -601,6 +608,7 @@ impl ConfigManager {
         &self,
         asked: &Asked<'_>,
         (retires, is_alone): (Option<KeyFileId>, bool),
+        first_write: Option<&FirstWrite>,
         same: &mut dyn FnMut() -> Result<(), CommandError>,
         make: &mut dyn FnMut(&KeyBase<'_>) -> Result<KeyFile, CommandError>,
     ) -> Result<(), CommandError> {
@@ -618,6 +626,7 @@ impl ConfigManager {
             asks: &|| self.ask_again(asked),
             judge: &mut |_| same(),
             make,
+            first_write,
         })
         .map(drop)
     }

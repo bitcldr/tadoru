@@ -278,6 +278,13 @@ fn each_code_has_its_word() {
                            {"code": "retired_keys"}, {"code": "other_key_file"}, {"code": "other_policy"},
                            {"code": "expire_too_long", "expire": 9, "at_most": 8}])
     );
+    // A key file in place says that a backup needs a passphrase, also with no other warning.
+    let mut keyed = shown(ShownState::NotSigned);
+    keyed.key_file = Some([7; 32]);
+    assert_eq!(
+        json(&keyed)["warnings"],
+        serde_json::json!([{"code": "backup_needs_passphrase"}])
+    );
 }
 
 /// Each state of a DS record has its words, and a wait that is begun has its two times.

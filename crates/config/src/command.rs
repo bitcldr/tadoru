@@ -620,7 +620,7 @@ pub use seams::{
 pub use set_names::check_set_names;
 use settings::live::ZonesCommitted;
 pub use signing::ask::{AskId, HostClock};
-pub use signing::import::{KeyImport, KeyImported};
+pub use signing::import::{FirstWrite, KeyImport, KeyImported};
 pub use signing::import_read::{ImportError, KeyError};
 pub use signing::looks::{LookKeyFault, LookNotWritten, LookRead, LookUnread, SignedZone};
 pub use signing::on::{KeyOutcome, SignChoice, SignOn, SignOnError, TurnedOn};

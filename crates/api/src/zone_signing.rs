@@ -283,6 +283,8 @@ pub enum SigningWarningCode {
     /// The table `[signing]` asks for other keys than the key file has, so the server makes no new
     /// signed version.
     OtherPolicy,
+    /// The server holds a key file of the zone, so a backup needs a passphrase.
+    BackupNeedsPassphrase,
 }
 
 impl From<SigningStop> for SigningStopCode {
@@ -429,7 +431,16 @@ impl ZoneSigning {
             signatures_end: None,
             renewal: None,
             retired_keys: shown.retired.as_ref().ok().map(|retired| retired.total),
-            warnings: shown.warnings.iter().map(warning_row).collect(),
+            warnings: shown
+                .warnings
+                .iter()
+                .map(warning_row)
+                .chain(shown.key_file.map(|_| SigningWarningRow {
+                    code: SigningWarningCode::BackupNeedsPassphrase,
+                    expire: None,
+                    at_most: None,
+                }))
+                .collect(),
         }
     }
 }

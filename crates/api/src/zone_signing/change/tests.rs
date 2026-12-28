@@ -174,7 +174,8 @@ fn a_problem_starts_with_what_did_not_happen() {
     assert_eq!(
         done,
         json!({"key": {"outcome": "made", "tag": 7, "algorithm": "ed25519",
-                       "retired": "keys.retired-1.toml"}})
+                       "retired": "keys.retired-1.toml"},
+               "warnings": ["backup_needs_passphrase"]})
     );
     for (key, outcome, lead) in [
         (made(), "made", "not all of the change came: why"),
@@ -241,7 +242,7 @@ async fn an_own_change_that_goes_on_is_recorded() {
             let told = told("own", again);
             let says = |words: &str| told.detail.contains(words) || told.title.contains(words);
             assert!(says("is recorded and goes on"), "{told:?}");
-            assert!(says("GET on this path"), "{told:?}");
+            assert!(says("GET /api/zones/static-zone/signing"), "{told:?}");
             for wrong in ["nothing was recorded", "Send it again", "earlier"] {
                 assert!(!says(wrong), "{told:?}");
             }
@@ -272,7 +273,8 @@ async fn a_change_that_failed_can_have_its_key_in_its_place() {
             let told = refusal(&state, &caller, (&id, sent), error.into());
             assert_eq!(told.status, 409, "{told:?}");
             assert!(told.kind.ends_with("/already-refused"), "{told:?}");
-            for words in ["its new key can be in its place", "GET on this path before"] {
+            let read = "GET /api/zones/static-zone/signing and GET /api/audit before";
+            for words in ["its new key can be in its place", read] {
                 assert!(told.detail.contains(words), "{told:?}");
             }
             assert!(!told.detail.contains("another Idempotency-Key"), "{told:?}");
