@@ -1,5 +1,6 @@
 //! What the servers of a parent showed at one look, as the judgment of a wait takes it.
 
+use std::collections::BTreeSet;
 use std::net::SocketAddr;
 
 use dns_proto::Ds;
@@ -46,6 +47,22 @@ impl ParentShown {
             is_unknown: self.ttl_unknown,
         }
     }
+}
+
+/// Each address of the servers of `parent` that is a root hint of the settings and not one of those that
+/// the server has built in. Only the root gets the hints as servers, under its own name.
+pub(crate) fn from_settings(parent: &ParentServers) -> BTreeSet<SocketAddr> {
+    let listed = (parent.servers.iter())
+        .filter(|server| server.name.is_root())
+        .flat_map(|server| server.addresses.iter().copied());
+    let missing = (parent.missing.iter())
+        .filter(|one| one.server.is_root() && !one.is_above)
+        .filter_map(|one| one.address);
+    listed
+        .chain(missing)
+        .filter(|address| !resolver::ROOT_HINTS.contains(address))
+        .map(|address| SocketAddr::new(address, DNS_PORT))
+        .collect()
 }
 
 /// What `shown` says of the DS records of the keys of `file`. A set with no record of a key of the

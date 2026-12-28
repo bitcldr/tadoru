@@ -129,8 +129,9 @@ pub use serving::{RetentionServed, Serving, TelemetryServed};
 pub use shared_secret::{ServerSecret, SharedSecret};
 pub use signatures::{Report, Signatures};
 pub use signing_looks::{
-    MOST_UNCONFIRMED, ParentShowed, RolloverWait, ServerDoubt, ServerOrigin, SigningLooks,
-    UnconfirmedServer, ZoneLook,
+    LookSources, MOST_MISSING, MOST_UNCONFIRMED, ParentEdit, ParentEdits, ParentShowed,
+    RolloverWait, ServerDoubt, ServerOrigin, SigningLooks, StepDoubt, StepLook, StepMissing,
+    StepServer, StepWait, StepWaitKind, UnconfirmedServer, ZoneLook,
 };
 pub use signing_report::{
     RenewalFault, SigningReport, SigningTask, SigningTrouble, ZoneSigningReport,

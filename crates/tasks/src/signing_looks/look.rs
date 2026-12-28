@@ -14,17 +14,18 @@ use resolver::look::{
 };
 use signer::{FirstDs, first_ds_key};
 use state::{DsTtlSeen, WaitKind};
-use tadoru_core::{RolloverWait, ServerOrigin, UnixSeconds, ZoneLook};
+use tadoru_core::{LookSources, RolloverWait, ServerOrigin, UnixSeconds, ZoneLook};
 use tokio::sync::mpsc;
 use zone::signed_file::Denial;
 use zone_store::zone_clock::SharedClock;
 
 use super::debt::{Debts, Number};
-use super::report::{server_of, unconfirmed};
+use super::report::{server_of, step_missing, unconfirmed};
 use super::rollover::{ByWait, Next, Rolled, Shown};
 use super::rows::{ListWrites, Rows, Writer, wait_look};
+use super::stated::OfStep;
 use super::{Network, Store};
-use crate::evidence::{ParentShown, parent_shown, showed};
+use crate::evidence::{ParentShown, from_settings, parent_shown, showed};
 use crate::zone_seen::{Naming, ParentSource, ServerList, ServerSources, naming};
 
 /// The target of the log events of this module: its path in the crate `tadoru`.
@@ -47,6 +48,8 @@ pub(super) struct Looked {
     pub(super) confirmed_waits: ByWait,
     /// What comes next in such a rollover.
     pub(super) next: Next,
+    /// What the looks of its step showed so far.
+    pub(super) of_step: OfStep,
 }
 
 /// What a look takes from the task.
@@ -59,6 +62,8 @@ pub(super) struct Kept {
     pub(super) confirmed: BTreeSet<SocketAddr>,
     /// The same for each wait of a rollover.
     pub(super) confirmed_waits: ByWait,
+    /// What the looks before showed of the step of a rollover.
+    pub(super) of_step: OfStep,
 }
 
 /// Run `work` on the rows of the zone on the blocking pool. `None` where it panicked.
@@ -131,6 +136,9 @@ pub(super) async fn look<N: Network, S: Store>(
         Err(_) => &[],
     };
     let shown = parent_shown(source_replies, is_listed, is_ended);
+    let settings = asked
+        .as_ref()
+        .map_or_else(|_| BTreeSet::new(), |asked| from_settings(&asked.servers));
     let (shown, naming) = match &asked {
         Ok(asked) => (
             shown.with_unasked(&asked.servers),
@@ -262,6 +270,7 @@ pub(super) async fn look<N: Network, S: Store>(
         look: answered,
         wall: wall.map(UnixSeconds::of),
         confirmed: kept.confirmed_waits,
+        of_step: kept.of_step,
     };
     let rolled = blocking(&writer, &mut rows, move |writer, rows| {
         writer.run_rollover(rows, shown)
@@ -272,8 +281,29 @@ pub(super) async fn look<N: Network, S: Store>(
         confirmed: confirmed_waits,
         missing: of_rollover,
         is_long,
+        mut step,
+        of_step,
     } = rolled.unwrap_or_default();
+    // In a cancel the person waits for the first DS wait of the old key too.
+    let mut of_step_missing = match writer.first_goal().is_some() {
+        true => missing.clone(),
+        false => Vec::new(),
+    };
+    of_step_missing.extend_from_slice(&of_rollover);
+    if writer.first_goal().is_some() {
+        // Once the old key is ready, no wait of a cancel asks the servers of the zone. One that shows another
+        // key set is named all the same, because it needs a person.
+        let is_wrong = |one: &signer::Missing| {
+            use signer::Missing::{Behind, OtherKeys, OtherSigner};
+            matches!(one, Behind(_) | OtherKeys(_) | OtherSigner(_))
+        };
+        missing.extend(not_shown.into_iter().filter(is_wrong));
+    }
     missing.extend(of_rollover);
+    if let Some(step) = &mut step {
+        let named = step_missing(&of_step_missing, &origin, &settings);
+        (step.missing, step.more_missing) = named;
+    }
     let (unconfirmed, cut) = unconfirmed(&missing, origin);
     Looked {
         // A change of a key has no row until its next look confirms. A key that was
@@ -286,6 +316,7 @@ pub(super) async fn look<N: Network, S: Store>(
         confirmed,
         confirmed_waits,
         next,
+        of_step,
         report: ZoneLook {
             apex: zone.apex.to_string(),
             key_file: *zone.file.identity().octets(),
@@ -295,6 +326,11 @@ pub(super) async fn look<N: Network, S: Store>(
             cut,
             rollover: is_long.then_some(RolloverWait::Long),
             parent: showed,
+            sources: LookSources {
+                named: zone.named.get().cloned().unwrap_or_default(),
+                mark: zone.sources_mark(),
+            },
+            step,
         },
     }
 }

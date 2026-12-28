@@ -10,16 +10,18 @@ use std::time::Duration;
 
 use config::{LookWrite, SignedZone, StepAsk};
 use signer::{
-    ClockSays, KeyRole, Lengths, Missing, Need, NextStep, ParentSeen, RolloverFacts, RolloverStage,
-    RolloverState, RolloverStep, Waited, Word, ZoneSeen, active_zsk, judge_rollover,
+    ClockSays, FIRST_DS_WAIT, KeyRole, Lengths, Missing, Need, NextStep, ParentSeen, RolloverFacts,
+    RolloverStage, RolloverState, RolloverStep, Waited, Word, ZoneSeen, active_zsk, first_ds_key,
+    judge_rollover,
 };
 use state::{DsTtlSeen, RestoreId, SigningWait, WaitKind};
-use tadoru_core::UnixSeconds;
+use tadoru_core::{StepLook, StepWait, StepWaitKind, UnixSeconds};
 use zone_store::zone_clock::{Evidence, Wait, WaitLook};
 
 use super::Store;
-use super::report::server_of;
+use super::report::{edits_of, server_of};
 use super::rows::{Rows, Writer, running, stored, time_of, with_time};
+use super::stated::OfStep;
 use crate::evidence::ParentShown;
 
 /// The target of the log events of this module: its path in the crate `tadoru`.
@@ -44,6 +46,8 @@ pub(super) struct Shown {
     pub(super) wall: Option<UnixSeconds>,
     /// What confirmed at the look before.
     pub(super) confirmed: ByWait,
+    /// What the looks before showed of the step.
+    pub(super) of_step: OfStep,
 }
 
 /// What a look gives for the rollover of a key.
@@ -56,6 +60,9 @@ pub(super) struct Rolled {
     pub(super) missing: Vec<Missing>,
     /// The rollover of the ZSK took no step for [`LONG`].
     pub(super) is_long: bool,
+    /// The step that runs, with no server in it yet. The look says where each one came from.
+    pub(super) step: Option<StepLook>,
+    pub(super) of_step: OfStep,
 }
 
 /// What comes after the look.
@@ -188,7 +195,50 @@ impl<S: Store> Writer<S> {
             waits.push(row);
         }
         let stage = judged.stage();
-        let next = match (judged.next(&waited), look) {
+        let mut of_step = shown.of_step.at(self.zone.step_mark());
+        let can_be_stated = of_step.take(&shown.zone.servers, judged.needs());
+        let mut of_needs: Vec<StepWait> = judged
+            .needs()
+            .iter()
+            .map(|need| step_wait(need, &waits))
+            .collect();
+        let next_step = judged.next(&waited);
+        let left = match &next_step {
+            NextStep::Waits(left) | NextStep::AskPerson { waits: left, .. } => &left[..],
+            _ => &[],
+        };
+        for wait in &mut of_needs {
+            wait.is_over = !left.iter().any(|need| step_kind(need.kind()) == wait.kind);
+        }
+        if next_step == NextStep::AskGoal && !std::mem::replace(&mut of_step.asked_for_goal, true) {
+            tracing::warn!(
+                target: TARGET,
+                zone = self.zone.zone.as_str(),
+                "a signed zone has two keys that its parent can name, and nobody chose which one \
+                 stays. Both keys stay until a person chooses"
+            );
+        }
+        let notice = match &next_step {
+            NextStep::AskPerson { notice, .. } => Some(notice.clone()),
+            NextStep::Step { notice, .. } => notice.clone(),
+            _ => None,
+        };
+        let step = (stage != RolloverStage::Idle).then(|| StepLook {
+            seen: self.zone.step_mark(),
+            failing: false,
+            waits: of_needs
+                .into_iter()
+                .chain(self.old_key_wait(rows))
+                .collect(),
+            missing: Vec::new(),
+            more_missing: 0,
+            lacks_parent_servers: !shown.parent.now.is_listed
+                || shown.parent.now.servers.is_empty(),
+            lacks_servers_by_parent: shown.zone.lacks_parent_alone,
+            can_be_stated,
+            edits: notice.map(edits_of),
+        });
+        let next = match (next_step, look) {
             (NextStep::Idle, Some(_)) if zsk.is_some() => Next::Start,
             (NextStep::Step { step, .. }, Some(look)) => Next::Step(Box::new(Ready {
                 zone: Arc::clone(&self.zone),
@@ -206,7 +256,23 @@ impl<S: Store> Writer<S> {
             confirmed,
             missing,
             is_long,
+            step,
+            of_step,
         }
+    }
+
+    /// In a cancel, the wait after which the DS of the old key can go to the parent, `None` where it is over.
+    fn old_key_wait(&self, rows: &Rows) -> Option<StepWait> {
+        self.first_goal()?;
+        let is_ready = rows.ready.is_some() && rows.ready == first_ds_key(&self.zone.file).ok();
+        let mut waits = rows.waits.iter();
+        let row = waits.find(|row| row.kind == WaitKind::Dnskey && self.is_first(row));
+        (!is_ready).then(|| StepWait {
+            kind: StepWaitKind::OldKey,
+            proved: Duration::from_millis(row.map_or(0, |row| row.proved_ms)),
+            needed: FIRST_DS_WAIT,
+            is_over: false,
+        })
     }
 
     /// What the parent showed, with the TTL of the DS sets as the store has it after this look.
@@ -292,6 +358,25 @@ impl<S: Store> Writer<S> {
         let at = old.unwrap_or(rows.waits.len());
         let is_written = self.put(rows, next, old, DsTtlSeen::default());
         is_written.then(|| rows.waits[at].clone())
+    }
+}
+
+fn step_kind(kind: signer::WaitKind) -> StepWaitKind {
+    match kind {
+        signer::WaitKind::Dnskey => StepWaitKind::Dnskey,
+        signer::WaitKind::Signature => StepWaitKind::Signature,
+        signer::WaitKind::Ds => StepWaitKind::Ds,
+    }
+}
+
+/// The wait of `need` with the time that its row in `rows` has. One with no row has none.
+fn step_wait(need: &Need, rows: &[SigningWait]) -> StepWait {
+    let row = rows.iter().find(|row| row.kind == row_kind(need.kind()));
+    StepWait {
+        kind: step_kind(need.kind()),
+        proved: Duration::from_millis(row.map_or(0, |row| row.proved_ms)),
+        needed: row.map_or(need.length(), |row| Duration::from_millis(row.needed_ms)),
+        is_over: false,
     }
 }
 

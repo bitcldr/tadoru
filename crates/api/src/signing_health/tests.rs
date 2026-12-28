@@ -481,6 +481,8 @@ fn looks(task: SigningTask, zones: &[(&str, &str, Option<RolloverWait>)]) -> Sig
         cut: false,
         rollover,
         parent: tadoru_core::ParentShowed::Unknown,
+        sources: tadoru_core::LookSources::default(),
+        step: None,
     };
     let zones = zones
         .iter()

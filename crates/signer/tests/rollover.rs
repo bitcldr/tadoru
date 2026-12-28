@@ -469,8 +469,9 @@ fn a_parent_that_nobody_can_ask_has_a_notice() {
             };
             let wanted = Notice {
                 add: Some(ds(&file, stays)),
-                withdraw: vec![ds(&file, 1 - stays)],
+                withdraw: vec![vec![ds(&file, 1 - stays)]],
                 first: Some(ds(&file, stays)),
+                look_at_types: false,
                 unseen: true,
             };
             assert_eq!(notice, wanted);
@@ -654,8 +655,9 @@ fn a_withdraw_names_the_ds_that_has_to_be_there_first() {
     };
     let wanted = Notice {
         add: None,
-        withdraw: vec![ds(&file, 0)],
+        withdraw: vec![vec![ds(&file, 0)]],
         first: Some(ds(&file, 1)),
+        look_at_types: false,
         unseen: false,
     };
     assert_eq!(notice, wanted);
@@ -681,8 +683,9 @@ fn a_withdraw_adds_the_ds_that_another_server_shows_by_another_digest() {
     };
     let wanted = Notice {
         add: Some(ds(&file, 1)),
-        withdraw: vec![ds(&file, 0)],
+        withdraw: vec![vec![ds(&file, 0)]],
         first: Some(ds(&file, 1)),
+        look_at_types: false,
         unseen: false,
     };
     assert_eq!(notice, wanted);
@@ -727,7 +730,7 @@ fn a_cancel_gives_no_advice_before_the_old_key_is_ready() {
                 panic!("the new DS is there");
             };
             assert_eq!(notice.add, add);
-            assert_eq!(notice.withdraw, [ds(&file, 1)]);
+            assert_eq!(notice.withdraw, [[ds(&file, 1)]]);
             assert_eq!(notice.first, Some(ds(&file, 0)));
         }
         // A finish has the wait of the new key for this.
@@ -814,8 +817,9 @@ fn the_person_is_asked_once_each_cache_can_use_the_key() {
         let mut world = World::good(&file, FINISH, &[0]);
         let wanted = Notice {
             add: Some(ds(&file, 1)),
-            withdraw: vec![ds(&file, 0)],
+            withdraw: vec![vec![ds(&file, 0)]],
             first: Some(ds(&file, 1)),
+            look_at_types: false,
             unseen: false,
         };
         let NextStep::Waits(left) = world.next_but(&file, &[Dnskey]) else {
@@ -849,8 +853,9 @@ fn the_person_is_asked_once_each_cache_can_use_the_key() {
         };
         let wanted = Notice {
             add: Some(ds(&file, 0)),
-            withdraw: vec![ds(&file, 1)],
+            withdraw: vec![vec![ds(&file, 1)]],
             first: Some(ds(&file, 0)),
+            look_at_types: false,
             unseen: false,
         };
         assert_eq!(notice, wanted);
@@ -866,6 +871,7 @@ fn a_parent_with_no_ds_ends_the_wait_and_tells_the_person() {
         add: Some(ds(&file, 1)),
         withdraw: vec![],
         first: None,
+        look_at_types: false,
         unseen: false,
     };
     match world.next_but(&file, &[DS]) {
@@ -926,16 +932,95 @@ fn the_notice_names_what_keeps_the_parent_from_confirming() {
         };
         let add = add.then(|| new.clone());
         let first = (!withdraw.is_empty()).then(|| new.clone());
-        let unseen = false;
+        let withdraw = withdraw.into_iter().map(|ds| vec![ds]).collect();
+        let (look_at_types, unseen) = (false, false);
         assert_eq!(
             notice,
             Notice {
                 add,
                 withdraw,
                 first,
+                look_at_types,
                 unseen
             }
         );
+    }
+}
+
+/// A digest type that this server cannot compute goes as a whole. Here SM3 has a record of each tag, and
+/// the one with the tag of the new key has a wrong digest: alone, it breaks the zone at a validator that
+/// reads SM3. Another server has one more of the type. The edit comes after those of neither key.
+/// Breaks: only the record of the old key goes. Only the records of one server go. The edit stands first.
+#[test]
+fn a_type_that_nobody_can_compute_goes_as_a_whole() {
+    let file = csk();
+    let (old, new) = (ds(&file, 0), ds(&file, 1));
+    let sm3 = |ds: &Ds<'static>, octet| {
+        let digest = vec![octet; 32];
+        Ds::new(ds.key_tag(), ds.algorithm(), DigestType::SM3, digest)
+    };
+    let other = Ds::new(1, new.algorithm(), DigestType::SHA384, vec![7; 48]);
+    let mut world = World::good(&file, FINISH, &[1]);
+    let names = |set: Vec<Ds<'static>>| ParentServerSeen::Names(DsSet::new(set).unwrap());
+    let first = [new.clone(), other.clone(), sm3(&old, 7), sm3(&new, 8)];
+    world.parent.now.servers = vec![
+        (at(8), names(first.to_vec())),
+        (at(9), names(vec![new.clone(), sm3(&new, 9)])),
+    ];
+    let NextStep::AskPerson { notice, .. } = world.next(&file) else {
+        panic!("the parent is not right");
+    };
+    let [one, whole] = &notice.withdraw[..] else {
+        panic!("{notice:?}");
+    };
+    assert_eq!(*one, [other]);
+    let wanted = [sm3(&old, 7), sm3(&new, 8), sm3(&new, 9)];
+    assert_eq!(whole.len(), 3, "{whole:?}");
+    assert!(wanted.iter().all(|ds| whole.contains(ds)), "{whole:?}");
+    assert_eq!((notice.add, notice.first), (None, Some(new)));
+    assert!(!notice.look_at_types);
+}
+
+/// The same type, where a server of the parent can have more of it than the look saw. The other edits stay,
+/// and the person hears which DS has to be there before the type goes, also with no other edit.
+/// Breaks: the edit is there all the same. A list that is not whole counts as one that is, because each
+/// known server answered. The DS that has to be there first goes with the last edit.
+#[test]
+fn a_type_with_unknown_records_is_no_edit() {
+    let file = csk();
+    let (old, new) = (ds(&file, 0), ds(&file, 1));
+    let sm3 = Ds::new(old.key_tag(), old.algorithm(), DigestType::SM3, vec![7; 32]);
+    let names = |set: &[Ds<'static>]| ParentServerSeen::Names(DsSet::new(set.to_vec()).unwrap());
+    let known = [Some(ParentServerSeen::Absent), None];
+    let unknown = [
+        Some(ParentServerSeen::Silent),
+        Some(ParentServerSeen::Unjudged),
+        Some(ParentServerSeen::TooMany),
+    ];
+    let cases = (known.into_iter().map(|more| (more, true, true, true)))
+        .chain(unknown.into_iter().map(|more| (more, true, true, false)))
+        .chain([(None, false, true, false), (None, true, false, false)]);
+    for (more, is_listed, is_ended, is_known) in cases {
+        for computed in [&[new.clone()][..], &[new.clone(), old.clone()]] {
+            let case = format!("{more:?}, {is_listed}, {is_ended}, {computed:?}");
+            let mut world = World::good(&file, FINISH, &[1]);
+            let set = [computed, std::slice::from_ref(&sm3)].concat();
+            let mut servers = vec![(at(8), names(&set))];
+            servers.extend(more.clone().map(|more| (at(9), more)));
+            world.parent.now = SeenServers {
+                is_listed,
+                is_ended,
+                servers,
+            };
+            let NextStep::AskPerson { notice, .. } = world.next(&file) else {
+                panic!("the parent is not right: {case}");
+            };
+            let goes = |ds: &Ds<'static>| notice.withdraw.contains(&vec![ds.clone()]);
+            assert_eq!(goes(&sm3), is_known, "{case}");
+            assert_eq!(goes(&old), computed.contains(&old), "{case}");
+            assert_eq!(notice.look_at_types, !is_known, "{case}");
+            assert_eq!(notice.first, Some(new.clone()), "{case}");
+        }
     }
 }
 
@@ -1016,7 +1101,7 @@ fn each_edit_is_good(foreign: &KeyFile) {
         now.extend(notice.add);
         assert!(broken(&now, &good).iter().all(|one| before.contains(one)));
         for gone in &notice.withdraw {
-            now.retain(|ds| ds != gone);
+            now.retain(|ds| !gone.contains(ds));
             edits += 1;
             let after = broken(&now, &good);
             assert!(

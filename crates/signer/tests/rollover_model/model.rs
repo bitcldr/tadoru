@@ -408,7 +408,7 @@ impl World {
             }
         }
         for gone in &notice.withdraw {
-            names.retain(|of| ds(*of) != *gone);
+            names.retain(|of| !gone.contains(&ds(*of)));
             after.push(names.clone());
         }
         after

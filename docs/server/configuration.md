@@ -4712,6 +4712,10 @@ largest TTL of a DS record that it saw and 3 days, where that is longer. If it c
 record, it waits at least 10 days. Only then that key goes. If a server of the parent names it again, that wait
 starts again.
 
+Where nobody chose which of the two keys stays, for example after a restore, the server keeps both. The zone
+stays valid. The log then has the line `a signed zone has two keys that its parent can name, and nobody chose
+which one stays`, once after each start.
+
 If a server of the parent gives no answer, a person can say that the parent names the key that stays, and no
 other one. Look at the DS set of the parent before you say it. If the server can read a DS record of the key
 that goes, your word does not count against it. But the server cannot read each type of digest, such as SM3. For

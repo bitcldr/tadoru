@@ -9,13 +9,12 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use config::{NotRenewed, Payload, Renewed, Roots, Source, ThawSerial};
 use settings::live::Live;
-use signer::{
-    ClockSays, NextStep, Notice, ParentServerSeen, RolloverChoice, RolloverFacts, RolloverStage,
-    StatedFact, Waited, ZoneAnswers, ZoneSeen, judge_rollover,
-};
+use signer::{ParentServerSeen, RolloverChoice, RolloverStage, StatedFact, ZoneAnswers};
 use state::{HoldWord, OverrideWay, RanBefore, RanPointer, RestoreId, RestoreSigning};
 use tadoru_core::rights::Authority;
-use tadoru_core::{Acting, ChangeOrigin, CommandId};
+use tadoru_core::{
+    Acting, ChangeOrigin, CommandId, LookSources, ParentEdit, ParentEdits, StepLook,
+};
 use zone_store::zone_clock::NoSigning;
 
 use super::super::rollover::Next;
@@ -302,6 +301,7 @@ struct Running {
     debts: Debts,
     confirmed: BTreeSet<SocketAddr>,
     confirmed_waits: ByWait,
+    of_step: OfStep,
 }
 
 struct World {
@@ -331,8 +331,10 @@ struct World {
     was_clean: bool,
     /// What the last look said.
     last: String,
-    /// What the last look asks a person to change at the parent.
-    notice: Option<Notice>,
+    /// What the last look says of the step of the rollover.
+    step: Option<StepLook>,
+    /// What the servers of the last look came from.
+    sources: LookSources,
     /// The time at which each server of the parent has the last edit.
     edited: Minutes,
     /// No step that a look gives is taken.
@@ -411,7 +413,8 @@ impl World {
             doubt: Doubt::default(),
             was_clean: true,
             last: String::new(),
-            notice: None,
+            step: None,
+            sources: LookSources::default(),
             edited: 0,
             takes_no_step: false,
             _open: open,
@@ -544,6 +547,7 @@ impl World {
             debts: Debts::default(),
             confirmed: BTreeSet::new(),
             confirmed_waits: ByWait::new(),
+            of_step: OfStep::default(),
         });
     }
 
@@ -639,8 +643,8 @@ impl World {
             let names = parent.names.iter().map(|of| truth::ds(*of)).collect();
             (*seen != ParentServerSeen::Silent).then(|| (names, seconds(parent.ttl)))
         });
-        let (parents, seen) = (parents.collect(), self.truth.zone());
-        self.notice = None;
+        let parents = parents.collect();
+        self.step = None;
         *self.network.0.lock().unwrap() = Wire {
             shows: zone.servers,
             lacks_one: !zone.is_listed,
@@ -660,6 +664,7 @@ impl World {
             writes,
             confirmed: std::mem::take(&mut running.confirmed),
             confirmed_waits: std::mem::take(&mut running.confirmed_waits),
+            of_step: std::mem::take(&mut running.of_step),
         };
         let network = Arc::clone(&self.network);
         let looking = look::look(network, Arc::clone(&store), clock, zone, kept);
@@ -667,11 +672,12 @@ impl World {
         self.last = format!("{:?}, {:?}", found.report, found.next);
         running.confirmed = found.confirmed;
         running.confirmed_waits = found.confirmed_waits;
+        running.of_step = found.of_step;
         if store.cut.is_dead() {
             return Ended::Cut;
         }
         self.agrees();
-        self.notice = self.asks(seen, &parent);
+        (self.step, self.sources) = (found.report.step, found.report.sources);
         if self.takes_no_step {
             return Ended::Look;
         }
@@ -692,62 +698,6 @@ impl World {
             // A ZSK that stays for ever is never due.
             Some(Err(NotRolled::DsNotReady | NotRolled::NotDue)) | None => Ended::Look,
             Some(Err(error)) => panic!("{error:?}\n{}", self.story()),
-        }
-    }
-
-    /// What a person has to change at the parent, by the rows as they are after the look that saw `zone`
-    /// and `parent`. No report has it yet.
-    fn asks(
-        &self,
-        zone: signer::SeenServers<ZoneAnswers>,
-        parent: &signer::ParentSeen,
-    ) -> Option<Notice> {
-        let read = self.read_zone();
-        let zone = ZoneSeen {
-            servers: zone,
-            without_key: Vec::new(),
-            not_ended: Vec::new(),
-            lacks_parent_alone: false,
-        };
-        let stated = read.statements();
-        let judged = judge_rollover(&RolloverFacts {
-            file: &read.file,
-            brought: read.brought,
-            goal: read.rollover_goal(),
-            zone: &zone,
-            parent,
-            stated: &stated,
-            ready: read.ready,
-            is_new_zsk_unused: read.is_new_zsk_unused,
-            lengths: Lengths::default(),
-        });
-        let judged = judged.unwrap();
-        let waited = |need: &signer::Need| {
-            let kind = match need.kind() {
-                signer::WaitKind::Dnskey => WaitKind::Dnskey,
-                signer::WaitKind::Signature => WaitKind::Signature,
-                signer::WaitKind::Ds => WaitKind::Ds,
-            };
-            let about = need.about();
-            let row = read.waits.iter().find(|row| {
-                row.kind == kind
-                    && row.key_identity == Some(*about.file.octets())
-                    && row.serial == Some(about.brought.value())
-                    && row.goal == about.goal.map_or(0, |goal| goal.number)
-            })?;
-            Some(Waited {
-                kind: need.kind(),
-                about,
-                length: Duration::from_millis(row.needed_ms),
-                proved: Duration::from_millis(row.proved_ms),
-                clock: ClockSays::MayEnd,
-            })
-        };
-        let waited: Vec<Waited> = judged.needs().iter().filter_map(waited).collect();
-        match judged.next(&waited) {
-            NextStep::AskPerson { notice, .. } => Some(notice),
-            NextStep::Step { notice, .. } => notice,
-            _ => None,
         }
     }
 

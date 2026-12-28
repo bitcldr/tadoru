@@ -60,9 +60,10 @@ impl World {
             zone: zone_id(),
             seen,
             word,
+            // Those of the last look. A choice needs none.
             sources: Some(SourcesSeen {
-                mark: signing.sources_mark(&zone_id(), &[]).unwrap(),
-                named: Vec::new(),
+                mark: self.sources.mark,
+                named: self.sources.named.clone(),
             }),
         };
         let said = signing.say_of_rollover(&command, ("a", &Self::a_person()), &ask);
@@ -97,30 +98,34 @@ impl World {
         self.truth.delegate(names, delays);
     }
 
-    /// The next edit of the last notice, where nothing is on its way and what it waits for is there.
-    fn follow(&mut self, notice: &Notice, delays: &[Minutes]) {
+    /// The next one of `edits`, where nothing is on its way and what it waits for is there.
+    fn follow(&mut self, edits: &ParentEdits, delays: &[Minutes]) {
         if self.truth.now < self.edited {
             return;
         }
         let mut names = self.truth.parents[0].names.clone();
         let is = |of: &DsOf, ds: &dns_proto::Ds<'static>| truth::ds(*of) == *ds;
-        if let Some(add) = &notice.add
-            && !names.iter().any(|of| is(of, add))
-        {
-            let keys = self.truth.file().keys().iter();
-            let mut of = keys.map(|key| (truth::number(key), DIGEST));
-            names.extend(of.find(|of| is(of, add)));
-            return self.delegates(&names, delays);
-        }
-        let has_first = |parent: &truth::Parent| {
-            let mut first = notice.first.iter();
-            first.all(|ds| parent.names.iter().any(|of| is(of, ds)))
-        };
-        if self.truth.parents.iter().all(has_first)
-            && let Some(gone) = notice.withdraw.first()
-        {
-            names.retain(|of| !is(of, gone));
-            self.delegates(&names, delays);
+        let has = |names: &[DsOf], ds| names.iter().any(|of| is(of, ds));
+        let next = edits.edits.iter().find(|edit| match edit {
+            ParentEdit::Add(ds) => !has(&names, ds),
+            ParentEdit::Withdraw(gone) => gone.iter().any(|ds| has(&names, ds)),
+        });
+        match next {
+            None => {}
+            Some(ParentEdit::Add(add)) => {
+                let keys = self.truth.file().keys().iter();
+                let mut of = keys.map(|key| (truth::number(key), DIGEST));
+                names.extend(of.find(|of| is(of, add)));
+                self.delegates(&names, delays);
+            }
+            Some(ParentEdit::Withdraw(gone)) => {
+                let first = edits.only_after.as_ref().unwrap();
+                let mut parents = self.truth.parents.iter();
+                if parents.all(|parent| has(&parent.names, first)) {
+                    names.retain(|of| !gone.iter().any(|ds| is(of, ds)));
+                    self.delegates(&names, delays);
+                }
+            }
         }
     }
 
@@ -132,10 +137,16 @@ impl World {
         let Some((leaving, staying)) = self.truth.moving() else {
             return false;
         };
+        // A person speaks of what the last look showed, and only while the step is the one of that look.
+        let mark = self.read_zone().step_mark();
+        let Some(step) = self.step.clone().filter(|step| step.seen == mark) else {
+            return false;
+        };
         let mut words = Vec::new();
         for (number, server) in self.truth.servers.iter().enumerate() {
             let is_current = server.serves == self.truth.current && server.second.is_none();
-            if server.is_silent && !server.is_unknown && is_current {
+            let can = step.can_be_stated.contains(&truth::at(2, number));
+            if can && server.is_silent && !server.is_unknown && is_current {
                 words.push(RolloverWord::ServerIsCurrent {
                     at: truth::at(2, number),
                     counts: true,
@@ -151,10 +162,14 @@ impl World {
             && parents.iter().any(|parent| parent.is_silent)
             && parents.iter().all(is_right)
         {
-            // The person looks at the NS records too, and at each server that they name.
-            let names_servers = (self.truth.servers.iter())
+            // The text asks for the NS records too where the parent can name one more server. The person
+            // then looks at each server, and says nothing where one is not right.
+            let names_servers = step.lacks_servers_by_parent;
+            let is_right = (self.truth.servers.iter())
                 .all(|server| server.serves == self.truth.current && server.second.is_none());
-            words.push(RolloverWord::ParentNamesStayingKeyAlone { names_servers });
+            if is_right || !names_servers {
+                words.push(RolloverWord::ParentNamesStayingKeyAlone { names_servers });
+            }
         }
         let is_new = |word: &RolloverWord| {
             let fact = match *word {
@@ -234,7 +249,7 @@ fn followed(seed: u64, counts: &mut Counts) {
         };
         world.look_and_go_on(&delays);
         world.passes();
-        if let Some(notice) = world.notice.take() {
+        if let Some(notice) = world.step.as_mut().and_then(|step| step.edits.take()) {
             *counts.entry("a notice").or_default() += 1;
             let delays: Vec<_> = (0..parents).map(|_| draw.below(DAY)).collect();
             world.follow(&notice, &delays);
@@ -391,7 +406,7 @@ fn a_cancel_moves_no_ds_before_each_server_has_the_old_key() {
         let on = |world: &mut World| {
             world.pass(3 * TRUE_HOUR);
             world.look_to_the_end();
-            let notice = world.notice.take();
+            let notice = world.step.as_mut().and_then(|step| step.edits.take());
             if let Some(notice) = &notice {
                 world.follow(notice, &[0]);
             }

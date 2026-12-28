@@ -5,10 +5,11 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use arc_swap::ArcSwap;
-use signer::{KeyFileId, Missing};
+use signer::{KeyFileId, Missing, Notice};
 use tadoru_core::{
-    MOST_UNCONFIRMED, RolloverWait, ServerDoubt, ServerOrigin, SigningLooks, SigningTask,
-    UnconfirmedServer, ZoneLook,
+    MOST_MISSING, MOST_UNCONFIRMED, ParentEdit, ParentEdits, RolloverWait, ServerDoubt,
+    ServerOrigin, SigningLooks, SigningTask, StepDoubt, StepMissing, StepServer, UnconfirmedServer,
+    ZoneLook,
 };
 use zone::ZoneId;
 
@@ -21,6 +22,14 @@ pub(super) fn with_step(
     of_step: Option<RolloverWait>,
 ) -> Option<RolloverWait> {
     of_step.or(of_look.filter(|why| *why == RolloverWait::Long))
+}
+
+/// Say in `look` what the last tries of its step gave, `of_step`.
+pub(super) fn say_step(look: &mut ZoneLook, of_step: Option<RolloverWait>) {
+    look.rollover = with_step(look.rollover, of_step);
+    if let Some(step) = &mut look.step {
+        step.failing = of_step == Some(RolloverWait::Failing);
+    }
 }
 
 /// What the task publishes. Its drop publishes the end, an unwind and an abort included.
@@ -54,10 +63,10 @@ impl Watch {
         let Some(look) = look.filter(|look| look.key_file == *file.octets()) else {
             return;
         };
-        look.rollover = match stepped {
-            Stepped::Done => None,
-            Stepped::Refused(why) => with_step(look.rollover, why),
-        };
+        match stepped {
+            Stepped::Done => (look.rollover, look.step) = (None, None),
+            Stepped::Refused(why) => say_step(look, why),
+        }
         self.report.store(Arc::new(report));
     }
 
@@ -147,4 +156,113 @@ pub(super) fn unconfirmed(
     let cut = servers.len() > MOST_UNCONFIRMED;
     servers.truncate(MOST_UNCONFIRMED);
     (servers, cut)
+}
+
+fn step_doubt(missing: &Missing) -> StepDoubt {
+    match missing {
+        Missing::Servers => StepDoubt::Servers,
+        Missing::NotEnded => StepDoubt::NotEnded,
+        Missing::Silent(_) => StepDoubt::Silent,
+        Missing::Unjudged(_) => StepDoubt::Unjudged,
+        Missing::Behind(_) => StepDoubt::Behind,
+        Missing::OtherKeys(_) => StepDoubt::OtherKeys,
+        Missing::OtherSigner(_) => StepDoubt::OtherSigner,
+        Missing::Changing(_) => StepDoubt::Changing,
+        Missing::ParentServers => StepDoubt::ParentServers,
+        Missing::ParentNotEnded => StepDoubt::ParentNotEnded,
+        Missing::ParentSilent(_) => StepDoubt::ParentSilent,
+        Missing::ParentUnjudged(_) => StepDoubt::ParentUnjudged,
+        Missing::ParentTooMany(_) => StepDoubt::ParentTooMany,
+        Missing::ParentNamesLeaving(_) => StepDoubt::ParentNamesLeaving,
+        Missing::ParentNamesNeither(_) => StepDoubt::ParentNamesNeither,
+        Missing::ParentUnreadDigest(_) => StepDoubt::ParentUnreadDigest,
+    }
+}
+
+/// Whether a server with this doubt is one of the parent.
+fn is_of_parent(doubt: StepDoubt) -> bool {
+    match doubt {
+        StepDoubt::ParentServers
+        | StepDoubt::ParentNotEnded
+        | StepDoubt::ParentSilent
+        | StepDoubt::ParentUnjudged
+        | StepDoubt::ParentNamesNeither
+        | StepDoubt::ParentUnreadDigest
+        | StepDoubt::ParentTooMany
+        | StepDoubt::ParentNamesLeaving => true,
+        StepDoubt::Servers
+        | StepDoubt::NotEnded
+        | StepDoubt::Silent
+        | StepDoubt::Unjudged
+        | StepDoubt::Changing
+        | StepDoubt::Behind
+        | StepDoubt::OtherSigner
+        | StepDoubt::OtherKeys => false,
+    }
+}
+
+/// What `missing`, of all waits of a step, says of each server once, with what says the most about it. What
+/// is of no server comes first, then the servers of the zone and those of the parent, the worst first. The
+/// list is bounded, and the second value is how many more there are.
+pub(super) fn step_missing(
+    missing: &[Missing],
+    origin: impl Fn(SocketAddr) -> ServerOrigin,
+    from_settings: &BTreeSet<SocketAddr>,
+) -> (Vec<StepMissing>, usize) {
+    let mut lists = BTreeSet::new();
+    let mut of_server: BTreeMap<StepServer, StepDoubt> = BTreeMap::new();
+    for one in missing {
+        let doubt = step_doubt(one);
+        let server = match server_of(one) {
+            None => {
+                lists.insert(doubt);
+                continue;
+            }
+            Some(server) if is_of_parent(doubt) => StepServer::OfParent {
+                server,
+                from_settings: from_settings.contains(&server),
+            },
+            Some(server) => StepServer::OfZone {
+                server,
+                origin: origin(server),
+            },
+        };
+        let worst = of_server.entry(server).or_insert(doubt);
+        *worst = (*worst).max(doubt);
+    }
+    let mut servers: Vec<(StepServer, StepDoubt)> = of_server.into_iter().collect();
+    // The servers of a large parent can be more than the bound, so they come last.
+    let is_parent = |server: &StepServer| matches!(server, StepServer::OfParent { .. });
+    servers.sort_by_key(|&(server, doubt)| (is_parent(&server), std::cmp::Reverse(doubt), server));
+    let lists = lists.into_iter().map(|doubt| (None, doubt));
+    let servers = servers.into_iter();
+    let mut all: Vec<StepMissing> = lists
+        .chain(servers.map(|(server, doubt)| (Some(server), doubt)))
+        .map(|(server, doubt)| StepMissing { doubt, server })
+        .collect();
+    let more = all.len().saturating_sub(MOST_MISSING);
+    all.truncate(MOST_MISSING);
+    (all, more)
+}
+
+/// The edits of `notice`, in its order.
+pub(super) fn edits_of(notice: Notice) -> ParentEdits {
+    let Notice {
+        add,
+        withdraw,
+        first,
+        look_at_types,
+        unseen,
+    } = notice;
+    let withdraw = withdraw.into_iter().map(ParentEdit::Withdraw);
+    ParentEdits {
+        parent_seen: !unseen,
+        edits: add
+            .map(ParentEdit::Add)
+            .into_iter()
+            .chain(withdraw)
+            .collect(),
+        only_after: first,
+        look_at_types,
+    }
 }

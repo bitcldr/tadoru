@@ -5,7 +5,7 @@ use std::net::{IpAddr, SocketAddr};
 
 use dns_proto::{Algorithm, DigestType, Ds, Name, Ttl};
 use resolver::look::{
-    Delegated, DsAnswer, DsTtl, ParentMissing, ParentReply, ParentServers, Unasked,
+    Delegated, DsAnswer, DsTtl, ListedServer, ParentMissing, ParentReply, ParentServers, Unasked,
 };
 use signer::{
     DsSet, KeyFile, KeyMode, KeyRole, NewKeyAlgorithm, ParentServerSeen, RolloverState,
@@ -13,7 +13,7 @@ use signer::{
 };
 use tadoru_core::ParentShowed;
 
-use super::{parent_shown, showed};
+use super::{from_settings, parent_shown, showed};
 
 fn address(last: u8) -> IpAddr {
     IpAddr::from([192, 0, 2, last])
@@ -347,4 +347,36 @@ fn what_needs_each_server_is_not_said_by_some() {
         let said = says(&file, whole, servers.clone());
         assert_eq!(said, expected, "{whole} {servers:?}");
     }
+}
+
+/// A root hint of the settings is marked, listed or not. One that is built in, one of the zone above, and the
+/// same address under the name of a server are not.
+/// Breaks: each address of the root is marked. A hint that nobody could ask is left out. The address of a named
+/// server is marked.
+#[test]
+fn an_address_of_the_settings_is_marked() {
+    let root = Name::root();
+    let listed = |name: &Name<'static>, addresses: Vec<IpAddr>| ListedServer {
+        name: name.clone(),
+        addresses,
+        delegated: false,
+        at_apex: false,
+    };
+    let missing = |last, is_above| ParentMissing {
+        server: root.clone(),
+        address: Some(address(last)),
+        why: Unasked::Lookup,
+        is_above,
+        has_answered: false,
+    };
+    let servers = ParentServers {
+        zone: root.clone(),
+        servers: vec![
+            listed(&root, vec![address(1), resolver::ROOT_HINTS[0]]),
+            listed(&Name::from_text("a.test").unwrap(), vec![address(2)]),
+        ],
+        missing: vec![missing(3, false), missing(4, true)],
+    };
+    let expected = [1, 3].map(|last| SocketAddr::new(address(last), 53));
+    assert_eq!(from_settings(&servers), expected.into());
 }

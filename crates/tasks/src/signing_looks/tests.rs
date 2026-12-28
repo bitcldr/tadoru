@@ -247,6 +247,7 @@ struct Disk {
     /// An end of a hold gives that it failed.
     fails_end: AtomicBool,
     confirmed_waits: Mutex<ByWait>,
+    of_step: Mutex<OfStep>,
     rollover: Mutex<OfRollover>,
     /// Where set, the next start or step waits here.
     step_barrier: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
@@ -299,6 +300,7 @@ impl Disk {
             ends: Mutex::default(),
             fails_end: AtomicBool::default(),
             confirmed_waits: Mutex::default(),
+            of_step: Mutex::default(),
             rollover: Mutex::default(),
             step_barrier: Mutex::default(),
         })
@@ -935,10 +937,12 @@ async fn looked(
         writes,
         confirmed: store.confirmed.lock().unwrap().clone(),
         confirmed_waits: store.confirmed_waits.lock().unwrap().clone(),
+        of_step: store.of_step.lock().unwrap().clone(),
     };
     let of = Arc::clone(&store);
     let found = look::look(network, store, clock, zone, kept).await;
     *of.confirmed.lock().unwrap() = found.confirmed.clone();
+    *of.of_step.lock().unwrap() = found.of_step.clone();
     *of.confirmed_waits.lock().unwrap() = found.confirmed_waits.clone();
     found
 }

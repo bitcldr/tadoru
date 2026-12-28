@@ -588,7 +588,7 @@ impl<S: Store> Writer<S> {
     }
 
     /// Whether `row` is as the wait for the first DS writes it now.
-    fn is_first(&self, row: &SigningWait) -> bool {
+    pub(super) fn is_first(&self, row: &SigningWait) -> bool {
         row.goal == self.first_goal().map_or(0, |goal| goal.number) && self.is_of_file(row)
     }
 
@@ -621,7 +621,7 @@ impl<S: Store> Writer<S> {
 
     /// The goal in the row of the first DS wait while a person cancels such a rollover. Its number keeps
     /// the time of another goal out, also of an earlier cancel.
-    fn first_goal(&self) -> Option<RolloverGoal> {
+    pub(super) fn first_goal(&self) -> Option<RolloverGoal> {
         let goal = self.zone.rollover_goal()?;
         let is_own =
             self.rolls_a_key() && !self.rolls_zsk() && goal.choice == RolloverChoice::Cancel;

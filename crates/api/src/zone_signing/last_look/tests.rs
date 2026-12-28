@@ -57,6 +57,8 @@ fn place() -> Place {
         cut: false,
         rollover: None,
         parent: tadoru_core::ParentShowed::Unknown,
+        sources: tadoru_core::LookSources::default(),
+        step: None,
     };
     let looks = SigningLooks {
         zones: [(String::from("static-zone"), look)].into(),

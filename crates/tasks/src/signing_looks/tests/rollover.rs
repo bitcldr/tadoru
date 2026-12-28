@@ -13,6 +13,7 @@ use super::super::steps::{Steps, Work};
 use super::*;
 
 mod named;
+mod step;
 mod why;
 
 impl Host {

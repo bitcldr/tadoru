@@ -7,11 +7,17 @@
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
+use std::time::Duration;
+
+use dns_proto::{Ds, Name};
 
 use crate::{SigningTask, UnixSeconds};
 
 /// The most servers of one zone that a report names.
 pub const MOST_UNCONFIRMED: usize = 16;
+
+/// The most servers of one step of a rollover that a report names.
+pub const MOST_MISSING: usize = 16;
 
 /// What the task last knew.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -45,6 +51,146 @@ pub struct ZoneLook {
     pub rollover: Option<RolloverWait>,
     /// What the servers of the parent showed of the keys of the key file.
     pub parent: ParentShowed,
+    /// What the servers that the look asked came from.
+    pub sources: LookSources,
+    /// The step of the rollover that runs, `None` where none runs.
+    pub step: Option<StepLook>,
+}
+
+/// What the list of the servers of a look came from. It stays in this process: no answer and no line of
+/// the log has it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LookSources {
+    /// The names that the look asked the addresses of, also those that the parent alone gives.
+    pub named: Vec<Name<'static>>,
+    /// The mark of those names, their addresses in the zone, and the NOTIFY targets. The servers of now
+    /// are other ones where the mark of now is another one.
+    pub mark: [u8; 32],
+}
+
+/// The step of a rollover at one look. The role, the stage and the goal are in the key file and the store,
+/// so a reader takes them from there, and this only where its mark is the one of now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StepLook {
+    /// The mark of the step, which a person sends back with what they say.
+    pub seen: String,
+    /// The step is due, and its last tries failed, at least two in a row.
+    pub failing: bool,
+    pub waits: Vec<StepWait>,
+    /// Who does not confirm, once each. What is of no single server comes first.
+    pub missing: Vec<StepMissing>,
+    /// How many more there are than `missing` has.
+    pub more_missing: usize,
+    /// The list of the servers of the parent is not known.
+    pub lacks_parent_servers: bool,
+    /// The list of the servers of the zone is not whole, for a reason of the parent alone.
+    pub lacks_servers_by_parent: bool,
+    /// Each server that a fact of a person can be about: it said nothing in a look of this step, this look
+    /// asked it, and its last answer in this step was not a wrong one. It has servers of a NOTIFY list, and
+    /// it has no bound, so it stays in this process.
+    pub can_be_stated: Vec<SocketAddr>,
+    /// What the person changes at the parent now, `None` where nothing is to do or it is too early.
+    pub edits: Option<ParentEdits>,
+}
+
+/// A wait of a step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StepWait {
+    pub kind: StepWaitKind,
+    pub proved: Duration,
+    pub needed: Duration,
+    pub is_over: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StepWaitKind {
+    /// No cache has the DNSKEY set of before.
+    Dnskey,
+    /// No cache has a record with the signatures of before.
+    Signature,
+    /// No cache has a DS record of the key that goes.
+    Ds,
+    /// In a cancel, each server had the old key long enough, so its DS record can go to the parent. The
+    /// step does not wait for it, but the person does.
+    OldKey,
+}
+
+/// Something that keeps a step from its end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StepMissing {
+    pub doubt: StepDoubt,
+    /// `None` where the doubt is about a list or a whole look.
+    pub server: Option<StepServer>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum StepServer {
+    OfZone {
+        server: SocketAddr,
+        origin: ServerOrigin,
+    },
+    OfParent {
+        server: SocketAddr,
+        /// The address is a root hint of the settings, so only a person who can see them sees it.
+        from_settings: bool,
+    },
+}
+
+/// Why something does not confirm a step. A later one of the same server says more than an earlier one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum StepDoubt {
+    /// The list of the servers of the zone is empty or not whole.
+    Servers,
+    /// The look at the servers of the zone did not end.
+    NotEnded,
+    /// The list of the servers of the parent is empty or not whole.
+    ParentServers,
+    /// The look at the servers of the parent did not end.
+    ParentNotEnded,
+    /// The server said nothing.
+    Silent,
+    /// It said something, and an answer that the look needs is not there or was not judged.
+    Unjudged,
+    /// It had two serials in one look.
+    Changing,
+    /// Its serial is before the version that the step waits for.
+    Behind,
+    /// Other keys signed than those that have to sign.
+    OtherSigner,
+    /// Its DNSKEY set is not that of the key file.
+    OtherKeys,
+    /// The server of the parent said nothing.
+    ParentSilent,
+    /// It gave an answer that was not judged to its end.
+    ParentUnjudged,
+    /// No DS record that a validator can take is one of the key that stays.
+    ParentNamesNeither,
+    /// It has a DS record of a digest type that this server cannot compute.
+    ParentUnreadDigest,
+    /// It has more DS records than any zone has.
+    ParentTooMany,
+    /// It has a DS record of the key that goes.
+    ParentNamesLeaving,
+}
+
+/// What a person changes at the parent, in this order. Nobody sorts, joins or splits it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParentEdits {
+    /// `false` where no server of the parent answered: the parent can be right already.
+    pub parent_seen: bool,
+    pub edits: Vec<ParentEdit>,
+    /// The record that each server of the parent has to show before one goes.
+    pub only_after: Option<Ds<'static>>,
+    /// A record of a digest type that this server cannot compute has to go, and a server of the parent can
+    /// have more of that type than the look saw. No edit names it: the person looks at the records first.
+    pub look_at_types: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ParentEdit {
+    Add(Ds<'static>),
+    /// These records go in one change.
+    Withdraw(Vec<Ds<'static>>),
 }
 
 /// Why the server does not change the ZSK of a zone. The zone keeps its keys, and its answers stay
@@ -115,7 +261,7 @@ impl ServerDoubt {
 
 /// Where the address of a server came from. Where more than one source names it, the first of these
 /// stands.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ServerOrigin {
     /// The parent names it for the zone.
     Delegation,

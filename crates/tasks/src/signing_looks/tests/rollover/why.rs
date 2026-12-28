@@ -154,7 +154,7 @@ fn a_refused_step_leaves_a_rollover_long() {
 
 /// Where no step is tried any more, the reason of the failed ones goes: the name server that went silent
 /// is the cause now, and after 14 days the report says that the rollover is long.
-/// Break: each look publishes what the last step said.
+/// Breaks: each look publishes what the last step said. A look does not say in the step that it failed.
 #[tokio::test(start_paused = true)]
 async fn a_failure_goes_from_the_report_where_no_step_is_tried() {
     let lab = Lab::new(rolling(), &[(1, Shows::Keys)]);
@@ -163,6 +163,7 @@ async fn a_failure_goes_from_the_report_where_no_step_is_tried() {
     let (network, store) = (Arc::clone(&lab.network), Arc::clone(&lab.store));
     let looking = started(network, store, Arc::clone(&lab.clock), Arc::clone(&report));
     let said = || report.load().zones["own"].rollover;
+    let is_failing = || (report.load().zones["own"].step.as_ref()).map(|step| step.failing);
     for _ in 0..7 * 24 {
         pass(&lab.host, HOUR).await;
         if lab.store.asked().len() == 2 {
@@ -170,14 +171,17 @@ async fn a_failure_goes_from_the_report_where_no_step_is_tried() {
         }
     }
     assert_eq!(said(), Some(RolloverWait::Failing));
+    assert_eq!(is_failing(), Some(true));
     // The next look has a step that waits for its next try, so the reason stands.
     pass(&lab.host, HOUR).await;
     assert_eq!(lab.store.asked().len(), 2);
     assert_eq!(said(), Some(RolloverWait::Failing));
+    assert_eq!(is_failing(), Some(true));
 
     lab.show(0, Shows::Silent);
     pass(&lab.host, 2 * HOUR).await;
     assert_eq!(said(), None);
+    assert_eq!(is_failing(), Some(false));
     let now = UnixSeconds::of(lab.host.0.lock().unwrap().wall()).value();
     let long_ago = now - 15 * i64::try_from(DAY.as_secs()).unwrap();
     lab.store.rollover.lock().unwrap().brought_at = Some(UnixSeconds::new(long_ago));

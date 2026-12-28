@@ -16,6 +16,7 @@ mod look;
 mod report;
 mod rollover;
 mod rows;
+mod stated;
 mod steps;
 
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
@@ -46,8 +47,9 @@ use zone::ZoneId;
 use zone_store::zone_clock::{SharedClock, WaitLook};
 
 use debt::Debts;
-use report::{Watch, with_step};
+use report::{Watch, say_step};
 use rollover::{ByWait, Next};
+use stated::OfStep;
 use steps::{Steps, Work};
 
 /// The target of the log events of this module: its path in the crate `tadoru`.
@@ -328,8 +330,10 @@ struct Memory {
     due: HashMap<ZoneId, (KeyFileId, Instant)>,
     /// Each address that the last look of a zone asked and that confirmed.
     confirmed: HashMap<ZoneId, BTreeSet<SocketAddr>>,
-    /// The same for each wait of a rollover of the ZSK.
+    /// The same for each wait of a rollover.
     confirmed_waits: HashMap<ZoneId, ByWait>,
+    /// What the looks at each zone showed of the step of its rollover.
+    of_steps: HashMap<ZoneId, OfStep>,
     debts: Debts,
     /// When the next look at the parent of each held name comes.
     held: HashMap<ZoneId, Instant>,
@@ -392,6 +396,7 @@ impl Memory {
         self.due.retain(|zone, _| signed.contains(zone));
         self.confirmed.retain(|zone, _| signed.contains(zone));
         self.confirmed_waits.retain(|zone, _| signed.contains(zone));
+        self.of_steps.retain(|zone, _| signed.contains(zone));
         watch.keep(&signed);
         let now = Instant::now();
         let is_due = |zone: &SignedZone| {
@@ -485,6 +490,7 @@ async fn run<N: Network, S: Store>(
                     .confirmed_waits
                     .remove(&zone.zone)
                     .unwrap_or_default(),
+                of_step: memory.of_steps.remove(&zone.zone).unwrap_or_default(),
             };
             let handle = looks.spawn(look::look(network, store, clock, zone, kept));
             looked.insert(handle.id(), of);
@@ -524,6 +530,7 @@ async fn run<N: Network, S: Store>(
                     Some(found) => {
                         memory.confirmed.insert(zone.clone(), found.confirmed);
                         memory.confirmed_waits.insert(zone.clone(), found.confirmed_waits);
+                        memory.of_steps.insert(zone.clone(), found.of_step);
                         // With no step to try, what the last one said is no cause any more.
                         let of_step = match found.next {
                             Next::Nothing => None,
@@ -535,7 +542,7 @@ async fn run<N: Network, S: Store>(
                             Next::Step(ready) => steps.add(Work::Step(ready)),
                         }
                         let mut report = found.report;
-                        report.rollover = with_step(report.rollover, of_step);
+                        say_step(&mut report, of_step);
                         watch.publish(zone, report);
                     }
                     // Nobody knows what it saw.

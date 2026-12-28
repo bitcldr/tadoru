@@ -71,7 +71,8 @@ pub struct ZoneAnswers {
 }
 
 impl ZoneAnswers {
-    fn is_silent(&self) -> bool {
+    /// Whether the server said nothing at all.
+    pub fn is_silent(&self) -> bool {
         let Self {
             keys,
             denial_signed_by,
@@ -184,19 +185,24 @@ pub enum ParentEvidence {
 }
 
 /// What a person changes at the parent: a list of edits, in this order. First `add`, and each server
-/// of the parent shows it before anything else is done. Then each DS of `withdraw`, from the first
+/// of the parent shows it before anything else is done. Then each edit of `withdraw`, from the first
 /// one to the last one. In another order a validator can meet a DS set, or a digest type, that names
-/// no key of the zone. All records of one digest type that this server cannot compute go in one
-/// change, because nobody here can say which of them names a key.
+/// no key of the zone.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Notice {
     /// The DS of the key that stays, where a server of the parent does not have it.
     pub add: Option<Ds<'static>>,
-    /// Each DS that has to go, those of neither key first.
-    pub withdraw: Vec<Ds<'static>>,
-    /// The DS that each server of the parent has to show before the first one of `withdraw` goes. It is
-    /// here also where `add` is empty, because a silent server can lack it. `None` where nothing goes.
+    /// The DS records that have to go, those of neither key first. Each entry is one edit: one record,
+    /// or every record of a digest type that this server cannot compute. Nobody here can say which of
+    /// those names a key, so one that has the tag of the key that stays goes too.
+    pub withdraw: Vec<Vec<Ds<'static>>>,
+    /// The DS that each server of the parent has to show before a record goes. It is here also where
+    /// `add` is empty, because a silent server can lack it. `None` where nothing goes.
     pub first: Option<Ds<'static>>,
+    /// A record of a digest type that this server cannot compute has to go, and a server of the parent
+    /// can have more of that type than this look saw. So `withdraw` has no edit of it, and a person looks
+    /// at the records themselves.
+    pub look_at_types: bool,
     /// No server of the parent answered, so the parent can be right already. Both lists then say what
     /// it needs, and not what it lacks.
     pub unseen: bool,
@@ -573,8 +579,11 @@ impl ParentSeen {
             let given = |ds: &&Ds<'static>| ds.digest_type() == keys.given.digest_type();
             return (!stated).then(|| Notice {
                 add: Some(keys.given.clone()),
-                withdraw: keys.leaving.iter().filter(given).cloned().collect(),
+                withdraw: (keys.leaving.iter().filter(given))
+                    .map(|ds| vec![ds.clone()])
+                    .collect(),
                 first: Some(keys.given.clone()),
+                look_at_types: false,
                 unseen: true,
             });
         }
@@ -608,12 +617,49 @@ impl ParentSeen {
         // While a DS of the key that goes is there, its digest type names a key of the zone. So the
         // ones of neither key go before it.
         withdraw.sort_by_key(|ds| keys.is_of_leaving(ds));
-        (lacks || !withdraw.is_empty()).then(|| Notice {
+        let first = (!withdraw.is_empty()).then(|| keys.given.clone());
+        let (withdraw, look_at_types) = self.edits(withdraw);
+        (lacks || first.is_some()).then(|| Notice {
             add: lacks.then(|| keys.given.clone()),
-            first: (!withdraw.is_empty()).then(|| keys.given.clone()),
             withdraw,
+            first,
+            look_at_types,
             unseen: false,
         })
+    }
+
+    /// The edits that take `gone` away, in its order. A digest type that this server cannot compute goes as
+    /// a whole, where its last record of `gone` stands. The second value says that such an edit is left
+    /// out, because a server of the parent can have a record of the type that this look did not see.
+    fn edits(&self, gone: Vec<Ds<'static>>) -> (Vec<Vec<Ds<'static>>>, bool) {
+        let is_known = self.now.is_whole()
+            && (self.now.servers.iter()).all(|(_, seen)| match seen {
+                ParentServerSeen::Names(_)
+                | ParentServerSeen::Absent
+                | ParentServerSeen::AbsentUnsigned => true,
+                ParentServerSeen::Silent
+                | ParentServerSeen::Unjudged
+                | ParentServerSeen::TooMany => false,
+            });
+        let (mut edits, mut is_left_out) = (Vec::new(), false);
+        for (at, ds) in gone.iter().enumerate() {
+            let of_type = |other: &&Ds<'static>| other.digest_type() == ds.digest_type();
+            if is_computed(ds) {
+                edits.push(vec![ds.clone()]);
+            } else if gone[at + 1..].iter().any(|later| of_type(&later)) {
+                // The last one stands for the type.
+            } else if is_known {
+                let sets = self.now.servers.iter().filter_map(|(_, seen)| match seen {
+                    ParentServerSeen::Names(set) => Some(set.records()),
+                    _ => None,
+                });
+                let all = sets.flatten().filter(of_type).cloned().collect();
+                edits.extend(DsSet::new(all).map(|set| set.0));
+            } else {
+                is_left_out = true;
+            }
+        }
+        (edits, is_left_out)
     }
 
     /// What the parent as a whole says, for a judgment that no rollover needs.
