@@ -32,8 +32,14 @@ says so. The link then opens the setting on the page This node. You write it in 
 
 ## Read the settings of the provider
 
-If `sign-in.toml` names no provider, the page says "No provider". Else it shows three parts. The button beside
-a label opens the help of the setting.
+If `sign-in.toml` names no provider, the page says "No provider". The settings then show only where the file
+or the server holds something else, such as other scopes or a client secret, or where the search box opened
+one of them.
+
+The settings have three parts. The button beside a label opens the help of the setting. The gray name beside it
+is the name of the setting in `sign-in.toml`, such as `oidc.issuer`. This is the key `issuer` in the table
+`[oidc]`. Where a setting takes one of a few words, the word of the file follows in gray too, such as `off`
+for "Nobody".
 
 "Provider" says which provider it is:
 
@@ -60,8 +66,13 @@ these ways:
 - "Not set": the server has no client secret.
 - "Set": the secret belongs to the provider of these settings.
 - "Set, but not for this provider, so the server does not send it. Write it again.": the issuer, the client ID
-  or the metadata address changed after somebody wrote the secret.
+  or the metadata address changed after somebody wrote the secret. Or somebody wrote the secret before the
+  issuer and the client ID were set, so it belongs to no provider.
 - "Set, but the server cannot read it. Write it again.": the file of the secret is there and does not read.
 
-To write the secret, run `tadoru secret set oidc_client_secret` on the machine of the server
-([`tadoru secret`](../server/cli.md#tadoru-secret)).
+The server keeps the secret for the provider that is set when you write it. So write it in this order:
+
+1. Set the issuer and the client ID in `sign-in.toml`.
+2. Run `tadoru secret set oidc_client_secret` on the machine of the server
+   ([`tadoru secret`](../server/cli.md#tadoru-secret)).
+3. Click "Read again". The page says "Set".

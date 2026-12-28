@@ -50,6 +50,9 @@ type SettingProps = {
   // An admin alone gets the input of a field with adminOnly. An operator sees
   // its value, and a line that an admin can change it.
   admin?: boolean
+  // Shows the name of the setting in the file in gray beside its label, and the word of the file beside the
+  // words of a closed value. A page whose settings change in the file alone needs both.
+  fileNames?: boolean
   onInput: (key: string, input: Input) => void
   onPick?: (key: string, pick: Choice) => void
 }
@@ -92,12 +95,17 @@ export function Setting(props: SettingProps) {
       {/* The button stays out of the label, so a click on the label still
           focuses the input. Where the help is the short text alone, the row
           has no button. */}
-      <div className={cn(LABEL, editable && field.kind !== "switch" && LABEL_BESIDE_INPUT)}>
+      <div
+        className={cn(LABEL, props.fileNames && "flex-wrap", editable && field.kind !== "switch" && LABEL_BESIDE_INPUT)}
+      >
         <FieldLabel id={`${id}-label`} htmlFor={editable && !GROUPS.includes(field.kind) ? id : undefined}>
           {label}
           {changed ? <span className="sr-only">{`, ${t("settings.changed")}`}</span> : null}
         </FieldLabel>
         {help !== short ? <HelpTip label={label} help={help} about={t("settings.about", { label })} /> : null}
+        {props.fileNames ? (
+          <span className="text-muted-foreground font-mono text-sm break-all">{field.key}</span>
+        ) : null}
       </div>
       <div className={cn(CONTROL, editable && field.kind === "switch" && SWITCH_BESIDE_LABEL)}>
         {editable && conflict !== undefined && onPick !== undefined ? (
@@ -156,6 +164,9 @@ export function Setting(props: SettingProps) {
           // The value of a field for a viewer and of a read-only field.
           <p className="text-sm">
             <ValueView value={value} field={field} />
+            {props.fileNames && field.kind === "choice" && typeof value === "string" ? (
+              <span className="text-muted-foreground font-mono"> {value}</span>
+            ) : null}
           </p>
         )}
         {writer && needsAdmin ? <p className="text-muted-foreground text-sm">{t("settings.adminOnly")}</p> : null}

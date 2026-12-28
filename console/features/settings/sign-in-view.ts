@@ -1,5 +1,7 @@
 // What the Sign-in page shows of its answer, as pure functions, so a test holds each state.
 import type { ClientSecretState } from "../../lib/api/sign-in-settings.ts"
+import type { Field } from "../../lib/drafts/fields.ts"
+import { sameSetting } from "../../lib/drafts/values.ts"
 
 // The settings that name a provider. With none of them set, there is no provider to show.
 const NAMES = ["oidc.name", "oidc.issuer", "oidc.metadata_url", "oidc.client_id"]
@@ -8,6 +10,14 @@ const NAMES = ["oidc.name", "oidc.issuer", "oidc.metadata_url", "oidc.client_id"
 // shows what it holds.
 export function hasProvider(flat: Readonly<Record<string, unknown>>): boolean {
   return NAMES.some((key) => typeof flat[key] === "string" && flat[key] !== "")
+}
+
+// Whether a setting has another value than its default. With no default from the server, it is not known, so it
+// counts as no change.
+export function changesDefault(fields: readonly Field[], flat: Readonly<Record<string, unknown>>): boolean {
+  return fields.some(
+    (field) => field.initial !== undefined && !sameSetting(field, flat[field.key] ?? field.initial, field.initial),
+  )
 }
 
 const SECRET_WORDS: Record<ClientSecretState, { key: string; wrong: boolean }> = {

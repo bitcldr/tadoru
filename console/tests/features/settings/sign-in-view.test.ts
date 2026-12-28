@@ -1,9 +1,9 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
-import { hasProvider, secretWords } from "../../../features/settings/sign-in-view.ts"
+import { changesDefault, hasProvider, secretWords } from "../../../features/settings/sign-in-view.ts"
 import { fieldsOf } from "../../../lib/drafts/fields.ts"
-import { rulesOf } from "../../../lib/drafts/rules.ts"
+import { NO_RULES, rulesOf, withRules } from "../../../lib/drafts/rules.ts"
 import { flatten } from "../../../lib/drafts/values.ts"
 import { NO_PROVIDER, SIGN_IN } from "../../fixtures/sign-in.ts"
 import { english, readFixture } from "../../helpers.ts"
@@ -16,6 +16,19 @@ test("one setting that names the provider is enough, and the defaults of the ser
     assert.equal(hasProvider({ ...none, [key]: "x" }), true, key)
   }
   assert.equal(hasProvider({ ...none, "oidc.enabled": true, "oidc.groups_claim": "roles" }), false)
+})
+
+test("the defaults of the server change nothing, and each other value does", () => {
+  const rules = rulesOf(readFixture(), "signIn")
+  const fields = fieldsOf("signIn").map((field) => withRules(field, rules))
+  const none = flatten(NO_PROVIDER.settings)
+  assert.ok(fields.every((field) => field.initial !== undefined))
+  assert.equal(changesDefault(fields, none), false)
+  for (const change of [{ "oidc.scopes": ["openid"] }, { "oidc.enabled": true }, { outside_login_days: 7 }]) {
+    assert.equal(changesDefault(fields, { ...none, ...change }), true, JSON.stringify(change))
+  }
+  const bare = fieldsOf("signIn").map((field) => withRules(field, NO_RULES))
+  assert.equal(changesDefault(bare, { ...none, outside_login_days: 7 }), false)
 })
 
 test("each word of the server for the client secret has a text of its own, and only two are wrong", () => {

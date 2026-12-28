@@ -6204,7 +6204,7 @@
     "secret": {
       "label": "Client secret",
       "short": "The password that this server shows to the provider.",
-      "help": "The provider gives the client secret when you register this server there. No page and no answer of the server shows it. To write it, run this command on the machine of the server: tadoru secret set oidc_client_secret. The server sends it only to the issuer, the client ID and the metadata address that were set when you wrote it.",
+      "help": "The provider gives the client secret when you register this server there. No page and no answer of the server shows it. The server keeps it for one provider: the issuer, the client ID and the metadata address that are set when you write it. So set the issuer and the client ID first. Then run this command on the machine of the server: tadoru secret set oidc_client_secret. After a change of one of the three, write it again.",
       "absent": "Not set",
       "ready": "Set",
       "otherProvider": "Set, but not for this provider, so the server does not send it. Write it again.",

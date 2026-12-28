@@ -1,6 +1,7 @@
 import { RiErrorWarningLine } from "@remixicon/react"
 import { useQuery } from "@tanstack/react-query"
-import { useMemo } from "react"
+import { useSearch } from "@tanstack/react-router"
+import { useMemo, useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import { Empty, Failure, Loading, StaleProblem } from "@/components/feedback/states"
@@ -12,8 +13,9 @@ import { Button } from "@/components/ui/button"
 import { Field, FieldDescription, FieldLabel } from "@/components/ui/field"
 import { useApi } from "@/contexts/api"
 import { CONTROL, LABEL, ROW, Setting, TEXT } from "@/features/settings/field"
+import { settingStep } from "@/features/settings/find"
 import { Section } from "@/features/settings/section"
-import { hasProvider, secretWords } from "@/features/settings/sign-in-view"
+import { changesDefault, hasProvider, secretWords } from "@/features/settings/sign-in-view"
 import { useFind } from "@/features/settings/use-find"
 import { signInSettingsQuery, type SignInSettings } from "@/lib/api/sign-in-settings"
 import { fieldsOf, SECTIONS } from "@/lib/drafts/fields"
@@ -117,10 +119,20 @@ function Provider({ settings, secret }: { settings: SignInSettings["settings"]; 
     const rules = api.kind === "ready" ? rulesOf(api.spec, "signIn") : NO_RULES
     return fieldsOf("signIn").map((field) => withRules(field, rules))
   }, [api])
+  const named = useSearch({ strict: false, select: ({ setting }) => setting !== undefined && isShown(setting) })
+  // useFind takes the setting out of the address, and its row stays.
+  const [asked, setAsked] = useState(named)
+  if (named && !asked) setAsked(true)
   useFind("signIn", TAB)
-  if (!hasProvider(flat)) return <Empty title={t("signIn.none")} description={t("signIn.noneHelp")} />
+  const none = !hasProvider(flat)
+  const empty = <Empty title={t("signIn.none")} description={t("signIn.noneHelp")} />
+  // With no provider, the rows say nothing new. They show where the address names one, or where the file or the
+  // server holds something. Without the document of the server, the defaults are not known.
+  const rows = !none || asked || secret !== "absent" || api.kind === "error" || changesDefault(fields, flat)
+  if (!rows) return empty
   return (
     <div className="flex flex-col gap-10">
+      {none ? empty : null}
       {SECTIONS.signIn.map((section) => (
         <Section key={section} id={section} title={t(`settingsSections.signIn.${section}`)}>
           {fields
@@ -134,6 +146,7 @@ function Provider({ settings, secret }: { settings: SignInSettings["settings"]; 
                 changed={false}
                 error={undefined}
                 writer={false}
+                fileNames
                 onInput={ignore}
               />
             ))}
@@ -143,6 +156,8 @@ function Provider({ settings, secret }: { settings: SignInSettings["settings"]; 
     </div>
   )
 }
+
+const isShown = (key: string) => settingStep("signIn", key, TAB).kind === "show"
 
 // No field of this page has an input.
 const ignore = () => undefined

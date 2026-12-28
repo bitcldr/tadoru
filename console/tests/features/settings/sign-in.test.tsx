@@ -90,6 +90,43 @@ test("with no provider, the page says what a provider is and still gives the cal
   assert.equal(screen.queryAllByText(words("signIn.secret.label")).length, 0)
 })
 
+test("with no provider, a setting of the address shows its row under the empty block, and keeps it", async () => {
+  play("loaded", gives(NO_PROVIDER))
+  open("?setting=oidc.scopes")
+  await waitFor(() => assert.equal(document.activeElement?.id, "setting-signIn-oidc-scopes-row"))
+  await screen.findByText(words("signIn.none"))
+  await says(label("oidc.scopes"), "openid")
+})
+
+test("with no provider, an unknown setting of the address shows no row", async () => {
+  play("loaded", gives(NO_PROVIDER))
+  open("?setting=oidc.later")
+  await screen.findByText(words("signIn.none"))
+  assert.equal(screen.queryAllByText(label("oidc.scopes")).length, 0)
+})
+
+const { settings: DEFAULTS } = NO_PROVIDER
+for (const [what, answer] of [
+  ["other scopes", { ...NO_PROVIDER, settings: { ...DEFAULTS, oidc: { ...DEFAULTS.oidc, scopes: ["openid"] } } }],
+  ["another number of days", { ...NO_PROVIDER, settings: { ...DEFAULTS, outside_login_days: 7 } }],
+  ["a client secret", { ...NO_PROVIDER, client_secret: "other_provider" }],
+] as const satisfies [string, SignInSettings][]) {
+  test(`with no provider and ${what}, the rows show under the empty block`, async () => {
+    play("loaded", gives(answer))
+    open()
+    await says(label("oidc.scopes"), "openid")
+    assert.equal(screen.queryAllByText(words("signIn.none")).length, 1)
+  })
+}
+
+test("each setting shows its name in the file, and a closed word the word of the file", async () => {
+  play("loaded", gives(SIGN_IN))
+  open()
+  for (const { key } of fieldsOf("signIn")) await says(label(key), key)
+  await says(label("oidc.sign_up"), "Nobody off")
+  await says(label("oidc.client_auth"), " post")
+})
+
 for (const [state, key] of [
   ["absent", "signIn.secret.absent"],
   ["ready", "signIn.secret.ready"],
