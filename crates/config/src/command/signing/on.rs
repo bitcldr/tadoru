@@ -49,7 +49,8 @@ fn mark_in(words: &str) -> Option<EndsMark> {
     EndsMark::from_text(mark.get(..32)?)
 }
 
-/// The mark that the command of `row` came with, where it is one that turned signing on.
+/// The mark that the command of `row` came with, where it is one that turned signing on. The mark is a digest
+/// of the name and of the ids of its ends, so a row of another zone cannot have the same one.
 pub(super) fn mark_of_row(row: &Recorded) -> Option<EndsMark> {
     match KeysRow::of(row) {
         Some(keys) => mark_in(&keys.what),

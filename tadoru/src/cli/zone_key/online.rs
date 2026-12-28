@@ -81,10 +81,11 @@ pub(super) fn on(
     if !answer.ok() {
         return Err(refused(id, &answer, lost));
     }
-    let (first, is_whole) = said(id, &answer.body, asks.old_ds_is_gone.is_some())?;
+    let answers = asks.old_ds_is_gone.is_some();
+    let (first, is_whole) = said(id, &answer.body, answers)?;
     // The read changes nothing, so its failure is no failure of the change.
     let now = shown(server, id).ok();
-    let said = match now.and_then(|now| Some((next(&now)?, lines(&now)?))) {
+    let said = match now.and_then(|now| Some((next(&now, answers)?, lines(&now)?))) {
         Some((next, lines)) => format!("{first}\n{}{next}", lines.join("\n")),
         None => format!(
             "{first}\nThe signing of the zone did not read. Run `tadoru zone signing show {id}`"
@@ -159,7 +160,7 @@ fn said(id: &ZoneId, body: &str, answers: bool) -> Result<(String, bool), String
         Some("in_place_before") if revision.is_none() && problem.is_none() && answers => {
             format!(
                 "zone {id}: the settings and the key were in their place, and the server took your answer \
-                 for the old DS records. It signs the zone with that key now"
+                 for the old DS records. It signs the zone at its next renewal"
             )
         }
         Some("in_place_before") if revision.is_none() && problem.is_none() => {
@@ -196,11 +197,17 @@ fn said(id: &ZoneId, body: &str, answers: bool) -> Result<(String, bool), String
     Ok((said, is_whole))
 }
 
-/// What the person does next, with a line of its own, or nothing where the lines above say it.
-fn next(now: &Value) -> Option<String> {
+/// What the person does next, with a line of its own, or nothing where the lines above say it. The server can
+/// take the answer for the old DS records before it signs the zone, so with `answers` a line says which it is.
+fn next(now: &Value, answers: bool) -> Option<String> {
     let apex = now.get("name")?.as_str()?;
     Some(match now.get("state")?.as_str()? {
         "held" => format!("\n{}", held_steps(apex, true)),
+        "signed" if answers => String::from("\nThe zone is signed now"),
+        _ if answers => String::from(
+            "\nThe zone is not signed yet. Do not add a DS record to the parent zone while the state of that \
+             record is wait",
+        ),
         _ => String::new(),
     })
 }
@@ -305,7 +312,10 @@ pub(super) fn import(
         false => first,
     };
     let now = connect().and_then(|mut server| shown_over(&mut server, id));
-    let said = match now.ok().and_then(|now| Some((next(&now)?, lines(&now)?))) {
+    let said = match now
+        .ok()
+        .and_then(|now| Some((next(&now, false)?, lines(&now)?)))
+    {
         Some((next, lines)) => format!("{first}\n{}{next}", lines.join("\n")),
         None => format!(
             "{first}\nThe signing of the zone did not read. Run `tadoru zone signing show {id}`"

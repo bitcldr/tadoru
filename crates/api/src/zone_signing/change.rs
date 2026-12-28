@@ -266,13 +266,16 @@ impl SigningTurnedOn {
 /// Turn the signing of a zone on: write its settings, and make its key where it has none.
 ///
 /// A name whose signing ended before by an override can still have a DS record of an old key in the parent
-/// zone or in a cache. The server then refuses the change (`signing-refused`), lists each of these ends, says
-/// how long to wait, and gives a mark. An admin who looked and waited sends the change again with that mark as
-/// `old_ds_is_gone`. An end that came in between makes another mark, and the server asks again.
+/// zone or in a cache. The server then refuses the change (`signing-refused`), lists the first ten of these
+/// ends and counts the rest, says how long to wait, and gives a mark for all of them. An admin who looked and
+/// waited sends the change again with that mark as `old_ds_is_gone`. An end that came in between makes another
+/// mark, and the server asks again.
 ///
 /// The server signs the zone with that key, and the answer comes once the zone serves its signed version.
-/// Read `GET` on this path after it, for the keys and the DS records. Do not add a DS record to the parent
-/// zone while its state is `wait`.
+/// Where the settings and the key were in their place already, a change with `old_ds_is_gone` gives its answer
+/// sooner, and the server signs the zone at its next renewal. Read `GET` on this path after it, for the state
+/// of the zone, the keys and the DS records. Do not add a DS record to the parent zone while its state is
+/// `wait`.
 ///
 /// A key file that is in its place and fits the settings stays, and the zone uses it. With `new_key` the
 /// server makes another one, and the old file stays under another name, because the parent zone can name
@@ -312,9 +315,9 @@ impl SigningTurnedOn {
         ),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "The id is not the id of a zone, a body that is not JSON, `new_key` or `old_ds_is_gone` with `enabled` as `false`, the request sends `If-Match`, which this route does not take, or a key that does not read"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows, and not the server's own uid or root on the socket"),
-        (status = 403, body = Problem, content_type = "application/problem+json", description = "The account lacks the right that the route needs (`forbidden`, or `not-permitted` with what is missing), a key file would leave its place or a held name would get a key and the account is not an admin (`forbidden`), the signing of the name ended before and an admin has to answer for the old DS records (`forbidden`, with the list of the ends and no mark), or a session cookie came without its forgery token. Nothing of this request changed"),
+        (status = 403, body = Problem, content_type = "application/problem+json", description = "The account lacks the right that the route needs (`forbidden`, or `not-permitted` with what is missing), a key file would leave its place or a held name would get a key and the account is not an admin (`forbidden`), the signing of the name ended before and an admin has to answer for the old DS records (`forbidden`, with the first ten ends, the count of the rest and no mark), or a session cookie came without its forgery token. Nothing of this request changed"),
         (status = 404, body = Problem, content_type = "application/problem+json", description = "The running revision holds no zone of an operator with this id, or the id is that of a stub zone or of the local root, which this route does not serve. A zone that the account cannot view answers the same"),
-        (status = 409, body = Problem, content_type = "application/problem+json", description = "The zone cannot be signed as it stands, or this version cannot sign it (`signing-refused`), and the detail says why and what to do. Nothing of this request changed then. That is also the answer where the signing of the name ended before: the detail lists each end and has the mark for `old_ds_is_gone`. Or an earlier change is not at its end (`not-settled`), so send the request again. Or this change is recorded and not at its end (`not-settled`, and the detail says so): read `GET` on this path, and a request with the same key gets its answer. Or other changes sign zones now (`signing-busy`). Or this change failed (`already-refused`). Its new key can be in its place all the same, so read `GET` on this path before you send another request. Or a restore took what became of this change (`outcome-unknown`), so read `GET` on this path, and then send the change with another `Idempotency-Key`"),
+        (status = 409, body = Problem, content_type = "application/problem+json", description = "The zone cannot be signed as it stands, or this version cannot sign it (`signing-refused`), and the detail says why and what to do. Nothing of this request changed then. That is also the answer where the signing of the name ended before: the detail lists the first ten ends and counts the rest, and it has the mark of all of them for `old_ds_is_gone`. Or an earlier change is not at its end (`not-settled`), so send the request again. Or this change is recorded and not at its end (`not-settled`, and the detail says so): read `GET` on this path, and a request with the same key gets its answer. Or other changes sign zones now (`signing-busy`). Or this change failed (`already-refused`). Its new key can be in its place all the same, so read `GET` on this path before you send another request. Or a restore took what became of this change (`outcome-unknown`), so read `GET` on this path, and then send the change with another `Idempotency-Key`"),
         (status = 415, body = Problem, content_type = "application/problem+json", description = "The body is not `application/json`"),
         (status = 422, body = Problem, content_type = "application/problem+json", description = "The body is JSON and not one that this route can use (`unreadable-body`), or a setting that `zone.toml` does not take, such as `signature_days` out of its range, and the problem names it"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),

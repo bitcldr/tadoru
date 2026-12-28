@@ -1564,8 +1564,9 @@ says which key is in its place and what did not come. A refusal and an outcome t
 
 If the signing of the name ended before with `zone signing override`, the parent zone or a cache can still have
 the DS record of an old key. With such a record, resolvers that check signatures refuse a zone with a new key.
-The server cannot see what a cache has, so `zone signing on` is refused at first. The refusal lists each end
-of the signing, with its date and its command, and it gives a mark. Do these steps:
+The server cannot see what a cache has, so `zone signing on` is refused at first. The refusal lists the
+first ten ends of the signing, each with its date and its command, and it counts the rest. It gives a mark
+for all of them. Do these steps:
 
 1. Make sure that no server of the parent zone has the DS record of an old key.
 2. From the moment when the last server dropped it, wait 7 days. If the TTL of that record and 3 days are
@@ -1576,7 +1577,11 @@ of the signing, with its date and its command, and it gives a mark. Do these ste
 tadoru zone signing on home-arpa --old-ds-is-gone 0123456789abcdef0123456789abcdef
 ```
 
-The mark is for the ends of that list alone. If the signing ended once more in between, the command gives a
+If the settings and the key were in their place already, the command ends before the zone is signed. The server
+signs the zone at its next renewal, and the last line of the command says if the zone is signed now. Do not add
+a DS record to the parent zone while `zone signing show` gives it the state `wait`.
+
+The mark is for these ends alone. If the signing ended once more in between, the command gives a
 new list and a new mark. Only an admin, root and the user of the server can give this answer, and the audit
 keeps it.
 

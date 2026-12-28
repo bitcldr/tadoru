@@ -70,8 +70,10 @@ fn done(body: Value) -> String {
 }
 
 /// The answer for the old DS records goes to the server as its mark, and a run with none has no such field.
-/// The server keeps the answer, so a zone with all in place does not hear that nothing changed.
-/// Breaks: the option is not sent. The words say that nothing changed.
+/// The server keeps the answer, so a zone with all in place does not hear that nothing changed. The answer can
+/// come before the first signature, so the words say if the zone is signed by the read that follows.
+/// Breaks: the option is not sent. The words say that nothing changed. They say that the zone is signed while
+/// it waits.
 #[test]
 fn the_answer_for_the_old_ds_records_is_sent() {
     let text = "0123456789abcdef0123456789abcdef";
@@ -91,6 +93,18 @@ fn the_answer_for_the_old_ds_records_is_sent() {
     let said = said.unwrap();
     assert!(said.contains("took your answer"), "{said}");
     assert!(!said.contains("nothing changed"), "{said}");
+    assert!(said.contains("at its next renewal"), "{said}");
+    assert!(said.contains("The zone is signed now"), "{said}");
+    let said = run_as(answers, "waits", before()).0.unwrap();
+    for part in [
+        "took your answer",
+        "at its next renewal",
+        "is not signed yet",
+        "Do not add a DS record",
+    ] {
+        assert!(said.contains(part), "{said}");
+    }
+    assert!(!said.contains("signed now"), "{said}");
     let (_, sent) = run("signed", before());
     assert!(!sent[0].contains("old_ds_is_gone"), "{sent:?}");
 }
