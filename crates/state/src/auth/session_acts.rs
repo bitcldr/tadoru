@@ -9,6 +9,7 @@ use std::net::IpAddr;
 use rusqlite::{OptionalExtension, Transaction, params};
 use tadoru_core::{Acting, UnixSeconds, WayIn};
 
+use super::outside::live::session_counts;
 use super::{AuthStore, short_enough};
 use crate::error::StoreError;
 
@@ -163,7 +164,9 @@ pub(super) fn end_sessions(
     end_other_sessions(transaction, account, None, by, now)
 }
 
-/// [`end_sessions`] for the sessions that came through the link `link` to a login provider.
+/// [`end_sessions`] for the sessions that came through the link `link` to a login provider. One whose login does not
+/// count goes with no row and no count. Only a server can ask for this, because it knows whether logins from outside
+/// count now. In the store of a command none counts, so a command would name no session here.
 pub(super) fn end_sessions_through(
     transaction: &Transaction<'_>,
     account: &str,
@@ -171,10 +174,13 @@ pub(super) fn end_sessions_through(
     by: &Acting,
     now: UnixSeconds,
 ) -> Result<usize, StoreError> {
-    end_where(transaction, account, ("identity =", Some(link)), by, now)
+    let of = ("identity =", Some(link));
+    let counted = session_counts("sessions");
+    end_where(transaction, account, of, &counted, by, now)
 }
 
-/// [`end_sessions`] for every session but `keep`.
+/// [`end_sessions`] for every session but `keep`. A session of a login provider has its row by its time alone: a command
+/// ends sessions too, and its store does not know whether the server takes their login.
 pub(super) fn end_other_sessions(
     transaction: &Transaction<'_>,
     account: &str,
@@ -182,14 +188,16 @@ pub(super) fn end_other_sessions(
     by: &Acting,
     now: UnixSeconds,
 ) -> Result<usize, StoreError> {
-    end_where(transaction, account, ("id IS NOT", keep), by, now)
+    end_where(transaction, account, ("id IS NOT", keep), "TRUE", by, now)
 }
 
-/// [`end_sessions`] for the sessions where `test`, text of this file, holds for `value`.
+/// [`end_sessions`] for the sessions where `test`, text of this file, holds for `value`. Each of them goes. The history
+/// and the count have those that did not run out and for which `counted`, a condition in SQL, holds.
 fn end_where(
     transaction: &Transaction<'_>,
     account: &str,
     (test, value): (&str, Option<&str>),
+    counted: &str,
     by: &Acting,
     now: UnixSeconds,
 ) -> Result<usize, StoreError> {
@@ -200,7 +208,7 @@ fn end_where(
                 "INSERT INTO session_acts
                  (at, action, object, detail, actor, actor_name, how, credential, client)
              SELECT ?1, ?2, account, id, ?4, ?5, ?6, ?7, ?8
-             FROM sessions WHERE account = ?3 AND {test} ?9 AND expires_at > ?1
+             FROM sessions WHERE account = ?3 AND {test} ?9 AND expires_at > ?1 AND {counted}
              ORDER BY created_at, id"
             ),
             params![

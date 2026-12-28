@@ -800,7 +800,7 @@ pub(super) fn rights_in(
 
 /// One read of the store: everything that it answers is from one moment. It ends with a rollback,
 /// which changes nothing.
-fn snapshot(connection: &Connection) -> Result<Transaction<'_>, StoreError> {
+pub(super) fn snapshot(connection: &Connection) -> Result<Transaction<'_>, StoreError> {
     connection
         .unchecked_transaction()
         .map_err(|error| StoreError::failed("reading the rights", &error))

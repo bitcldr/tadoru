@@ -183,8 +183,8 @@ fn widened(file: &Path) -> Option<u32> {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, utoipa::ToSchema)]
 pub struct SetupState {
     /// True while no account with the role `admin` can log in. That is when a start writes a
-    /// setup token. False also while an administrator logs in through a login provider and this
-    /// server cannot judge that login.
+    /// setup token. False also while an account with that role has a link to a login provider and this
+    /// server cannot judge whether a login there counts, also where nobody logged in there yet.
     needed: bool,
     /// Whether a start would keep the setup token in the state root. There while `needed` is
     /// true. False means that the next start writes a new token: the file is missing, does not

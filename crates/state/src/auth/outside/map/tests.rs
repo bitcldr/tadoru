@@ -3,12 +3,15 @@
 use std::collections::BTreeSet;
 
 use tadoru_core::Role;
+use tadoru_core::totp::{LoginCode, RecoveryCode};
 
 use super::*;
 use crate::Vouch;
-use crate::auth::in_use::tests::proved_by;
+use crate::auth::hooks::{put_closed_factor, put_recovery_code};
+use crate::auth::in_use::tests::{proved_by, proved_with};
 use crate::auth::outside::live::tests::{AWAY, HOME, Home, NOW, by};
-use crate::auth::{AccountChange, Change, Changed};
+use crate::auth::{AccountChange, Change, Changed, CodeVerdict};
+use crate::state_file::testing::command_store;
 
 fn line(remote: &str, group: &str) -> MapLine {
     MapLine {
@@ -187,8 +190,8 @@ fn a_change_on_older_lines_writes_nothing() {
     }
     assert_eq!((numbers(&home, AWAY), rows(&home).len()), (left, known));
 
-    // Each part of a line is in the version.
-    let of = |issuer: &str, lines: &[(i64, &str, &str)]| {
+    // Each part of a line is in the version, and the newest change.
+    let of = |issuer: &str, newest: i64, lines: &[(i64, &str, &str)]| {
         let stored: Vec<Stored> = lines
             .iter()
             .map(|(id, remote, group)| Stored {
@@ -197,20 +200,116 @@ fn a_change_on_older_lines_writes_nothing() {
                 name: String::new(),
             })
             .collect();
-        version_of(issuer, &stored).0
+        version_of(issuer, newest, &stored).0
     };
     let versions: BTreeSet<[u8; 32]> = [
-        of("i", &[]),
-        of("ii", &[]),
-        of("i", &[(1, "ab", "c")]),
-        of("i", &[(2, "ab", "c")]),
-        of("i", &[(1, "a", "bc")]),
-        of("i", &[(1, "ab", "d")]),
-        of("i", &[(1, "ab", "c"), (2, "ab", "d")]),
-        of("i", &[(2, "ab", "c"), (1, "ab", "d")]),
+        of("i", 3, &[]),
+        of("ii", 3, &[]),
+        of("i", 4, &[]),
+        of("i", 3, &[(1, "ab", "c")]),
+        of("i", 3, &[(2, "ab", "c")]),
+        of("i", 3, &[(1, "a", "bc")]),
+        of("i", 3, &[(1, "ab", "d")]),
+        of("i", 3, &[(1, "ab", "c"), (2, "ab", "d")]),
+        of("i", 3, &[(2, "ab", "c"), (1, "ab", "d")]),
     ]
     .into();
-    assert_eq!(versions.len(), 8);
+    assert_eq!(versions.len(), 9);
+}
+
+/// A map that another administrator changed since is not the map of before, also where its lines are the same again
+/// with the same numbers: an empty map that got a line and lost it, and a highest line that went and came back. The
+/// repeat of the older change writes no line and no row, and its code is good for the next try. Break: a version of
+/// the lines alone.
+#[test]
+fn a_version_does_not_come_back_with_its_lines() {
+    let home = Home::new();
+    let crew = home.group("crew", Role::Admin);
+    let mut change = Editor::new(&home);
+    let applied = |set| assert!(matches!(set, MapSet::Applied { .. }), "{set:?}");
+    let first = [line("one", &crew)];
+    let empty = change.version(AWAY);
+    applied(change.set(AWAY, &first, empty));
+    applied(change.set(AWAY, &[], change.version(AWAY)));
+    let known = rows(&home);
+
+    let root = home.root.id.as_str();
+    let code = RecoveryCode::new([5; RecoveryCode::LEN]);
+    put_closed_factor(&home.store, root, Some(NOW)).unwrap();
+    put_recovery_code(&home.store, root, &code).unwrap();
+    let verdict = home
+        .store
+        .check_code(root, &LoginCode::Recovery(code), None, NOW);
+    let Ok(Some(CodeVerdict::Right(checked))) = verdict else {
+        panic!("{verdict:?}");
+    };
+    change.proved = proved_with("r-1", &home.root, checked);
+    assert_eq!(change.set(AWAY, &first, empty), MapSet::Moved);
+    assert_eq!(numbers(&home, AWAY), []);
+    assert_eq!(rows(&home), known);
+    assert_eq!(home.store.recovery_codes_left(root).unwrap(), 1);
+    applied(change.set(AWAY, &first, change.version(AWAY)));
+    assert_eq!(home.store.recovery_codes_left(root).unwrap(), 0);
+    home.sql("DELETE FROM second_factors");
+
+    change.proved = proved_by("r-1", &home.root);
+    let both = [line("one", &crew), line("two", &crew)];
+    applied(change.set(AWAY, &both, change.version(AWAY)));
+    let (old, held) = (change.version(AWAY), numbers(&home, AWAY));
+    applied(change.set(AWAY, &first, old));
+    applied(change.set(AWAY, &both, change.version(AWAY)));
+    assert_eq!(numbers(&home, AWAY), held, "the highest number came back");
+    assert_eq!(change.set(AWAY, &[], old), MapSet::Moved);
+    assert_eq!(numbers(&home, AWAY), held);
+}
+
+/// A group that was deleted is a change of the maps too, for each provider: a change that was read before writes
+/// nothing, also where a new group got the id of the old one. Break: count the rows of the lines alone.
+#[test]
+fn a_deleted_group_ends_each_older_version() {
+    for comes_back in [false, true] {
+        let home = Home::new();
+        let crew = home.group("crew", Role::Admin);
+        let change = Editor::new(&home);
+        let read = change.version(AWAY);
+        let gone = home.store.remove_account_group(&crew, &by(), NOW);
+        assert!(gone.unwrap());
+        if comes_back {
+            let next = home.group("next", Role::Admin);
+            home.sql(&format!(
+                "UPDATE account_groups SET id = '{crew}' WHERE id = '{next}'"
+            ));
+        }
+        let set = change.set(AWAY, &[line("one", &crew)], read);
+        assert_eq!((set, numbers(&home, AWAY)), (MapSet::Moved, vec![]));
+        assert_eq!(rows(&home), []);
+    }
+}
+
+/// The lines and their version are of one moment: a change that commits between the two reads shows in neither. So a
+/// change with that version is refused. Break: read with no transaction.
+#[test]
+fn a_version_is_of_one_moment() {
+    let home = Home::new();
+    let crew = home.group("crew", Role::Admin);
+    let change = Editor::new(&home);
+    let other = command_store(home.store.path().parent().unwrap()).unwrap();
+    let before = home.store.group_map(HOME).unwrap();
+    let new = BTreeSet::from([line("one", &crew)]);
+    // The read holds the lock of its store, so the thread takes nothing from it.
+    let empty = change.version(AWAY);
+    let during = home.store.group_map_with(HOME, || {
+        // A thread of its own, as another request has.
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let set = other.set_group_map(AWAY, &new, empty, &change.proved, &by(), || NOW);
+                assert!(matches!(set, Ok(MapSet::Applied { .. })), "{set:?}");
+            });
+        });
+    });
+    assert_eq!(during.unwrap(), before);
+    assert_ne!(change.version(HOME), before.version);
+    assert_eq!(change.set(HOME, &[], before.version), MapSet::Moved);
 }
 
 /// A person who is no administrator at the write, or whose session ended, changes nothing, also where the change

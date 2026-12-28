@@ -10,7 +10,7 @@ use ring::digest;
 use rusqlite::{Connection, Transaction, params};
 use tadoru_core::{Acting, UnixSeconds};
 
-use super::super::groups::{Holder, name_of};
+use super::super::groups::{Holder, name_of, snapshot};
 use super::super::{AccountAction, AuthStore, MAX_TEXT, PasswordWrite, PersonProved, write_change};
 use super::{MAX_LINES_OF_ISSUER, SOURCE};
 use crate::error::StoreError;
@@ -37,7 +37,8 @@ pub struct MapLine {
     pub group: String,
 }
 
-/// The lines of one issuer at one moment, as a digest of them.
+/// The map of one issuer at one moment, as a digest of its lines and of the newest change of a map. So the version of
+/// a map that somebody changed never comes back, also where its lines do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MapVersion(pub [u8; 32]);
 
@@ -55,7 +56,7 @@ pub struct GroupMap {
 pub enum MapSet {
     /// The map of the issuer is the new one.
     Applied { added: usize, removed: usize },
-    /// The lines are not the ones that the caller read. Nothing changed, and the proof is as it was.
+    /// A map changed since the caller read it. Nothing changed, and the proof is as it was.
     Moved,
     /// No group of this server has this id. Nothing changed.
     MissingGroup(String),
@@ -79,9 +80,17 @@ impl AuthStore {
     ///
     /// The errors of the store.
     pub fn group_map(&self, issuer: &str) -> Result<GroupMap, StoreError> {
-        let stored = lines_of(&self.locked(), issuer)?;
+        self.group_map_with(issuer, || {})
+    }
+
+    /// [`AuthStore::group_map`], with a call between its two reads.
+    fn group_map_with(&self, issuer: &str, between: impl FnOnce()) -> Result<GroupMap, StoreError> {
+        let connection = self.locked();
+        let snapshot = snapshot(&connection)?;
+        let stored = lines_of(&snapshot, issuer)?;
+        between();
         Ok(GroupMap {
-            version: version_of(issuer, &stored),
+            version: version_of(issuer, newest_change(&snapshot)?, &stored),
             lines: stored
                 .into_iter()
                 .map(|stored| (stored.line, stored.name))
@@ -89,7 +98,7 @@ impl AuthStore {
         })
     }
 
-    /// Make `new` the map of `issuer`, for the administrator behind `proved`, where the lines still are those of
+    /// Make `new` the map of `issuer`, for the administrator behind `proved`, where no map changed since the read of
     /// `read`. The lines of another issuer stay. A line that is in both keeps its number and the people who came by it.
     /// One that goes takes its memberships with it. Nobody gets a group before the next login. Each line that came or
     /// went has its row in the history of its group.
@@ -121,7 +130,7 @@ impl AuthStore {
             |transaction| {
                 let now = clock();
                 let stored = lines_of(transaction, issuer)?;
-                if version_of(issuer, &stored) != read {
+                if version_of(issuer, newest_change(transaction)?, &stored) != read {
                     return Ok(MapSet::Moved);
                 }
                 let spent = proved.spend_as_admin(transaction, now)?;
@@ -212,9 +221,27 @@ fn lines_of(connection: &Connection, issuer: &str) -> Result<Vec<Stored>, StoreE
         .map_err(failed)
 }
 
-/// The SHA-256 of the lines of `issuer`. Each field has its length before it, so no two maps give one text. The name
-/// of a group of this server is not in it: the line names the group by its id.
-fn version_of(issuer: &str, stored: &[Stored]) -> MapVersion {
+/// The number of the newest row of the history about a map, of any issuer, and 0 where there is none: a line that came
+/// or went, or a group that was deleted, which takes its lines with it. No code deletes a row, and each copy of the file
+/// keeps its number. The lines alone say too little: those that an administrator took away can come back with their
+/// numbers, and then a repeat of an older request passes.
+fn newest_change(connection: &Connection) -> Result<i64, StoreError> {
+    connection
+        .query_row(
+            "SELECT coalesce(max(rowid), 0) FROM account_changes WHERE action IN (?1, ?2, ?3)",
+            [
+                AccountAction::GroupMap.label(),
+                AccountAction::GroupUnmap.label(),
+                AccountAction::GroupDelete.label(),
+            ],
+            |row| row.get(0),
+        )
+        .map_err(|error| StoreError::failed("reading the newest change of a map", &error))
+}
+
+/// The SHA-256 of `newest` and the lines of `issuer`. Each field has its length before it, so no two maps give one
+/// text. The name of a group of this server is not in it: the line names the group by its id.
+fn version_of(issuer: &str, newest: i64, stored: &[Stored]) -> MapVersion {
     let mut context = digest::Context::new(&digest::SHA256);
     let mut field = |octets: &[u8]| {
         context.update(&(octets.len() as u64).to_be_bytes());
@@ -222,6 +249,7 @@ fn version_of(issuer: &str, stored: &[Stored]) -> MapVersion {
     };
     field(SOURCE.as_bytes());
     field(issuer.as_bytes());
+    field(&newest.to_be_bytes());
     for stored in stored {
         field(&stored.id.to_be_bytes());
         field(stored.line.remote.as_bytes());

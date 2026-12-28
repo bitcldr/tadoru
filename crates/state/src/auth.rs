@@ -770,7 +770,8 @@ impl AccountChange {
 /// INTO`, which keeps every `rowid` in the bundled SQLite, and it compares each row of the copy
 /// with its `rowid` to the source before the copy takes the name of the store, so a SQLite that
 /// numbers the rows again makes it refuse. A change that runs a full `VACUUM` in place
-/// here first gives `account_changes` an `INTEGER PRIMARY KEY` of its own. No code deletes a row of the history, so while the store runs
+/// here first gives `account_changes` an `INTEGER PRIMARY KEY` of its own. The version of the map of a login
+/// provider counts on the same numbers. No code deletes a row of the history, so while the store runs
 /// a `seq` never moves and is never handed out twice. A restore of an older backup puts the whole
 /// file back: the history is then the archive's, later changes take the numbers after it, and a
 /// reader starts again at the first page. A `seq` is a cursor of one server, as each node writes

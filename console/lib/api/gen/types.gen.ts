@@ -9840,8 +9840,8 @@ export type Setup = {
 export type SetupState = {
     /**
      * True while no account with the role `admin` can log in. That is when a start writes a
-     * setup token. False also while an administrator logs in through a login provider and this
-     * server cannot judge that login.
+     * setup token. False also while an account with that role has a link to a login provider and this
+     * server cannot judge whether a login there counts, also where nobody logged in there yet.
      */
     needed: boolean;
     /**
@@ -17990,7 +17990,7 @@ export type SetupErrors = {
      */
     400: Problem;
     /**
-     * Not the setup token, or it is spent. Or: an administrator logs in through a login provider and this server cannot judge that login now, so it takes no setup token. The words of the answer say which one
+     * Not the setup token, or it is spent. Or: an administrator can log in by now, so a setup token that was good before does nothing. Or: an administrator has a link to a login provider, and this server cannot judge now whether a login there counts, so it takes no setup token. The words of the answer tell this last one from the others
      */
     401: Problem;
     /**

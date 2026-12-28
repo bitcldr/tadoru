@@ -678,7 +678,7 @@ Open: no credentials, because the token is the credential and it works once.
 | --- | --- | --- |
 | 200 | [`Identity`](#schema-identity) as `application/json` | The first administrator now exists. An administrator of that name that nobody could log in as gets the password, and is on again if the account was off |
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | A body this cannot read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
-| 401 | [`Problem`](#schema-problem) as `application/problem+json` | Not the setup token, or it is spent. Or: an administrator logs in through a login provider and this server cannot judge that login now, so it takes no setup token. The words of the answer say which one |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | Not the setup token, or it is spent. Or: an administrator can log in by now, so a setup token that was good before does nothing. Or: an administrator has a link to a login provider, and this server cannot judge now whether a login there counts, so it takes no setup token. The words of the answer tell this last one from the others |
 | 408 | [`Problem`](#schema-problem) as `application/problem+json` | The body was not whole 10 seconds after the head (`body-too-slow`). |
 | 409 | [`Problem`](#schema-problem) as `application/problem+json` | An account with that name already exists |
 | 413 | [`Problem`](#schema-problem) as `application/problem+json` | The body passes the limit of this route, 16 KiB (`body-too-large`). |
@@ -11491,7 +11491,7 @@ route.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `needed` | boolean | yes | True while no account with the role `admin` can log in. That is when a start writes a setup token. False also while an administrator logs in through a login provider and this server cannot judge that login. |
+| `needed` | boolean | yes | True while no account with the role `admin` can log in. That is when a start writes a setup token. False also while an account with that role has a link to a login provider and this server cannot judge whether a login there counts, also where nobody logged in there yet. |
 | `token_usable` | boolean | no | Whether a start would keep the setup token in the state root. There while `needed` is true. False means that the next start writes a new token: the file is missing, does not read, or no longer matches its row, its row expired, or, on Unix, its mode is wider than 0600. Until that start, a token copied before can still redeem. |
 
 <a id="schema-sharedsecretname"></a>

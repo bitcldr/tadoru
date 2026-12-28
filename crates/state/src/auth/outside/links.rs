@@ -39,6 +39,9 @@ impl AuthStore {
     /// the sessions that came through it go, and those of another link stay. The account gets a new mark, so a proof
     /// that is on its way fails. `clock` is read inside the write.
     ///
+    /// Only a server can call this. The store of a command counts no login from outside, so the history would name none
+    /// of the sessions that end here. A command that takes a link away needs another count first.
+    ///
     /// # Errors
     ///
     /// The errors of the store.

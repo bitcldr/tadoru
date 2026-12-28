@@ -9,11 +9,13 @@ use crate::auth::hooks::{
     count_outside, put_outside_group, put_outside_identity, put_sign_in_state,
 };
 use crate::auth::in_use::tests::given;
+use crate::auth::session_acts::SessionAction;
 use crate::auth::tests::verifier;
 use crate::auth::{
     Account, AccountCredential, Asker, AuthStore, Change, Changed, NotRedeemed, ProvedBy, Replaced,
-    Session, SessionsEnded, Stood, Token, TokenKind, Unproved, Vouch,
+    Session, SessionsEnded, Stood, Switched, Token, TokenKind, Unproved, Vouch,
 };
+use crate::state_file::testing::command_store;
 use crate::{GroupMade, MemberAdded};
 
 const DAY: i64 = 86_400;
@@ -289,6 +291,52 @@ fn a_session_of_a_provider_counts_only_with_its_mark_and_its_person() {
         );
         let mark = store.account(&ada.id).unwrap().unwrap().mark;
         assert_eq!(mark != ada.mark, counts, "{name}");
+    }
+}
+
+/// A command opens a store of its own, where no login from outside counts, while the server takes a session of the
+/// provider. The command ends it with a row and in the count, for an account that it turns off and for a new password.
+/// Break: ask the rule of the logins from outside for each end.
+#[test]
+fn a_command_names_the_session_of_a_provider_that_it_ends() {
+    for turns_off in [true, false] {
+        let home = Home::new();
+        home.session("a-link", &home.ada, Some((MARK, "link")));
+        let proved = ProvedBy::session(&home.store.session("a-link").unwrap().unwrap());
+        let stands = || {
+            let found = home.store.rights_behind(&home.ada.id, &proved, NOW);
+            found.unwrap().is_some()
+        };
+        assert!(stands(), "the server takes the session");
+        let command = command_store(home.store.path().parent().unwrap()).unwrap();
+        if turns_off {
+            let off = Change {
+                disabled: Some(true),
+                ..Change::default()
+            };
+            let done = command.change_account(&home.ada.id, &off, Vouch::Host, &by(), NOW);
+            let Ok(Changed::Applied { switched, .. }) = done else {
+                panic!("{done:?}");
+            };
+            assert!(
+                matches!(switched, Some(Switched::Off { sessions: 1 })),
+                "{switched:?}"
+            );
+        } else {
+            let new = verifier();
+            let done = command.set_password(&home.ada.id, new, None, Vouch::Host, &by(), NOW);
+            assert!(matches!(done, Ok(Replaced::Applied { .. })), "{done:?}");
+        }
+        assert!(!stands());
+        let sessions = home.store.sessions(Some(&home.ada.id), NOW).unwrap();
+        assert!(sessions.is_empty());
+        let acts = home.store.session_acts(100).unwrap();
+        let ended: Vec<_> = acts
+            .iter()
+            .filter(|act| act.action == SessionAction::End.label())
+            .map(|act| act.detail.as_deref())
+            .collect();
+        assert_eq!(ended, [Some("a-link")]);
     }
 }
 
@@ -780,7 +828,7 @@ fn each_read_of_the_sessions_takes_the_rule_or_says_why_not() {
         (
             "session_acts.rs",
             "FROM sessions WHERE account = ?3",
-            "the history of the ends has each one that did not run out",
+            "the end of a link takes the rule, and a command, which has no switch, ends the others",
         ),
         ("session_acts.rs", "DELETE FROM sessions", "an end"),
         ("sessions.rs", "UPDATE sessions SET client", "a new one"),

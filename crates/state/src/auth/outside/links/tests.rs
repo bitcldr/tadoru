@@ -84,6 +84,7 @@ fn two_links() -> Home {
 fn one_of_two_links_goes_with_what_came_through_it() {
     for with_password in [true, false] {
         let home = two_links();
+        home.session("a-old", &home.ada, Some(([9; 16], "link")));
         if !with_password {
             no_password(&home);
         }
@@ -107,7 +108,7 @@ fn one_of_two_links_goes_with_what_came_through_it() {
         ] {
             assert!(left.contains(&there.to_owned()), "{there}: {left:?}");
         }
-        for gone in ["link link", "session a-link"] {
+        for gone in ["link link", "session a-link", "session a-old"] {
             assert!(!left.contains(&gone.to_owned()), "{gone}: {left:?}");
         }
         let held = left.iter().filter(|row| row.starts_with("held "));
@@ -135,7 +136,7 @@ fn one_of_two_links_goes_with_what_came_through_it() {
             .filter(|act| act.action == SessionAction::End.label())
             .map(|act| act.detail.as_deref())
             .collect();
-        assert_eq!(ended, [Some("a-link")]);
+        assert_eq!(ended, [Some("a-link")], "a-old did not count any more");
         assert_eq!(
             remove(&home, &root, &home.ada, "link"),
             LinkRemoved::NotThere
