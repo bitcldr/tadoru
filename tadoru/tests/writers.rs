@@ -1733,10 +1733,11 @@ fn a_prefixed_raw_string_is_blanked_whole() {
 }
 
 /// The tests that say that a key of the second factors is durable, so that it can seal, with no file of it.
-const DURABLE_IN_TESTS: [&str; 5] = [
+const DURABLE_IN_TESTS: [&str; 6] = [
     "crates/state/src/auth/second_factor/enroll/tests.rs",
     "crates/state/src/auth/second_factor/tests.rs",
     "crates/api/src/routes/second_factor_tests.rs",
+    "crates/api/src/routes/enrollment_tests.rs",
     "crates/state/src/backup/seal_key_tests.rs",
     "tadoru/src/cli/tests/restore_seeds.rs",
 ];
