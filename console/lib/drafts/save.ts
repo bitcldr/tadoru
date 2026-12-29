@@ -20,8 +20,8 @@ export type StillStored = NonNullable<Applied["still_stored"]>[number]
 export type SaveOutcome = { kind: "saved"; revision: number; stillStored: StillStored[]; waits?: string[] } | Unsaved
 
 // The outcome of sendKeyed: the answer of the server, or the same outcomes
-// as a save that did not land.
-export type SentOutcome<T> = { kind: "saved"; answer: T } | Unsaved
+// as a save that did not land. `afterNoAnswer` is as in `Unsaved`.
+export type SentOutcome<T> = { kind: "saved"; answer: T; afterNoAnswer?: true } | Unsaved
 
 type Unsaved =
   | { kind: "refused"; problem: Problem; replay: boolean }
@@ -111,7 +111,7 @@ export async function sendKeyed<T>(
     // The client turns any abort into the network problem, so the signal of
     // the page tells a closed page from a deadline.
     if (page?.aborted) return { kind: "aborted" }
-    if (result.ok) return { kind: "saved", answer: result.data }
+    if (result.ok) return { kind: "saved", answer: result.data, ...(attempt > 0 ? { afterNoAnswer: true } : {}) }
     const outcome = settled(result.problem)
     if (outcome?.kind === "failed" && attempt > 0) return { ...outcome, afterNoAnswer: true }
     if (outcome !== null) return outcome

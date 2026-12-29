@@ -65,6 +65,8 @@ const OVER = {
 }
 // The server reads the keys, the mark and the change from one file, so a file that does not read takes them all.
 const UNREADABLE = { ...PLAIN, keys: [], ds: [], key_fault: "damaged" }
+// The key file is away, and the server gives no fault for that.
+const AWAY = { ...PLAIN, keys: [], ds: [], warnings: [{ code: "other_key_file" }] }
 const SAID = "the goal was set to cancel and keep the old key."
 
 const words = (name: string, values: Record<string, string> = {}) =>
@@ -133,6 +135,8 @@ async function openAgain(user: UserEvent) {
   await user.click(await screen.findByRole("menuitem", { name: AGAIN }))
   await screen.findByRole("alertdialog")
 }
+
+const asks = (goal: string) => `${own(goal, { old: "4711", new: "60485" })} ${own("restart")}`
 
 const toasts: string[] = []
 beforeEach(() => {
@@ -207,7 +211,7 @@ test("a start of the waits asks first, and keeps the goal of now", async () => {
   ] as const) {
     const page = open([done], { reads: [read] })
     await openAgain(user)
-    assert.equal(question().getAllByText(own("restart")).length, 1)
+    assert.equal(question().getAllByText(asks(goal)).length, 1)
     assert.equal(page.sends.length, 0)
     await user.click(restart())
     await waitFor(() => assert.equal(questions(), 0))
@@ -264,7 +268,7 @@ test("a later step never goes under the words that the person read", async () =>
 
 test("a choice that is not possible any more turns the button of the open form off and says so", async () => {
   const user = userEvent.setup()
-  for (const read of [HELD, UNREADABLE]) {
+  for (const read of [HELD, UNREADABLE, AWAY]) {
     const page = open([refuses(409, "signing-refused")], { reads: [NOW, read] })
     await openForm(user)
     await user.click(send())
@@ -311,6 +315,7 @@ test("a choice with an unknown end outlives the form, and an open sends the same
   for (const [read, blocks] of [
     [zone({ seen: OTHER }), 1],
     [UNREADABLE, 0],
+    [AWAY, 0],
   ] as const) {
     const page = open([refuses(500, "outcome-unread"), done], { reads: [NOW, read] })
     await openForm(user)
@@ -356,6 +361,29 @@ test("a start of the waits with an unknown end sends the same request again too"
   // The first try can have started the waits, so nobody says that nothing was done.
   assert.equal((await question().findAllByText(shared("earlier"))).length, 1)
   assert.deepEqual(page.sends[1], page.sends[0])
+})
+
+test("the question about the waits names the other key after another person chose it", async () => {
+  const user = userEvent.setup()
+  const page = open([refuses(409, "signing-changed"), done], { reads: [NOW, BACK] })
+  await openAgain(user)
+  await user.click(restart())
+  assert.equal((await question().findAllByText(asks("cancel"))).length, 1)
+  assert.equal(question().queryAllByText(asks("finish")).length, 0)
+  assert.equal(page.sends.length, 1)
+})
+
+test("a repeat that worked does not say that its choice stands, because another person can have chosen since", async () => {
+  const user = userEvent.setup()
+  const page = open([refuses(409, "not-settled"), done], { reads: [NOW, zone({ seen: OTHER })] })
+  await openForm(user)
+  await user.click(send())
+  assert.equal(await says(shared("unknown")), 1)
+  await settled()
+  await user.click(send())
+  await waitFor(() => assert.equal(drawers(), 0))
+  assert.equal(page.sends.length, 2)
+  assert.deepEqual(toasts, [`info: ${own("late")} / ${SAID}`])
 })
 
 test("after a read that fails, the button is off until a read works", async () => {

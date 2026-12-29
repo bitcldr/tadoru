@@ -41,6 +41,7 @@ export const ZONE_KEY_CHOICE_WORDS: readonly (readonly [string, string])[] = [
   ["zones.signing.keyChoice.done.finish", "The change of {{name}} goes on to the new key"],
   ["zones.signing.keyChoice.done.cancel", "The change of {{name}} goes back to the old key"],
   ["zones.signing.keyChoice.done.again", "The waits of {{name}} start again"],
+  ["zones.signing.keyChoice.late", "The server kept this choice. The steps show what stands now."],
   ["zones.signing.keyChoice.ended", "No change of the key runs any more."],
   ["zones.signing.keyChoice.made", "This choice stands now. The steps of the change show what comes."],
   ["zones.signing.keyChoice.storage", "The server could not store this, so nothing changed. Try again."],

@@ -91,7 +91,9 @@ export function useKeyChoice(props: FormProps): ChoiceForm {
           onAnswer?.()
           return true
         }
-        if (step.kind === "done") saved(t(`zones.signing.keyChoice.done.${choice}`, { name }), undefined, step.said)
+        if (step.kind === "done" && step.late) info(t("zones.signing.keyChoice.late"), step.said)
+        else if (step.kind === "done")
+          saved(t(`zones.signing.keyChoice.done.${choice}`, { name }), undefined, step.said)
         if (step.kind === "ended") info(t("zones.signing.keyChoice.ended"))
         // Where the zone is gone, its page says it after the read.
         onClose()

@@ -4,6 +4,7 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 
 import {
+  againWords,
   CHOICE_WORDS,
   type ChoiceContext,
   choiceOffer,
@@ -56,6 +57,10 @@ const zone = (rollover: Partial<Rollover> = {}, parts: Partial<ZoneSigning> = {}
 const OVER = zone({}, { rollover: undefined, keys: [key(60485, "csk", "active")], key_file: "c".repeat(32) })
 // The server reads the keys, the mark and the change from one file, so a file that does not read takes them all.
 const UNREADABLE = zone({}, { rollover: undefined, keys: [], key_fault: "damaged" })
+// The key file is away, for example with its disk. The server gives no fault then, and no mark.
+const AWAY = zone({}, { rollover: undefined, keys: [], warnings: [{ code: "other_key_file" }] })
+// The signing of the zone ended for good, and its keys went with it.
+const LEFT = zone({}, { rollover: undefined, keys: [], state: "not_signed", warnings: [{ code: "retired_keys" }] })
 const ADMIN: ChoiceContext = { changes: true, decides: true }
 const OPERATOR: ChoiceContext = { changes: true, decides: false }
 const text = ({ key: name, values }: Phrase) =>
@@ -184,6 +189,14 @@ test("a key file that does not read does not say that the change ended", () => {
   assert.equal(stateOf("cancel", UNREADABLE, { unsure: true }), "open")
 })
 
+test("a key file that is away does not say that the change ended, and a zone that is not signed any more does", () => {
+  assert.equal(stateOf("cancel", AWAY), "closed")
+  assert.equal(stateOf("cancel", AWAY, { unsure: true }), "open")
+  for (const unsure of [false, true]) assert.equal(stateOf("cancel", LEFT, { unsure }), "ended")
+  // A fault stands before the state, because the file can still hold the change.
+  assert.equal(stateOf("cancel", { ...LEFT, key_fault: "refused" }, { unsure: true }), "open")
+})
+
 test("a send has the mark of the read, and a new step gets a new key", () => {
   let made = 0
   const make = () => `k${++made}`
@@ -212,6 +225,8 @@ test("a held choice ends where the zone says what became of it", () => {
   assert.equal(isChoiceClear(held("again"), zone({ seen: OTHER })), false)
   assert.equal(isChoiceClear(held("again"), OVER), true)
   assert.equal(isChoiceClear(held("cancel"), UNREADABLE), false)
+  assert.equal(isChoiceClear(held("cancel"), AWAY), false)
+  assert.equal(isChoiceClear(held("cancel"), LEFT), true)
 })
 
 const problemOf = (status: number, type: string): Problem => ({ type: `/problems/${type}`, title: "The title", status })
@@ -276,9 +291,25 @@ test("a store that failed after a try with no answer does not say that nothing c
 })
 
 test("a good answer gives the words of the server, and one with no words is not known to be good", () => {
-  assert.deepEqual(choiceStep(answered({ said: "Kept." }), SENT), { kind: "done", said: "Kept." })
+  assert.deepEqual(choiceStep(answered({ said: "Kept." }), SENT), { kind: "done", said: "Kept.", late: false })
   for (const answer of [{}, { said: "" }, { said: 7 }, null]) assert.deepEqual(shown(answered(answer)), UNKNOWN)
   assert.equal(choiceStep({ kind: "aborted" } as SentOutcome<RolloverSaidRow>, SENT), null)
+})
+
+test("the answer of a request that went out twice is about the request, and not about now", () => {
+  const good = answered({ said: "Kept." })
+  const late = { kind: "done", said: "Kept.", late: true }
+  assert.deepEqual(choiceStep(good, UNSURE), late)
+  assert.deepEqual(choiceStep({ ...good, afterNoAnswer: true } as SentOutcome<RolloverSaidRow>, SENT), late)
+})
+
+test("the question about the waits names the key that stays and the key that goes", () => {
+  const start = "Each wait of this step starts again from zero, and what was stated about this step goes."
+  assert.deepEqual(againWords(zone()).map(text), ["The key 60485 stays, and the key 4711 goes.", start])
+  assert.deepEqual(againWords(zone({ goal: "cancel" })).map(text), [
+    "The key 4711 stays, and the key 60485 goes.",
+    start,
+  ])
 })
 
 test("each text of the table is in common.json, and the question before a move away is one of them", () => {

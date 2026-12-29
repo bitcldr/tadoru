@@ -62,6 +62,13 @@ export function choiceWords(signing: ZoneSigning, goal: KeyGoal): { lines: Phras
   }
 }
 
+// What the question about the waits says: the choice that stays, and what starts again. Another person can choose while
+// it is open, so it names the keys.
+export function againWords(signing: ZoneSigning): Phrase[] {
+  const goal = GOALS.find((one) => one === signing.rollover?.goal)
+  return goal === undefined ? [phrase("restart")] : choiceWords(signing, goal).lines.slice(0, 2)
+}
+
 // What a form can do. `read` is what the person reads in it, and `now` is the last read of the zone.
 export type ChoiceState =
   | "open"
@@ -95,8 +102,10 @@ export type ChoiceSent = KeySent<ChoiceAsked>
 // under the words of the step that the person read.
 export type HeldChoice = { choice: KeyChoice; last: ChoiceSent; notice: KeyNotice; read: ZoneSigning }
 
-// Whether no key of the zone changes any more. A key file that does not read hides a change that still runs.
-const isOver = ({ rollover, key_fault: fault }: ZoneSigning): boolean => rollover === undefined && fault === undefined
+// Whether no key of the zone changes any more. Only a key file that reads proves it, because one that is away or does
+// not read hides a change that still runs. A zone whose signing ended for good has no key file again.
+const isOver = ({ state, rollover, key_file: file, key_fault: fault }: ZoneSigning): boolean =>
+  rollover === undefined && (file !== undefined || (state === "not_signed" && fault === undefined))
 
 // Whether the zone says what became of a held choice. A start of the waits leaves no trace that a read can tell.
 export const isChoiceClear = ({ choice }: HeldChoice, signing: ZoneSigning): boolean =>
@@ -120,8 +129,8 @@ export function nextChoice(
 }
 
 export type ChoiceStep =
-  // `said` is of the server.
-  { kind: "done"; said: string } | { kind: "ended" } | ReturnType<typeof keyRefusal<ChoiceAsked>>
+  // `said` is of the server. `late` says that it is the answer of an earlier try, and another person can have chosen since.
+  { kind: "done"; said: string; late: boolean } | { kind: "ended" } | ReturnType<typeof keyRefusal<ChoiceAsked>>
 
 const NO_ROLLOVER = "/problems/no-rollover"
 // The store failed before the server kept the choice.
@@ -139,6 +148,6 @@ export function choiceStep(outcome: SentOutcome<RolloverSaidRow>, sent: ChoiceSe
     return keyRefusal(outcome, sent)
   }
   const said: unknown = (outcome.answer as Partial<RolloverSaidRow> | null)?.said
-  if (typeof said === "string" && said !== "") return { kind: "done", said }
+  if (typeof said === "string" && said !== "") return { kind: "done", said, late: isAfterUnsure(outcome, sent) }
   return keyUnsure(consoleProblem(BAD_BODY_PROBLEM_TYPE, "The answer does not say what was kept."), sent)
 }

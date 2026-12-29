@@ -4815,6 +4815,7 @@
           "cancel": "The change of {{name}} goes back to the old key",
           "again": "The waits of {{name}} start again"
         },
+        "late": "The server kept this choice. The steps show what stands now.",
         "ended": "No change of the key runs any more.",
         "made": "This choice stands now. The steps of the change show what comes.",
         "storage": "The server could not store this, so nothing changed. Try again.",

@@ -306,7 +306,11 @@ test("sendKeyed sends If-Match when it gets an etag, and resends after a 503 sti
   const { change, tries } = changes(STILL_WRITING, ok({ revision: 42, command: "c1" }))
   const { waits, options: opts } = options()
   const outcome = await sendKeyed((guard) => change(BODY, guard), ETAG, KEY, opts)
-  assert.deepEqual(outcome, { kind: "saved", answer: { revision: 42, command: "c1", warnings: [] } })
+  assert.deepEqual(outcome, {
+    kind: "saved",
+    answer: { revision: 42, command: "c1", warnings: [] },
+    afterNoAnswer: true,
+  })
   assert.equal(tries.length, 2)
   assert.ok(tries.every((one) => one.guard.ifMatch === ETAG && one.guard.idempotencyKey === KEY))
   assert.deepEqual(waits, [2_000])

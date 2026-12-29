@@ -55,8 +55,10 @@ const tells = (problem: Problem, first: Phrase | null = null): KeyStays<never> =
 type Refusal = Exclude<SentOutcome<never>, { kind: "saved" } | { kind: "aborted" }>
 
 // Whether an earlier try of the same request can have worked.
-export const isAfterUnsure = (outcome: Refusal, { unsure }: KeySent<unknown>): boolean =>
-  unsure || (outcome.kind === "failed" && outcome.afterNoAnswer === true)
+export const isAfterUnsure = (
+  outcome: Exclude<SentOutcome<unknown>, { kind: "aborted" }>,
+  { unsure }: KeySent<unknown>,
+) => unsure || ("afterNoAnswer" in outcome && outcome.afterNoAnswer === true)
 
 // What a refusal means. `gone` says that the zone is not there any more.
 export function keyRefusal<Body>(outcome: Refusal, sent: KeySent<Body>): { kind: "gone" } | KeyStays<Body> {

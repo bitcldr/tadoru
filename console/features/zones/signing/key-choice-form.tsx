@@ -8,6 +8,7 @@ import { FormDrawer, FormDrawerBody, FormDrawerCancel, FormDrawerFooter } from "
 import { Button } from "@/components/ui/button"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import {
+  againWords,
   type ChoiceContext,
   choiceOffer,
   choiceWords,
@@ -170,7 +171,7 @@ function AgainAsk({ onCancel, ...props }: ChoiceProps & { open: boolean; onClose
   const { t } = useTranslation()
   const id = useId()
   const form = useKeyChoice({ ...props, choice: "again" })
-  const { notice, sending, isOff, submit } = form
+  const { read, notice, sending, isOff, submit } = form
   return (
     <Ask
       open={open}
@@ -178,7 +179,9 @@ function AgainAsk({ onCancel, ...props }: ChoiceProps & { open: boolean; onClose
         if (!next) onCancel()
       }}
       question={t("zones.signing.keyChoice.question", { name })}
-      description={t("zones.signing.keyChoice.restart")}
+      description={againWords(read)
+        .map((line) => textOf(line, t))
+        .join(" ")}
       action={t(sending ? "zones.signing.keyChoice.sending" : "zones.signing.keyChoice.open.again")}
       onConfirm={submit}
       stays

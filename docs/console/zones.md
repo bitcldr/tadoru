@@ -1794,7 +1794,7 @@ The key that signs the records alone changes with no work at the parent zone, so
   the parent zone has the new DS record already, do not delete it at once. The steps say when.
 - "Go on to the new key" is there after you went back, or while nobody chose a key.
 - "Start the waits again" is in the menu of the block. Use it if a server of the zone was wrong for some time and
-  you do not trust the waits any more. The choice stays as it is.
+  you do not trust the waits any more. The choice stays as it is, and the question names the key that stays.
 
 Each of the three starts every wait of the step again from zero. What an administrator stated about the step goes too.
 An account needs the same right as for "Change the key". For the key that signs the records alone, you can choose only
@@ -1803,7 +1803,9 @@ until the new key signs. After that, start a new change.
 The form belongs to the step that you read. If it says "The step moved on. Read it again.", click "Show the step of
 now" and read the text again before you click the last button. If it says "It is not known yet if this was done.", click
 the same button again. This sends the same request, and the server never does it twice. If you close the form instead,
-the tab says that the end is not known. Open the form again to send the same request.
+the tab says that the end is not known. Open the form again to send the same request. If the message then says "The
+server kept this choice. The steps show what stands now.", look at the steps, because another person can have chosen
+since.
 
 ### The keys
 
