@@ -287,9 +287,9 @@ cargo build -p tadoru --features config/test-support
 ```
 
 `--rollover-gate` has this server replace the ZSK of a zone, while real software asks for the zone each second. No
-answer may fail. A run takes about 10 minutes and the control about 6. Both need cargo, and a debug binary with two switches
-of the tests: `TADORU_TEST_SIGNING=1` opens signing, and `TADORU_TEST_SIGNING_PACE=1` makes each day of a wait 10
-seconds. No release build has them.
+answer may fail. Then the signing of the zone ends. A run takes about 13 minutes and the control about 7. Both need
+cargo, and a debug binary with two switches of the tests: `TADORU_TEST_SIGNING=1` opens signing, and
+`TADORU_TEST_SIGNING_PACE=1` makes each day of a wait 10 seconds. No release build has them.
 
 Each program has an address of its own on an internal Docker network, 192.0.2.0/24, with no port published and no
 route out. The looks of this server ask port 53 at an address that is not loopback, so loopback does not fit. The
@@ -336,8 +336,24 @@ a stage has fewer than 10 rounds, or where an answer has no line. Each kind of a
 the new one alone at the end. At each stage the zone of this server and of the secondary must be the same, and
 `dnssec-verify` must take both copies.
 
+Then the signing ends, in the order that the [page of the signing](../../docs/server/signing.md) gives. The asker
+starts again for it:
+
+- `PATCH /api/zones/{id}` sets `signing.enabled` to `false` while the parent has the DS record. This server must
+  refuse that, and the refusal must say to remove the record first. The zone does not change.
+- The parent drops the DS record. The run sends the same change every few seconds. Once a look saw the change of the
+  parent, each refusal must say that the wait is not over. The change must be taken 70 seconds after the parent
+  changed, the 7 days of the DS record, and not earlier.
+- The zone then has no record of DNSSEC and a later serial, and the secondary takes it. No resolver may fail at any time.
+  Before the parent changed, each answer has the AD bit. At the end none has a signature.
+- The key file is not in its place. This server starts again with no table `[signing]` and keeps the serial, so the zone
+  is ready for the way back to an older build. The tests of `tadoru/tests/downgrade.rs` have the rest of that way.
+
 `--rollover-gate-control` lets the caches keep the DNSKEY set for its hour. `below` must then fail for new names once
-the new ZSK signs, and no answer may fail before that. This shows that the run sees a wait that is too short.
+the new ZSK signs, and no answer may fail before that. This shows that the run sees a wait that is too short. Then the
+resolvers start again with empty caches, and `tadoru zone signing override --leave` ends the signing with the DS record
+at the parent. Both resolvers must then fail for new names, and no answer may fail before. This shows that the run sees
+a signing that ends too early.
 
 The run does not reach the time between two looks at a held name. A test of the crate `tasks` has it.
 

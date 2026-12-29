@@ -181,12 +181,14 @@
 #                   Then the clock goes one day forward, and the two copied zones must keep their serial.
 #   --rollover-gate This server replaces the ZSK of a zone by its age, with waits of seconds in the place of
 #                   days. BIND, its secondary, is late once. Two validating resolvers of BIND answer four
-#                   questions each second, and no answer may fail. It takes about 10 minutes, needs cargo, and
-#                   runs on a Docker network of its own. The debug binary needs one more switch:
+#                   questions each second, and no answer may fail. Then the signing ends, which must wait until the
+#                   DS record is gone. It takes about 13 minutes, needs cargo, and runs on a Docker network of
+#                   its own. The debug binary needs one more switch:
 #                   cargo build -p tadoru --features config/test-support.
 #   --rollover-gate-control
 #                   The control of --rollover-gate: the caches keep the DNSKEY set for longer than its wait,
-#                   so answers must fail once the new ZSK signs, and none before.
+#                   so answers must fail once the new ZSK signs, and none before. Then the signing ends with the DS
+#                   record at the parent, and answers must fail once more.
 #   --popular FILE  the popularity list of --unbound: a domain on each line, or RANK,DOMAIN, with the
 #                   most popular first. The repository has no copy of such a list.
 #   --top N         how many names of that list --unbound asks. Default 1000

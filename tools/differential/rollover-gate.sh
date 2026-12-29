@@ -1,9 +1,10 @@
 # shellcheck shell=bash
 # The --rollover-gate run of run.sh and its control: this server replaces the ZSK of a signed zone by its age,
 # with a secondary of BIND that is late once, and two validating resolvers of BIND are asked each second.
-# No answer may fail. run.sh reads this file after bind-primary.sh, local-root.sh and signing-gate.sh, whose
-# helpers it takes, and calls rollover_gate once the options are known. It needs their variables, and GATE_RUN:
-# empty for the run, `control` for its control. tools/differential/README.md says what each step checks.
+# No answer may fail. Then the signing ends, once the DS record is gone for long enough. run.sh reads this file
+# after bind-primary.sh, local-root.sh and signing-gate.sh, whose helpers it takes, and calls rollover_gate once
+# the options are known. It needs their variables, and GATE_RUN: empty for the run, `control` for its control.
+# tools/differential/README.md says what each step checks.
 #
 # A look of this server asks port 53 alone, at an address that is not loopback. So each program has an
 # address of its own on an internal Docker network, with no port published and no route out.
@@ -38,6 +39,11 @@ ROLL_DNSKEY=31
 ROLL_SIGNATURE=70
 ROLL_HISTORY=70
 ROLL_AGE=300
+# The wait after the parent dropped the DS record, whose lifetime is below it here.
+ROLL_DS=70
+# What this server says to the end of the signing while the parent has the DS record. The change of the ZSK made a
+# new key file, and no wait of that file stands, because the record was there all the time.
+ROLL_NOT_SEEN='Remove each DS record of the zone at its parent. A look then sees that no DS is there'
 # How much later than its wait a step can come: a few looks, each 10 seconds after the last one where no wait
 # runs, the start that fails three times, and a busy host. With its true length no wait ends this soon.
 ROLL_SLACK=90
@@ -385,6 +391,119 @@ roll_judge() {
 		"${ROLL_STAGES[@]}" --end "$(roll_now)" --old "$OLD" --new "$NEW" --most-ttl 25 "$@"
 }
 
+# The asker starts again, with an empty log, and gets ten rounds and a few more.
+roll_ask_again() {
+	ROLL_ASKED=$(roll_now)
+	docker start "$(roll_name asker)" >/dev/null || fail "the asker did not start again"
+	sleep 15
+}
+roll_judge_off() {
+	docker stop -t 20 "$(roll_name asker)" >/dev/null || fail "the asker did not stop"
+	python3 -I "$here/rollover-asker.py" judge-off --log "$SCRATCH/asker/log" --resolver full --resolver below \
+		--stage "signed=$ROLL_ASKED" "$@" --end "$(roll_now)"
+}
+
+# The change that turns the signing off, and what this server says to it.
+roll_turn_off() {
+	SAID=$(curl -s --max-time 30 --unix-socket "$SCRATCH/run/api.sock" -X PATCH -H 'content-type: application/json' \
+		-d '{"signing.enabled": false}' -w ' status %{http_code}' "http://localhost/api/zones/$ROLL_ID" | tr '\n' ' ') || true
+	[[ $SAID == *' status 200' ]]
+}
+
+# The zone at the server at ADDRESS has no record of DNSSEC.
+roll_is_unsigned() {
+	local records
+	records=$(dig +noall +answer +onesoa +time=10 +tries=1 @"$1" "$ROLL_ZONE" AXFR | awk 'NF > 4 && $0 !~ /^;/ { print $4 }')
+	grep -qx SOA <<<"$records" && ! grep -Eqx 'DNSKEY|RRSIG|NSEC|NSEC3|NSEC3PARAM' <<<"$records"
+}
+
+# The signing ends by a change of zone.toml. This server refuses that while the parent has the DS record, and then
+# until the wait is over, each time for that reason. No resolver may fail at any time, and BIND takes the
+# unsigned zone.
+roll_end_signing() {
+	local before after dropped off='' runs=0 took said=0 needed
+	roll_ask_again
+	before=$(roll_serial "$ROLL_OURS" "$ROLL_ZONE")
+	! roll_turn_off || fail "this server turned the signing off with the DS record at the parent"
+	[[ $SAID == *"$ROLL_NOT_SEEN"* ]] ||
+		fail "with the DS record at the parent, this server refuses the end of the signing for another reason: $SAID"
+	roll_serial_is "$ROLL_OURS" "$ROLL_ZONE" "$before" && roll_serves_signed || fail "the refused change changed the zone"
+	echo "$ROLL_ZONE: the end of the signing is refused, because no look showed that the DS record is gone"
+
+	roll_change_parent 4 </dev/null
+	dropped=$(roll_now)
+	while [ "$(roll_since "$dropped")" -lt $((ROLL_DS + ROLL_SLACK)) ]; do
+		if roll_turn_off; then
+			off=$(roll_now)
+			break
+		fi
+		case $SAID in
+		*'The server saw no DS record at the parent, and the wait for it has '*' left.'*) runs=$((runs + 1)) ;;
+		# No look came since the parent changed.
+		*"$ROLL_NOT_SEEN"*) [ "$runs" = 0 ] || fail "the wait began again: $SAID" ;;
+		*) fail "this server refuses the end of the signing for another reason: $SAID" ;;
+		esac
+		if [ "$runs" = 1 ]; then
+			needed=$(curl -s --max-time 5 --unix-socket "$SCRATCH/run/api.sock" "http://localhost/api/zones/$ROLL_ID/signing" |
+				python3 -I -c 'import json, sys; print(json.load(sys.stdin)["stop_wait"].get("needed_seconds"))') || true
+			[ "$needed" = "$ROLL_DS" ] || die "the end of the signing waits for '$needed' seconds and not $ROLL_DS"
+		fi
+		sleep 2
+	done
+	[ -n "$off" ] || fail "this server still refuses the end of the signing $(roll_since "$dropped") seconds after the DS record went: $SAID"
+	took=$((off - dropped))
+	[ "$took" -ge $((ROLL_DS * 1000 - ROLL_SEEN)) ] ||
+		fail "this server turned the signing off $took ms after the DS record went, before its wait of $ROLL_DS seconds"
+	[ "$runs" -ge 10 ] || die "the wait for the DS record refused the change $runs times, and not 10"
+	echo "$ROLL_ZONE: the wait refused the end of the signing $runs times, and it came after $((took / 1000)) seconds, where the wait is $ROLL_DS"
+
+	roll_follow
+	after=$(roll_serial "$ROLL_OURS" "$ROLL_ZONE")
+	[ "$after" -gt "$before" ] || fail "the unsigned zone has serial $after, not past $before"
+	roll_is_unsigned "$ROLL_OURS" || fail "this server still gives records of DNSSEC in $ROLL_ZONE"
+	roll_is_unsigned "$ROLL_LATE" || fail "BIND still gives records of DNSSEC in $ROLL_ZONE"
+	# Until no cache has a record of before, and ten rounds after that.
+	sleep $((ROLL_CACHE + 15))
+	roll_judge_off --stage "dropped=$dropped" --stage "off=$off" --cache "$ROLL_CACHE" || said=$?
+	[ "$said" -ne 2 ] || die "the end of the signing says nothing"
+	[ "$said" -eq 0 ] || fail "an answer failed while the signing ended"
+
+	# Without its table the zone stays as it is, as the way back to an older build needs it.
+	[ ! -e "$SCRATCH/state/secrets/dnssec/$ROLL_ID/keys.toml" ] || fail "the key file is still in its place"
+	docker stop -t 10 "$(roll_name ours)" >/dev/null || fail "this server did not stop"
+	sed -i.orig '/^\[signing\]$/,/^$/d' "$SCRATCH/config/zones/$ROLL_ID/zone.toml"
+	rm "$SCRATCH/config/zones/$ROLL_ID/zone.toml.orig"
+	! grep -q 'signing\|split_keys' "$SCRATCH/config/zones/$ROLL_ID/zone.toml" || die "the table [signing] did not go"
+	docker start "$(roll_name ours)" >/dev/null || fail "this server did not start again"
+	wait_for "$WAIT" roll_serial_is "$ROLL_OURS" "$ROLL_ZONE" "$after" ||
+		fail "after a start with no table [signing], this server gives serial '$(roll_serial "$ROLL_OURS" "$ROLL_ZONE")' and not $after"
+	roll_is_unsigned "$ROLL_OURS" || fail "after a start with no table [signing], the zone is signed"
+	echo "$ROLL_ZONE: BIND has the unsigned zone at serial $after, and this server keeps that serial with no table [signing]"
+}
+
+# The control of roll_end_signing: a person ends the signing with the DS record at the parent, so what the guard
+# refuses goes through. Each resolver has to fail then. They start again first, with nothing in their caches.
+roll_end_signing_early() {
+	local at off said=0
+	docker restart -t 2 "$(roll_name full)" "$(roll_name plain)" "$(roll_name below)" >/dev/null ||
+		fail "the resolvers did not start again"
+	for at in "$ROLL_FULL" "$ROLL_BELOW"; do
+		wait_for "$WAIT" roll_validates "$at" || fail "the resolver at $at does not validate $ROLL_ZONE"
+	done
+	roll_ask_again
+	off=$(roll_now)
+	docker exec "$(roll_name ours)" /tadoru --config-dir "$SCRATCH/config" --state-dir "$SCRATCH/state" \
+		--runtime-dir "$SCRATCH/run" zone signing override "$ROLL_ZONE" --leave --confirm "$ROLL_ZONE" >"$SCRATCH/leave.log" 2>&1 || {
+		cat "$SCRATCH/leave.log" >&2
+		fail "this server did not end the signing"
+	}
+	wait_for "$WAIT" roll_is_unsigned "$ROLL_OURS" || fail "the signing of $ROLL_ZONE did not end"
+	sleep 15
+	roll_judge_off --stage "off=$off" --control || said=$?
+	[ "$said" -ne 2 ] || die "the control of the end of the signing says nothing"
+	[ "$said" -eq 0 ] || fail "the control failed: the signing ended with the DS record at the parent, and the resolvers do not fail as they have to"
+}
+
 rollover_gate() {
 	local over taken said=0
 	command -v cargo >/dev/null || die "cargo is needed to write the key file"
@@ -449,6 +568,8 @@ rollover_gate() {
 		[ "$said" -ne 2 ] || die "the control says nothing"
 		[ "$said" -eq 0 ] || fail "the control failed: a cache that keeps the DNSKEY set past its wait does not fail as it has to"
 		echo "the control holds: the run sees a wait that is shorter than the time of a cache"
+		roll_end_signing_early
+		echo "the control holds: the run sees a signing that ends with the DS record at the parent"
 		return
 	fi
 	roll_keep replaced
@@ -464,6 +585,7 @@ rollover_gate() {
 	taken=$(gate_verified split "$ROLL_ZONE") || fail "dnssec-verify refuses a copy of $ROLL_ZONE"
 	[ "$taken" = "$COPIES" ] || die "dnssec-verify judged $taken copies, not $COPIES"
 	echo "dnssec-verify takes all $taken copies, of this server and of its secondary at each stage"
+	roll_end_signing
 	docker stop -t 10 "$(roll_name ours)" >/dev/null || fail "this server did not stop"
 	[ "$(docker inspect -f '{{.State.ExitCode}}' "$(roll_name ours)")" = 0 ] || fail "this server did not stop well"
 }

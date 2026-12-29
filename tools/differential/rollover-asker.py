@@ -56,12 +56,12 @@ def answer(address, zone, kind, number):
     wanted = dns.rcode.NXDOMAIN if kind == "missing" else dns.rcode.NOERROR
     if reply.rcode() != wanted:
         return dns.rcode.to_text(reply.rcode()), ttl, tags
+    if expected and expected not in [one.to_text() for of in data for one in of]:
+        return "other-data", ttl, tags
     if not reply.flags & dns.flags.AD:
         return "no-AD", ttl, tags
     if tags == "-":
         return "no-signature", ttl, tags
-    if expected and expected not in [one.to_text() for of in data for one in of]:
-        return "other-data", ttl, tags
     return "ok", ttl, tags
 
 
@@ -126,11 +126,16 @@ def read(arguments):
     return rows
 
 
-def judge(arguments):
+def staged(arguments):
+    """The answers, with each stage of the arguments as its name, its start and its end."""
     stages = [one.split("=") for one in arguments.stage]
     ends = [int(start) for _, start in stages[1:]] + [int(arguments.end)]
     arguments.stages = [(name, int(start), end) for (name, start), end in zip(stages, ends)]
-    rows = read(arguments)
+    return read(arguments)
+
+
+def judge(arguments):
+    rows = staged(arguments)
     bad = [row for row in rows if row[4] != "ok"]
     largest = max((int(row[5]) for row in rows if row[5] != "-"), default=0)
     if arguments.control is not None:
@@ -173,25 +178,57 @@ def control(arguments, rows, bad, largest):
     return 0
 
 
+def judge_off(arguments):
+    """The signing ends. Each answer is good, at first with the AD bit and at the end with no signature. In the
+    control the DS record stays, so each resolver has to fail for new names, and nothing fails before."""
+    rows = staged(arguments)
+    starts = {name: start for name, start, _ in arguments.stages}
+    # The answers that the resolvers validate, up to the first change.
+    signed = arguments.stages[0][2]
+    faults = [row for row in rows if row[4] != "ok" and (row[0] < signed or row[4] != "no-AD")]
+    if arguments.control:
+        early = [row for row in faults if row[0] < signed]
+        failed = {row[2] for row in faults if row[3] == "wildcard" and row[4] == "SERVFAIL"}
+        if early or failed != set(arguments.resolver):
+            print(f"{len(early)} answers fail too early, and {sorted(failed)} fail in time", file=sys.stderr)
+            return 1
+        print(f"{len(faults)} answers fail at {' and '.join(sorted(failed))} after the signing ended, and none before")
+        return 0
+    last = [row for row in rows if row[0] > starts["off"] + (arguments.cache + 2) * 1000]
+    if len(last) < FEWEST * len(arguments.resolver) * len(QUESTIONS):
+        nothing(f"{len(last)} answers came after no cache had a record of before")
+    faults += [row for row in last if row[4] != "no-AD" or row[6] != {"-"}]
+    if faults:
+        print(f"{len(faults)} of {len(rows)} answers are wrong", file=sys.stderr)
+        print(*(" ".join(map(str, row[:5])) for row in faults[:20]), sep="\n", file=sys.stderr)
+        return 1
+    print(f"no answer of {len(rows)} fails while the signing ends, and the last {len(last)} have no signature")
+    return 0
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     forms = parser.add_subparsers(dest="form", required=True)
     asking = forms.add_parser("ask")
     asking.add_argument("--zone", required=True)
     asking.add_argument("--resolver", action="append", required=True, help="NAME=ADDRESS")
+    ending = forms.add_parser("judge-off")
+    ending.add_argument("--cache", type=int, default=0, help="how long a cache keeps a record, in seconds")
+    ending.add_argument("--control", action="store_true", help="the DS record stays, so the resolvers have to fail")
     judging = forms.add_parser("judge")
-    judging.add_argument("--resolver", action="append", required=True, help="NAME")
-    judging.add_argument("--stage", action="append", required=True, help="NAME=MS, in their order")
-    judging.add_argument("--end", required=True, help="when the last stage ended, in ms")
     judging.add_argument("--old", required=True, help="the key tag of the old ZSK")
     judging.add_argument("--new", required=True, help="the key tag of the new ZSK")
     judging.add_argument("--most-ttl", type=int, required=True)
     judging.add_argument("--control", type=int, help="when a look saw that the new ZSK signs, in ms")
     judging.add_argument("--seen", type=int, default=0, help="how late that look can be, in ms")
-    for form in (asking, judging):
+    for form in (ending, judging):
+        form.add_argument("--resolver", action="append", required=True, help="NAME")
+        form.add_argument("--stage", action="append", required=True, help="NAME=MS, in their order")
+        form.add_argument("--end", required=True, help="when the last stage ended, in ms")
+    for form in (asking, ending, judging):
         form.add_argument("--log", required=True)
     arguments = parser.parse_args()
-    return ask(arguments) if arguments.form == "ask" else judge(arguments)
+    return {"ask": ask, "judge": judge, "judge-off": judge_off}[arguments.form](arguments)
 
 
 if __name__ == "__main__":

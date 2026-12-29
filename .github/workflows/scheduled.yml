@@ -1107,7 +1107,7 @@ jobs:
     # so the limit is 110. The two forms with signed zones took 28 seconds on that machine, with the build of
     # their test. The two forms of the signing gate took about two minutes and one there, after a debug build of
     # the binary that took 2 minutes. The two forms of the rollover gate wait for most of their time, so
-    # they take about 10 minutes and 6 on each machine, and they need one more debug build.
+    # they take about 13 minutes and 7 on each machine, and they need one more debug build.
     timeout-minutes: 110
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
