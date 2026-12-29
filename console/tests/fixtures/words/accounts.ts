@@ -250,6 +250,9 @@ export const ACCOUNTS_WORDS: readonly (readonly [string, string])[] = [
   ["accounts.action.totpOn", "Turned on the second factor of {{name}}"],
   ["accounts.action.totpOff", "Took the second factor of {{name}} away"],
   ["accounts.action.recoveryCodes", "Made new recovery codes for {{name}}"],
+  ["accounts.action.groupMap", "Mapped a group of the login provider to the group {{name}}"],
+  ["accounts.action.groupUnmap", "Took a group of the login provider out of the map to the group {{name}}"],
+  ["accounts.action.linkRemove", "Took a link of {{name}} to a login provider away"],
   ["accounts.endedSessions", "Ended the sessions of {{name}}"],
   ["groups.title", "Groups"],
   [

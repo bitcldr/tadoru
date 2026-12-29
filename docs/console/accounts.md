@@ -527,6 +527,9 @@ has three columns:
   - "Deleted the group dns-team"
   - "Added grace to the group dns-team"
   - "Took grace out of the group dns-team"
+  - "Mapped a group of the login provider to the group dns-team"
+  - "Took a group of the login provider out of the map to the group dns-team"
+  - "Took a link of bob to a login provider away"
   - "Changed the rights of bob"
   - "Changed bob in a way that this server does not know", for a change that a newer server wrote
     before you went back to this version

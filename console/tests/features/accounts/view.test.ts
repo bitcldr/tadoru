@@ -229,6 +229,13 @@ test("historyRows gives the words of each action", () => {
     key: "accounts.action.recoveryCodes",
     values: { name: "bob" },
   })
+  const mapped = { detail: "https://login.example.org dns-admins", ...group }
+  assert.deepEqual(what({ action: "group-map", ...mapped }), { key: "accounts.action.groupMap", values: group })
+  assert.deepEqual(what({ action: "group-unmap", ...mapped }), { key: "accounts.action.groupUnmap", values: group })
+  assert.deepEqual(what({ action: "link-remove", detail: "https://login.example.org" }), {
+    key: "accounts.action.linkRemove",
+    values: { name: "bob" },
+  })
   assert.deepEqual(what({ action: "unknown" }), { key: "accounts.action.unknown", values: { name: "bob" } })
 })
 

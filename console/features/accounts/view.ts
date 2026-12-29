@@ -204,6 +204,13 @@ function whatOf(change: AccountChangeRow): ChangeWhat {
       return { key: "accounts.action.groupRight", values: { name } }
     case "group-delete":
       return { key: "accounts.action.groupDelete", values: { name } }
+    // The name is the one of the group of this server. The detail names the login provider and its group.
+    case "group-map":
+      return { key: "accounts.action.groupMap", values: { name } }
+    case "group-unmap":
+      return { key: "accounts.action.groupUnmap", values: { name } }
+    case "link-remove":
+      return { key: "accounts.action.linkRemove", values: { name } }
     // The name is the one of the account. The detail holds the id of the group, a space and its name.
     case "member-add":
     case "member-remove":
