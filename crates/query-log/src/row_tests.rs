@@ -287,7 +287,7 @@ fn cut_row(at: i64, client: &str, name: &str) -> QueryFacts<'static> {
 #[test]
 fn a_caller_cannot_queue_a_string_past_the_bound() {
     let dir = tempfile::tempdir().unwrap();
-    let running = t::store_on_disk(dir.path(), Privacy::STORE_ALL);
+    let running = t::shown_soon_on_disk(dir.path(), Privacy::STORE_ALL);
     // Past the wider of the two bounds, so one string tests every column of text.
     let huge = "a".repeat(MAX_CHAIN_TEXT * 2);
     let most = "a".repeat(ClientName::MAX);
@@ -363,7 +363,7 @@ fn a_caller_cannot_queue_a_string_past_the_bound() {
 #[test]
 fn a_rule_the_length_of_a_pattern_is_not_cut() {
     let dir = tempfile::tempdir().unwrap();
-    let running = t::store_on_disk(dir.path(), Privacy::STORE_ALL);
+    let running = t::shown_soon_on_disk(dir.path(), Privacy::STORE_ALL);
     let pattern = format!("^{}$", "a".repeat(MAX_RULE_TEXT - 2));
 
     running.log.record_stamped(t::row(QueryFacts {
@@ -384,7 +384,7 @@ fn a_rule_the_length_of_a_pattern_is_not_cut() {
 #[test]
 fn a_name_the_length_of_its_escaped_form_is_not_cut() {
     let dir = tempfile::tempdir().unwrap();
-    let running = t::store_on_disk(dir.path(), Privacy::STORE_ALL);
+    let running = t::shown_soon_on_disk(dir.path(), Privacy::STORE_ALL);
     // The longest name there is, in its longest form. A name is 255 wire bytes, and four
     // labels of 63, 63, 63 and 61 bytes spend all of them with their length bytes and the
     // root. Each of those 250 bytes writes as four characters, and the dots and the trailing
@@ -421,7 +421,7 @@ fn a_name_the_length_of_its_escaped_form_is_not_cut() {
 #[test]
 fn a_path_past_the_bound_is_left_out_whole() {
     let dir = tempfile::tempdir().unwrap();
-    let running = t::store_on_disk(dir.path(), Privacy::STORE_ALL);
+    let running = t::shown_soon_on_disk(dir.path(), Privacy::STORE_ALL);
     // JSON of exactly `length` bytes, which parses whole and not once cut.
     let path = |length: usize| {
         let frame = r#"{"steps":[],"left_out":0,"pad":""}"#.len();

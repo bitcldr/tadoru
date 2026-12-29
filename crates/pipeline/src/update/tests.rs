@@ -1686,7 +1686,7 @@ fn logged(
     dir: &std::path::Path,
     settings: crate::Settings,
 ) -> (
-    query_log::Running,
+    query_log::testing::ShownSoon,
     DnsService,
     mpsc::UnboundedReceiver<UpdateRequest>,
 ) {
@@ -2020,7 +2020,7 @@ fn the_row_of(rows: &[query_log::StoredRow], rcode: Rcode) -> &query_log::Stored
 fn logged_zones(
     dir: &std::path::Path,
 ) -> (
-    query_log::Running,
+    query_log::testing::ShownSoon,
     DnsService,
     mpsc::UnboundedReceiver<UpdateRequest>,
 ) {

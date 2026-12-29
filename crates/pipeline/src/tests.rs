@@ -2524,8 +2524,8 @@ async fn counting_router(address: [u8; 4]) -> (std::net::SocketAddr, Arc<AtomicU
 
 /// A query log of segments on the disk of `state_root` that may write everything, the way a
 /// running server's first commit leaves it, once its run has its ids.
-pub(crate) fn query_log(state_root: &std::path::Path) -> query_log::Running {
-    query_log::testing::store_on_disk(state_root, query_log::Privacy::STORE_ALL)
+pub(crate) fn query_log(state_root: &std::path::Path) -> query_log::testing::ShownSoon {
+    query_log::testing::shown_soon_on_disk(state_root, query_log::Privacy::STORE_ALL)
 }
 
 /// A server that resolves for the house and nobody else, holding the test zone.

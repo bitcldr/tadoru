@@ -159,7 +159,7 @@ pub fn stored_of(make: impl FnOnce(&crate::QueryLog) -> QueryRow) -> StoredRow {
         NEXT.fetch_add(1, Ordering::Relaxed)
     ));
     std::fs::create_dir_all(&dir).expect("a directory for the store");
-    let running = store_on_disk(&dir, Privacy::STORE_ALL);
+    let running = shown_soon_on_disk(&dir, Privacy::STORE_ALL);
     let row = make(&running.log);
     running.log.record_stamped(row);
     let mut rows = rows_on_disk(&dir, running, Privacy::STORE_ALL, 1);
@@ -196,7 +196,7 @@ pub fn rows(store: &crate::LogStore, want: usize) -> Vec<StoredRow> {
 /// As [`rows`], and where the rows of the frames differ from the rows that the flow showed.
 pub fn rows_on_disk(
     state_root: &std::path::Path,
-    running: crate::Running,
+    running: ShownSoon,
     privacy: Privacy,
     want: usize,
 ) -> Vec<StoredRow> {
@@ -515,6 +515,50 @@ pub fn make_part(state_root: &std::path::Path) {
 /// run has its ids. For the tests of the routes and of the server.
 pub fn store_on_disk(state_root: &std::path::Path, privacy: Privacy) -> crate::Running {
     placed_on_disk(crate::LogStore::start_unplaced(), state_root, privacy)
+}
+
+/// A store of [`shown_soon_on_disk`]: its flow, and the thread that steps its clock.
+pub struct ShownSoon {
+    /// Dropped first, so the clock goes on while the store stops.
+    running: crate::Running,
+    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+    _ticking: Ticking,
+}
+
+impl std::ops::Deref for ShownSoon {
+    type Target = crate::Running;
+
+    fn deref(&self) -> &Self::Target {
+        &self.running
+    }
+}
+
+/// [`store_on_disk`], whose reads see a row about 50 milliseconds after its send: its clock starts
+/// at the time of the system and goes twenty times as fast ([`Ticking`]), so the tick of a second
+/// at which the intake shows its rows comes sooner. A build without debug assertions holds no such
+/// clock, and its rows show within a second.
+pub fn shown_soon_on_disk(state_root: &std::path::Path, privacy: Privacy) -> ShownSoon {
+    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+    {
+        let clock = crate::flow::Manual::at(now_ms());
+        ShownSoon {
+            running: store_on_disk_at(state_root, privacy, &clock),
+            _ticking: tick(&clock),
+        }
+    }
+    #[cfg(not(any(test, all(debug_assertions, feature = "test-support"))))]
+    ShownSoon {
+        running: store_on_disk(state_root, privacy),
+    }
+}
+
+/// The time of the system, in milliseconds since the Unix epoch.
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+fn now_ms() -> i64 {
+    let since = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("a clock past the epoch");
+    i64::try_from(since.as_millis()).expect("a time that fits")
 }
 
 /// [`store_on_disk`] on the manual clock `clock`: the writer flushes, closes an hour and prunes
