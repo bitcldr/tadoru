@@ -798,6 +798,12 @@ fn at_the_admission() -> (Run, u64, u64) {
         Duration::from_secs(60),
         |_| super::months_tests::daily_days(&telemetry).contains(&day),
     );
+    // The seal of the last hour comes after the daily lists. After a stop before it, the next start
+    // writes that seal, and the purge then has less room than the need that is read here.
+    run.step_until("the seal of the last hour", Duration::from_secs(60), |_| {
+        let now = run.clock.wall_ms();
+        sealed_to(&run, (2026, 12)) >= now - now.rem_euclid(HOUR)
+    });
     assert!(!super::months_tests::daily_name_keys(&telemetry).is_empty());
     assert!(run.stop());
     let exact = need(&run, 1);
