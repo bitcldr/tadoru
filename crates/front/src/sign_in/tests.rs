@@ -614,15 +614,36 @@ async fn the_keys_are_read_again_once_a_minute_and_the_provider_after_a_day() {
     running.stopper.stop().await;
 }
 
-/// Logins that meet a new key at once make one read of the keys.
+/// Logins at once make one read of the keys: the first read, and the read for a new key.
 ///
-/// Break: let each login that finds the keys old read them.
+/// Breaks: let each login that finds the keys old read them, or let one that waited for another read
+/// read them again.
 #[tokio::test]
 async fn logins_at_once_read_the_keys_once() {
     let fake = Fake::start().await;
     *fake.answers.token.lock().unwrap() = Some(id_token(&fake.issuer, "1"));
+    fake.answers.keys_delay.store(300, Ordering::Relaxed);
     let running = Running::start(&fake);
-    running.login().await.unwrap();
+    // The provider is kept from here, and no keys yet.
+    let begin = Begin {
+        mark: MARK,
+        state: Secret::new(String::from("state-1")),
+        nonce: Secret::new(String::from("nonce-1")),
+        verifier: [3; 32],
+        purpose: Purpose::Login,
+    };
+    running.control.begin(begin).await.unwrap();
+    let (a, b, c, d) = tokio::join!(
+        running.login(),
+        running.login(),
+        running.login(),
+        running.login()
+    );
+    for answer in [a, b, c, d] {
+        answer.unwrap();
+    }
+    assert_eq!(key_reads(&fake), 1);
+    fake.answers.keys_delay.store(0, Ordering::Relaxed);
     later(Duration::from_secs(61)).await;
     let token = signed_token("two", &claims_of(&fake.issuer, "1"));
     *fake.answers.token.lock().unwrap() = Some(token);
@@ -744,9 +765,21 @@ async fn a_stop_answers_an_ask_that_runs() {
     };
     let waiting = tokio::spawn(async move { control.begin(begin).await });
     asked(&fake, 1).await;
-    stopper.stop().await;
+    // Far less than the time of the ask, which the stop does not wait for.
+    let stopped = tokio::time::timeout(Duration::from_secs(5), stopper.stop());
+    stopped.await.expect("the stop waits for the ask that runs");
     let answer = tokio::time::timeout(Duration::from_secs(5), waiting).await;
     assert_eq!(answer.unwrap().unwrap().err(), Some(Failed::ProviderDown));
+}
+
+/// A gate of the reads of a trust store, which opens when this is dropped.
+struct Opens(Arc<(Mutex<bool>, std::sync::Condvar)>);
+
+impl Drop for Opens {
+    fn drop(&mut self) {
+        *self.0.0.lock().unwrap() = true;
+        self.0.1.notify_all();
+    }
 }
 
 /// A read of the trust store that hangs ends the ask at its time and keeps its place, so no more
@@ -759,6 +792,8 @@ async fn a_hanging_trust_store_keeps_at_most_four_reads() {
     let gate = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
     let reads = Arc::new(AtomicUsize::new(0));
     let (held, counted) = (Arc::clone(&gate), Arc::clone(&reads));
+    // Opened also where the test fails, else the end of the runtime waits for the reads.
+    let opens = Opens(Arc::clone(&gate));
     let authority = Arc::clone(&fake.authority);
     let running = Running::over(
         &fake,
@@ -789,12 +824,15 @@ async fn a_hanging_trust_store_keeps_at_most_four_reads() {
     }
     later(Duration::from_secs(16)).await;
     for check in first {
-        assert_eq!(check.await.unwrap(), Err(Failed::ProviderDown));
+        let answer = tokio::time::timeout(Duration::from_secs(5), check).await;
+        assert_eq!(
+            answer.expect("the read has no end").unwrap(),
+            Err(Failed::ProviderDown)
+        );
     }
     assert_eq!(control.check(check).await, Err(Failed::ProviderDown));
     assert_eq!(reads.load(Ordering::SeqCst), 4);
-    *gate.0.lock().unwrap() = true;
-    gate.1.notify_all();
+    drop(opens);
     running.stopper.stop().await;
 }
 
