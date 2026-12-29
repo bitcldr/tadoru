@@ -111,7 +111,7 @@ export type FactSent = KeySent<RolloverConfirmAsked>
 
 // A statement with an unknown end. The tab keeps it while the form is closed, so an open sends the same request
 // again, under the words that the person read.
-export type HeldFact = { fact: KeyFact; last: FactSent; notice: KeyNotice; read: ZoneSigning; typed: string }
+export type HeldFact = { fact: KeyFact; last: FactSent; notice: KeyNotice; read: ZoneSigning }
 
 // Whether nothing is left to ask about a held statement: it stands, or its step is over.
 export const isFactClear = ({ fact, read }: HeldFact, signing: ZoneSigning): boolean =>

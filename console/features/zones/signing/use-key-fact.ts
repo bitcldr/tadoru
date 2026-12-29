@@ -62,7 +62,7 @@ export function useKeyFact(props: FormProps): FactForm {
   const { open, onClose, onAnswer, signing, context, zone, name, reading, problem, held, onHold } = props
   const { t } = useTranslation()
   const [{ read, fact }, setRead] = useState({ read: held?.read ?? signing, fact: held?.fact ?? props.fact })
-  const [typed, setTyped] = useState(held?.typed ?? "")
+  const [typed, setTyped] = useState(held?.last.body.confirm ?? "")
   const [last, setLast] = useState<FactSent | null>(held?.last ?? null)
   const [notice, setNotice] = useState<KeyNotice | null>(held?.notice ?? null)
   const [refused, setRefused] = useState<Problem | null>(null)
@@ -98,7 +98,7 @@ export function useKeyFact(props: FormProps): FactForm {
         const step = saidStep(outcome, next)
         if (step === null) return false
         const isHeld = step.kind === "stays" && step.last?.unsure === true
-        onHold(isHeld ? { fact, last: step.last ?? next, notice: step.notice, read, typed } : null)
+        onHold(isHeld ? { fact, last: step.last ?? next, notice: step.notice, read } : null)
         if (step.kind === "stays") {
           setLast(step.last)
           // The page judged the name already, so only the server can say what it misses.

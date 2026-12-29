@@ -1,5 +1,5 @@
 import { createColumnHelper, tableFeatures, useTable } from "@tanstack/react-table"
-import { useMemo } from "react"
+import { createContext, useContext, useMemo } from "react"
 import { useTranslation } from "react-i18next"
 
 import { type ColumnClass, DataTable } from "@/components/tables/data-table"
@@ -7,7 +7,7 @@ import { PhoneLabel } from "@/components/tables/phone-label"
 import { type Phrase, textOf } from "@/lib/phrase"
 
 // One server, what names it, and what it answered.
-export type ServerLine = { id: string; server: string | null; origin: Phrase; answer: Phrase }
+type ServerLine = { id: string; server: string | null; origin: Phrase; answer: Phrase }
 
 type ColumnId = "server" | "origin" | "answer" | "actions"
 
@@ -23,8 +23,16 @@ const COLUMN_CLASS: Readonly<Record<ColumnId, ColumnClass>> = {
 const features = tableFeatures({})
 const helper = createColumnHelper<typeof features, ServerLine>()
 
+// What a person can do about the server of each row, by the id of the row. The cell reads it here and the columns stay
+// the same. So a button in the cell stays mounted, and a form that closes can give the focus back to it.
+const ActionsOf = createContext<ReadonlyMap<string, React.ReactNode> | undefined>(undefined)
+
+function ActionCell({ id }: { id: string }) {
+  return useContext(ActionsOf)?.get(id) ?? null
+}
+
 // Servers that did not confirm, in the order of the answer. A row about no single server says so in place of an
-// address. `actions` is what a person can do about the server of a row, by the id of the row.
+// address.
 type ServersTableProps = {
   rows: readonly ServerLine[]
   label: string
@@ -33,6 +41,7 @@ type ServersTableProps = {
 
 export function ServersTable({ rows, label, actions }: ServersTableProps) {
   const { t } = useTranslation()
+  const acts = actions !== undefined && actions.size > 0
   const columns = useMemo(
     () =>
       helper.columns([
@@ -69,26 +78,28 @@ export function ServersTable({ rows, label, actions }: ServersTableProps) {
           header: t("zones.signing.ds.answer"),
           cell: ({ row }) => textOf(row.original.answer, t),
         }),
-        ...(actions === undefined || actions.size === 0
-          ? []
-          : [
+        ...(acts
+          ? [
               helper.display({
                 id: "actions" satisfies ColumnId,
                 header: "",
-                cell: ({ row }) => actions.get(row.id) ?? null,
+                cell: ({ row }) => <ActionCell id={row.id} />,
               }),
-            ]),
+            ]
+          : []),
       ]),
-    [t, actions],
+    [t, acts],
   )
   const table = useTable({ features, columns, data: rows as ServerLine[], getRowId: (row) => row.id })
   return (
-    <DataTable
-      table={table}
-      label={label}
-      phone="stack"
-      rowClass="max-md:flex-wrap max-md:gap-y-2"
-      columns={COLUMN_CLASS}
-    />
+    <ActionsOf value={actions}>
+      <DataTable
+        table={table}
+        label={label}
+        phone="stack"
+        rowClass="max-md:flex-wrap max-md:gap-y-2"
+        columns={COLUMN_CLASS}
+      />
+    </ActionsOf>
   )
 }

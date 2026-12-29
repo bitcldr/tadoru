@@ -1,4 +1,4 @@
-import { useId, useMemo } from "react"
+import { useId } from "react"
 import { useTranslation } from "react-i18next"
 
 import { PanelSection } from "@/components/feedback/states"
@@ -91,15 +91,11 @@ type MissingProps = { missing: MissingView; stated?: ReadonlyMap<string, React.R
 
 function Missing({ missing: { causes, servers, notes }, stated }: MissingProps) {
   const { t } = useTranslation()
-  const actions = useMemo(
-    () =>
-      new Map(
-        servers.flatMap(({ id, server, ofZone }) => {
-          const action = server === null || !ofZone ? undefined : stated?.get(server)
-          return action === undefined ? [] : [[id, action] as const]
-        }),
-      ),
-    [servers, stated],
+  const actions = new Map(
+    servers.flatMap(({ id, server, ofZone }) => {
+      const action = server === null || !ofZone ? undefined : stated?.get(server)
+      return action === undefined ? [] : [[id, action] as const]
+    }),
   )
   return (
     <div className="flex flex-col gap-2">

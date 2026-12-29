@@ -202,7 +202,6 @@ test("a held statement ends where it stands or where its step is over", () => {
     last,
     notice: { kind: "line", phrase: { key: "x", values: {} } },
     read: BOTH,
-    typed: "home.example",
   }
   for (const now of [BOTH, OLD_LOOK, UNREADABLE, zone([{ ...OF_SERVER, stated_at: AT }, OF_PARENT])]) {
     assert.equal(isFactClear(held, now), false)

@@ -36,6 +36,8 @@ export function KeyNoticeLines({ id, notice, again }: KeyNoticeProps) {
 }
 
 type KeyStandsProps = {
+  // Where the line takes the focus of a notice that went away.
+  lineId?: string
   // Why the last button is off, or null.
   line: string | null
   // Where the step moved on, a click shows the step of now.
@@ -48,12 +50,12 @@ type KeyStandsProps = {
 }
 
 // Why the last button of a form about a step is off, with the way on.
-export function KeyStands({ line, state, follow, sending, problem, reading, onRead }: KeyStandsProps) {
+export function KeyStands({ lineId, line, state, follow, sending, problem, reading, onRead }: KeyStandsProps) {
   const { t } = useTranslation()
   return (
     <>
       {line === null ? null : (
-        <div className="flex flex-col gap-2 text-sm">
+        <div id={lineId} tabIndex={-1} className="flex flex-col gap-2 text-sm outline-none">
           <p role="status" className="text-ochre">
             {line}
           </p>

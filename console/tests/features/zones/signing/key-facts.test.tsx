@@ -143,6 +143,7 @@ const drawer = () => within(screen.getByRole("dialog"))
 const button = () => drawer().getByRole("button", { name: SEND }) as HTMLButtonElement
 const field = () => drawer().getByRole("textbox") as HTMLInputElement
 const says = async (text: string) => (await drawer().findAllByText(text)).length
+const shown = (text: string) => drawer().queryAllByText(text).length
 const settled = () => waitFor(() => assert.equal(button().disabled, false))
 const hasRead = (page: ReturnType<typeof open>, count: number) => waitFor(() => assert.equal(page.gets(), count))
 const closed = () => waitFor(() => assert.equal(drawers(), 0))
@@ -176,6 +177,18 @@ test("the button of a server stands in its own row of the zone, and the one of t
   assert.equal(offered(own("openServerLabel", { server: OTHER_SERVER })), 0)
   const row = screen.getByRole("button", { name: SERVER_BUTTON }).closest("tr")
   assert.match(row?.textContent ?? "", /192\.0\.2\.53:53/)
+})
+
+test("the form of a row gives the focus back to the button of its row", async () => {
+  const user = userEvent.setup()
+  open([], { reads: [NOW] })
+  const before = await screen.findByRole("button", { name: SERVER_BUTTON })
+  await openForm(user, SERVER_BUTTON)
+  assert.equal(before.isConnected, true)
+  await user.click(drawer().getByRole("button", { name: CLOSE }))
+  await closed()
+  await waitFor(() => assert.equal(document.activeElement?.getAttribute("aria-label"), SERVER_BUTTON))
+  assert.equal(document.activeElement === before, true)
 })
 
 test("an account that is no administrator reads the step, and has no button", async () => {
@@ -328,13 +341,29 @@ test("after an unknown end at a step that is over, the form takes the new step w
   const page = open([refuses(409, "not-settled"), done], { reads: [PARENT_ALONE, NEXT] })
   await openForm(user)
   await state(user)
-  await user.click(await drawer().findByRole("button", { name: words("zones.signing.keyChoice.follow") }))
+  const follow = await drawer().findByRole("button", { name: words("zones.signing.keyChoice.follow") })
+  assert.deepEqual([shown(shared("unknown")), shown(words("zones.signing.keyChoice.againText"))], [0, 0])
+  // The notice had the focus as it went away.
+  await waitFor(() => assert.equal(document.activeElement?.contains(follow), true))
+  assert.equal(document.activeElement === document.body, false)
+  await user.click(follow)
   assert.equal(await says(WITH_SERVERS.words), 1)
   assert.deepEqual([field().value, field().disabled], ["", false])
   await state(user)
   await closed()
   assert.notEqual(page.sends[0]?.key, page.sends[1]?.key)
   assert.deepEqual(toasts, [`success: ${own("done", { name: "home.example" })} / ${SAID}`])
+})
+
+test("after an unknown end, a step with no such fact does not say that the same request goes again", async () => {
+  const user = userEvent.setup()
+  const page = open([refuses(409, "not-settled")], { reads: [PARENT_ALONE, zone([], { seen: OTHER })] })
+  await openForm(user)
+  await state(user)
+  assert.equal(await says(own("closed")), 1)
+  assert.deepEqual([shown(shared("unknown")), shown(words("zones.signing.keyChoice.againText"))], [0, 0])
+  assert.equal(button().disabled, true)
+  assert.equal(page.sends.length, 1)
 })
 
 test("where no key changes any more, the form closes and it is no fault", async () => {

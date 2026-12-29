@@ -85,9 +85,17 @@ function FactForm(props: FactProps & { fact: KeyFact; open: boolean; onClose: ()
   const form = useKeyFact({ ...props, onAnswer: () => setFocus((count) => count + 1) })
   const { fact, state, notice, refused, typed, locked, sending, isOff, type, submit } = form
 
+  // After its step, a statement with an unknown end never goes again, so nothing says that it does.
+  const told = notice?.kind === "unknown" && state !== "open" ? null : notice
+
   useEffect(() => {
     if (focus > 0) document.getElementById(`${id}-notice`)?.focus()
   }, [focus, id])
+  // The notice can have the focus as it goes away.
+  useEffect(() => {
+    if (notice !== null && told === null && document.activeElement === document.body)
+      document.getElementById(`${id}-line`)?.focus()
+  }, [notice, told, id])
 
   function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -114,12 +122,12 @@ function FactForm(props: FactProps & { fact: KeyFact; open: boolean; onClose: ()
   return (
     <form onSubmit={onSubmit} className="flex min-h-0 flex-1 flex-col">
       <FormDrawerBody>
-        <KeyNoticeLines id={`${id}-notice`} notice={notice} again={t("zones.signing.keyChoice.againText")} />
+        <KeyNoticeLines id={`${id}-notice`} notice={told} again={t("zones.signing.keyChoice.againText")} />
         {/* The words of the server, which the person agrees to. */}
         <p dir="ltr" className="text-sm wrap-anywhere">
           {fact.words}
         </p>
-        <KeyStands {...props} {...form} line={line} />
+        <KeyStands {...props} {...form} lineId={`${id}-line`} line={line} />
         <TypedName
           id={`${id}-name`}
           name={name}
