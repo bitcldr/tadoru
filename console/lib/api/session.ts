@@ -7,10 +7,12 @@ import { latest } from "../latest.ts"
 import * as session from "../session/store.ts"
 import type { Identity, Role, Session } from "../session/store.ts"
 import { tell } from "../session/tabs.ts"
+import { startWork } from "../session/work.ts"
 import { forgetWrongCodes, keepWrongCodes, keptWrongCodes } from "../session/wrong-codes.ts"
 import { call, isRenewing, renewed, type Result } from "./client.ts"
 import * as sdk from "./gen/sdk.gen.ts"
 import { keys } from "./keys.ts"
+import { ENDS_SESSION, STARTS_SESSION } from "./query-client.ts"
 import { secretChange } from "./secret-change.ts"
 import {
   BAD_BODY_PROBLEM_TYPE,
@@ -210,7 +212,7 @@ export function readOwnRights(send?: typeof fetch, deadline = READ_DEADLINE_MS):
 
 // Reads the session again to learn whether another tab changed it. "changed" says that the cookie opens another
 // session than the one of the store, which stays as it is. isWhole looks at the second factor too. The other
-// answers are those of readOwnRights, but an answer that came too late is no failure.
+// answers are those of readOwnRights, but an answer that a newer read or a newer session overtook is no failure.
 export function lookAtSession(isWhole: boolean, send?: typeof fetch): Promise<SessionRead | "changed"> {
   const look = (held: Session, next: Session) => isOtherSession(held, next) || (isWhole && isOtherFactor(held, next))
   return rereadRights(session.generation(), send, READ_DEADLINE_MS, look)
@@ -247,11 +249,11 @@ async function rereadRights(
   const answer = await call(sdk.readSession({ headers: SET_ELSEWHERE, signal, fetch: send }))
   const held = session.get()
   if (held === null) return "ended"
-  const late = isChanged === undefined ? "failed" : "read"
-  if (session.generation() !== generation) return late
+  if (session.generation() !== generation) return isChanged === undefined ? "failed" : "read"
   const identity = answer.ok ? toIdentity(answer.data) : answer
   if (answer.ok && identity.ok && isChanged?.(held, toSession(identity.data, answer.data))) return "changed"
-  if (!isNewest()) return late
+  // A newer read can fail too, so a look that got no session does not count as an answer.
+  if (!isNewest()) return isChanged !== undefined && identity.ok ? "read" : "failed"
   if (!answer.ok || !identity.ok) {
     explained.refusals.clear()
     return !answer.ok && endsSession(answer.problem) ? "ended" : "failed"
@@ -402,6 +404,7 @@ export function logOut(send?: typeof fetch): Promise<Result<undefined>> {
 // the request, and the answer gives a superseded problem and touches nothing. Any other answer acts on the
 // session of that moment, because another read can renew the session while the logout runs.
 async function endSession(signal: AbortSignal, send?: typeof fetch): Promise<Result<undefined>> {
+  const work = startWork()
   const account = session.get()?.identity.id
   let ends = session.get()?.expiresAt
   session.beginLogout()
@@ -417,8 +420,9 @@ async function endSession(signal: AbortSignal, send?: typeof fetch): Promise<Res
         meta: IGNORE_UNAUTHORIZED,
       }),
     )
-  // The session can end while the logout waits, and the browser can still have a newer cookie.
-  let answer: Result<unknown> | null = session.get() === null ? null : await leave()
+  // The session can end while the logout waits, or another person can log in in another tab. The browser can then
+  // have a newer cookie, so the logout looks whose it is.
+  let answer: Result<unknown> | null = session.get() !== null && work.isHere() ? await leave() : null
   let isGone = false
   if (answer === null || (!answer.ok && answer.problem.type === FORGERY_TOKEN_PROBLEM_TYPE)) {
     const found = await cookieToken(account, signal, send)
@@ -498,13 +502,13 @@ function toIdentity(answer: unknown): Result<Identity> {
 // answer: the end of a session drops the answers (end-session.ts). The variables of a login and a
 // setup hold a password, so those two leave the cache as they settle.
 export function logInChange(send?: typeof fetch) {
-  return secretChange({ mutationFn: (login: Gen.Login) => logIn(login, send) })
+  return secretChange({ mutationFn: (login: Gen.Login) => logIn(login, send), meta: STARTS_SESSION })
 }
 
 export function setUpChange(send?: typeof fetch) {
-  return secretChange({ mutationFn: (setup: Gen.Setup) => setUp(setup, send) })
+  return secretChange({ mutationFn: (setup: Gen.Setup) => setUp(setup, send), meta: STARTS_SESSION })
 }
 
 export function logOutChange(send?: typeof fetch) {
-  return { mutationFn: () => logOut(send), gcTime: 0 }
+  return { mutationFn: () => logOut(send), gcTime: 0, meta: ENDS_SESSION }
 }

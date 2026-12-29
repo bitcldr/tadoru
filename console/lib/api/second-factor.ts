@@ -3,7 +3,8 @@
 // server shows once, so keep them out of every log, every storage, every address and the cache of queries.
 // Tests give their own fetch as the last parameter.
 import * as session from "../session/store.ts"
-import { tell } from "../session/tabs.ts"
+import { askSelf } from "../session/tabs.ts"
+import { startWork, type Work } from "../session/work.ts"
 import { call, type Result, whileRenewing } from "./client.ts"
 import {
   beginFactor as postFactor,
@@ -59,21 +60,23 @@ function leavesOpen(problem: Problem): boolean {
   return problem.type === FACTOR_ON_PROBLEM_TYPE || isUnknown(problem)
 }
 
-// The other tabs of the browser drop what they show, because each secret there is one of the old factor.
-const tellFactor = () => tell("factor", session.get()?.expiresAt)
-
-async function findFactor(send?: typeof fetch): Promise<FactorFound> {
+// The factor of the person who started the work. The session of another one says nothing of it.
+async function findFactor(work: Work, send?: typeof fetch): Promise<FactorFound> {
+  const isLeft = () => session.state().kind !== "none" && !work.isHere()
+  if (isLeft()) return "failed"
   const read = await readOwnRights(send)
+  if (isLeft()) return "failed"
   if (read !== "read") return read
   return session.get()?.secondFactorSince === undefined ? "off" : "on"
 }
 
 // Asks the server whether the factor is on. The answer can bring the forgery token of a new cookie, so it
-// counts as a renewal. A change with an uncertain end comes before it, so the other tabs learn of that too.
-export function askFactor(send?: typeof fetch): Promise<FactorFound> {
+// counts as a renewal. A change with an uncertain end comes before it, so the other tabs learn of that too: each secret
+// that they show can be one of the old factor.
+export function askFactor(send?: typeof fetch, work: Work = startWork()): Promise<FactorFound> {
   return whileRenewing(async () => {
-    const found = await findFactor(send)
-    if (found !== "ended") tellFactor()
+    const found = await findFactor(work, send)
+    if (found !== "ended") work.tell("factor")
     return found
   })
 }
@@ -129,6 +132,7 @@ export function turnFactorOn(
   deadline = LOGIN_DEADLINE_MS,
 ): Promise<FirstCodeAnswer> {
   return whileRenewing(async () => {
+    const work = startWork()
     const sentUnder = session.generation()
     const raw = await call(
       confirmFactor({
@@ -147,11 +151,12 @@ export function turnFactorOn(
     )
     if (!answer.ok) {
       if (!leavesOpen(answer.problem)) return answer
-      const found = await findFactor(send)
+      const found = await findFactor(work, send)
       // A factor that was on before is no change of this tab, and the tab that made it can show its codes.
-      if (answer.problem.type !== FACTOR_ON_PROBLEM_TYPE) tellFactor()
+      if (answer.problem.type !== FACTOR_ON_PROBLEM_TYPE) work.tell("factor")
       return { ...answer, found }
     }
+    const isCurrent = session.generation() === sentUnder
     const held = session.get()
     if (held !== null) {
       session.renew(sentUnder, {
@@ -162,7 +167,10 @@ export function turnFactorOn(
         recoveryCodesLeft: answer.data.recovery_codes.length,
       })
     }
-    tellFactor()
+    work.tell("factor")
+    // The answer set the cookie of this session, also where another tab logged in since. So the browser can have
+    // another session than this tab.
+    if (!isCurrent) void session.known().then(askSelf)
     return answer
   })
 }
@@ -199,6 +207,7 @@ export async function renewCodes(
   send?: typeof fetch,
   deadline = LOGIN_DEADLINE_MS,
 ): Promise<Result<NewRecoveryCodes>> {
+  const work = startWork()
   const sentUnder = session.generation()
   const raw = await call(
     renewRecoveryCodes({
@@ -217,7 +226,7 @@ export async function renewCodes(
   if (answer.ok && held !== null) {
     session.refresh(sentUnder, { ...held, recoveryCodesLeft: answer.data.recovery_codes.length })
   }
-  if (answer.ok || isOpenEnd(answer.problem)) tellFactor()
+  if (answer.ok || isOpenEnd(answer.problem)) work.tell("factor")
   return answer
 }
 
@@ -225,12 +234,13 @@ export async function renewCodes(
 // The same where the server says that no factor is on. If the answer leaves open whether the factor is off, the
 // session is read once, but never the one of another account that logged in meanwhile.
 export async function takeOwnFactor(account: string, mine: ProofPart, send?: typeof fetch): Promise<FactorOffAnswer> {
+  const work = startWork()
   const sentUnder = session.generation()
   const answer = await takeFactor(account, mine, send)
-  if (answer.ok) tellFactor()
+  if (answer.ok) work.tell("factor")
   if (answer.ok || answer.problem.type === FACTOR_OFF_PROBLEM_TYPE) forgetFactor(sentUnder)
-  else if (isOpenEnd(answer.problem) && !session.isOfAnother(account)) {
-    return { ...answer, found: await askFactor(send) }
+  else if (isOpenEnd(answer.problem)) {
+    return { ...answer, found: await askFactor(send, work) }
   }
   return answer
 }

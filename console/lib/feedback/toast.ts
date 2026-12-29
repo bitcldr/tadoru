@@ -14,6 +14,25 @@ export type ToastAction = {
   onClick: () => void
 }
 
+// How many times the toasts went at once. The Toaster has it as its key, so a new one takes the place of the old one
+// with every toast, and none fades out over the page of another person.
+let drops = 0
+const watchers = new Set<() => void>()
+
+export const toastDrops = {
+  count: () => drops,
+  subscribe: (watcher: () => void) => {
+    watchers.add(watcher)
+    return () => void watchers.delete(watcher)
+  },
+}
+
+export function dropToasts(): void {
+  toast.dismiss()
+  drops += 1
+  for (const watcher of [...watchers]) watcher()
+}
+
 // The change worked. The message uses the verb of the button, such as
 // "Changes saved". The action and the second line are optional.
 export function saved(message: string, action?: ToastAction, description?: string): void {

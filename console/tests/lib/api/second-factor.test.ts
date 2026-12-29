@@ -456,7 +456,8 @@ test("a lost answer to Turn off does not read the session of the next account", 
   await settled()
   session.set({ identity: { id: "2", user: "bob", role: "viewer" }, csrf: "bob" })
   late.lose()
-  assert.equal("found" in (await running), false)
+  const answer = await running
+  assert.equal("found" in answer && answer.found, "failed")
   assert.equal(calls.length, 1)
 })
 

@@ -7,6 +7,7 @@
 import type { Result } from "../api/client.ts"
 import { NETWORK_PROBLEM_TYPE, type Problem } from "../api/problem.ts"
 import type { Applied, Guard, KeyGuard } from "../api/settings.ts"
+import { startWork } from "../session/work.ts"
 
 export type StillStored = NonNullable<Applied["still_stored"]>[number]
 
@@ -92,10 +93,14 @@ export async function sendKeyed<T>(
   options: SaveOptions = {},
 ): Promise<SentOutcome<T>> {
   const { signal: page, wait = delay, deadline = (ms) => AbortSignal.timeout(ms) } = options
+  const work = startWork()
+  let last: Problem | null = null
   for (let attempt = 0; ; attempt += 1) {
     if (attempt > 0) await wait(RESEND_WAIT_MS, page)
     // A page that closed sends nothing more, also before the first try.
     if (page?.aborted) return { kind: "aborted" }
+    // A resend goes out only for the person who sent the change. For another one, the server would take it as theirs.
+    if (last !== null && !work.isHere()) return { kind: "unknown", problem: last }
     const limit = deadline(TRY_DEADLINE_MS)
     const signal = page === undefined ? limit : AbortSignal.any([page, limit])
     // The overloads tie a missing etag to a change that takes a KeyGuard, so
@@ -111,6 +116,7 @@ export async function sendKeyed<T>(
     if (outcome?.kind === "failed" && attempt > 0) return { ...outcome, afterNoAnswer: true }
     if (outcome !== null) return outcome
     if (attempt === RESENDS) return { kind: "unknown", problem: result.problem }
+    last = result.problem
   }
 }
 

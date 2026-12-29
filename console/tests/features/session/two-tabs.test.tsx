@@ -11,6 +11,11 @@ import userEvent from "@testing-library/user-event"
 import { afterEach, test, vi } from "vitest"
 
 import { makeRouter } from "@/app/router"
+import { importChange } from "@/features/rules/import"
+import { tsigKeyAdd, tsigKeyRemove } from "@/features/shared-keys/reads"
+import { turnFactorOn } from "@/lib/api/second-factor"
+import { logOut, logOutChange } from "@/lib/api/session"
+import { saved } from "@/lib/feedback/toast"
 import { makeQueryClient } from "@/lib/api/query-client"
 import * as session from "@/lib/session/store"
 
@@ -47,8 +52,12 @@ async function browser(first: Who | null, at = "/account/", hasChannel = true) {
     isDown: false,
     login: null as (() => Response | Promise<Response>) | null,
     hold: null as Promise<unknown> | null,
+    // Answers a change before the routes below do.
+    change: null as ((request: Request, path: string) => Response | Promise<Response> | undefined) | null,
   }
   const { calls } = serve(async (request, path) => {
+    const special = request.method === "GET" ? undefined : net.change?.(request, path)
+    if (special !== undefined) return special
     const who = net.who
     if (path === "/api/session" && request.method === "GET") {
       await net.hold
@@ -367,4 +376,238 @@ test("with no channel, a tab that comes into view looks again, and keeps its pag
   await wake()
   await waitFor(() => assert.equal(session.get()?.identity.user, "bob"))
   assert.equal(typed(), 0)
+})
+
+// A promise that the test ends.
+function gate<T = void>() {
+  let open: (value: T) => void = () => undefined
+  let fail: (error: Error) => void = () => undefined
+  const promise = new Promise<T>((done, no) => {
+    open = done
+    fail = no
+  })
+  return { promise, open, fail }
+}
+const turns = () => act(async () => new Promise((done) => setTimeout(done, 20)))
+const logInBob = (other: Awaited<ReturnType<typeof otherTab>>) => act(() => other.logIn({ user: "bob", password: "x" }))
+
+test("a change that sends again on its own sends nothing more once another account has the tab", async () => {
+  const context = { earlier: false, lost: false }
+  const body = { name: "k", algorithm: "hmac-sha256" as const }
+  const changes = [
+    { status: 503, type: "/problems/still-writing", run: (wait: () => Promise<void>) => [importChange(), { request: { into: "allow", text: "a.example" }, key: "k", etag: '"1"', wait }] }, // prettier-ignore
+    { status: 429, type: "/problems/busy", run: (wait: () => Promise<void>) => [tsigKeyAdd(undefined, wait), { body, context }] }, // prettier-ignore
+    { status: 429, type: "/problems/busy", run: (wait: () => Promise<void>) => [tsigKeyRemove(undefined, wait), "k"] },
+  ]
+  for (const { status, type, run } of changes) {
+    // The wait ends while the tab reads the session of the other account, and after it.
+    for (const isReading of [true, false]) {
+      const view = await browser(ADA)
+      const other = await otherTab()
+      await waitFor(() => assert.equal(session.get()?.identity.user, "ada"))
+      const sent: (string | null)[] = []
+      view.net.change = (request, at) => {
+        if (at === "/api/session") return undefined
+        sent.push(request.headers.get("x-csrf-token"))
+        return problem(status, { type, title: "Busy" })
+      }
+      const wait = gate()
+      const [options, variables] = run(() => wait.promise)
+      let said = false
+      const change = view.client.getMutationCache().build(view.client, options as object)
+      void change.execute(variables as never).then(() => (said = true))
+      await waitFor(() => assert.equal(sent.length, 1))
+      const read = gate()
+      if (isReading) view.net.hold = read.promise
+      await logInBob(other)
+      assert.equal(session.state().kind, isReading ? "reading" : "active")
+      wait.open()
+      await turns()
+      read.open()
+      await waitFor(() => assert.equal(session.get()?.identity.user, "bob"))
+      await turns()
+      assert.deepEqual(sent, ["csrf-1"], type)
+      assert.equal(said, false)
+      cleanup()
+      session.clear()
+    }
+  }
+})
+
+test("an answer about the factor of the last account says nothing to the next one, in no tab", async () => {
+  for (const step of ["codes", "first code"] as const) {
+    for (const isLost of [false, true]) {
+      const view = await browser(step === "codes" ? { ...ADA, ...ON } : ADA)
+      const other = await otherTab()
+      const answer = gate<Response>()
+      const proof = { proof: { password: "x", code: "1" } }
+      await waitFor(() => assert.equal(session.get()?.identity.user, "ada"))
+      // The tab of the test shows the page of the next account. The other tab sent the change.
+      view.net.change = (_request, at) =>
+        at.includes("recovery-codes") || at.endsWith("/totp") ? answer.promise : undefined
+      const running =
+        step === "codes" ? other.renewCodes("1", proof) : other.turnFactorOn("1", { enrollment: "e", code: "123456" })
+      const third = await otherTab()
+      view.net.next = { ...BOB, ...ON }
+      await logInBob(third)
+      await waitFor(() => assert.equal(other.store.get()?.identity.user, "bob"))
+      await typeOwnPassword(view)
+      const reads = callsTo(view.calls, "GET", "/api/session").length
+      if (isLost) answer.fail(new TypeError("no answer"))
+      else answer.open(json({ recovery_codes: CODES, sessions_ended: 0, csrf: "csrf-9" }))
+      const found = await running
+      if (isLost && step === "first code") assert.equal("found" in found && found.found, "failed")
+      await waitFor(() => assert.ok(callsTo(view.calls, "GET", "/api/session").length > reads))
+      await turns()
+      assert.deepEqual(view.bus.sent.at(-1), { kind: "ended", ends: 5000 })
+      assert.equal(typed(), 1, `${step} ${isLost}`)
+      assert.equal(other.store.get()?.recoveryCodesLeft, 3)
+      cleanup()
+      session.clear()
+    }
+  }
+})
+
+test("a late answer to a change of the last account gives the next one no toast", async () => {
+  for (const next of [BOB, { ...ADA, expires_at: 6000, csrf: "csrf-3" }]) {
+    const view = await browser({ ...ADA, ...ON })
+    const other = await otherTab()
+    const answer = gate<Response>()
+    view.net.change = (_request, at) => (at.endsWith("/recovery-codes") ? answer.promise : undefined)
+    await view.user.click(await screen.findByRole("button", { name: "New recovery codes" }))
+    const dialog = await screen.findByRole("dialog")
+    await view.user.type(dialog.querySelector<HTMLInputElement>("[type=password]")!, PASSWORD)
+    await view.user.type(within(dialog).getByLabelText("Code"), "123456{Enter}")
+    await waitFor(() => assert.equal(callsTo(view.calls, "POST", "/api/accounts/1/recovery-codes").length, 1))
+    view.net.next = next
+    const read = gate()
+    view.net.hold = read.promise
+    await logInBob(other)
+    answer.fail(new TypeError("no answer"))
+    await turns()
+    // Nobody knows yet whose session it is.
+    assert.equal(pageHolds("recovery codes did not show"), false)
+    read.open()
+    await waitFor(() => assert.equal(session.get()?.identity.user, next.user))
+    await turns()
+    assert.equal(pageHolds("recovery codes did not show"), next.user === "ada")
+    cleanup()
+    session.clear()
+  }
+})
+
+test("a first code whose answer brings the cookie back makes the tab look whose session it is", async () => {
+  const view = await browser(ADA)
+  const other = await otherTab()
+  await waitFor(() => assert.equal(session.get()?.identity.user, "ada"))
+  const answer = gate<Response>()
+  view.net.change = (_request, at) => (at.endsWith("/totp") ? answer.promise : undefined)
+  const running = turnFactorOn("1", { enrollment: "e", code: "123456" })
+  await logInBob(other)
+  await waitFor(() => assert.equal(session.get()?.identity.user, "bob"))
+  view.net.who = { ...ADA, csrf: "csrf-9", ...ON }
+  await act(async () => {
+    answer.open(json({ recovery_codes: CODES, sessions_ended: 0, csrf: "csrf-9" }))
+    await running
+  })
+  await waitFor(() => assert.equal(session.get()?.csrf, "csrf-9"))
+  assert.equal(session.get()?.identity.user, "ada")
+  await waitFor(() => assert.equal(other.store.get()?.csrf, "csrf-9"))
+})
+
+test("a logout that waits for a new cookie does not end the session of another account", async () => {
+  const view = await browser(ADA)
+  const other = await otherTab()
+  await waitFor(() => assert.equal(session.get()?.identity.user, "ada"))
+  const answer = gate<Response>()
+  view.net.change = (_request, at) => (at.endsWith("/totp") ? answer.promise : undefined)
+  const running = turnFactorOn("1", { enrollment: "e", code: "123456" })
+  const leaving = logOut()
+  await logInBob(other)
+  await waitFor(() => assert.equal(session.get()?.identity.user, "bob"))
+  await act(async () => {
+    answer.open(problem(422, { type: "/problems/invalid-code", title: "No code" }))
+    await Promise.all([running, leaving])
+  })
+  await turns()
+  assert.equal(callsTo(view.calls, "DELETE", "/api/session").length, 0)
+  assert.equal(session.get()?.identity.user, "bob")
+})
+
+test("a look that gets no answer keeps the page, but for a page that comes back from the cache", async () => {
+  const view = await browser({ ...ADA, ...ON })
+  await showCodes(view)
+  view.net.isDown = true
+  const channel = view.bus.open()
+  for (const message of [{ kind: "ended" }, { kind: "factor", ends: 4000 }]) {
+    const reads = callsTo(view.calls, "GET", "/api/session").length
+    await act(async () => channel.postMessage(message))
+    await waitFor(() => assert.ok(callsTo(view.calls, "GET", "/api/session").length > reads))
+    await turns()
+    assert.equal(pageHolds(CODES[0]!), true, message.kind)
+  }
+  // Two looks at once: the newer one keeps the page, and the one of the cache does not.
+  await act(async () => void move("pagehide"))
+  const read = gate()
+  view.net.hold = read.promise
+  const reads = callsTo(view.calls, "GET", "/api/session").length
+  await act(async () => move("pageshow"))
+  await wake()
+  await waitFor(() => assert.equal(callsTo(view.calls, "GET", "/api/session").length, reads + 2))
+  assert.equal(visibility(), "hidden")
+  read.open()
+  await waitFor(() => assert.equal(visibility(), ""))
+  assert.equal(pageHolds(CODES[0]!), false)
+})
+
+test("the toasts of the last account go with its pages", async () => {
+  for (const kind of ["login", "logout"] as const) {
+    const view = await browser(ADA)
+    const other = await otherTab()
+    await waitFor(() => assert.equal(session.get()?.identity.user, "ada"))
+    act(() => saved("The zone secret.example is removed."))
+    await waitFor(() => assert.equal(pageHolds("secret.example"), true))
+    const read = gate()
+    view.net.hold = read.promise
+    if (kind === "login") await logInBob(other)
+    else await act(() => other.logOut())
+    assert.equal(pageHolds("secret.example"), false, kind)
+    read.open()
+    await turns()
+    // The next toast still shows.
+    act(() => saved("Changes saved"))
+    await waitFor(() => assert.equal(pageHolds("Changes saved"), true))
+    cleanup()
+    session.clear()
+  }
+})
+
+test("a change that ends the session of the user still says its words on the login page", async () => {
+  const view = await browser(ADA)
+  view.net.change = (_request, at) =>
+    at.endsWith("/password") ? json({ tokens_ended: 0, sessions_ended: 1 }) : undefined
+  await typeOwnPassword(view)
+  await view.user.type(screen.getByLabelText("New password"), "a new long password")
+  await view.user.type(screen.getByLabelText("New password again"), "a new long password{Enter}")
+  await waitFor(() => assert.equal(path(view), "/login/"))
+  await waitFor(() => assert.equal(pageHolds("Password changed"), true))
+  cleanup()
+  session.clear()
+  // A logout that cannot learn whose session the cookie opens says so, also after the end.
+  const next = await browser(ADA)
+  await waitFor(() => assert.equal(session.get()?.identity.user, "ada"))
+  const answer = gate<Response>()
+  next.net.change = (_request, at) => (at.endsWith("/totp") ? answer.promise : undefined)
+  const running = turnFactorOn("1", { enrollment: "e", code: "123456" })
+  let found = ""
+  const change = next.client.getMutationCache().build(next.client, logOutChange())
+  void change.execute(undefined as never).then((end) => (found = end.ok ? "ok" : end.problem.type))
+  await turns()
+  next.net.isDown = true
+  act(() => session.clear())
+  await act(async () => {
+    answer.open(problem(422, { type: "/problems/invalid-code", title: "No code" }))
+    await running
+  })
+  await waitFor(() => assert.equal(found, "console/cookie-unknown"))
 })

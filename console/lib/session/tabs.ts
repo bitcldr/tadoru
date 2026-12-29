@@ -39,7 +39,7 @@ export function openTabs(open: () => TabChannel | null = make): void {
   if (channel === null) return
   channel.onmessage = (event) => {
     const message = messageOf(event.data)
-    if (message !== null) for (const listener of [...listeners]) listener(message)
+    if (message !== null) hear(message)
   }
 }
 
@@ -58,6 +58,15 @@ export function tell(kind: TabKind, ends?: number): void {
   } catch {
     // The other tabs look for themselves when the user opens them.
   }
+}
+
+// Makes this tab ask the server whose session the cookie opens, as after the message of another tab.
+export function askSelf(): void {
+  hear({ kind: "ended" })
+}
+
+function hear(message: TabMessage): void {
+  for (const listener of [...listeners]) listener(message)
 }
 
 // Calls the listener for each message of another tab. The answer is a function that stops the calls.

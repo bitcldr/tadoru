@@ -6,7 +6,7 @@ import type { NewPassword, PasswordSet } from "../../lib/api/accounts.ts"
 import type { Result } from "../../lib/api/client.ts"
 import type { Problem } from "../../lib/api/problem.ts"
 import * as store from "../../lib/session/store.ts"
-import { tell } from "../../lib/session/tabs.ts"
+import { startWork } from "../../lib/session/work.ts"
 import type { Phrase } from "../../lib/phrase.ts"
 import { type OwnPasswordPlace, ownPasswordPhrase, ownPasswordPlace } from "./view.ts"
 
@@ -29,11 +29,11 @@ export async function changeOwnPassword(
 ): Promise<OwnPasswordOutcome> {
   // The session that sent the change. A newer session must not end.
   const sentUnder = store.generation()
-  const ends = store.get()?.expiresAt
+  const work = startWork()
   const answer = await set(id, password)
   if (answer.ok) {
+    work.tell("logout")
     store.clear(sentUnder, "logout")
-    tell("logout", ends)
     return { kind: "changed", tokensEnded: answer.data.tokens_ended }
   }
   const place = ownPasswordPlace(answer.problem)

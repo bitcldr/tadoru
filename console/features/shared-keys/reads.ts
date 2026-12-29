@@ -13,6 +13,7 @@ import {
   removeTsigKey,
   type TsigKeys,
 } from "../../lib/api/tsig-keys.ts"
+import { startWork } from "../../lib/session/work.ts"
 import { type AddContext, type AddStep, addStep, type RemoveStep, removeStep } from "./view.ts"
 
 // The one read of the view of a lost answer, as a Result: the read of the page, so the table behind
@@ -31,6 +32,12 @@ export async function readForLost(read: () => Promise<TsigKeys>): Promise<Result
 // that 429 before the change starts, so the second send is no repeat of a change.
 const BUSY_WAIT_MS = 1000
 
+// The end of a change whose second send does not go out, because the person who started it left.
+const LEFT: Result<never> = {
+  ok: false,
+  problem: consoleProblem(NETWORK_PROBLEM_TYPE, "the session changed before the second send"),
+}
+
 export type Wait = (ms: number) => Promise<void>
 const sleep: Wait = (ms) => new Promise((done) => setTimeout(done, ms))
 
@@ -40,8 +47,10 @@ export async function addRun(
   context: Omit<AddContext, "tries">,
   wait: Wait = sleep,
 ): Promise<AddStep> {
+  const work = startWork()
   for (let tries = 0; ; tries += 1) {
-    const step = addStep(await add(), { ...context, tries })
+    const answer = tries === 0 || work.isHere() ? await add() : LEFT
+    const step = addStep(answer, { ...context, tries })
     if (step.kind !== "wait") return step
     await wait(BUSY_WAIT_MS)
   }
@@ -49,8 +58,9 @@ export async function addRun(
 
 // A DELETE and its step, with one more DELETE after the first 429 busy.
 export async function removeRun(remove: () => Promise<Result<unknown>>, wait: Wait = sleep): Promise<RemoveStep> {
+  const work = startWork()
   for (let tries = 0; ; tries += 1) {
-    const step = removeStep(await remove(), tries)
+    const step = removeStep(tries === 0 || work.isHere() ? await remove() : LEFT, tries)
     if (step.kind !== "wait") return step
     await wait(BUSY_WAIT_MS)
   }

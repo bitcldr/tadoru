@@ -108,7 +108,8 @@ tab shows the page of that account. If you return to the console with "Back" fro
 empty until the server answers. If the server does not answer then, the page shows "Tadoru does not answer".
 
 If your browser has no way to send messages between tabs, or a tab does not get one, the tab keeps what it shows
-until you go back to it.
+until you go back to it. It does not see new recovery codes or a second factor that you turned off. So load such a
+tab again after this change, and use only the newest codes.
 
 ## Change your password
 

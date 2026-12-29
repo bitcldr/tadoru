@@ -203,6 +203,20 @@ export function cancelLogout(): void {
   if (current.kind === "leaving") change({ kind: "active", session: current.session })
 }
 
+// Ends once the console knows whether the browser has a session, after a read that runs or that did not reach the
+// server.
+export function known(): Promise<void> {
+  const isKnown = () => current.kind !== "reading" && current.kind !== "unreachable"
+  if (isKnown()) return Promise.resolve()
+  return new Promise((done) => {
+    const stop = subscribe(() => {
+      if (!isKnown()) return
+      stop()
+      done()
+    })
+  })
+}
+
 // Calls the listener after each change. The answer is a function that
 // stops the calls.
 export function subscribe(listener: Listener): () => void {

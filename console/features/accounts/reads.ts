@@ -48,6 +48,7 @@ import {
   takeOwnFactor,
   turnFactorOn,
 } from "../../lib/api/second-factor.ts"
+import { ENDS_SESSION } from "../../lib/api/query-client.ts"
 import { secretChange } from "../../lib/api/secret-change.ts"
 import { isOfAnother } from "../../lib/session/store.ts"
 import { endSession, endSessions, readSessions } from "../../lib/api/sessions.ts"
@@ -213,6 +214,7 @@ export function ownPasswordChange(send?: typeof fetch) {
         (account, body) => setPassword(account, body, send),
         () => readTokens(undefined, send),
       ),
+    meta: ENDS_SESSION,
   })
 }
 

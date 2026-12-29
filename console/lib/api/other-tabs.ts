@@ -6,6 +6,7 @@ import { closeTabs, onTabMessage, openTabs, type TabChannel, type TabMessage } f
 import { forgetWrongCodes } from "../session/wrong-codes.ts"
 import { renewed } from "./client.ts"
 import { forgetAnswers } from "./end-session.ts"
+import { dropToasts } from "../feedback/toast.ts"
 import { lookAtSession, readSessionAnew } from "./session.ts"
 
 export type TabPlay = {
@@ -23,9 +24,12 @@ export type TabPlay = {
 export function followTabs(client: QueryClient, { apply = (change) => change(), open, send }: TabPlay = {}) {
   // The pages go first, so none of their queries reads again.
   function drop(change: () => void): void {
-    if (session.state().kind === "none") return change()
-    apply(change)
-    forgetAnswers(client)
+    const hadPages = session.state().kind !== "none"
+    apply(() => {
+      dropToasts()
+      change()
+    })
+    if (hadPages) forgetAnswers(client)
   }
 
   function startAgain(): Promise<void> {
@@ -33,19 +37,20 @@ export function followTabs(client: QueryClient, { apply = (change) => change(), 
     return readSessionAnew(client, send)
   }
 
-  // `isSure` is false where the tab was only out of view: it got each message, so a read that fails leaves the
-  // page as it is.
-  async function look(isSure: boolean): Promise<void> {
+  // `isWhole` looks at the second factor too, for a tab that can have missed a change of it. `slept` is true for a
+  // page of the back-forward cache, which shows nothing until the server answers. So a read that fails takes the
+  // page away then, and at no other look, because it says nothing about the session.
+  async function look({ isWhole = false, slept = false }): Promise<void> {
     // A request of this tab can bring the new cookie itself.
     await renewed()
     if (session.get() === null) return
-    const found = await lookAtSession(isSure, send)
-    if (found === "changed" || (found === "failed" && isSure)) await startAgain()
+    const found = await lookAtSession(isWhole, send)
+    if (found === "changed" || (found === "failed" && slept)) await startAgain()
   }
 
   function take({ kind, ends }: TabMessage): void {
     const held = session.get()
-    if (kind === "ended" || (held !== null && isOld(kind, ends, held.expiresAt))) return void look(true)
+    if (kind === "ended" || (held !== null && isOld(kind, ends, held.expiresAt))) return void look({ isWhole: true })
     if (kind === "logout") return drop(() => session.clear(undefined, "logout"))
     if (kind === "login") forgetWrongCodes()
     void startAgain()
@@ -59,10 +64,10 @@ export function followTabs(client: QueryClient, { apply = (change) => change(), 
   function onShow(event: PageTransitionEvent): void {
     if (!event.persisted) return
     openTabs(open)
-    void look(true).finally(() => document.documentElement.style.removeProperty("visibility"))
+    void look({ isWhole: true, slept: true }).finally(() => document.documentElement.style.removeProperty("visibility"))
   }
   function onVisible(): void {
-    if (document.visibilityState === "visible" && session.state().kind === "active") void look(false)
+    if (document.visibilityState === "visible" && session.state().kind === "active") void look({})
   }
 
   openTabs(open)

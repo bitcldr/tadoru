@@ -15,6 +15,7 @@ import { askFactor, type Enrollment, ENROLLMENT_REPLACED_PROBLEM_TYPE, type Fact
 import { runSecret } from "@/lib/api/secret-change"
 import { warned } from "@/lib/feedback/toast"
 import * as session from "@/lib/session/store"
+import { startWork } from "@/lib/session/work"
 
 // How long the server takes the first code of a secret. The clock of this computer can be wrong, so the
 // count starts at the answer, and the server has the last word.
@@ -91,11 +92,13 @@ function FactorSteps({ account, user, open, busy, setBusy, onClose }: Busy & Omi
   // While that is so, any request of the page can learn that the session ended, and the drawer goes with it.
   useEffect(() => {
     if (!unsure) return
+    const work = startWork()
     return () => {
       const now = session.state()
       if (now.kind === "none" && now.reason === "expired") warnEnded()
       // Another tab changed the session, and the page starts again.
-      if (now.kind === "reading") warn("factor.unsureUnseen")
+      // The words wait for its read, because they are for the person who sent the code alone.
+      if (now.kind === "reading") void work.here().then(() => warn("factor.unsureUnseen"))
     }
   }, [unsure, warn, warnEnded])
 
@@ -155,7 +158,9 @@ function FactorSteps({ account, user, open, busy, setBusy, onClose }: Busy & Omi
 
   // "Ask the server" of the step that does not know. False where it still does not.
   async function askAgain(): Promise<boolean> {
-    const found = await askFactor()
+    const work = startWork()
+    const found = await askFactor(undefined, work)
+    await work.here()
     setUnsure(found !== "on")
     if (!takeFound(found)) {
       setStep((now) => {

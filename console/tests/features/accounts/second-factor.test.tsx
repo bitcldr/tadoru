@@ -524,7 +524,11 @@ test("a change in another tab after an open answer says to keep the entry in the
   const page = openPage()
   await sendCode(user, await toScan(user))
   await waitFor(() => assert.equal(screen.queryAllByRole("alert").length > 0, true))
+  const held = session.get()!
   act(() => session.restart())
+  // Nobody knows yet who logged in.
+  assert.deepEqual(toasts, [])
+  act(() => session.set(held))
   await waitFor(() => assert.deepEqual(toasts, [words("factor.unsureUnseen")]))
   page.unmount()
   assert.equal(toasts.length, 1)
@@ -574,4 +578,23 @@ test("a drawer that went before a lost answer says to keep the entry", async () 
   page.unmount()
   await first.lose()
   await waitFor(() => assert.deepEqual(toasts, [words("factor.unsureUnseen")]))
+})
+
+test("an answer to Ask the server after a logout in another tab says nothing on the login page", async () => {
+  const user = userEvent.setup()
+  const who = { answer: (() => json(ADA)) as Give }
+  play({ put: [lost] }, who)
+  const page = openPage()
+  const box = await toScan(user)
+  who.answer = lost
+  await sendCode(user, box)
+  await heading(box, "factor.unknownTitle")
+  const read = waiting()
+  who.answer = read.answer
+  await user.click(button(box, "factor.ask"))
+  act(() => session.clear(undefined, "logout"))
+  page.unmount()
+  await read.lose()
+  await act(async () => new Promise((done) => setTimeout(done, 20)))
+  assert.deepEqual(toasts, [])
 })
