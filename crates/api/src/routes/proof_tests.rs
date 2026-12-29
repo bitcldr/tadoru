@@ -208,93 +208,127 @@ enum Between {
 /// changed", nothing written, and nothing counted either way, so the failures of before stay as they are.
 /// The control goes through the same wait. Break: ask for the mark alone in the write, or settle the try as
 /// a success before the write.
-#[tokio::test]
-async fn a_person_who_changed_during_the_hash_writes_nothing() {
-    for between in [
-        Between::Nothing,
-        Between::RoleThereAndBack,
-        Between::LogOut,
-        Between::TheEnd,
-    ] {
-        for minted in [true, false] {
-            let name = format!("{between:?}, a mint: {minted}");
-            let (_dir, state, router) = door();
-            let ask = |builder, password: &str| {
-                if minted {
-                    mint(builder, password)
-                } else {
-                    own_password(&state, builder, password)
-                }
-            };
-            let wrong = || ask(person(&state.auth), "not the passphrase");
-            // Eight failures here and one of the probe, one below the limit.
-            for _ in 0..8 {
-                assert_eq!(
-                    call(&router, wrong()).await.0,
-                    StatusCode::UNAUTHORIZED,
-                    "{name}"
-                );
-            }
-            let probe = wrong();
-            let was = state
-                .auth
-                .account_named("tester")
-                .unwrap()
-                .unwrap()
-                .verifier;
-            let tokens = state.auth.tokens().unwrap().len();
-            let sent = std::cell::OnceCell::new();
-            let request = || {
-                let ends = match between {
-                    Between::TheEnd => now_seconds() + 3,
-                    _ => now_seconds() + 600,
-                };
-                let request = ask(person_until(&state.auth, ends), PASSWORD);
-                sent.set((request.headers().clone(), ends)).unwrap();
-                request
-            };
-            let (status, answer) = during(&state, &router, probe, request, || async {
-                let (headers, ends) = sent.get().unwrap();
-                match between {
-                    Between::Nothing => {}
-                    Between::RoleThereAndBack => role_there_and_back(&state),
-                    Between::LogOut => log_out(&router, headers).await,
-                    Between::TheEnd => {
-                        let wait = std::time::Duration::from_secs(4);
-                        assert!(crate::testing::within(wait, || now_seconds() >= *ends).await);
-                    }
-                }
-            })
-            .await;
-
-            let now = state
-                .auth
-                .account_named("tester")
-                .unwrap()
-                .unwrap()
-                .verifier;
-            if matches!(between, Between::Nothing) {
-                assert_eq!(status, StatusCode::OK, "{name}: {answer}");
-                if minted {
-                    assert_eq!(state.auth.tokens().unwrap().len(), tokens + 1, "{name}");
-                } else {
-                    assert_ne!(now, was, "{name}");
-                }
-                continue;
-            }
-            assert_eq!(status, StatusCode::UNAUTHORIZED, "{name}: {answer}");
-            assert!(answer.contains("account changed"), "{name}: {answer}");
-            assert_eq!(now, was, "{name}: a new password went in");
-            assert_eq!(state.auth.tokens().unwrap().len(), tokens, "{name}");
-            // Nine failures still: one more is a wrong password, and the next is past the limit.
-            assert_eq!(
-                call(&router, wrong()).await.0,
-                StatusCode::UNAUTHORIZED,
-                "{name}"
-            );
-            let (status, answer) = call(&router, wrong()).await;
-            assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{name}: {answer}");
+async fn writes_nothing(between: Between, minted: bool) {
+    let name = format!("{between:?}, a mint: {minted}");
+    let (_dir, state, router) = door();
+    let ask = |builder, password: &str| {
+        if minted {
+            mint(builder, password)
+        } else {
+            own_password(&state, builder, password)
         }
+    };
+    let wrong = || ask(person(&state.auth), "not the passphrase");
+    // Eight failures here and one of the probe, one below the limit.
+    for _ in 0..8 {
+        assert_eq!(
+            call(&router, wrong()).await.0,
+            StatusCode::UNAUTHORIZED,
+            "{name}"
+        );
+    }
+    let probe = wrong();
+    let was = state
+        .auth
+        .account_named("tester")
+        .unwrap()
+        .unwrap()
+        .verifier;
+    let tokens = state.auth.tokens().unwrap().len();
+    let sent = std::cell::OnceCell::new();
+    let request = || {
+        let ends = match between {
+            Between::TheEnd => now_seconds() + 3,
+            _ => now_seconds() + 600,
+        };
+        let request = ask(person_until(&state.auth, ends), PASSWORD);
+        sent.set((request.headers().clone(), ends)).unwrap();
+        request
+    };
+    let (status, answer) = during(&state, &router, probe, request, || async {
+        let (headers, ends) = sent.get().unwrap();
+        match between {
+            Between::Nothing => {}
+            Between::RoleThereAndBack => role_there_and_back(&state),
+            Between::LogOut => log_out(&router, headers).await,
+            Between::TheEnd => {
+                let wait = std::time::Duration::from_secs(4);
+                assert!(crate::testing::within(wait, || now_seconds() >= *ends).await);
+            }
+        }
+    })
+    .await;
+
+    let now = state
+        .auth
+        .account_named("tester")
+        .unwrap()
+        .unwrap()
+        .verifier;
+    if matches!(between, Between::Nothing) {
+        assert_eq!(status, StatusCode::OK, "{name}: {answer}");
+        if minted {
+            assert_eq!(state.auth.tokens().unwrap().len(), tokens + 1, "{name}");
+        } else {
+            assert_ne!(now, was, "{name}");
+        }
+        return;
+    }
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{name}: {answer}");
+    assert!(answer.contains("account changed"), "{name}: {answer}");
+    assert_eq!(now, was, "{name}: a new password went in");
+    assert_eq!(state.auth.tokens().unwrap().len(), tokens, "{name}");
+    // Nine failures still: one more is a wrong password, and the next is past the limit.
+    assert_eq!(
+        call(&router, wrong()).await.0,
+        StatusCode::UNAUTHORIZED,
+        "{name}"
+    );
+    let (status, answer) = call(&router, wrong()).await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{name}: {answer}");
+}
+
+mod a_person_who_changed_during_the_hash_writes_nothing {
+    use super::{Between, writes_nothing};
+
+    #[tokio::test]
+    async fn the_control_makes_a_token() {
+        writes_nothing(Between::Nothing, true).await;
+    }
+
+    #[tokio::test]
+    async fn the_control_changes_the_password() {
+        writes_nothing(Between::Nothing, false).await;
+    }
+
+    #[tokio::test]
+    async fn a_role_there_and_back_makes_no_token() {
+        writes_nothing(Between::RoleThereAndBack, true).await;
+    }
+
+    #[tokio::test]
+    async fn a_role_there_and_back_changes_no_password() {
+        writes_nothing(Between::RoleThereAndBack, false).await;
+    }
+
+    #[tokio::test]
+    async fn a_logout_makes_no_token() {
+        writes_nothing(Between::LogOut, true).await;
+    }
+
+    #[tokio::test]
+    async fn a_logout_changes_no_password() {
+        writes_nothing(Between::LogOut, false).await;
+    }
+
+    #[tokio::test]
+    async fn the_end_of_the_session_makes_no_token() {
+        writes_nothing(Between::TheEnd, true).await;
+    }
+
+    #[tokio::test]
+    async fn the_end_of_the_session_changes_no_password() {
+        writes_nothing(Between::TheEnd, false).await;
     }
 }
 
