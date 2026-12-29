@@ -17,7 +17,7 @@ use super::{
 };
 use crate::durable::hooks::Recorder;
 use crate::durable::{Step, Tree};
-use crate::flow::testing::{PATIENCE, frames, free, row, until};
+use crate::flow::testing::{PATIENCE, frames, free, own_queue, row, until};
 use crate::flow::{Flow, Settings};
 use crate::mount_tests::{ID, MIB, directory, memory, names, roots, tmpfs};
 use crate::retention::{self, Policy};
@@ -54,7 +54,7 @@ fn write_rows(placed: &PlacedTree, from: u64, count: u64) {
     crate::testing::state_file(&placed.parent);
     let flow = Flow::start(
         tree,
-        crate::flow::PartAt::new(&placed.parent),
+        crate::flow::PartAt::new(&placed.parent).on_queue(own_queue()),
         Settings {
             privacy: Privacy::STORE_ALL,
             size_bound: budget.size_bound,
@@ -651,7 +651,7 @@ fn rows_and_health(placed: &PlacedTree) -> crate::flow::Health {
     crate::testing::state_file(&placed.parent);
     let flow = Flow::start(
         tree,
-        crate::flow::PartAt::new(&placed.parent),
+        crate::flow::PartAt::new(&placed.parent).on_queue(own_queue()),
         Settings {
             privacy: Privacy::STORE_ALL,
             size_bound: budget.size_bound,

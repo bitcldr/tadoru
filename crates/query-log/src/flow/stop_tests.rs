@@ -16,8 +16,8 @@ use rustix::io::Errno;
 
 use super::clock::Clock;
 use super::testing::{
-    HOUR, NOW, PATIENCE, Run, STATS_DAYS, all_frames, count, counted, once, row, send, shown,
-    switch, taken, until,
+    HOUR, NOW, PATIENCE, Run, STATS_DAYS, all_frames, count, counted, once, own_queue, row, send,
+    shown, switch, taken, until,
 };
 use super::{FLUSH_EVERY, Flow, Held, QUEUE_BYTES, SYNC_GAP, Settings, TAKE_BOUND};
 use crate::durable::{Step, Tree};
@@ -435,7 +435,7 @@ fn a_stop_while_a_backup_holds_the_start_ends_within_its_limit_on_the_clock_of_t
         rollups_bytes: None,
     };
     crate::testing::state_file(root.path());
-    let part = crate::flow::PartAt::new(root.path());
+    let part = crate::flow::PartAt::new(root.path()).on_queue(own_queue());
     let flow = Flow::start_on(tree, part, settings, Clock::system()).unwrap();
     let shared = Arc::clone(flow.shared());
     let feed = flow.feed();

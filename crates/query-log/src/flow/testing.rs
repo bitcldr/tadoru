@@ -70,6 +70,12 @@ pub(crate) fn free() -> Arc<dyn KeepBackupsOut> {
     Arc::new(|| Ok(Some(Box::new(()) as Hold)))
 }
 
+/// A new write queue. A test that gives it to its part waits for no write of another test, and holds
+/// up none.
+pub(crate) fn own_queue() -> &'static sqlite_base::write::WriteQueue {
+    Box::leak(Box::new(sqlite_base::write::WriteQueue::new()))
+}
+
 /// A hold of `prune.lock` that a backup holds while `held` is true.
 pub(crate) fn switch(held: Arc<std::sync::atomic::AtomicBool>) -> Arc<dyn KeepBackupsOut> {
     Arc::new(move || {
@@ -194,9 +200,7 @@ impl Run {
     /// the time that a write of this run has in the queue.
     pub(crate) fn part_at(&self) -> super::PartAt {
         crate::testing::state_file(self.root.path());
-        let queue = self
-            .queue
-            .unwrap_or_else(|| Box::leak(Box::new(sqlite_base::write::WriteQueue::new())));
+        let queue = self.queue.unwrap_or_else(own_queue);
         super::PartAt::new(self.root.path()).on_queue(queue)
     }
 

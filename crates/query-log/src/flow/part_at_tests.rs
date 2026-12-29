@@ -15,7 +15,7 @@ use sqlite_base::write::{WRITE_WAIT, WriteQueue};
 
 use super::clock::{Clock, Manual};
 use super::testing::{
-    NOW, PATIENCE, Run, STATS_DAYS, all_frames, frames, free, row, send, taken, until,
+    NOW, PATIENCE, Run, STATS_DAYS, all_frames, frames, free, own_queue, row, send, taken, until,
 };
 use super::{FLUSH_EVERY, Flow, PartAt, QUEUE_DEPTH, Settings, TAKE_BOUND};
 use crate::Privacy;
@@ -57,7 +57,7 @@ fn hold(queue: &'static WriteQueue) -> (mpsc::Sender<()>, std::thread::JoinHandl
 /// A run on a write queue of its own, started, with its rows on the disk, and the count of the
 /// asks of a write of its part in the queue from here on.
 fn on_its_own_queue() -> (Run, &'static WriteQueue, Arc<AtomicUsize>) {
-    let queue: &'static WriteQueue = Box::leak(Box::new(WriteQueue::new()));
+    let queue: &'static WriteQueue = own_queue();
     let mut run = Run::new();
     run.queue = Some(queue);
     run.start(free());
@@ -203,7 +203,7 @@ fn run_apart(state: &Path, runtime: &Path, from: u64, count: u64) -> Vec<u64> {
     let clock = Manual::at(NOW);
     let flow = Flow::start_on(
         tree,
-        PartAt::new(state),
+        PartAt::new(state).on_queue(own_queue()),
         settings,
         Clock::Manual(Arc::clone(&clock)),
     )
