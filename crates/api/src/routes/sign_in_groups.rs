@@ -58,8 +58,8 @@ pub struct GroupMaps {
 pub struct GroupMapOfIssuer {
     /// The issuer, as the provider writes it.
     pub issuer: String,
-    /// Whether it is the `issuer` of the settings that run, also while the login there is off. The lines of another
-    /// issuer give nobody anything.
+    /// Whether it was the `issuer` of the settings that run when the server read them, also while the login there is
+    /// off. The lines of another issuer give nobody anything.
     pub in_force: bool,
     /// The version of these lines. Send it back with a change. A change of any map makes the version of each one new.
     pub version: String,
@@ -323,8 +323,8 @@ async fn maps(
 /// Set all lines of the map of one issuer. The lines of another issuer stay.
 ///
 /// Nobody gets a group before the next login there. A line that goes takes its group from each person at once, and no
-/// session ends. The request takes no `Idempotency-Key`: after a lost answer, read the map again. A repeat is 409
-/// `map-changed` and uses no code.
+/// session ends. The request takes no `Idempotency-Key`: after a lost answer, read the map again. The repeat
+/// of a change that added or removed a line is 409 `map-changed` and uses no code.
 ///
 /// Role: `admin`, from a session, with `proof` for each change. An API token cannot change the map.
 #[utoipa::path(
@@ -356,7 +356,7 @@ pub(super) async fn set_sign_in_groups(
     whence: Whence,
     charge: Option<axum::Extension<Arc<Charge>>>,
     bound: Option<axum::Extension<RequestBound>>,
-    body: axum::body::Bytes,
+    crate::guard::SecretBytes(body): crate::guard::SecretBytes,
 ) -> Response {
     let changed = set(state, &headers, whence, (charge, bound), &body).await;
     changed.map_or_else(|refused| refused, |map| Json(map).into_response())
@@ -402,6 +402,9 @@ async fn set(
     };
     let (caller, issuer, version, places, lines, read) =
         asked.await.map_err(IntoResponse::into_response)?;
+    still_stands(&state, &issuer, version)
+        .await
+        .map_err(IntoResponse::into_response)?;
     let running = running_issuer(&state).await?;
     let person = proof::proved_by(&state, &caller, whence, charge.clone(), read).await;
     let Person { proved, attempt } = person.map_err(IntoResponse::into_response)?;
@@ -450,6 +453,21 @@ async fn set(
     proof::ended(auth::to_its_end(work).await)
         .and_then(|done| done)
         .map_err(IntoResponse::into_response)
+}
+
+/// Refuse a change on an older map before its proof is judged. Else the repeat of a change that landed shows a used
+/// code, and that counts as a guess. The write compares the version again, and its word decides.
+async fn still_stands(
+    state: &ApiState,
+    issuer: &Issuer,
+    version: MapVersion,
+) -> Result<(), Problem> {
+    let issuer = issuer.as_str().to_owned();
+    match auth::read(state, move |store| store.group_map(&issuer)).await? {
+        Ok(map) if map.version == version => Ok(()),
+        Ok(_) => Err(map_changed()),
+        Err(error) => Err(Problem::store("The map could not be read", &error)),
+    }
 }
 
 /// The answer of a request that ended while its write ran.

@@ -2484,10 +2484,10 @@ Role: `admin`. An API token of an administrator can read them. The local socket 
 | 200 | [`GroupMaps`](#schema-groupmaps) as `application/json` | The map of each issuer |
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | The query does not read, or it names `issuer` twice. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
-| 403 | [`Problem`](#schema-problem) as `application/problem+json` | A caller who is not an administrator. An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
+| 403 | [`Problem`](#schema-problem) as `application/problem+json` | A caller who is not an administrator. An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`). Any other reason for this answer comes from the handler, after the guard let the request in. |
 | 422 | [`Problem`](#schema-problem) as `application/problem+json` | The `issuer` of the query is no issuer (`invalid-group-map`) |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
-| 500 | [`Problem`](#schema-problem) as `application/problem+json` | The file of the running revision or the store could not be read |
+| 500 | [`Problem`](#schema-problem) as `application/problem+json` | The file of the running revision or the store could not be read. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`). |
 | 503 | [`Problem`](#schema-problem) as `application/problem+json` | A read of the accounts did not end within 3 seconds (`accounts-busy`) |
 
 ```bash
@@ -2520,8 +2520,8 @@ curl -s --unix-socket $S -H "$A" \
 Set all lines of the map of one issuer. The lines of another issuer stay.
 
 Nobody gets a group before the next login there. A line that goes takes its group from each person at once, and no
-session ends. The request takes no `Idempotency-Key`: after a lost answer, read the map again. A repeat is 409
-`map-changed` and uses no code.
+session ends. The request takes no `Idempotency-Key`: after a lost answer, read the map again. The repeat
+of a change that added or removed a line is 409 `map-changed` and uses no code.
 
 Role: `admin`, from a session, with `proof` for each change. An API token cannot change the map.
 
@@ -2538,7 +2538,7 @@ Role: `admin`, from a session, with `proof` for each change. An API token cannot
 | 200 | [`GroupMapOfIssuer`](#schema-groupmapofissuer) as `application/json` | The map of this issuer after the change, with its new version |
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | A body that is not JSON (`unreadable-body`). Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | The password in `proof` is not the one of your account, which counts as a failed login. Or: your account has a second factor, and `proof` has no code (`code-needed`), or a wrong or a used one (`code-wrong`). Each of these has `setting` set to `proof`. Or: your account changed during the request, or you are no administrator any more, and nothing was written. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
-| 403 | [`Problem`](#schema-problem) as `application/problem+json` | A caller who is not an administrator, or a session with no forgery token. Or (`proof-needed`): no `proof`, with `setting` set to `proof`, or an API token asked. An account that is not allowed to make this change, an API token, which is no person (`proof-needed`), or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
+| 403 | [`Problem`](#schema-problem) as `application/problem+json` | A caller who is not an administrator, or a session with no forgery token. Or (`proof-needed`): no `proof`, with `setting` set to `proof`, or an API token asked. An account that is not allowed to make this change, an API token, which is no person (`proof-needed`), or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`). Any other reason for this answer comes from the handler, after the guard let the request in. |
 | 404 | [`Problem`](#schema-problem) as `application/problem+json` | A line names a group that is not there (`no-such-group`), and `setting` is its place, as `lines[3].group` |
 | 408 | [`Problem`](#schema-problem) as `application/problem+json` | The body was not whole 10 seconds after the head (`body-too-slow`). |
 | 409 | [`Problem`](#schema-problem) as `application/problem+json` | A map changed since the read of `version`, or a group gives something else than `gives_admin` says (`map-changed`). Or 16 other issuers have lines (`too-many-issuers`). Nothing changed, and the code is still good |
@@ -2546,7 +2546,7 @@ Role: `admin`, from a session, with `proof` for each change. An API token cannot
 | 415 | [`Problem`](#schema-problem) as `application/problem+json` | The content type is not `application/json` |
 | 422 | [`Problem`](#schema-problem) as `application/problem+json` | An `issuer`, a `version`, a name or a number of lines that this server does not take, or a line that is there twice (`invalid-group-map`), with its place in `setting`. A `code` that is no code (`invalid-code`), a field of the wrong type or a field that the body does not have. No password was checked |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many wrong passwords from your address, for your account or for all accounts together. Or: your account had 10 wrong codes in the last 24 hours, so no code of a phone is judged (`too-many-codes`). `Retry-After` has the wait, and a recovery code works. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
-| 500 | [`Problem`](#schema-problem) as `application/problem+json` | The running configuration or your account could not be read, or the write failed, and the map stays. Or: the stored password of your account is damaged |
+| 500 | [`Problem`](#schema-problem) as `application/problem+json` | The running configuration or your account could not be read, or the write failed, and the map stays. Or: the stored password of your account is damaged. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`). |
 | 503 | [`Problem`](#schema-problem) as `application/problem+json` | Too many passwords are being checked at once. Or: the clock of the server is wrong, so no code of a phone is judged (`clock-wrong`). A recovery code works. Or: the request took too long before its write began, and nothing changed (`out-of-time`). Or: the write did not end in time, and the map can be the new one (`still-writing`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
 
 ```bash
@@ -9304,7 +9304,7 @@ Which group of one login provider gives which group of this server.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `in_force` | boolean | yes | Whether it is the `issuer` of the settings that run, also while the login there is off. The lines of another issuer give nobody anything. |
+| `in_force` | boolean | yes | Whether it was the `issuer` of the settings that run when the server read them, also while the login there is off. The lines of another issuer give nobody anything. |
 | `issuer` | string | yes | The issuer, as the provider writes it. |
 | `lines` | array of [`GroupMapLine`](#schema-groupmapline) | yes | The lines, in the order in which they came. |
 | `version` | string | yes | The version of these lines. Send it back with a change. A change of any map makes the version of each one new. |

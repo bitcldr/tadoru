@@ -482,21 +482,61 @@ async fn a_change_on_another_map_than_the_one_of_now_uses_no_code() {
     assert_eq!(answer.0, StatusCode::OK, "{answer:?}");
 }
 
-/// Between the check of the proof and the write, another change lands: the map, what a group gives, or the role of the
-/// writer. The write sees it and does nothing, and the lines of the other one stay. Breaks: judge the version, or what
-/// a group gives, before the transaction; ask only for a proof that stands and not for an administrator.
+/// The same request again after its answer got lost is a change on an older map, and no guess: 409, and the used code
+/// counts nowhere, one of the phone and a recovery code alike. Break: no look at the version before the proof.
+#[tokio::test]
+async fn a_repeat_after_a_lost_answer_is_no_guess() {
+    for typed in [code(0), recovery_text()] {
+        let maps = Maps::new();
+        let asked = maps.asked(HERE, &[line("one", &maps.crew, false)]).await;
+        let answer = maps.sent(asked.clone(), Some(&typed)).await;
+        assert_eq!(answer.0, StatusCode::OK, "{answer:?}");
+        let before = maps.left();
+        let answer = maps.sent(asked, Some(&typed)).await;
+        assert!(is(&answer, CONFLICT, "map-changed"), "{answer:?}");
+        assert_eq!(maps.left(), before);
+        let of = &maps.changes.of;
+        assert_eq!((of.failures(), of.charged()), (0, 0));
+    }
+}
+
+/// Between the check of the proof and the write, another change lands: the map, what a group gives, the role of the
+/// writer, or the group that alone makes the writer an administrator. The write sees it and does nothing, and the lines
+/// of the other one stay. Breaks: judge the version, or what a group gives, before the transaction; ask only for a proof
+/// that stands and not for an administrator.
 #[tokio::test]
 async fn the_write_reads_again_what_it_stands_on() {
-    for what in ["the map", "the group", "the role"] {
-        let maps = Maps::new();
-        let typed = recovery_text();
+    for what in ["the map", "the group", "the role", "the membership"] {
+        let mut maps = Maps::new();
+        let tester = maps.changes.of.tester.clone();
+        let mut typed = recovery_text();
+        if what == "the membership" {
+            // A new role ends the sessions of before, and a group changes no mark of the account.
+            becomes(maps.store(), &tester, Role::Operator);
+            let now = UnixSeconds::new(now_seconds());
+            let host = state::Vouch::Host;
+            let added = maps
+                .store()
+                .add_group_member(&maps.chiefs, &tester, host, &by_host(), now);
+            assert!(matches!(added, Ok(state::MemberAdded::Applied)));
+            // The new session takes the recovery code.
+            let session = maps.changes.of.session_of(&tester, now_seconds() + 600);
+            maps.session = session.headers_ref().unwrap().clone();
+            typed = code(0);
+        }
         let asked = maps.asked(HERE, &[line("one", &maps.crew, false)]).await;
-        let (crew, tester) = (maps.crew.clone(), maps.changes.of.tester.clone());
+        let (crew, chiefs) = (maps.crew.clone(), maps.chiefs.clone());
         let bob = maps.changes.of.before.bob.clone();
         hooks::after_the_judge(&maps.changes.of.tester, move |store| match what {
             "the map" => comes_by(store, &bob, HERE, &crew),
             "the group" => gets_role(store, &crew, Role::Admin),
-            _ => becomes(store, &tester, Role::Operator),
+            "the role" => becomes(store, &tester, Role::Operator),
+            _ => {
+                let now = UnixSeconds::new(now_seconds());
+                let host = state::Vouch::Host;
+                let gone = store.remove_group_member(&chiefs, &tester, host, &by_host(), now);
+                assert_eq!(gone.unwrap(), Ok(true));
+            }
         });
         let answer = maps.sent(asked, Some(&typed)).await;
         let map = maps.store().group_map(HERE).unwrap();
@@ -505,7 +545,7 @@ async fn the_write_reads_again_what_it_stands_on() {
             .iter()
             .map(|line| line.line.remote.as_str())
             .collect();
-        if what == "the role" {
+        if matches!(what, "the role" | "the membership") {
             assert!(
                 is(&answer, StatusCode::UNAUTHORIZED, "unauthenticated"),
                 "{answer:?}"
@@ -513,8 +553,12 @@ async fn the_write_reads_again_what_it_stands_on() {
             assert_eq!(setting(&answer.1), None, "{answer:?}");
         } else {
             assert!(is(&answer, CONFLICT, "map-changed"), "{what} {answer:?}");
-            assert!(maps.changes.of.is_good(&typed), "{what}");
         }
+        // A new role is a new mark, so no code of before says anything.
+        assert!(
+            what == "the role" || maps.changes.of.is_good(&typed),
+            "{what}"
+        );
         assert_eq!(
             remotes.len(),
             usize::from(what == "the map"),

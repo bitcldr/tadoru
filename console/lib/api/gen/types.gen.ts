@@ -3705,8 +3705,8 @@ export type GroupMapLine = {
  */
 export type GroupMapOfIssuer = {
     /**
-     * Whether it is the `issuer` of the settings that run, also while the login there is off. The lines of another
-     * issuer give nobody anything.
+     * Whether it was the `issuer` of the settings that run when the server read them, also while the login there is
+     * off. The lines of another issuer give nobody anything.
      */
     in_force: boolean;
     /**
@@ -3882,6 +3882,11 @@ export type Health = {
      * every secret is set or not set, and on the answer that needs no credential.
      */
     secrets?: Array<SecretHealth>;
+    /**
+     * Why no login over the sign-in provider can start on this node, while `sign-in.toml` turns it
+     * on. Absent where one can start, while it is off, and on the answer that needs no credential.
+     */
+    sign_in?: SignInHealth;
     /**
      * The clock of the signing, where a zone is to be signed and only a person can prove the time of
      * the host. Absent in each other case, and for an account that cannot view every zone.
@@ -10403,6 +10408,17 @@ export type SignIn = {
 };
 
 /**
+ * Why no login over the sign-in provider can start. It holds a word of a closed set, and no value
+ * of a setting or of the secret.
+ */
+export type SignInHealth = {
+    /**
+     * What to set.
+     */
+    reason: SignInReason;
+};
+
+/**
  * The body of `PATCH /api/sign-in-settings`: the settings of `sign-in.toml` to change, with each key of `[oidc]` by its dotted name. A key that the body leaves out stays as it is, and a key sent as `null` goes back to its default.
  */
 export type SignInPatch = {
@@ -10456,6 +10472,11 @@ export type SignInPatch = {
      */
     outside_login_days?: number | null;
 };
+
+/**
+ * The words of [`SignInHealth::reason`].
+ */
+export type SignInReason = 'no_console_url' | 'secret_not_set' | 'secret_unreadable' | 'secret_not_bound' | 'secret_other_provider';
 
 /**
  * The settings of the login at a provider that run, and what a person needs beside them.
@@ -18900,7 +18921,7 @@ export type ReadSignInGroupsErrors = {
      */
     401: Problem;
     /**
-     * A caller who is not an administrator. An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * A caller who is not an administrator. An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`). Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     403: Problem;
     /**
@@ -18912,7 +18933,7 @@ export type ReadSignInGroupsErrors = {
      */
     429: Problem;
     /**
-     * The file of the running revision or the store could not be read
+     * The file of the running revision or the store could not be read. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
      */
     500: Problem;
     /**
@@ -18958,7 +18979,7 @@ export type SetSignInGroupsErrors = {
      */
     401: Problem;
     /**
-     * A caller who is not an administrator, or a session with no forgery token. Or (`proof-needed`): no `proof`, with `setting` set to `proof`, or an API token asked. An account that is not allowed to make this change, an API token, which is no person (`proof-needed`), or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * A caller who is not an administrator, or a session with no forgery token. Or (`proof-needed`): no `proof`, with `setting` set to `proof`, or an API token asked. An account that is not allowed to make this change, an API token, which is no person (`proof-needed`), or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`). Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     403: Problem;
     /**
@@ -18990,7 +19011,7 @@ export type SetSignInGroupsErrors = {
      */
     429: Problem;
     /**
-     * The running configuration or your account could not be read, or the write failed, and the map stays. Or: the stored password of your account is damaged
+     * The running configuration or your account could not be read, or the write failed, and the map stays. Or: the stored password of your account is damaged. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
      */
     500: Problem;
     /**
